@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v30</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v31</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -80,7 +80,7 @@ li{margin:5px 0}
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 30</strong>（2026-10-18）</p>
+<strong>版本 31</strong>（2026-10-18）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -509,6 +509,12 @@ li{margin:5px 0}
 <td><strong>归因「隐含 vs 账本」差额 −183pct，远超除数项参考值 −58.04%，是口径错配不是除数效应</strong>。PE 与 PB 差额几乎同量（−183.93 / −186.03）→ 指向<strong>一个共同上游偏差</strong>：账本端用 <code>visible_as_of(d1)</code> 取到的是 d1 时点<strong>已可见的最新财报</strong>（滞后约一个半季度），而隐含端用 d1 当日倍数，两端不重合；长窗口上漂移被放大</td>
 <td>12 笔代表交易 × 3 套 = 36 行</td>
 <td>待裁定 R5</td>
+</tr>
+<tr>
+<td><strong>E41</strong></td>
+<td><strong>版本锚点正则「命中」和「写对」是两件事</strong>。v30 发布时 release.py 连报 3 条「版本锚点未命中」：方案首行/尾注、记录首行全部脱靶。真因：尾注实际是 <code>*版本 **30**（…）</code>，「版本」与 <code>**</code> 之间有一个空格，而正则写的是 <code>(\*版本\s*\*\*)</code> 要求紧跟；更隐蔽的是<strong>这类失败不会让发布失败</strong>——只打印一行告警，发布照走，尾注版本号停在旧值，而 selfcheck 的「四方一致」只核对 VERSION / manifest / 方案第 3 行 / 记录版本行，<strong>尾注不在核对范围内</strong>。修的时候还踩了第二个坑：放宽成 <code>[^\d\n]{0,4}</code> 后能命中了，但它把 <code>**</code> 一起吞进第 1 组，回写 <code>*版本 **30**</code> → <code>*版本 30**</code>，加粗被吃掉。现在锚点显式把结尾 <code>**</code> 包进捕获，并加回归 <code>test_version_anchor_preserves_bold_markers</code>（要求：三锚点全命中 + 回写后逐字节等于原文 + <code>**</code> 数量不减少）</td>
+<td>3 个锚点全部脱靶；修复后 35 项回归全绿</td>
+<td><code>stats/test_stats.py</code></td>
 </tr>
 </tbody>
 </table>

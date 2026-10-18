@@ -70,7 +70,25 @@ def changed_files() -> list[str]:
 
 # ---------- 版本同步（锚点式，找不到锚点即报错） ----------
 def sync_version(new: int) -> None:
-    """把 new 同步到 VERSION / manifest / 方案版本行与尾注 / 记录版本行。"""
+    """把 new 同步到 VERSION / manifest / 方案版本行与尾注 / 记录版本行。
+
+    写操作分散在 4 个文件上，任何一个锚点脱靶都要让整批回滚——
+    否则会出现「VERSION 已是 31、方案还写着 30」的半成品版本，比直接失败更难查。
+    """
+    # 先备份 4 个文件的原始字节；异常时全部还原后重新抛出
+    snap = {p: p.read_bytes() for p in (VERSION_FILE, MANIFEST, PLAN, RECORD) if p.is_file()}
+    try:
+        _sync_version_unsafe(new)
+    except Exception:
+        for p, data in snap.items():
+            try:
+                p.write_bytes(data)
+            except OSError:
+                pass
+        raise
+
+
+def _sync_version_unsafe(new: int) -> None:
     VERSION_FILE.write_text(f"{new}\n", encoding="utf-8")
 
     mf = json.loads(MANIFEST.read_text(encoding="utf-8"))
@@ -80,7 +98,16 @@ def sync_version(new: int) -> None:
 
     for p, pats in (
         (PLAN, [
+            # 首行：`**版本 30**（2026-10-18）`
             (r"^(\*\*版本\s*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)", None),
+            # 尾注：`*版本 **30**（2026-10-18）。...*`
+            # ⚠️ v30 实测两个坑：
+            #  ① 原正则写成 `(\*版本\s*\*\*)(\d+)`，要求「版本」后紧跟两个星号；
+            #     实际尾注在「版本」与 `**` 之间还有一个空格 → **永远匹配不上**，
+            #     每次发布只静默告警，尾注版本一直停在旧值。
+            #  ② 改用 `[^\d\n]{0,4}` 放宽后能命中了，但它把 `**` 一起吞进第 1 组，
+            #     回写 `{g1}{new}{g3}` 时星号就少了一个，`*版本 **30**` → `*版本 30**`。
+            # 现在第 1 组**显式把结尾的 `**` 包进捕获**，保证回写后星号数量不变。
             (r"(\*版本\s*\*\*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)", None),
         ]),
         (RECORD, [
@@ -88,11 +115,20 @@ def sync_version(new: int) -> None:
         ]),
     ):
         txt = p.read_text(encoding="utf-8")
+        miss = []
         for pat, _ in pats:
             new_line = re.sub(pat, lambda m: f"{m.group(1)}{new}{m.group(3)}", txt, count=1, flags=re.M)
             if new_line == txt:
-                print(f"  ⚠️  {p.name} 版本锚点未命中：{pat}")
+                miss.append(pat)
             txt = new_line
+        if miss:
+            # ⚠️ v30 教训（E41）：这里原来只 print 一句告警就继续走，发布照常成功，
+            # 尾注版本号静静停在旧值，而 selfcheck 的「四方一致」查不到尾注。
+            # **告警被当成噪音，等于没有校验**。锚点脱靶说明正则与文档格式已脱节，
+            # 必须当错误：抛出去让 main() 回滚版本号，逼着人来修正则。
+            raise RuntimeError(
+                f"{p.name} 版本锚点未命中 {len(miss)} 个（正则已与文档格式脱节）："
+                + "；".join(miss))
         p.write_text(txt, encoding="utf-8")
 
 

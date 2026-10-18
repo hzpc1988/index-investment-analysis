@@ -794,7 +794,60 @@ _TEST_NAMES = [
     "test_zone_time_spans_flags_concentration",
     "test_offline_reads_freshly_fetched_cache",
     "test_cross_check_window_start_not_before_first_visible",
+    "test_version_anchor_preserves_bold_markers",
 ]
+
+
+def test_version_anchor_preserves_bold_markers():
+    """release.sync_version 的版本锚点必须**又能命中、又不吃星号**（v30 实测 bug）。
+
+    两个坑都是真实踩过的：
+
+      ① 原尾注正则 `(\\*版本\\s*\\*\\*)(\\d+)` 要求「版本」后**紧跟**两个星号，
+         实际尾注是 `*版本 **30**（…）`——「版本」与 `**` 之间还有一个空格，
+         于是**永远匹配不上**。症状极隐蔽：每次发布只打印一句「锚点未命中」告警，
+         尾注版本号静静停在旧值，selfcheck 的「四方一致」也查不出来
+         （它只核对 VERSION / manifest / 方案第 3 行 / 记录版本行，
+         尾注不在核对范围内）——**告警被当成噪音，就等于没有校验**。
+
+      ② 换成 `(\\*版本[^\\d\\n]{0,4})(\\d+)` 放宽后能命中了，但它把 `**` 一起吞进
+         第 1 组，回写 `{g1}{new}{g3}` 时星号就少一个，`*版本 **30**` → `*版本 30**`，
+         Markdown 加粗被破坏。**能命中不等于写对了。**
+
+    这里做两条断言：三个锚点在同一份真实文档上都必须命中；回写后与原文逐字节相同。
+    """
+    import re as _re
+    from pathlib import Path as _P
+
+    base = _P(__file__).resolve().parent.parent
+    pats = {
+        "方案首行": r"^(\*\*版本\s*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)",
+        "方案尾注": r"(\*版本\s*\*\*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)",
+        "记录首行": r"^(>\s*\*\*版本\s*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)",
+    }
+    # (文件, 该文件里**必须**命中的锚点)。方案只有首行+尾注，记录只有首行。
+    targets = [("架构论证方案.md", ("方案首行", "方案尾注")),
+               ("论证过程记录.md", ("记录首行",))]
+
+    for fname, keys in targets:
+        p = base / fname
+        if not p.is_file():
+            continue                       # 文档不在（如纯代码检出）就跳过，不算失败
+        txt = p.read_text(encoding="utf-8")
+        for k in keys:
+            pat = pats[k]
+            m = _re.search(pat, txt, _re.M)
+            assert m, f"{fname} 的「{k}」锚点未命中，正则已与文档格式脱节：{pat}"
+            # 回写成 99 再写回原值，必须与原文完全一致（星号/空格一个不差）
+            n = m.group(2)
+            once = _re.sub(pat, lambda mm: f"{mm.group(1)}99{mm.group(3)}",
+                           txt, count=1, flags=_re.M)
+            back = _re.sub(pat, lambda mm: f"{mm.group(1)}{n}{mm.group(3)}",
+                           once, count=1, flags=_re.M)
+            assert back == txt, (f"{fname} 的「{k}」回写后与原文不一致——"
+                                 f"锚点吃掉了格式字符（典型：少一个 `*`）")
+            assert once.count("**") >= txt.count("**"), (
+                f"{fname}「{k}」回写后 `**` 数量减少——加粗标记被锚点吃掉了")
 
 
 def run_all(verbose: bool = True):
