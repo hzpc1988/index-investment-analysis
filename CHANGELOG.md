@@ -1,3 +1,84 @@
+## v38 —— 财务报表类型按「指数」取，不再按「市场」一刀切
+
+## v40 · 2026-10-18
+
+fsTableType 逐指数路由 + 发布票据自愈，修 CS创新药 等 353 只指数财务为 0
+
+改动文件：
+- `CHANGELOG.md`
+- `VERSION`
+- `cache/cn/000016/fs.parquet`
+- `cache/cn/000016/fundamental.parquet`
+- `cache/cn/000016/index.parquet`
+- `cache/cn/399997/fs.parquet`
+- `cache/cn/399997/fundamental.parquet`
+- `cache/cn/399997/index.parquet`
+- `cache/cn/931152/fs.parquet`
+- `cache/cn/931152/fundamental.parquet`
+- `cache/cn/931152/index.parquet`
+- `cache/fs/cn/000016.json`
+- `cache/fs/cn/000300.json`
+- `cache/fs/cn/399997.json`
+- `cache/fs/cn/931152.json`
+- `cache/fundamental/cn/000016.json`
+- `cache/fundamental/cn/000300.json`
+- `cache/fundamental/cn/399997.json`
+- `cache/fundamental/cn/931152.json`
+- `cache/index/cn/000016.json`
+- `cache/index/cn/000300.json`
+- `cache/index/cn/399997.json`
+- `cache/index/cn/931152.json`
+- `config.py`
+- `data_source.py`
+- `manifest.json`
+- `release.py`
+- `report.py`
+- `run.py`
+- `stats/test_stats.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
+**触发**：用户点名 `CS创新药`。跑出来「财务 0 季」，报告写「接口未返回任何财务数据（可能超出免费额度可回溯范围）」。
+
+### 病灶（实测，非推断）
+
+| 请求 | 返回 |
+|---|---|
+| `931152` → `/cn/index/fs/hybrid` | `data = []`（0 期） |
+| `931152` → `/cn/index/fs/non_financial` | **33 期**（2018-06-30 ~ 2026-06-30） |
+| `000300` → `/cn/index/fs/hybrid` | 42 期（正常） |
+
+真因是 `config.AreaRoute.fs_subtype` **按市场写死 `hybrid`**。而报表类型是**逐指数**属性：
+理杏仁指数清单本身就返回 `fsTableType`，cn 520 只里 **353 只不是 hybrid**
+（347 non_financial + 4 security + 2 bank）——等于三分之二的指数拿不到财务段。
+
+**更坏的是那句错话**：报告把「路由走错」写成「可能超出免费额度」，把读者直接引到额度问题上。
+
+### 修法
+
+1. `AreaRoute.fs_url_for(fs_table_type)`：按传入类型拼地址，`None` 才退回市场默认；
+2. `run.py` 把清单里的 `uinfo.fs_table_type` 传下去；
+3. `fetch_fs` 首选类型取空时枚举其余类型（顺序：清单标注的优先，其余按固定序），
+   只认**第一个有数的**，不做「哪个多取哪个」；
+4. 换了表就留话：`fs_route_note` 写明「标注为 X 时 0 期，改用 Y 取到 N 期」，进报告降级说明；
+   全部枚举仍空，才报失败，且写明「已枚举全部报表类型」；
+5. 报告「本次数据状态」新增一行「财务报表类型：non_financial（取自理杏仁指数清单的 fsTableType，逐指数不同）」。
+
+### 实测
+
+| 指数 | 修前 | 修后 |
+|---|---|---|
+| CS创新药 931152 | 财务 0 季（降级） | **33 季**，无降级 |
+| 沪深300 000300 | 89 季 | 89 季（不变） |
+| 上证50 000016 | 93 季 | 93 季（不变） |
+| 中证白酒 399997 | 50 季 | 50 季（不变） |
+
+回归 47 → 49 项（新增「报表类型逐指数」「枚举兜底且如实说明」两条）。
+
+---
+
 ## v37 —— 敲一个词就跑（去掉 zhisu 前缀）
 
 **用户原话**：「我不想输入 zhisu 这 5 个字母。」

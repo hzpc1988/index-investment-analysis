@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v37</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v40</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -85,7 +85,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 37</strong>（2026-10-18）</p>
+<p><strong>版本 40</strong>（2026-10-18）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -1714,15 +1714,21 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 </tr>
 <tr>
 <td><strong>E33</strong></td>
-<td><strong>fs 子类型路由</strong></td>
-<td><code>cn</code>/<code>hk</code> → <code>hybrid</code>；<code>us</code> → <code>non_financial</code>（<code>hybrid</code> 返回 no data）；<code>reportDate</code> 写入 <code>metricsList</code> 报 ValidationError</td>
-<td>2026-10-17 实测</td>
+<td><strong>fs 子类型路由（v38 修正）</strong></td>
+<td>~~<code>cn</code>/<code>hk</code> → <code>hybrid</code>；<code>us</code> → <code>non_financial</code>~~ <strong>错：子类型是逐指数属性，不是市场属性</strong>。必须取该指数在清单里的 <code>fsTableType</code>。按市场写死 <code>hybrid</code> 会让 cn 520 只里 <strong>353 只</strong>返回空。<code>reportDate</code> 写入 <code>metricsList</code> 报 ValidationError（此条仍有效）</td>
+<td>2026-10-18 复核</td>
+</tr>
+<tr>
+<td><strong>E33-b</strong></td>
+<td><strong>同市场两只指数走不同子类型</strong></td>
+<td>931152（CS创新药）<code>fs/hybrid</code> = <strong>0 期</strong> / <code>fs/non_financial</code> = <strong>33 期</strong>；000300（沪深300）<code>fs/hybrid</code> = <strong>89 期</strong> / <code>fs/non_financial</code> = <strong>0 期</strong>。两者同属 cn，路由必须按指数取</td>
+<td>2026-10-18 实测</td>
 </tr>
 <tr>
 <td><strong>E34</strong></td>
-<td><strong>fs 免费额度</strong></td>
-<td><code>cn/index/fs/hybrid</code> 仅可取近两年（2024-01 起），更早区间 <code>no data</code></td>
-<td>2026-10-17 实测</td>
+<td><strong>fs 取空时别急着归因额度</strong></td>
+<td>~~<code>cn/index/fs/hybrid</code> 仅可取近两年（2024-01 起）~~ <strong>该结论不可信</strong>：当时只拿 <code>hybrid</code> 试了一只非 hybrid 指数，把「子类型选错」误判成「额度不够」。v38 实测同一只指数换对子类型可回溯到 <strong>33 季（约 8 年）</strong>。结论：<strong>取空时必须先枚举子类型，全空才允许谈额度</strong>，且不得在报告里替用户断言额度边界</td>
+<td>2026-10-18 复核</td>
 </tr>
 <tr>
 <td><strong>E35</strong></td>
@@ -1739,7 +1745,7 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>37</em><em>（2026-10-18）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>40</em><em>（2026-10-18）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

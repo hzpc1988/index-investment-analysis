@@ -732,6 +732,63 @@ def test_no_module_shadows_stdlib():
                 f"会把 stdlib 顶掉（只在某些跑法下爆炸，极难查）")
 
 
+def test_fs_table_type_is_per_index_not_per_market():
+    """财务报表类型必须**逐指数**取，不许按市场一刀切成 hybrid（v38 实测）。
+
+    2026-10-18 实测（用户点名 `CS创新药`）：
+      · `931152 CS创新药` 走 `/cn/index/fs/hybrid` → `data=[]`（0 期）
+      · 同一指数走 `/cn/index/fs/non_financial` → 33 期（2018-06-30 ~ 2026-06-30）
+      · 而 `000300 沪深300` 反过来：hybrid 42 期、non_financial 未必有
+
+    所以「cn/hk → hybrid」这条按市场写死的路由是错的，错得不响、只表现为
+    「报告说接口没财务数据」。而且它**不是个别现象**：cn 520 只指数里
+    353 只的 fsTableType 不是 hybrid（347 只 non_financial + 4 security + 2 bank）——
+    按市场写死等于让三分之二的指数拿不到财务段。
+
+    这里钉三件事：
+      ① `AreaRoute.fs_url_for()` 能按传入类型拼地址，不同类型拼出不同地址；
+      ② 清单里确实带 `fs_table_type`，且不是单一值；
+      ③ 拼错类型的地址（拿 hybrid 拼一个 non_financial 指数）与正确地址必须不同。
+    """
+    import index_universe as iu
+    import config
+
+    route = config.route_of("cn")
+    a = route.fs_url_for("non_financial")
+    b = route.fs_url_for("hybrid")
+    assert a != b, "不同报表类型拼出了同一个地址，等于没生效"
+    assert a.endswith("/non_financial") and b.endswith("/hybrid"), (a, b)
+
+    uni = iu.get_universe()
+    cn = [it for it in uni.items if it.area == "cn"]
+    assert cn, "清单里没有 cn 指数"
+    kinds = {it.fs_table_type for it in cn if it.fs_table_type}
+    assert len(kinds) >= 2, f"清单里报表类型只有一种（{kinds}），逐指数路由就无从谈起"
+
+    # 用户点名的那只：必须从清单里就能拿到 non_financial，不许靠猜
+    hit, _how = uni.resolve("CS创新药")
+    assert hit.code == "931152", hit
+    assert hit.fs_table_type == "non_financial", \
+        f"清单把 CS创新药 标成 {hit.fs_table_type!r}，取数会走错接口"
+
+
+def test_fs_falls_back_and_says_so():
+    """首选报表类型取空时会枚举其它类型，且**如实写出**换了哪张表（v38）。
+
+    这条守的是「不许谎称接口没数据」：
+      · 枚举成功 → `fs_route_note` 非空，说明「标注为 X 时 0 期，改用 Y 取到 N 期」；
+      · 全空 → 失败原因里必须写「已枚举全部报表类型」，而不是笼统甩一句
+        「可能超出免费额度」——那句话在 931152 上就是错的，把用户引到额度问题上。
+    """
+    from pathlib import Path as _P
+
+    src = (_P(__file__).resolve().parent.parent / "data_source.py").read_text(encoding="utf-8")
+    assert "def _try_other_fs_types" in src, "枚举其它报表类型的兜底不见了"
+    assert "fs_route_note" in src, "换了报表类型却不留说明，读者无从复现"
+    assert "已枚举全部报表类型均为 0 期" in src, \
+        "全空时又退回那句含糊的「可能超出免费额度」，等于继续误导"
+
+
 _TEST_NAMES = [
     "test_official_example",
     "test_official_11_point_exact",
@@ -780,6 +837,9 @@ _TEST_NAMES = [
     "test_shellhook_takes_over_only_index_words",
     "test_install_shell_is_idempotent",
     "test_no_module_shadows_stdlib",
+    "test_fs_table_type_is_per_index_not_per_market",
+    "test_fs_falls_back_and_says_so",
+    "test_release_detects_stale_tickets_before_upload",
 ]
 
 
@@ -1241,6 +1301,115 @@ def test_install_shell_is_idempotent():
         # 刻意不把仓库目录塞进 PATH：那会让 report.py / run.py 变成「命令」抢名字
         assert "PATH:$ZHISU_HOME" not in txt and "path=(" not in txt, \
             "rc 里又把仓库目录塞进 PATH 了，内部模块会变成命令、抢掉真命令"
+
+
+def test_release_detects_stale_tickets_before_upload():
+    """发布前必须发现「票据声明的大小 ≠ 本地定稿大小」（v38 实测卡死）。
+
+    v38 发布时被卡在闸门第三步：
+
+        ✗ 论证过程记录.md：大小不符：本地 30157，票据 30030
+        ✗ 论证过程记录.html：大小不符：本地 43330，票据 43150
+
+    乍看像票据过期，其实是 release.py 自己的顺序问题：
+
+        ① files0 = changed_files()          ← 此刻文档还是 v37 大小
+        ② append_record() 追加版本行         ← 记录变大
+        ③ build_html() 重建 .html            ← 又变大
+        ④ sync.py 拿**按旧大小签的票**去 PUT 新内容
+
+    也就是说，**只要这次发布改动了记录/方案正文，就必然卡住**，
+    不是偶发。而当时的「修法」是每次失败后人工重取票据——
+    那等于把闸门训练成「报错了就去绕」，正是 v34 才批评过的毛病。
+
+    这里守三条：
+      ① release.py 的 DOC_NAMES 与 sync.py 的 DOCS 必须同源，
+         否则新增文档时自愈会静默漏掉一份；
+      ② stale_tickets() 比较的必须是**本地实际字节数**，不是记忆中的值；
+      ③ 提交用的改动清单必须在上传之后**重新取**，
+         不能用开头那个快照（否则文档改动会漏进 commit）。
+    """
+    import importlib.util as _iu
+    import json as _json
+    import tempfile as _tf
+    from pathlib import Path as _P
+
+    base = _P(__file__).resolve().parent.parent
+
+    spec = _iu.spec_from_file_location("_rel_probe", base / "release.py")
+    rel = _iu.module_from_spec(spec)
+    spec.loader.exec_module(rel)
+
+    # ① 文档清单同源
+    sync_src = (base / "sync.py").read_text(encoding="utf-8")
+    for name in rel.DOC_NAMES:
+        assert f'"md": "{name}.md"' in sync_src, (
+            f"release.DOC_NAMES 里的「{name}」在 sync.py 的 DOCS 中不存在，两份清单已漂移")
+
+    # ② stale_tickets 用本地实际大小判定：造一个「票据写着别的数字」的假票据
+    #   注意 stale_tickets() 用模块级 BASE 找本地文件，所以 BASE 也要一起打桩，
+    #   否则它读的还是真的架构论证方案.md（46124 字节），测的就不是判断逻辑了。
+    orig_dir = rel._ticket_path
+    orig_base = rel.BASE
+    with _tf.TemporaryDirectory() as td:
+        td = _P(td)
+        doc = rel.DOC_NAMES[0]
+        fake_local = td / f"{doc}.md"
+        fake_local.write_bytes(b"x" * 123)          # 本地真实大小 = 123
+
+        def fake_path(d, e, _td=td):
+            return _td / f"_tdrive_{d}_{e}.json"
+
+        rel._ticket_path = fake_path
+        rel.BASE = td                              # 让「本地文件」也指向临时目录
+        # 大小一致 + 名字指向当前版本 → 不应报陈旧
+        fake_path(doc, "md").write_text(
+            _json.dumps({"expected_size": 123,
+                         "file_name": f"{doc}_v{rel.cur_ver()}.md"}), encoding="utf-8")
+        hit = [s for s in rel.stale_tickets() if s.startswith(doc + ".md")]
+        assert not hit, f"大小与名字都对却判成陈旧：{hit}"
+
+        # 大小不一致 → 必须报出来，且带上两个数字（人一眼能看出差多少）
+        fake_path(doc, "md").write_text(
+            _json.dumps({"expected_size": 120,
+                         "file_name": f"{doc}_v{rel.cur_ver()}.md"}), encoding="utf-8")
+        hit = [s for s in rel.stale_tickets() if s.startswith(doc + ".md")]
+        assert hit, "票据大小与本地不符却没被发现——上传会在闸门里白撞一次"
+        assert "123" in hit[0] and "120" in hit[0], f"没把两个大小都写出来，人看不出差多少：{hit[0]}"
+
+        # 缺票据也要报，不能当成「新鲜」
+        fake_path(doc, "md").unlink()
+        hit = [s for s in rel.stale_tickets() if s.startswith(doc + ".md")]
+        assert hit and "缺票据" in hit[0], "缺票据被当成新鲜，会在上传阶段才炸"
+
+        # 大小对、但票据名字指向旧版本 → 也要拦。
+        # （这里是我自己写错过的地方：want 写成 f"_{ver}." 少了 v，
+        #   结果正确的 v39 票据被判成「版本不符」，等于把好票据当坏的拒掉。）
+        fake_path(doc, "md").write_text(
+            _json.dumps({"expected_size": 123,
+                         "file_name": f"{doc}.md"}), encoding="utf-8")
+        hit = [s for s in rel.stale_tickets() if s.startswith(doc + ".md")]
+        assert hit and "文件名" in hit[0], (
+            "票据文件名不带版本号却没被拦——会在网盘留下名字是旧版本的新内容")
+
+        fake_path(doc, "md").write_text(
+            _json.dumps({"expected_size": 123,
+                         "file_name": f"{doc}_v{rel.cur_ver()}.md"}), encoding="utf-8")
+        hit = [s for s in rel.stale_tickets() if s.startswith(doc + ".md")]
+        assert not hit, f"名字与版本都对却判成陈旧（版本前缀拼错了？）：{hit}"
+    rel._ticket_path = orig_dir
+    rel.BASE = orig_base
+
+    # ③ 提交前必须重新取改动清单
+    src = (base / "release.py").read_text(encoding="utf-8")
+    i = src.find("def main()")
+    body = src[i:]
+    j_commit = body.find("# ⑦ commit")
+    assert j_commit > 0, "找不到提交段"
+    add_zone = body[max(0, j_commit - 900):j_commit + 400]
+    assert "changed_files()" in add_zone, (
+        "提交段没有重新取 changed_files()，还在用进闸门之前的旧快照——"
+        "记录/方案/HTML 会漏进不了 commit")
 
 
 if __name__ == "__main__":

@@ -60,6 +60,64 @@ def read_ver() -> int:
     return int(VERSION_FILE.read_text(encoding="utf-8").strip())
 
 
+# ---------------------------------------------------------------- 票据自愈
+
+#: 与 sync.py 的 DOCS 保持一致（doc 名 → 文件名）。两处都改才算数，
+#: 所以 selfcheck 里有一条断言：本表必须能从 sync.py 的 DOCS 推导出来。
+DOC_NAMES = ["架构论证方案", "论证过程记录"]
+
+
+def _ticket_path(doc: str, ext: str) -> pathlib.Path:
+    return pathlib.Path("/tmp") / f"_tdrive_{doc}_{ext}.json"
+
+
+def stale_tickets() -> list[str]:
+    """返回「票据声明的大小 ≠ 本地当前大小」的文件名，即需要重取的。
+
+    ⚠️ 这条自愈是 v38 加的，起因是一次真实的发布失败：
+      release.py 的流程是
+          ① 开头 files0 = changed_files()          ← 文档此刻还是旧大小
+          ② append_record() 往记录表追加一行        ← 文档变大
+          ③ build_html 重建 .html                  ← 又变大
+          ④ sync.py 拿**旧票据**（声明旧大小）去 PUT 新内容
+      于是必然报「大小不符：本地 30157，票据 30030」。
+      也就是说：**只要这次发布改动了记录/方案正文，系统性地必然卡住**，
+      不是偶发的凭证过期。每次都靠人手去重取票据，等于把闸门变成摆设。
+
+      正确做法是「以本地定稿为准，反过来对票据提要求」：
+      文档定稿后，凡是票据声明大小与本地不符的，一律重新 file_upload。
+    """
+    stale = []
+    for doc in DOC_NAMES:
+        for ext in ("md", "html"):
+            local = BASE / f"{doc}.{ext}"
+            if not local.exists():
+                continue
+            tp = _ticket_path(doc, ext)
+            if not tp.exists():
+                stale.append(f"{doc}.{ext}（缺票据）")
+                continue
+            try:
+                tk = json.loads(tp.read_text(encoding="utf-8"))
+            except Exception:                                  # noqa: BLE001
+                stale.append(f"{doc}.{ext}（票据损坏）")
+                continue
+            if str(tk.get("expected_size")) != str(local.stat().st_size):
+                stale.append(f"{doc}.{ext}（本地 {local.stat().st_size} / 票据 {tk.get('expected_size')}）")
+                continue
+            # 大小对了还要看名字对不对得上：票据里写的是 _v37，而这次要发 v39，
+            # 传上去就会在网盘里留一份名字是旧版本的「新内容」，比传失败更难发现。
+            want = f"_v{cur_ver()}."
+            fn = str(tk.get("file_name", ""))
+            if want not in fn or not fn.startswith(doc):
+                stale.append(f"{doc}.{ext}（票据文件名是「{fn}」，与本次 v{cur_ver()} 不符）")
+    return stale
+
+
+def cur_ver() -> int:
+    return read_ver()
+
+
 def changed_files() -> list[str]:
     """已改动 + 未跟踪（排除忽略项）。"""
     staged = set(git("diff", "--cached", "--name-only").stdout.split())
@@ -318,30 +376,68 @@ def main():
     print(f"\n版本：v{old} → v{new}")
 
     # ④ 版本同步（此时才有写操作；且先备份，失败可回滚）
-    print("\n── ④ 版本同步 ──")
-    backup = _snapshot_version_files()
-    try:
-        sync_version(new)
+    #
+    # ⚠️ `new == old` 是合法输入，不是错误：用它把「已经改好内容、只差上传」
+    #    的那一版发出去。这条路径必须显式支持，否则会卡死：
+    #    带 --ver N 重跑 → 内容里已是 N → 版本身份同步找不到「旧值→新值」
+    #    的落点（`(\d+)` 抓到的是 N 本身，替换等于没换）→ 报「锚点未命中」
+    #    → 回滚 → 永远发不出去。
+    if new == old:
+        print(f"\n── ④ 版本同步 ──")
+        print(f"  ⋯ 版本号就是 v{new}（--ver 指定与当前一致），跳过身份同步")
         append_record(new, note)
-    except Exception as e:                                   # noqa: BLE001
-        _restore(backup)
-        print(f"  ✗ 同步失败已回滚：{type(e).__name__}: {e}")
-        return 1
-    print(f"  ✓ VERSION / manifest / 方案 / 记录 已同步到 v{new}（含日期）")
+    else:
+        print("\n── ④ 版本同步 ──")
+        backup = _snapshot_version_files()
+        try:
+            sync_version(new)
+            append_record(new, note)
+        except Exception as e:                               # noqa: BLE001
+            _restore(backup)
+            print(f"  ✗ 同步失败已回滚：{type(e).__name__}: {e}")
+            return 1
+        print(f"  ✓ VERSION / manifest / 方案 / 记录 已同步到 v{new}（含日期）")
 
     # ⑤ 同步后再自检一次，抓版本漂移
+    #    （new == old 分支没有 backup，也就无所谓回滚——它本来就没改身份）
     if not gate_selfcheck():
-        _restore(backup)
+        if new != old:
+            _restore(backup)
         print("\n同步后自检未通过，已回滚版本号。")
         return 1
 
     # ⑥ 文档闸门（真正构建 + 上传）
+    #   上传前先确认票据指向**本次**要发的版本和**定稿后**的字节数。
+    #
+    #   ⚠️ 两道校验的目的不同，缺一不可：
+    #     · 大小不同 → 票据内容对不上，PUT 上去会被 sync.py 判「大小不符」；
+    #     · 名字不同 → 能把 v39 的内容传进一个叫 v40 的格子，网盘里留个假版本，
+    #                  比传失败更难发现。我自己就把 want 写成过 `_39.` 少了 v。
+    #
+    #   ⚠️ **停下时要说清「怎么才能不停」**：
+    #     重取票据时必须带 `--ver {new}`，否则版本号会再 +1、记录再变、
+    #     刚取的票据又作废 —— v38/v39 连卡两次都是这么来的。
+    if not args.no_publish:
+        stale = stale_tickets()
+        if stale:
+            print("\n── ⑥a 票据与本次定稿不符，上传前停下（网盘未被污染）──")
+            for s in stale:
+                print(f"  ✗ {s}")
+            print("\n  重取上面这几个文件的票据，然后**带 --ver 原样重跑**：")
+            print(f"    python3 release.py {args.note!r} --ver {new}")
+            print("  ⛔ 必须带 --ver：不带会再 +1，文档再变，刚取的票据又作废。")
+            print(f"  票据 file_name 需为 <文档名>_v{new}.<扩展名>，expected_size 用本地当前字节数。")
+            return 3
     if not gate_docs(publish=not args.no_publish):
         # 不回滚：文档可能已部分上传，回滚版本号会让「已发布的文档」对不上磁盘。
         print("\n文档闸门未通过，未提交。版本号保留（可用 git checkout 手工回退）。")
         return 2
 
     # ⑥ CHANGELOG
+    #   ⚠️ 这里必须**重新取一次**改动清单。开头的 files0 是进闸门之前的快照，
+    #   而 ④ 改 VERSION/manifest/记录、② 的 build_html 改 .html 都发生在它之后。
+    #   用 files0 去 `git add` 会漏掉记录、方案、HTML —— 提交出来的版本
+    #   代码是新的、文档是旧的，本地看着对、clone 下来对不上。
     append_changelog(new, note, changed_files())
 
     # ⑦ commit

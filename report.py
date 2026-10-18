@@ -180,6 +180,8 @@ class ReportData:
 
     # 段 1
     data_through: dt.date | None = None
+    #: 财务实际用的报表类型（non_financial / hybrid …）。报告写明，便于读者复现取数。
+    fs_table_type: str = ""
     token_status: dict[str, Any] = field(default_factory=dict)
     degraded_note: str = ""
     missing_sections: list[tuple[str, str]] = field(default_factory=list)
@@ -269,6 +271,10 @@ def render_declarations(d: ReportData) -> str:
     status.append(f"token：{tok}")
     if d.backend:
         status.append(f"缓存后端：{esc(d.backend)}")
+    if d.fs_table_type:
+        # 读者要能照着复现。「报表现金流类型」决定去哪个接口取数，写出来才算交代清楚。
+        status.append(f"财务报表类型：<b>{esc(d.fs_table_type)}</b>"
+                      f"（取自理杏仁指数清单的 fsTableType，逐指数不同）")
     if d.degraded_note:
         status.append(f"<span class='errtext'>{esc(d.degraded_note)}</span>")
 

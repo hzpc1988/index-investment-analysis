@@ -1,0 +1,1 @@
+{"saved": "2026-10-18T23:21:34.440485", "data": [{"stockCode": "000016", "fsTableType": "hybrid", "source": "csi", "areaCode": "cn", "market": "a", "name": "上证50", "launchDate": "2004-01-02T00:00:00+08:00", "series": "size", "currency": "CNY", "rebalancingFrequency": "semi-annually", "calculationMethod": "grading_weighted"}]}

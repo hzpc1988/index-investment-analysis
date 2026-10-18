@@ -306,6 +306,9 @@ def run(
     funds_missing: list[str] = []
     funds_fields: list[str] = []
     data_through: dt.date | None = None
+    #: 财务实际用的报表类型（报告「数据状态」要写明，便于读者复现）
+    fs_table_type = (uinfo.fs_table_type or route.fs_subtype)
+    fs_route_note = ""
     token_status = config.token_status()
 
     if synthetic:
@@ -341,13 +344,23 @@ def run(
             print(f"  ⚠️ 日频降级：{r1.reason}", file=sys.stderr)
 
         print("③ 取财务…")
-        # 财务可回溯范围远小于行情，单独用较短的起点试，失败不影响主流程
-        r2 = ds.fetch_fs(code, dt.date(2000, 1, 1), e)
+        # 财务可回溯范围远小于行情，单独用较短的起点试，失败不影响主流程。
+        # 报表类型取**这个指数自己的**（`fs_table_type`，来自理杏仁指数清单）：
+        #   按市场硬编码 hybrid 是错的 —— 931152 CS创新药 是 non_financial，
+        #   走 hybrid 返回空数组，报告就会谎称「接口没数据」。v38 实测修正。
+        r2 = ds.fetch_fs(code, dt.date(2000, 1, 1), e,
+                         fs_table_type=uinfo.fs_table_type or None)
         if r2.ok:
             fin, fin_stats = r2.fin, r2.fin_stats
+            fs_table_type = r2.fs_table_type
+            fs_route_note = r2.fs_route_note
+            if fs_route_note:
+                # 不是降级，但读者必须知道「换了张表才拿到数」
+                degraded.append(("财务报表类型", fs_route_note))
             if r2.degraded:
                 degraded.append(("财务数据", r2.reason))
         else:
+            fs_table_type = uinfo.fs_table_type or route.fs_subtype
             degraded.append(("财务数据", r2.reason))
 
         print("④ 取元数据/跟踪基金…")
@@ -496,6 +509,7 @@ def run(
         latest_date=daily[-1].date,
         latest_pct=latest_pct, latest_zone=latest_zone,
         data_through=data_through, token_status=token_status,
+        fs_table_type=fs_table_type,
         degraded_note=("；".join(f"{k}：{v}" for k, v in degraded)
                        if degraded else ""),
         missing_sections=list(degraded),

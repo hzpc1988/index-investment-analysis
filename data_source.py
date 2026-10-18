@@ -93,6 +93,10 @@ class FetchResult:
     fields_present: list[str] = field(default_factory=list)
     #: 方案要求、但接口根本没返回的字段 → 报告要写「接口无此字段」而非「—」
     missing_fields: list[str] = field(default_factory=list)
+    #: 财务实际用的报表类型（non_financial / hybrid / …）。报告「数据状态」要写。
+    fs_table_type: str = ""
+    #: 报表类型被枚举/纠正时的说明。空 = 首选类型直接取到了，无话可说。
+    fs_route_note: str = ""
 
     def fail(self, reason: str) -> "FetchResult":
         self.ok = False
@@ -396,10 +400,17 @@ class DataSource:
         *,
         area: str | None = None,
         metrics: Sequence[str] | None = None,
+        fs_table_type: str | None = None,
     ) -> FetchResult:
         """取季频财务（§3.6 / E33 / Q9）。
 
-        子类型按区域路由：cn/hk → hybrid；us → non_financial（hybrid 对美股返回 no data）。
+        子类型**按指数自己的报表类型**路由（v38 修正）：`931152 CS创新药` 是
+        `non_financial`，走 `hybrid` 会拿到空数组；`000300` 反过来。类型由
+        调用方从指数清单（`fs_table_type`）传入，识别不出时才退回市场默认值
+        （cn/hk → hybrid；us → non_financial）。
+
+        这一点写进报告：若首选的报表类型取空、而**其它类型有数**，说明路由可能
+        选错，报告里会明写「已枚举报表类型，实际用的是 X」，不再谎称「接口没有」。
         """
         route = config.route_of(area) if area else config.route_of_code(code)
         res = FetchResult()
@@ -416,7 +427,7 @@ class DataSource:
                 "metricsList": use_metrics,
             }
             try:
-                obj = _request_with_retry(route.fs_url, body)
+                obj = _request_with_retry(route.fs_url_for(fs_table_type), body)
                 self.calls += 1
             except _NoData:
                 res.chunks.append((cs.isoformat(), ce.isoformat(), 0))
@@ -433,7 +444,22 @@ class DataSource:
             res.chunks.append((cs.isoformat(), ce.isoformat(), len(got)))
 
         if not rows:
-            return res.fail("接口未返回任何财务数据（可能超出免费额度可回溯范围）")
+            # 首选报表类型取空了。不要再武断地写「超出免费额度」——
+            # v38 实测：931152 走 hybrid 是空，走 non_financial 有 33 期，
+            # 真实原因是**报表类型路由错**，不是额度。这里枚举一次，把真相写进报告。
+            alt, alt_type = self._try_other_fs_types(route, code, start, end,
+                                                     use_metrics, fs_table_type)
+            if alt is not None:
+                rows = alt
+                res.fs_table_type = alt_type
+                res.fs_route_note = (
+                    f"报表类型已枚举：清单标注为「{fs_table_type or route.fs_subtype}」时返回 0 期，"
+                    f"改用「{alt_type}」取到 {len(alt)} 期。")
+            else:
+                res.fs_table_type = fs_table_type or route.fs_subtype
+                return res.fail(
+                    f"接口未返回任何财务数据（已枚举全部报表类型均为 0 期，"
+                    f"类型={fs_table_type or route.fs_subtype}）")
 
         res.fin, res.fin_stats = normalize_fin(
             rows, code=code, allow_us_fallback=not route.has_parent_equity)
@@ -447,6 +473,48 @@ class DataSource:
             _write_cache("fs", route.area, code,
                          {"saved": dt.datetime.now().isoformat(), "data": rows})
         return res
+
+    def _try_other_fs_types(self, route, code: str, start: dt.date, end: dt.date,
+                            metrics: Sequence[str], preferred: str | None
+                            ) -> tuple[list[dict] | None, str]:
+        """首选报表类型取空时，按顺序枚举其余类型，返回第一份有数的 `(rows, 类型)`。
+
+        枚举顺序有讲究：**先清单标注的那个**（若调用方没传就先用市场默认），
+        再其余。不做「哪个多取哪个」——只认第一个有数的，避免在多个类型都能返回
+        数据时挑肥拣瘦、把口径搅乱。
+
+        全部为 0 期才返回 `(None, "")`，由调用方如实报「接口没有」。
+        """
+        order = ["non_financial", "hybrid", "bank", "security", "insurance",
+                 "other_financial", "reit"]
+        first = (preferred or route.fs_subtype or "").strip()
+        if first in order:
+            order.remove(first)
+            order.insert(0, first)
+        total = 0
+        for sub in order:
+            got: list[dict] = []
+            for cs, ce in split_by_years(start, end):
+                body = {
+                    "token": self._tok(),
+                    "stockCodes": [code],
+                    "startDate": cs.isoformat(),
+                    "endDate": ce.isoformat(),
+                    "metricsList": list(metrics),
+                }
+                try:
+                    obj = _request_with_retry(route.fs_url_for(sub), body)
+                    self.calls += 1
+                except Exception:                      # noqa: BLE001
+                    continue                           # 某类型不支持就跳过，不是错误
+                data = obj.get("data") or []
+                if isinstance(data, dict):
+                    data = [data]
+                got.extend(data)
+            total += 1
+            if got:
+                return got, sub
+        return None, ""
 
     # ---------------------------------------------------------- 元数据
 

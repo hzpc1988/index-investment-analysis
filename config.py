@@ -135,6 +135,23 @@ class AreaRoute:
     def tracking_fund_url(self) -> str:
         return f"{BASE_URL}/api/{self.prefix}/index/tracking-fund"
 
+    def fs_url_for(self, fs_table_type: str | None = None) -> str:
+        """按**指数自己的**报表类型拼财务接口地址（v38 修正）。
+
+        ⚠️ 为什么不能只按市场硬编码 `fs_subtype`：
+           §五 的路由表原写「cn/hk → hybrid」，实测（2026-10-18）**错**。
+           `CS创新药`(931152) 是 `non_financial` 指数，走 `/fs/hybrid` 返回
+           `data=[]`；走 `/fs/non_financial` 正常返回 33 期。
+           而 `沪深300`(000300) 反过来：`hybrid` 有 42 期、`non_financial` 未必。
+           → **报表类型是逐指数的属性，不是市场的属性。**
+           指数的 `fsTableType` 就在清单接口里（`index_universe` 的 `fs_table_type`），
+           取数层把它传进来即可，不需要任何猜测。
+
+        传 `None` 时退回该市场的默认值（历史行为），仅供未解析到清单的场合兜底。
+        """
+        sub = (fs_table_type or self.fs_subtype or "").strip()
+        return f"{BASE_URL}/api/{self.prefix}/index/fs/{sub}"
+
     @property
     def fin_metrics(self) -> tuple[str, ...]:
         return FIN_METRICS if self.has_parent_equity else FIN_METRICS_US
