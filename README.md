@@ -1,0 +1,73 @@
+# 指数投资分析技能 · 架构方案与代码库
+
+本仓库是**唯一权威源（Single Source of Truth）**。任何对话、任何终端拿到的都必须是这一份。
+唯一真源 = Gitee 远程仓库 `main` 分支（公开，可匿名 HTTPS 拉取）。
+
+## 一句话说清
+
+| 动作 | 命令 | 是否需要凭证 |
+|---|---|---|
+| 换终端/换对话首次就绪 | `python3 bootstrap.py` | ❌ 不需要（仓库公开） |
+| 每次新对话开头 | `python3 preflight.py` | ❌ |
+| 跑分析 | `python3 analyze.py 沪深300` | 需要 `LIXINGER_TOKEN` |
+| 改完方案/代码发布 | `python3 release.py "说明"` | ✅ 需要写权限（token） |
+
+## 目录结构
+
+```
+index-investment-analysis/
+├── VERSION                  # 版本号唯一真源（纯整数一行）
+├── manifest.json            # 自描述：版本/入口/8 条不变量/未完成项
+├── 架构论证方案.md / .html    # 口径权威源（唯一的"方案"）
+├── 论证过程记录.md / .html    # 演进过程、被推翻的结论、答疑
+├── CHANGELOG.md             # release.py 自动追加
+│
+├── analyze.py               # 分析入口（当前占位，P0 未实现）
+├── engine/                   # 统计层（纯函数，可单测）
+│   ├── percentile.py        #   分位 + 五档分区
+│   └── test_stats.py        #   6 条回归
+│
+├── release.py               # 唯一发布入口（升版→校验→网盘→CHANGELOG→commit→push）
+├── precommit_check.py       # 提交前强制校验（hook 核心）
+├── githooks/                # pre-commit / pre-push（随仓库跟踪）
+├── install_hooks.py         # hook 一键部署（core.hooksPath）
+├── bootstrap.py             # 新终端一键初始化（零凭证）
+├── preflight.py             # 任务启动自检（A–F 六项三态）
+├── selfcheck.py             # 代码自检（无网络无票据）
+├── sync.py                  # 方案文档发布闸门（上传网盘 + 核对 size）
+├── gsync.py                 # 轻量 git 助手（status/handoff/pull）
+└── 复核证据/                 # 口径实测脚本（E1–E36 的来源）
+```
+
+## 三道拦截，堵死"改了 A 漏了 B"
+
+1. **`release.py` 自身闸门**：自检不过 / 文档闸门不过 → 不提交
+2. **`precommit_check.py`**（经 `githooks/pre-commit`、`pre-push`）：
+   **内容文件有改动但 `VERSION` 没升 → 拒绝提交**。
+   内容清单用 `git ls-files` 动态判定，**不手写名单**（手写必漏，这是历史教训）。
+3. **`install_hooks.py`**：`core.hooksPath` 指向仓库内 `githooks/`，换终端不失效。
+
+已验证：手工 `git commit` 不带升版 → 被拦，HEAD 不动。
+
+## 能力边界（不夸大的部分）
+
+| 说法 | 真假 |
+|---|---|
+| 任何终端 `bootstrap.py` 一次即就绪 | ✅ 真（公开仓库零凭证） |
+| 内容改动不升版提交不上去 | ✅ 真（hook 物理拦截） |
+| 改了文件就自动飘到远端 | ❌ 假：**无文件监听、无 CI runner**，必须敲 `release.py` |
+| Gitee 变更能反向驱动本环境 | ❌ 假：只能 `bootstrap.py --pull-only` 主动拉 |
+| 现在输入指数名就能出报告 | ❌ 假：`analyze.py` 是占位，`preflight.py` 会报 ❌ |
+
+> 能保证的是「坏东西进不了仓库/网盘」，不能保证「无人值守自动发生」。
+
+## 口径纪律
+
+- 所有口径只认 `架构论证方案.md`；**代码与它冲突时改代码**。
+- 改方案 = 口径变更，必须走 `release.py` 升版 + 更新记录。
+- `selfcheck.py` 检查 **VERSION / manifest / 方案正文 / 记录** 四方一致，不一致即失败。
+
+## 版本号
+
+唯一权威源：`VERSION`（根目录，纯整数）。
+`release.py` 负责同步到 manifest、方案第 3 行、尾注、记录版本表；`selfcheck.py` 负责验收。
