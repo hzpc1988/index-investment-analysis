@@ -44,7 +44,13 @@ from contracts import FinPoint, visible_as_of
 #: §3.5.1：残差报警阈值
 RESIDUAL_ALERT = 0.02
 
-#: Q27：除数项十年参考值（实测 −58.04%，用于报告交叉核对提示）
+#: Q27：除数项十年参考值 **−58.04%，单位是 Δln（对数），不是百分数**。
+#: 换算成百分数约为 −44.12%。这个区别被金融工程复核误读过一次：
+#: 他拿 −0.580 去和"−58%"对，以为符号写反，实际方案是对数口径。
+#: 三条独立路径都落在 −0.580：
+#:   Δln(cp) − [Δln(PE)+Δln(E)] = −0.580239
+#:   Δln(cp) − Δln(mc)          = −0.581922
+#:   Δln(cp) − Δln(mc) 的百分数形式 = −44.12%
 DIVISOR_REFERENCE_10Y = -0.5804
 
 
@@ -179,7 +185,7 @@ def attribute_one(
     if mc0 and mc1 and mc0 > 0 and mc1 > 0:
         dmc = math.log(mc1 / mc0)
         out.divisor_term = dcp - dmc
-        out.divisor_note = "除数项 = Δln(cp) − Δln(mc)，指数调样/增发/除权效应，单列不并入基本面"
+        out.divisor_note = ("除数项 = Δln(cp) − Δln(mc)。注意该差额**不止**指数调样：还含除息（点位跳空、市值不变）、增发配股、股本变动。单列不并入基本面；命名争议见论证过程记录 R1")
     else:
         out.divisor_note = "无 mc 数据，除数项不可算（须在报告标注缺口，不得并入基本面项）"
 
@@ -363,14 +369,40 @@ def _average_sets(items: Sequence[AttributionSet], *, zone: str, quarters: int
 
 
 # ---------------------------------------------------------------- 自检
+#
+# ⚠️ 这里有一个**很容易自我欺骗**的地方，v27 犯了：
+#
+#   把 `residual = dcp − dm − (dcp − dm)` 拿去自检，结果永远恒等于 0。
+#   统计审计实测：把 PB 故意换成 +400% 的错误值，残差仍精确为 0，
+#   `|ε| > 2%` 的报警**永远不可能触发**。更糟的是 `_average_sets` 取均值后，
+#   单笔 5% 的残差被稀释成 1%，连边界都碰不到。
+#
+#   之所以如此：第二项是**用第一项定义出来的**（隐含基本面 E ≡ cp/倍数），
+#   闭合是恒等式，不是校验。它只能抓浮点误差，抓不到任何真错。
+#
+# 因此自检拆成两条，各管各的：
+#
+#   ① `closure_check()`  —— 恒等式闭合。**只抓浮点与 None 顶替**，并如实说明
+#      它抓不到口径错误。不允许把"残差=0"说成"模型很准"。
+#   ② `consistency_check()` —— **有诊断力的那条**。拿账本财务（np/equity/revenue）
+#      独立复算 Δln(基本面)，与隐含 Δln(基本面) 比。两者之差 = 除数项 + 口径偏差，
+#      量级本该与除数项同阶（十年 −58% 那个量级）。差得离谱就说明字段映射错了、
+#      可见性取错了、或财务数据本身有问题。
+#
+# ②才有校验价值，因为它用的输入与恒等式无关。方案 §3.5.3 那条
+# 「成分股净利润十年 +116%、估值 +10%、点位只 +33%」正是靠这条对照得出的。
 
-def self_check(rows: Sequence[AttributionRow]) -> list[str]:
-    """残差自检（§3.5.1 / Q32）：|ε| > 2% 报警。
 
-    注意：残差在数学上必然为 0，报警只可能来自
-      · 浮点累积误差（可忽略，量级 1e-16）
-      · 数据缺失导致某项用 None 顶替
-      · 口径被改（例如有人把左端换成 mc）
+def closure_check(rows: Sequence[AttributionRow]) -> list[str]:
+    """恒等式闭合检查（§3.5.1 / Q32）。
+
+    残差在数学上必然为 0。本函数只能抓：
+      · 浮点累积误差（量级 1e-16，正常不会报）
+      · 某项被 None 顶替导致的 NaN 传播
+      · 有人真的改坏了 `dln_fundamental = dcp − dm` 这个定义式
+
+    **抓不到**：字段映射错、可见性取错、财务数据本身错。
+    那些由 `consistency_check()` 负责。
     """
     alerts: list[str] = []
     for r in rows:
@@ -379,11 +411,61 @@ def self_check(rows: Sequence[AttributionRow]) -> list[str]:
         if abs(r.residual) > RESIDUAL_ALERT:
             alerts.append(
                 f"[{r.suite}/{r.zone}/{r.quarters}季] 残差 {r.residual * 100:+.4f}pct "
-                f"超过 {RESIDUAL_ALERT * 100:.0f}% 阈值 —— 数据或口径有问题")
+                f"超过 {RESIDUAL_ALERT * 100:.0f}% 阈值 —— 恒等式未闭合，"
+                f"只可能是浮点异常或某项被 None 顶替")
+    return alerts
+
+
+#: ②的报警阈值：隐含与账本的差距超过此值即认为口径可疑。
+#: 为什么放到 40%：除数项本身就是几十个百分点量级（十年 −58%），
+#: 差距在这一量级属正常；超过它就不是除数项能解释的了。
+CONSISTENCY_ALERT = 0.40
+
+
+def consistency_check(checks: Sequence["FundamentalCrossCheck"]
+                      ) -> list[str]:
+    """**有诊断力的自检**：账本口径 vs 隐含口径。
+
+    两者之差 = 除数项 + 口径偏差。判据：
+      · `gap` 为 None  → 账本不可算（财务缺失或负基数），提示而非报警
+      · `|gap| > 40%` → 报警，说明字段映射/可见性/数据有问题
+    """
+    alerts: list[str] = []
+    for c in checks:
+        if c.gap is None:
+            if c.book is None:
+                alerts.append(
+                    f"[{c.suite}] 账本口径不可算（财务缺失或负基数），"
+                    f"无法交叉核对隐含基本面 —— 该格归因仅报隐含值，须标注")
+            continue
+        if abs(c.gap) > CONSISTENCY_ALERT:
+            alerts.append(
+                f"[{c.suite}] 隐含 {c.implied * 100:+.2f}pct 与账本 {c.book * 100:+.2f}pct "
+                f"相差 {c.gap * 100:+.2f}pct，超过 {CONSISTENCY_ALERT * 100:.0f}pct —— "
+                f"字段映射 / 可见性 / 财务数据可疑")
+    return alerts
+
+
+def self_check(rows: Sequence[AttributionRow],
+               checks: Sequence["FundamentalCrossCheck"] | None = None) -> list[str]:
+    """兼容旧调用：闭合检查 + （若给了账本对照）一致性检查。
+
+    新代码请直接调用 `closure_check()` 与 `consistency_check()`，
+    名字上就能看出两者在查什么。
+    """
+    alerts = closure_check(rows)
+    if checks:
+        alerts.extend(consistency_check(checks))
     return alerts
 
 
 def closure_note() -> str:
-    """Q32 强制标注：残差闭合是数学恒等，不是经验发现。"""
+    """Q32 强制标注：残差闭合是数学恒等，不是经验发现。
+
+    同时把 v27 的教训写进报告——**这一行是给读者防欺骗用的**，
+    删掉它会让「残差 0」重新变成一句听起来很厉害但毫无信息量的话。
+    """
     return ("归因残差 ≈ 0 属**数学闭合**（第二项由点位除以倍数定义而得），"
-            "非经验发现，不得作为「模型很准」的证据。")
+            "非经验发现，不得作为「模型很准」的证据；"
+            "它只能抓浮点误差，抓不到字段映射或数据错误——"
+            "真正的校验是「隐含基本面 vs 账本基本面」对照列。")

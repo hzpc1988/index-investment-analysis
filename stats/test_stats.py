@@ -290,6 +290,291 @@ def test_entry_guard():
 
 # ---------------------------------------------------------------- 运行器
 
+# ---------------------------------------------------------------- v27 三处硬伤回归
+#
+# 这三条是统计审计专家实测出来的真 bug，各配一个测试锁死，
+# 防止后续重构又把它们放回去。三个 bug 的共同特征：
+# **都能跑出数字，数字看着也"像"，但会计/统计上不成立。**
+
+def test_simple_return_never_below_minus_one():
+    """v27 硬伤 ①：对数收益冒充「收益率」，亏损率跌破 −100%。
+
+    实测 180 格里 87 格出现 −212%、−155% 这类亏损率——会计上不可能。
+    根因：`ret_price = Δln(cp)` 值域 (−∞,+∞)，被直接 ×100 当百分比显示。
+    修法：用户 5 指标一律用 `Trade.simple_price = cp1/cp0 − 1`。
+    """
+    import datetime as dt
+    from stats.stats_hold import Trade, summarize
+
+    d = dt.date(2020, 1, 1)
+    # 点位从 100 跌到 12：对数收益 = ln(0.12) = −2.12（会被显示成 −212%）
+    t_heavy = Trade(signal_date=d, buy_date=d, exit_date=d, quarters=1,
+                    ret_price=math.log(0.12), buy_cp=100.0, exit_cp=12.0, zone="低区")
+    assert abs(t_heavy.ret_price - (-2.1203)) < 1e-3, "对数收益确为 −2.12"
+    assert abs(t_heavy.simple_price - (-0.88)) < 1e-12, "简单收益必须是 −88%"
+
+    blk = summarize([t_heavy], holding_days=1, bootstrap_rounds=10)
+    assert blk.loss_rate_mean is not None
+    assert blk.loss_rate_mean > -1.0, (
+        f"败时亏损率 {blk.loss_rate_mean:.4f} 跌破 −100%，"
+        "说明 summarize 又用回对数收益了")
+    assert abs(blk.loss_rate_mean - (-0.88)) < 1e-12
+
+    # 顺带锁死：胜时收益率也不能是「对数收益 +181%」那种
+    t_up = Trade(signal_date=d, buy_date=d, exit_date=d, quarters=1,
+                 ret_price=math.log(2.5), buy_cp=100.0, exit_cp=250.0, zone="低区")
+    b2 = summarize([t_up], holding_days=1, bootstrap_rounds=10)
+    assert abs(b2.win_ret_mean - 1.5) < 1e-12, "涨到 2.5 倍即 +150%"
+
+
+def test_holding_steps_uses_trading_days():
+    """v27 硬伤 ②：块长用自然日、切片按交易日，有效 N 被低估约 25%。
+
+    1 季 ≈ 92 自然日 ≈ 60~67 交易日。块长取 92 意味着每块跨 1.37 个持有期，
+    块内重叠没切干净；`n/H` 分母被放大 → 有效 N 偏小 → CI 偏宽。
+    实测：低区 1 季有效 N 从 24 掉到 18。
+    """
+    import datetime as dt
+    from stats.calendar import TradingCalendar
+    from stats.stats_hold import Trade, implicit_holding_steps
+
+    # 构造一个只有工作日的交易日历（一年约 250 个交易日）
+    days = [dt.date(2020, 1, 1) + dt.timedelta(days=k) for k in range(900)]
+    trading = [x for x in days if x.weekday() < 5]
+    cal = TradingCalendar(trading)      # 构造参数是「一串交易日」，与其他字段无关
+
+    d0 = trading[0]
+    d1 = trading[65]          # 约 3 个自然月、65 个交易日后
+    t = Trade(signal_date=d0, buy_date=d0, exit_date=d1, quarters=1,
+              ret_price=0.0, buy_cp=1.0, exit_cp=1.0, zone="低区")
+
+    natural = (d1 - d0).days
+    steps_cal = implicit_holding_steps([t], cal)
+    steps_est = implicit_holding_steps([t], None)   # 无日历按 242.95 折算
+
+    # `trading_days_between` 是**闭区间** [买入日, 退出日]，
+    # 所以 d0 → trading[65] 数出 66 个点。这不影响块长含义：
+    # 块长要的是「一笔持有期覆盖多少个相邻样本」，闭区间计数正是对的。
+    assert steps_cal == 66, f"闭区间应数出 66 个交易日，实得 {steps_cal}"
+    assert steps_est < natural, (
+        f"无日历时也必须折成交易日：{steps_est} 应 < 自然日 {natural}")
+    assert abs(steps_est - 66) <= 6, (
+        f"自然日折算结果 {steps_est} 应接近真实交易日 66")
+    # 关键断言：绝不能直接返回自然日
+    assert steps_cal != natural, "交易日步数不能等于自然日天数"
+
+
+def test_residual_self_check_cannot_be_faked_as_pass():
+    """v27 硬伤 ③：残差恒为 0，`|ε|>2%` 报警永远不可能触发。
+
+    实测：把 PB 换成 +400% 的错误值，`residual` 仍精确为 0——因为第二项
+    是**用第一项定义出来的**。所以「残差 0」不能作为归因正确的证据。
+
+    本测试锁两件事：
+      ① 闭合检查确实抓不到口径错误（诚实承认它的无能）
+      ② `consistency_check` 用账本口径独立复算，**能**抓到
+    """
+    from stats.attribution import (
+        closure_check, consistency_check, FundamentalCrossCheck, attribute_one)
+
+    # 点位涨 28.87%（方案实测值），PE 涨 10.01%，PB 却给一个离谱的 +400%
+    s = attribute_one(cp0=1000.0, cp1=1288.7,
+                      pe0=10.0, pe1=11.001,          # +10.01%
+                      pb0=1.0, pb1=5.0,              # +400%，明显是错的数据
+                      ps0=1.0, ps1=1.1)
+    for row in (s.pe, s.pb, s.ps):
+        assert row is not None and row.residual is not None
+        assert abs(row.residual) < 1e-12, "残差恒为 0 —— 这正是问题所在"
+
+    # ① 闭合检查放行：它抓不到
+    assert closure_check([s.pe, s.pb, s.ps]) == [], (
+        "闭合检查本就不该报警——报警说明实现被改坏了")
+
+    # ② 一致性检查能抓到：账本只说 +10%，隐含却说 +28.87%
+    fake = [
+        FundamentalCrossCheck(suite="PE", implied=s.pe.dln_fundamental,
+                              book=math.log(1.1001), gap=s.pe.dln_fundamental - math.log(1.1001)),
+        FundamentalCrossCheck(suite="PB", implied=s.pb.dln_fundamental,
+                              book=math.log(1.10), gap=s.pb.dln_fundamental - math.log(1.10)),
+    ]
+    alerts = consistency_check(fake)
+    assert any("PB" in a for a in alerts), (
+        "隐含 +61.4% 与账本 +9.5% 差 52pct，必须报警；实际：" + repr(alerts))
+
+    # 顺带锁死：账本不可算时要提示，不能静默当成"通过"
+    missing = [FundamentalCrossCheck(suite="PS", implied=0.3, book=None, gap=None)]
+    assert consistency_check(missing), "账本不可算必须提示，不能静默放行"
+
+
+def test_zero_return_disclosed():
+    """收益恰为 0 的样本：既不计胜也不计败，但必须单列披露。
+
+    不披露会让「胜率 + 败率 ≠ 1」看起来像算错。
+    """
+    import datetime as dt
+    from stats.stats_hold import Trade, summarize
+
+    d = dt.date(2020, 1, 1)
+    trades = [
+        Trade(signal_date=d, buy_date=d, exit_date=d, quarters=1,
+              ret_price=0.1, buy_cp=100.0, exit_cp=110.0, zone="低区"),
+        Trade(signal_date=d, buy_date=d, exit_date=d, quarters=1,
+              ret_price=0.0, buy_cp=100.0, exit_cp=100.0, zone="低区"),   # 恰好 0
+        Trade(signal_date=d, buy_date=d, exit_date=d, quarters=1,
+              ret_price=-0.1, buy_cp=100.0, exit_cp=90.0, zone="低区"),
+    ]
+    blk = summarize(trades, holding_days=1, bootstrap_rounds=10)
+    assert blk.n_win == 1 and blk.n_loss == 1 and blk.n_zero == 1
+    assert abs(blk.win_rate - 1 / 3) < 1e-12
+    assert blk.holding_steps == 1, "块长必须落到 IndicatorBlock 上，不能只活在局部变量里"
+
+
+def test_plr_sum_is_total_ratio():
+    """金融工程复核 P1-4：盈亏比必须给**总和口径** Σ盈利/|Σ亏损|。
+
+    原实现只有 mean(盈利)/|mean(亏损)|（"均值比"），它在胜负样本数不相等时
+    系统性偏差。实测 3 胜 1 负：均值比 0.200，总和比 0.600，差 3 倍。
+    后果不是小数点问题——「胜率 × 盈亏比」是用来判断正/负期望的，
+    用均值比会得出「胜率 75% 却巨额负期望」这种矛盾结论。
+    """
+    import datetime as dt
+    from stats.stats_hold import Trade, summarize
+
+    d = dt.date(2020, 1, 1)
+
+    def t(buy: float, exit_: float) -> Trade:
+        return Trade(signal_date=d, buy_date=d, exit_date=d, quarters=1,
+                     ret_price=math.log(exit_ / buy), buy_cp=buy, exit_cp=exit_,
+                     zone="低区")
+
+    # 3 笔 +10%，1 笔 −50%
+    trades = [t(100, 110), t(100, 110), t(100, 110), t(100, 50)]
+    b = summarize(trades, holding_days=1, bootstrap_rounds=10)
+
+    mean_ratio = (0.1) / abs(-0.5)          # = 0.2
+    sum_ratio = (0.1 * 3) / abs(-0.5)       # = 0.6
+    assert abs(b.plr_mean - mean_ratio) < 1e-12, "均值比口径保持不变（供对照）"
+    assert b.plr_sum is not None
+    assert abs(b.plr_sum - sum_ratio) < 1e-12, (
+        f"总和比应为 {sum_ratio}，实得 {b.plr_sum}")
+
+    # 本例净亏（3×(+10%) + (−50%) = −20%），总和比 0.6 < 1，与之自洽。
+    # 「总和比符号方向是否对」由下一个测试专门验。
+    total_ret = sum(x.simple_price for x in trades) / len(trades)
+    assert total_ret < 0 and b.plr_sum < 1.0, "净亏组合的总和比必须 < 1"
+
+def test_plr_sum_matches_expectation_sign():
+    """总和比与「总收益符号」必须一致 —— 这才是盈亏比的用途。"""
+    import datetime as dt
+    from stats.stats_hold import Trade, summarize
+
+    d = dt.date(2020, 1, 1)
+
+    def t(exit_: float) -> Trade:
+        return Trade(signal_date=d, buy_date=d, exit_date=d, quarters=1,
+                     ret_price=math.log(exit_ / 100), buy_cp=100, exit_cp=exit_,
+                     zone="低区")
+
+    # 净赚的组合：2 笔 +50%、1 笔 −20% → 平均 +26.7%
+    win_case = [t(150), t(150), t(80)]
+    b = summarize(win_case, holding_days=1, bootstrap_rounds=10)
+    assert sum(x.simple_price for x in win_case) > 0
+    assert b.plr_sum is not None and b.plr_sum > 1.0, (
+        f"净赚组合的总和盈亏比应 > 1，实得 {b.plr_sum}")
+
+    # 净亏的组合：2 笔 +10%、3 笔 −30%
+    lose_case = [t(110), t(110), t(70), t(70), t(70)]
+    b2 = summarize(lose_case, holding_days=1, bootstrap_rounds=10)
+    assert sum(x.simple_price for x in lose_case) < 0
+    assert b2.plr_sum is not None and b2.plr_sum < 1.0, (
+        f"净亏组合的总和盈亏比应 < 1，实得 {b2.plr_sum}")
+
+
+def test_robust_return_measures():
+    """P1-2：右尾极长时算术均值被极端样本俘获，须并列稳健口径。
+
+    实测合成报告里曾有「均值 +307% / 中位 −46%」，两者并列时读者两份都不能用。
+    截尾均值与几何均值用来判断「均值是被谁拉高的」。
+    """
+    import datetime as dt
+    from stats.stats_hold import Trade, summarize
+
+    d = dt.date(2020, 1, 1)
+
+    def t(exit_: float) -> Trade:
+        return Trade(signal_date=d, buy_date=d, exit_date=d, quarters=1,
+                     ret_price=math.log(exit_ / 100), buy_cp=100, exit_cp=exit_,
+                     zone="低区")
+
+    # 19 笔 −10%，1 笔 +1000%（极端右尾）
+    trades = [t(90) for _ in range(19)] + [t(1100)]
+    b = summarize(trades, holding_days=1, bootstrap_rounds=10)
+
+    assert b.ret_mean is not None and b.ret_mean > 0.4, "算术均值被极端样本抬高"
+    assert b.ret_median is not None and b.ret_median < 0, "中位数为负"
+    assert b.ret_trimmed is not None and b.ret_trimmed < 0, (
+        f"截尾均值应剔掉那个 +1000%，实得 {b.ret_trimmed}")
+    assert b.ret_geometric is not None, "几何均值应可算"
+    # 几何均值必然 ≤ 算术均值（AM-GM 不等式）
+    assert b.ret_geometric <= b.ret_mean + 1e-12, "几何均值不得大于算术均值"
+
+
+def test_synthetic_data_in_realistic_range():
+    """合成数据生成器必须落在真实市场量级里。
+
+    这条是金融工程复核追出来的：原实现对 PE 用 `exp(0.02*(16/pe−1))` 做回复，
+    PE 低位时该项爆掉，把 PE 推到 353.7（真实沪深300 峰值约 50），
+    点位 20 年涨 33.8 倍（真实约 4.6 倍）。于是持有期收益里塞满 +500% 样本，
+    统计层照实报出「均值 +307% / 中位 −46%」——数字没错，是数据不像市场。
+    """
+    import run
+
+    rows = run.synthetic_daily("000300", days=5200, seed=20250101)
+    pes = [p.pe for p in rows]
+    cps = [p.cp for p in rows]
+
+    assert 4.0 <= min(pes) and max(pes) <= 60.0, (
+        f"PE 区间 [{min(pes):.1f}, {max(pes):.1f}] 超出真实量级 [4, 60]")
+    total = cps[-1] / cps[0]
+    assert 2.0 <= total <= 15.0, (
+        f"20 年点位倍数 {total:.2f}x 不像真实市场（沪深300 约 4.6x，合理带 2~15x）")
+    # 分红必须为正且量级合理（20 年累计 2.2%×20 ≈ 1.55 倍）
+    assert rows[-1].r_cp > rows[-1].cp, "全收益必须高于价格（分红为正）"
+    div_total = rows[-1].r_cp / rows[-1].cp
+    assert 1.3 <= div_total <= 2.0, f"20 年累计分红因子 {div_total:.2f} 不现实"
+
+
+def test_synthetic_differs_by_code_and_is_reproducible():
+    """合成数据必须①按 code 不同而不同 ②跨进程可复现。
+
+    两个坑都是 v28 实测出来的：
+      ① code 参数被完全忽略 → 沪深300/恒生/标普500 跑出**完全相同**的数据。
+         三份报告 HTML 大小 130210/130216/130208 字节、末值 cp 精确相等。
+         危险在于：看起来「三个市场都跑通了」，实际港股/美股的特有分支
+         （无 r_cp、fs 类型不同）一个都没被走到。
+      ② 修①时用了内置 hash(code) → 受 PYTHONHASHSEED 随机化影响，
+         两次运行末值 1188.26 vs 1456.94，报告不可复现，无法做回归对比。
+         必须用 hashlib。
+    """
+    import run
+
+    a = run.synthetic_daily("000300", days=300, seed=20250101)
+    b = run.synthetic_daily("HSI", days=300, seed=20250101)
+    c = run.synthetic_daily(".INX", days=300, seed=20250101)
+
+    assert abs(a[-1].cp - b[-1].cp) > 1e-6, "不同 code 必须产生不同数据"
+    assert abs(b[-1].cp - c[-1].cp) > 1e-6, "不同 code 必须产生不同数据"
+
+    # 同进程内重复调用必须一致（确定性）
+    a2 = run.synthetic_daily("000300", days=300, seed=20250101)
+    assert abs(a[-1].cp - a2[-1].cp) < 1e-9, "同参数必须可复现"
+
+    # 港股/美股按方案无 r_cp：合成数据也必须如实置 None，否则分支走不到
+    assert a[-1].r_cp is not None, "A 股应有 r_cp"
+    assert b[-1].r_cp is None, "港股合成数据 r_cp 必须为 None（方案无全收益）"
+    assert c[-1].r_cp is None, "美股合成数据 r_cp 必须为 None"
+
+
 _TEST_NAMES = [
     "test_official_example",
     "test_official_11_point_exact",
@@ -310,6 +595,15 @@ _TEST_NAMES = [
     "test_buy_window_rejects_bad_input",
     "test_mean_median_stdev",
     "test_entry_guard",
+    "test_simple_return_never_below_minus_one",
+    "test_holding_steps_uses_trading_days",
+    "test_residual_self_check_cannot_be_faked_as_pass",
+    "test_zero_return_disclosed",
+    "test_plr_sum_is_total_ratio",
+    "test_plr_sum_matches_expectation_sign",
+    "test_robust_return_measures",
+    "test_synthetic_data_in_realistic_range",
+    "test_synthetic_differs_by_code_and_is_reproducible",
 ]
 
 

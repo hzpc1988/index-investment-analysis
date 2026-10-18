@@ -51,29 +51,73 @@ INDICATOR_NAMES = ("胜率", "收益率", "胜时收益率", "败时亏损率", 
 #: §3.10 / Q14：独立样本低于此数即降级标注
 MIN_INDEPENDENT_N = 30
 
+#: ⚠️ 单一阈值「<30」对长持有期没有区分力：1 季有效 N=19、12 季有效 N=2，
+#: 都被打同一个标，读者分不出「方向可参考」与「基本没法看」。
+#: 故分两档（**这是披露分层，不改判据本身**，§3.10 的 30 仍是「可作显著性判断」的门槛）：
+#:   · n_eff < 10        → 「样本过少，仅作描述」
+#:   · 10 <= n_eff < 30  → 「参考方向，不足以定论」
+#:   · n_eff >= 30       → 不打标
+VERY_FEW_INDEPENDENT_N = 10
+
 #: §3.9 / Q14：bootstrap 重抽次数与置信水平
 BOOTSTRAP_ROUNDS = 1000
 CI_LEVEL = 0.95
+
+#: P1-2 修正：收益分布右尾过长时，算术均值会被极端样本俘获。
+#: 截尾比例取 5%（上下各 2.5%），与常见稳健统计惯例一致。
+TRIM_FRACTION = 0.025
 
 
 # ---------------------------------------------------------------- 单笔记录
 
 @dataclass(frozen=True)
 class Trade:
-    """一笔持有期交易。所有收益均为**已实现**的对数收益或简单收益。"""
+    """一笔持有期交易。
+
+    ⚠️ **两种收益口径必须分清**（这是 v27 的一个真 bug 的修正）：
+
+    | 字段 | 口径 | 用在哪 |
+    |---|---|---|
+    | `ret_price` / `ret_total` | **对数收益** `Δln(cp)` | 归因（§3.5.4「价格表现 = Δln(cp)」）、累积、可加性分解 |
+    | `simple_price` / `simple_total` | **简单收益** `cp1/cp0 − 1` | §1.2 的 5 项指标（收益率/胜时收益率/败时亏损率） |
+
+    为什么必须分开：对数收益的取值域是 (−∞, +∞)，`Δln = −2.12` 表示跌了 88%，
+    但直接乘 100 显示成「−212%」——**亏损率不可能低于 −100%**，这是会计上的常识。
+    v27 用对数收益冒充「收益率」，180 个格子里 87 个出现 −100% 以下的亏损率，
+    是会被用户一眼看穿的错误。方案 §3.13 的实测（均值 +1.88% vs 中位 +0.09%）
+    也是简单收益口径。故：**归因用对数、用户指标用简单**。
+    """
 
     signal_date: dt.date       # T：信号日
     buy_date: dt.date          # T+1 收盘成交（§3.4 / Q6）
     exit_date: dt.date         # 买入日 + 3N 自然月，已顺延（§3.3 / Q5）
     quarters: int
-    #: 价格收益 Δln(cp)（§3.5.4「价格表现」列）
+    #: 价格对数收益 Δln(cp)（§3.5.4「价格表现」列），**用于归因**
     ret_price: float
-    #: 全收益 Δln(r_cp)；港美股无 r_cp 时为 None（§3.5.4）
+    #: 全收益对数收益 Δln(r_cp)；港美股无 r_cp 时为 None（§3.5.4）
     ret_total: float | None = None
     buy_cp: float = 0.0
     exit_cp: float = 0.0
     #: 信号日所在分位档（归因按档分组用）
     zone: str = ""
+
+    # ---------------------------------------------------------- 简单收益（用户 5 指标）
+
+    @property
+    def simple_price(self) -> float:
+        """简单价格收益 `cp1/cp0 − 1`，值域 (−1, +∞)。用于 §1.2 的 5 项指标。"""
+        if self.buy_cp <= 0:
+            return 0.0
+        return self.exit_cp / self.buy_cp - 1.0
+
+    @property
+    def simple_total(self) -> float | None:
+        """简单全收益 `r_cp1/r_cp0 − 1`；无 r_cp 时为 None。"""
+        if self.ret_total is None:
+            return None
+        return math.expm1(self.ret_total)
+
+    # ---------------------------------------------------------- 派生
 
     @property
     def dividend(self) -> float | None:
@@ -84,7 +128,7 @@ class Trade:
 
     @property
     def win(self) -> bool:
-        return self.ret_price > 0
+        return self.simple_price > 0
 
 
 # ---------------------------------------------------------------- 指标汇总
@@ -104,9 +148,24 @@ class IndicatorBlock:
     win_ret_median: float | None = None
     loss_rate_median: float | None = None
     plr_median: float | None = None
-    # 按字面直接除的盈亏比（带符号分母），双口径披露
+    # 按字面直接除的盈亏比（带符号分母），双口径披露。
+    # ⚠️ 金融工程复核 P1-1：字面口径数学上恒为 −|盈亏比|，不含额外信息，
+    # 只进 CSV 备查，**不进报告主表**（摆在一起会让人以为要对比着看）。
     plr_raw_mean: float | None = None
     plr_raw_median: float | None = None
+
+    #: **总和口径盈亏比** Σ盈利 / |Σ亏损|。
+    #: 为什么单列：`plr_mean` 是 mean(wins)/mean(losses)，只在胜负样本数
+    #: 相等时才等于总和口径；样本不均衡时系统性偏差（实测 3 胜 1 负：
+    #: 均值比 0.200、总和比 0.600，差 3 倍）。
+    #: 与「胜率 × 盈亏比 > 1 才正期望」这条公式配套的**只有总和口径**。
+    plr_sum: float | None = None
+
+    #: 稳健收益口径（P1-2）：收益右尾极长时算术均值被极端样本俘获，
+    #: 故并列给出截尾均值与几何均值，供读者判断「均值是被谁拉高的」。
+    #: 这三项**不属于用户 5 指标**，是辅助诊断列（Q16 允许「单列」）。
+    ret_trimmed: float | None = None      # 上下各去 2.5% 后的均值
+    ret_geometric: float | None = None    # exp(mean(ln(1+r))) − 1
 
     # 4 列辅助（§3.13「每格附 4 列贡献值」）
     n_nominal: int = 0
@@ -118,6 +177,12 @@ class IndicatorBlock:
     # 子样本量（供披露：5 指标各自的分母不同）
     n_win: int = 0
     n_loss: int = 0
+    #: 收益**恰为 0** 的样本数。方案未定义归胜还是归败，故两不计入、单列披露。
+    #: 不披露会让「胜率 + 败率 ≠ 1」看起来像算错。
+    n_zero: int = 0
+    #: 本格的 bootstrap 块长（= 持有期在样本序号单位下的长度）。
+    #: 单元测试与报告都用它复核，不能只活在局部变量里。
+    holding_steps: int = 0
     # 降级标记（独立样本 < 30）
     degraded: bool = False
     # 不可用原因
@@ -134,6 +199,9 @@ class IndicatorBlock:
             "败时亏损率(中位)": self.loss_rate_median,
             "盈亏比(均值)": self.plr_mean,
             "盈亏比(中位)": self.plr_median,
+            "盈亏比(总和)": self.plr_sum,
+            "收益率(截尾均值)": self.ret_trimmed,
+            "收益率(几何)": self.ret_geometric,
             "名义N": self.n_nominal,
             "有效N": self.n_effective,
             "σ": self.sigma,
@@ -155,8 +223,14 @@ def summarize(trades: Sequence[Trade],
               rng: random.Random | None = None) -> IndicatorBlock:
     """把一批交易汇总成 §3.13 要求的全部指标。
 
+    **收益口径：简单收益** `cp1/cp0 − 1`（值域 (−1, +∞)）。
+    不用对数收益——对数收益 −2.12 表示跌 88%，但显示成「−212%」就是错的，
+    亏损率不可能低于 −100%。归因那边才用 Δln。
+
     `holding_days` 给出时用于折算有效独立样本（§3.10）；
-    不给则用「不同持有期区间的不重叠块数」按退出日间隔粗算。
+    单位必须是**该序列的样本间隔单位**。日频序列就是交易日数，
+    周频就是周数——不是自然日。传错单位会让块长跨 1.37 个持有期，
+    有效 N 低估约 25%。
     """
     blk = IndicatorBlock()
     n = len(trades)
@@ -165,12 +239,15 @@ def summarize(trades: Sequence[Trade],
         blk.reason = "该格子无落入样本"
         return blk
 
-    rets = [t.ret_price for t in trades]
+    # ① 用户 5 项指标一律用简单收益
+    rets = [t.simple_price for t in trades]
     wins = [r for r in rets if r > 0]
     losses = [r for r in rets if r < 0]
+    zeros = [r for r in rets if r == 0]
     blk.n_win, blk.n_loss = len(wins), len(losses)
+    blk.n_zero = len(zeros)
 
-    # ① 胜率：全样本，比例，单列（§3.13「胜率 单列（比例，无需两口径）」）
+    # 胜率：全样本比例，单列（§3.13「胜率 单列（比例，无需两口径）」）
     blk.win_rate = len(wins) / n
 
     # ② 收益率：均值 + 中位数两口径
@@ -181,8 +258,8 @@ def summarize(trades: Sequence[Trade],
     blk.win_ret_mean = mean(wins) if wins else None
     blk.win_ret_median = median(wins) if wins else None
 
-    # ④ 败时亏损率：亏损子样本，**带符号**（负数）。无亏损样本时为 None，
-    #    不能写 0——0 会被读成「亏损时刚好不亏」。
+    # ④ 败时亏损率：亏损子样本，**带符号**（负数，且必然 > −100%）。
+    #    无亏损样本时为 None，不能写 0——0 会被读成「亏损时刚好不亏」。
     blk.loss_rate_mean = mean(losses) if losses else None
     blk.loss_rate_median = median(losses) if losses else None
 
@@ -194,33 +271,70 @@ def summarize(trades: Sequence[Trade],
         blk.plr_median = abs(_safe_div(blk.win_ret_median, blk.loss_rate_median) or 0) or None
         blk.plr_raw_median = _safe_div(blk.win_ret_median, blk.loss_rate_median)
 
-    # ⑥ 辅助 3 项：σ、有效 N、95%CI
+    # ⑤' 盈亏比 · 总和口径（与「胜率 × 盈亏比 > 1 才正期望」配套的那个）
+    sum_win = sum(wins) if wins else None
+    sum_loss = abs(sum(losses)) if losses else None
+    if sum_win is not None and sum_loss:
+        blk.plr_sum = sum_win / sum_loss
+
+    # ⑥ 辅助：σ、稳健收益口径、有效 N、95%CI
     blk.sigma = stdev(rets)
 
+    # 稳健收益（P1-2）：右尾极长时算术均值会被极端样本俘获。
+    # 实测合成报告里有「均值 +307%、中位 −46%」的格子——两者并列时
+    # 读者两份都不能用。给出截尾均值与几何均值，让读者看出差在哪。
+    if len(rets) >= 20:
+        k = max(1, int(len(rets) * TRIM_FRACTION))
+        srt = sorted(rets)
+        core = srt[k:len(srt) - k]
+        blk.ret_trimmed = mean(core) if core else None
+    # 几何均值要求 1+r > 0，即 r > −1；简单收益天然满足，但仍做防护
+    if all(1.0 + r > 0 for r in rets):
+        blk.ret_geometric = math.expm1(sum(math.log1p(r) for r in rets) / len(rets))
+
     if holding_days is None:
-        holding_days = _implicit_holding_days(trades)
+        holding_days = implicit_holding_steps(trades, None)
+    blk.holding_steps = holding_days
     blk.n_effective = effective_independent_n(n, holding_days)
 
     lo, hi = block_bootstrap_ci(
         rets, block=holding_days, rounds=bootstrap_rounds, rng=rng)
     blk.ci_low, blk.ci_high = lo, hi
 
-    # ⑦ 降级标注（§3.10 / Q14）
+    # ⑦ 降级标注（§3.10 / Q14）—— 单一阈值没有区分力，分两档披露
     blk.degraded = blk.n_effective < MIN_INDEPENDENT_N
     return blk
 
 
-def _implicit_holding_days(trades: Sequence[Trade]) -> int:
-    """从交易自身推断持有期长度（自然日数，中位数）。
+def implicit_holding_steps(trades: Sequence[Trade],
+                           calendar: TradingCalendar | None = None) -> int:
+    """持有期在**样本序号单位**下的长度 —— bootstrap 切块必须用这个。
 
-    不传 holding_days 时的兜底：用 (退出日 − 买入日) 的中位数。
-    取中位数而非均值——个别异常长的区间不该拉长整个块的尺度。
+    ⚠️ v27 的 bug：这里原本返回 (退出日 − 买入日) 的**自然日**中位数（1 季约 92），
+    但样本是按**交易日**排列的（1 季约 60~67 个交易日）。块长取 92 意味着
+    每块跨了 1.37 个持有期，块内重叠没切干净；同时 `n/H` 的分母被放大，
+    有效 N 被系统性低估约 25%。
+
+    现在：若给出 `calendar`，用它数交易日；否则按年均 242.95 交易日（E10）
+    把自然日折成交易日。
     """
     if not trades:
         return 1
-    lens = sorted((t.exit_date - t.buy_date).days for t in trades)
-    mid = lens[len(lens) // 2]
-    return max(1, mid)
+    spans = [(t.exit_date - t.buy_date).days for t in trades]
+    mid_cal = sorted(spans)[len(spans) // 2]
+
+    if calendar is not None:
+        per = []
+        for t in trades:
+            k = calendar.trading_days_between(t.buy_date, t.exit_date)
+            if k > 0:
+                per.append(k)
+        if per:
+            per.sort()
+            return max(1, per[len(per) // 2])
+
+    # 无日历时按 E10 的年均 242.95 交易日折算
+    return max(1, int(round(mid_cal * 242.95 / 365.0)))
 
 
 # ---------------------------------------------------------------- 有效样本
@@ -417,7 +531,7 @@ def summarize_matrix(trades_by_zone: dict[str, list[Trade]],
         all_trades = trades_by_zone.get(zone, [])
         for n in range(1, max_quarters + 1):
             sub = [t for t in all_trades if t.quarters == n]
-            hd = _implicit_holding_days(sub) if sub else None
+            hd = implicit_holding_steps(sub, calendar) if sub else None
             out[(zone, n)] = summarize(
                 sub, holding_days=hd, bootstrap_rounds=bootstrap_rounds, rng=rng)
     return out

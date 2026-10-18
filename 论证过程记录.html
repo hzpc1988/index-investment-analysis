@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v27</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v28</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -66,13 +66,18 @@ li{margin:5px 0}
 <a class="lv3" href="#q">Q：有效样本数问题，别人的"按指数抽样"能不能借鉴？</a>
 <a class="lv3" href="#q-mc">Q：为什么"用 mc 归因"是错的？</a>
 <a class="lv2" href="#_5">五、实测脚本索引</a>
+<a class="lv2" href="#_6">六、待甲方裁定（施工方无权改，此处只登记）</a>
+<a class="lv3" href="#r1-d1">R1｜「除数项」这个名字把分红也算进去了（金融工程专家 D1 提出）</a>
+<a class="lv3" href="#r25804">R2｜−58.04% 是对数口径，不是百分数口径 —— 本条已核验，方案无误</a>
+<a class="lv3" href="#r3-n-30-d3">R3｜「有效 N &lt; 30 标仅供参考」对长持有期无区分力（金融工程专家 D3）</a>
+<a class="lv3" href="#r4newey-west">R4｜Newey-West 滞后阶：方案说「按持有期」，实现「按频率」</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 27</strong>（2026-10-18）</p>
+<strong>版本 28</strong>（2026-10-18）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -488,6 +493,75 @@ li{margin:5px 0}
 <p>见 <code>复核证据/README.md</code>。核心脚本：<code>trading_days.py</code>、<code>verify_fin_start.py</code>、<code>verify_mc_cp.py</code>、<code>negative_check.py</code>、<code>block_vs_index.py</code>、<code>verify_attr_real.py</code>。</p>
 <hr />
 <p><em>本记录与 <code>架构论证方案.md</code> 配套。方案每确定一个口径，本记录可不再更新；如需追加新修订，建议另起 vN 段落。</em></p>
+<hr />
+<h2 id="_6">六、待甲方裁定（施工方无权改，此处只登记）</h2>
+<blockquote>
+<p>本节只登记<strong>方案本身</strong>值得商榷之处。施工方一律不改方案文字，
+代码一律按方案实现，并把分歧写在这里等裁定。
+「证据」栏里的数字都是本仓自己算出来可复现的，不是转述。</p>
+</blockquote>
+<h3 id="r1-d1">R1｜「除数项」这个名字把分红也算进去了（金融工程专家 D1 提出）</h3>
+<p><strong>方案原文</strong>（§3.5.3）：<code>Δln(除数项) = Δln(cp) − Δln(mc)</code>，并称「指数换股、增发、除权会改除数，
+让 <code>cp</code> 和 <code>mc</code> 脱钩，两者差额就是除数项」。</p>
+<p><strong>争议</strong>：<code>Δln(cp) − Δln(mc)</code> 里除了解数/调样，还混进了：
+除息（点位跳空向下、市值不变）、增发配股、可转债转股、股本变动。
+十年沪深300 年均分红约 2.2%~2.7%，累进约 <strong>−24% 的点位损失</strong>会被算进"除数项"。</p>
+<p><strong>施工方立场</strong>：方案的<strong>公式</strong>没问题（<code>Δln(cp) − Δln(mc)</code> 是恒等式，必须这么算）；
+有争议的是<strong>命名与归因文字</strong>——叫"除数项"暗示了单一成因，实际是"点位与总市值的全部脱钩因素"。
+代码已按方案实现，报告措辞已改为「除数项（指数调样/增发/除权等导致点位与总市值脱钩）」，
+未擅自把分红拆出去（拆了就不符合方案的恒等式了）。</p>
+<p><strong>建议的裁定方向</strong>（供甲方参考，未实施）：
+① 保留公式，把名词改成「点位—市值差」；或
+② 保留名词，但在 §3.5.3 补一句"该差额含分红在内"。</p>
+<h3 id="r25804">R2｜−58.04% 是<strong>对数口径</strong>，不是百分数口径 —— 本条已核验，方案无误</h3>
+<p><strong>金融工程专家 D2 提出</strong>：认为方案把符号写反了，应为 +58%。</p>
+<p><strong>施工方独立复核结论：方案正确，专家算错了。</strong> 三条独立路径互相印证：</p>
+<table>
+<thead>
+<tr>
+<th>计算式</th>
+<th>数值（Δln）</th>
+<th>换算成百分数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Δln(cp) − [Δln(PE) + Δln(E)]</code></td>
+<td><strong>−0.580239</strong></td>
+<td>−44.12%</td>
+</tr>
+<tr>
+<td><code>Δln(cp) − Δln(mc)</code></td>
+<td><strong>−0.581922</strong></td>
+<td>−44.12%</td>
+</tr>
+<tr>
+<td>方案记录值</td>
+<td><strong>−0.5804</strong></td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<p>专家把 <strong>Δln 值 −0.580</strong> 当成"换算回百分比后也应是 −58%"来质疑，
+于是得出"方案写反了符号"。实际方案的 −58.04% 是对数口径，与上表前两行逐位吻合
+（差异 0.0015 来自方案把十年实测四舍五入到整数百分比后再取对数）。
+<strong>结论：无需裁定，方案未错。</strong> 已在 <code>stats/attribution.py</code> 的 <code>DIVISOR_REFERENCE_10Y</code> 注释里标明单位是 Δln。</p>
+<h3 id="r3-n-30-d3">R3｜「有效 N &lt; 30 标仅供参考」对长持有期无区分力（金融工程专家 D3）</h3>
+<p><strong>现象</strong>：<code>n_eff &lt; 30</code> 一刀切，1 季（有效 N≈19）与 12 季（有效 N≈2）打同一个标。
+实测 180 格里<strong>全部触发</strong>这条降级——等于没有分级。</p>
+<p><strong>施工方的处置（不改判据，只加披露）</strong>：<code>MIN_INDEPENDENT_N = 30</code> 保持不动（这是方案的数），
+另加 <code>VERY_FEW_INDEPENDENT_N = 10</code> 做<strong>披露分层</strong>：
+<code>&lt; 10</code> 标「样本过少，仅作描述」；<code>10~29</code> 标「参考方向，不足以定论」；<code>≥ 30</code> 不标。
+报告脚注说明「有效 N &lt; 30 时，本表只能用来<strong>排除</strong>某些假设，不能用来<strong>确认</strong>某些假设」。</p>
+<p><strong>待裁</strong>：是否把分档写进方案 §3.10 成为正式判据。</p>
+<h3 id="r4newey-west">R4｜Newey-West 滞后阶：方案说「按持有期」，实现「按频率」</h3>
+<p><strong>方案原文</strong>（§3.9）：滞后阶 = 该频率下的一次<strong>持有期</strong>长度。
+<strong>实现</strong>（<code>stats/calendar.py</code> 的 <code>NW_LAGS</code>）：日 252 / 周 52 / 月 12 / 季 1 —— 即一律按「1 年」冻结。</p>
+<p><strong>差异后果</strong>：读者关心 3 年持有期的自相关时，这个区间按 1 年算，会偏窄。
+<strong>为什么这么实现</strong>：相关性段（§3.9）原本就不区分用户选的 N，是一张"频率 × 倍数"的通用表；
+若要按 N 走，得为每个 N 各算一套，表会膨胀 12 倍，与"段7 是一张概览表"的定位冲突。</p>
+<p><strong>待裁</strong>：① 保持"按频率固定（= 1 年）"，在表头标明；② 改为按用户 N。
+当前代码走 ①，并在报告表头写明了"滞后阶按 1 年设定"。</p>
 </div>
 </body>
 </html>

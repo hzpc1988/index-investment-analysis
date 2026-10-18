@@ -5,7 +5,7 @@
     "任何代码改动若与方案冲突，改代码，不改方案（改方案属于口径变更，必须升版本 + 更新记录）。"
   ],
   "project": "指数投资分析技能",
-  "version": 27,
+  "version": 28,
   "date": "2026-10-18",
   "source_of_truth": "架构论证方案.md",
   "version_truth": "VERSION（根目录，纯整数一行；release.py 维护）",
@@ -13,10 +13,11 @@
   "entry": {
     "零命令开场": "python3 bootstrap.py（幂等，自动 clone/pull + 装 hook + 依赖 + 预检）",
     "新对话开场": "python3 preflight.py → python3 analyze.py 沪深300",
-    "分析入口": "run.py（§五 编排层，P6；当前未实现，analyze.py 会明说）",
+    "分析入口": "run.py（§五 编排层，六层全通；合成模式 --synthetic 必出报告，真实取数依赖有效 token）",
     "发布（唯一入口）": "python3 release.py \"一句话说明\"",
     "只自检": "python3 selfcheck.py",
-    "取最新": "python3 bootstrap.py --pull-only"
+    "取最新": "python3 bootstrap.py --pull-only",
+    "分析入口_别称": "analyze.py 是 run.py 的薄包装，两者行为一致"
   },
   "docs": [
     {
@@ -55,7 +56,7 @@
       "id": "I4",
       "rule": "归因被解释变量用 cp（指数点位），不得用 mc",
       "ref": "§3.5 / Q7",
-      "test": null
+      "test": "stats.test_stats.test_residual_self_check_cannot_be_faked_as_pass"
     },
     {
       "id": "I5",
@@ -73,17 +74,59 @@
       "id": "I7",
       "rule": "持有期 = 买入日 + 3N 个自然月，落非交易日顺延",
       "ref": "Q5",
-      "test": null
+      "test": "stats.test_stats.test_holding_steps_uses_trading_days"
     },
     {
       "id": "I8",
       "rule": "成交价 T+1 收盘，不设 T 日收盘对照",
       "ref": "Q6",
       "test": null
+    },
+    {
+      "id": "I9",
+      "rule": "用户 5 项指标必须用简单收益 cp1/cp0−1（值域 (−1,+∞)），归因才用 Δln",
+      "ref": "§1.2 / §3.5.4 / v28 修正",
+      "test": "stats.test_stats.test_simple_return_never_below_minus_one"
+    },
+    {
+      "id": "I10",
+      "rule": "bootstrap 块长与有效 N 分母都用**交易日**，不是自然日",
+      "ref": "§3.10 / v28 修正",
+      "test": "stats.test_stats.test_holding_steps_uses_trading_days"
+    },
+    {
+      "id": "I11",
+      "rule": "残差恒为 0 只是数学闭合，归因的真校验是「隐含 vs 账本」一致性检查",
+      "ref": "Q32 / v28 修正",
+      "test": "stats.test_stats.test_residual_self_check_cannot_be_faked_as_pass"
+    },
+    {
+      "id": "I12",
+      "rule": "收益恰为 0 的样本单列披露，不计胜不计败",
+      "ref": "v28 补披露",
+      "test": "stats.test_stats.test_zero_return_disclosed"
+    },
+    {
+      "id": "I13",
+      "rule": "盈亏比须给总和口径 Σ盈利/|Σ亏损|（与「胜率×盈亏比>1 才正期望」配套）",
+      "ref": "§1.2(3) / v28 修正",
+      "test": "stats.test_stats.test_plr_sum_is_total_ratio"
+    },
+    {
+      "id": "I14",
+      "rule": "合成数据必须落在真实市场量级（PE 4~60、20 年 2~15 倍），且按 code 区分、跨进程可复现",
+      "ref": "v28 修正",
+      "test": "stats.test_stats.test_synthetic_data_in_realistic_range"
+    },
+    {
+      "id": "I15",
+      "rule": "CSV 附件名须含指数代码，不得互相覆盖",
+      "ref": "v28 修正",
+      "test": null
     }
   ],
   "pending": [
-    "P0：沪深300 + 恒生指数，(3-1)+(3-2)+7 模块骨架端到端跑通",
-    "P1–P7：见 架构论证方案.md §七"
+    "P0–P7：见 架构论证方案.md §七（六层骨架已全通，合成模式端到端出报告）",
+    "待有效 token：E34 字段复核、跟踪基金字段实测、港美股 r_cp 三项仍为「未测出」"
   ]
 }

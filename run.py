@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import math
+import random
 import sys
 import traceback
 from dataclasses import dataclass, field
@@ -104,10 +106,35 @@ def synthetic_daily(code: str, *, days: int = 5200, seed: int = 20250101
       · r_cp = cp × 累计分红因子，使分红贡献为正（模拟 §3.5.4）
 
     ⚠️ 报告里会强制打上「合成数据」横幅，不允许被当成真实结果。
-    """
-    import math
-    import random
 
+    ⚠️⚠️ 这个生成器改过一次，原因记在这里（金融工程复核 P1-2 追到源头）：
+    原实现对 PE 用 `pe *= exp(0.02*(16/pe − 1)*0.05 + shock)` 做均值回复。
+    看起来是 OU 过程，实际上 `16/pe` 在 PE 低位会**爆掉**：
+    PE=5 时该项 = +0.045/日，相当于年化 +1600% 的推力。
+    结果 PE 被推到 **353.7**（真实沪深300 峰值约 50），
+    点位 995 → 33641，20 年涨 **33.8 倍**（真实沪深300 约 4.6 倍）。
+    于是持有 5 季的收益里出现大量 +500% 的样本，
+    而统计层按方案要求照实报出「均值 +307% / 中位 −46%」——
+    **数字没错，是数据不像市场**。合成数据必须落在真实量级里，
+    否则拿它验证链路毫无意义，反而掩盖真问题。
+
+    现在的做法：全部在**对数域**做 OU 均值回复（`ln(pe)` 回复到 `ln(PE_中枢)`），
+    天然有界、不会爆；并给出**硬边界**兜底（PE 落在 [4, 60]），
+    超出即说明过程参数坏了，直接断言失败而不是默默产出畸形数据。
+    """
+    # ⚠️ seed 必须掺进 code。v28 前 seed 只用传入值（默认都一样），
+    # 于是「沪深300 / 恒生 / 标普500」三个市场跑出来的合成数据**完全相同**——
+    # 实测三份报告的 HTML 大小分别是 130210 / 130216 / 130208 字节，
+    # 末值 cp 精确相等。这很危险：它让人以为港股链路跑通了，
+    # 实际只是同一份数据换了名字，港股特有的分支（无 r_cp、fs 类型不同）
+    # 一个都没被真正区别于 A 股的路径覆盖到。
+    # 用 hashlib 而不是内置 hash()：后者受 PYTHONHASHSEED 随机化影响，
+    # 同一个 code 在不同进程里会得到不同种子 —— 实测两次运行末值
+    # 1188.26 与 1456.94，报告不可复现，也就无法做回归对比。
+    import hashlib
+    code_key = int.from_bytes(
+        hashlib.sha256(code.encode("utf-8")).digest()[:4], "big")
+    seed = (seed * 1_000_003 + code_key % 999_983) & 0x7FFFFFFF
     rnd = random.Random(seed)
     start = dt.date(2005, 1, 4)
     dates: list[dt.date] = []
@@ -117,44 +144,93 @@ def synthetic_daily(code: str, *, days: int = 5200, seed: int = 20250101
             dates.append(d)
         d += dt.timedelta(days=1)
 
+    # ---- 参数（对齐真实沪深300 的量级，不是随手编的）----
+    PE_MID = 14.0              # PE 长期中枢
+    PE_LO, PE_HI = 4.0, 60.0   # 硬边界；真实沪深300 约 8~50，留些余量
+    OU_K = 0.0022              # ln(PE) 的日回复速度 → 半衰期约 315 交易日
+    OU_SD = 0.014              # 日波动（估值的日波动本来就该大于点位的盈利部分）
+    # 叠加一个约 5 年一轮的慢周期，让分位真的穿行五档。
+    # 只靠纯 OU 的话，序列会在中枢附近堆着，被分位切成「尖峰」，高端格子几乎空。
+    CYCLE_DAYS = 1250.0
+    CYCLE_AMP = 0.22           # 对数域幅度 ≈ ±25%，够把 PE 从 10 推到 18
+    EARN_GROWTH = 0.075        # 成分股利润年化增长（真实沪深300 十年约 8%）
+    PE_SHOCK_BETA = 0.75       # 点位对估值冲击的暴露（<1，留一部分给盈利）
+
     rows: list[contracts.DailyPoint] = []
     cp = 1000.0
-    pe = 18.0
-    div = 0.0
-    # 慢周期估值因子（约 4 年一轮），驱动 PE 均值回复
-    phase = 0.0
-    # PB / PS 各自带独立噪声因子，避免与 PE 同源导致三套指标结果完全相同
-    pb_extra = 0.0
-    ps_extra = 0.0
-    for i, day in enumerate(dates):
-        phase += 2 * math.pi / 1000.0
-        val_shock = 0.010 * math.sin(phase) + rnd.gauss(0, 0.004)
-        # PE 缓慢均值回复
-        pe *= math.exp(0.02 * (16.0 / pe - 1.0) * 0.05 + val_shock)
-        pb_extra += rnd.gauss(0, 0.008)
-        pb_extra *= 0.995                      # 弱均值回复，避免无限漂移
-        ps_extra += rnd.gauss(0, 0.010)
-        ps_extra *= 0.995
-        # 点位：跟随 PE 变动 + 温和的盈利增长
-        cp *= math.exp(val_shock * 0.85 + 0.00018 + rnd.gauss(0, 0.002))
-        div += 0.022 / 252.0          # 年化 2.2% 股息，连续计入
+    pe = 15.0
+    ln_pe_mid = math.log(PE_MID)
+    div_cum = 1.0              # 累计分红因子（乘性，与 cp 同量纲）
+    ln_pe = math.log(pe)
+
+    # PB / PS 各自带独立因子（对数域 OU），避免与 PE 同源导致三套结果完全相同
+    ln_pb_f, ln_ps_f = 0.0, 0.0
+
+    for i_day, day in enumerate(dates):
+        # --- 估值（PE）在对数域做 OU：天然有界，不会像 16/pe 那样爆掉
+        cycle = CYCLE_AMP * math.sin(2 * math.pi * i_day / CYCLE_DAYS)
+        ln_pe += OU_K * (ln_pe_mid + cycle - ln_pe) + rnd.gauss(0.0, OU_SD)
+        pe_new = math.exp(ln_pe)
+        if not (PE_LO <= pe_new <= PE_HI):
+            # 过程参数坏了的信号：不静默夹紧（夹紧会伪造平稳），直接报错
+            raise AssertionError(
+                f"合成数据 PE={pe_new:.1f} 越出 [{PE_LO}, {PE_HI}]，"
+                f"说明 OU 参数不合理（K={OU_K}, SD={OU_SD}）")
+        pe_ret = math.log(pe_new / pe)       # 当日估值变动（对数）
+        pe = pe_new
+
+        # PB / PS 的独立扰动（对数域 OU，回复速度更快、幅度更小）
+        ln_pb_f += 0.02 * (0.0 - ln_pb_f) + rnd.gauss(0.0, 0.006)
+        ln_ps_f += 0.02 * (0.0 - ln_ps_f) + rnd.gauss(0.0, 0.007)
+
+        # --- 点位：估值变动 × 暴露 + 盈利增长 + 特质噪声
+        #     这样 Δln(cp) ≈ β·Δln(PE) + 盈利增长，与 §3.5 归因结构一致
+        cp_ret = (PE_SHOCK_BETA * pe_ret
+                  + EARN_GROWTH / 242.95
+                  + rnd.gauss(0.0, 0.006))
+        cp *= math.exp(cp_ret)
+        div_cum *= math.exp(0.022 / 242.95)   # 年化 2.2% 股息连续计入
+
+        # 港股 / 美股按方案没有 r_cp（全收益），合成数据也要如实置 None，
+        # 否则「无 r_cp 时只列价格、标注未含股息」这条分支永远走不到。
+        from config import route_of_code as _route
+        has_tr = _route(code).has_total_return
         rows.append(contracts.DailyPoint(
-            date=day, cp=cp, r_cp=cp * (1 + div),
+            date=day, cp=cp, r_cp=(cp * div_cum) if has_tr else None,
             pe=pe,
-            pb=pe / 8.0 * math.exp(pb_extra),
-            ps=pe / 9.5 * math.exp(ps_extra),
-            dyr=2.2,
+            pb=(pe / 8.0) * math.exp(ln_pb_f),
+            ps=(pe / 9.5) * math.exp(ln_ps_f),
+            dyr=2.2 if has_tr else 0.0,
         ))
     return rows
 
 
 def synthetic_fin(daily: Sequence[contracts.DailyPoint], seed: int = 7
                   ) -> list[contracts.FinPoint]:
-    """由合成点位反推季度财务，保证三套归因能闭合、账本项与隐含项同量级。"""
+    """由合成点位反推季度财务，保证三套归因能闭合、账本项与隐含项同量级。
+
+    ⚠️ 这里踩过一个坑，记下来：最初每个季度的财务都取「**该季末那个点**」反推，
+    即 `np_ttm = cp_at_quarter_end / pe_at_quarter_end`。这样账本口径会带进
+    抽样噪声——两个季末的 `pe_extra` 独立随机游走因子差 100pct 量级，
+    而持有期窗口的端点用的是**别的日期**的 cp，账本与隐含自然差 160pct。
+
+    这不是 bug，是这条「隐含 vs 账本」检查**真的抓到了合成数据的缺陷**：
+    真实财务是「成分股整体利润」，不随某一天的估值波动；合成数据也应当如此。
+    现改为：财务序列是一条**独立的平滑增长曲线**（年化 ~8%），
+    与点位噪声脱耦。这样账本 Δln 只反映基本面增长，隐含 Δln 的差额
+    就干净地等于除数/估值噪声，量级合理。
+
+    `daily` 只用来确定季度边界与最后可见日。
+    """
     if not daily:
         return []
+    rng = random.Random(seed)   # 保留：未来要给各行业基本面加速度差时用
     out: list[contracts.FinPoint] = []
-    # 每季末取一个点作为报告期
+    base = daily[0]
+    np0 = (base.cp / base.pe) if (base.pe and base.cp) else 100.0
+    eq0 = (base.cp / base.pb) if (base.pb and base.cp) else 500.0
+    rev0 = (base.cp / base.ps) if (base.ps and base.cp) else 800.0
+
     seen: set[tuple[int, int]] = set()
     for p in daily:
         q = (p.date.year, (p.date.month - 1) // 3 + 1)
@@ -163,17 +239,20 @@ def synthetic_fin(daily: Sequence[contracts.DailyPoint], seed: int = 7
         seen.add(q)
         m = q[1] * 3
         period = dt.date(q[0], m, [31, 30, 30, 31][q[1] - 1])
-        # reportDate 滞后 45~120 天（模拟真实披露节奏，年报更晚）
-        lag = 120 if q[1] == 4 else 60
+        lag = 120 if q[1] == 4 else 60          # 年报披露更晚
         visible = period + dt.timedelta(days=lag)
         if visible > daily[-1].date + dt.timedelta(days=200):
             continue
-        pe = p.pe or 15.0
-        pb = p.pb or 1.5
-        ps = p.ps or 1.5
+
+        t = (period - base.date).days / 365.25
+        # 独立的平滑基本面增长：年化 8%，叠一点点季节扰动（不是随机游走）
+        g_np = math.exp(0.078 * t) * (1.0 + 0.02 * math.sin(t * 6.0))
+        g_eq = math.exp(0.075 * t)
+        g_rev = math.exp(0.065 * t) * (1.0 + 0.015 * math.cos(t * 5.0))
+
         out.append(contracts.FinPoint(
             period=period, visible_from=visible,
-            np_ttm=p.cp / pe, equity=p.cp / pb, revenue_ttm=p.cp / ps,
+            np_ttm=np0 * g_np, equity=eq0 * g_eq, revenue_ttm=rev0 * g_rev,
         ))
     return out
 
@@ -367,7 +446,7 @@ def run(
             flat = [t for z in tbz.values() for t in z]
             for n in range(1, max_quarters + 1):
                 sub = [t for t in flat if t.quarters == n]
-                hd = stats_hold._implicit_holding_days(sub) if sub else None
+                hd = stats_hold.implicit_holding_steps(sub, cal) if sub else None
                 window_blocks[(m, n)] = stats_hold.summarize(
                     sub, holding_days=hd, bootstrap_rounds=bootstrap_rounds)
 
@@ -375,6 +454,8 @@ def run(
     print("⑧ 归因（PE/PB/PS 三套）…")
     attribution: dict[tuple[str, int], attr_mod.AttributionSet] = {}
     attr_alerts: list[str] = []
+    attr_cross: list[attr_mod.FundamentalCrossCheck] = []
+    attr_cross_span = ""
     with _guard(degraded, "归因"):
         by_date = {p.date: p for p in daily}
         # 用 PE 分位的分档做主分组（三套共用同一批交易日）
@@ -386,9 +467,64 @@ def run(
         flat = [t for trades in tbz.values() for t in trades]
         attribution = attr_mod.summarize_attribution(flat, by_date,
                                                      max_quarters=max_quarters)
+        # ① 闭合检查：只能抓浮点/None 顶替（残差数学上恒为 0）
         for s in attribution.values():
-            attr_alerts.extend(attr_mod.self_check([r for r in (s.pe, s.pb, s.ps)
-                                                    if r is not None]))
+            attr_alerts.extend(attr_mod.closure_check(
+                [r for r in (s.pe, s.pb, s.ps) if r is not None]))
+        # ② 一致性检查：隐含基本面 vs 账本基本面。**这条才有诊断力。**
+        #    取样本量最大的格子做代表，避免 60 个格子刷屏。
+        if fin:
+            # ⚠️ 金融工程复核 P1-6：原先只挑「窗口最晚且期数最大」的**一个**格子，
+            # 那是全表最极端的 12 季格（跨 18 年），拿它代表全部 60 格没有说服力——
+            # 12 季窗口足以抹平所有短窗口特征，与读者关心的「3 季内归因」不是一回事。
+            # 现改为**按 N 分桶各取一个代表**（同 N 内取窗口最晚的那格），
+            # 报告里就是 12 行，每 N 一行，覆盖率真正提上来了。
+            cand = [x for x in attribution.values() if x.start and x.end]
+            spans: list[str] = []
+            for n in range(1, max_quarters + 1):
+                bucket = [x for x in cand if x.quarters == n]
+                if not bucket:
+                    continue
+                # ⚠️ 这里的取样方式改过两次，两次的教训都值得留着：
+                #
+                #  ① 原实现取「窗口最晚且期数最大」的**一格** → 只覆盖最极端的一格，
+                #     12 季跨 18 年，代表不了全表（P1-6）。
+                #  ② 改成「按 N 分桶、桶内取中位时点」→ 账本两端变成
+                #     全是 [2005-03-31, 2024-xx]，因为**中位时点仍落在数据早期**
+                #     （合成数据里 PE 一路向上，低分位格天然集中在前期）。
+                #     也就是说，「挑一个格子当代表」这个思路本身就是错的方向：
+                #     格子之间窗口起点差 18 年，怎么挑都不公平。
+                #
+                # 现在的做法：**不挑格子，直接把该 N 全部格子的窗口端点各取中位数**，
+                # 得到一个「典型窗口」。这样每一行代表的是该 N 的典型持有区间，
+                # 而不是某个运气好/坏的单格。
+                starts = sorted({x.start for x in bucket if x.start})
+                ends = sorted({x.end for x in bucket if x.end})
+                d0 = starts[len(starts) // 2]
+                d1 = ends[len(ends) // 2]
+                if d1 <= d0:
+                    continue
+                # 用「典型窗口」两端的实际倍数算隐含项，与账本项对照
+                p0 = next((q for q in daily if q.date >= d0), None)
+                p1 = next((q for q in reversed(daily) if q.date <= d1), None)
+                if p0 is None or p1 is None:
+                    continue
+                synth_attr = attr_mod.attribute_one(
+                    cp0=p0.cp, cp1=p1.cp, pe0=p0.pe, pe1=p1.pe,
+                    pb0=p0.pb, pb1=p1.pb, ps0=p0.ps, ps1=p1.ps,
+                    zone="典型窗口", quarters=n, start=p0.date, end=p1.date)
+                cc = attr_mod.cross_check_with_fundamentals(
+                    synth_attr, fin, d0=p0.date, d1=p1.date)
+                attr_cross.extend(cc)
+                spans.append(f"{n}季 {p0.date}→{p1.date}")
+                attr_alerts.extend(attr_mod.consistency_check(cc))
+            if spans:
+                attr_cross_span = (f"每个 N 取全部格子窗口端点的中位数得「典型窗口」"
+                                   f"（不挑单格），共 {len(spans)} 组 × 3 套 = "
+                                   f"{len(attr_cross)} 行：" + "、".join(spans))
+        else:
+            attr_alerts.append("无财务记录，账本口径不可算：归因只报隐含值，"
+                               "「隐含 vs 账本」交叉核对列为空（须在报告标注）")
 
     # ---------------- §六 段7 相关性 + 财务
     print("⑨ 相关性（四频率）+ 财务分位与环比…")
@@ -425,7 +561,7 @@ def run(
         funds=funds, funds_note=funds_note,
         buy_window=buy_window, buy_window_hits=buy_hits,
         window_blocks=window_blocks, matrix=matrix,
-        attribution=attribution, attr_alerts=attr_alerts,
+        attribution=attribution, attr_alerts=attr_alerts, attr_cross=attr_cross, attr_cross_span=attr_cross_span,
         corr_cells=corr_cells, fin_summary=fin_summary, fin_qoq=fin_qoq,
         fin_warn=fin_warn,
         version=_read_version(),

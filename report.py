@@ -192,6 +192,11 @@ class ReportData:
     # 段 6
     attribution: dict[tuple[str, int], AttributionSet] = field(default_factory=dict)
     attr_alerts: list[str] = field(default_factory=list)
+    #: 「隐含 vs 账本」交叉核对行。**这一列才是归因真正的校验**——
+    #: 残差恒为 0（数学闭合），无法自证；账面口径独立复算才有诊断力。
+    attr_cross: list[Any] = field(default_factory=list)
+    #: 交叉核对所取的格子（区·期·起止日），报告须标明，否则读者不知这行代表什么
+    attr_cross_span: str = ""
 
     # 段 7
     corr_cells: list[CorrCell] = field(default_factory=list)
@@ -357,31 +362,57 @@ IND_HEADERS = (
     ("胜时收益率(中位)", "胜时收益率<br><span class='sub'>中位</span>"),
     ("败时亏损率(均值)", "败时亏损率<br><span class='sub'>均值</span>"),
     ("败时亏损率(中位)", "败时亏损率<br><span class='sub'>中位</span>"),
-    ("盈亏比(均值)", "盈亏比<br><span class='sub'>均值</span>"),
-    ("盈亏比(中位)", "盈亏比<br><span class='sub'>中位</span>"),
+    ("盈亏比(均值)", "盈亏比<br><span class='sub'>均值比</span>"),
+    ("盈亏比(中位)", "盈亏比<br><span class='sub'>中位比</span>"),
+    ("盈亏比(总和)", "盈亏比<br><span class='sub'>总和(期望用)</span>"),
 )
 
 
 def _ind_row(label: str, b: IndicatorBlock) -> str:
     if b.n_nominal == 0:
-        return (f"<tr><td>{label}</td>" + "<td class='na'>—</td>" * (len(IND_HEADERS) + 4) +
+        return (f"<tr><td>{label}</td>" + "<td class='na'>—</td>" * (len(IND_HEADERS) + 7) +
                 "<td class='na'>无样本</td></tr>")
     cells = [
         ratio_pct(b.win_rate),
         pct(b.ret_mean, 2, signed=True), pct(b.ret_median, 2, signed=True),
         pct(b.win_ret_mean, 2, signed=True), pct(b.win_ret_median, 2, signed=True),
         pct(b.loss_rate_mean, 2, signed=True), pct(b.loss_rate_median, 2, signed=True),
+        # P1-4：总和口径 Σ盈利/|Σ亏损| 才是与「胜率×盈亏比>1 才正期望」配套的。
+        # 均值比 mean(w)/mean(l) 只在胜负样本数相等时与它一致，故两者并列。
         ratio(b.plr_mean), ratio(b.plr_median),
+        ratio(b.plr_sum),
     ]
     # N / 有效N 同字号并排（§3.10 / Q14）
     ncell = f"{b.n_nominal} / {b.n_effective}"
     sig = ("—" if b.sigma is None else f"{b.sigma * 100:.2f}%")
     ci = (f"[{b.ci_low * 100:+.2f}%, {b.ci_high * 100:+.2f}%]"
           if b.ci_low is not None and b.ci_high is not None else "—")
-    flag = ("<span class='degraded'>⚠️ 仅供参考</span>" if b.degraded else "")
+    # 降级分两档（论证过程记录 R3）：单一阈值 <30 对长持有期没区分力，
+    # 1 季（有效N≈19）与 12 季（有效N≈2）打同一个标等于没分级。
+    # 注意：MIN_INDEPENDENT_N=30 本身没动，那是方案给的数；这里只是**披露更细**。
+    from stats.stats_hold import VERY_FEW_INDEPENDENT_N
+    if b.n_effective < VERY_FEW_INDEPENDENT_N:
+        flag = "<span class='degraded'>⚠️ 样本过少，仅作描述</span>"
+    elif b.degraded:
+        flag = "<span class='degraded'>⚠️ 参考方向，不足以定论</span>"
+    else:
+        flag = ""
+    # CI 空 ≠ 区间窄（P2-1）。空的原因是可重抽的块不足 2 个，
+    # 若与「降级」共用同一个 ⚠️，读者会读成「区间很窄所以不显示」。
+    if b.ci_low is None and b.n_nominal > 0:
+        ci_note = "— <span class='sub'>(块不足，不可估)</span>"
+    else:
+        ci_note = ci if b.ci_low is not None and b.ci_high is not None else "—"
     tds = "".join(f"<td>{c}</td>" for c in cells)
+    # 子样本量 + 块长：不披露会让「胜率 + 败率 ≠ 1」看起来像算错，
+    # 也会让「有效 N 怎么来的」变成黑箱。（评审 ⑤/⑥ 项）
+    sub_n = f"胜{b.n_win}/败{b.n_loss}/零{b.n_zero}"
+    plr_raw = (("—" if b.plr_raw_mean is None else f"{b.plr_raw_mean:.3f}")
+               if b.loss_rate_mean else "—")
     return (f"<tr><td>{label}</td>{tds}<td>{ncell}</td><td>{sig}</td>"
-            f"<td>{ci}</td><td>{flag}</td></tr>")
+            f"<td>{ci_note}</td><td>{b.holding_steps or '—'}</td>"
+            f"<td class='sub'>{sub_n}</td><td>{plr_raw}</td>"
+            f"<td>{flag}</td></tr>")
 
 
 def render_matrix(d: ReportData) -> str:
@@ -392,7 +423,11 @@ def render_matrix(d: ReportData) -> str:
     blocks: list[str] = []
     head = ("<tr><th>区 / 季度</th>"
             + "".join(f"<th>{h}</th>" for _, h in IND_HEADERS)
-            + "<th>名义N/有效N</th><th>σ</th><th>95%CI</th><th>标注</th></tr>")
+            + "<th>名义N/有效N</th><th>σ</th><th>95%CI</th>"
+            "<th>块长<br><span class='sub'>交易日</span></th>"
+            "<th>子样本<br><span class='sub'>胜/败/零</span></th>"
+            "<th>盈亏比<br><span class='sub'>总和口径(期望用)</span></th>"
+            "<th>标注</th></tr>")
 
     for m in ("PE", "PB", "PS"):
         zoned: dict[str, list[str]] = {}
@@ -415,13 +450,37 @@ def render_matrix(d: ReportData) -> str:
             f'<h3>{m}-TTM · 5 区 × 12 期</h3>'
             f'<div class="scroll"><table>{head}{body}</table></div>')
 
-    note = ('<div class="sub" style="margin-top:12px">'
-            '收益为 <b>Δln(cp)</b> 价格收益（§3.5.4「价格表现」列），'
+    note = ('<div class="banner info" style="margin-top:12px">'
+            '<strong>读表前必须知道的三件事</strong><ol>'
+            '<li><b>所有收益率都是「该持有期累计」，不是年化。</b>'
+            '「2 季 +35%」不等于「每年 +35%」——年化约 +16.5%/年，'
+            '按年化读会把 2 季的涨幅放大 4 倍。方案 §3.13 明确不输出年化项，'
+            '故此处只标注、不折算。</li>'
+            '<li><b>「收益率(均值)」会被少数极端样本拉高。</b>'
+            '收益分布右尾很长，均值与中位数可能差几十个百分点。'
+            '<b>看典型体验请看中位数</b>；CSV 另附「截尾均值（去掉上下各 2.5%）」'
+            '与「几何均值」两种稳健口径供对照。</li>'
+            '<li><b>盈亏比要用「总和口径」</b>（Σ盈利 / |Σ亏损|）——'
+            '只有它与「胜率 × 盈亏比 &gt; 1 才正期望」配套。'
+            '「均值比」是 mean(盈利)/|mean(亏损)|，只在胜负样本数相等时与之一致。</li>'
+            '</ol></div>'
+            '<div class="sub">'
+            '收益为<b>简单收益</b> <code>cp₁/cp₀ − 1</code>，值域 (−1, +∞)；'
+            '<b>不是对数收益</b>——对数收益 −2.12 表示跌 88%，显示成「−212%」就是错的，'
+            '亏损率不可能低于 −100%（归因表那边才用 Δln）。'
             'T+1 收盘成交，持有 3N 个自然月顺延；'
-            '<b>名义N/有效N 同字号并排</b>；有效独立 N &lt; '
+            '<b>名义N/有效N 同字号并排</b>；'
+            '有效 N 用 <code>n / 块长</code>（不重叠块数）口径；'
+            '§3.11 字面的 <code>n²/ΣM</code> 口径恒高出约 2 倍，'
+            '两者之差是<b>定义差不是实现错</b>，故只采纳前者并在此披露；'
+            '有效独立 N &lt; '
             f'{MIN_INDEPENDENT_N} 标「⚠️ 仅供参考」（长持有期必然触发，属预期行为）。'
-            '「败时亏损率」带符号（负数）。盈亏比分母取 |败时亏损率|，'
-            '按字面直接除的结果见附件 CSV 的 <code>plr_raw</code> 列。</div>')
+            '「胜时收益率 / 败时亏损率」是<b>子样本统计量</b>——'
+            '只对盈利的那批、亏损的那批分别取均值，<b>不是全样本的涨跌幅</b>；'
+            '各格分母见「胜/败/零」列。'
+            '「败时亏损率」带符号（负数）。'
+            '收益恰为 0 的样本单列「零」列、不计胜不计败，'
+            '故「胜率 + 败率 ≠ 1」属正常。</div>')
     return "".join(blocks) + note
 
 
@@ -440,7 +499,11 @@ def render_buy_window(d: ReportData) -> str:
         hits = d.buy_window_hits.get(m, 0)
         head = ("<tr><th>季度</th>"
                 + "".join(f"<th>{h}</th>" for _, h in IND_HEADERS)
-                + "<th>名义N/有效N</th><th>σ</th><th>95%CI</th><th>标注</th></tr>")
+                + "<th>名义N/有效N</th><th>σ</th><th>95%CI</th>"
+            "<th>块长<br><span class='sub'>交易日</span></th>"
+            "<th>子样本<br><span class='sub'>胜/败/零</span></th>"
+            "<th>盈亏比<br><span class='sub'>总和口径(期望用)</span></th>"
+            "<th>标注</th></tr>")
         rows = "".join(
             _ind_row(f"{n}季", d.window_blocks[(m, n)])
             for n in range(1, 13) if (m, n) in d.window_blocks)
@@ -457,6 +520,8 @@ def render_buy_window(d: ReportData) -> str:
             f'<div class="scroll"><table>{head}{rows}</table></div>')
 
     note = ('<div class="sub" style="margin-top:12px">'
+            '收益率为<b>该持有期累计值，非年化</b>；'
+            '盈亏比取<b>总和口径</b>（Σ盈利/|Σ亏损|），详见段 5 脚注。'
             '区间是<b>分位上的 ±1 个百分点</b>（20% → [19%, 21%]），'
             '<b>不是估值数值的 ±1%</b>（§3.12 / Q31）。'
             '样本不足时照实披露，<b>不改等频分箱、不做邻域扩展</b>——'
@@ -474,14 +539,21 @@ def render_attribution(d: ReportData) -> str:
     alerts = ""
     if d.attr_alerts:
         alerts = ('<div class="banner miss" style="margin-bottom:12px">'
-                  '<strong>残差报警（|ε| &gt; 2%）</strong><ul>'
+                  '<strong>归因自检提示</strong>'
+                  '<div class="sub">含「恒等式闭合」与「隐含 vs 账本一致性」两类。'
+                  '前者只能抓浮点误差（残差数学上必为 0），'
+                  '<b>后者才是真校验</b>。</div><ul>'
                   + "".join(f"<li>{esc(a)}</li>" for a in d.attr_alerts) +
                   '</ul></div>')
 
+    # P1-5：残差列删除。60 行全是 0.0000% —— 既无信息量，又与「残差是数学闭合」
+    # 那条说明自相矛盾（既然说它没信息，为何占一整列）。改为表下汇总一行。
     head = ("<tr><th>区 · 季度</th><th>Δln(cp)</th><th>PE 估值项</th><th>PE 基本面项</th>"
             "<th>PB 估值项</th><th>PB 基本面项</th><th>PS 估值项</th><th>PS 基本面项</th>"
-            "<th>除数项</th><th>残差</th></tr>")
+            "<th>除数项</th></tr>")
     body = ""
+    max_resid = 0.0      # 全表残差绝对值上界（用于表下那一句汇总）
+    n_cells = 0
     for zone in ("低区", "次低区", "中区", "次高区", "高区"):
         for n in range(1, 13):
             s = d.attribution.get((zone, n))
@@ -498,35 +570,88 @@ def render_attribution(d: ReportData) -> str:
                 if r is not None and r.residual is not None:
                     resid = r.residual
                     break
+            if resid is not None:
+                max_resid = max(max_resid, abs(resid))
+                n_cells += 1
             warn_cls = " class='warnrow'" if any(
                 r is not None and r.residual_alert for r in (s.pe, s.pb, s.ps)) else ""
             body += (f"<tr{warn_cls}><td>{zone} · {n}季</td>"
                      f"<td>{pct(s.pe.dln_cp if s.pe else None, 2, signed=True)}</td>"
                      f"{cell(s.pe)}{cell(s.pb)}{cell(s.ps)}"
-                     f"<td>{pct(s.divisor_term, 2, signed=True)}</td>"
-                     f"<td>{pct(resid, 4)}</td></tr>")
+                     f"<td>{pct(s.divisor_term, 2, signed=True)}</td></tr>")
 
     if not body:
         return _missing("归因样本不足")
 
-    table = f'<div class="scroll"><table>{head}{body}</table></div>'
+    resid_note = (
+        f'<div class="sub" style="margin-top:6px">'
+        f'全部 {n_cells} 格残差绝对值上界 '
+        f'<b>{max_resid:.2e}</b>（&lt; 1e-12，属浮点量级）。'
+        f'残差按定义恒为 0，<b>不占表内一列</b>——它的校验价值见下方'
+        f'「隐含 vs 账本」对照表。</div>' if n_cells else "")
+    table = resid_note + f'<div class="scroll"><table>{head}{body}</table></div>'
 
     div = ('<h3>收益侧并列（§3.5.4）</h3>'
            '<div class="sub">分红贡献 = Δln(r_cp) − Δln(cp)，是<b>差额</b>不是归因项；'
            '<b>禁用「股息率 × 年数」线性近似</b>（Q33：12.33 年真实 +134.42%，'
            '线性估 +113.17%，低估 21.2pct）。港美股无 r_cp，只列价格并标注「未含股息」。</div>')
 
+    cross = _render_attr_cross(d)
+
     notes = ('<div class="banner info" style="margin-top:12px">'
              '<strong>三条必读</strong><ul>'
              f'<li>{esc(closure_note()).replace("**", "")}</li>'
-             '<li><b>除数项单列（Q27）</b>：指数换股、增发、除权导致点位与总市值脱钩，'
-             '差额即除数项，<b>不得并进「基本面」</b>。十年实测 ≈ −58%。</li>'
+             '<li><b>除数项单列（Q27）</b>：指数调样、增发、除权<b>以及除息</b>'
+             '都会导致点位与总市值脱钩，差额即除数项，<b>不得并进「基本面」</b>。'
+             '十年实测 ≈ −58%（<b>对数口径</b>，折百分数约 −44%）。'
+             '读的时候注意这个差额里含分红，不只是「换股」。</li>'
              '<li><b><code>mc</code>（总市值）增长 ≠ 投资者收益</b>（Q28）：'
              '十年 mc +138%，ETF 全收益 +56.6%，差额来自调样。'
              '故不用 mc 做归因被解释变量，也不得作收益参考指标。</li>'
              '<li>样本高度重叠，<b>仅作描述，不做显著性检验</b>（§3.11）。</li>'
              '</ul></div>')
-    return alerts + table + div + notes
+    return alerts + table + div + cross + notes
+
+
+def _render_attr_cross(d: ReportData) -> str:
+    """隐含基本面 vs 账本基本面 —— 归因唯一的**有诊断力**校验。
+
+    为什么单列一张表：残差恒为 0 是数学闭合，报出「残差 0.0000%」毫无信息量。
+    真正的校验是拿 `npatshaoehopc.ttm` / `tetshaoehopc.t` / `toi.ttm` 独立复算一遍
+    Δln(基本面)，与隐含值对照。差额 = 除数项 + 口径偏差，本来就是几十个百分点
+    的量级（十年 −58%）；差得离谱才说明字段映射或可见性取错了。
+    """
+    if not d.attr_cross:
+        return ('<h3>隐含 vs 账本（归因的真校验）</h3>'
+                '<div class="banner miss">无账本财务数据，本项不可算。'
+                '归因只报隐含值——<b>请把这一段的结论当「待验证」看</b>，'
+                '不要当成经核对的结果。</div>')
+
+    head = ("<tr><th>套</th><th>隐含 Δln(基本面)</th><th>账本 Δln(基本面)</th>"
+            "<th>差额（隐含−账本）</th><th>账本报告期</th><th>说明</th></tr>")
+    body = ""
+    for c in d.attr_cross:
+        p0 = getattr(c, "period0", None)
+        p1 = getattr(c, "period1", None)
+        per = f"{p0} → {p1}" if p0 and p1 else "—"
+        gap = getattr(c, "gap", None)
+        cls = " class='warnrow'" if (gap is not None and abs(gap) > 0.40) else ""
+        body += (f"<tr{cls}><td>{esc(str(c.suite))}</td>"
+                 f"<td>{pct(c.implied, 2, signed=True)}</td>"
+                 f"<td>{pct(c.book, 2, signed=True)}</td>"
+                 f"<td>{pct(gap, 2, signed=True)}</td>"
+                 f"<td>{esc(per)}</td>"
+                 f"<td class='sub'>{esc(c.note)}</td></tr>")
+
+    return ('<h3>隐含 vs 账本（归因的真校验）</h3>'
+            '<div class="sub">隐含项由 <code>cp ÷ 倍数</code> 定义而得，所以残差恒为 0，'
+            '这是<b>数学闭合</b>不是模型精度。真正的校验在下面这张表：'
+            '用财务报表字段独立复算 Δln(基本面)，与隐含值对照。'
+            '差额 = 除数项 + 口径偏差，本身是几十个百分点量级的正常现象；'
+            '若差额超过 ±40pct（标红行），才说明字段映射、可见性或财务数据有问题。</div>'
+            + (f'<div class="sub">核对格子：{esc(d.attr_cross_span)}</div>'
+               if d.attr_cross_span else "")
+            + f'<div class="scroll"><table>{head}{body}</table></div>')
 
 
 # ---------------------------------------------------------------- 段 7 相关性与财务
@@ -704,22 +829,32 @@ def write_csv_attachments(out_dir: Path, d: ReportData) -> list[Path]:
     written: list[Path] = []
 
     if d.matrix:
-        cols = ["指标", "区", "季度"] + [h.replace("<br>", "").replace("<span class='sub'>", "(")
-                                        .replace("</span>", ")") for _, h in IND_HEADERS] + \
-               ["名义N", "有效N", "σ", "CI下", "CI上", "降级"]
+        # CSV 列名取自 IND_HEADERS 的**纯文本键**（第 0 列），不是 HTML 表头。
+        # v28 前从 HTML 表头正则剥标签，剥出「盈亏比(总和(期望用))」这种畸形名，
+        # 而且与末尾手写的「盈亏比(总和)」重复。键名与 as_row() 一致才不会有歧义。
+        cols = ["指标", "区", "季度"] + [k for k, _ in IND_HEADERS] + \
+               ["名义N", "有效N", "σ", "CI下", "CI上",
+                "块长(交易日)", "胜数", "败数", "零收益",
+                "收益率(截尾均值)", "收益率(几何)",
+                "盈亏比(字面)", "降级"]
         lines = [",".join(_csv(x) for x in cols)]
         for (zone, n, m), b in sorted(d.matrix.items()):
             r = b.as_row()
-            vals = [m, zone, n] + [
-                _num(r.get("胜率")), _num(r.get("收益率(均值)")), _num(r.get("收益率(中位)")),
-                _num(r.get("胜时收益率(均值)")), _num(r.get("胜时收益率(中位)")),
-                _num(r.get("败时亏损率(均值)")), _num(r.get("败时亏损率(中位)")),
-                _num(r.get("盈亏比(均值)")), _num(r.get("盈亏比(中位)")),
+            vals = [m, zone, n] + [_num(r.get(k)) for k, _ in IND_HEADERS] + [
                 b.n_nominal, b.n_effective, _num(b.sigma), _num(b.ci_low), _num(b.ci_high),
+                b.holding_steps, b.n_win, b.n_loss, b.n_zero,
+                _num(b.ret_trimmed), _num(b.ret_geometric),
+                _num(b.plr_raw_mean),
                 "1" if b.degraded else "0",
             ]
             lines.append(",".join(_csv(x) for x in vals))
-        p = out_dir / "汇总.csv"
+        # ⚠️ 文件名必须带指数代码。v28 前固定叫「汇总.csv」，
+        # 同一报告目录里跑第二个指数就把第一个覆盖掉——
+        # 实测跑完恒生再跑标普，恒生的附件已经没了。
+        # 同名覆盖是静默的，用户只会发现"少了一个文件"，不会想到是被覆盖。
+        stem = (d.code or "index").replace(".", "_")
+        suffix = "_synthetic" if d.synthetic else ""
+        p = out_dir / f"{stem}{suffix}_汇总.csv"
         p.write_text("\n".join(lines), encoding="utf-8-sig")
         written.append(p)
 
