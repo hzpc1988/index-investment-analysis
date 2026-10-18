@@ -1,5 +1,33 @@
 # 变更日志
 
+## v21 · 2026-10-18
+
+修正 CHANGELOG 中文路径转义、方案 §0.1 真源表述、precommit 误读残留提交信息
+
+改动文件：
+- `CHANGELOG.md`
+- `VERSION`
+- `manifest.json`
+- `precommit_check.py`
+- `release.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
+## v20 · 2026-10-18
+
+修正 CHANGELOG 中文路径转义与方案 §0.1 版本真源表述
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `release.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v19 · 2026-10-18
 
 新增 VERSION 真源 / release 唯一入口 / githooks 强制拦截 / bootstrap 零凭证 / preflight 六项自检 / analyze 占位

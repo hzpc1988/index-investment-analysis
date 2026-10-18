@@ -98,8 +98,11 @@ def main() -> int:
         return 1
 
     # ④ 绕过检测：commit message 若自称 release vN，必须与 VERSION 一致
+    # 注意：COMMIT_EDITMSG 是上一次的残留，只在它是「本次」消息时才可信。
+    # 判据：该文件修改时间晚于 .git/index（暂存动作）或与之同秒。
     msg_file = BASE / ".git" / "COMMIT_EDITMSG"
-    if msg_file.exists():
+    idx = BASE / ".git" / "index"
+    if msg_file.exists() and (not idx.exists() or msg_file.stat().st_mtime >= idx.stat().st_mtime - 1):
         msg = msg_file.read_text(encoding="utf-8", errors="replace")
         m = re.search(r"release:\s*v(\d+)", msg)
         if m:

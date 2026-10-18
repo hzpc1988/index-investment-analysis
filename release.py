@@ -48,7 +48,8 @@ def sh(cmd: list[str], check=False):
 
 
 def git(*a, check=False):
-    return sh(["git", *a], check=check)
+    # -c core.quotepath=false：不把中文路径转成 \346\236\266 八进制转义
+    return sh(["git", "-c", "core.quotepath=false", *a], check=check)
 
 
 def out(*a) -> str:

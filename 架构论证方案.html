@@ -1,0 +1,1744 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>指数投资分析技能 · 架构方案</title>
+<style>
+:root{--fg:#1a1a1a;--muted:#5b6470;--line:#e3e8ee;--accent:#0b62d6;
+--warn-bg:#fff6e5;--warn-bd:#f0b429;--code:#f6f8fa;}
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f9;color:var(--fg);
+font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+line-height:1.75;font-size:15.5px;display:flex}
+nav{width:270px;flex:0 0 270px;height:100vh;position:sticky;top:0;overflow-y:auto;
+background:#1f2430;padding:22px 16px;font-size:13px}
+nav a{display:block;color:#9aa7b8;text-decoration:none;padding:5px 10px;border-radius:5px;
+border-left:3px solid transparent;line-height:1.4}
+nav a:hover{background:#2c3340;color:#fff}
+nav a.lv3{padding-left:24px;font-size:12.3px;color:#7d8a9c}
+nav .brand{color:#fff;font-weight:800;font-size:14.5px;margin-bottom:16px;padding-left:10px;
+letter-spacing:.3px;border-bottom:1px solid #333c4a;padding-bottom:14px}
+.wrap{flex:1;min-width:0;max-width:1000px;padding:44px 52px 100px;background:#fff;
+box-shadow:0 2px 24px rgba(16,24,40,.08);min-height:100vh}
+h1{font-size:29px;font-weight:800;margin:0 0 8px;letter-spacing:-.5px}
+h2{font-size:22px;font-weight:750;margin:52px 0 16px;padding-bottom:10px;border-bottom:2px solid var(--line);
+scroll-margin-top:20px}
+h3{font-size:17.5px;font-weight:700;margin:32px 0 12px;color:#111;scroll-margin-top:20px}
+p{margin:10px 0}
+blockquote{margin:16px 0;padding:12px 18px;background:var(--warn-bg);border-left:4px solid var(--warn-bd);
+border-radius:0 6px 6px 0;color:#5c4708;font-size:14.5px}
+blockquote p{margin:4px 0}
+table{width:100%;border-collapse:collapse;margin:18px 0;font-size:13.6px;display:block;overflow-x:auto}
+thead th{background:#f0f3f7;font-weight:700;text-align:left;white-space:nowrap}
+th,td{border:1px solid var(--line);padding:8px 11px;vertical-align:top}
+tbody tr:nth-child(even){background:#fafbfc}
+code{background:var(--code);padding:2px 6px;border-radius:4px;font-size:13px;
+font-family:"SF Mono",Menlo,Consolas,monospace;color:#c7254e}
+pre{background:#1f2430;color:#e6edf3;padding:16px 18px;border-radius:8px;overflow-x:auto;font-size:13px;line-height:1.6}
+pre code{background:none;color:inherit;padding:0}
+hr{border:none;border-top:1px solid var(--line);margin:44px 0}
+strong{font-weight:700;color:#111}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+ol,ul{padding-left:26px}
+li{margin:5px 0}
+@media(max-width:900px){nav{display:none}.wrap{padding:26px 18px 60px;max-width:100%}h1{font-size:23px}}
+</style>
+</head>
+<body>
+<nav>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v21</span></div>
+<a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
+<a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
+<a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
+<a class="lv3" href="#03">0.3 变更 → 验证 → 发布（唯一入口）</a>
+<a class="lv3" href="#04">0.4 能力边界（必须说清，不含糊）</a>
+<a class="lv3" href="#05">0.5 版本号唯一真源</a>
+<a class="lv2" href="#_3">一、方案架构</a>
+<a class="lv3" href="#11">1.1 技能规则</a>
+<a class="lv3" href="#12">1.2 功能一：指数投资分析</a>
+<a class="lv2" href="#_4">二、准备基础</a>
+<a class="lv3" href="#21">2.1 调用规则</a>
+<a class="lv2" href="#_5">三、功能一：指数投资分析之技术细节</a>
+<a class="lv3" href="#31">3.1 估值分位</a>
+<a class="lv3" href="#32">3.2 五档分区</a>
+<a class="lv3" href="#33">3.3 持有期定义</a>
+<a class="lv3" href="#34">3.4 成交价</a>
+<a class="lv3" href="#35">3.5 指数点位涨跌归因与收益</a>
+<a class="lv3" href="#36">3.6 三个财务指标与环比</a>
+<a class="lv3" href="#37">3.7 防未来函数</a>
+<a class="lv3" href="#38">3.8 财务分位（季度频率）</a>
+<a class="lv3" href="#39-vs-3-5">3.9 点位 vs 估值的相关性与显著性（模块 3-5）</a>
+<a class="lv3" href="#310">3.10 持有期收益的样本重叠（为什么要报"有效样本"）</a>
+<a class="lv3" href="#311">3.11 重叠样本落到各功能的口径</a>
+<a class="lv3" href="#312-1">3.12 买入区间匹配口径（最新估值分位 ±1 个百分点）</a>
+<a class="lv3" href="#313">3.13 输出指标</a>
+<a class="lv3" href="#314">3.14 七大功能模块 · 覆盖度</a>
+<a class="lv2" href="#_6">四、鉴权、缓存与降级</a>
+<a class="lv2" href="#6">五、目录结构（6 层架构）</a>
+<a class="lv2" href="#_7">六、交付形态</a>
+<a class="lv2" href="#mvp">七、实现排期（先 MVP）</a>
+<a class="lv2" href="#_8">八、锁定清单</a>
+<a class="lv2" href="#_9">九、数据来源 · 口径 · 免责声明</a>
+<a class="lv2" href="#a">附录 A · 实测证据台账</a>
+</nav>
+<div class="wrap">
+<h1 id="_1">指数投资分析技能 · 架构方案</h1>
+<p><strong>版本 21</strong>（2026-10-18）</p>
+<blockquote>
+<p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
+<strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
+</blockquote>
+<hr />
+<h2 id="_2">〇、仓库与跨对话取最新（唯一入口）</h2>
+<blockquote>
+<p>本节回答一个问题：<strong>换一个对话、换一台机器，怎么保证用的是同一份方案与代码。</strong></p>
+</blockquote>
+<h3 id="01">0.1 仓库为唯一分发渠道</h3>
+<table>
+<thead>
+<tr>
+<th>层</th>
+<th>位置</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>真源</strong></td>
+<td><code>架构论证方案.md</code>（本文件）</td>
+<td>所有口径只认它。代码与它冲突时<strong>改代码</strong></td>
+</tr>
+<tr>
+<td><strong>中枢</strong></td>
+<td>Gitee 私有仓库 <code>main</code> 分支</td>
+<td>跨对话/跨机器取同一份</td>
+</tr>
+<tr>
+<td><strong>镜像</strong></td>
+<td>网盘（腾讯 COS）</td>
+<td>给人看的阅读版（HTML + MD）</td>
+</tr>
+<tr>
+<td><strong>自描述</strong></td>
+<td><code>manifest.json</code></td>
+<td>版本号、入口命令、8 条不变量、未完成项</td>
+</tr>
+</tbody>
+</table>
+<p><strong>版本号唯一真源</strong>：根目录 <code>VERSION</code> 文件（纯整数一行）。本文件第 3 行、尾注、<code>manifest.json</code>、HTML 副标题、记录版本表全部由 <code>release.py</code> 从它同步；<code>selfcheck.py</code> 检查四方一致，不一致即失败。</p>
+<h3 id="02">0.2 跨对话调用契约（零凭证开场）</h3>
+<pre><code class="language-bash">python3 bootstrap.py            # 换终端只用这一次：clone/pull + 装 hook + 依赖检查 + 预检
+python3 preflight.py            # 每次新对话开头：一张清单列全缺口
+python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
+</code></pre>
+<p><strong>仓库公开，跑任务只需要「读」</strong>——匿名 HTTPS 即可克隆，不需要 SSH 密钥、token、公钥。
+写权限只在「改完方案/代码要 push 回去」时才需要。</p>
+<p><code>preflight.py</code> 三态输出，<strong>任一 ❌ 即表示不可无人值守</strong>：</p>
+<table>
+<thead>
+<tr>
+<th>检查</th>
+<th>通过条件</th>
+<th>不通过的后果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A 真源对齐</td>
+<td>本地与远端提交一致</td>
+<td>用的是旧版本口径</td>
+</tr>
+<tr>
+<td>B 工作区</td>
+<td>无未提交改动</td>
+<td>（仅提醒，不阻塞分析）</td>
+</tr>
+<tr>
+<td>C git hooks</td>
+<td><code>core.hooksPath=githooks</code></td>
+<td>手工 commit 不受拦截</td>
+</tr>
+<tr>
+<td>D 代码自检</td>
+<td><code>selfcheck.py</code> 通过</td>
+<td>方案与代码已漂移</td>
+</tr>
+<tr>
+<td>E 理杏仁 token</td>
+<td><code>LIXINGER_TOKEN</code> 已设</td>
+<td>只能跑离线统计</td>
+</tr>
+<tr>
+<td>F 分析引擎</td>
+<td><code>analyze.py</code> 已实现</td>
+<td><strong>出不了报告</strong>（当前状态）</td>
+</tr>
+</tbody>
+</table>
+<h3 id="03">0.3 变更 → 验证 → 发布（唯一入口）</h3>
+<p><strong>只走一条命令</strong>：<code>python3 release.py "一句话说明"</code></p>
+<p>它按顺序做完，<strong>任一步失败即中断，不留半成品</strong>：</p>
+<table>
+<thead>
+<tr>
+<th>步</th>
+<th>动作</th>
+<th>失败后果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>①</td>
+<td>扫改动 → 版本 +1（<code>VERSION</code> 唯一真源）</td>
+<td>—</td>
+</tr>
+<tr>
+<td>②</td>
+<td>同步 manifest / 方案版本行 / 尾注 / 记录版本行</td>
+<td>锚点未命中即告警</td>
+</tr>
+<tr>
+<td>③</td>
+<td><code>selfcheck.py</code>（版本四方一致 + 结构 + 引擎回归）</td>
+<td><strong>不提交</strong></td>
+</tr>
+<tr>
+<td>④</td>
+<td><code>sync.py</code>（检查 → 构建 → 上传网盘 → 核对 size）</td>
+<td><strong>不提交</strong></td>
+</tr>
+<tr>
+<td>⑤</td>
+<td>追加 <code>CHANGELOG.md</code> 与记录表</td>
+<td>—</td>
+</tr>
+<tr>
+<td>⑥</td>
+<td><code>git commit</code> → <code>git push</code></td>
+<td>不 push</td>
+</tr>
+</tbody>
+</table>
+<p><strong>为什么必须"内容变了就升版"</strong>：版本是<strong>全量一致快照</strong>，不是逐文件补丁。改了 A 忘了 B 是这类项目最常见的事故，用一个版本号把全套绑死，是唯一能机器校验的办法。</p>
+<p><strong>三道拦截</strong>：</p>
+<ol>
+<li><code>release.py</code> 自身的闸门（③④）</li>
+<li><code>githooks/pre-commit</code> / <code>pre-push</code> → <code>precommit_check.py</code>：<strong>内容文件有改动但 VERSION 没升 → 拒绝提交</strong>（内容清单用 <code>git ls-files</code> 动态判定，不手写名单——手写必漏）</li>
+<li>换终端后 hook 会丢，所以 <code>install_hooks.py</code> 负责把 <code>core.hooksPath</code> 指向仓库内 <code>githooks/</code>（随仓库跟踪，<code>bootstrap.py</code> 自动调用）</li>
+</ol>
+<h3 id="04">0.4 能力边界（必须说清，不含糊）</h3>
+<table>
+<thead>
+<tr>
+<th>说法</th>
+<th>真假</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>"任何终端 <code>bootstrap.py</code> 一次即就绪"</td>
+<td>✅ 真（公开仓库零凭证）</td>
+</tr>
+<tr>
+<td>"内容改动不升版提交不上去"</td>
+<td>✅ 真（hook 物理拦截）</td>
+</tr>
+<tr>
+<td>"改了文件就自动飘到远端"</td>
+<td>❌ 假：<strong>没有文件监听、没有 CI runner</strong>，必须你敲 <code>release.py</code></td>
+</tr>
+<tr>
+<td>"Gitee 上的变更能反向驱动本环境"</td>
+<td>❌ 假：只能靠 <code>bootstrap.py --pull-only</code> 主动拉</td>
+</tr>
+<tr>
+<td>"现在就能输入指数名出报告"</td>
+<td>❌ 假：<code>analyze.py</code> 是占位，<code>preflight.py</code> 会报 ❌</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>一句话：<strong>能保证的是"坏东西进不了仓库/网盘"，不能保证的是"无人值守自动发生"。</strong></p>
+</blockquote>
+<h3 id="05">0.5 版本号唯一真源</h3>
+<p><code>VERSION</code>（根目录，纯整数一行）。<code>manifest.json</code>、方案第 3 行、尾注、记录版本行全部由 <code>release.py</code> 从它同步；<code>selfcheck.py</code> 检查四方一致，不一致即失败。</p>
+<hr />
+<h2 id="_3">一、方案架构</h2>
+<h3 id="11">1.1 技能规则</h3>
+<p><strong>1. 信息源：理杏仁</strong></p>
+<p><strong>2. 估值分位计算</strong>：该指数自发布时间至今不少于 100 个交易日，第一个估值分位数就在第 100 个交易日，第 100 个交易日该日分位 = 前 100 日中的排名，第 N 个估值分位数就在第 (100+N) 个交易日，第 (100+N) 个交易日该日分位 = 前 (100+N) 日中的排名。<strong>排名换算为百分位：<code>(秩−1)/(n−1)</code>，并列取平均秩、不删数据；最低 0%、最高 100%。</strong> 绝不用未来数据。</p>
+<p><strong>3. 估值方式：包括但不限于</strong></p>
+<p>（1）滚动市盈率 PE-TTM
+　（参照理杏仁《指数估值计算说明》PE-TTM 条：<strong>PE-TTM = ∑市值 ÷ ∑滚动净利润</strong>；分母即<strong>归母净利润 TTM</strong>，字段 <code>q.ps.npatshaoehopc.ttm</code>）</p>
+<p>（2）滚动市净率 PB-TTM
+　（参照理杏仁《指数估值计算说明》PB 条：<strong>PB = ∑市值 ÷ ∑归属于母公司的净资产</strong>；分母即<strong>归母净资产</strong>（时点值），字段 <code>q.bs.tetshaoehopc.t</code>，美股见 §3.5.2）</p>
+<p>（3）滚动市销率 PS-TTM
+　（参照理杏仁《指数估值计算说明》PS-TTM 条：<strong>PS-TTM = ∑市值 ÷ ∑滚动营业收入</strong>；分母即<strong>营业总收入 TTM</strong>，字段 <code>q.ps.toi.ttm</code>）</p>
+<blockquote>
+<p>出处：<a href="https://www.lixinger.com/wiki/stock-collection-value-calculation">指数估值计算说明</a>、<a href="https://www.lixinger.com/wiki/stock-collection-fs-calculation">指数财务数据计算</a>。官方聚合方式："把所有的样本当成一家公司看待，按照市值加权…求和"。分母口径实测见 §3.5.2。</p>
+</blockquote>
+<p><strong>4. 估值分区</strong>：从 100 个交易日起基于每日估值，若该日估值分位在低估区【0，20%】，简称低区；若该日估值分位在相对低估区 (20，35%】，则在次低区；若该日估值分位在常见估值区 (35，65%】，简称中区；若该日估值分位在相对高估区（65%，80%】，则在次高区；若该日估值分位在高估区（80%，100%】，简称高区。</p>
+<h3 id="12">1.2 功能一：指数投资分析</h3>
+<p>输入指数名称或该指数简称或该指数代码，则：</p>
+<p><strong>1. 指数编制方案</strong>，表格全面展示</p>
+<p><strong>2. 基金列表</strong></p>
+<p><strong>3. 统计分析</strong></p>
+<p><strong>（1）</strong> 按中位数和均值两个统计口径，分别统计输出历史上在 PE-TTM/PB-TTM/PS-TTM 估值低区/次低区/中区/次高区/高区，买入后持有 1 季度/2 季度/…/12 季度的胜率，收益率，胜时收益率（盈利的样本点），败时亏损率（亏损的样本点），盈亏比</p>
+<p><strong>（2）</strong> 分别统计输出历史上在 PE-TTM/PB-TTM/PS-TTM 估值低区/次低区/中区/次高区/高区，买入后持有 1 季度/…/12 季度的收益变化中 PE-TTM/PB-TTM/PS-TTM 估值变化的贡献以及对应的净利润-TTM/净资产/营业总收入-TTM 变化的贡献。</p>
+<p>（批注：买入后持有 1~12 个自然季度的点位变化 ΔlnP，按恒等式拆成：
+- PE 口径：ΔlnP = ΔlnPE-TTM + Δln净利润TTM；
+- PB 口径：ΔlnP = ΔlnPB-TTM + Δln净资产（取报告期时点值，资产负债表无 TTM）；
+- PS 口径：ΔlnP = ΔlnPS-TTM + Δln营业总收入TTM。）</p>
+<p><strong>（3）</strong> 按中位数和均值两个统计口径，统计最新交易日收盘价对应的 PE-TTM/PB-TTM/PS-TTM 估值分位（取该估值分位上下浮动 1% 作为买入区间），买入后持有 1 季度/…/12 季度的胜率，收益率，胜时收益率（盈利的样本点），败时亏损率（亏损的样本点），盈亏比（盈亏比 = 胜时收益率/败时亏损率）</p>
+<p><strong>（4）</strong> 分别统计输出最新交易日收盘价对应的 PE-TTM/PB-TTM/PS-TTM 估值分位（取该估值分位上下浮动 1% 作为买入区间），买入后持有 1 季度/…/12 季度的收益变化中 PE-TTM/PB-TTM/PS-TTM 估值变化的贡献以及对应的净利润-TTM/净资产/营业总收入-TTM 变化的贡献。（批注同（2））</p>
+<p><strong>（5）</strong> 分别统计该指数点位与 PE-TTM/PB-TTM/PS-TTM 的按日、按周、按月、按季的相关性</p>
+<p><strong>（6）</strong> 分别统计该指数对应的净利润-TTM 分位分布以及净利润 TTM 季度环比增速，净资产分位分布以及净资产季度环比增速，营业总收入-TTM 分位分布以及营业总收入-TTM 季度环比增速。</p>
+<p>（批注：增速＝季度环比 QoQ（相邻两季已披露季报，按披露日 <code>reportDate</code> 生效）。）</p>
+<h2 id="_4">二、准备基础</h2>
+<table>
+<thead>
+<tr>
+<th>术语</th>
+<th>定义</th>
+<th>出处</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>分位</strong></td>
+<td>当前值在历史序列中的秩次百分比</td>
+<td>§3.1</td>
+</tr>
+<tr>
+<td><strong>TTM</strong></td>
+<td>最近 12 个月滚动合计</td>
+<td>§3.6</td>
+</tr>
+<tr>
+<td><strong>环比（QoQ）</strong></td>
+<td>本期相对于上一期</td>
+<td>§3.6</td>
+</tr>
+<tr>
+<td><strong>含少数股东损益 / 归母</strong></td>
+<td>净利润是否包含子公司少数股东应享部分</td>
+<td>§3.6</td>
+</tr>
+<tr>
+<td><strong>归因恒等式</strong></td>
+<td>点位对数变动 = 估值对数变动 + 基本面对数变动</td>
+<td>§3.5</td>
+</tr>
+<tr>
+<td><strong>除数项（调样效应）</strong></td>
+<td>指数调样或其他编制调整导致除数变化，使点位与总市值不成比例</td>
+<td>§3.5.3</td>
+</tr>
+<tr>
+<td><strong>全收益 / 价格收益</strong></td>
+<td>含分红再投 / 仅计价格涨跌</td>
+<td>§3.5</td>
+</tr>
+<tr>
+<td><strong>残差</strong></td>
+<td>恒等式两端之差</td>
+<td>§3.5.1</td>
+</tr>
+<tr>
+<td><strong>有效独立样本</strong></td>
+<td>剔除样本重叠后真正独立的观测数</td>
+<td>§3.9</td>
+</tr>
+<tr>
+<td><strong>重叠样本</strong></td>
+<td>持有期相互交叠、信息高度重复的样本</td>
+<td>§3.9</td>
+</tr>
+<tr>
+<td><strong>block bootstrap</strong></td>
+<td>以时间块为单位整块重抽样，用于估计统计量不确定性</td>
+<td>§3.9</td>
+</tr>
+<tr>
+<td><strong>按指数重抽样</strong></td>
+<td>把每只指数的全部历史压成一个观测，再在各指数之间重抽样</td>
+<td>§3.9</td>
+</tr>
+<tr>
+<td><strong>前视偏差 / 未来函数</strong></td>
+<td>使用了当时尚不可见的信息</td>
+<td>§3.7</td>
+</tr>
+</tbody>
+</table>
+<h3 id="21">2.1 调用规则</h3>
+<pre><code class="language-bash">curl --compressed -X POST https://open.lixinger.com/api/cn/index/fundamental \
+  -H &quot;Content-Type: application/json&quot; \
+  -H &quot;Accept-Encoding: gzip&quot; \
+  -d '{&quot;token&quot;:&quot;&lt;TOKEN&gt;&quot;,&quot;stockCodes&quot;:[&quot;000300&quot;],
+       &quot;startDate&quot;:&quot;2024-01-01&quot;,&quot;endDate&quot;:&quot;2024-12-31&quot;,
+       &quot;metricsList&quot;:[&quot;pe_ttm.mcw&quot;,&quot;pb.mcw&quot;,&quot;ps_ttm.mcw&quot;,&quot;cp&quot;,&quot;dyr.mcw&quot;]}'
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>规矩</th>
+<th>要求</th>
+<th>违反后果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>域名</td>
+<td><code>open.lixinger.com</code></td>
+<td><code>openapi.</code> 前缀无法解析</td>
+</tr>
+<tr>
+<td>发送方式</td>
+<td>POST，JSON 文本</td>
+<td>—</td>
+</tr>
+<tr>
+<td><strong>请求头</strong></td>
+<td><strong>必须带 <code>Accept-Encoding: gzip</code></strong></td>
+<td>HTTP 400："gzip必须设置在http请求headers里"</td>
+</tr>
+<tr>
+<td><strong>参数名</strong></td>
+<td>指数代码字段为 <strong><code>stockCodes</code>（复数，数组）</strong></td>
+<td>写成单数 <code>stockCode</code> 被<strong>静默忽略</strong>，返回默认指数数据</td>
+</tr>
+<tr>
+<td>时间跨度</td>
+<td>单次最多 10 年</td>
+<td>报 <code>时间跨度不能超过10年</code></td>
+</tr>
+<tr>
+<td>调用频率</td>
+<td>最多 <strong>36 次 / 2 秒</strong></td>
+<td>HTTP 429</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="_5">三、功能一：指数投资分析之技术细节</h2>
+<h3 id="31">3.1 估值分位</h3>
+<p>规则见 §1.1 第 2 条，这里只补算法：</p>
+<pre><code class="language-python"># s = 截至当日（含）的历史序列，升序；v = 当日值
+lo = bisect_left(s, v); hi = bisect_right(s, v)
+rank0 = lo if hi - lo == 1 else (lo + hi - 1) / 2   # 有并列取平均秩
+pct = rank0 / (len(s) - 1) * 100
+</code></pre>
+<ul>
+<li><strong>等价于 Excel <code>PERCENTRANK.INC</code></strong>。</li>
+<li><strong>窗口 100 交易日为本方案自定义</strong>，非理杏仁官方口径，报告须标注。</li>
+<li><strong>实测</strong>：沪深300 共 4797 个 PE-TTM 样本，其中 <strong>98 天</strong>分位 = 100%（2007、2015 年高点）。</li>
+</ul>
+<h3 id="32">3.2 五档分区</h3>
+<p>分区规则见 §1.1 第 4 条。代码实现注意：<strong>左开右闭</strong>，<code>20%</code> 属于低区、<code>35%</code> 属于次低区、<code>100%</code> 属于高区。</p>
+<pre><code class="language-python">bins = [0, 20, 35, 65, 80, 100]
+zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
+</code></pre>
+<h3 id="33">3.3 持有期定义</h3>
+<p><strong>买入日 + 3N 个自然月</strong>（N = 1~12 季度），落非交易日顺延至下一交易日。</p>
+<ul>
+<li>若落点超出数据末尾，该 N 记为样本不足，不参与统计。</li>
+<li>须披露各 N 的实际样本起止日期；N ≥ 8 季度加"数据窗口受限"警告。</li>
+</ul>
+<h3 id="34">3.4 成交价</h3>
+<ul>
+<li>信号在 T 日收盘后产生（分位用 T 日收盘估值计算）。</li>
+<li><strong>唯一口径</strong>：<strong>T+1 日收盘 <code>cp</code> 成交</strong>。</li>
+<li>理杏仁无开盘价字段（实测 <code>op/open/openPrice/oc/o/hi/lo</code> 均报 <code>invalid price metrics</code>）。</li>
+<li><strong>不设 T 日收盘成交对照</strong>：该口径以收盘后信号倒推当日收盘买入，属<strong>信息集污染</strong>。</li>
+<li>声明：未计隔夜跳空与冲击成本；指数不可直接交易。</li>
+</ul>
+<h3 id="35">3.5 指数点位涨跌归因与收益</h3>
+<p><strong>一句话</strong>：先把点位的涨跌拆成"估值变了多少"和"基本面变了多少"；再看投资者实际到手多少、差在哪。</p>
+<h4 id="351">3.5.1 恒等式</h4>
+<pre><code>Δln(cp) = Δln(倍数) + Δln(该倍数的分母)
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>套别</th>
+<th>公式</th>
+<th>第二项是什么</th>
+<th>回答什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>① PE</td>
+<td><code>Δln(cp) = Δln(PE_ttm) + Δln(E)</code>，<code>E ≡ cp / PE_ttm</code></td>
+<td>归母净利润 TTM</td>
+<td>多少来自<strong>盈利</strong></td>
+</tr>
+<tr>
+<td>② PB</td>
+<td><code>Δln(cp) = Δln(PB) + Δln(B)</code>，<code>B ≡ cp / PB</code></td>
+<td>归母净资产（时点）</td>
+<td>多少来自<strong>家底</strong></td>
+</tr>
+<tr>
+<td>③ PS</td>
+<td><code>Δln(cp) = Δln(PS_ttm) + Δln(S)</code>，<code>S ≡ cp / PS_ttm</code></td>
+<td>营业总收入 TTM</td>
+<td>多少来自<strong>收入规模</strong></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>三套都做，不是三选一</strong>：左端都是同一个 <code>Δln(cp)</code>，换三把尺子各拆一遍；三式第二项不能相加，各自闭合。</li>
+<li><strong>左端用 <code>cp</code>（价格点位），不用 <code>mc</code>（总市值）</strong>：<code>mc</code> 会把指数换股纳新算成"基本面增长"，答的是另一个问题。</li>
+<li><strong>残差必然为 0</strong>：第二项是用点位除以倍数定义出来的，恒等式数学闭合，<strong>不是经验发现</strong>，报告须照此标注。<code>|ε| &gt; 2%</code> 即报警，说明数据或口径出了问题。</li>
+</ul>
+<h4 id="352">3.5.2 分母不能换字段</h4>
+<p>PE 的分母是归母净利润、PB 是归母净资产、PS 是营业总收入——<strong>就是 §1.1 三条官方公式的分母，字段见 §3.6</strong>。这里只说一句：<strong>不能拿别的字段顶替</strong>。</p>
+<table>
+<thead>
+<tr>
+<th>想用的字段</th>
+<th>是什么</th>
+<th>分母被放大</th>
+<th>实测比值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>归母净利润（对）</td>
+<td>—</td>
+<td>—</td>
+<td>1.005 ✅</td>
+</tr>
+<tr>
+<td>合并净利润 <code>np.ttm</code></td>
+<td>含少数股东损益</td>
+<td>约 6%</td>
+<td>0.944 ❌</td>
+</tr>
+<tr>
+<td>归母净资产（对）</td>
+<td>—</td>
+<td>—</td>
+<td>0.935 ⚠️</td>
+</tr>
+<tr>
+<td>权益合计 <code>toe.t</code></td>
+<td>含少数股东权益</td>
+<td>约 16%</td>
+<td>0.853 ❌</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>PB 对归母净资产是 0.935 不是 1</strong>：跨 6 指数稳定差 6%，官方文档未说明原因；<strong>不影响归因</strong>（常数在取对数差分时自动抵消）。待查 E36。</li>
+<li><strong>美股无归母净资产字段</strong>：只能 <code>toe</code> 或 <code>tetoshopc</code>（差 2.6%），判不出哪个是 PB 分母，按 <code>toe</code> 取并标注待确认。E35。</li>
+</ul>
+<h4 id="353">3.5.3 除数项（必须单列）</h4>
+<p>指数换股、增发、除权会改除数，让 <code>cp</code> 和 <code>mc</code> 脱钩，<strong>两者差额就是除数项</strong>，单独成行，不得并进"基本面"。</p>
+<p><strong>实测（沪深300，2016-01-04 ~ 2025-12-31，十年，PE 套）</strong>：</p>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>数值</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Δln(cp)</td>
+<td><strong>+28.87%</strong></td>
+<td>点位涨幅</td>
+</tr>
+<tr>
+<td>Δln(PE)</td>
+<td><strong>+10.00%</strong></td>
+<td>估值贡献（12.82 → 14.17）</td>
+</tr>
+<tr>
+<td>Δln(E)</td>
+<td><strong>+76.90%</strong></td>
+<td>隐含净利润增长</td>
+</tr>
+<tr>
+<td><strong>其中：除数/调样项</strong></td>
+<td><strong>−58.04%</strong></td>
+<td>换股 + 增发 + 除权，抵掉大部分账面增长</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>成分股净利润十年 +116%，估值 +10%，点位只 +33%，其中 −58% 被调样抵掉，投资者没拿到。</p>
+</blockquote>
+<h4 id="354">3.5.4 收益侧并列展示</h4>
+<table>
+<thead>
+<tr>
+<th>列</th>
+<th>公式</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>价格表现</td>
+<td><code>Δln(cp)</code></td>
+<td>与归因左端同一个数，用于对表</td>
+</tr>
+<tr>
+<td>分红贡献</td>
+<td><code>Δln(r_cp) − Δln(cp)</code></td>
+<td>实测十年 ≈ +31%（年均股息率 2.771%）</td>
+</tr>
+<tr>
+<td><strong>投资者到手</strong></td>
+<td><code>Δln(r_cp)</code></td>
+<td>全收益</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><code>r_cp</code> 实测起点 <strong>2012-08-31</strong>，最长 12.3 年；<strong>港美股无 <code>r_cp</code></strong>，只列价格并标注"未含股息"。</li>
+<li><strong>分红贡献禁用"股息率 × 年数"线性近似</strong>（12.33 年真实 +134.42%，线性估 +113.17%，低估 21.2pct）。它是差额，不是归因项，不得并入任何一套分解。</li>
+<li>⚠️ <strong>不要把 <code>mc</code> 当收益</strong>：<code>mc</code> 十年 +138%，ETF 全收益 ≈ +56.6%，差额来自调样。<code>mc</code> 只用来构造 <code>E = mc/PE</code>。</li>
+</ul>
+<h4 id="355">3.5.5 三套怎么摆</h4>
+<p>同一张表的不同列，共享左端与结果表。<strong>不做加权合成</strong>——三套分母量纲不同（元利润 / 元净资产 / 元收入），合成没有经济含义。</p>
+<h3 id="36">3.6 三个财务指标与环比</h3>
+<p>三个指标的字段与口径见 §1.1 三条官方公式，<strong>全篇只用这三个</strong>，归因与财务分位共用。</p>
+<blockquote>
+<p>⚠️ <strong>净资产是时点值，没有 TTM 这回事</strong>。它的环比是"期末 vs 上期期末"，其余两项是 TTM 环比。</p>
+</blockquote>
+<p><strong>环比公式</strong>（三个指标同一式子，净资产在时点上算）：</p>
+<pre><code>g = (本期TTM − 上期TTM) / |上期TTM| × 100%
+</code></pre>
+<ul>
+<li>分母取绝对值 <code>|上期|</code>：正基数时与标准分母等价；负基数时避免符号翻转导致方向反转（上期 −100、本期 +50：标准分母 −150%，<code>|上期|</code> +150%）。</li>
+<li><strong>上期 = 0 → N/A</strong>；其余一律按公式计算，不设阈值、不剔除。</li>
+<li>负基数时 <code>g</code> 为变化倍数，不是收益率，不可与正基数样本求均值。</li>
+</ul>
+<h3 id="37">3.7 防未来函数</h3>
+<ul>
+<li>财务一律以 <strong><code>reportDate</code>（实际披露日）</strong> 判断可见性，<strong>不用 <code>standardDate</code></strong>。<blockquote>
+<p>⚠️ <strong>实测返回的 <code>date</code> 字段 == <code>standardDate</code>（报告期），≠ <code>reportDate</code></strong>。默认取 <code>date</code> 会引入前视偏差，<strong>契约层须强制只暴露 <code>reportDate</code></strong>。</p>
+</blockquote>
+</li>
+<li><strong>取原始值 <code>t</code>，不取 <code>t_r</code></strong>（<code>t_r</code> 为按最新样本重算的回溯值，含幸存者偏差）。<blockquote>
+<p>⚠️ <strong>利润表 TTM 无 <code>_r</code> 变体</strong>（任意 <code>q.ps.*.ttm_r</code> 报 invalid）；<code>t</code>/<code>t_r</code> 成对仅存在于资产负债表项。</p>
+</blockquote>
+</li>
+<li>港美股披露滞后显著（港股 2023 年报 <code>reportDate=2024-05-23</code>），披露日对齐更关键。</li>
+<li><strong><code>reportDate</code> / <code>standardDate</code> 不可写入 <code>metricsList</code></strong>（报 <code>ValidationError</code>），但会随 <code>data</code> 自动返回，直接读。</li>
+</ul>
+<h3 id="38">3.8 财务分位（季度频率）</h3>
+<ul>
+<li><strong>算的是 §3.6 三个财务指标</strong>：净利润 TTM、净资产（时点）、营收 TTM，各出一个分位序列。</li>
+<li><strong>独立为季度频率</strong>，不沿用 100 交易日规则（财务 TTM 为季频阶跃信号，铺为日频会伪增样本）。</li>
+<li><strong>起点：第 20 季度暖机，第 21 季起出分位</strong>。<blockquote>
+<p>⚠️ <strong>各指数财务起点差异极大</strong>（沪深300 自 2004-06 共 89 季、恒生指数自 2000-06、中证2000 自 2023-09 仅 12 季）。<strong>不得假设统一起点</strong>，须逐指数读取；季数 &lt; 21 的指数<strong>无法出财务分位</strong>，标注"财务数据不足"。</p>
+</blockquote>
+</li>
+<li>公式与估值一致：<code>(rank−1)/(n−1)</code>，最低 0%、最高 100%。</li>
+<li>标注："季频分位样本少，端点含义弱于日频"。</li>
+</ul>
+<h3 id="39-vs-3-5">3.9 点位 vs 估值的相关性与显著性（模块 3-5）</h3>
+<p><strong>对象</strong>：<code>cp</code>（点位）与 <code>pe_ttm.mcw</code> / <code>pb.mcw</code> / <code>ps_ttm.mcw</code>，三对 × 日/周/月/季四频率。</p>
+<table>
+<thead>
+<tr>
+<th>口径</th>
+<th>定义</th>
+<th>回答什么问题</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>水平值</strong></td>
+<td><code>corr(cp, 估值)</code></td>
+<td>点位<strong>绝对高低</strong>和估值绝对高低有没有同步关系</td>
+</tr>
+<tr>
+<td><strong>变化率</strong></td>
+<td><code>corr(Δcp, Δ估值)</code></td>
+<td>点位<strong>涨跌</strong>和估值涨跌有没有同步关系</td>
+</tr>
+</tbody>
+</table>
+<p><strong>实测（沪深300，2005–2026）</strong>：</p>
+<table>
+<thead>
+<tr>
+<th>频率</th>
+<th>样本</th>
+<th>水平值 cp~PE</th>
+<th>cp~PB</th>
+<th>cp~PS</th>
+<th>变化率 cp~PE</th>
+<th>cp~PB</th>
+<th>cp~PS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>日</td>
+<td>5227</td>
+<td>0.19</td>
+<td>0.13</td>
+<td>0.40</td>
+<td><strong>0.93</strong></td>
+<td><strong>0.93</strong></td>
+<td>0.90</td>
+</tr>
+<tr>
+<td>周</td>
+<td>1098</td>
+<td>0.19</td>
+<td>0.13</td>
+<td>0.40</td>
+<td>0.90</td>
+<td>0.91</td>
+<td>0.88</td>
+</tr>
+<tr>
+<td>月</td>
+<td>259</td>
+<td>0.19</td>
+<td>0.13</td>
+<td>0.40</td>
+<td>0.87</td>
+<td>0.91</td>
+<td>0.89</td>
+</tr>
+<tr>
+<td>季</td>
+<td>87</td>
+<td>0.17</td>
+<td>0.11</td>
+<td>0.39</td>
+<td>0.91</td>
+<td><strong>0.96</strong></td>
+<td>0.93</td>
+</tr>
+</tbody>
+</table>
+<p><strong>怎么读这两列（大白话）</strong>：</p>
+<ul>
+<li><strong>水平值只有 0.1~0.4</strong>：指数点位这二十年整体是往上走的（有趋势），估值 PE 却大致在 10~20 之间来回。两条线各走各的长趋势，所以"点位高的年份"不一定是"估值高的年份"。<strong>这个数小，不代表点位和估值没关系</strong>，只代表两个绝对水平不同步。</li>
+<li><strong>变化率有 0.87~0.96</strong>：把两条线的走势分别取掉，只看"今天比昨天变了多少"，涨跌几乎完全同步。<strong>这才是"点位涨是不是因为估值涨"要看的数</strong>。</li>
+<li><strong>所以两列都要给</strong>。只报水平值 0.19，读者会得到"点位与估值基本无关"的结论——而这是错的。</li>
+</ul>
+<p><strong>显著性怎么做</strong>：</p>
+<table>
+<thead>
+<tr>
+<th>口径</th>
+<th>报不报显著性</th>
+<th>用什么方法</th>
+<th>为什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>变化率</td>
+<td><strong>报</strong>，95% 区间</td>
+<td><strong>Newey-West</strong>，滞后阶 = 该频率下的一次持有期长度（日频≈252、周频≈52、月频≈12、季频≈1… 按 §3.3 的 3N 个月折算）</td>
+<td>相邻两天的涨跌互相牵扯（今天涨、明天多半还涨），普通 t 检验会把这种"自己跟自己相关"当成新信息，把区间算窄。Newey-West 就是在标准误里扣掉这部分</td>
+</tr>
+<tr>
+<td>水平值</td>
+<td><strong>不报</strong></td>
+<td>—</td>
+<td>序列带长期趋势，不满足平稳假设，算出来的区间没有意义，宁可不给</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>⚠️ <strong>与 §3.9 区分</strong>：本节是<strong>点位与估值两个变量之间</strong>的相关；§3.9 是<strong>持有期收益样本彼此之间</strong>的自相关。统计对象不同，结论不可互引。</p>
+</blockquote>
+<h3 id="310">3.10 持有期收益的样本重叠（为什么要报"有效样本"）</h3>
+<p><strong>问题</strong>：3-（1）（3）要给"每个交易日买入、持有 N 季"统计胜率和收益。从 4545 个交易日各买一次，看起来有 4545 个证据——<strong>其实不是</strong>。</p>
+<p><strong>为什么</strong>：相邻两天买入、同样持有 1 年，两笔区间重叠 364 天，基本是同一段行情。行情好一起好，差一起差。真正互相独立的只有"不重叠的年份数"那么多个。</p>
+<p><strong>实测</strong>：沪深300 相邻两日、同持有 252 个交易日的收益序列，<strong>滞后 1 期自相关 = 0.9985</strong>（几乎是同一条曲线平移一天）。</p>
+<table>
+<thead>
+<tr>
+<th>持有期</th>
+<th>名义样本数</th>
+<th>滞后 1 期自相关</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 季度</td>
+<td>4736</td>
+<td>0.9895</td>
+</tr>
+<tr>
+<td><strong>1 年</strong></td>
+<td><strong>4545</strong></td>
+<td><strong>0.9985</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>后果</strong>：名义 4545 个样本，<strong>有效独立只有约 18 个</strong>（≈19 年），虚增约 252 倍。同一组数据，按独立样本算 t = <strong>20.1</strong>（"极其显著"），按有效样本算 t = <strong>1.2</strong>（"不显著"）。<strong>不折算，结论就是假的。</strong></p>
+<p><strong>怎么算</strong>：单指数报告用 <strong>block bootstrap</strong>——不逐个抽交易日，而是抽"长度为持有期的时间块"，块与块不重叠，重抽 1000 次得到区间。块长 = 持有期，正好把重叠切干净。</p>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>抽样单位</th>
+<th>有效样本</th>
+<th>方法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>单指数报告（主干）</strong></td>
+<td><strong>时间块</strong>（块长 = 持有期）</td>
+<td>有效独立 ≈ 年数（如 18）</td>
+<td><strong>block bootstrap</strong>，重抽 1000 次</td>
+</tr>
+<tr>
+<td><strong>多指数横向核对</strong></td>
+<td><strong>指数</strong>（每只压成 1 个观测）</td>
+<td><strong>507 只</strong></td>
+<td><strong>按指数重抽样</strong></td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>单指数报告<strong>不得用假设独立样本的普通 t 公式</strong>。横向核对只用于验证方向，不能替代单指数结论。</p>
+</blockquote>
+<p><strong>输出要求</strong>：</p>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>要求</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>样本数</td>
+<td><strong>「名义 N」与「有效独立 N」同字号并排</strong>（如 <code>4545 / 18</code>）</td>
+</tr>
+<tr>
+<td>显著性</td>
+<td>报 95% 置信区间，不给单点（如"平均 +8%，95% 区间 [−3%, +21%]"）</td>
+</tr>
+<tr>
+<td>降级标注</td>
+<td><strong>独立样本 &lt; 30</strong> 标注"⚠️ 仅供参考"（长持有期必然触发）</td>
+</tr>
+<tr>
+<td>样本窗口</td>
+<td>披露各持有期的真实样本起止日期</td>
+</tr>
+</tbody>
+</table>
+<h3 id="311">3.11 重叠样本落到各功能的口径</h3>
+<p>同一件事（§3.9）在三个功能上结论不同，逐个定死：</p>
+<table>
+<thead>
+<tr>
+<th>功能</th>
+<th>口径</th>
+<th>为什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>3-（1）（3）持有期统计</td>
+<td>报 block bootstrap 区间</td>
+<td>关注收益绝对值，需要不确定性</td>
+</tr>
+<tr>
+<td>3-（2）（4）逐期归因</td>
+<td><strong>只给点估计，不做检验</strong></td>
+<td>一个 3 季窗口二十几年套不出几个不重叠块，检不出东西；表旁标注"样本高度重叠，仅作描述"</td>
+</tr>
+<tr>
+<td>3-（5）相关性</td>
+<td><strong>日/周频按有效样本折算</strong>；季频 87 个基本不重叠，当独立</td>
+<td>日频一年约 1 个不重叠观测，周频约 52 个</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>另用"重叠矩阵"独立算一遍有效样本数做<strong>交叉核对</strong>：它只依赖持有期与样本间隔的比值，不必重抽样，与 bootstrap 结论应当一致；不一致说明实现有错。</p>
+</blockquote>
+<h3 id="312-1">3.12 买入区间匹配口径（最新估值分位 ±1 个百分点）</h3>
+<p>当日最新估值分位记为 <code>p</code>（如 20%），买入区间取 <code>[p−1, p+1]</code> 个百分点（<code>[19%, 21%]</code>），把历史上所有分位落进这个区间的交易日全部取出来。</p>
+<ul>
+<li><strong>是分位上的 ±1 个百分点，不是估值数值的 ±1%</strong>（不是 <code>PE 12.0 → [11.88, 12.12]</code>）。</li>
+<li>分位按日重算（§3.1），每个交易日都有自己的最新估值分位，同一档在各年反复出现，<strong>匹配的是全部落窗交易日，不是某一天</strong>。</li>
+<li><strong>样本不够就照实说</strong>：多数格子去重叠后独立样本 &lt; 30，标"仅供参考"。不改成等频分箱、不做邻域扩展——那样统计的已不是"20% 附近"。</li>
+<li>名义样本数与独立样本数并排输出（见 §3.9）。</li>
+</ul>
+<h3 id="313">3.13 输出指标</h3>
+<p><strong>必选指标（用户原始 5 项，不增不减）</strong>：</p>
+<table>
+<thead>
+<tr>
+<th>指标</th>
+<th>均值列</th>
+<th>中位数列</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>胜率</td>
+<td>单列（比例，无需两口径）</td>
+<td>—</td>
+</tr>
+<tr>
+<td>收益率</td>
+<td>✅</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>胜时收益率</td>
+<td>✅</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>败时亏损率</td>
+<td>✅</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>盈亏比</td>
+<td>✅</td>
+<td>✅</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>"均值/中位数两口径"指<strong>同一批指标用两种统计量各汇总一次</strong>，"收益率"本身即输出两个数，<strong>无需另设"收益中位数"指标</strong>。</p>
+<p>实测（沪深300，1 季度）：均值收益率 +1.88% vs 中位数 +0.09%，差 20 倍，两口径必须并列。</p>
+</blockquote>
+<p><strong>矩阵维度</strong>：<strong>3 指标（PE/PB/PS）× 5 区 × 12 期 × (均值/中位数)</strong>，共 360 格；<code>ew</code> 待办（§3.3）。</p>
+<p><strong>每格附 4 列贡献值</strong>（与主指标同行，不自成指标）：</p>
+<table>
+<thead>
+<tr>
+<th>列</th>
+<th>定义</th>
+<th>为什么必须给</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>名义样本数 N</td>
+<td>落入该格的交易日数</td>
+<td>判样本充足性</td>
+</tr>
+<tr>
+<td>有效独立 N</td>
+<td>按 §3.9 折算</td>
+<td>判显著性是否可信</td>
+</tr>
+<tr>
+<td>收益标准差 σ</td>
+<td>该格持有期收益的样本标准差</td>
+<td>单看收益率无法判断波动代价</td>
+</tr>
+<tr>
+<td>95% 置信区间</td>
+<td>block bootstrap 区间</td>
+<td>判收益是否显著异于 0</td>
+</tr>
+</tbody>
+</table>
+<p><strong>不输出项</strong>：收益中位数（独立列）、持有期年化收益、收益分布偏度、最大回撤 MDD、绝对额变动。</p>
+<blockquote>
+<p><strong>变更纪律</strong>：任何超出用户清单的指标，<strong>必须删除或单列，不得混入用户指标集合</strong>。</p>
+</blockquote>
+<hr />
+<h3 id="314">3.14 七大功能模块 · 覆盖度</h3>
+<table>
+<thead>
+<tr>
+<th>模块（对应功能一条）</th>
+<th>要输出什么</th>
+<th>数据依赖</th>
+<th>输出形态</th>
+<th>实现出处</th>
+<th>缺什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 编制方案</td>
+<td>基准日 / 基点 / 发布日 / 样本数 / 加权方式 / 成分股清单</td>
+<td>官网页面 + <code>cn\|hk\|us/index</code> 元字段 + <code>constituents</code></td>
+<td>表格（6 行 + 成分股清单）</td>
+<td>§3.14.1、附录 E27/E28</td>
+<td>基准日、基点无接口字段，走人工补录（§3.14.1）</td>
+</tr>
+<tr>
+<td>2 跟踪基金</td>
+<td>基金代码 / 名称 / 规模 / 费率 / 跟踪误差</td>
+<td><code>tracking-fund</code>（单数 <code>stockCode</code>）</td>
+<td>表格</td>
+<td>§3.14.2</td>
+<td>规模/费率/跟踪误差<strong>字段名待 P1 实测</strong></td>
+</tr>
+<tr>
+<td>3-（1）分区持有期统计</td>
+<td>3 指标 × 5 区 × 12 期 × 均值/中位数，每格 5 项指标 + N/有效N/σ/95%CI</td>
+<td>日频估值 + 点位</td>
+<td>一张大表</td>
+<td>§3.1–§3.3、§3.9、§3.9</td>
+<td>无</td>
+</tr>
+<tr>
+<td>3-（2）分区归因</td>
+<td>每区每期 PE/PB/PS 三套拆解 + 除数项</td>
+<td>日频 + 季频财务</td>
+<td>三套并列表</td>
+<td>§3.5</td>
+<td>显著性口径见 §3.9</td>
+</tr>
+<tr>
+<td>3-（3）最新分位区间统计</td>
+<td>历史所有落入 ±1 个百分点窗的交易日，持有 1~12 季统计</td>
+<td>日频</td>
+<td>同 3-（1）表结构，样本更少</td>
+<td>§3.9</td>
+<td>样本常不足 30，需降级标注</td>
+</tr>
+<tr>
+<td>3-（4）最新分位区间归因</td>
+<td>同上区间内的归因拆解</td>
+<td>同上</td>
+<td>同 3-（2）</td>
+<td>§3.5</td>
+<td>同上</td>
+</tr>
+<tr>
+<td>3-（5）四频率相关性</td>
+<td>cp~PE/PB/PS × 日/周/月/季 × 水平值/变化率</td>
+<td>日频</td>
+<td>表格 + 显著性（变化率）</td>
+<td>§3.9</td>
+<td>无</td>
+</tr>
+<tr>
+<td>3-（6）财务分位与环比</td>
+<td>3 指标各出分位序列 + 环比增速</td>
+<td>季频财务</td>
+<td>图表 + 表</td>
+<td>§3.6、§3.8</td>
+<td><strong>免费额度只到近两年</strong>（E34），长历史须付费或另解</td>
+</tr>
+</tbody>
+</table>
+<h4 id="3141-6-1">3.14.1 编制方案 6 行取数规则（功能 1 落地）</h4>
+<table>
+<thead>
+<tr>
+<th>行</th>
+<th>来源</th>
+<th>取法</th>
+<th>缺失处理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>指数全称 / 简称 / 代码</td>
+<td><code>cn\|hk\|us/index</code> 元字段</td>
+<td>直接取</td>
+<td>—</td>
+</tr>
+<tr>
+<td>样本数</td>
+<td>同上</td>
+<td>直接取</td>
+<td>—</td>
+</tr>
+<tr>
+<td>加权方式</td>
+<td>同上</td>
+<td>直接取</td>
+<td>无则留 <code>—</code></td>
+</tr>
+<tr>
+<td>发布日期</td>
+<td>同上</td>
+<td>直接取</td>
+<td>无则留 <code>—</code></td>
+</tr>
+<tr>
+<td><strong>基准日</strong></td>
+<td><strong>接口无此字段</strong>（E28）</td>
+<td>① 中证/国证官网指数页"指数基日"栏；② 交易所公告</td>
+<td><strong>人工补录</strong>，标"来源 URL + 补录日期"，不猜</td>
+</tr>
+<tr>
+<td><strong>基点</strong></td>
+<td><strong>接口无此字段</strong>（E28）</td>
+<td>同上</td>
+<td>同上</td>
+</tr>
+<tr>
+<td>成分股清单</td>
+<td><code>constituents</code></td>
+<td>取最新一期，附权重</td>
+<td>无权重则只列代码名称</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><strong>不做自动抓取</strong>：官网结构频繁变动，抓取脚本维护成本高于收益；首版用"人工补录 + 显式标注"，宁缺勿造。</p>
+</blockquote>
+<h4 id="3142-2">3.14.2 跟踪基金取数规则（功能 2）</h4>
+<table>
+<thead>
+<tr>
+<th>列</th>
+<th>来源</th>
+<th>备注</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>基金代码 / 名称</td>
+<td><code>tracking-fund</code>（<strong>单数 <code>stockCode</code></strong>）</td>
+<td>与指数接口的复数 <code>stockCodes</code> 不同，易错</td>
+</tr>
+<tr>
+<td>基金类型</td>
+<td>同上</td>
+<td>场内 ETF / LOF / 场外联接</td>
+</tr>
+<tr>
+<td>最新规模</td>
+<td>同上（<strong>字段名待实测</strong>）</td>
+<td>取最新披露时点，标注日期</td>
+</tr>
+<tr>
+<td>管理费 + 托管费</td>
+<td>同上（<strong>字段名待实测</strong>）</td>
+<td>合并为"综合费率"一列</td>
+</tr>
+<tr>
+<td>跟踪误差</td>
+<td>同上（<strong>字段名待实测</strong>）</td>
+<td>无则留 <code>—</code></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>按规模降序，同规模按代码升序。</li>
+<li><strong>美股无跟踪基金</strong>（E27）；港股是否有未实测，为空时显示"暂无数据"而非报错。</li>
+<li><strong>P1 阶段先探一次接口确认字段名</strong>，确认前代码里不得硬编码。</li>
+</ul>
+<h4 id="3143">3.14.3 其余已知缺口</h4>
+<table>
+<thead>
+<tr>
+<th>缺口</th>
+<th>影响</th>
+<th>处理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>财务两年免费额度</strong></td>
+<td>3-（6）、归因</td>
+<td>免费额度仅近两年（E34），财务分位需 21 季暖机 → <strong>要么付费，要么报告明示"财务分位不可用"</strong>，不得用短样本硬算</td>
+</tr>
+<tr>
+<td><strong>港股 <code>r_cp</code> 与交易日历</strong></td>
+<td>收益侧</td>
+<td>港美股无 <code>r_cp</code>（只列价格收益并标注"未含股息"）；港股交易日历与 A 股不同、且以港币计价，跨市场对比未做汇率处理</td>
+</tr>
+<tr>
+<td><strong><code>ew</code> 等权口径</strong></td>
+<td>3-（1）矩阵</td>
+<td>用户原文只要求 <code>mw</code>，<code>ew</code> 列为待办不实现</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="_6">四、鉴权、缓存与降级</h2>
+<ul>
+<li><strong>token</strong>：理杏仁无官方刷新接口，实测约 2 天失效一次。</li>
+<li><strong>四层机制</strong>：① <code>LIXINGER_TOKEN</code> 环境变量 &gt; <code>token.txt</code>；② 401 → 降级用缓存 + 标注数据截止日；③ 每日自检提醒；④ 缓存：日频 24h、财报 7 天。</li>
+<li><strong>缓存与预计算（Parquet）</strong>：全量估值/财务落 Parquet 分区（<code>cache/{area}/{code}/</code>），统计层纯内存运算，与网络解耦。作用：① 增量只补新交易日；② token 失效时统计仍可运行；③ 557 指数批量可行。</li>
+<li><strong>⚠️ 断点续传 + 完整性校验（P0）</strong>：557 指数冷启动需 2–4 小时，token 可能中途失效。<strong>必须有"已完成指数标记 + 断点续传 + 557 全覆盖校验"</strong>，否则报告不完整且无法察觉。</li>
+<li><strong>⚠️ 可复现性</strong>：所有结论依赖单一 token，<strong>须归档脱敏样例数据（Parquet）随方案交付</strong>。</li>
+</ul>
+<hr />
+<h2 id="6">五、目录结构（6 层架构）</h2>
+<pre><code>index-investment-analysis/
+├── SKILL.md
+├── config.py            # ① 配置层：token/限流/路由表/超时/重试
+├── contracts.py         # ② 契约层：schema 校验 + 字段白名单(只暴露 reportDate) + 降级
+├── data_source.py       # ③ 数据层：令牌桶(36/2s) + 10年分片 + 429退避 + 401降级
+│   ├── cn_router / hk_router / us_router   # 按 areaCode 分发，参数名转换
+├── precompute.py        # ④ 预计算层：全量落 Parquet
+├── stats/               # ⑤ 统计层
+│   ├── percentile.py    #    扩张窗口分位（官方 INC 公式）
+│   ├── calendar.py      #    分市场交易日历 + 自然月对齐
+│   ├── stats_hold.py    #    持有期统计（含有效样本 N、block bootstrap）
+│   ├── attribution.py   #    归因（P 用 cp）+ 除数项单列 + 残差自检
+│   ├── correlation.py   #    (3-5) 点位 vs PE/PB/PS 日/周/月/季相关性
+│   └── fundamentals.py  #    财务分位（季频）+ 环比
+├── report.py            # 单 HTML 报告
+└── run.py               # ⑥ 编排层：指数名 → 全报告
+</code></pre>
+<p><strong>分层原则</strong>：数据层与统计层解耦，token 失效只影响数据层，统计层可跑缓存。
+<strong>日历</strong>：<code>calendar.py</code> 按 <code>areaCode</code> 分表（cn/hk/us 交易日历与假期各不相同）。</p>
+<hr />
+<h2 id="_7">六、交付形态</h2>
+<p><strong>主交付</strong>：单文件 HTML（自包含，图表内联，离线可开）。</p>
+<p><strong>报告版面（自上而下固定 8 段）</strong>：</p>
+<table>
+<thead>
+<tr>
+<th>段</th>
+<th>内容</th>
+<th>关键要求</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0 页头</td>
+<td>指数全称 + 代码 + 最新交易日 + 最新分位 + 分区</td>
+<td>一眼看到"现在什么位置"</td>
+</tr>
+<tr>
+<td>1 声明横幅</td>
+<td>数据源 / 截止日 / token 状态 / 三项固定声明（重叠样本、有效样本、口径近似）</td>
+<td><strong>不可折叠、不可省略</strong></td>
+</tr>
+<tr>
+<td>2 编制方案</td>
+<td>6 行表 + 成分股清单折叠</td>
+<td>基准日、基点无接口字段，标注"人工补录 + 来源 + 补录日期"（§3.14.1）</td>
+</tr>
+<tr>
+<td>3 跟踪基金</td>
+<td>表：代码 / 名称 / 规模 / 费率 / 跟踪误差 / 是否 ETF</td>
+<td>按规模降序；空缺字段留 <code>—</code> 不猜</td>
+</tr>
+<tr>
+<td>4 最新分位买入区间</td>
+<td><code>20% → [19%, 21%]</code>，落窗交易日数 + 持有 1~12 季的 5 项指标表</td>
+<td>独立样本 &lt; 30 打降级标</td>
+</tr>
+<tr>
+<td>5 五档 × 12 期主表</td>
+<td>3 指标 × 5 区 × 12 期 × 均值/中位 = 360 格；每格附 N / 有效N / σ / 95%CI</td>
+<td>唯一一张大表，不拆不复制</td>
+</tr>
+<tr>
+<td>6 归因</td>
+<td>PE/PB/PS 三套并列，除数项单独成行</td>
+<td>残差 <code>|ε|&gt;2%</code> 自动报警</td>
+</tr>
+<tr>
+<td>7 相关性与财务分位</td>
+<td>四频率相关性表 + 三指标分位图与环比</td>
+<td>水平值不报显著性</td>
+</tr>
+</tbody>
+</table>
+<p><strong>附件 CSV</strong>：明细（逐交易日分位）、汇总（360 格）、逐笔（每笔持有期记录）。</p>
+<p><strong>失败降级</strong>：任一段数据缺失 → 该段显示"数据不足 + 原因"，<strong>其余段照常输出</strong>，不整份失败。</p>
+<hr />
+<h2 id="mvp">七、实现排期（先 MVP）</h2>
+<table>
+<thead>
+<tr>
+<th>阶段</th>
+<th>内容</th>
+<th>可验证性</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>P0（MVP）</strong></td>
+<td>沪深300 + 恒生指数，只做 (3-1)+(3-2) + 7 模块骨架</td>
+<td><strong>端到端跑通，证明口径正确</strong></td>
+</tr>
+<tr>
+<td>P1</td>
+<td><code>config</code> + <code>contracts</code> + <code>data_source</code> + 缓存</td>
+<td>三接口实测</td>
+</tr>
+<tr>
+<td>P2</td>
+<td><code>percentile</code> + <code>calendar</code></td>
+<td>官方 INC 公式单测</td>
+</tr>
+<tr>
+<td>P3</td>
+<td><code>stats_hold</code> + 有效样本/bootstrap</td>
+<td>真实胜率表</td>
+</tr>
+<tr>
+<td>P4</td>
+<td><code>attribution</code>（P=<strong>cp</strong>）+ 除数项 + <code>fundamentals</code></td>
+<td>归因 + 残差自检</td>
+</tr>
+<tr>
+<td>P5</td>
+<td><code>correlation</code></td>
+<td>相关性</td>
+</tr>
+<tr>
+<td>P6</td>
+<td><code>report</code> + <code>run</code></td>
+<td>端到端 HTML</td>
+</tr>
+<tr>
+<td>P7</td>
+<td>横向扩 557 指数（<strong>最后一步</strong>）</td>
+<td>批量报告</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><strong>关键路径 = P1→P2→P3</strong>，不全量抓取起步。
+<strong>最大风险</strong>：① 口径争议（返工成本最高）② token 失效（缓存 + 断点续传为唯一保险）③ 限流。</p>
+</blockquote>
+<hr />
+<h2 id="_8">八、锁定清单</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>项</th>
+<th>定论</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td>分位公式</td>
+<td><strong><code>(rank−1)/(n−1)</code></strong>，并列取平均秩（不去重），最低 0% 最高 100%</td>
+</tr>
+<tr>
+<td>Q2</td>
+<td>分位窗口</td>
+<td>100 交易日（<strong>本方案自定义，须标注</strong>）</td>
+</tr>
+<tr>
+<td>Q3</td>
+<td>五档分区</td>
+<td><code>[0,20]/(20,35]/(35,65]/(65,80]/(80,100]</code></td>
+</tr>
+<tr>
+<td>Q4</td>
+<td>两口径</td>
+<td><strong>加权：当前只做 <code>mcw</code>，<code>ew</code> 待办（§3.3）</strong> + 统计量 均值 vs 中位数，两层并列</td>
+</tr>
+<tr>
+<td>Q5</td>
+<td>持有期</td>
+<td><strong>买入日 + 3N 个自然月</strong>，落非交易日顺延</td>
+</tr>
+<tr>
+<td>Q6</td>
+<td>成交价</td>
+<td><strong>T+1 收盘</strong>；不设 T 日收盘对照（含未来函数）</td>
+</tr>
+<tr>
+<td>Q7</td>
+<td>收益展示</td>
+<td><code>r_cp</code> 全收益、<code>cp</code> 价格并列；港美股仅价格。作为结果表并列，<strong>不参与归因</strong></td>
+</tr>
+<tr>
+<td>Q8</td>
+<td>归因（<strong>三套</strong>）</td>
+<td><strong>P 用 <code>cp</code>（指数点位）</strong>，<strong>三套恒等式并行</strong>：PE↔归母净利润TTM、PB↔归母净资产、PS↔营业总收入TTM（§3.5.2）。每套 <strong>`Δln(除数项) ≈ −58%（十年）单列披露</strong></td>
+</tr>
+<tr>
+<td>Q9</td>
+<td>归因三套分母</td>
+<td><strong><code>npatshaoehopc.ttm</code>（归母净利润）/ <code>tetshaoehopc.t</code>（归母权益）/ <code>toi.ttm</code>（总营收）</strong>，与各倍数分母自洽</td>
+</tr>
+<tr>
+<td>Q10</td>
+<td>净利润环比</td>
+<td><strong>增长率 <code>(本−上)/\|上\|</code></strong>；<strong>仅上期 0 → N/A</strong>，其余照算不设阈值</td>
+</tr>
+<tr>
+<td>Q11</td>
+<td>净资产</td>
+<td><strong>时点值</strong>，环比期末 vs 上期期末</td>
+</tr>
+<tr>
+<td>Q12</td>
+<td>财务分位</td>
+<td><strong>季频</strong>，<strong>各指数财务起点不同</strong>，按各自暖机期动态起步</td>
+</tr>
+<tr>
+<td>Q13</td>
+<td>防未来函数</td>
+<td><code>reportDate</code> 可见性（<strong><code>date</code>==<code>standardDate</code>，契约层须拦截</strong>）+ 原始值 <code>t</code></td>
+</tr>
+<tr>
+<td>Q14</td>
+<td>样本显著性</td>
+<td><strong>名义 N 与有效独立 N 同字号并排</strong>；block bootstrap；独立样本 &lt;30 降级标注</td>
+</tr>
+<tr>
+<td>Q15</td>
+<td>区间匹配</td>
+<td><strong>最新估值分位 ±1 个百分点</strong>（<code>20% → [19%,21%]</code>）；样本不足照实披露，<strong>不改规则</strong></td>
+</tr>
+<tr>
+<td>Q16</td>
+<td>输出指标</td>
+<td><strong>严格 5 项</strong>（胜率/收益率/胜时收益率/败时亏损率/盈亏比）× 均值/中位数两列</td>
+</tr>
+<tr>
+<td>Q17</td>
+<td>加权字段</td>
+<td><code>mcw</code> / <code>ew</code> / <code>avg</code>（无 <code>ewp</code>）；<strong>当前只用 <code>mcw</code></strong></td>
+</tr>
+<tr>
+<td>Q18</td>
+<td>字段真名</td>
+<td><code>dyr.mcw</code>（非 <code>dyr</code>）；分母三字段为 <code>npatshaoehopc.ttm</code> / <code>tetshaoehopc.t</code> / <code>toi.ttm</code>，全篇不再使用其他财务字段</td>
+</tr>
+<tr>
+<td>Q19</td>
+<td>参数名</td>
+<td><strong><code>stockCodes</code>（数组）</strong>；tracking-fund 用 <code>stockCode</code>（单数）</td>
+</tr>
+<tr>
+<td>Q20</td>
+<td>限流</td>
+<td><strong>36 次 / 2 秒</strong>；请求头必须 <code>Accept-Encoding: gzip</code></td>
+</tr>
+<tr>
+<td>Q21</td>
+<td>指数范围</td>
+<td><strong>557 个</strong>（cn 520 + hk 36 + us 1）</td>
+</tr>
+<tr>
+<td>Q22</td>
+<td>架构</td>
+<td><strong>6 层</strong>，含 Parquet 预计算层 + 断点续传</td>
+</tr>
+<tr>
+<td>Q23</td>
+<td>无附表</td>
+<td><strong>不设"附表"</strong>；指标要么正文给出、要么删除</td>
+</tr>
+<tr>
+<td>Q24</td>
+<td>报告版式</td>
+<td>归因表在左、收益结果在右并列；<strong>同一页出现，不另起一套归因</strong></td>
+</tr>
+<tr>
+<td><strong>Q25</strong></td>
+<td><strong>显著性抽样</strong></td>
+<td><strong>双轨</strong>：单指数主干用 block bootstrap；跨指数对照用按指数重抽样（507 只）</td>
+</tr>
+<tr>
+<td><strong>Q26</strong></td>
+<td><strong>归因被解释变量</strong></td>
+<td><strong><code>cp</code></strong>；<code>mc</code> 仅作 <code>E = mc/PE</code> 中间量，<strong>不得作左端</strong></td>
+</tr>
+<tr>
+<td><strong>Q27</strong></td>
+<td><strong>除数项地位</strong></td>
+<td><strong>主公式内显式分解项 + 强制单列披露</strong>（十年 −58.0%），<strong>不并入基本面</strong></td>
+</tr>
+<tr>
+<td><strong>Q28</strong></td>
+<td><strong><code>mc</code> 展示限制</strong></td>
+<td><strong>不得作为收益参考指标</strong>；出现处须并列投资者口径并警示</td>
+</tr>
+<tr>
+<td><strong>Q29</strong></td>
+<td><strong>负值净利润</strong></td>
+<td><strong>不做特殊处理</strong>：负基数按 <code>\|上期\|</code> 照常计算；仅上期 = 0 记 N/A。负基数样本不与正基数样本混合求均值</td>
+</tr>
+<tr>
+<td><strong>Q30</strong></td>
+<td><strong>相关性两节拆分</strong></td>
+<td>§3.9 点位 vs 估值（模块 3-5）、§3.9 收益样本自相关，<strong>分属两节，不得混谈</strong></td>
+</tr>
+<tr>
+<td><strong>Q31</strong></td>
+<td><strong>区间匹配不改</strong></td>
+<td><strong>保留"分位值 ±1 个百分点"</strong>；样本不足（独立 N&lt;30）时<strong>照实标注</strong>，不改等频分箱、不邻域扩展</td>
+</tr>
+<tr>
+<td><strong>Q32</strong></td>
+<td><strong>数学闭合标注</strong></td>
+<td>归因残差 ≈ 0 属定义恒等，<strong>报告须写"数学闭合，非经验发现"</strong></td>
+</tr>
+<tr>
+<td><strong>Q33</strong></td>
+<td><strong>无线性分红近似</strong></td>
+<td>禁用"股息率 × 年数"，分红贡献须实测 <code>Δln(r_cp/cp)</code>（否则低估约 21pct）</td>
+</tr>
+<tr>
+<td><strong>Q34</strong></td>
+<td><strong>分母口径对齐</strong></td>
+<td>PE←<code>npatshaoehopc.ttm</code>（实测 1.005）、PB←<code>tetshaoehopc.t</code>（实测 0.935；美股无此字段，暂用 <code>toe.t</code> 并标待确认）、PS←<code>toi.ttm</code>（实测 0.989）。<strong>这三个字段是全篇唯一财务取数</strong>，归因与财务分位共用，原因见 §3.5.2 / E29 / E35</td>
+</tr>
+<tr>
+<td><strong>Q35</strong></td>
+<td><strong>三套归因不可合成</strong></td>
+<td>PE/PB/PS 三套分母量纲不同（元利润/元净资产/元收入），<strong>禁止加权合成"综合归因"</strong></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="_9">九、数据来源 · 口径 · 免责声明</h2>
+<ol>
+<li><strong>数据来源</strong>：理杏仁开放平台（<code>open.lixinger.com</code>）。</li>
+<li><strong>口径声明</strong>：
+   - 估值为市值加权（<code>mcw</code>），财务为<strong>成分股简单求和</strong>（官方无权重值），二者存在约 5–10% 口径差。
+   - 归因以<strong>指数点位 <code>cp</code> 为被解释变量</strong>（指数编制视角），<strong>三套恒等式并行</strong>：<code>Δln(cp) = Δln(PE_ttm) + Δln(E)</code>、<code>= Δln(PB) + Δln(B)</code>、<code>= Δln(PS_ttm) + Δln(S)</code>。各式的第二项均内含除数（调样）效应，本方案<strong>将其单列披露</strong>（十年 ≈ −58%），<strong>投资者未获得该部分</strong>。
+   - <strong><code>mc</code>（总市值）增长 ≠ 投资者收益</strong>：十年 <code>mc +138%</code>，ETF 全收益 <code>+56.6%</code>。故<strong>不用 <code>mc</code> 做归因被解释变量</strong>，并在报告中显著提示。
+   - 分位窗口（100 交易日 / 20 季度暖机）为<strong>本方案设定</strong>。</li>
+<li><strong>未来函数声明</strong>：分位、持有期、归因均只用截至当日可见信息；财务按 <code>reportDate</code> 对齐；成交为 T+1 收盘。</li>
+<li><strong>统计声明</strong>：相邻样本高度重叠，<strong>有效独立样本远小于名义样本</strong>；长持有期独立观测可能 &lt;30，结论为<strong>历史区间描述，非未来收益保证</strong>。</li>
+<li><strong>免责声明</strong>：本报告为量化统计工具输出，<strong>不构成任何投资建议</strong>。指数不可直接交易，ETF 跟踪存在误差，历史表现不代表未来。</li>
+</ol>
+<hr />
+<h2 id="a">附录 A · 实测证据台账</h2>
+<blockquote>
+<p>所有结论对应的实测数据与复现脚本。脚本归档于 <code>复核证据/</code>。</p>
+</blockquote>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>结论</th>
+<th>数值</th>
+<th>脚本</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>E1</td>
+<td>接口域名</td>
+<td><code>open.lixinger.com</code>（<code>openapi.*</code> 不解析）</td>
+<td>verify1.py</td>
+</tr>
+<tr>
+<td>E2</td>
+<td>请求头硬约束</td>
+<td>缺 gzip → HTTP 400</td>
+<td>—</td>
+</tr>
+<tr>
+<td>E3</td>
+<td>限流</td>
+<td>36 次 / <strong>2 秒</strong></td>
+<td>—</td>
+</tr>
+<tr>
+<td>E4</td>
+<td>指数总数</td>
+<td><strong>557</strong>（cn 520 + hk 36 + us 1）</td>
+<td>probe_meta.py</td>
+</tr>
+<tr>
+<td>E5</td>
+<td>元字段数</td>
+<td>cn <strong>11</strong>（含 <code>calculationMethod</code>）；hk 无 <code>rebalancingFrequency</code>；<strong>三者均无 baseDate/basePoint</strong></td>
+<td>probe_meta.py</td>
+</tr>
+<tr>
+<td>E6</td>
+<td>加权口径可用性</td>
+<td><code>mcw</code>/<code>ew</code>/<code>avg</code> 均通，无 <code>ewp</code></td>
+<td>verify4.py</td>
+</tr>
+<tr>
+<td>E7</td>
+<td>参数名</td>
+<td><code>stockCodes</code>（数组）→ 1 条；写成单数 <code>stockCode</code> → <strong>静默返回全部 520 只</strong></td>
+<td>probe_meta.py</td>
+</tr>
+<tr>
+<td>E8</td>
+<td>分位公式边界</td>
+<td>官方 INC 98 天达 100%</td>
+<td>verify9.py / verify10.py</td>
+</tr>
+<tr>
+<td>E9</td>
+<td>官方 wiki 原例复现</td>
+<td><code>(3−1)/(11−1)=20%</code></td>
+<td>verify11.py</td>
+</tr>
+<tr>
+<td>E10</td>
+<td>A股年均交易日</td>
+<td><strong>242.95 天</strong>（日历对齐参考）</td>
+<td>trading_days.py</td>
+</tr>
+<tr>
+<td>E11</td>
+<td>自然月口径持有期收益</td>
+<td>单季 +3.090%</td>
+<td>horizon_compare.py</td>
+</tr>
+<tr>
+<td>E12</td>
+<td>财务数据真实起点</td>
+<td>沪深300 <strong>2004-06-30，共 87 季</strong></td>
+<td>verify_fin_start.py</td>
+</tr>
+<tr>
+<td>E13</td>
+<td>cp/mc 除数漂移</td>
+<td><strong>−44.03%</strong>（2016→2025）</td>
+<td>verify_mc_cp.py</td>
+</tr>
+<tr>
+<td>E14</td>
+<td>归因残差</td>
+<td>P=cp 残差（数学闭合）</td>
+<td>verify_attr_real.py</td>
+</tr>
+<tr>
+<td>E15</td>
+<td>样本自相关</td>
+<td>252日持有 <strong>0.9985</strong>，有效独立样本≈18</td>
+<td>—</td>
+</tr>
+<tr>
+<td>E16</td>
+<td>两口径收益差</td>
+<td>均值 +1.88% vs 中位数 +0.09%（差 20 倍）</td>
+<td>—</td>
+</tr>
+<tr>
+<td>E17</td>
+<td>cp vs mc 累计差</td>
+<td>十年 <strong>cp +33.46% / mc +138.47%</strong>；ETF 全收益 <strong>+56.6%</strong></td>
+<td>verify_mc_cp.py</td>
+</tr>
+<tr>
+<td>E18</td>
+<td>14 指数财务实测</td>
+<td>光伏 <strong>5 个负值净利季</strong>、半导体 3 个；<code>oi≠toi</code> 普遍；财务起点各异</td>
+<td>negative_check.py</td>
+</tr>
+<tr>
+<td>E19</td>
+<td>(3-5) 相关性矩阵</td>
+<td>4 频率 × 2 口径实测</td>
+<td>—</td>
+</tr>
+<tr>
+<td>E20</td>
+<td>除数项十年累计</td>
+<td><strong>−58.04%</strong></td>
+<td>verify_attr_real.py</td>
+</tr>
+<tr>
+<td>E21</td>
+<td>双轨抽样</td>
+<td>单指数 block bootstrap（≈18）；跨指数按指数重抽样（507 只）</td>
+<td>block_vs_index.py</td>
+</tr>
+<tr>
+<td>E22</td>
+<td>单指数 vs 跨指数 CI 对比</td>
+<td>单指数 CI [−4.94%, +9.51%]（越过 0）；507 指数 CI [+5.73%, +7.33%]（显著为正）</td>
+<td>block_vs_index.py</td>
+</tr>
+<tr>
+<td>E23</td>
+<td>全收益线性近似低估</td>
+<td>12.33 年真实 +134.42% vs 线性 +113.17%，<strong>低估 21.2pct</strong></td>
+<td>—</td>
+</tr>
+<tr>
+<td>E24</td>
+<td>加权口径 PE 差异</td>
+<td>沪深300 @2024-01-02：<code>pe_ttm.mcw=10.77</code> / <code>.ew=15.08</code> / <code>.avg=22.32</code>；<code>cp=3386.35</code></td>
+<td>2026-10-17 实测</td>
+</tr>
+<tr>
+<td>E25</td>
+<td>固定百分窗失效</td>
+<td>五档 ±2% 窗名义 68~276 样本，去重叠后 0.3~1 个独立样本</td>
+<td>—</td>
+</tr>
+<tr>
+<td>E26</td>
+<td><code>mc = PE × E</code> 恒等</td>
+<td><code>E ≡ mc/PE</code>，用 <code>mc</code> 归因残差恒为 0（定义硬凑）</td>
+<td>verify_attr_real.py</td>
+</tr>
+<tr>
+<td>E27</td>
+<td>发布日 <code>launchDate</code> 实测</td>
+<td>沪深300 <strong>2005-04-08</strong>、中证500 <strong>2007-01-15</strong>、上证50 <strong>2004-01-02</strong>、中证1000 <strong>2014-10-17</strong>、恒生指数 <strong>1989-03-09</strong>、恒生国企 <strong>1994-08-08</strong>；三市场均返回</td>
+<td>2026-10-17 实测</td>
+</tr>
+<tr>
+<td>E28</td>
+<td>基准日/基点不存在</td>
+<td><code>cn/index</code> 返回键含 <code>baseDate</code>/<code>basePoint</code> 均为 <strong>False</strong>；官方文档无此字段</td>
+<td>probe_meta.py</td>
+</tr>
+<tr>
+<td><strong>E29</strong></td>
+<td><strong>分母口径实测（25 观测）</strong></td>
+<td>沪深300/中证500/上证50/创业板指/中证1000/恒生 × 2025 四季度：PE÷归母净利润 = <strong>1.005</strong>（中位 1.004）、PS÷总营收 = <strong>0.989</strong>（中位 0.993）→ <strong>对齐</strong>；PE÷合并净利润 = 0.944、PB÷归母权益 = <strong>0.935</strong>、PB÷权益合计 = <strong>0.853</strong></td>
+<td>verify_pb_gap.py</td>
+</tr>
+<tr>
+<td><strong>E30</strong></td>
+<td><strong>官方公式（文档）</strong></td>
+<td>PE=∑市值/∑滚动净利润；<strong>PB=∑市值/∑归属于母公司的净资产</strong>；PS=∑市值/∑滚动营业收入。指数财务为样本<strong>简单加和</strong>、市值加权</td>
+<td>lixinger.com/wiki</td>
+</tr>
+<tr>
+<td><strong>E31</strong></td>
+<td><strong>PE/PS 恒等式闭合</strong></td>
+<td><code>mc÷pe_ttm.mcw ÷ npatshaoehopc.ttm</code> = <strong>0.9915</strong>；<code>mc÷ps_ttm.mcw ÷ toi.ttm</code> = <strong>0.9960</strong> → PE 分母是<strong>归母</strong>净利润、PS 分母是<strong>总营收</strong></td>
+<td>verify_pb_gap.py</td>
+</tr>
+<tr>
+<td><strong>E33</strong></td>
+<td><strong>fs 子类型路由</strong></td>
+<td><code>cn</code>/<code>hk</code> → <code>hybrid</code>；<code>us</code> → <code>non_financial</code>（<code>hybrid</code> 返回 no data）；<code>reportDate</code> 写入 <code>metricsList</code> 报 ValidationError</td>
+<td>2026-10-17 实测</td>
+</tr>
+<tr>
+<td><strong>E34</strong></td>
+<td><strong>fs 免费额度</strong></td>
+<td><code>cn/index/fs/hybrid</code> 仅可取近两年（2024-01 起），更早区间 <code>no data</code></td>
+<td>2026-10-17 实测</td>
+</tr>
+<tr>
+<td><strong>E35</strong></td>
+<td><strong>美股无 <code>tetshaoehopc</code></strong></td>
+<td><code>.INX</code> 2023–2025 全 11 期：<code>tetshaoehopc.t</code>、<code>etmsh.t</code> 均 ValidationError；可用 <code>toe.t</code>、<code>tetoshopc.t</code>（二者差 2.6%）。<code>mc÷pb.mcw</code> 对二者 0.943 / 0.968，<strong>均不落 1，无法判定分母</strong></td>
+<td>2026-10-17 实测</td>
+</tr>
+<tr>
+<td><strong>E36</strong></td>
+<td><strong>PB 6% 偏差未解</strong></td>
+<td>PB÷归母权益 = 0.893~0.979，跨指数稳定但≠1。官方文档仅提「PB 剔除净资产为负企业」，未说明市值加权口径下如何处理。<strong>不影响归因</strong>（比值逐年稳定，差分后常数抵消）</td>
+<td>待查</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<p><em>版本 </em><em>21</em><em>（2026-10-18）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+</div>
+</body>
+</html>

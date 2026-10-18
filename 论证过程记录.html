@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>指数投资分析技能 · 论证过程记录</title>
+<style>
+:root{--fg:#1a1a1a;--muted:#5b6470;--line:#e3e8ee;--accent:#0b62d6;
+--warn-bg:#fff6e5;--warn-bd:#f0b429;--code:#f6f8fa;}
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f9;color:var(--fg);
+font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+line-height:1.75;font-size:15.5px;display:flex}
+nav{width:270px;flex:0 0 270px;height:100vh;position:sticky;top:0;overflow-y:auto;
+background:#1f2430;padding:22px 16px;font-size:13px}
+nav a{display:block;color:#9aa7b8;text-decoration:none;padding:5px 10px;border-radius:5px;
+border-left:3px solid transparent;line-height:1.4}
+nav a:hover{background:#2c3340;color:#fff}
+nav a.lv3{padding-left:24px;font-size:12.3px;color:#7d8a9c}
+nav .brand{color:#fff;font-weight:800;font-size:14.5px;margin-bottom:16px;padding-left:10px;
+letter-spacing:.3px;border-bottom:1px solid #333c4a;padding-bottom:14px}
+.wrap{flex:1;min-width:0;max-width:1000px;padding:44px 52px 100px;background:#fff;
+box-shadow:0 2px 24px rgba(16,24,40,.08);min-height:100vh}
+h1{font-size:29px;font-weight:800;margin:0 0 8px;letter-spacing:-.5px}
+h2{font-size:22px;font-weight:750;margin:52px 0 16px;padding-bottom:10px;border-bottom:2px solid var(--line);
+scroll-margin-top:20px}
+h3{font-size:17.5px;font-weight:700;margin:32px 0 12px;color:#111;scroll-margin-top:20px}
+p{margin:10px 0}
+blockquote{margin:16px 0;padding:12px 18px;background:var(--warn-bg);border-left:4px solid var(--warn-bd);
+border-radius:0 6px 6px 0;color:#5c4708;font-size:14.5px}
+blockquote p{margin:4px 0}
+table{width:100%;border-collapse:collapse;margin:18px 0;font-size:13.6px;display:block;overflow-x:auto}
+thead th{background:#f0f3f7;font-weight:700;text-align:left;white-space:nowrap}
+th,td{border:1px solid var(--line);padding:8px 11px;vertical-align:top}
+tbody tr:nth-child(even){background:#fafbfc}
+code{background:var(--code);padding:2px 6px;border-radius:4px;font-size:13px;
+font-family:"SF Mono",Menlo,Consolas,monospace;color:#c7254e}
+pre{background:#1f2430;color:#e6edf3;padding:16px 18px;border-radius:8px;overflow-x:auto;font-size:13px;line-height:1.6}
+pre code{background:none;color:inherit;padding:0}
+hr{border:none;border-top:1px solid var(--line);margin:44px 0}
+strong{font-weight:700;color:#111}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+ol,ul{padding-left:26px}
+li{margin:5px 0}
+@media(max-width:900px){nav{display:none}.wrap{padding:26px 18px 60px;max-width:100%}h1{font-size:23px}}
+</style>
+</head>
+<body>
+<nav>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v21</span></div>
+<a class="lv2" href="#_1">一、用户原始需求</a>
+<a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
+<a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
+<a class="lv3" href="#v13-v12-7">⭐ v1.3 推翻 v1.2 的 7 处（核心）</a>
+<a class="lv3" href="#v20">v2.0 修订（方法学增补 + 结构重写）</a>
+<a class="lv2" href="#_3">三、专家复诊记录</a>
+<a class="lv3" href="#v105">第一轮（v1.0，5 组专家）</a>
+<a class="lv3" href="#v116">第二轮（v1.1，6 组专家）</a>
+<a class="lv3" href="#v12v133">第三轮（v1.2→v1.3，3 组专项专家）</a>
+<a class="lv2" href="#_4">四、关键答疑（用户问过的"为什么"）</a>
+<a class="lv3" href="#q-3111120">Q：官方分位公式 (3−1)/(11−1)=20% 怎么理解？并列取平均秩是什么意思？</a>
+<a class="lv3" href="#q361-63">Q：主口径怎么从"买入日+3自然月"变成了对照口径？61 还是 63？</a>
+<a class="lv3" href="#qmc-138">Q：mc 涨 138% 是"假象"是什么意思？</a>
+<a class="lv3" href="#q09985">Q：0.9985 那个"方法论"想说明啥？</a>
+<a class="lv3" href="#q">Q：有效样本数问题，别人的"按指数抽样"能不能借鉴？</a>
+<a class="lv3" href="#q-mc">Q：为什么"用 mc 归因"是错的？</a>
+<a class="lv2" href="#_5">五、实测脚本索引</a>
+</nav>
+<div class="wrap">
+<h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
+<blockquote>
+<p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
+<strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
+<strong>版本 21</strong>（2026-10-18）</p>
+</blockquote>
+<hr />
+<h2 id="_1">一、用户原始需求</h2>
+<p>技能要输出六大功能模块：</p>
+<table>
+<thead>
+<tr>
+<th>编号</th>
+<th>需求（用户原文）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>(1)</td>
+<td>指数编制方案（基日/基点/样本数/加权方式/成分股）</td>
+</tr>
+<tr>
+<td>(2)</td>
+<td>跟踪基金列表</td>
+</tr>
+<tr>
+<td>(3-1)</td>
+<td>按估值分位五档分区 × 持有 1~12 季度的历史胜率/收益率统计</td>
+</tr>
+<tr>
+<td>(3-2)</td>
+<td><strong>归因：<code>ΔlnP = Δln估值 + Δln基本面</code></strong>（问"指数<strong>点位</strong>为什么涨跌"）</td>
+</tr>
+<tr>
+<td>(3-3)</td>
+<td>区间统计（分位附近的持有期统计）</td>
+</tr>
+<tr>
+<td>(3-4)</td>
+<td>区间归因</td>
+</tr>
+<tr>
+<td><strong>(3-5)</strong></td>
+<td><strong>点位与 PE/PB/PS 的日/周/月/季相关性</strong></td>
+</tr>
+<tr>
+<td>(3-6)</td>
+<td>净利润/净资产/营收 TTM 的分位分布与季度环比</td>
+</tr>
+</tbody>
+</table>
+<p><strong>用户明确口述的硬要求</strong>：
+- "2.5 不需要对照口径，因为有未来函数"
+- "2.7 净利润ttm季度环比增速……算出负增长就是负增长，正增长就是正增长"（要增长率，不要绝对额）
+- "2.13 收益率按中位数和均值两个口径"（不要收益中位数/年化/偏度/MDD 等自造指标）
+- "附表是垃圾堆吗？……附表就不该存在"
+- "2.6 归因口径是主内容，然后才是收益展示口径"
+- "2.8 必须增加实测指数数量，再给结论"
+- "先不建技能，先论证方案"</p>
+<hr />
+<h2 id="_2">二、版本演进与推翻的结论</h2>
+<p><strong>版本号规则</strong>：初版 = 1，每改动一次并同步更新 +1。下表把历史编号映射为现行编号（旧记法作废）。</p>
+<table>
+<thead>
+<tr>
+<th>现行版本</th>
+<th>旧记法</th>
+<th>内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>1</strong></td>
+<td>v1.0</td>
+<td>初版</td>
+</tr>
+<tr>
+<td><strong>2</strong></td>
+<td>v1.1</td>
+<td>推翻 21 处（数据源/统计/金融工程/财务/架构）</td>
+</tr>
+<tr>
+<td><strong>3</strong></td>
+<td>v1.2</td>
+<td>推翻 5 处（财务起点、环比口径、删自造指标等）</td>
+</tr>
+<tr>
+<td><strong>4</strong></td>
+<td>v1.3</td>
+<td>推翻 7 处（归因 P 改 <code>cp</code>、除数项升格、拆相关性两节、取消附表）</td>
+</tr>
+<tr>
+<td><strong>5</strong></td>
+<td>v2.0</td>
+<td>双轨抽样、方案去过程化</td>
+</tr>
+<tr>
+<td><strong>6</strong></td>
+<td>v2.1</td>
+<td>术语表 19 条、标准术语溯源（基准日/基点/发布日）</td>
+</tr>
+<tr>
+<td><strong>7</strong></td>
+<td>v2.2</td>
+<td>补 <code>launchDate</code> 实测（E27）、删元说明与技术铁律、删"数据范围"章</td>
+</tr>
+<tr>
+<td><strong>8</strong></td>
+<td>v2.3</td>
+<td>章节重排、归因与收益并列、相关性两节对调</td>
+</tr>
+<tr>
+<td><strong>9</strong></td>
+<td>v2.4</td>
+<td>A–G 改动清单落地（3 指标 ×5 区×12 期、三套恒等式、±1 分位窗、<code>ew</code> 待办）</td>
+</tr>
+<tr>
+<td><strong>10</strong></td>
+<td>v2.5</td>
+<td>按理杏仁官方文档重写 §4.2.1「分母口径对齐」；25 期实测（PE 1.005 / PS 0.989 / PB 0.935）</td>
+</tr>
+<tr>
+<td><strong>11</strong></td>
+<td>—</td>
+<td>删摘要长段、改题「方案架构」、删三处说明、删修订记录章、加版本号</td>
+</tr>
+<tr>
+<td><strong>12</strong></td>
+<td>—</td>
+<td><strong>财务字段收敛为 3 个</strong>：功能（6）批注改归母字段、删 §3.8「对照字段」列与「合并口径」段、§4.2.1 两套口径并列表改为「唯一字段 + 反例」表、删 E32（<code>toi≡oi</code>）、Q18 去 <code>oi</code>/<code>toe</code>、E 编号重排为连续。全篇财务取数只剩 <code>npatshaoehopc.ttm</code> / <code>tetshaoehopc.t</code> / <code>toi.ttm</code></td>
+</tr>
+<tr>
+<td><strong>13</strong></td>
+<td>—</td>
+<td>① 功能（6）批注删掉三个字段名与「分位算法」句，只留增速口径；② 原「二、术语表」+「三、数据源与接口」合并为<strong>「二、准备基础」</strong>，接口部分只保留 2.1 调用规则（元字段/fs 路由/接口总表/指数范围四节删除）；③ 原四、五、六章合并为<strong>「三、功能一：指数投资分析之技术细节」</strong>（3.1–3.14 原统计口径 + 3.15 归因分解 + 3.16 模块覆盖度）；④ 后续章号顺移为四~九；⑤ 术语表删「元字段」「fs 子接口」两条，失效引用全部改指</td>
+</tr>
+<tr>
+<td><strong>14</strong></td>
+<td>—</td>
+<td>① 3.6 改名「收益口径」，删掉与归因混提的表述，全收益不称「主」；② 删整节 3.8 财务字段表（与 §1.1 重复），字段表并入 3.7，reportDate 约束移入 3.8；③ 3.10 补大白话解读 + Newey-West 滞后阶说明；④ 3.12 重写为「样本重叠为什么要报有效样本」，删与 3.14 重复的输出要求；⑤ 3.13 改名「买入区间匹配口径（最新估值分位 ±1 个百分点）」并定义分位域窗口；⑥ 3.15 重写：删与 §1.1/3.7 重复的官方公式表、删字段复述表、合并三处讲同一件事的段落，六小节压到 60 行内；⑦ 删 3.16 的「用户明确要求 R1–R6」整表（与第一章重复）；⑧ 3.9–3.11 顺移为 3.8–3.10，引用全改</td>
+</tr>
+<tr>
+<td><strong>15</strong></td>
+<td>—</td>
+<td>3.6「收益口径」与 3.15「归因分解」合并为 <strong>3.6 指数点位涨跌归因与收益</strong>（3.6.1 恒等式 / 3.6.2 分母 / 3.6.3 除数项 / 3.6.4 收益侧 / 3.6.5 三套摆法）；3.13 精简为一句话定义 + 四条要点；3.16 模块覆盖度顺移为 3.15；Q7 去掉「全收益（主）」</td>
+</tr>
+<tr>
+<td><strong>16</strong></td>
+<td>—</td>
+<td>①修 §3.5 标题乱码 ②§1.1 已定的规则从 3.1/3.2 删掉，只留代码 ③§3.6 删字段表（指回 §1.1）④§3.12 改表，按功能定口径 ⑤术语表删 4 条 ⑥§6 补报告 8 段版面 ⑦新增 §3.15.1 编制方案取数规则、§3.15.2 跟踪基金取数规则、§3.15.3 其余缺口  ⑧ 网盘同步打通：签名内头必须齐发 + overwrite 会假成功需用 rename 上传</td>
+</tr>
+<tr>
+<td><strong>17</strong></td>
+<td>—</td>
+<td>① 修复 §3.9 缺号：3.10–3.15 前移为 3.9–3.14，<code>.1~.3</code> 子节同步 ② 修 3 处残留 §3.9.x 引用 ③ build_html.py 副标题改为自动读版本号，不再硬编码 ④ 新增 sync.py 发布闸门（检查→构建→上传→远程核对）</td>
+</tr>
+<tr>
+<td><strong>18</strong></td>
+<td>—</td>
+<td>① 新增 <strong>§〇 仓库与跨对话取最新</strong>：仓库为分发渠道、调用契约（pull→selfcheck→读文档）、触发方式表、交接快照 ② 新增 <code>manifest.json</code>（自描述：版本/入口/8 条不变量/未完成项）③ 新增 <code>engine/percentile.py</code>（分位与五档，纯函数）+ <code>engine/test_stats.py</code>（6 条回归）④ 新增 <code>selfcheck.py</code>（无票据、无网络即可跑）⑤ 新增 <code>gsync.py</code>（Gitee init/remote/commit/push/pull/handoff，commit 与 push 前强制自检）⑥ 明确能力边界：无文件监听、无 CI runner、Gitee 不能反向驱动本环境</td>
+</tr>
+<tr>
+<td><strong>19</strong></td>
+<td>—</td>
+<td>① <code>VERSION</code> 文件成为版本唯一真源（原为方案正文，四方同步靠人工）② 新增 <code>release.py</code> 唯一发布入口（升版→同步→自检→构建→网盘→CHANGELOG→commit→push，任一步失败即中断）③ 新增 <code>githooks/pre-commit</code>+<code>pre-push</code> 与 <code>precommit_check.py</code>：内容改动未升版则拒绝提交，内容清单用 <code>git ls-files</code> 动态判定（不手写，手写必漏）④ 新增 <code>install_hooks.py</code>（<code>core.hooksPath</code> 指向仓库内 githooks，换终端不失效）⑤ 新增 <code>bootstrap.py</code>（公开仓库零凭证 clone/pull + 装 hook + 依赖 + 预检）⑥ 新增 <code>preflight.py</code>（A–F 六项三态清单，任一 ❌ 即不可无人值守）⑦ 新增 <code>analyze.py</code> 占位入口（P0 未实现，如实返回退出码 3）⑧ 方案 §〇 重写：调用契约、发布六步表、三道拦截、能力边界真假表</td>
+</tr>
+<tr>
+<td>### v1.1 推翻 v1.0 的 21 处</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>层</th>
+<th>修订</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>数据源(8)</strong></td>
+<td>域名 <code>open.lixinger.com</code>；必须带 gzip 头；限流 36次/2秒；<code>dyr.mcw</code>；加权 3 种；元字段 10/9/10；<code>stockCodes</code> 复数；指数 557</td>
+</tr>
+<tr>
+<td><strong>统计(5)</strong></td>
+<td>分位公式改 <code>(rank−1)/(n−1)</code>；删"并列去重"；标注自定义窗口；财务分位改季频；起点改第 20 季</td>
+</tr>
+<tr>
+<td><strong>金融工程(4)</strong></td>
+<td>样本重叠有效 N；主口径改 <code>r_cp</code>；披露时段偏差；固定交易日对照</td>
+</tr>
+<tr>
+<td><strong>财务(4)</strong></td>
+<td>净资产、净利润、营收三项改用归母口径字段；利润表 TTM 无 <code>t_r</code>；上期 0 需特判</td>
+</tr>
+<tr>
+<td><strong>架构</strong></td>
+<td>补 6 层架构；港美股通用性；编制方案可抓</td>
+</tr>
+</tbody>
+</table>
+<h3 id="v12-v11-5">v1.2 推翻 v1.1 的 5 处</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>v1.1 说法</th>
+<th>v1.2 定论</th>
+<th>依据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>22</td>
+<td>归因 P 用 <code>cp</code> 保证同源</td>
+<td>（后被 v1.3 改回 <code>cp</code>）</td>
+<td>实测</td>
+</tr>
+<tr>
+<td>23</td>
+<td>归因 E 改归母可收窄残差</td>
+<td>归母定义自洽但仍存残差</td>
+<td>审计独立实测</td>
+</tr>
+<tr>
+<td>24</td>
+<td>财务数据 2011Q1 起、56 季</td>
+<td><strong>2004-06-30 起、87 季</strong></td>
+<td>verify_fin_start.py</td>
+</tr>
+<tr>
+<td>25</td>
+<td>净利润环比"主口径改绝对额"</td>
+<td><strong>就是增长率</strong>；绝对额降附表</td>
+<td>用户 + 财务专家</td>
+</tr>
+<tr>
+<td>26</td>
+<td>新增 收益中位数/年化/偏度/MDD</td>
+<td><strong>全部删除</strong>；严格回到用户 5 指标</td>
+<td>用户 + 指数基金专家</td>
+</tr>
+</tbody>
+</table>
+<h3 id="v13-v12-7">⭐ v1.3 推翻 v1.2 的 7 处（核心）</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>v1.2 说法</th>
+<th>v1.3 定论</th>
+<th>依据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>27</strong></td>
+<td>归因 <strong>P 用 <code>mc</code></strong></td>
+<td><strong>P 用 <code>cp</code>（指数点位）</strong>。归因问的是指数编制视角"点位为什么变"；<code>mc</code> 含增发/调样，不是投资者收益</td>
+<td>用户质询 + 归因口径专家裁决</td>
+</tr>
+<tr>
+<td><strong>28</strong></td>
+<td>除数漂移列为"单列项/残差解释"</td>
+<td><strong>除数项升格为主公式里的显式分解项</strong>，十年 −58% 强制披露</td>
+<td>归因最终裁决</td>
+</tr>
+<tr>
+<td><strong>29</strong></td>
+<td><code>mc</code> 可作收益参考</td>
+<td><strong><code>mc +138% ≠ 投资者收益</code></strong>，须显著警示（ETF 全收益 +56.6%）</td>
+<td>实测</td>
+</tr>
+<tr>
+<td><strong>30</strong></td>
+<td>财务"净利润 TTM 全为正"</td>
+<td><strong>仅为个例</strong>：光伏 5 负值季、半导体 3 负值季</td>
+<td>14 指数实测</td>
+</tr>
+<tr>
+<td><strong>31</strong></td>
+<td>§4.11 混谈"相关性"</td>
+<td><strong>(3-5) 点位 vs 估值相关性</strong> 与 <strong>收益样本自相关</strong> 彻底拆成两节</td>
+<td>用户："你在指代啥的相关性？"</td>
+</tr>
+<tr>
+<td><strong>32</strong></td>
+<td>允许"MDD 入风险附表 / 绝对额降附表"</td>
+<td><strong>取消"附表"概念</strong></td>
+<td>用户："附表就不该存在"</td>
+</tr>
+<tr>
+<td><strong>33</strong></td>
+<td>归因与收益展示平行</td>
+<td><strong>归因为主、收益展示为辅</strong></td>
+<td>用户："归因口径是主内容"</td>
+</tr>
+</tbody>
+</table>
+<h3 id="v20">v2.0 修订（方法学增补 + 结构重写）</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>原说法</th>
+<th>新定论</th>
+<th>依据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>34</strong></td>
+<td>显著性只用 block bootstrap</td>
+<td><strong>按问题层面双轨</strong>：单指数主干用 block bootstrap；跨指数对照用按指数重抽样（507 只天然独立）</td>
+<td>用户提供的同业方法 + 边界辨析</td>
+</tr>
+<tr>
+<td><strong>35</strong></td>
+<td>方案内嵌修订日志/答疑</td>
+<td><strong>方案去过程化</strong>：只留最终口径；过程材料全部移入本记录</td>
+<td>用户："旧版本错误为什么要在方案里体现"</td>
+</tr>
+<tr>
+<td><strong>20</strong></td>
+<td>—</td>
+<td>修正 CHANGELOG 中文路径转义与方案 §0.1 版本真源表述</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>21</strong></td>
+<td>—</td>
+<td>修正 CHANGELOG 中文路径转义、方案 §0.1 真源表述、precommit 误读残留提交信息</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="_3">三、专家复诊记录</h2>
+<h3 id="v105">第一轮（v1.0，5 组专家）</h3>
+<ol>
+<li>数据源专家 —— 域名/请求头/限流/字段白名单/参数名/指数总数</li>
+<li>统计与金融计量专家 —— 分位公式（官方 INC vs Hazen）、扩张窗口、环比奇点、归因残差</li>
+<li>金融工程专家 —— 成交时点、重叠样本显著性、持有期口径、全收益 r_cp</li>
+<li>财务会计与审计专家 —— 三指标字段名、t vs t_r、财务分位频率、净资产时点值</li>
+<li>架构与工程专家 —— 需求覆盖度、6 层架构、港美股通用性、实施排期</li>
+</ol>
+<h3 id="v116">第二轮（v1.1，6 组专家）</h3>
+<ol>
+<li>指数基金专家 —— 输出指标取舍（MDD/年化/偏度）</li>
+<li>财务专家 —— 净利润环比（增长率 vs 绝对额）</li>
+<li>金融工程专家 —— 归因 P 用 mc 还是 cp</li>
+<li>数据采集统计专家 —— §1 章节重构、0.9985 自相关实测</li>
+<li>架构专家 —— 章节一致性、目录重构</li>
+<li>审计专家 —— 独立交叉验证、全面扫雷</li>
+</ol>
+<h3 id="v12v133">第三轮（v1.2→v1.3，3 组专项专家）</h3>
+<ol>
+<li><strong>归因口径专家</strong> —— 裁决归因被解释变量用 <code>cp</code> 还是 <code>mc</code>：<strong>P 用 <code>cp</code>（编制视角）</strong>；除数项必须单列</li>
+<li><strong>需求审计专家</strong> —— 14 指数实测财务字段：负值净利润季、<code>oi≠toi</code> 普遍性、财务起点差异</li>
+<li><strong>归因 P 最终裁决</strong> —— 认定"A/B 之争是伪问题"：真问题是<strong>除数项披露</strong> + <strong><code>mc ≠ 投资者收益</code>警示</strong></li>
+</ol>
+<hr />
+<h2 id="_4">四、关键答疑（用户问过的"为什么"）</h2>
+<h3 id="q-3111120">Q：官方分位公式 <code>(3−1)/(11−1)=20%</code> 怎么理解？并列取平均秩是什么意思？</h3>
+<p>11 个数排队，当前值 <code>3.1</code> 排第 3 位 → <code>(3−1)÷(11−1) = 20%</code>。减 1 是为了让最小的压到 0%、最大的顶到 100%（不减 1 最小值永远是 9%）。
+<strong>并列取平均秩</strong>：若 3 个相同的 <code>3.1</code> 并列第 3、4、5 名 → 平均 = 4，三个都记第 4 名。<strong>不删除任何数据</strong>。
+<strong>为什么关键</strong>：沪深300 有 98 天分位正好 100%（牛市顶）。用错误公式理论最大值卡在 99.5%，"最贵那天"永远判不进高区——<strong>极值信号被系统性抹掉</strong>。</p>
+<h3 id="q361-63">Q：主口径怎么从"买入日+3自然月"变成了对照口径？61 还是 63？</h3>
+<p>主口径<strong>始终是"买入日 + 3N 自然月"</strong>。63 = 252÷4 是<strong>美股惯例</strong>；A股实测年均 242.95 交易日、单季 60.74 天 → <strong>61 才对</strong>。实测 61 交易日均值 +3.183% vs 自然月 +3.090%，仅差 0.09pct。</p>
+<h3 id="qmc-138">Q：<code>mc</code> 涨 138% 是"假象"是什么意思？</h3>
+<p><code>cp</code>（点位）= 你买的指数涨了多少；<code>mc</code>（总市值）= 指数里那篮子股票总市值涨了多少。两者不同，因为<strong>指数会换股票</strong>。
+比方："白酒指数"只装市值最大的 3 只白酒股，某年冒出只新白酒股冲进前 2 名，指数把老 3 名踢出去换进它。此时 <code>mc</code> 因<strong>换进了更贵的新股</strong>而变大（+138%），但 <code>cp</code> 靠"除数再平衡"只反映<strong>真实涨跌</strong>（+33%）。
+"假象"= <code>mc</code> 的涨幅里大部分不是"股票涨了"，而是"篮子换了更贵的股票"。就像水果篮总价涨 138%，一查发现是<strong>你中途把苹果换成了车厘子</strong>，你的钱没多赚 138%。</p>
+<h3 id="q09985">Q：0.9985 那个"方法论"想说明啥？</h3>
+<p>说明"我把每个交易日都当一个样本"是错的。4800 个交易日 → 4545 个"持有 1 年"样本，但<strong>相邻两个样本有 364 天重叠</strong>，不是独立实验。
+比方：想知道"这一年天气好不好"，<strong>每天问一次</strong>"过去一年天气如何"，问 365 次得到 365 个答案——本质还是<strong>同一年的天气</strong>。
+后果：名义 4545 个样本，<strong>真正独立只有约 18 个</strong>（虚增 252 倍）；同一结论 t 值从 20.1 塌到 1.2。</p>
+<h3 id="q">Q：有效样本数问题，别人的"按指数抽样"能不能借鉴？</h3>
+<p><strong>能，但有前提</strong>。同业方法：先在每只指数内部把日度收益压成一个数，再对<strong>507 只指数</strong>重抽样 → 有效样本 = 507 只指数，比 block bootstrap 更彻底（直接换了独立标的）。
+<strong>但它的前提是"多只同类指数"</strong>。本技能主干是"<strong>单指数</strong>"（用户输入沪深300 就要答沪深300），横向无替代样本，故主干只能用 block bootstrap；"按指数抽样"只用于"跨指数对照"辅层。见方案 §4.11。</p>
+<h3 id="q-mc">Q：为什么"用 mc 归因"是错的？</h3>
+<p><code>mc = PE × E</code> 是<strong>定义恒等</strong>（E 被定义为 <code>mc/PE</code>）→ 残差必然为 0，<strong>这个 0 是定义硬凑的，不是发现的，毫无信息量</strong>。更糟：用 mc 归因会把"指数调样纳新（换篮子）"包装成"基本面增长"，误导读者。
+正确做法用 <code>cp</code> 拆出三块：<code>+10.0%（估值）+ 76.9%（基本面）− 58.0%（除数项）= +28.9%（点位）</code>。其中 <strong>−58% 的除数项是编制规则造成的、投资者拿不到，必须单列露出</strong>。</p>
+<hr />
+<h2 id="_5">五、实测脚本索引</h2>
+<p>见 <code>复核证据/README.md</code>。核心脚本：<code>trading_days.py</code>、<code>verify_fin_start.py</code>、<code>verify_mc_cp.py</code>、<code>negative_check.py</code>、<code>block_vs_index.py</code>、<code>verify_attr_real.py</code>。</p>
+<hr />
+<p><em>本记录与 <code>架构论证方案.md</code> 配套。方案每确定一个口径，本记录可不再更新；如需追加新修订，建议另起 vN 段落。</em></p>
+</div>
+</body>
+</html>
