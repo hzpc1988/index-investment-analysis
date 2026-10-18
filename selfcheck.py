@@ -4,7 +4,7 @@
 
 检查三件事：
   1. manifest.json 结构合法、版本与方案一致
-  2. engine 统计层回归测试全绿
+  2. stats 统计层回归测试全绿
   3. 方案文档结构完整（版本行、章节编号、交叉引用）
 
 用法：
@@ -106,17 +106,17 @@ def check_manifest():
 
 
 # ---------- 2. 统计层回归 ----------
-def check_engine():
+def check_stats():
     try:
-        from engine.test_stats import run_all
+        from stats.test_stats import run_all
     except Exception as e:  # noqa: BLE001
-        err(f"engine 无法导入：{type(e).__name__} {e}")
+        err(f"stats 无法导入：{type(e).__name__} {e}")
         return
     passed, failed = run_all()
     for f in failed:
         err(f"回归失败 {f}")
     if not failed:
-        ok(f"engine 回归 {passed}/{passed} 通过")
+        ok(f"stats 回归 {passed}/{passed} 通过")
 
 
 # ---------- 3. 文档结构 ----------
@@ -158,7 +158,7 @@ def main():
     args = ap.parse_args()
 
     mf = check_manifest()
-    check_engine()
+    check_stats()
     check_docs()
 
     for x in oks:

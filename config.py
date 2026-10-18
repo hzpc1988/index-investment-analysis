@@ -1,0 +1,266 @@
+"""① 配置层：token / 限流 / 路由表 / 超时 / 重试（方案 §五 L508）
+
+本模块是**唯一的配置真源**。所有可调参数在此集中定义，其他层只读不改。
+
+口径出处：
+  · §2.1 调用规则     域名 / gzip 头 / stockCodes 复数 / 10 年上限 / 36 次 2 秒
+  · §四 鉴权缓存降级   token 四层机制 / 401 降级 / 缓存 TTL
+  · §一 1.1 第 1 条    信息源理杏仁
+  · Q19 参数名        stockCodes（指数，数组）/ stockCode（tracking-fund，单数）
+  · Q20 限流          36 次 / 2 秒；必须 Accept-Encoding: gzip
+  · Q21 指数范围      557 个（cn 520 + hk 36 + us 1）
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+# ---------------------------------------------------------------- 路径
+
+BASE_DIR = Path(__file__).resolve().parent
+CACHE_DIR = BASE_DIR / "cache"
+REPORTS_DIR = BASE_DIR / "reports"
+
+#: token 落盘位置（§四 第①层：环境变量优先，其次文件）
+TOKEN_ENV = "LIXINGER_TOKEN"
+TOKEN_FILE_CANDIDATES = (
+    BASE_DIR / "token.txt",
+    Path.home() / ".lixinger_token",
+)
+
+# ---------------------------------------------------------------- 接口
+
+#: §2.1 / E1：域名必须是 open.lixinger.com，openapi.* 前缀不解析
+BASE_URL = "https://open.lixinger.com"
+
+#: §2.1 / E2：缺这个头直接 HTTP 400，不是可选项
+REQUIRED_HEADERS = {"Accept-Encoding": "gzip", "Content-Type": "application/json"}
+
+# ---------------------------------------------------------------- 限流
+
+#: Ｑ20 / E3：36 次 / 2 秒
+RATE_LIMIT_CALLS = 36
+RATE_LIMIT_PERIOD = 2.0
+
+#: 单次请求时间跨度硬上限（§2.1：超过报「时间跨度不能超过10年」）
+MAX_YEARS_PER_REQUEST = 10
+
+#: 网络超时（秒）与重试
+TIMEOUT_SECONDS = 30.0
+MAX_RETRIES = 3
+RETRY_BACKOFF_BASE = 1.5  # 指数退避：1.5s, 2.25s, 3.375s
+
+#: 429 退避（§四）
+BACKOFF_429_SECONDS = 5.0
+BACKOFF_429_MAX_SECONDS = 120.0
+
+# ---------------------------------------------------------------- 缓存
+
+#: §四：日频 24h、财报 7 天
+CACHE_TTL_SECONDS = {
+    "fundamental": 24 * 3600,
+    "fs": 7 * 24 * 3600,
+    "index": 7 * 24 * 3600,
+    "tracking-fund": 7 * 24 * 3600,
+}
+CACHE_TTL_DEFAULT = 24 * 3600
+
+# ---------------------------------------------------------------- 字段白名单
+
+#: §3.1 / Q17：估值口径当前只用 mcw（ew 待办）
+VALUATION_METRICS = ("pe_ttm.mcw", "pb.mcw", "ps_ttm.mcw")
+
+#: 点位与全收益（§3.5.4）。r_cp 实测起点 2012-08-31，港美股无
+PRICE_METRICS = ("cp",)
+TOTAL_RETURN_METRICS = ("r_cp",)
+
+#: 股息率（Q18：字段真名 dyr.mcw，不是 dyr）
+DIVIDEND_METRICS = ("dyr.mcw",)
+
+#: 日频取数默认字段集
+DAILY_METRICS = (*PRICE_METRICS, *TOTAL_RETURN_METRICS, *VALUATION_METRICS, *DIVIDEND_METRICS)
+
+#: §3.6 / Q9 / Q34：全篇唯一财务取数，三个字段，不得替换
+FIN_METRICS = (
+    "q.ps.npatshaoehopc.ttm",  # 归母净利润 TTM（PE 分母，实测比值 1.005）
+    "q.bs.tetshaoehopc.t",     # 归母净资产 时点（PB 分母，实测 0.935，E36 待查）
+    "q.ps.toi.ttm",            # 营业总收入 TTM（PS 分母，实测 0.989）
+)
+
+#: E35：美股无 tetshaoehopc，按 §3.5.2 暂用 toe.t 并标注待确认
+FIN_METRICS_US = (
+    "q.ps.npatshaoehopc.ttm",
+    "q.bs.toe.t",
+    "q.ps.toi.ttm",
+)
+
+# ---------------------------------------------------------------- 区域路由
+
+@dataclass(frozen=True)
+class AreaRoute:
+    """按 areaCode 分发的路由（§五：cn_router / hk_router / us_router）。"""
+
+    area: str
+    #: 接口路径前缀，如 /api/cn/index/fundamental
+    prefix: str
+    #: 财务子类型（E33：cn/hk → hybrid；us → non_financial）
+    fs_subtype: str
+    #: 是否有全收益 r_cp（§3.5.4：港美股无）
+    has_total_return: bool
+    #: 是否有归母净资产字段（E35：美股无）
+    has_parent_equity: bool
+    #: 指数代码示例（供自检）
+    sample_code: str
+    #: 交易日历是否与 A 股一致（§五：分市场日历）
+    calendar: str
+    #: 计价货币（§3.14.3：跨市场未做汇率处理，须标注）
+    currency: str
+
+    @property
+    def fundamental_url(self) -> str:
+        return f"{BASE_URL}/api/{self.prefix}/index/fundamental"
+
+    @property
+    def fs_url(self) -> str:
+        return f"{BASE_URL}/api/{self.prefix}/index/fs/{self.fs_subtype}"
+
+    @property
+    def index_url(self) -> str:
+        return f"{BASE_URL}/api/{self.prefix}/index"
+
+    @property
+    def tracking_fund_url(self) -> str:
+        return f"{BASE_URL}/api/{self.prefix}/index/tracking-fund"
+
+    @property
+    def fin_metrics(self) -> tuple[str, ...]:
+        return FIN_METRICS if self.has_parent_equity else FIN_METRICS_US
+
+
+ROUTES: dict[str, AreaRoute] = {
+    "cn": AreaRoute(
+        area="cn", prefix="cn", fs_subtype="hybrid",
+        has_total_return=True, has_parent_equity=True,
+        sample_code="000300", calendar="cn", currency="CNY",
+    ),
+    "hk": AreaRoute(
+        area="hk", prefix="hk", fs_subtype="hybrid",
+        has_total_return=False, has_parent_equity=True,
+        sample_code="HSI", calendar="hk", currency="HKD",
+    ),
+    "us": AreaRoute(
+        area="us", prefix="us", fs_subtype="non_financial",
+        has_total_return=False, has_parent_equity=False,
+        sample_code=".INX", calendar="us", currency="USD",
+    ),
+}
+
+
+def route_of(area: str) -> AreaRoute:
+    """取区域路由；未知区域直接报错，不静默兜底。"""
+    key = (area or "").strip().lower()
+    if key not in ROUTES:
+        raise ValueError(f"未知 areaCode：{area!r}；可选 {sorted(ROUTES)}")
+    return ROUTES[key]
+
+
+def route_of_code(code: str) -> AreaRoute:
+    """按指数代码形态推断区域（宽松规则，仅用于便捷调用）。
+
+    - `.` 开头 → us（如 .INX）
+    - 全大写字母（可能含数字）→ hk（如 HSI、HSCEI、HSTECH）
+    - 纯数字 → cn（如 000300、399006）
+    """
+    c = (code or "").strip()
+    if not c:
+        raise ValueError("指数代码为空")
+    if c.startswith("."):
+        return ROUTES["us"]
+    if c.isdigit():
+        return ROUTES["cn"]
+    if c.isalpha() or (c.isalnum() and c.upper() == c):
+        return ROUTES["hk"]
+    raise ValueError(f"无法判断指数代码区域：{code!r}")
+
+
+# ---------------------------------------------------------------- token
+
+class TokenMissing(RuntimeError):
+    """没有任何可用的 token 配置。"""
+
+
+def read_token() -> str:
+    """按 §四 第①层优先级读 token：环境变量 > token.txt > ~/.lixinger_token。
+
+    注意：**这里只读配置，不验证有效性**。有效性必须由真实请求判定
+    （见 data_source.HealthCheck）——「有 token 文件」≠「token 能用」。
+    """
+    env = os.environ.get(TOKEN_ENV, "").strip()
+    if env:
+        return env
+    for p in TOKEN_FILE_CANDIDATES:
+        try:
+            if p.is_file():
+                val = p.read_text(encoding="utf-8").strip()
+                if val:
+                    return val
+        except OSError:
+            continue
+    raise TokenMissing(
+        f"未找到理杏仁 token。请设置环境变量 {TOKEN_ENV}，"
+        f"或写入 {' 或 '.join(str(p) for p in TOKEN_FILE_CANDIDATES)}"
+    )
+
+
+def token_status() -> dict[str, Any]:
+    """token 配置状态（不含 token 本身，可安全打印/入报告）。"""
+    env = bool(os.environ.get(TOKEN_ENV, "").strip())
+    files = [str(p) for p in TOKEN_FILE_CANDIDATES if p.is_file()]
+    try:
+        tok = read_token()
+        has = True
+        hint = f"{tok[:4]}…{tok[-4:]}" if len(tok) > 12 else "（过短）"
+    except TokenMissing:
+        has, hint = False, ""
+    return {
+        "configured": has,
+        "source": "env" if env else ("file" if files else "none"),
+        "files": files,
+        "hint": hint,
+    }
+
+
+# ---------------------------------------------------------------- 声明文本
+
+#: §六 段1：三项固定声明，不可折叠、不可省略
+DECLARATIONS = (
+    "相邻交易日买入、同持有期的收益区间高度重叠，实际互相独立的观测远少于名义样本数；"
+    "本报告同时给出「名义 N / 有效独立 N」，并用 block bootstrap 估计区间。",
+    "分位窗口 100 交易日、财务分位 20 季度暖机，均为本方案自定义口径，非理杏仁官方口径。",
+    "指数不可直接交易，未计隔夜跳空、冲击成本与 ETF 跟踪误差；历史统计不构成任何投资建议。",
+)
+
+
+@dataclass
+class RunConfig:
+    """一次运行的全部可调项。默认值全部来自方案定论，改动即偏离方案。"""
+
+    area: str | None = None
+    #: 是否用缓存（False 则强制重新取数）
+    use_cache: bool = True
+    #: 是否允许在无网络/无 token 时用缓存降级（§四 第②层）
+    allow_degraded: bool = True
+    #: block bootstrap 重抽次数（§3.9）
+    bootstrap_rounds: int = 1000
+    #: 随机种子，保证可复现
+    seed: int = 20250101
+    #: 报告输出目录
+    out_dir: Path = field(default_factory=lambda: REPORTS_DIR)
+    #: 是否强制只用合成数据（自检/离线演示用，报告须显著标注）
+    synthetic: bool = False
+
+    def cache_root(self) -> Path:
+        return CACHE_DIR

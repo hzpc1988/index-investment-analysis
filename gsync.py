@@ -45,7 +45,7 @@ TRACK = [
     "build_html.py",
     "selfcheck.py",
     "gsync.py",
-    "engine/",
+    "stats/",
     "复核证据/",
 ]
 IGNORE = """__pycache__/

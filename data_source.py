@@ -1,0 +1,561 @@
+"""③ 数据层：令牌桶(36/2s) + 10 年分片 + 429 退避 + 401 降级（方案 §五 L510）
+
+对照 §2.1 与 §四 的每一条硬约束，这个文件就是它们的代码形态：
+
+| 方案要求 | 本文件落点 |
+|---|---|
+| 域名 open.lixinger.com | config.BASE_URL |
+| 必须 Accept-Encoding: gzip | config.REQUIRED_HEADERS，缺则不发出请求 |
+| stockCodes 复数数组 | fetch_fundamental 强制 list |
+| stockCode 单数（tracking-fund） | fetch_tracking_funds 用单数 |
+| 单次最多 10 年 | split_by_years() 硬切分 |
+| 36 次 / 2 秒 | TokenBucket |
+| 429 → 退避 | _post 内 backoff |
+| 401 → 降级缓存 + 标注截止日 | FetchResult.degraded |
+
+设计原则：**取不到数就叫取不到，绝不伪造**。任何一步失败都写进 FetchResult，
+由上层决定显示「数据不足 + 原因」（§六 失败降级），而不是让整份报告静默残缺。
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import gzip
+import json
+import time
+import urllib.error
+import urllib.request
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Sequence
+
+import config
+from contracts import ContractError, normalize_daily, normalize_fin, DailyPoint, FinPoint
+
+
+# ---------------------------------------------------------------- 令牌桶
+
+class TokenBucket:
+    """36 次 / 2 秒的滑窗限流（§2.1 / E3 / Q20）。
+
+    用滑窗而不是「每 2 秒清零」的计数器：后者会在窗口边界产生 72 次突发。
+    """
+
+    def __init__(self, calls: int = config.RATE_LIMIT_CALLS,
+                 period: float = config.RATE_LIMIT_PERIOD) -> None:
+        self.calls = calls
+        self.period = period
+        self._stamps: deque[float] = deque()
+        self.total_slept = 0.0
+
+    def acquire(self) -> None:
+        now = time.monotonic()
+        while self._stamps and now - self._stamps[0] >= self.period:
+            self._stamps.popleft()
+        if len(self._stamps) >= self.calls:
+            wait = self.period - (now - self._stamps[0]) + 0.01
+            if wait > 0:
+                time.sleep(wait)
+                self.total_slept += wait
+            now = time.monotonic()
+            while self._stamps and now - self._stamps[0] >= self.period:
+                self._stamps.popleft()
+        self._stamps.append(time.monotonic())
+
+
+BUCKET = TokenBucket()
+
+
+# ---------------------------------------------------------------- 结果容器
+
+@dataclass
+class FetchResult:
+    """一次取数的结果。**正确性信息与数据同在**，不允许只传 data。"""
+
+    ok: bool = False
+    data: list[dict[str, Any]] = field(default_factory=list)
+    #: 已规整的日频/财务对象（按需填充）
+    daily: list[DailyPoint] = field(default_factory=list)
+    fin: list[FinPoint] = field(default_factory=list)
+    fin_stats: dict[str, int] = field(default_factory=dict)
+    #: 实际取到的数据截止日（降级时很重要）
+    data_through: dt.date | None = None
+    #: 是否降级（缓存兜底）
+    degraded: bool = False
+    #: 是否来自缓存
+    from_cache: bool = False
+    #: 人类可读的失败原因；ok=True 时为空
+    reason: str = ""
+    #: 分片明细，供报告披露
+    chunks: list[tuple[str, str, int]] = field(default_factory=list)
+
+    def fail(self, reason: str) -> "FetchResult":
+        self.ok = False
+        self.reason = reason
+        return self
+
+    def note_through(self) -> None:
+        ds = [d for d in (str(r.get("date", ""))[:10] for r in self.data) if d]
+        if ds:
+            try:
+                self.data_through = dt.date.fromisoformat(max(ds))
+            except ValueError:
+                pass
+
+
+# ---------------------------------------------------------------- 分片
+
+def split_by_years(start: dt.date, end: dt.date,
+                   max_years: int = config.MAX_YEARS_PER_REQUEST
+                   ) -> list[tuple[dt.date, dt.date]]:
+    """按 ≤ max_years 年硬切分（§2.1：单次最多 10 年）。
+
+    相邻分片**首尾相接不重叠**（上一片 end = 下一片 end + 1 天），
+    避免分片重叠造成重复行（D7）。
+    """
+    if start > end:
+        return []
+    out: list[tuple[dt.date, dt.date]] = []
+    cur = start
+    while cur <= end:
+        try:
+            nxt = cur.replace(year=cur.year + max_years)
+        except ValueError:  # 2/29
+            nxt = cur.replace(year=cur.year + max_years, day=28)
+        chunk_end = min(end, nxt - dt.timedelta(days=1))
+        out.append((cur, chunk_end))
+        cur = chunk_end + dt.timedelta(days=1)
+    return out
+
+
+# ---------------------------------------------------------------- 缓存
+
+def _cache_path(kind: str, area: str, code: str) -> Path:
+    """§四：cache/{area}/{code}/{kind}.json"""
+    safe = code.replace("/", "_").replace(".", "_dot_")
+    return config.CACHE_DIR / kind / area / f"{safe}.json"
+
+
+def _read_cache(kind: str, area: str, code: str,
+                ttl: float) -> dict[str, Any] | None:
+    p = _cache_path(kind, area, code)
+    if not p.is_file():
+        return None
+    try:
+        age = time.time() - p.stat().st_mtime
+        if age > ttl:
+            return None
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _write_cache(kind: str, area: str, code: str, payload: dict[str, Any]) -> None:
+    p = _cache_path(kind, area, code)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(p)
+
+
+# ---------------------------------------------------------------- HTTP
+
+class _AuthFailed(Exception):
+    """401：token 无效或过期。"""
+
+
+class _RateLimited(Exception):
+    """429。"""
+
+
+class _NoData(Exception):
+    """接口明确回「无数据」（不是错误）。"""
+
+
+def _post(url: str, body: dict[str, Any], *, timeout: float = config.TIMEOUT_SECONDS
+          ) -> dict[str, Any]:
+    """发一次 POST。只处理协议层，不处理重试策略。"""
+    raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=raw, headers=dict(config.REQUIRED_HEADERS),
+                                 method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = resp.read()
+            if resp.headers.get("Content-Encoding") == "gzip":
+                payload = gzip.decompress(payload)
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            raise _AuthFailed(_err_msg(e)) from e
+        if e.code == 429:
+            raise _RateLimited(_err_msg(e)) from e
+        raise RuntimeError(f"HTTP {e.code}：{_err_msg(e)}") from e
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"网络错误：{e.reason}") from e
+
+    try:
+        obj = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise RuntimeError(f"返回非 JSON：{payload[:200]!r}") from e
+
+    if not isinstance(obj, dict):
+        raise RuntimeError(f"返回结构异常：{type(obj).__name__}")
+
+    # 理杏仁的错误约定：code==1 或 data 存在为成功；否则 error 里有信息
+    err = obj.get("error")
+    if err:
+        name = str(err.get("name") or "")
+        msg = str(err.get("message") or "")
+        if "Unauthorized" in name:
+            raise _AuthFailed(msg)
+        if "NoData" in name or "no data" in msg.lower():
+            raise _NoData(msg)
+        raise RuntimeError(f"{name}：{msg}")
+    return obj
+
+
+def _err_msg(e: urllib.error.HTTPError) -> str:
+    try:
+        body = e.read()
+        if e.headers.get("Content-Encoding") == "gzip":
+            body = gzip.decompress(body)
+        o = json.loads(body.decode("utf-8"))
+        if isinstance(o, dict) and o.get("error"):
+            return str(o["error"].get("message") or o["error"])
+        return str(o)[:200]
+    except Exception:
+        return e.reason or ""
+
+
+def _request_with_retry(url: str, body: dict[str, Any]) -> dict[str, Any]:
+    """加重试与退避：429 长退避、其他错误指数退避、401 立即抛出给上层降级。"""
+    last: Exception | None = None
+    backoff_429 = config.BACKOFF_429_SECONDS
+    for attempt in range(config.MAX_RETRIES):
+        BUCKET.acquire()
+        try:
+            return _post(url, body)
+        except _AuthFailed:
+            raise
+        except _NoData:
+            raise
+        except _RateLimited as e:
+            last = e
+            time.sleep(min(backoff_429, config.BACKOFF_429_MAX_SECONDS))
+            backoff_429 *= 2
+        except Exception as e:  # noqa: BLE001 - 需要覆盖网络/解析/HTTP 各类
+            last = e
+            if attempt < config.MAX_RETRIES - 1:
+                time.sleep(config.RETRY_BACKOFF_BASE ** attempt)
+    raise RuntimeError(f"重试 {config.MAX_RETRIES} 次仍失败：{last}")
+
+
+class DataSource:
+    """取数门面。所有对理杏仁的访问都必须经过这里。"""
+
+    def __init__(self, token: str | None = None, *, use_cache: bool = True,
+                 allow_degraded: bool = True) -> None:
+        self.token = token
+        self.use_cache = use_cache
+        self.allow_degraded = allow_degraded
+        self.last_error = ""
+        self.calls = 0
+
+    # ---------------------------------------------------------- token
+
+    def _tok(self) -> str:
+        if self.token:
+            return self.token
+        self.token = config.read_token()
+        return self.token
+
+    def health(self, code: str = "000300", area: str = "cn") -> tuple[bool, str]:
+        """**真实请求一次**判定 token 是否可用。
+
+        D3 教训：只检查「token 文件存在」会把过期当成可用，预检全绿而取数全 401。
+        这里的 ok 只由服务端响应决定。
+        """
+        try:
+            route = config.route_of(area)
+            body = {
+                "token": self._tok(),
+                "stockCodes": [code],
+                "startDate": (dt.date.today() - dt.timedelta(days=10)).isoformat(),
+                "endDate": dt.date.today().isoformat(),
+                "metricsList": ["cp"],
+            }
+            _request_with_retry(route.fundamental_url, body)
+            return True, "鉴权通过"
+        except _AuthFailed as e:
+            return False, f"401 token 无效或已过期：{e}"
+        except _NoData:
+            return True, "鉴权通过（区间无数据）"
+        except config.TokenMissing as e:
+            return False, str(e)
+        except Exception as e:  # noqa: BLE001
+            return False, f"{type(e).__name__}：{e}"
+
+    # ---------------------------------------------------------- 日频
+
+    def fetch_fundamental(
+        self,
+        code: str,
+        start: dt.date,
+        end: dt.date,
+        metrics: Sequence[str] = config.DAILY_METRICS,
+        *,
+        area: str | None = None,
+    ) -> FetchResult:
+        """取日频行情+估值（§2.1）。
+
+        · `stockCodes` **必须是数组**（Q19：写单数会被静默忽略并返回全部 520 只）
+        · 按 10 年切片，片间不重叠
+        · 401 → 若允许降级，读缓存并标 `degraded=True` + 数据截止日
+        """
+        route = config.route_of(area) if area else config.route_of_code(code)
+        res = FetchResult()
+
+        # 港股无 r_cp（§3.5.4），剔除避免接口报错
+        use_metrics = [m for m in metrics
+                       if route.has_total_return or m not in ("r_cp",)]
+
+        chunks = split_by_years(start, end)
+        rows: list[dict[str, Any]] = []
+        for i, (cs, ce) in enumerate(chunks):
+            body = {
+                "token": self._tok(),
+                "stockCodes": [code],
+                "startDate": cs.isoformat(),
+                "endDate": ce.isoformat(),
+                "metricsList": use_metrics,
+            }
+            try:
+                obj = _request_with_retry(route.fundamental_url, body)
+                self.calls += 1
+            except _NoData:
+                res.chunks.append((cs.isoformat(), ce.isoformat(), 0))
+                continue
+            except _AuthFailed as e:
+                return self._degrade("fundamental", route.area, code, res,
+                                     f"401 鉴权失败：{e}")
+            except Exception as e:  # noqa: BLE001
+                return self._degrade("fundamental", route.area, code, res,
+                                     f"{type(e).__name__}：{e}")
+            got = obj.get("data") or []
+            if isinstance(got, dict):
+                got = [got]
+            rows.extend(got)
+            res.chunks.append((cs.isoformat(), ce.isoformat(), len(got)))
+
+        if not rows:
+            return res.fail("接口未返回任何日频数据")
+
+        try:
+            res.daily = normalize_daily(rows, code=code)
+        except ContractError as e:
+            return res.fail(str(e))
+
+        res.data = list(rows)
+        res.ok = True
+        res.note_through()
+        if self.use_cache:
+            _write_cache("fundamental", route.area, code,
+                         {"saved": dt.datetime.now().isoformat(), "data": rows})
+        return res
+
+    # ---------------------------------------------------------- 财务
+
+    def fetch_fs(
+        self,
+        code: str,
+        start: dt.date,
+        end: dt.date,
+        *,
+        area: str | None = None,
+        metrics: Sequence[str] | None = None,
+    ) -> FetchResult:
+        """取季频财务（§3.6 / E33 / Q9）。
+
+        子类型按区域路由：cn/hk → hybrid；us → non_financial（hybrid 对美股返回 no data）。
+        """
+        route = config.route_of(area) if area else config.route_of_code(code)
+        res = FetchResult()
+        use_metrics = list(metrics or route.fin_metrics)
+
+        chunks = split_by_years(start, end)
+        rows: list[dict[str, Any]] = []
+        for cs, ce in chunks:
+            body = {
+                "token": self._tok(),
+                "stockCodes": [code],
+                "startDate": cs.isoformat(),
+                "endDate": ce.isoformat(),
+                "metricsList": use_metrics,
+            }
+            try:
+                obj = _request_with_retry(route.fs_url, body)
+                self.calls += 1
+            except _NoData:
+                res.chunks.append((cs.isoformat(), ce.isoformat(), 0))
+                continue
+            except _AuthFailed as e:
+                return self._degrade("fs", route.area, code, res, f"401 鉴权失败：{e}")
+            except Exception as e:  # noqa: BLE001
+                return self._degrade("fs", route.area, code, res,
+                                     f"{type(e).__name__}：{e}")
+            got = obj.get("data") or []
+            if isinstance(got, dict):
+                got = [got]
+            rows.extend(got)
+            res.chunks.append((cs.isoformat(), ce.isoformat(), len(got)))
+
+        if not rows:
+            return res.fail("接口未返回任何财务数据（可能超出免费额度可回溯范围）")
+
+        res.fin, res.fin_stats = normalize_fin(
+            rows, code=code, allow_us_fallback=not route.has_parent_equity)
+        if not res.fin:
+            return res.fail(f"财务记录全部因缺 reportDate 被丢弃：{res.fin_stats}")
+
+        res.data = list(rows)
+        res.ok = True
+        res.note_through()
+        if self.use_cache:
+            _write_cache("fs", route.area, code,
+                         {"saved": dt.datetime.now().isoformat(), "data": rows})
+        return res
+
+    # ---------------------------------------------------------- 元数据
+
+    def fetch_index_meta(self, code: str, *, area: str | None = None) -> FetchResult:
+        """取指数元数据（§3.14.1 编制方案 6 行表）。
+
+        E28：接口**无** baseDate/basePoint，这两行必须人工补录，本函数不猜。
+        """
+        route = config.route_of(area) if area else config.route_of_code(code)
+        res = FetchResult()
+        body = {"token": self._tok(), "stockCodes": [code]}
+        try:
+            obj = _request_with_retry(route.index_url, body)
+            self.calls += 1
+        except _NoData:
+            return res.fail("元数据接口无此指数")
+        except _AuthFailed as e:
+            return self._degrade("index", route.area, code, res, f"401 鉴权失败：{e}")
+        except Exception as e:  # noqa: BLE001
+            return self._degrade("index", route.area, code, res,
+                                 f"{type(e).__name__}：{e}")
+
+        got = obj.get("data") or []
+        if isinstance(got, dict):
+            got = [got]
+        if not got:
+            return res.fail("元数据为空")
+        res.data = list(got)
+        res.ok = True
+        if self.use_cache:
+            _write_cache("index", route.area, code,
+                         {"saved": dt.datetime.now().isoformat(), "data": got})
+        return res
+
+    def fetch_tracking_funds(self, code: str, *, area: str | None = None) -> FetchResult:
+        """取跟踪基金（§3.14.2）。
+
+        ⚠️ 参数名是**单数 `stockCode`**（Q19），与指数接口的复数 `stockCodes` 不同。
+        规模/费率/跟踪误差的字段名方案标注「待 P1 实测」，此处**不硬编码猜测**：
+        拿到什么字段就报什么字段，缺的留 `—`。
+        """
+        route = config.route_of(area) if area else config.route_of_code(code)
+        res = FetchResult()
+        body = {"token": self._tok(), "stockCode": code}
+        try:
+            obj = _request_with_retry(route.tracking_fund_url, body)
+            self.calls += 1
+        except _NoData:
+            return res.fail("暂无跟踪基金数据")
+        except _AuthFailed as e:
+            return res.fail(f"401 鉴权失败：{e}")
+        except Exception as e:  # noqa: BLE001
+            return res.fail(f"{type(e).__name__}：{e}")
+
+        got = obj.get("data") or []
+        if isinstance(got, dict):
+            got = [got]
+        if not got:
+            return res.fail("暂无跟踪基金数据")
+        res.data = list(got)
+        res.ok = True
+        return res
+
+    # ---------------------------------------------------------- 降级
+
+    def _degrade(self, kind: str, area: str, code: str,
+                 res: FetchResult, reason: str) -> FetchResult:
+        """§四 第②层：401/网络失败 → 读缓存，标注截止日。"""
+        self.last_error = reason
+        if not (self.allow_degraded and self.use_cache):
+            return res.fail(reason)
+
+        ttl = config.CACHE_TTL_SECONDS.get(kind, config.CACHE_TTL_DEFAULT)
+        # 降级场景下**忽略 TTL**：过期缓存也比没有强，但要标明是旧数据
+        cached = _read_cache(kind, area, code, ttl=float("inf"))
+        if not cached or not cached.get("data"):
+            return res.fail(f"{reason}；且无缓存可降级")
+
+        rows = cached["data"]
+        saved = str(cached.get("saved", ""))[:19]
+        try:
+            if kind == "fundamental":
+                res.daily = normalize_daily(rows, code=code)
+            elif kind == "fs":
+                route = config.route_of(area)
+                res.fin, res.fin_stats = normalize_fin(
+                    rows, code=code, allow_us_fallback=not route.has_parent_equity)
+            res.data = list(rows)
+        except ContractError as e:
+            return res.fail(f"{reason}；缓存也不合规：{e}")
+
+        res.ok = True
+        res.degraded = True
+        res.from_cache = True
+        res.note_through()
+        res.reason = f"{reason}；已降级使用 {saved} 保存的缓存，数据截止 {res.data_through}"
+        return res
+
+
+def probe_available_span(code: str, area: str | None = None,
+                         *, token: str | None = None) -> dict[str, Any]:
+    """探测该指数日频/财务数据的**真实可得起点**（不假设统一起点，§3.8）。
+
+    逐年向前试探，遇到连续 2 年无数据即停，返回最早可取年份。
+    结果写入报告「数据窗口」段，避免 E34 那种「以为只有两年」或「以为有全历史」的误判。
+    """
+    ds = DataSource(token=token, use_cache=False, allow_degraded=False)
+    route = config.route_of(area) if area else config.route_of_code(code)
+    today = dt.date.today()
+    out: dict[str, Any] = {"code": code, "area": route.area, "daily_start": None,
+                           "fin_start": None, "probes": []}
+
+    # 日频：按 5 年一探，最多回溯到 2000
+    for kind, start_year in (("daily", 2000), ("fin", 2000)):
+        empty_streak = 0
+        for y in range(today.year, start_year - 1, -1):
+            s = dt.date(y, 1, 1)
+            e = min(dt.date(y, 12, 31), today)
+            if kind == "daily":
+                r = ds.fetch_fundamental(code, s, e, metrics=["cp"], area=route.area)
+                hit = r.ok and bool(r.daily)
+            else:
+                r = ds.fetch_fs(code, s, e, area=route.area)
+                hit = r.ok and bool(r.fin)
+            out["probes"].append((kind, y, hit))
+            if hit:
+                empty_streak = 0
+                out[f"{kind}_start"] = s.isoformat()
+            else:
+                empty_streak += 1
+                if empty_streak >= 2 and out[f"{kind}_start"]:
+                    break
+                if empty_streak >= 5:
+                    break
+    return out

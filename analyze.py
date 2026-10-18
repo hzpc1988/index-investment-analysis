@@ -41,7 +41,7 @@ def main():
     print("状态：**分析引擎尚未实现**（架构论证方案.md §七 P0–P7 全部未开工）。")
     print("现在能做的：")
     print("  python3 selfcheck.py           # 校验方案与已有统计模块")
-    print("  python3 -m engine.test_stats   # 分位/五档回归")
+    print("  python3 -m stats.test_stats   # 分位/五档回归")
     print("\n不能做的：给出该指数的分位、持有期统计、归因、报告。")
     print("详见 manifest.json 的 pending 字段。")
     return 3

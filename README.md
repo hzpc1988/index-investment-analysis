@@ -23,7 +23,7 @@ index-investment-analysis/
 ├── CHANGELOG.md             # release.py 自动追加
 │
 ├── analyze.py               # 分析入口（当前占位，P0 未实现）
-├── engine/                   # 统计层（纯函数，可单测）
+├── stats/                    # 统计层（纯函数，可单测）
 │   ├── percentile.py        #   分位 + 五档分区
 │   └── test_stats.py        #   6 条回归
 │

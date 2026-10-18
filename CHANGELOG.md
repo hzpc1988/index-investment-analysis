@@ -1,5 +1,27 @@
 # 变更日志
 
+## v26 · 2026-10-18
+
+P1 数据基础三层落地（config/contracts/data_source）+ engine→stats 目录对齐方案§五 + 统计层修 3 个真 bug + 回归 19 项
+
+改动文件：
+- `README.md`
+- `VERSION`
+- `analyze.py`
+- `config.py`
+- `contracts.py`
+- `data_source.py`
+- `gsync.py`
+- `manifest.json`
+- `selfcheck.py`
+- `stats/__init__.py`
+- `stats/percentile.py`
+- `stats/test_stats.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v24 · 2026-10-18
 
 bootstrap 补 git 身份兜底（新沙箱缺 user.name/email 会导致 commit 失败）
