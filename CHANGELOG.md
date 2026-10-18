@@ -1,5 +1,31 @@
 ## v38 —— 财务报表类型按「指数」取，不再按「市场」一刀切
 
+## v41 · 2026-10-18
+
+财务报表类型所有路径都记录（修主路径漏记）+ 论证记录补 v40 复盘
+
+改动文件：
+- `VERSION`
+- `cache/fs/cn/000016.json`
+- `cache/fs/cn/000300.json`
+- `cache/fs/cn/399997.json`
+- `cache/fs/cn/931152.json`
+- `cache/fundamental/cn/000016.json`
+- `cache/fundamental/cn/000300.json`
+- `cache/fundamental/cn/399997.json`
+- `cache/fundamental/cn/931152.json`
+- `cache/index/cn/000016.json`
+- `cache/index/cn/000300.json`
+- `cache/index/cn/399997.json`
+- `cache/index/cn/931152.json`
+- `data_source.py`
+- `manifest.json`
+- `stats/test_stats.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v40 · 2026-10-18
 
 fsTableType 逐指数路由 + 发布票据自愈，修 CS创新药 等 353 只指数财务为 0

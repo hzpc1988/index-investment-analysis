@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v40</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v41</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -81,7 +81,7 @@ li{margin:5px 0}
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 40</strong>（2026-10-18）</p>
+<strong>版本 41</strong>（2026-10-18）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -491,6 +491,12 @@ li{margin:5px 0}
 <td>fsTableType 逐指数路由 + 发布票据自愈，修 CS创新药 等 353 只指数财务为 0</td>
 <td></td>
 </tr>
+<tr>
+<td><strong>41</strong></td>
+<td>—</td>
+<td>财务报表类型所有路径都记录（修主路径漏记）+ 论证记录补 v40 复盘</td>
+<td></td>
+</tr>
 </tbody>
 </table>
 <hr />
@@ -560,6 +566,25 @@ v38 记的是下一步：<strong>闸门说了为什么，但如果那个「为�
 <p>带的两条断言（<code>test_release_detects_stale_tickets_before_upload</code>）都做了负向验证：
 把大小比较改成恒等、把提交段改回旧快照，测试都<strong>确实报红</strong>，
 还原后回到 50/50。只在干净代码上通过不算数。</p>
+<h4 id="v40">四、v40：把「用了哪张表」交代清楚，以及它暴露的模式</h4>
+<p>v38 修好取数后，报告里本该多一行「财务报表类型：non_financial」。
+实测<strong>这一行从没出现过</strong>。查下去发现 v38 把</p>
+<pre><code class="language-python">res.fs_table_type = fs_table_type or route.fs_subtype
+</code></pre>
+<p>只写在「首选类型取空 → 枚举兜底」那个分支里。主路径（首选类型一次就取到数）
+走另一条路，字段一直是空串。</p>
+<p>这个 bug 的性质值得单独记一笔：<strong>它不影响任何数字</strong>。
+931152 照样 33 季、000300 照样 89 季、回归全绿。
+坏的只是「交代清楚用了哪张表」这件承诺的事，静默没做。
+属于「功能对、承诺没做到」，比算错更难被发现——因为没有任何一处会报错。</p>
+<p>修法是把赋值提到分支<strong>之前</strong>，一次写定。断言 <code>test_fs_table_type_always_recorded_not_only_on_fallback</code>
+直接检查「赋值语句出现在 <code>if not rows:</code> 之前」这个结构，而不检查某次输出——
+结构式断言比枚举式抗变化（这条经验来自 analysis-engine 的「门禁要做结构式」）。</p>
+<blockquote>
+<p><strong>可复用的模式</strong>：凡是「同一个字段在多个返回路径上都该有值」的，
+赋值就要摆在分叉之前。写在某个分支里的字段，其余分支必然是「静默缺失」，
+而不是报错——这类缺陷不会自己吵，只会悄悄少说一句话。</p>
+</blockquote>
 <hr />
 <h3 id="v29-v29">⭐ v2.9 真实数据首跑（v29）实测证据</h3>
 <table>

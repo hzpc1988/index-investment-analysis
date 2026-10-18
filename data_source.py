@@ -416,6 +416,14 @@ class DataSource:
         res = FetchResult()
         use_metrics = list(metrics or route.fin_metrics)
 
+        # ⚠️ 一开始就把「本次用的是哪个报表类型」记下来。
+        #    v40 之前这行只在**枚举兜底**分支里写，主路径（首选类型一次就取到数）
+        #    永远是空串 —— 后果是报告里「财务报表类型」那一行**从来不会出现**。
+        #    这种 bug 特别难发现：功能链路完全正常（33 季数据都对），
+        #    只是「交代清楚用了哪张表」这件本该做的事静默没做。
+        #    凡是「只在一个分支里赋值、其余分支漏掉」的字段，都要按这个思路摆到分支外。
+        res.fs_table_type = fs_table_type or route.fs_subtype
+
         chunks = split_by_years(start, end)
         rows: list[dict[str, Any]] = []
         for cs, ce in chunks:

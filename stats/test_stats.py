@@ -789,6 +789,35 @@ def test_fs_falls_back_and_says_so():
         "全空时又退回那句含糊的「可能超出免费额度」，等于继续误导"
 
 
+def test_fs_table_type_always_recorded_not_only_on_fallback():
+    """「本次用了哪张表」必须在**所有**返回路径上都记下来（v40 实测）。
+
+    v38 把 `res.fs_table_type = ...` 只写在「枚举兜底」那个分支里。
+    主路径（首选类型一次就取到数）走的是另一条路，那个字段一直是空串。
+    后果：报告里「财务报表类型」那一行**从来没出现过**。
+
+    这个 bug 的隐蔽之处在于它**不影响任何数字**：931152 照样 33 季、
+    000300 照样 89 季，回归全绿。坏的只是「交代清楚用了哪张表」这件事
+    静默没做 —— 属于「功能对、承诺没做到」，比算错更难被发现。
+
+    守法：把赋值提到分支外，并断言它出现在 `if not rows:` **之前**。
+    """
+    from pathlib import Path as _P
+
+    src = (_P(__file__).resolve().parent.parent / "data_source.py").read_text(encoding="utf-8")
+    i = src.find("def fetch_fs")
+    assert i > 0, "fetch_fs 不见了"
+    body = src[i:i + 6000]
+
+    j_set = body.find("res.fs_table_type = fs_table_type or route.fs_subtype")
+    j_branch = body.find("if not rows:")
+    assert j_set > 0, "fetch_fs 里已经完全没有 res.fs_table_type 的赋值"
+    assert j_branch > 0, "找不到 `if not rows:` 分支，测试前提变了"
+    assert j_set < j_branch, (
+        "res.fs_table_type 的赋值又落回「取空才枚举」那个分支里了 —— "
+        "主路径会再次漏记，报告里「财务报表类型」那一行会消失")
+
+
 _TEST_NAMES = [
     "test_official_example",
     "test_official_11_point_exact",
@@ -840,6 +869,7 @@ _TEST_NAMES = [
     "test_fs_table_type_is_per_index_not_per_market",
     "test_fs_falls_back_and_says_so",
     "test_release_detects_stale_tickets_before_upload",
+    "test_fs_table_type_always_recorded_not_only_on_fallback",
 ]
 
 
