@@ -168,11 +168,15 @@ def route_of(area: str) -> AreaRoute:
 
 
 def route_of_code(code: str) -> AreaRoute:
-    """按指数代码形态推断区域（宽松规则，仅用于便捷调用）。
+    """按指数代码形态推断区域（严格规则，认不出就报错）。
 
     - `.` 开头 → us（如 .INX）
-    - 全大写字母（可能含数字）→ hk（如 HSI、HSCEI、HSTECH）
     - 纯数字 → cn（如 000300、399006）
+    - 纯 ASCII 大写字母/数字组合 → hk（如 HSI、HSCEI、HSTECH）
+    - 其他（含中文、空格、小写混排）→ 报错，**不做模糊猜测**
+
+    ⚠️ 曾经的实现用 `c.isalnum() and c.upper() == c` 兜底，导致中文「不存在的指数」
+       被误判成港股代码，一路去取数才发现失败。误判比报错危险得多。
     """
     c = (code or "").strip()
     if not c:
@@ -181,9 +185,12 @@ def route_of_code(code: str) -> AreaRoute:
         return ROUTES["us"]
     if c.isdigit():
         return ROUTES["cn"]
-    if c.isalpha() or (c.isalnum() and c.upper() == c):
+    # 必须是纯 ASCII、且不含小写字母
+    if c.isascii() and any(ch.isalpha() for ch in c) and not any(ch.islower() for ch in c):
         return ROUTES["hk"]
-    raise ValueError(f"无法判断指数代码区域：{code!r}")
+    raise ValueError(
+        f"无法判断指数代码区域：{code!r}（既不是纯数字的 A 股代码，"
+        f"也不是全大写字母的港股代码，也不以 . 开头）")
 
 
 # ---------------------------------------------------------------- token

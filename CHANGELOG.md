@@ -1,5 +1,32 @@
 # 变更日志
 
+## v27 · 2026-10-18
+
+P0–P6 全线施工：§五 六层架构 13 模块全部落地（契约层防未来函数/数据层令牌桶分片降级/预计算层断点续传/统计层五分位模块/报告层8段/编排层），合成数据端到端出报告 180 格，回归 19 项，自检加架构完整性
+
+改动文件：
+- `README.md`
+- `SKILL.md`
+- `VERSION`
+- `analyze.py`
+- `config.py`
+- `manifest.json`
+- `precompute.py`
+- `preflight.py`
+- `release.py`
+- `report.py`
+- `run.py`
+- `selfcheck.py`
+- `stats/attribution.py`
+- `stats/calendar.py`
+- `stats/correlation.py`
+- `stats/fundamentals.py`
+- `stats/stats_hold.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v26 · 2026-10-18
 
 P1 数据基础三层落地（config/contracts/data_source）+ engine→stats 目录对齐方案§五 + 统计层修 3 个真 bug + 回归 19 项

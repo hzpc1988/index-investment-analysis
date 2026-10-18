@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""④ 预计算层：全量落 Parquet + 断点续传 + 完整性校验
+
+口径来源：架构论证方案.md §四（缓存与预计算、断点续传、可复现性）、§五 L514、Q22
+
+方案 §四 的原话与本文档的对应关系：
+
+> **缓存与预计算（Parquet）**：全量估值/财务落 Parquet 分区（`cache/{area}/{code}/`），
+> 统计层纯内存运算，与网络解耦。作用：① 增量只补新交易日；② token 失效时统计仍可运行；
+> ③ 557 指数批量可行。
+
+> ⚠️ **断点续传 + 完整性校验（P0）**：557 指数冷启动需 2–4 小时，token 可能中途失效。
+> **必须有"已完成指数标记 + 断点续传 + 557 全覆盖校验"**，否则报告不完整且无法察觉。
+
+> ⚠️ **可复现性**：所有结论依赖单一 token，**须归档脱敏样例数据（Parquet）随方案交付**。
+
+三件事的实现：
+
+1. **分区落盘** `cache/{area}/{code}/{kind}.parquet`（若 pyarrow 不可用则回落 `.json`，
+   并在 `backend` 字段里如实标注——**不许假装写了 Parquet**）。
+2. **断点续传** 每个指数完成即写 `.done` 标记（含行数与时间戳）；重跑时跳过已完成的，
+   `--force` 才重来。标记损坏或行数为 0 视为未完成。
+3. **557 全覆盖校验** `verify_coverage()` 拿实际指数清单比对，缺一个都报出来，
+   返回结构化结果而不是"跑完了"三个字。
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Sequence
+
+import config
+
+# ---------------------------------------------------------------- 后端探测
+
+try:                                       # pragma: no cover
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    _HAS_PARQUET = True
+except Exception:                          # noqa: BLE001
+    _HAS_PARQUET = False
+
+
+def backend() -> str:
+    """实际可用的存储后端。报告须披露——用 JSON 回落要说明，不能冒充 Parquet。"""
+    return "parquet" if _HAS_PARQUET else "json"
+
+
+# ---------------------------------------------------------------- 路径
+
+def partition_dir(area: str, code: str) -> Path:
+    """§四：`cache/{area}/{code}/`。代码里的 `.` 转义，避免 `.INX` 变隐藏文件。"""
+    safe = code.replace("/", "_").replace(".", "_dot_")
+    return config.CACHE_DIR / area / safe
+
+
+def _paths(area: str, code: str, kind: str) -> tuple[Path, Path, Path]:
+    d = partition_dir(area, code)
+    ext = "parquet" if _HAS_PARQUET else "json"
+    return d / f"{kind}.{ext}", d / f"{kind}.done", d
+
+
+# ---------------------------------------------------------------- 写入
+
+def _write_rows(path: Path, rows: Sequence[dict[str, Any]]) -> int:
+    """写行数据，返回写入行数。列集合取所有行的并集，缺失补 None。"""
+    if not rows:
+        return 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if _HAS_PARQUET:
+        # 嵌套字段（q.ps.*）在财务数据里很常见，Parquet 需要扁平化或保持 JSON 串。
+        # 这里**保持原始结构**：把每行序列化为 JSON 字符串存一列 `row_json`，
+        # 同时把顶层标量字段单独成列以便过滤。代价是取回时需反序列化，
+        # 收益是不会因为字段嵌套而丢数据。
+        flat: list[dict[str, Any]] = []
+        for r in rows:
+            item = {"row_json": json.dumps(r, ensure_ascii=False)}
+            for k, v in r.items():
+                if isinstance(v, (str, int, float, bool)) or v is None:
+                    item[k] = v
+            flat.append(item)
+        table = pa.Table.from_pylist(flat)
+        pq.write_table(table, path, compression="snappy")
+    else:
+        path.write_text(json.dumps(list(rows), ensure_ascii=False), encoding="utf-8")
+    return len(rows)
+
+
+def _read_rows(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    if path.suffix == ".parquet" and _HAS_PARQUET:
+        t = pq.read_table(path)
+        out: list[dict[str, Any]] = []
+        cols = t.column_names
+        if "row_json" in cols:
+            for s in t.column("row_json").to_pylist():
+                out.append(json.loads(s))
+        else:
+            out = t.to_pylist()
+        return out
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+# ---------------------------------------------------------------- 断点标记
+
+@dataclass
+class DoneMark:
+    area: str
+    code: str
+    kind: str
+    rows: int
+    saved_at: str
+    span: tuple[str, str] | None = None
+
+    def valid(self) -> bool:
+        return self.rows > 0
+
+
+def mark_done(area: str, code: str, kind: str, rows: int,
+              span: tuple[str, str] | None = None) -> DoneMark:
+    """写完成标记。**行数为 0 也写**，但标记为无效——这样能区分
+    「没跑过」和「跑了但没数据」，后者重跑也没用，不该无穷重试。"""
+    _p, done, _d = _paths(area, code, kind)
+    m = DoneMark(area=area, code=code, kind=kind, rows=rows,
+                 saved_at=dt.datetime.now().isoformat(timespec="seconds"),
+                 span=span)
+    done.parent.mkdir(parents=True, exist_ok=True)
+    done.write_text(json.dumps(m.__dict__, ensure_ascii=False), encoding="utf-8")
+    return m
+
+
+def read_done(area: str, code: str, kind: str) -> DoneMark | None:
+    _p, done, _d = _paths(area, code, kind)
+    if not done.is_file():
+        return None
+    try:
+        o = json.loads(done.read_text(encoding="utf-8"))
+        span = o.get("span")
+        return DoneMark(area=o.get("area", area), code=o.get("code", code),
+                        kind=o.get("kind", kind), rows=int(o.get("rows", 0)),
+                        saved_at=str(o.get("saved_at", "")),
+                        span=tuple(span) if span else None)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+# ---------------------------------------------------------------- 单指数
+
+@dataclass
+class SaveResult:
+    area: str
+    code: str
+    kind: str
+    rows: int = 0
+    skipped: bool = False
+    reason: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.rows > 0
+
+
+def save(area: str, code: str, kind: str, rows: Sequence[dict[str, Any]],
+         span: tuple[str, str] | None = None) -> SaveResult:
+    """落盘 + 标完成。"""
+    try:
+        n = _write_rows(_paths(area, code, kind)[0], rows)
+    except Exception as e:                 # noqa: BLE001
+        mark_done(area, code, kind, 0, span)
+        return SaveResult(area, code, kind, 0, reason=f"写入失败：{type(e).__name__} {e}")
+    mark_done(area, code, kind, n, span)
+    return SaveResult(area, code, kind, n)
+
+
+def load(area: str, code: str, kind: str) -> list[dict[str, Any]]:
+    return _read_rows(_paths(area, code, kind)[0])
+
+
+def is_done(area: str, code: str, kind: str) -> bool:
+    m = read_done(area, code, kind)
+    return bool(m and m.valid())
+
+
+# ---------------------------------------------------------------- 批量 + 续传
+
+@dataclass
+class BatchReport:
+    """批量抓取的结果。**这是唯一可以对外说「跑完了」的凭据。**"""
+
+    total: int = 0
+    done_before: int = 0
+    skipped_no_data: int = 0
+    newly_ok: int = 0
+    failed: list[tuple[str, str]] = field(default_factory=list)
+    backend: str = field(default_factory=backend)
+    started_at: str = ""
+    finished_at: str = ""
+
+    @property
+    def covered(self) -> int:
+        return self.done_before + self.newly_ok
+
+    @property
+    def complete(self) -> bool:
+        return self.covered + self.skipped_no_data >= self.total and not self.failed
+
+    def summary(self) -> str:
+        return (f"{self.covered}/{self.total} 已覆盖"
+                f"（续传跳过 {self.done_before}，本次新增 {self.newly_ok}，"
+                f"无数据 {self.skipped_no_data}，失败 {len(self.failed)}）；"
+                f"后端 {self.backend}")
+
+
+def warmup_batch(codes: Iterable[tuple[str, str]],
+                 fetcher,
+                 *,
+                 kind: str = "fundamental",
+                 force: bool = False,
+                 span: tuple[str, str] | None = None) -> BatchReport:
+    """批量抓取 + 断点续传（§四 P0 要求）。
+
+    `codes` 是 (area, code) 迭代器；`fetcher(area, code, kind)` 返回行列表。
+    已完成的**直接跳过**，除非 `force=True`。
+    """
+    pairs = list(codes)
+    rep = BatchReport(total=len(pairs),
+                      started_at=dt.datetime.now().isoformat(timespec="seconds"))
+    for area, code in pairs:
+        if not force and is_done(area, code, kind):
+            rep.done_before += 1
+            continue
+        try:
+            rows = fetcher(area, code, kind)
+        except Exception as e:             # noqa: BLE001
+            rep.failed.append((f"{area}/{code}", f"{type(e).__name__}: {e}"))
+            continue
+        r = save(area, code, kind, rows, span)
+        if r.ok:
+            rep.newly_ok += 1
+        elif not r.reason:
+            rep.skipped_no_data += 1
+        else:
+            rep.failed.append((f"{area}/{code}", r.reason))
+    rep.finished_at = dt.datetime.now().isoformat(timespec="seconds")
+    return rep
+
+
+# ---------------------------------------------------------------- 完整性校验
+
+@dataclass
+class CoverageResult:
+    expected: int = 0
+    present: int = 0
+    missing: list[str] = field(default_factory=list)
+    empty: list[str] = field(default_factory=list)
+    extra: list[str] = field(default_factory=list)
+
+    @property
+    def complete(self) -> bool:
+        return not self.missing and not self.empty
+
+    def summary(self) -> str:
+        return (f"{self.present}/{self.expected} 有数据；"
+                f"缺 {len(self.missing)}，空 {len(self.empty)}，多 {len(self.extra)}")
+
+
+def verify_coverage(expected: Sequence[tuple[str, str]], kind: str = "fundamental"
+                    ) -> CoverageResult:
+    """§四「557 全覆盖校验」：逐个核对，缺一个都报出来。
+
+    「空」与「缺」分开报：前者跑了但没数据（重跑无用），后者压根没跑。
+    这两种情况的处置完全不同，混成一个数字就会掩盖问题。
+    """
+    res = CoverageResult(expected=len(expected))
+    want = {(a, c) for a, c in expected}
+    for area, code in want:
+        m = read_done(area, code, kind)
+        if m is None:
+            res.missing.append(f"{area}/{code}")
+        elif not m.valid():
+            res.empty.append(f"{area}/{code}")
+        else:
+            res.present += 1
+
+    # 多余的（磁盘上有但清单里没有）
+    root = config.CACHE_DIR
+    if root.is_dir():
+        for area_dir in root.iterdir():
+            if not area_dir.is_dir():
+                continue
+            for code_dir in area_dir.iterdir():
+                if not code_dir.is_dir():
+                    continue
+                code = code_dir.name.replace("_dot_", ".")
+                if (area_dir.name, code) not in want and read_done(area_dir.name, code, kind):
+                    res.extra.append(f"{area_dir.name}/{code}")
+    return res
+
+
+# ---------------------------------------------------------------- 脱敏归档
+
+#: §四「归档脱敏样例数据」要清掉的字段前缀（含 token 的痕迹一律不留）
+SENSITIVE_KEYS = ("token", "Token", "TOKEN", "password", "secret")
+
+
+def archive_sample(dest: Path, *, areas: Sequence[str] = ("cn",),
+                   limit_per_area: int = 3) -> dict[str, Any]:
+    """打包脱敏样例数据，随方案交付（§四 可复现性）。
+
+    脱敏动作：逐行扫顶层键，命中 `SENSITIVE_KEYS` 的**整键删除**；
+    再把内容里的 token 形状字符串（36 位 UUID）替换为 `<REDACTED>`。
+    """
+    import re
+    uuid_re = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+    dest.mkdir(parents=True, exist_ok=True)
+    manifest: dict[str, Any] = {"created": dt.datetime.now().isoformat(timespec="seconds"),
+                                "backend": backend(), "files": []}
+
+    for area in areas:
+        adir = config.CACHE_DIR / area
+        if not adir.is_dir():
+            continue
+        picked = 0
+        for cdir in sorted(adir.iterdir()):
+            if picked >= limit_per_area:
+                break
+            if not cdir.is_dir():
+                continue
+            code = cdir.name.replace("_dot_", ".")
+            for kind in ("fundamental", "fs"):
+                rows = load(area, code, kind)
+                if not rows:
+                    continue
+                clean: list[dict[str, Any]] = []
+                for r in rows:
+                    if not isinstance(r, dict):
+                        continue
+                    r2 = {k: v for k, v in r.items()
+                          if not any(s in k for s in SENSITIVE_KEYS)}
+                    clean.append(r2)
+                text = json.dumps(clean, ensure_ascii=False)
+                text = uuid_re.sub("<REDACTED>", text)
+                clean = json.loads(text)
+
+                outp = dest / f"{area}_{code.replace('.', '_')}_{kind}.json"
+                outp.write_text(json.dumps(clean, ensure_ascii=False, indent=1),
+                                encoding="utf-8")
+                manifest["files"].append({"file": outp.name, "area": area,
+                                          "code": code, "kind": kind,
+                                          "rows": len(clean)})
+                picked += 1
+
+    (dest / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    return manifest
+
+
+def clear(area: str | None = None) -> None:
+    """清缓存（仅供自检脚本使用）。"""
+    target = config.CACHE_DIR / area if area else config.CACHE_DIR
+    if target.is_dir():
+        shutil.rmtree(target)

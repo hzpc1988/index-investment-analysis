@@ -71,3 +71,4 @@ index-investment-analysis/
 
 唯一权威源：`VERSION`（根目录，纯整数）。
 `release.py` 负责同步到 manifest、方案第 3 行、尾注、记录版本表；`selfcheck.py` 负责验收。
+# test

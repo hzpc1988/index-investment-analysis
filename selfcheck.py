@@ -152,6 +152,70 @@ def check_docs():
         ok("方案结构完整（版本行、章节连续、引用无悬空）")
 
 
+# ---------- 4. §五 架构完整性 ----------
+#: 方案 §五 目录结构要求的文件（缺一个就报），以及每层的一句话职责
+ARCH_REQUIRED = {
+    "SKILL.md": "技能说明入口",
+    "config.py": "① 配置层：token/限流/路由表/超时/重试",
+    "contracts.py": "② 契约层：schema 校验 + 字段白名单(只暴露 reportDate) + 降级",
+    "data_source.py": "③ 数据层：令牌桶(36/2s) + 10年分片 + 429退避 + 401降级",
+    "precompute.py": "④ 预计算层：全量落 Parquet + 断点续传",
+    "stats/percentile.py": "⑤ 统计层：扩张窗口分位（官方 INC 公式）",
+    "stats/calendar.py": "⑤ 统计层：分市场交易日历 + 自然月对齐",
+    "stats/stats_hold.py": "⑤ 统计层：持有期统计（含有效样本 N、block bootstrap）",
+    "stats/attribution.py": "⑤ 统计层：归因（P 用 cp）+ 除数项单列 + 残差自检",
+    "stats/correlation.py": "⑤ 统计层：(3-5) 点位 vs PE/PB/PS 四频率相关性",
+    "stats/fundamentals.py": "⑤ 统计层：财务分位（季频）+ 环比",
+    "report.py": "⑤ 报告层：单 HTML 报告",
+    "run.py": "⑥ 编排层：指数名 → 全报告",
+}
+
+#: 关键口径的实现痕迹：文件里必须出现这些字符串，否则说明口径被改掉或文件被换
+ARCH_ANCHORS = {
+    "contracts.py": ("visible_as_of", "reportDate", "visible_from"),
+    "stats/percentile.py": ("(avg_rank(series, i) - 1) / (n - 1)", "WINDOW", "DOMAIN"),
+    "stats/stats_hold.py": ("block_bootstrap_ci", "MIN_INDEPENDENT_N"),
+    "stats/attribution.py": ("RESIDUAL_ALERT", "divisor_term"),
+    "stats/correlation.py": ("newey_west_se",),
+    "stats/fundamentals.py": ("WARMUP_QUARTERS",),
+    "stats/calendar.py": ("add_months", "TradingCalendar"),
+}
+
+
+def check_architecture():
+    """方案 §五 是交付物的一部分。
+
+    v24 之前这条完全靠人工对照，导致 `engine/` 与方案要求的 `stats/` 长期不一致
+    而无人发现（架构专家 A1）。这里把它变成机器检查。
+    """
+    missing = [f for f in ARCH_REQUIRED if not (BASE / f).is_file()]
+    if missing:
+        err(f"§五 模块缺失 {len(missing)} 个：{', '.join(missing)}")
+        return
+
+    # 口径锚点：确认关键实现没被替换成别的东西
+    bad = []
+    for rel, anchors in ARCH_ANCHORS.items():
+        f = BASE / rel
+        txt = f.read_text(encoding="utf-8", errors="replace")
+        for a in anchors:
+            if a not in txt:
+                bad.append(f"{rel} 缺锚点 {a!r}")
+    if bad:
+        for b in bad:
+            err(f"口径锚点丢失：{b}")
+        return
+
+    # 旧目录不得复活
+    for legacy in ("engine", "stats_test"):
+        if (BASE / legacy).is_dir():
+            err(f"已废弃目录 {legacy}/ 又出现了（方案 §五 要求 stats/）")
+            return
+
+    ok(f"§五 架构完整（{len(ARCH_REQUIRED)} 个模块齐备，口径锚点全部在位）")
+
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -160,6 +224,7 @@ def main():
     mf = check_manifest()
     check_stats()
     check_docs()
+    check_architecture()
 
     for x in oks:
         print(f"  ✓ {x}")

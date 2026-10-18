@@ -132,14 +132,58 @@ def gate_selfcheck() -> bool:
     return r.returncode == 0
 
 
-def gate_docs(publish: bool) -> bool:
+def gate_docs(publish: bool, dry_run: bool = False) -> bool:
     print("\n── ② 文档闸门（检查 → 构建 → 上传 → 核对）──")
     args = [sys.executable, str(BASE / "sync.py")]
-    if not publish:
+    if not publish or dry_run:
         args.append("--dry-run")
-        print("  （--no-publish：只到构建，不上传）")
+        if dry_run:
+            print("  （前置播检：只到构建，不上传）")
+        else:
+            print("  （--no-publish：只到构建，不上传）")
     r = subprocess.run(args, cwd=BASE)
     return r.returncode == 0
+
+
+
+# ---------------------------------------------------------------- 版本文件快照
+
+#: sync_version 会写的文件；回滚时全部恢复
+_VERSION_FILES = None
+
+
+def _version_files():
+    global _VERSION_FILES
+    if _VERSION_FILES is None:
+        from pathlib import Path as _P
+        base = _P(__file__).resolve().parent
+        _VERSION_FILES = [base / "VERSION", base / "manifest.json",
+                          base / "架构论证方案.md", base / "论证过程记录.md",
+                          base / "论证过程记录.html", base / "架构论证方案.html"]
+    return _VERSION_FILES
+
+
+def _snapshot_version_files() -> dict:
+    """记录版本相关文件的原始字节，供失败回滚。**不存在的文件记为 None**。"""
+    snap = {}
+    for p in _version_files():
+        try:
+            snap[p] = p.read_bytes() if p.is_file() else None
+        except OSError:
+            snap[p] = None
+    return snap
+
+
+def _restore(snap: dict) -> None:
+    for p, data in snap.items():
+        try:
+            if data is None:
+                if p.is_file():
+                    p.unlink()
+            else:
+                p.write_bytes(data)
+        except OSError:
+            pass
 
 
 def main():
@@ -161,24 +205,48 @@ def main():
     print(f"检测到 {len(files0)} 个文件改动")
 
     old = read_ver()
+
+    # ⚠️ 版本号跳号修复（v24→v26 漏掉 v25 的教训）：
+    # 原实现是先 sync_version(new) 把 VERSION 写成 new，再做自检/文档闸门；
+    # 一旦后面失败就直接 return，但 VERSION 已经落到 new。下次运行 read_ver()
+    # 读到 new，再加 1 变 new+2 —— 版本号凭空跳过一格。
+    #
+    # 现在的顺序：**所有只读前置检查（自检、闸门）全部通过之后，才动版本号**。
+    # 这样任何中途失败都不会留下半成品版本。
+    print("\n── ③ 前置检查（只读，不改任何文件）──")
+    if not gate_selfcheck():
+        print("\n自检未通过，未改动任何文件。修好后重跑。")
+        return 1
+    if not gate_docs(publish=False, dry_run=True):
+        print("\n文档闸门预检未通过，未改动任何文件。")
+        return 2
+
     new = args.ver or (old + 1)
     note = args.note or "（未填写说明）"
-    print(f"版本：v{old} → v{new}")
+    print(f"\n版本：v{old} → v{new}")
 
-    # ③ 版本同步
-    print("\n── ③ 版本同步 ──")
-    sync_version(new)
-    append_record(new, note)
+    # ④ 版本同步（此时才有写操作；且先备份，失败可回滚）
+    print("\n── ④ 版本同步 ──")
+    backup = _snapshot_version_files()
+    try:
+        sync_version(new)
+        append_record(new, note)
+    except Exception as e:                                   # noqa: BLE001
+        _restore(backup)
+        print(f"  ✗ 同步失败已回滚：{type(e).__name__}: {e}")
+        return 1
     print(f"  ✓ VERSION / manifest / 方案 / 记录 已同步到 v{new}（含日期）")
 
-    # ④ 自检（同步后必须再检一次，抓版本漂移）
+    # ⑤ 同步后再自检一次，抓版本漂移
     if not gate_selfcheck():
-        print("\n自检未通过，未提交任何东西。修好后重跑。")
+        _restore(backup)
+        print("\n同步后自检未通过，已回滚版本号。")
         return 1
 
-    # ⑤ 文档闸门
+    # ⑥ 文档闸门（真正构建 + 上传）
     if not gate_docs(publish=not args.no_publish):
-        print("\n文档闸门未通过，未提交。")
+        # 不回滚：文档可能已部分上传，回滚版本号会让「已发布的文档」对不上磁盘。
+        print("\n文档闸门未通过，未提交。版本号保留（可用 git checkout 手工回退）。")
         return 2
 
     # ⑥ CHANGELOG
