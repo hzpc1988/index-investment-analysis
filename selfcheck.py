@@ -24,6 +24,18 @@ import sys
 BASE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 
+VERSION_FILE = BASE / "VERSION"
+
+
+def read_version() -> int | None:
+    """版本号唯一真源：仓库根目录的 VERSION 文件（纯整数，一行）。"""
+    if not VERSION_FILE.exists():
+        return None
+    try:
+        return int(VERSION_FILE.read_text(encoding="utf-8").strip())
+    except ValueError:
+        return None
+
 errors: list[str] = []
 warns: list[str] = []
 oks: list[str] = []
@@ -59,7 +71,11 @@ def check_manifest():
     if errors:
         return mf
 
-    # 版本必须与方案一致
+    # 版本三方一致：VERSION 文件（真源） / manifest / 方案正文
+    vfile = read_version()
+    if vfile is None:
+        err("VERSION 文件缺失或不是整数")
+        return mf
     plan = BASE / mf["source_of_truth"]
     if not plan.exists():
         err(f"真源文档 {mf['source_of_truth']} 不存在")
@@ -69,8 +85,15 @@ def check_manifest():
     if not mv:
         err("方案正文找不到『**版本 N**』")
         return mf
-    if int(mv.group(1)) != int(mf["version"]):
-        err(f"manifest version={mf['version']} 与方案 v{mv.group(1)} 不一致")
+    pv, mv_ = int(mv.group(1)), int(mf["version"])
+    if not (vfile == pv == mv_):
+        err(f"版本三方不一致：VERSION={vfile} / manifest={mv_} / 方案正文={pv}（跑 release.py 自动同步）")
+    # 记录文件版本行
+    rec = BASE / "论证过程记录.md"
+    if rec.exists():
+        rv = re.search(r"\*\*版本\s*(\d+)\*\*", rec.read_text(encoding="utf-8"))
+        if rv and int(rv.group(1)) != vfile:
+            err(f"论证过程记录版本 v{rv.group(1)} ≠ VERSION {vfile}")
 
     # docs 里列的文件都得存在
     for d in mf["docs"]:
@@ -78,7 +101,7 @@ def check_manifest():
             if ext in d and not (BASE / d[ext]).exists():
                 warn(f"docs 声明的 {d[ext]} 不存在（构建后应生成）")
 
-    ok(f"manifest v{mf['version']}，{len(mf['docs'])} 份文档，{len(mf['invariants'])} 条不变量")
+    ok(f"版本三方一致 v{vfile}（VERSION / manifest / 方案 / 记录），{len(mf['docs'])} 份文档，{len(mf['invariants'])} 条不变量")
     return mf
 
 

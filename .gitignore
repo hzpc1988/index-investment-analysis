@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.sync_state.json
+*.log
+.DS_Store
+reports/
+.gitee_credential
+gitee_credential.txt
+*.token
+*_credential.txt
+.lixinger_token
+report*.html

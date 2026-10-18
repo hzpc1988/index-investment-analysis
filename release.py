@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""release.py —— 唯一发布入口（改完就走这一条，杜绝手工逐文件改）
+
+对应约定：「全套里只要有一个文件改动，全套都以这个改动为最新版」。
+版本是一次**全量一致快照**，不是逐文件补丁。所以本脚本把
+  改文件 → 版本同步 → 自检 → 构建 → 网盘发布 → CHANGELOG → commit → push
+串成一条不可跳过的链，任何一步失败即中断，不留半成品。
+
+用法：
+  python3 release.py "一句话修订说明"            # 次版本 +1，全套发布
+  python3 release.py "一句话修订说明" --ver 25   # 指定版本号
+  python3 release.py --check                    # 只自检，不落盘、不提交
+
+硬约束（详见 §〇 与 论证过程记录）：
+  1. 版本号唯一真源 = 根目录 `VERSION` 文件（纯整数）。
+  2. `release.py` 是唯一自动入口；绕过它手工 `git commit` 会被 pre-commit hook 拦下。
+  3. 网盘发布失败 → 不提交、不推送（避免「代码以为发了、文档其实没发」）。
+
+退出码：0 成功 / 1 自检未过 / 2 构建或文档闸门失败 / 3 网盘失败 / 4 git 失败
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+BASE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(BASE))
+
+VERSION_FILE = BASE / "VERSION"
+MANIFEST = BASE / "manifest.json"
+RECORD = BASE / "论证过程记录.md"
+PLAN = BASE / "架构论证方案.md"
+CHANGELOG = BASE / "CHANGELOG.md"
+
+
+def sh(cmd: list[str], check=False):
+    r = subprocess.run(cmd, cwd=BASE, capture_output=True, text=True)
+    if check and r.returncode != 0:
+        print(f"  ✗ {' '.join(cmd)}\n{r.stdout}\n{r.stderr}")
+        raise SystemExit(4)
+    return r
+
+
+def git(*a, check=False):
+    return sh(["git", *a], check=check)
+
+
+def out(*a) -> str:
+    return git(*a).stdout.strip()
+
+
+def read_ver() -> int:
+    return int(VERSION_FILE.read_text(encoding="utf-8").strip())
+
+
+def changed_files() -> list[str]:
+    """已改动 + 未跟踪（排除忽略项）。"""
+    staged = set(git("diff", "--cached", "--name-only").stdout.split())
+    unstaged = set(git("diff", "--name-only").stdout.split())
+    untracked = set(git("ls-files", "--others", "--exclude-standard").stdout.split())
+    return sorted(staged | unstaged | untracked)
+
+
+# ---------- 版本同步（锚点式，找不到锚点即报错） ----------
+def sync_version(new: int) -> None:
+    """把 new 同步到 VERSION / manifest / 方案版本行与尾注 / 记录版本行。"""
+    VERSION_FILE.write_text(f"{new}\n", encoding="utf-8")
+
+    mf = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    mf["version"] = new
+    mf["date"] = dt.date.today().isoformat()
+    MANIFEST.write_text(json.dumps(mf, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    for p, pats in (
+        (PLAN, [
+            (r"^(\*\*版本\s*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)", None),
+            (r"(\*版本\s*\*\*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)", None),
+        ]),
+        (RECORD, [
+            (r"^(>\s*\*\*版本\s*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)", None),
+        ]),
+    ):
+        txt = p.read_text(encoding="utf-8")
+        for pat, _ in pats:
+            new_line = re.sub(pat, lambda m: f"{m.group(1)}{new}{m.group(3)}", txt, count=1, flags=re.M)
+            if new_line == txt:
+                print(f"  ⚠️  {p.name} 版本锚点未命中：{pat}")
+            txt = new_line
+        p.write_text(txt, encoding="utf-8")
+
+
+def append_record(new: int, note: str) -> None:
+    """记录版本表追加一行。"""
+    if f"| **{new}** |" in RECORD.read_text(encoding="utf-8"):
+        return
+    txt = RECORD.read_text(encoding="utf-8")
+    rows = list(re.finditer(r"^\|\s*\*\*(\d+)\*\*\s*\|.*$", txt, re.M))
+    if not rows:
+        print("  ⚠️  记录版本表未找到，跳过追加")
+        return
+    last = rows[-1]
+    line = f"| **{new}** | — | {note} |\n"
+    txt = txt[: last.end() + 1] + line + txt[last.end() + 1:]
+    RECORD.write_text(txt, encoding="utf-8")
+
+
+def append_changelog(new: int, note: str, files: list[str]) -> None:
+    if not CHANGELOG.exists():
+        CHANGELOG.write_text("# 变更日志\n\n", encoding="utf-8")
+    body = "\n".join(f"- `{f}`" for f in files) or "- （无文件改动）"
+    entry = (
+        f"## v{new} · {dt.date.today().isoformat()}\n\n"
+        f"{note}\n\n"
+        f"改动文件：\n{body}\n\n"
+    )
+    txt = CHANGELOG.read_text(encoding="utf-8")
+    head, sep, rest = txt.partition("\n\n")
+    CHANGELOG.write_text(head + sep + entry + rest, encoding="utf-8")
+
+
+# ---------- 闸门 ----------
+def gate_selfcheck() -> bool:
+    print("── ① 自检 ──")
+    r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")], cwd=BASE)
+    return r.returncode == 0
+
+
+def gate_docs(publish: bool) -> bool:
+    print("\n── ② 文档闸门（检查 → 构建 → 上传 → 核对）──")
+    args = [sys.executable, str(BASE / "sync.py")]
+    if not publish:
+        args.append("--dry-run")
+        print("  （--no-publish：只到构建，不上传）")
+    r = subprocess.run(args, cwd=BASE)
+    return r.returncode == 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description="唯一发布入口")
+    ap.add_argument("note", nargs="?", default="", help="一句话修订说明")
+    ap.add_argument("--ver", type=int, default=None, help="指定版本号（缺省次版本+1）")
+    ap.add_argument("--check", action="store_true", help="只自检")
+    ap.add_argument("--no-publish", action="store_true", help="跳过网盘上传")
+    ap.add_argument("--no-push", action="store_true", help="只提交不推送")
+    args = ap.parse_args()
+
+    if args.check:
+        return 0 if gate_selfcheck() else 1
+
+    files0 = changed_files()
+    if not files0:
+        print("无改动可发布。")
+        return 0
+    print(f"检测到 {len(files0)} 个文件改动")
+
+    old = read_ver()
+    new = args.ver or (old + 1)
+    note = args.note or "（未填写说明）"
+    print(f"版本：v{old} → v{new}")
+
+    # ③ 版本同步
+    print("\n── ③ 版本同步 ──")
+    sync_version(new)
+    append_record(new, note)
+    print(f"  ✓ VERSION / manifest / 方案 / 记录 已同步到 v{new}（含日期）")
+
+    # ④ 自检（同步后必须再检一次，抓版本漂移）
+    if not gate_selfcheck():
+        print("\n自检未通过，未提交任何东西。修好后重跑。")
+        return 1
+
+    # ⑤ 文档闸门
+    if not gate_docs(publish=not args.no_publish):
+        print("\n文档闸门未通过，未提交。")
+        return 2
+
+    # ⑥ CHANGELOG
+    append_changelog(new, note, changed_files())
+
+    # ⑦ commit
+    print("\n── ⑦ 提交 ──")
+    for f in changed_files():
+        git("add", "--", f)
+    git("rm", "--cached", "-r", "--ignore-unmatch", ".sync_state.json")
+    r = git("commit", "-m", f"release: v{new} {note}")
+    if r.returncode != 0:
+        print("  ✗ 提交失败（见上）")
+        return 4
+    print(f"  ✓ {out('rev-parse', '--short', 'HEAD')}")
+
+    # ⑧ push
+    if args.no_push:
+        print("\n（--no-push，未推送）")
+        return 0
+    if not out("remote"):
+        print("\n  未配置 origin，仅本地提交。用 gsync.py remote <url> 设置后重试。")
+        return 0
+    print("\n── ⑧ 推送 ──")
+    r = git("push", "origin", "HEAD")
+    if r.returncode != 0:
+        print("  ✗ 推送失败（远端可能有新提交 → 先 gsync.py pull）")
+        return 4
+    print(f"  ✓ 已推送 v{new}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

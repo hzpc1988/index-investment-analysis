@@ -5,13 +5,18 @@
     "任何代码改动若与方案冲突，改代码，不改方案（改方案属于口径变更，必须升版本 + 更新记录）。"
   ],
   "project": "指数投资分析技能",
-  "version": 18,
+  "version": 19,
   "date": "2026-10-18",
   "source_of_truth": "架构论证方案.md",
+  "version_truth": "VERSION（根目录，纯整数一行；release.py 维护）",
+  "repo": "https://gitee.com/rising-of-the-dragon/index-investment-analysis",
   "entry": {
-    "分析入口": "engine/analyze.py（P0 起）",
-    "发布闸门": "sync.py",
-    "自检": "python3 selfcheck.py"
+    "零命令开场": "python3 bootstrap.py（幂等，自动 clone/pull + 装 hook + 依赖 + 预检）",
+    "新对话开场": "python3 preflight.py → python3 analyze.py 沪深300",
+    "分析入口": "engine/analyze.py（P0 起；当前未实现，analyze.py 会明说）",
+    "发布（唯一入口）": "python3 release.py \"一句话说明\"",
+    "只自检": "python3 selfcheck.py",
+    "取最新": "python3 bootstrap.py --pull-only"
   },
   "docs": [
     {
@@ -27,31 +32,55 @@
       "sub": "论证过程记录"
     }
   ],
-  "cli": {
-    "_说明": "跨对话调用契约。任何对话执行分析前必须遵守，见 架构论证方案.md §0.2",
-    "analyze": "python3 analyze.py --index 沪深300 [--out report.html]",
-    "selfcheck": "python3 selfcheck.py",
-    "publish": "python3 sync.py          # 检查+构建+上传网盘",
-    "check_only": "python3 sync.py --check",
-    "update": "python3 gsync.py pull    # 拉最新方案与代码"
-  },
   "invariants": [
-    {"id": "I1", "rule": "分位公式 (秩−1)/(n−1)，并列取平均秩", "ref": "§1.1 第2条 / Q1",
-     "test": "engine.test_stats.test_official_example"},
-    {"id": "I2", "rule": "窗口 100 交易日，第 100 个交易日才有第一个分位", "ref": "Q2",
-     "test": "engine.test_stats.test_window_length"},
-    {"id": "I3", "rule": "五档为【0,20](20,35](35,65](65,80](80,100]，端点归左档", "ref": "§3.2 / Q3",
-     "test": "engine.test_stats.test_zone_boundaries"},
-    {"id": "I4", "rule": "归因被解释变量用 cp（指数点位），不得用 mc", "ref": "§3.5 / Q7",
-     "test": null},
-    {"id": "I5", "rule": "财务字段仅 3 个：npatshaoehopc.ttm / tetshaoehopc.t / toi.ttm", "ref": "§3.6",
-     "test": null},
-    {"id": "I6", "rule": "买入区间 = 最新分位 ±1 个百分点", "ref": "§3.12",
-     "test": "engine.test_stats.test_buy_window"},
-    {"id": "I7", "rule": "持有期 = 买入日 + 3N 个自然月，落非交易日顺延", "ref": "Q5",
-     "test": null},
-    {"id": "I8", "rule": "成交价 T+1 收盘，不设 T 日收盘对照", "ref": "Q6",
-     "test": null}
+    {
+      "id": "I1",
+      "rule": "分位公式 (秩−1)/(n−1)，并列取平均秩",
+      "ref": "§1.1 第2条 / Q1",
+      "test": "engine.test_stats.test_official_example"
+    },
+    {
+      "id": "I2",
+      "rule": "窗口 100 交易日，第 100 个交易日才有第一个分位",
+      "ref": "Q2",
+      "test": "engine.test_stats.test_window_length"
+    },
+    {
+      "id": "I3",
+      "rule": "五档为【0,20](20,35](35,65](65,80](80,100]，端点归左档",
+      "ref": "§3.2 / Q3",
+      "test": "engine.test_stats.test_zone_boundaries"
+    },
+    {
+      "id": "I4",
+      "rule": "归因被解释变量用 cp（指数点位），不得用 mc",
+      "ref": "§3.5 / Q7",
+      "test": null
+    },
+    {
+      "id": "I5",
+      "rule": "财务字段仅 3 个：npatshaoehopc.ttm / tetshaoehopc.t / toi.ttm",
+      "ref": "§3.6",
+      "test": null
+    },
+    {
+      "id": "I6",
+      "rule": "买入区间 = 最新分位 ±1 个百分点",
+      "ref": "§3.12",
+      "test": "engine.test_stats.test_buy_window"
+    },
+    {
+      "id": "I7",
+      "rule": "持有期 = 买入日 + 3N 个自然月，落非交易日顺延",
+      "ref": "Q5",
+      "test": null
+    },
+    {
+      "id": "I8",
+      "rule": "成交价 T+1 收盘，不设 T 日收盘对照",
+      "ref": "Q6",
+      "test": null
+    }
   ],
   "pending": [
     "P0：沪深300 + 恒生指数，(3-1)+(3-2)+7 模块骨架端到端跑通",
