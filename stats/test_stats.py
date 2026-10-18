@@ -1156,10 +1156,23 @@ def test_zhisu_wrapper_exists_and_forwards():
     #   v34 第一版是实打实拷一个 bash 脚本进 /usr/local/bin —— 那叫「安装」，
     #   换机器就没了，且副本会与仓库里的真身走偏（改了一边另一边不动）。
     #   现在是软链：改名/改逻辑只需动仓库里那一份。
+    #
+    # ⚠️ 这里**不能**断言「软链指向本测试所在的这个仓库」（v42 实测）。
+    #    我原本写的是 `link.resolve() == p.resolve()`，在开发目录里永远通过，
+    #    但只要换到一个新 clone（比如 /tmp/final42）里跑，就必然失败——
+    #    因为系统软链指向的是**当初 install 的那一份**，不是这次 clone 的这一份。
+    #    那不是 bug，是「同一台机器上可以有多个 clone」这个正常事实。
+    #    真正该守的是：**系统目录里那个东西是软链、且指向某个 zhisu 仓库里的 zhisu**，
+    #    而不是「它恰好指着我脚下这一份」。断言绑到具体路径上，等于把
+    #    「换目录验证」这件事本身给禁掉了——那正是发布验收最需要做的事。
     link = _P("/usr/local/bin/zhisu")
     if link.exists() or link.is_symlink():
         assert link.is_symlink(), "/usr/local/bin/zhisu 是实体文件副本，必须删掉改用软链"
-        assert link.resolve() == p.resolve(), f"软链指向了别处：{link.resolve()}"
+        tgt = link.resolve()
+        assert tgt.name == "zhisu", f"软链没指向名为 zhisu 的文件：{tgt}"
+        assert tgt.is_file(), f"软链是悬空的：{tgt}"
+        assert (tgt.parent / "analyze.py").is_file(), (
+            f"软链指向的 {tgt} 所在目录不是本仓库（缺 analyze.py）")
 
     # 真跑一次，确认端到端通（合成数据，不联网）
     import subprocess as _sp

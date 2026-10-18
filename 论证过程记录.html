@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v42</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v43</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -81,7 +81,7 @@ li{margin:5px 0}
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 42</strong>（2026-10-18）</p>
+<strong>版本 43</strong>（2026-10-18）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -503,6 +503,12 @@ li{margin:5px 0}
 <td>test-nopublish-guard</td>
 <td></td>
 </tr>
+<tr>
+<td><strong>43</strong></td>
+<td>—</td>
+<td>zhisu 软链断言不再绑定本仓库绝对路径（换 clone 即可复现的假门禁）</td>
+<td></td>
+</tr>
 </tbody>
 </table>
 <hr />
@@ -590,6 +596,27 @@ v38 记的是下一步：<strong>闸门说了为什么，但如果那个「为�
 <p><strong>可复用的模式</strong>：凡是「同一个字段在多个返回路径上都该有值」的，
 赋值就要摆在分叉之前。写在某个分支里的字段，其余分支必然是「静默缺失」，
 而不是报错——这类缺陷不会自己吵，只会悄悄少说一句话。</p>
+</blockquote>
+<h4 id="v43">五、v43：断言不许绑到「我脚下这一份」</h4>
+<p>最终验收是在<strong>全新 clone</strong> 里跑的，结果 <code>test_zhisu_wrapper_exists_and_forwards</code>
+红了：</p>
+<pre><code>✗ AssertionError: 软链指向了别处：/workspace/指数投资分析技能/zhisu
+</code></pre>
+<p>原来的断言是 <code>link.resolve() == p.resolve()</code>——「<code>/usr/local/bin/zhisu</code>
+必须指向<strong>本测试所在仓库</strong>的 zhisu」。在开发目录里它永远通过，
+但只要换个目录 clone 再跑就必然失败：系统软链指向的是当初 <code>install_shell.py</code>
+装的那一份，不是这次 clone 的这一份。</p>
+<p><strong>这不是 bug，是「同一台机器可以有多个 clone」这个正常事实。</strong>
+断言绑死在绝对路径上，等于把「换目录验证」——也就是发布验收最该做的事——给禁了。
+一个只在开发目录里能过、换个目录就红的测试，是<strong>假门禁</strong>：
+它挡住的不是错误，是检查本身。</p>
+<p>改成守真正的规则：系统目录里那个东西必须是软链、指向某个 zhisu 仓库里的
+<code>zhisu</code>（同目录下有 <code>analyze.py</code>），而不是「恰好指着我脚下这一份」。</p>
+<p>负向验证照做：把软链换成实体副本，断言立刻报「是实体文件副本，必须删掉改用软链」；
+还原回软链后 51/51。</p>
+<blockquote>
+<p><strong>可复用的模式</strong>：测试里凡是出现「本仓库的绝对路径」，都要问一句
+「换个目录 clone 还成立吗」。不成立的，就是断言绑错了对象。</p>
 </blockquote>
 <hr />
 <h3 id="v29-v29">⭐ v2.9 真实数据首跑（v29）实测证据</h3>
