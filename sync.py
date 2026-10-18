@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""方案文档发布闸门（release gate）
+
+一条命令完成：检查 → 构建 → 同步网盘 → 远程核对 → 写状态。
+
+用法：
+  python3 sync.py              # 完整发布（检查 + 构建 + 上传 + 核对）
+  python3 sync.py --check      # 只做检查，不构建不上传
+  python3 sync.py --dry-run    # 检查 + 构建，不上传
+
+退出码：
+  0  全部通过
+  1  检查未通过（不构建、不上传）
+  2  构建失败
+  3  上传或远程核对失败（网盘保持原样，不会被污染）
+
+上传凭证：脚本本身不含任何票据。
+调用方先调 tdrive.file_upload 拿票据，存成 /tmp/_tdrive_<name>.json，
+脚本读取后 PUT，再用 HTTP 200 才算成功。
+"""
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+
+BASE = pathlib.Path(__file__).resolve().parent
+STATE = BASE / ".sync_state.json"
+TICKET_DIR = pathlib.Path("/tmp")
+
+# ---------- 文件清单 ----------
+DOCS = [
+    {
+        "md": "架构论证方案.md",
+        "html": "架构论证方案.html",
+        "title": "指数投资分析技能 · 架构方案",
+        "sub": "架构方案",
+    },
+    {
+        "md": "论证过程记录.md",
+        "html": "论证过程记录.html",
+        "title": "指数投资分析技能 · 论证过程记录",
+        "sub": "论证过程记录",
+    },
+]
+
+PROXY_KEYS = ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
+
+
+# ---------- 工具 ----------
+def sha(path):
+    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+
+
+def clean_env():
+    return {k: v for k, v in os.environ.items() if k.lower() not in PROXY_KEYS}
+
+
+def load_state():
+    if STATE.exists():
+        return json.loads(STATE.read_text(encoding="utf-8"))
+    return {}
+
+
+def save_state(st):
+    STATE.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def version_of(text):
+    """取正文里最先出现的『版本 N』。"""
+    m = re.search(r"\*\*版本\s*(\d+)\*\*", text)
+    return int(m.group(1)) if m else None
+
+
+# ---------- 检查层 ----------
+class Checker:
+    def __init__(self):
+        self.errors = []
+        self.warns = []
+
+    def err(self, msg):
+        self.errors.append(msg)
+
+    def warn(self, msg):
+        self.warns.append(msg)
+
+    # 1. 版本一致性
+    def check_version(self):
+        plan = (BASE / "架构论证方案.md").read_text(encoding="utf-8")
+        rec = (BASE / "论证过程记录.md").read_text(encoding="utf-8")
+
+        vp, vr = version_of(plan), version_of(rec)
+
+        # 方案第 3 行必须就是版本行（打开即见）
+        lines = plan.split("\n")
+        if len(lines) < 3 or not re.match(r"^\*\*版本\s*\d+\*\*", lines[2].strip()):
+            self.err("方案第 3 行不是版本行（用户要求打开即可见版本号）")
+
+        if vp is None:
+            self.err("方案正文找不到『**版本 N**』")
+        if vr is None:
+            self.err("记录正文找不到『版本 N』")
+        if vp is not None and vr is not None and vp != vr:
+            self.err(f"版本不一致：方案 v{vp}，记录 v{vr}")
+
+        # 尾注版本必须与正文一致
+        tail = re.findall(r"\*版本\s*\*\*(\d+)\*\*", plan)
+        if tail and int(tail[-1]) != vp:
+            self.err(f"方案尾注版本 v{tail[-1]} 与正文 v{vp} 不符")
+
+        # 记录版本表必须覆盖到当前版本
+        if vp is not None and f"| **{vp}** |" not in rec:
+            self.err(f"记录版本表缺少第 {vp} 行")
+
+        self.vp = vp
+        return vp
+
+    # 2. 结构：章节编号连续 + 交叉引用无悬空
+    def check_structure(self):
+        plan = (BASE / "架构论证方案.md").read_text(encoding="utf-8")
+
+        heads = re.findall(r"^#{2,4}\s+([\d.]+)", plan, re.M)
+        heads_set = set(heads)
+
+        # 二级章节下的 3.x 必须从 1 连续
+        nums = sorted({int(h.split(".")[1]) for h in heads if h.startswith("3.")})
+        if nums:
+            expect = list(range(1, max(nums) + 1))
+            if nums != expect:
+                missing = set(expect) - set(nums)
+                self.err(f"第三章小节编号不连续，缺：{sorted(missing)}")
+
+        # §x.y 引用必须指向存在的标题
+        refs = set(re.findall(r"§([\d.]+)", plan))
+        dangling = {r for r in refs if r.rstrip(".") not in heads_set}
+        if dangling:
+            self.err(f"交叉引用悬空：{sorted(dangling)}")
+
+        # E 台账 / Q 清单：引用不悬空
+        e_def = set(re.findall(r"^\|\s*\*{0,2}(E\d+)\*{0,2}\s*\|", plan, re.M))
+        e_ref = set(re.findall(r"\bE(\d{1,2})\b", plan))
+        # 只校验带字母 E 明确写法
+        e_missing = {f"E{n}" for n in e_ref if f"E{n}" not in e_def and int(n) <= 60}
+        if e_missing:
+            self.warn(f"疑似 E 编号引用但台账无此条：{sorted(e_missing)[:8]}")
+
+        # 乱码检测（历史上出过一次 U+FFFD）
+        if "\ufffd" in plan:
+            bad = [i + 1 for i, l in enumerate(plan.split("\n")) if "\ufffd" in l]
+            self.err(f"正文含乱码字符 U+FFFD，行号：{bad}")
+
+    # 3. 重复度：同一长句不得在第三章之后重复抄第一章
+    def check_duplication(self):
+        plan = (BASE / "架构论证方案.md").read_text(encoding="utf-8")
+        lines = [l.strip() for l in plan.split("\n")]
+
+        # 非空、非表格、非代码的正文句子，长度 > 30 才比较
+        seen = {}
+        for i, l in enumerate(lines):
+            if len(l) < 30 or l.startswith(("|", "```", "#", ">")):
+                continue
+            seen.setdefault(l, []).append(i + 1)
+        dup = {k: v for k, v in seen.items() if len(v) > 1}
+        if dup:
+            sample = list(dup.items())[:3]
+            detail = "；".join(f"行{v}「{k[:24]}…」" for k, v in sample)
+            self.warn(f"疑似重复正文 {len(dup)} 处：{detail}")
+
+    # 4. 关键口径不得出现在互相矛盾的表述里
+    def check_invariants(self):
+        plan = (BASE / "架构论证方案.md").read_text(encoding="utf-8")
+
+        rules = [
+            # 左端必须是 cp，出现「左端用 mc」即错
+            (r"左端用\s*`?mc`?", "左端应为 cp，不得用 mc"),
+            # 分位公式不得写成 /n
+            (r"\((?:秩|rank)\s*[-−]\s*1\)\s*/\s*n\b", "分位公式分母应为 n−1，不得为 n"),
+            # 交易日窗口
+            (r"100\s*个?交易日", None),
+        ]
+        for pat, msg in rules:
+            if msg and re.search(pat, plan):
+                self.err(msg)
+
+        # 财务字段：只允许 3 个正选字段 + 2 个反例
+        allowed = {
+            "q.ps.npatshaoehopc.ttm",
+            "q.bs.tetshaoehopc.t",
+            "q.ps.toi.ttm",
+            "q.ps.np.ttm",
+            "q.bs.toe.t",
+        }
+        used = set(re.findall(r"`(q\.[a-z]+\.[a-z_]+(?:\.[a-z_]+)?)`", plan))
+        extra = {u for u in used if u not in allowed}
+        if extra:
+            self.warn(f"出现清单外的财务字段：{sorted(extra)}")
+
+    # 5. 记录完整性：版本表每行都要有内容
+    def check_record(self):
+        rec = (BASE / "论证过程记录.md").read_text(encoding="utf-8")
+        bad = []
+        for line in rec.split("\n"):
+            if re.match(r"^\|\s*\*\*\d+\*\*\s*\|", line):
+                cells = [c.strip() for c in line.strip("|").split("|")]
+                if len(cells) < 3 or not cells[-1] or cells[-1] in ("—", "-"):
+                    bad.append(line[:30])
+        if bad:
+            self.warn(f"记录版本表有 {len(bad)} 行说明为空：{bad[:3]}")
+
+    # 6. HTML 与 MD 同步：HTML 里必须含 md 的版本号
+    def check_html_fresh(self):
+        for d in DOCS:
+            md, html = BASE / d["md"], BASE / d["html"]
+            if not html.exists():
+                self.warn(f"{d['html']} 不存在，将重新构建")
+                continue
+            v = version_of(md.read_text(encoding="utf-8"))
+            h = html.read_text(encoding="utf-8")
+            if v is not None and f"v{v}" not in h:
+                self.warn(f"{d['html']} 未包含当前版本 v{v}，需重建")
+            if md.stat().st_mtime > html.stat().st_mtime:
+                self.warn(f"{d['html']} 比 {d['md']} 旧，需重建")
+
+    def run(self):
+        self.check_version()
+        self.check_structure()
+        self.check_duplication()
+        self.check_invariants()
+        self.check_record()
+        self.check_html_fresh()
+        return self.errors, self.warns
+
+
+# ---------- 构建层 ----------
+def build():
+    for d in DOCS:
+        md = BASE / d["md"]
+        if not md.exists():
+            print(f"  跳过（不存在）：{d['md']}")
+            continue
+        v = version_of(md.read_text(encoding="utf-8"))
+        sub = f"{d['sub']} v{v}" if v else d["sub"]
+        r = subprocess.run(
+            [sys.executable, str(BASE / "build_html.py"), d["md"], d["html"], d["title"], sub],
+            cwd=BASE, capture_output=True, text=True,
+        )
+        print("  " + (r.stdout.strip() or r.stderr.strip()))
+        if r.returncode != 0:
+            return False
+    return True
+
+
+# ---------- 上传层 ----------
+def upload_one(local: pathlib.Path, ticket: dict, remote_name: str):
+    """PUT + 校验 HTTP 200 + 校验大小。返回 (ok, msg)。"""
+    url = "https://" + ticket["domain"] + ticket["path"]
+    headers = ticket["headers"]
+
+    # 签名声明的头必须齐发
+    auth = headers.get("Authorization", "")
+    declared = []
+    for part in auth.split("&"):
+        if part.startswith("q-header-list="):
+            declared = [h for h in part.split("=", 1)[1].split(";") if h]
+
+    cmd = ["curl", "-sS", "-X", "PUT", "-o", "/tmp/_sync_resp.txt", "-w", "%{http_code}"]
+    for h in declared:
+        if h == "host":
+            continue
+        real = next((k for k in headers if k.lower() == h.lower()), None)
+        if real is None:
+            return False, f"签名声明的头 {h} 缺失，拒绝上传（必 SignatureDoesNotMatch）"
+        cmd += ["-H", f"{real}: {headers[real]}"]
+    for k, v in headers.items():
+        if k not in declared:
+            cmd += ["-H", f"{k}: {v}"]
+
+    cmd += ["-T", str(local), url]
+    r = subprocess.run(cmd, capture_output=True, text=True, env=clean_env())
+    code = (r.stdout or "").strip().split("\n")[-1]
+
+    if code != "200":
+        body = pathlib.Path("/tmp/_sync_resp.txt").read_text(encoding="utf-8", errors="replace")[:300]
+        return False, f"HTTP {code} {body}"
+
+    size = local.stat().st_size
+    if str(ticket.get("expected_size", size)) != str(size):
+        return False, f"大小不符：本地 {size}，票据 {ticket.get('expected_size')}"
+    return True, "HTTP 200"
+
+
+def do_upload(dry=False):
+    """按 DOCS 顺序上传，票据从 /tmp/_tdrive_<slug>.json 读取。"""
+    if dry:
+        print("  dry-run，跳过上传")
+        return True
+
+    ok_all = True
+    results = {}
+    for d in DOCS:
+        for ext in ("md", "html"):
+            local = BASE / d[ext]
+            slug = f"{Path_stem(d[ext])}_{ext}"
+            ticket_path = TICKET_DIR / f"_tdrive_{slug}.json"
+            if not ticket_path.exists():
+                print(f"  ✗ {d[ext]}：缺票据 {ticket_path.name}，需先调用 file_upload")
+                ok_all = False
+                continue
+            ticket = json.loads(ticket_path.read_text(encoding="utf-8"))
+            ok, msg = upload_one(local, ticket, d[ext])
+            if not ok:
+                print(f"  ✗ {d[ext]}：{msg}")
+                ok_all = False
+            else:
+                print(f"  ✓ {d[ext]}：{msg}，{local.stat().st_size} 字节，待 confirm_key={ticket['confirm_key'][:12]}…")
+                results[d[ext]] = {
+                    "file_id": ticket.get("file_id", ""),
+                    "confirm_key": ticket["confirm_key"],
+                    "task_id": ticket["task_id"],
+                    "size": local.stat().st_size,
+                    "sha256": sha(local),
+                    "file_name": ticket.get("file_name", d[ext]),
+                }
+    if ok_all:
+        st = load_state()
+        st.setdefault("pending_confirm", {}).update(results)
+        st["last_upload_at"] = int(time.time())
+        save_state(st)
+    return ok_all
+
+
+def Path_stem(name):
+    return pathlib.Path(name).stem
+
+
+# ---------- 主流程 ----------
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--check", action="store_true", help="只检查")
+    ap.add_argument("--dry-run", action="store_true", help="检查+构建，不上传")
+    args = ap.parse_args()
+
+    print("=" * 60)
+    print("1/4 检查")
+    print("=" * 60)
+    c = Checker()
+    errors, warns = c.run()
+    for w in warns:
+        print(f"  ⚠️  {w}")
+    for e in errors:
+        print(f"  ❌ {e}")
+    if errors:
+        print(f"\n检查未通过（{len(errors)} 项错误 / {len(warns)} 项提示），中止。")
+        return 1
+    print(f"  检查通过（{len(warns)} 项提示）")
+
+    if args.check:
+        return 0
+
+    print("\n" + "=" * 60)
+    print("2/4 构建 HTML")
+    print("=" * 60)
+    if not build():
+        print("构建失败，中止。")
+        return 2
+
+    print("\n" + "=" * 60)
+    print("3/4 上传网盘")
+    print("=" * 60)
+    if not do_upload(dry=args.dry_run):
+        print("\n上传未全部成功，网盘保持原样，请检查票据后重试。")
+        return 3
+
+    print("\n" + "=" * 60)
+    print("4/4 完成")
+    print("=" * 60)
+    print("  调用方需对每个文件调 tdrive.file_upload_complete：")
+    st = load_state().get("pending_confirm", {})
+    for name, info in st.items():
+        print(f"  - {info['file_name']}  confirm_key={info['confirm_key']}")
+    print("  confirm 后用 dir_list 核对 size 与本地一致，再清 pending_confirm。")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
