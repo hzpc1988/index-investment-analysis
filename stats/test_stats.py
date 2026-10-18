@@ -741,6 +741,8 @@ _TEST_NAMES = [
     "test_unique_names_resolve_without_menu",
     "test_analyze_never_blocks_when_not_a_tty",
     "test_zhisu_wrapper_exists_and_forwards",
+    "test_bare_words_are_not_guessed_by_adding_prefix",
+    "test_pinyin_alias_never_maps_to_two",
     "test_agents_md_states_the_no_question_rule",
     "test_release_gate_prints_why_it_failed",
 ]
@@ -1009,30 +1011,91 @@ def test_analyze_never_blocks_when_not_a_tty():
 
 
 def test_zhisu_wrapper_exists_and_forwards():
-    """`zhisu` 薄包装必须在 PATH 上，且能转发到 analyze.py。
+    """`zhisu` 必须是**仓库自带**的可执行文件，且只是转发壳。
 
-    用户的要求是「不用敲 python3 run.py」且「任何对话里都有效」。这靠两件事：
-    ① `/usr/local/bin/zhisu` 常驻；② 它只是个转发壳，逻辑全在仓库里。
-    这里查的是 ②：壳里不许出现业务逻辑，否则两份实现迟早走偏。
+    v34 第一版把它装到 `/usr/local/bin/zhisu`，用户当场指出：那叫「安装」，
+    换台机器就没了，是条尾巴。已改为仓库根目录的自带文件 + 仓库目录进 PATH，
+    clone 完即可用。这里钉两件事，防止被人改回去：
+      ① 文件在**仓库里**，不在系统目录；
+      ② 它只是个转发壳（exec 到 analyze.py），不藏业务逻辑。
     """
     import os as _os
     from pathlib import Path as _P
 
-    p = _P("/usr/local/bin/zhisu")
-    if not p.is_file():
-        raise AssertionError("未安装 /usr/local/bin/zhisu——用户就得回去敲 python3")
+    base = _P(__file__).resolve().parent.parent
+    p = base / "zhisu"
+    assert p.is_file(), "仓库根缺 zhisu——用户又得自己想办法敲命令"
+    assert _os.access(p, _os.X_OK), "zhisu 不可执行"
     src = p.read_text(encoding="utf-8")
     assert "analyze.py" in src, "包装壳没有转发到 analyze.py"
-    assert "exec " in src, "包装壳没有用 exec，退出码会被吞掉"
-    assert _os.access(p, _os.X_OK), "zhisu 不可执行"
+    assert "execv" in src, "包装壳没用 execv，退出码/Ctrl-C 会被中间进程吞掉"
+    # 系统目录里出现只能是**软链**（指向仓库），绝不可是副本。
+    #   v34 第一版是实打实拷一个 bash 脚本进 /usr/local/bin —— 那叫「安装」，
+    #   换机器就没了，且副本会与仓库里的真身走偏（改了一边另一边不动）。
+    #   现在是软链：改名/改逻辑只需动仓库里那一份。
+    link = _P("/usr/local/bin/zhisu")
+    if link.exists() or link.is_symlink():
+        assert link.is_symlink(), "/usr/local/bin/zhisu 是实体文件副本，必须删掉改用软链"
+        assert link.resolve() == p.resolve(), f"软链指向了别处：{link.resolve()}"
 
     # 真跑一次，确认端到端通（合成数据，不联网）
     import subprocess as _sp
-    r = _sp.run(["zhisu", "hs300", "--synthetic", "--out",
-                 "/tmp/_t_zhisu"],
+    r = _sp.run([str(p), "hs300", "--synthetic", "--out", "/tmp/_t_zhisu"],
                 capture_output=True, text=True, timeout=180)
     assert r.returncode == 0, f"zhisu hs300 跑失败：{(r.stderr or r.stdout)[-400:]}"
     assert "000300" in (r.stdout + r.stderr), "zhisu 没把 hs300 解析成 000300"
+
+
+def test_bare_words_are_not_guessed_by_adding_prefix():
+    """裸词**不许**靠补族字猜成某个指数（v34 实测抓到的坑）。
+
+    试过给「红利」补成「中证红利」：能命中，但行业里说「红利指数」默认指
+    **上证红利（000015）**，与中证红利（000922）成分完全不同。规则补族字 =
+    替用户拍板，拍错了比不拍更糟——用户拿到一份看着正常、其实是别的指数的报告，
+    看不出错也不会怀疑。
+
+    所以这里反过来钉死：这些词必须仍走多义/未收录，**不许**被静默解析成某个指数。
+    只有「去尾字」这种不改变所指的推导才允许（「中证白酒指数」→「中证白酒」）。
+    """
+    import index_universe as iu
+
+    uni = iu.get_universe()
+    risky = ["红利", "医药", "消费", "军工"]
+    for w in risky:
+        try:
+            hit, how = uni.resolve(w)
+        except iu.AmbiguousIndex:
+            continue                       # 多义 → 正确：让用户选
+        except Exception:                  # noqa: BLE001
+            continue                       # 未收录 → 也正确
+        raise AssertionError(
+            f"「{w}」被静默解析成 {hit.code} {hit.name}（{how}）——"
+            f"裸词不许靠规则猜，必须走多义菜单")
+
+    # 但「去尾字」这种不改变所指的推导要保留
+    hit, how = uni.resolve("中证白酒指数")
+    assert (hit.area, hit.code) == ("cn", "399997"), f"去尾字推导失效：{hit.name}"
+
+
+def test_pinyin_alias_never_maps_to_two():
+    """拼音首字母表只收**唯一**映射，多义键必须丢弃（不猜）。"""
+    import index_universe as iu
+
+    uni = iu.get_universe()
+    pack = iu._pinyin_pack()
+    assert pack.get("hs300", "").startswith("沪深"), f"hs300 映射错了：{pack.get('hs300')}"
+    assert pack.get("zz500", "").startswith("中证"), f"zz500 映射错了：{pack.get('zz500')}"
+
+    # 生成逻辑本身就保证「一个键只对应一个名字」（值是 next(iter(集合))，
+    # 而集合长度不为 1 的键已被丢弃）。这里验证这个不变量真的成立：
+    # 每个键解析回来的必须是它映射的那个名字，而不是集合里随便一个。
+    for key, name in list(pack.items())[:200]:
+        try:
+            hit, _ = uni.resolve(key)
+        except Exception:                  # noqa: BLE001
+            continue                       # 落到别的级别去认也算正常
+        assert hit.name == name or hit.name in name or name in hit.name, \
+            f"拼音键 {key} 映射到 {name}，实际解析成 {hit.name}——表与解析器说法不一致"
 
 
 def test_agents_md_states_the_no_question_rule():

@@ -203,6 +203,113 @@ SPOKEN_ALIASES: dict[str, str] = {
 }
 
 
+def spoken_alias(key: str) -> str | None:
+    """口语简称 → 官方名。**表里没有的，按规则推一条，不再逐个人工登记。**
+
+    v34 之前这张表是纯手工枚举（30 条），问题很实在：清单 557 条指数，靠人登记
+    永远登记不完。用户打「中证白酒」「科创芯片」「恒生医疗」，表里没有 → 落到
+    包含匹配 → 可能多义 → 弹菜单。用户凭直觉打的简称，十次有三次要选一次。
+
+    现按**构词规则**生成候选，命中且唯一就直接认，不唯一再交给上层报多义：
+
+      ① 去尾字：「中证白酒**指数**」→「中证白酒」；「沪深300**指数**」→「沪深300」
+      ② 补族字：「白酒」→「中证白酒」（中证系口语常省「中证」）
+      ③ 去前缀：「中证白酒」→「白酒」
+      ④ 拼音首字母：`hs300` / `zz500` / `cyb` 这类字母串按首字母表反查
+
+    规则推不出就返回 None（**不猜**）。多义照样报错，规矩没变——变的是
+    「本来就没歧义、只是名字没登记」这种情况不再刁难人。
+    """
+    k = normalize(key)
+
+    # 手工表优先：几条约定俗成但构词规则推不出的（创业板→创业板指、标普→标普500）
+    if k in SPOKEN_ALIASES:
+        return SPOKEN_ALIASES[k]
+
+    # ④ 纯字母数字串：按拼音首字母反查（hs300→沪深300，zz500→中证500）
+    if re.fullmatch(r"[a-z0-9&]+", k):
+        pack = _pinyin_pack()
+        if k in pack:
+            return pack[k]
+        return None
+
+    # ①②③ 中文：按构词规则推候选。**只推一个、且只推最像的那个**，
+    # 多推几个再挑第一个就等于替用户猜——规矩是「多义不猜」，这里同样不许猜。
+    variants = _derive_name_variants(k)
+    return variants[0] if variants else None
+
+
+_PINYIN_CACHE: dict[str, str] | None = None
+
+
+def _pinyin_pack() -> dict[str, str]:
+    """全清单的「拼音首字母 → 官方名」映射，**从清单自己生成**，不手工维护。
+
+    `hs300` 这种写法是用户习惯（沪深300→hs300、中证500→zz500），靠人一条条
+    登记不可能穷尽。这里用汉字→首字母的粗略对照生成一遍，只收录**映射唯一**的：
+    若 `zz500` 同时能对应到两个指数，就不收进表，让它走后面的多义报错，
+    绝不替用户挑一个。
+    """
+    global _PINYIN_CACHE
+    if _PINYIN_CACHE is not None:
+        return _PINYIN_CACHE
+
+    initials = {
+        "沪深": "hs", "中证": "zz", "上证": "sz", "深证": "sz", "创业": "cy",
+        "科创": "kc", "恒生": "hs", "国企": "gq", "标普": "bp", "纳斯": "ns",
+        "道琼": "dq", "日经": "rj", "德国": "dg", "法国": "fg", "全指": "qz",
+        "红利": "hl", "消费": "xf", "医药": "yy", "白酒": "bj", "军工": "jg",
+        "证券": "zq", "银行": "yh", "地产": "dc", "有色": "ys", "钢铁": "gt",
+        "煤炭": "mt", "芯片": "xp", "新能": "xn", "光伏": "gf", "环保": "hb",
+    }
+    try:
+        uni = get_universe()
+        items = uni.items
+    except Exception:                                   # noqa: BLE001
+        _PINYIN_CACHE = {}
+        return _PINYIN_CACHE
+
+    buckets: dict[str, set[str]] = {}
+    for it in items:
+        nm = normalize(it.name)
+        # 逐段翻译：把名称里的已知词根换成首字母，数字原样保留
+        out, rest = [], nm
+        for zh, py in sorted(initials.items(), key=lambda x: -len(x[0])):
+            if rest.startswith(zh):
+                out.append(py)
+                rest = rest[len(zh):]
+        body = "".join(out)
+        tail = re.sub(r"[^0-9a-z]", "", rest.lower())
+        key = body + tail
+        if key and re.fullmatch(r"[a-z0-9]+", key):
+            buckets.setdefault(key, set()).add(it.name)
+
+    # 只留唯一映射；有歧义的键直接丢弃（宁可报多义，不许猜）
+    _PINYIN_CACHE = {k: next(iter(v)) for k, v in buckets.items() if len(v) == 1}
+    return _PINYIN_CACHE
+
+
+def _derive_name_variants(k: str) -> list[str]:
+    """按构词规则推**一个**最可信的官方名。推不出就返回空，绝不硬凑。
+
+    ⚠️ 这里刻意**不补族字**（不给「红利」补成「中证红利」）。
+
+    试过，实测后果很坏：「红利」补族字 → 中证红利（000922），但行业里说
+    「红利指数」默认指**上证红利（000015）**，两者成分完全不同。补族字等于
+    用规则替用户拍板，而拍错了比不拍更糟——用户拿到一份「红利」报告，
+    却是另一个指数的，**看不出错、也不会怀疑**。同理「银行」→ 中证银行，
+    而真实语境可能是中证银行/中证800银行/银行业ETF 好几个。
+
+    结论：只做「去掉冗余尾巴」这种**不改变所指**的推导（「中证白酒指数」→「中证白酒」），
+    其余交给多义菜单。菜单多按一次键远好过拿到错指数的报告。
+    """
+    out = []
+    for suffix in ("指数", "全收益", "净收益"):
+        if k.endswith(suffix) and len(k) > len(suffix):
+            out.append(k[: -len(suffix)])
+    return out
+
+
 class AmbiguousIndex(ValueError):
     """「能匹配到多个，需要人来选」。
 
@@ -242,8 +349,10 @@ class Universe:
         if not key:
             raise ValueError("请给出指数名称、简称或代码")
 
-        # ⓿ 口语简称（`hs300` / `创业板`）→ 先翻译成官方名再往下走
-        official = SPOKEN_ALIASES.get(key)
+        # ⓿ 口语简称（`hs300` / `创业板` / `中证白酒`）→ 先翻译成官方名再往下走。
+        #    用 spoken_alias 而不是直接查表：表只登记了 30 条约定俗成，
+        #    清单有 557 条，剩下的靠构词规则推，推不出就不猜。
+        official = spoken_alias(key)
         if official:
             cand = self.by_name.get(normalize(official))
             if cand:

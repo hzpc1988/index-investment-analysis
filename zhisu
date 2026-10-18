@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""zhisu —— 指数投资分析入口。**随仓库自带，无需安装。**
+
+用法（三种写法等价）：
+
+    ./zhisu 沪深300      # 名称
+    ./zhisu 000300       # 代码
+    ./zhisu hs300        # 简称
+
+为什么不用 bash 写：bash 版必须放到 /usr/local/bin 才叫得出名字，那就要「安装」，
+换台机器就失效——用户明确嫌这个尾巴。改成 python 单文件后，它就在仓库里，
+clone 下来当场能用，不写 PATH、不动系统目录。
+
+真正逻辑全在 analyze.py。这里只做一件事：找到它，exec 转过去。
+为什么自己不实现：两份实现迟早走偏，而走偏的那份用户看不见。
+"""
+from __future__ import annotations
+
+import os
+import pathlib
+import sys
+
+# 仓库位置 = 本文件所在目录。ZHISU_HOME 仍保留，供软链/异地部署时覆盖。
+BASE = pathlib.Path(os.environ.get("ZHISU_HOME") or pathlib.Path(__file__).resolve().parent)
+TARGET = BASE / "analyze.py"
+
+if not TARGET.is_file():
+    sys.stderr.write(
+        f"❌ 找不到分析程序：{TARGET}\n"
+        f"   本文件应与 analyze.py 同在仓库根目录。若你把它软链到了别处，\n"
+        f"   请设置 ZHISU_HOME 指向仓库根。\n")
+    raise SystemExit(1)
+
+# execv 而不是 subprocess：不留中间进程，退出码/信号原样透传，
+# Ctrl-C 能直接送到真正的分析进程上。
+os.execv(sys.executable, [sys.executable, str(TARGET), *sys.argv[1:]])
