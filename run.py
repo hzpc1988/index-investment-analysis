@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import config
+import index_universe
 import contracts
 import data_source
 import precompute
@@ -52,46 +53,27 @@ from stats.calendar import TradingCalendar
 
 # ---------------------------------------------------------------- 指数名 → 代码
 
-#: 常见别名（用户说「沪深300」而不是「000300」）
-#: 注意：**这里只做名字映射，不猜数据**。查不到就让用户给代码，不模糊匹配。
-ALIASES: dict[str, tuple[str, str]] = {
-    "沪深300": ("cn", "000300"), "沪深三百": ("cn", "000300"), "hs300": ("cn", "000300"),
-    "中证500": ("cn", "000905"), "中证五百": ("cn", "000905"),
-    "上证50": ("cn", "000016"), "上证五十": ("cn", "000016"),
-    "中证1000": ("cn", "000852"), "中证一千": ("cn", "000852"),
-    "创业板指": ("cn", "399006"), "创业板": ("cn", "399006"),
-    "科创50": ("cn", "000688"),
-    "中证2000": ("cn", "932000"),
-    "恒生指数": ("hk", "HSI"), "恒指": ("hk", "HSI"), "hsi": ("hk", "HSI"),
-    "恒生国企": ("hk", "HSCEI"), "国企指数": ("hk", "HSCEI"),
-    "恒生科技": ("hk", "HSTECH"),
-    "标普500": ("us", ".INX"), "s&p500": ("us", ".INX"), "sp500": ("us", ".INX"),
-}
+#: 保留 `ALIASES` 这个名字只为兼容旧引用（测试/外部脚本），
+#: 真正解析已交给 `index_universe`（全量 557 条清单）。
+#: **不要在这里再加别名** —— v32 硬编码 22 条，导致「上证指数」认不出、
+#: 「沪深」被错解成沪深300。清单从接口拉，不靠记忆写。
+ALIASES: dict[str, tuple[str, str]] = dict(index_universe.CORE_FALLBACK)
 
 
 def resolve_code(name_or_code: str) -> tuple[str, str]:
-    """把用户输入解析成 (area, code)。解析不出就报错并给出候选，**不猜**。"""
-    key = (name_or_code or "").strip()
-    if not key:
-        raise ValueError("请给出指数名称或代码")
+    """把用户输入解析成 (area, code)。
 
-    if key.lower() in ALIASES:
-        return ALIASES[key.lower()]
+    名称 / 简称 / 代码都行，走 `index_universe.Universe.resolve` 的四级降级：
+    代码精确 → 名称精确 → 前后缀 → 包含（多命中即报错，绝不猜）。
+    """
+    it, _how = index_universe.get_universe().resolve(name_or_code)
+    return it.area, it.code
 
-    # 直接是代码形态
-    try:
-        route = config.route_of_code(key)
-        return route.area, key
-    except ValueError:
-        pass
 
-    # 兜底：在别名表里找包含关系（只在唯一匹配时采用）
-    hits = [v for k, v in ALIASES.items() if key.lower() in k or k in key.lower()]
-    if len({h for h in hits}) == 1:
-        return hits[0]
-    raise ValueError(
-        f"无法识别「{key}」。请直接给指数代码（如 000300 / HSI / .INX）。"
-        f"已内置别名：{'、'.join(sorted(ALIASES)[:12])} …")
+def resolve_detail(name_or_code: str) -> tuple[str, str, "index_universe.IndexInfo", str]:
+    """同 `resolve_code`，但把命中方式一起返回，供报告写明「靠什么认出来的」。"""
+    it, how = index_universe.get_universe().resolve(name_or_code)
+    return it.area, it.code, it, how
 
 
 # ---------------------------------------------------------------- 合成数据
@@ -306,12 +288,13 @@ def run(
     bootstrap_rounds: int = config.RunConfig.bootstrap_rounds,
     token: str | None = None,
 ) -> RunOutcome:
-    area, code = resolve_code(query)
+    area, code, uinfo, how = resolve_detail(query)
     route = config.route_of(area)
     out = RunOutcome()
     degraded: list[tuple[str, str]] = out.degraded
 
-    print(f"① 解析：{query} → {area}/{code}（{'合成数据' if synthetic else '真实取数'}）")
+    print(f"① 解析：{query} → {area}/{code} {uinfo.name}"
+          f"（{how}；{'合成数据' if synthetic else '真实取数'}）")
 
     # ---------------- 取数
     daily: list[contracts.DailyPoint] = []
@@ -464,8 +447,6 @@ def run(
     print("⑧ 归因（PE/PB/PS 三套）…")
     attribution: dict[tuple[str, int], attr_mod.AttributionSet] = {}
     attr_alerts: list[str] = []
-    attr_cross: list[attr_mod.FundamentalCrossCheck] = []
-    attr_cross_span = ""
     with _guard(degraded, "归因"):
         by_date = {p.date: p for p in daily}
         # 用 PE 分位的分档做主分组（三套共用同一批交易日）
@@ -481,76 +462,12 @@ def run(
         for s in attribution.values():
             attr_alerts.extend(attr_mod.closure_check(
                 [r for r in (s.pe, s.pb, s.ps) if r is not None]))
-        # ② 一致性检查：隐含基本面 vs 账本基本面。**这条才有诊断力。**
-        #    取样本量最大的格子做代表，避免 60 个格子刷屏。
-        if fin:
-            # ⚠️ 金融工程复核 P1-6：原先只挑「窗口最晚且期数最大」的**一个**格子，
-            # 那是全表最极端的 12 季格（跨 18 年），拿它代表全部 60 格没有说服力——
-            # 12 季窗口足以抹平所有短窗口特征，与读者关心的「3 季内归因」不是一回事。
-            # 现改为**按 N 分桶各取一个代表**（同 N 内取窗口最晚的那格），
-            # 报告里就是 12 行，每 N 一行，覆盖率真正提上来了。
-            cand = [x for x in attribution.values() if x.start and x.end]
-            spans: list[str] = []
-            for n in range(1, max_quarters + 1):
-                bucket = [x for x in cand if x.quarters == n]
-                if not bucket:
-                    continue
-                # ⚠️ 这里的取样方式改过三次，前两次的教训都值得留着：
-            #
-            #  ① 原实现取「窗口最晚且期数最大」的**一格** → 只覆盖最极端的一格，
-            #     12 季跨 18 年，代表不了全表（P1-6）。
-            #  ② 改成「按 N 分桶、桶内取中位时点」→ 账本两端变成
-            #     全是 [2005-03-31, 2024-xx]，因为**中位时点仍落在数据早期**
-            #     （合成数据里 PE 一路向上，低分位格天然集中在前期）。
-            #  ③ 再改成「该 N 全部格子窗口端点各取中位数」造「典型窗口」。
-            #     **这条路是错的**，架构复核点破了：中位数端点拼出来的窗口
-            #     不指向任何一笔真实交易，用它去校验「隐含 vs 账本」等于
-            #     在检验一个不存在的东西；而且中位起点配中位终点，
-            #     两端可能来自不同年代，Δln 本身没有意义。
-            #
-            # 现在的做法：**按 N 分桶，每桶取「持有期最贴近该 N 中位持有日数」
-            # 的那笔真实交易**做代表。代表性用「接近中位」来保证，
-            # 合法性用「是一笔真交易」来保证。这样每一行都能追到具体买入日/卖出日。
-            for n in range(1, max_quarters + 1):
-                bucket = [x for x in cand if x.quarters == n]
-                if not bucket:
-                    continue
-                med_days = sorted((x.end - x.start).days for x in bucket)
-                target = med_days[len(med_days) // 2]
-                rep = min(bucket, key=lambda x: abs((x.end - x.start).days - target))
-                if rep.start is None or rep.end is None or rep.end <= rep.start:
-                    continue
-                p0 = next((q for q in daily if q.date >= rep.start), None)
-                p1 = next((q for q in reversed(daily) if q.date <= rep.end), None)
-                if p0 is None or p1 is None:
-                    continue
-                # E37：窗口起点必须夹到**财务最早可见日**之后。真实数据里
-                # 沪深300 低位格起点 2005-09-15 会被 `visible_as_of` 取到
-                # 2005-06-30 那一期，而该期 np.ttm / toi.ttm 恰好为空。
-                fin_start = attr_mod.earliest_visible(fin)
-                if fin_start is not None and p0.date < fin_start:
-                    p0 = next((q for q in daily if q.date >= fin_start), None)
-                    if p0 is None:
-                        continue
-                real_attr = attr_mod.attribute_one(
-                    cp0=p0.cp, cp1=p1.cp, pe0=p0.pe, pe1=p1.pe,
-                    pb0=p0.pb, pb1=p1.pb, ps0=p0.ps, ps1=p1.ps,
-                    zone=rep.zone, quarters=n, start=p0.date, end=p1.date)
-                cc = attr_mod.cross_check_with_fundamentals(
-                    real_attr, fin, d0=p0.date, d1=p1.date)
-                attr_cross.extend(cc)
-                spans.append(f"{n}季 {rep.zone} {p0.date}→{p1.date}"
-                             f"（{len(bucket)} 格中位持有 {target} 天）")
-                attr_alerts.extend(attr_mod.consistency_check(cc))
-            if spans:
-                attr_cross_span = (f"每 N 桶取「持有天数最贴近该桶中位」的**一笔真实交易**"
-                                   f"作代表（不造聚合窗口），共 {len(spans)} 笔 × 3 套 = "
-                                   f"{len(attr_cross)} 行：" + "；".join(spans))
-        else:
-            attr_alerts.append("无财务记录，账本口径不可算：归因只报隐含值，"
-                               "「隐含 vs 账本」交叉核对列为空（须在报告标注）")
+        # ② 与财务口径的交叉核对：**v33 已删**。方案要求按点位归因，
+        #    `E ≡ cp/PE` 是方案本意，不需要第二个来源背书；财务只受一条约束
+        #    ——不得引入未来函数，靠 reportDate 可见性已满足。详见
+        #    stats/attribution.py 脚注。此处不再生成 attr_cross。
         # 36 行 × 每行至多 3 条 = 上百条同模板提示，逐条列出等于没提示。
-        # 这里统一去重归并（与 consistency_check 内部同一套规则）。
+        # 这里统一去重归并（模板相同的告警只留首条并计数）。
         attr_alerts = report_mod.dedupe_alerts(attr_alerts)
 
     # ---------------- §六 段7 相关性 + 财务
@@ -583,13 +500,13 @@ def run(
                        if degraded else ""),
         missing_sections=list(degraded),
         synthetic=synthetic, backend=precompute.backend(),
-        meta=meta,
+        meta=meta, universe=uinfo,
         manual_base={},   # §3.14.1：基准日/基点人工补录，程序不猜
         funds=funds, funds_note=funds_note,
         funds_missing=funds_missing, funds_fields=funds_fields,
         buy_window=buy_window, buy_window_hits=buy_hits,
         window_blocks=window_blocks, matrix=matrix,
-        attribution=attribution, attr_alerts=attr_alerts, attr_cross=attr_cross, attr_cross_span=attr_cross_span,
+        attribution=attribution, attr_alerts=attr_alerts,
         zone_spans=zone_spans,
         corr_cells=corr_cells, fin_summary=fin_summary, fin_qoq=fin_qoq,
         fin_warn=fin_warn,

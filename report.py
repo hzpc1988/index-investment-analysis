@@ -188,6 +188,10 @@ class ReportData:
 
     # 段 2
     meta: dict[str, Any] = field(default_factory=dict)
+    #: 指数清单命中项（`index_universe.IndexInfo`）。编制方案表里「发布日/加权方式/
+    #: 调样频率/指数系列/编制机构」这 5 项 `/api/{area}/index/meta` 不给，
+    #: 但清单接口给。v32 及之前这 4 行全是「—」，白白丢掉手上已有的数据。
+    universe: Any = None
     manual_base: dict[str, str] = field(default_factory=dict)  # 人工补录：基准日/基点
     constituents: list[dict[str, Any]] = field(default_factory=list)
 
@@ -210,11 +214,9 @@ class ReportData:
     # 段 6
     attribution: dict[tuple[str, int], AttributionSet] = field(default_factory=dict)
     attr_alerts: list[str] = field(default_factory=list)
-    #: 「隐含 vs 账本」交叉核对行。**这一列才是归因真正的校验**——
-    #: 残差恒为 0（数学闭合），无法自证；账面口径独立复算才有诊断力。
-    attr_cross: list[Any] = field(default_factory=list)
-    #: 交叉核对所取的格子（区·期·起止日），报告须标明，否则读者不知这行代表什么
-    attr_cross_span: str = ""
+    #: 归因只报恒等式分解（按点位）。v33 删除了方案之外的「隐含 vs 账本」交叉核对：
+    #: `E ≡ cp/PE` 是方案本意，不需要第二个来源背书；财务只受「不得引入未来函数」
+    #: 一条约束，靠 reportDate 可见性已满足。详见 stats/attribution.py 脚注。
 
     # 段 7
     corr_cells: list[CorrCell] = field(default_factory=list)
@@ -304,14 +306,110 @@ META_ROWS = (
     ("发布日期", "launchDate"),
 )
 
+#: 清单接口（`/api/{area}/index`）给的编制字段 → 报告行。
+#: `meta` 接口没有这些，v32 及之前一律显示「—」，其实清单里都有。
+UNIVERSE_ROWS = (
+    ("发布日", "launch_date"),
+    ("加权方式", "calculation"),
+    ("调样频率", "rebalancing"),
+    ("指数系列", "series"),
+    ("编制机构", "source"),
+)
+
+#: 字段值 → 人话。接口返回的是英文枚举，直接甩给读者等于没翻译。
+SERIES_TEXT = {"size": "规模", "sector": "行业", "style": "风格",
+               "theme": "主题", "strategy": "策略", "asset": "资产",
+               "composite": "综合", "other": "其他"}
+SOURCE_TEXT = {"csi": "中证指数有限公司", "cni": "深圳证券信息有限公司（国证）",
+               "lxri": "理杏仁（自编/整理）"}
+#: 调样频率。实测返回的是 `semi-annually`（带连字符），不是 `semiannual`，
+#: 词典按**实测值**写，不按猜的写。
+REBAL_TEXT = {"quarterly": "每季度", "semi-annually": "每半年", "semiannually": "每半年",
+              "semiannual": "每半年", "halfyear": "每半年", "annually": "每年",
+              "annual": "每年", "monthly": "每月", "irregular": "不定期",
+              "bimonthly": "每两月"}
+
+#: 加权方式。实测返回 `grading_weighted`（分级靠档加权，即自由流通市值分级加权）。
+CALC_TEXT = {"grading_weighted": "分级靠档加权（自由流通市值分级）",
+             "market_cap_weighted": "市值加权",
+             "free_float_cap_weighted": "自由流通市值加权",
+             "equal_weighted": "等权",
+             "float_cap_weighted": "流通市值加权",
+             "dividend_yield_weighted": "股息率加权"}
+
+
+def _uni_val(u: Any, attr: str) -> str:
+    """取清单字段并翻成人话；没有就返回空串（调用方显示「—」）。"""
+    v = getattr(u, attr, "") if u is not None else ""
+    if v is None:
+        return ""
+    v = str(v).strip()
+    if not v:
+        return ""
+    if attr == "series":
+        return SERIES_TEXT.get(v, v)
+    if attr == "source":
+        return SOURCE_TEXT.get(v, v)
+    if attr == "rebalancing":
+        return REBAL_TEXT.get(v, v)
+    if attr == "calculation":
+        return CALC_TEXT.get(v, v)
+    return v
+
 
 def render_scheme(d: ReportData) -> str:
-    """§3.14.1：6 行表。**基准日/基点接口无此字段（E28），必须人工补录，
-    标"来源 URL + 补录日期"，不猜。**"""
+    """§3.14.1：编制方案表。基准日/基点接口无此字段（E28），人工补录，不猜。"""
     rows: list[str] = []
+
+    def add(label: str, cell: str, origin: str = "") -> None:
+        tag = f" <span class='tag'>{esc(origin)}</span>" if origin else ""
+        rows.append(f"<tr><td>{esc(label)}</td><td>{cell}{tag}</td></tr>")
+
+    # meta 接口与清单接口**有同名信息**（发布日/加权方式）。同一件事只列一行：
+    # meta 有就用 meta，没有才用清单，右侧标签写清出处。v33 第一版两处都列，
+    # 实测出现「加权方式」两行、「发布日期/发布日」两行——重复即误导。
+    covered: set[str] = set()
+    shown_labels: set[str] = set()
+    #: meta 接口字段 → 与清单同一套词典（否则「加权方式」两个来源一张表里
+    #: 一个显示英文枚举、一个显示中文，读者会以为是两个不同的东西）
+    META_TEXT = {"calculationMethod": CALC_TEXT}
     for label, key in META_ROWS:
         v = d.meta.get(key)
-        rows.append(f"<tr><td>{esc(label)}</td><td>{esc(v) if v not in (None, '') else '—'}</td></tr>")
+        if v not in (None, ""):
+            vs = str(v)
+            vs = META_TEXT.get(key, {}).get(vs, vs)
+            add(label, esc(vs), "meta 接口")
+            shown_labels.add(label)
+            uni_key = {"calculationMethod": "calculation",
+                       "launchDate": "launch_date"}.get(key)
+            if uni_key:
+                covered.add(uni_key)
+        else:
+            uni_key = {"calculationMethod": "calculation",
+                       "launchDate": "launch_date"}.get(key)
+            v2 = _uni_val(d.universe, uni_key) if uni_key else ""
+            if v2:
+                add(label, esc(v2), "指数清单")
+                covered.add(uni_key)
+            else:
+                add(label, "—")
+            shown_labels.add(label)
+
+    # 清单独有字段：meta 接口根本没有，只能靠清单
+    for label, attr in UNIVERSE_ROWS:
+        # 三种「重复」都要挡：
+        #   ① 字段被 meta 覆盖了（covered）；
+        #   ② 标签名已经在上面出现过（shown_labels）；
+        #   ③ 该字段有 meta 同义行、而 meta 与清单**都没值** —— 那就只留 meta 那行
+        #      显示「—」，不再多列一行同义的「发布日 —」。两张表都空时说一次就够。
+        if attr in covered or label in shown_labels:
+            continue
+        if attr == "launch_date" and not _uni_val(d.universe, attr):
+            continue
+        if attr == "calculation" and not _uni_val(d.universe, attr):
+            continue
+        v = _uni_val(d.universe, attr)
+        add(label, esc(v) if v else "—", "指数清单" if v else "")
 
     for label in ("基准日", "基点"):
         val = d.manual_base.get(label, "")
@@ -342,9 +440,17 @@ def render_scheme(d: ReportData) -> str:
         constituents = ('<div class="sub" style="margin-top:10px">'
                         '成分股清单：数据不足（接口未返回 constituents）</div>')
 
-    note = ('<div class="sub" style="margin-top:10px">基准日与基点因接口无此字段（E28），'
-            '按 §3.14.1 走人工补录并标注来源；<b>不做自动抓取</b>——官网结构频繁变动，'
-            '抓取脚本维护成本高于收益，宁缺勿造。</div>')
+    has_uni = any(_uni_val(d.universe, a) for _, a in UNIVERSE_ROWS)
+    note = ('<div class="sub" style="margin-top:10px">'
+            '每行右侧小标签标明**这一行数据是谁给的**：'
+            '<b>meta 接口</b> = `/api/{area}/index/meta`；'
+            '<b>指数清单</b> = `/api/{area}/index`；'
+            '<b>人工补录</b> = 接口无此字段，按 §3.14.1 人工填并标注来源与日期，<b>不自动抓取</b>'
+            '（官网结构频繁变动，维护成本高于收益，宁缺勿造）。'
+            + ("" if has_uni else
+               "本次「指数清单」全部为空——说明清单拉取失败走了兜底（或该市场清单无此条），"
+               "这些行如实留「—」，<b>不用推测值填充</b>。")
+            + '</div>')
     return table + constituents + note
 
 
@@ -399,10 +505,37 @@ IND_HEADERS = (
     ("盈亏比(总和)", "盈亏比<br><span class='sub'>总和(期望用)</span>"),
 )
 
+#: 指标列之后那些「不算指标」的列。**必须只在一处定义**。
+#:
+#: v32 及之前，`render_matrix` 与 `render_buy_window` 各自手写了一遍这个表头，
+#: 而 `IND_HEADERS` 里已经含「盈亏比(总和)」，手写段又追加了一列
+#: 「盈亏比 总和口径(期望用)」——**同一张表里「盈亏比」出现两次**，
+#: 而 `_ind_row` 只产出 10 个指标格 + 5 个尾格，列数与表头对不上，
+#: 多出来的那一列会顶掉「标注」。读者看到两列同名、最后一列错位。
+#: 现在只由 `ind_table_head()` 生成，两处共用。
+IND_TAIL_HEADERS = (
+    ("名义N/有效N", "名义N/有效N"),
+    ("σ", "σ"),
+    ("95%CI", "95%CI"),
+    ("块长", "块长<br><span class='sub'>交易日</span>"),
+    ("子样本", "子样本<br><span class='sub'>胜/败/零</span>"),
+    ("标注", "标注"),
+)
+
+
+def ind_table_head(first: str) -> str:
+    """指标大表的 `<tr>` 表头。`first` 是首列表头（区/季度 或 季度）。"""
+    hs = [f"<th>{h}</th>" for _, h in IND_HEADERS]
+    hs += [f"<th>{h}</th>" for _, h in IND_TAIL_HEADERS]
+    return f"<tr><th>{first}</th>" + "".join(hs) + "</tr>"
+
 
 def _ind_row(label: str, b: IndicatorBlock) -> str:
     if b.n_nominal == 0:
-        return (f"<tr><td>{label}</td>" + "<td class='na'>—</td>" * (len(IND_HEADERS) + 7) +
+        # 空行也必须与表头同宽，否则整行错位。**按列数算，不写死**——
+        # v32 这里硬编码 `len(IND_HEADERS) + 7`，表头一改就对不上。
+        n_mid = len(IND_HEADERS) + len(IND_TAIL_HEADERS) - 1   # 末列「标注」单独写
+        return (f"<tr><td>{label}</td>" + "<td class='na'>—</td>" * n_mid +
                 "<td class='na'>无样本</td></tr>")
     cells = [
         ratio_pct(b.win_rate),
@@ -447,11 +580,14 @@ def _ind_row(label: str, b: IndicatorBlock) -> str:
     # 子样本量 + 块长：不披露会让「胜率 + 败率 ≠ 1」看起来像算错，
     # 也会让「有效 N 怎么来的」变成黑箱。（评审 ⑤/⑥ 项）
     sub_n = f"胜{b.n_win}/败{b.n_loss}/零{b.n_zero}"
-    plr_raw = (("—" if b.plr_raw_mean is None else f"{b.plr_raw_mean:.3f}")
-               if b.loss_rate_mean else "—")
+    # 盈亏比的**原始比**（未取倒数的均值比）—— 是「盈亏比(均值)」的推导底数，
+    # 供复核者反算。v32 及之前它是一格独立的 `<td>` 却没有对应表头，
+    # 导致整行比表头多一列、右侧全部错位。现在并进「子样本」格内显示，不占列。
+    plr_raw = ("—" if b.plr_raw_mean is None else f"{b.plr_raw_mean:.3f}")
+    sub_n += f"<br><span class='sub'>原始比 {plr_raw}</span>"
     return (f"<tr><td>{label}</td>{tds}<td>{ncell}</td><td>{sig}</td>"
             f"<td>{ci_note}</td><td>{b.holding_steps or '—'}</td>"
-            f"<td class='sub'>{sub_n}</td><td>{plr_raw}</td>"
+            f"<td class='sub'>{sub_n}</td>"
             f"<td>{flag}</td></tr>")
 
 
@@ -541,13 +677,7 @@ def render_matrix(d: ReportData) -> str:
     blocks: list[str] = []
     # ⚠️ 时间分布表必须放在大表**之前**——它是读大表的前提，不是附录。
     blocks.append(_render_zone_spans(d))
-    head = ("<tr><th>区 / 季度</th>"
-            + "".join(f"<th>{h}</th>" for _, h in IND_HEADERS)
-            + "<th>名义N/有效N</th><th>σ</th><th>95%CI</th>"
-            "<th>块长<br><span class='sub'>交易日</span></th>"
-            "<th>子样本<br><span class='sub'>胜/败/零</span></th>"
-            "<th>盈亏比<br><span class='sub'>总和口径(期望用)</span></th>"
-            "<th>标注</th></tr>")
+    head = ind_table_head("区 / 季度")
 
     for m in ("PE", "PB", "PS"):
         zoned: dict[str, list[str]] = {}
@@ -636,13 +766,7 @@ def render_buy_window(d: ReportData) -> str:
             continue
         lo, hi = w
         hits = d.buy_window_hits.get(m, 0)
-        head = ("<tr><th>季度</th>"
-                + "".join(f"<th>{h}</th>" for _, h in IND_HEADERS)
-                + "<th>名义N/有效N</th><th>σ</th><th>95%CI</th>"
-            "<th>块长<br><span class='sub'>交易日</span></th>"
-            "<th>子样本<br><span class='sub'>胜/败/零</span></th>"
-            "<th>盈亏比<br><span class='sub'>总和口径(期望用)</span></th>"
-            "<th>标注</th></tr>")
+        head = ind_table_head("季度")
         rows = "".join(
             _ind_row(f"{n}季", d.window_blocks[(m, n)])
             for n in range(1, 13) if (m, n) in d.window_blocks)
@@ -679,9 +803,8 @@ def render_attribution(d: ReportData) -> str:
     if d.attr_alerts:
         alerts = ('<div class="banner miss" style="margin-bottom:12px">'
                   '<strong>归因自检提示</strong>'
-                  '<div class="sub">含「恒等式闭合」与「隐含 vs 账本一致性」两类。'
-                  '前者只能抓浮点误差（残差数学上必为 0），'
-                  '<b>后者才是真校验</b>。</div><ul>'
+                  '<div class="sub">恒等式闭合检查：只能抓浮点误差或缺失值顶替'
+                  '（残差数学上必为 0，这是定义使然，不是模型精度）。</div><ul>'
                   + "".join(f"<li>{esc(a)}</li>" for a in d.attr_alerts) +
                   '</ul></div>')
 
@@ -726,8 +849,8 @@ def render_attribution(d: ReportData) -> str:
         f'<div class="sub" style="margin-top:6px">'
         f'全部 {n_cells} 格残差绝对值上界 '
         f'<b>{max_resid:.2e}</b>（&lt; 1e-12，属浮点量级）。'
-        f'残差按定义恒为 0，<b>不占表内一列</b>——它的校验价值见下方'
-        f'「隐含 vs 账本」对照表。</div>' if n_cells else "")
+        f'残差按定义恒为 0（第二项由点位除以倍数定义而得），'
+        f'<b>不占表内一列</b>，也不另设交叉校验项。</div>' if n_cells else "")
     table = resid_note + f'<div class="scroll"><table>{head}{body}</table></div>'
 
     div = ('<h3>收益侧并列（§3.5.4）</h3>'
@@ -735,7 +858,6 @@ def render_attribution(d: ReportData) -> str:
            '<b>禁用「股息率 × 年数」线性近似</b>（Q33：12.33 年真实 +134.42%，'
            '线性估 +113.17%，低估 21.2pct）。港美股无 r_cp，只列价格并标注「未含股息」。</div>')
 
-    cross = _render_attr_cross(d)
 
     notes = ('<div class="banner info" style="margin-top:12px">'
              '<strong>三条必读</strong><ul>'
@@ -749,7 +871,7 @@ def render_attribution(d: ReportData) -> str:
              '故不用 mc 做归因被解释变量，也不得作收益参考指标。</li>'
              '<li>样本高度重叠，<b>仅作描述，不做显著性检验</b>（§3.11）。</li>'
              '</ul></div>')
-    return alerts + table + div + cross + notes
+    return alerts + table + div + notes
 
 
 #: 字段名 → 报告里的中文标签（别把 `tracking_error` 直接甩给读者）
@@ -760,19 +882,18 @@ FUND_LABELS = {"size": "规模", "fee": "综合费率",
 def dedupe_alerts(alerts: Sequence[str]) -> list[str]:
     """同类提示合并成一条并计数。**展示决策，归报告层**。
 
-    真实数据下 12 个 N × 3 套 = 36 行，PB 差额每行都同样超限，
+    真实数据下 12 个 N × 3 套 = 36 行，同类提示每行都同样超限，
     原样列出会刷出几十条一模一样的提示，读者只会跳过——**噪音等于没提示**。
     按「去掉数值后剩下的模板」分组，只保留首条并标出重复次数。
 
-    v29 一度写在 stats/attribution.py 里，架构复核指出位置错了：
-    统计层只该产出告警**事实**，怎么合并、怎么措辞是展示层的事；
-    而且那样会在 `consistency_check` 内部去重一次、run.py 再对整个批次去重一次，
-    同一套规则存在两处，必然漂移。现在只此一处。
+    分组的键把**整数也一起抹掉**：原实现只抹小数，`中区/1季`、`中区/2季`
+    抹完仍是两个不同的键，一组都没合并成——测试 `test_dedupe_collapses_same_template`
+    就是抓这个的。去重的目的是「同一句话重复 N 遍只说一遍」，序数不同不算不同的话。
     """
     import re as _re
     groups: dict[str, list[str]] = {}
     for a in alerts:
-        key = _re.sub(r"[-+]?\d+\.\d+", "#", a)
+        key = _re.sub(r"[-+]?\d+(?:\.\d+)?", "#", a)
         groups.setdefault(key, []).append(a)
     out: list[str] = []
     for key, items in groups.items():
@@ -782,63 +903,6 @@ def dedupe_alerts(alerts: Sequence[str]) -> list[str]:
             head = items[0].split(" —— ")[0]
             out.append(f"{head} —— 同类共 {len(items)} 行，判据相同，不重复列出")
     return out
-
-
-def reason_cell(c: Any) -> str:
-    """账本不可算的**原因码**翻译成人话（E37）。
-
-    只写一句「财务缺失或负基数」会把三件事混在一起：
-      ① 我们窗口起点选错（no_start，流程问题，应修）
-      ② 上游接口该期就是空（upstream，只能在报告里如实披露）
-      ③ 端点数值 ≤ 0 取不了对数（nonpos，数学限制，不是错）
-    """
-    from stats.attribution import REASON_TEXT
-    reason = getattr(c, "reason", "ok")
-    if reason == "ok":
-        return "—"
-    return REASON_TEXT.get(reason, reason)
-
-
-def _render_attr_cross(d: ReportData) -> str:
-    """隐含基本面 vs 账本基本面 —— 归因唯一的**有诊断力**校验。
-
-    为什么单列一张表：残差恒为 0 是数学闭合，报出「残差 0.0000%」毫无信息量。
-    真正的校验是拿 `npatshaoehopc.ttm` / `tetshaoehopc.t` / `toi.ttm` 独立复算一遍
-    Δln(基本面)，与隐含值对照。差额 = 除数项 + 口径偏差，本来就是几十个百分点
-    的量级（十年 −58%）；差得离谱才说明字段映射或可见性取错了。
-    """
-    if not d.attr_cross:
-        return ('<h3>隐含 vs 账本（归因的真校验）</h3>'
-                '<div class="banner miss">无账本财务数据，本项不可算。'
-                '归因只报隐含值——<b>请把这一段的结论当「待验证」看</b>，'
-                '不要当成经核对的结果。</div>')
-
-    head = ("<tr><th>套</th><th>隐含 Δln(基本面)</th><th>账本 Δln(基本面)</th>"
-            "<th>差额（隐含−账本）</th><th>账本报告期</th><th>说明</th></tr>")
-    body = ""
-    for c in d.attr_cross:
-        p0 = getattr(c, "period0", None)
-        p1 = getattr(c, "period1", None)
-        per = f"{p0} → {p1}" if p0 and p1 else "—"
-        gap = getattr(c, "gap", None)
-        cls = " class='warnrow'" if (gap is not None and abs(gap) > 0.40) else ""
-        body += (f"<tr{cls}><td>{esc(str(c.suite))}</td>"
-                 f"<td>{pct(c.implied, 2, signed=True)}</td>"
-                 f"<td>{pct(c.book, 2, signed=True)}</td>"
-                 f"<td>{pct(gap, 2, signed=True)}</td>"
-                 f"<td>{esc(per)}</td>"
-                 f"<td class='sub'>{esc(reason_cell(c))}</td>"
-                 f"<td class='sub'>{esc(c.note)}</td></tr>")
-
-    return ('<h3>隐含 vs 账本（归因的真校验）</h3>'
-            '<div class="sub">隐含项由 <code>cp ÷ 倍数</code> 定义而得，所以残差恒为 0，'
-            '这是<b>数学闭合</b>不是模型精度。真正的校验在下面这张表：'
-            '用财务报表字段独立复算 Δln(基本面)，与隐含值对照。'
-            '差额 = 除数项 + 口径偏差，本身是几十个百分点量级的正常现象；'
-            '若差额超过 ±40pct（标红行），才说明字段映射、可见性或财务数据有问题。</div>'
-            + (f'<div class="sub">核对格子：{esc(d.attr_cross_span)}</div>'
-               if d.attr_cross_span else "")
-            + f'<div class="scroll"><table>{head}{body}</table></div>')
 
 
 # ---------------------------------------------------------------- 段 7 相关性与财务

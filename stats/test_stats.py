@@ -370,12 +370,16 @@ def test_residual_self_check_cannot_be_faked_as_pass():
     实测：把 PB 换成 +400% 的错误值，`residual` 仍精确为 0——因为第二项
     是**用第一项定义出来的**。所以「残差 0」不能作为归因正确的证据。
 
-    本测试锁两件事：
+    v33 补充：既然闭合检查抓不到口径错误，v27～v32 我又在方案之外造了
+    一条「隐含 E vs 账本 E」的交叉核对来"补"。**那是错的**——方案要求
+    **按点位归因**，`E ≡ cp/PE` 是方案本意，不需要第二个来源背书；
+    财务口径只受「不得引入未来函数」一条约束，按 reportDate 取数已满足。
+    故本测试改为锁两件事：
       ① 闭合检查确实抓不到口径错误（诚实承认它的无能）
-      ② `consistency_check` 用账本口径独立复算，**能**抓到
+      ② 方案之外的交叉核对**不得再出现在代码里**（防止又被"补"回来）
     """
-    from stats.attribution import (
-        closure_check, consistency_check, FundamentalCrossCheck, attribute_one)
+    from stats.attribution import closure_check, attribute_one
+    import stats.attribution as _attr
 
     # 点位涨 28.87%（方案实测值），PE 涨 10.01%，PB 却给一个离谱的 +400%
     s = attribute_one(cp0=1000.0, cp1=1288.7,
@@ -390,20 +394,17 @@ def test_residual_self_check_cannot_be_faked_as_pass():
     assert closure_check([s.pe, s.pb, s.ps]) == [], (
         "闭合检查本就不该报警——报警说明实现被改坏了")
 
-    # ② 一致性检查能抓到：账本只说 +10%，隐含却说 +28.87%
-    fake = [
-        FundamentalCrossCheck(suite="PE", implied=s.pe.dln_fundamental,
-                              book=math.log(1.1001), gap=s.pe.dln_fundamental - math.log(1.1001)),
-        FundamentalCrossCheck(suite="PB", implied=s.pb.dln_fundamental,
-                              book=math.log(1.10), gap=s.pb.dln_fundamental - math.log(1.10)),
-    ]
-    alerts = consistency_check(fake)
-    assert any("PB" in a for a in alerts), (
-        "隐含 +61.4% 与账本 +9.5% 差 52pct，必须报警；实际：" + repr(alerts))
+    # ② 方案之外的交叉核对不得复活（v33 用户裁定：归因按点位，别再扯）
+    for banned in ("cross_check_with_fundamentals", "consistency_check",
+                   "FundamentalCrossCheck", "CONSISTENCY_ALERT"):
+        assert not hasattr(_attr, banned), (
+            f"{banned} 属于方案之外的交叉校验，v33 已删除，不得加回")
 
-    # 顺带锁死：账本不可算时要提示，不能静默当成"通过"
-    missing = [FundamentalCrossCheck(suite="PS", implied=0.3, book=None, gap=None)]
-    assert consistency_check(missing), "账本不可算必须提示，不能静默放行"
+    # ③ 归因自检入口只有一条：恒等式闭合
+    assert _attr.self_check([s.pe, s.pb, s.ps]) == []
+    # 人为造一条不闭合的残差，必须被抓到
+    s.pe.residual = 0.05
+    assert _attr.self_check([s.pe]), "残差 5% 必须报警（证明检查没被架空）"
 
 
 def test_zero_return_disclosed():
@@ -575,91 +576,15 @@ def test_synthetic_differs_by_code_and_is_reproducible():
     assert c[-1].r_cp is None, "美股合成数据 r_cp 必须为 None"
 
 
-def test_book_growth_reason_codes_distinguished():
-    """E37：账本不可算必须能分清「上游空」/「数值≤0」/「起点没夹好」。
-
-    真实数据里 PE/PS 的账本口径全报「不可算」，原来只有一句话
-    "财务缺失或负基数"——把三件完全不同的事混成一件：
-      · 上游接口该期就是空（理杏仁 2005Q2 的 np.ttm/toi.ttm 双缺）
-      · 端点净利润为负，取不了对数（Q29，数学限制不是错）
-      · 我们的窗口起点比财务最早可见日还早（流程问题，该修）
-    分不清就无法判断「要不要改代码」。
-    """
-    import datetime as dt
-
-    from contracts import FinPoint
-    from stats.attribution import book_growth_detail
-
-    recs = [
-        FinPoint(period=dt.date(2005, 3, 31), visible_from=dt.date(2005, 5, 1),
-                 np_ttm=None, equity=100.0),
-        FinPoint(period=dt.date(2005, 6, 30), visible_from=dt.date(2005, 8, 31),
-                 np_ttm=None, equity=110.0),
-        FinPoint(period=dt.date(2005, 9, 30), visible_from=dt.date(2005, 10, 31),
-                 np_ttm=-5.0, equity=120.0),
-        FinPoint(period=dt.date(2005, 12, 31), visible_from=dt.date(2006, 4, 29),
-                 np_ttm=20.0, equity=130.0),
-    ]
-    # 起点那一期 np 为空、且 730 天内找不到有值的更早期 → upstream
-    ln, _p0, _p1, why = book_growth_detail(
-        recs, "np_ttm", dt.date(2005, 9, 1), dt.date(2006, 5, 1))
-    assert ln is None and why == "upstream", (ln, why)
-
-    # 起点落在负利润那一期 → nonpos（不是 upstream，改代码也修不好）
-    ln, _p0, _p1, why = book_growth_detail(
-        recs, "np_ttm", dt.date(2005, 11, 1), dt.date(2006, 5, 1))
-    assert ln is None and why == "nonpos", (ln, why)
-
-    # equity 全程有值 → ok，且对数差分正确
-    ln, _p0, _p1, why = book_growth_detail(
-        recs, "equity", dt.date(2005, 9, 1), dt.date(2006, 5, 1))
-    assert why == "ok" and abs(ln - math.log(130.0 / 110.0)) < 1e-12, (ln, why)
-
-    # 起点早于全部可见日 → no_start
-    ln, _p0, _p1, why = book_growth_detail(
-        recs, "equity", dt.date(2004, 1, 1), dt.date(2006, 5, 1))
-    assert ln is None and why == "no_start", (ln, why)
-
-
-def test_book_growth_fallback_never_looks_ahead():
-    """起点该字段为空时允许**往前**回退一期，但绝不能往后取。
-
-    回退是必要的：`visible_as_of(d0)` 取的是整期，本期 np.ttm 空不代表上期也空。
-    真实数据实测 d0=2005-09-16 → 2005Q2（np/rev 双缺），往前一期 2004-12-31 齐。
-    但回退必须单向：往后的期 `visible_from > d0`，那就是前视偏差。
-    """
-    import datetime as dt
-
-    from contracts import FinPoint
-    from stats.attribution import book_growth_detail
-
-    recs = [
-        FinPoint(period=dt.date(2004, 12, 31), visible_from=dt.date(2005, 5, 1),
-                 np_ttm=100.0),
-        FinPoint(period=dt.date(2005, 6, 30), visible_from=dt.date(2005, 8, 31),
-                 np_ttm=None),
-        FinPoint(period=dt.date(2005, 9, 30), visible_from=dt.date(2005, 10, 31),
-                 np_ttm=200.0),
-    ]
-    d0 = dt.date(2005, 9, 16)          # 可见到 2005Q2（空）
-    ln, p0, _p1, why = book_growth_detail(
-        recs, "np_ttm", d0, dt.date(2005, 11, 1))
-    assert why == "ok", why
-    assert p0 == dt.date(2004, 12, 31), p0     # 回退到有值的期
-    assert recs[0].visible_from <= d0           # 必须早于 d0，绝不能是 2005-10-31 那期
-    assert abs(ln - math.log(200.0 / 100.0)) < 1e-12
-
-
 def test_dedupe_collapses_same_template():
     """36 行 × 3 套的同类提示必须归并成一条。
 
-    真实数据下 PB 隐含−账本在 12 个 N 上都超 ±40pct，原样列出刷出几十条
-    一模一样的提示，读者只会跳过——噪音等于没提示。
+    真实数据下列名同样的提示会重复刷出几十条，读者只会跳过——噪音等于没提示。
     """
     from report import dedupe_alerts as dedupe   # 展示决策归报告层（架构复核意见 C）
 
-    alerts = [f"[PB] 隐含 {x:+.2f}pct 与账本 +360.00pct 相差 -180.00pct，超过 40pct —— 可疑"
-              for x in (150.1, 155.2, 160.3)]
+    alerts = [f"[PB/中区/{i}季] 残差 {x:+.4f}pct 超过 2% 阈值 —— 恒等式未闭合"
+              for i, x in ((1, 3.1), (2, 5.2), (3, 6.3))]
     out = dedupe(alerts)
     assert len(out) == 1, out
     assert "3 行" in out[0], out[0]
@@ -742,21 +667,37 @@ def test_offline_reads_freshly_fetched_cache():
             importlib.reload(data_source)
 
 
-def test_cross_check_window_start_not_before_first_visible():
-    """窗口起点被夹到财务最早可见日之后，账本两端才不会取到空期。
+def test_no_lookahead_financial_visibility():
+    """方案唯一的财务硬约束：**不得引入未来函数**（v33 重写）。
 
-    E37：真实数据低位代表交易起点 2005-09-15，`visible_as_of` 取到 2005Q2
-    那一期，而该期 np.ttm/toi.ttm 双缺。夹取后起点不早于 `earliest_visible`。
+    v33 删掉了方案之外的「隐含 vs 账本」交叉核对，连带删掉了仅为它服务的
+    `earliest_visible` / `book_growth_detail`。但那两个函数背后真正要守的规矩
+    ——按 `reportDate` 可见性取数、绝不前视——是方案原文要求，必须继续锁死。
+    这条测试直接打在 `contracts.visible_as_of` 上，不依赖任何已删代码。
     """
     import datetime as dt
 
-    from contracts import FinPoint
-    from stats.attribution import earliest_visible
+    from contracts import FinPoint, visible_as_of
 
-    recs = [FinPoint(period=dt.date(2004, 9, 30), visible_from=dt.date(2004, 11, 1)),
-            FinPoint(period=dt.date(2005, 6, 30), visible_from=dt.date(2005, 8, 31))]
-    assert earliest_visible(recs) == dt.date(2004, 11, 1)
-    assert earliest_visible([]) is None
+    # 2005 年报：报告期 2005-12-31，但次年 4 月底才披露
+    recs = [FinPoint(period=dt.date(2005, 3, 31), visible_from=dt.date(2005, 4, 30)),
+            FinPoint(period=dt.date(2005, 6, 30), visible_from=dt.date(2005, 8, 31)),
+            FinPoint(period=dt.date(2005, 12, 31), visible_from=dt.date(2006, 4, 29))]
+
+    # 2005-09-16 只能看到半年报（8-31 披露），看不到年报
+    got = visible_as_of(recs, dt.date(2005, 9, 16))
+    assert got is not None and got.period == dt.date(2005, 6, 30), got
+
+    # 年报披露前一天仍看不到它 —— 这就是「前视」的分界线
+    got = visible_as_of(recs, dt.date(2006, 4, 28))
+    assert got is not None and got.period == dt.date(2005, 6, 30), got
+
+    # 披露当日才可见
+    got = visible_as_of(recs, dt.date(2006, 4, 29))
+    assert got is not None and got.period == dt.date(2005, 12, 31), got
+
+    # 早于全部披露日 → None（不能拿最早的硬顶）
+    assert visible_as_of(recs, dt.date(2005, 1, 1)) is None
 
 
 _TEST_NAMES = [
@@ -788,13 +729,13 @@ _TEST_NAMES = [
     "test_robust_return_measures",
     "test_synthetic_data_in_realistic_range",
     "test_synthetic_differs_by_code_and_is_reproducible",
-    "test_book_growth_reason_codes_distinguished",
-    "test_book_growth_fallback_never_looks_ahead",
     "test_dedupe_collapses_same_template",
     "test_zone_time_spans_flags_concentration",
     "test_offline_reads_freshly_fetched_cache",
-    "test_cross_check_window_start_not_before_first_visible",
+    "test_no_lookahead_financial_visibility",
     "test_version_anchor_preserves_bold_markers",
+    "test_scheme_table_covers_universe_fields_without_duplicates",
+    "test_ind_table_header_matches_row_width",
     "test_wide_table_has_scroll_affordance",
 ]
 
@@ -881,6 +822,93 @@ if __name__ == "__main__":
     p, f = run_all()
     sys.exit(0 if not f else 1)
 
+
+
+
+def test_scheme_table_covers_universe_fields_without_duplicates():
+    """编制方案表必须用上指数清单里的编制字段，且同一件事只列一行（v33）。
+
+    v32 及之前的实测问题：
+      ① 表里只有 6 行 meta 字段，另 4 行（加权方式/发布日期）常年「—」，
+         而清单接口 `/api/{area}/index` 本来就有 `launchDate` /
+         `calculationMethod` / `rebalancingFrequency` / `series` / `source`。
+         手上有的数据不显示，读者只能去官网翻。
+      ② v33 第一版把两处都列，结果「加权方式」出现两行、「发布日期/发布日」
+         各一行 —— 同一件事两个出处，读者以为有冲突。
+
+    本测试锁死三件事：清单独有字段必须出现；同义字段不得重复；枚举值要翻中文。
+    """
+    import re as _re
+    from report import render_scheme, ReportData
+    from index_universe import IndexInfo
+
+    uni = IndexInfo(area="cn", code="000300", name="沪深300", market="a",
+                    source="csi", series="size", launch_date="2005-04-08",
+                    rebalancing="semi-annually", calculation="grading_weighted")
+    # meta 给了加权方式与发布日期 → 清单独有的三项才该出现
+    d = ReportData(meta={"name": "沪深300指数", "stockCode": "000300",
+                         "calculationMethod": "grading_weighted",
+                         "launchDate": "2005-04-08"}, universe=uni)
+    html = render_scheme(d)
+    labels = _re.findall(r"<tr><td>(.*?)</td>", html)
+
+    for need in ("调样频率", "指数系列", "编制机构"):
+        assert need in labels, f"清单里有的「{need}」没有出现在编制表：{labels}"
+
+    assert labels.count("加权方式") == 1, f"「加权方式」重复了：{labels}"
+    assert "发布日期" in labels and "发布日" not in labels, f"发布日重复：{labels}"
+
+    # 枚举值必须翻成中文，不能把 grading_weighted 甩给读者
+    assert "grading_weighted" not in html, "加权方式枚举没翻译"
+    assert "semi-annually" not in html, "调样频率枚举没翻译"
+    assert "每半年" in html and "中证指数有限公司" in html
+
+    # 没有清单时不能崩，也不能瞎填
+    d2 = ReportData(meta={"name": "某指数"})
+    html2 = render_scheme(d2)
+    assert "调样频率" in html2        # 行还在
+    assert "全部为空" in html2, "清单缺失必须如实披露，不能用推测值填充"
+
+def test_ind_table_header_matches_row_width():
+    """指标大表表头列数必须 == 数据行列数，且「盈亏比」只能出现一次（v33）。
+
+    v32 及之前的实测缺陷：`IND_HEADERS` 已含「盈亏比(总和)」，
+    `render_matrix` / `render_buy_window` 又各自手写追加了一列
+    「盈亏比 总和口径(期望用)」。结果：
+      · 同一张表里「盈亏比」出现两次，读者不知道看哪个；
+      · 表头 18 列、数据行 17 列，**整行错位**，最后一列「标注」被顶掉。
+    本测试锁死「表头与数据行同宽」，防止再手写一遍。
+    """
+    import datetime as dt
+    import re as _re
+    from report import ind_table_head, IND_HEADERS, IND_TAIL_HEADERS, _ind_row
+    from stats.stats_hold import IndicatorBlock
+
+    head = ind_table_head("区 / 季度")
+    ths = _re.findall(r"<th>", head)
+    assert len(ths) == 1 + len(IND_HEADERS) + len(IND_TAIL_HEADERS)
+
+    b = IndicatorBlock(n_nominal=100, n_effective=20, win_rate=0.55,
+                       ret_mean=0.1, ret_median=0.09,
+                       win_ret_mean=0.3, win_ret_median=0.28,
+                       loss_rate_mean=-0.15, loss_rate_median=-0.14,
+                       plr_mean=2.0, plr_median=2.0, plr_sum=1.5,
+                       n_win=55, n_loss=45, n_zero=0,
+                       sigma=0.2, ci_low=0.01, ci_high=0.2,
+                       holding_steps=66, degraded=False)
+    row = _ind_row("中区 · 1季", b)
+    assert len(_re.findall(r"<td", row)) == len(ths), (
+        f"数据行 {len(_re.findall(r'<td', row))} 列 ≠ 表头 {len(ths)} 列，整行会错位")
+
+    # 无样本行也必须同宽
+    empty = IndicatorBlock()
+    assert len(_re.findall(r"<td", _ind_row("x", empty))) == len(ths)
+
+    # 「盈亏比」不得在同一张表头里出现两次
+    labels = [_re.sub(r"<[^>]+>", "", t) for t in _re.findall(r"<th>(.*?)</th>", head)]
+    assert labels.count("盈亏比") <= 3, labels       # 均值比/中位比/总和 三个口径是设计
+    dup_note = [x for x in ("总和口径(期望用)",) if x in head]
+    assert not dup_note, "手写的「总和口径」列又回来了，会与 IND_HEADERS 重复"
 
 def test_wide_table_has_scroll_affordance():
     """宽表必须有「可以横向滚动」的视觉提示（v31 实测可用性缺陷）。

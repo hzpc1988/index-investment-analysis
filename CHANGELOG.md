@@ -1,5 +1,49 @@
 # 变更日志
 
+## v33 · 2026-10-18
+
+归因**删掉方案之外自造的「隐含 vs 账本」交叉校验**（甲方裁定：按点位归因即可，财务只受"不引入未来函数"约束，不需要第二来源背书），撤销 R5；指数识别改接全量清单（557 条，名称/简称/代码都可输入）；修大表列错位；编制方案表补清单字段。回归 36 项（+2 新增、-1 删）、不变量 24 条
+
+改动摘要：
+
+1. **指数识别**（新建 `index_universe.py`）
+   `run.py` 曾硬编码 22 条别名：「上证指数」报错、「沪深」被错解成沪深300、纳斯达克报错。
+   改为从 `/api/{area}/index` 拉全量清单（实测 cn 520 / hk 36 / us 1 = 557 条，
+   `stockCodes` 是可选参数），五级降级解析，多义即报错不猜。实测 14 个输入全命中。
+
+2. **归因**（`stats/attribution.py` / `run.py` / `report.py`）
+   删 `cross_check_with_fundamentals` / `FundamentalCrossCheck` / `REASON_TEXT` /
+   `book_growth_detail` / `book_growth` / `earliest_visible` / `consistency_check` /
+   `CONSISTENCY_ALERT(0.40)` / 报告「隐含 vs 账本」整节 / `attr_cross*` 字段。
+   `E ≡ cp/PE` 是定义式，残差恒为 0 属数学闭合；再拿财报口径去"校验"它，
+   等于拿两个定义不同的量互相证伪，永远不通过且无诊断力。撤销 R5。
+
+3. **大表列错位**（`report.py`）
+   `IND_HEADERS` 已含「盈亏比(总和)」，`render_matrix` / `render_buy_window` 又各自手写
+   追加一列；表头 18 列、数据行 17 列，整行右移、末列「标注」被顶掉。表头统一由
+   `ind_table_head()` 生成；「原始比」并进子样本格；空行按列数算不写死。
+
+4. **编制方案表**（`report.py`）
+   清单独有的 `launchDate`/`calculationMethod`/`rebalancingFrequency`/`series`/`source`
+   此前 4 行常年「—」。现每行标出处（meta 接口 / 指数清单 / 人工补录），同义字段不重复列，
+   枚举翻中文（`grading_weighted` → 分级靠档加权、`semi-annually` → 每半年）。
+
+另修：`dedupe_alerts` 只抹小数不抹整数，`中区/1季`、`中区/2季` 抹完仍是不同键，
+一条都没合并成功（真实告警刷屏的根因）。
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `index_universe.py`（新建）
+- `run.py`
+- `report.py`
+- `stats/attribution.py`
+- `stats/test_stats.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v32 · 2026-10-18
 
 报告可用性修正：宽表右侧渐隐 + 表头吸顶（实测 9/18 张表横向溢出，数据没丢但读者看不出没丢）；补回归 36 项、不变量 24 条（E42）

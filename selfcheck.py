@@ -159,6 +159,7 @@ ARCH_REQUIRED = {
     "config.py": "① 配置层：token/限流/路由表/超时/重试",
     "contracts.py": "② 契约层：schema 校验 + 字段白名单(只暴露 reportDate) + 降级",
     "data_source.py": "③ 数据层：令牌桶(36/2s) + 10年分片 + 429退避 + 401降级",
+    "index_universe.py": "③′ 指数清单：名称/简称/代码 → (area, code)",
     "precompute.py": "④ 预计算层：全量落 Parquet + 断点续传",
     "stats/percentile.py": "⑤ 统计层：扩张窗口分位（官方 INC 公式）",
     "stats/calendar.py": "⑤ 统计层：分市场交易日历 + 自然月对齐",
@@ -173,6 +174,9 @@ ARCH_REQUIRED = {
 #: 关键口径的实现痕迹：文件里必须出现这些字符串，否则说明口径被改掉或文件被换
 ARCH_ANCHORS = {
     "contracts.py": ("visible_as_of", "reportDate", "visible_from"),
+    # 清单解析必须「多义就报错」——v32 硬编码 22 条别名时「沪深」被错解成沪深300，
+    # 就是因为它默认猜了。这两个痕记在，就说明降级链还在。
+    "index_universe.py": ("CORE_FALLBACK", "SPOKEN_ALIASES", "无法确定是哪一个"),
     "stats/percentile.py": ("(avg_rank(series, i) - 1) / (n - 1)", "WINDOW", "DOMAIN"),
     "stats/stats_hold.py": ("block_bootstrap_ci", "MIN_INDEPENDENT_N"),
     "stats/attribution.py": ("RESIDUAL_ALERT", "divisor_term"),

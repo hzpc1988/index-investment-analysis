@@ -23,10 +23,12 @@
 
 关于「除数项」怎么算：
   §3.5.3 说「指数换股、增发、除权会改除数，让 `cp` 和 `mc` 脱钩，两者差额就是除数项」。
-  形式化：`Δln(cp) = Δln(mc) + Δln(除数项)`
-  而 `mc = PE × E`（E 是从 cp 定义出来的隐含基本面），故
-  `Δln(除数项) = Δln(cp) − Δln(mc)`，且 `Δln(E_账面) − Δln(E_隐含)` 同样给出该项。
-  本模块用第一种（cp 与 mc 直接比），因为它不依赖财务数据，可独立复核。
+  形式化：`Δln(cp) = Δln(mc) + Δln(除数项)`，故 `Δln(除数项) = Δln(cp) − Δln(mc)`。
+  本模块只用这一种算法（cp 与 mc 直接比），不依赖财务数据，可独立复核。
+
+财务口径的唯一约束（方案原文）：**不得引入未来函数**。
+  实现方式：一律按 `reportDate`（`visible_from`）取「当日可见的最新一期」，
+  绝不用 `standardDate` / 报告期判断可见性。
 
 §3.11：本模块**只给点估计，不做显著性检验**。一个 3 季窗口二十几年套不出几个
 不重叠块，检不出东西；表旁标注「样本高度重叠，仅作描述」。
@@ -201,146 +203,6 @@ def attribute_one(
     return out
 
 
-# ---------------------------------------------------------------- 用财务数据做「真值对照」
-
-@dataclass
-class FundamentalCrossCheck:
-    """用真实财务记录复算基本面项，与隐含基本面项对照。
-
-    为什么要做这一步：隐含 E ≡ cp/PE 是**定义出来的**，残差永远为 0（Q32），
-    所以它无法自证。拿 `npatshaoehopc.ttm` 独立算一遍 Δln(E_账面)，
-    与 Δln(E_隐含) 比，就能看出：
-      · 账本增长与隐含增长差多少 → 差额即除数项（§3.5.3）
-    这也是 §3.5.3「成分股净利润十年 +116%，估值 +10%，点位只 +33%」那条结论的来源。
-    """
-
-    suite: str
-    implied: float | None = None
-    book: float | None = None
-    gap: float | None = None
-    period0: dt.date | None = None
-    period1: dt.date | None = None
-    note: str = ""
-    #: 账本不可算的**原因码**（E37）。只写一句「不可算」会把
-    #: 「上游数据缺」和「我们取数取错了」混为一谈，读者无从判断。
-    #:   ok       账本算出
-    #:   no_start 窗口起点早于财务最早可见日 → 窗口没夹好，属流程问题
-    #:   upstream 起点已可见、但该期该字段本身就是空 → 上游数据缺
-    #:   nonpos   两端有一端 ≤ 0（负利润/负净资产），取不了对数
-    reason: str = ""
-
-
-#: 原因码 → 报告里给人看的一句话（报告层直接引用，避免两处措辞不一致）
-REASON_TEXT = {
-    "no_start": "窗口起点早于财务最早可见日（三档 20 季暖机限制）",
-    "upstream": "上游该期该字段本身为空（理杏仁早期 TTM 有空洞，E37）",
-    "nonpos": "端点本期数值 ≤ 0，取不了对数（Q29）",
-}
-
-#: 允许探到的历史深度（自然日）。真实数据里「账本不可算」的根因是
-#: 窗口起点 2005-09 恰好落在 2005Q2 那一期上，而该期在缓存里
-#: **np.ttm / toi.ttm 双缺**（`tetshaoehopc.t` 却正常），只能往前退到
-#: 2004-12-31 那期（三字段齐）。但起点若退得太多，窗口就跑到指数发布前了，
-#: 所以设一个上限：超过它宁可标「不可算」，也不拿 20 年前的窗口硬凑。
-FALLBACK_MAX_DAYS = 730
-
-
-def book_growth_detail(
-    records: Sequence[FinPoint], field_name: str, d0: dt.date, d1: dt.date,
-    *, max_back_days: int = FALLBACK_MAX_DAYS,
-) -> tuple[float | None, dt.date | None, dt.date | None, str]:
-    """同 `book_growth`，但额外返回原因码，并在起点取不到值时**有限回退**。
-
-    为什么需要回退：`visible_as_of(d0)` 取的是「d0 当日可见的最新一期」，
-    这一期是**整期**的（三字段同进同出），本期 `np.ttm` 空不代表上期也空。
-    真实数据实测：d0=2005-09-16 → 该期 2005Q2（np/rev 双缺）；
-    往前一期 2004-12-31 三字段齐。此时正确的做法是退到「最近一期三字段齐」，
-    而不是把整个窗口判成不可算 —— 但**必须记下回退了多少天**，让读者知道
-    这条账本对照的起点与隐含项起点不重合。
-
-    返回四元组末位：ok / no_start / upstream / nonpos（定义见 REASON_TEXT）。
-    """
-    f0 = visible_as_of(records, d0)
-    f1 = visible_as_of(records, d1)
-    if f0 is None or f1 is None:
-        return None, None, None, "no_start"
-
-    def good(rec: FinPoint) -> bool:
-        v = rec.value(field_name)
-        return v is not None and v > 0
-
-    if not good(f0):
-        # 只往前找「更早可见、且该字段有值」的期，绝不往后（往后必是前视）
-        cands = [r for r in records
-                 if r.visible_from <= d0 and good(r)
-                 and (d0 - r.visible_from).days <= max_back_days]
-        if not cands:
-            # 区分「上游本来就空」与「退得不够远/太远」
-            why = "upstream" if f0.value(field_name) is None else "nonpos"
-            return None, f0.period, None, why
-        cands.sort(key=lambda r: (r.visible_from, r.period))
-        f0 = cands[-1]
-
-    v0, v1 = f0.value(field_name), f1.value(field_name)
-    if v0 is None or v1 is None:
-        return None, f0.period, f1.period, "upstream"
-    if v0 <= 0 or v1 <= 0:
-        # 负基数不进对数（Q29：负值净利润照算环比，但取不了对数）
-        return None, f0.period, f1.period, "nonpos"
-    return math.log(v1 / v0), f0.period, f1.period, "ok"
-
-
-def book_growth(records: Sequence[FinPoint], field_name: str,
-                d0: dt.date, d1: dt.date) -> tuple[float | None, dt.date | None, dt.date | None]:
-    """按 `reportDate` 可见性取两端财务值，算 Δln。**唯一合规取法**（Q13）。
-
-    绝不能用 `period` 判断可见性——年报次年 4 月底才披露，用报告期会提前 4 个月。
-    """
-    ln, p0, p1, _reason = book_growth_detail(records, field_name, d0, d1)
-    return ln, p0, p1
-
-
-def cross_check_with_fundamentals(
-    attr: AttributionSet,
-    records: Sequence[FinPoint],
-    *,
-    d0: dt.date, d1: dt.date,
-) -> list[FundamentalCrossCheck]:
-    """把三套归因的隐含基本面项与账本口径并排。
-
-    字段映射（Q9 / Q34，全篇唯一）：
-      PE → np_ttm（归母净利润 TTM）
-      PB → equity（归母净资产，时点）
-      PS → revenue_ttm（营业总收入 TTM）
-    """
-    out: list[FundamentalCrossCheck] = []
-    pairs = (("PE", attr.pe, "np_ttm"),
-             ("PB", attr.pb, "equity"),
-             ("PS", attr.ps, "revenue_ttm"))
-    for name, row, fld in pairs:
-        if row is None or row.dln_fundamental is None:
-            continue
-        book, p0, p1, reason = book_growth_detail(records, fld, d0, d1)
-        cc = FundamentalCrossCheck(suite=name, implied=row.dln_fundamental,
-                                   book=book, period0=p0, period1=p1,
-                                   reason=reason)
-        if book is None:
-            cc.note = f"{name} 账本口径不可算：{REASON_TEXT.get(reason, reason)}"
-        else:
-            cc.gap = cc.implied - book
-            cc.note = (f"{name} 隐含 − 账本 = {cc.gap * 100:+.2f}pct；"
-                       "差额为除数/调样效应的另一种算法（§3.5.3）")
-        out.append(cc)
-    return out
-
-
-def earliest_visible(records: Sequence[FinPoint]) -> dt.date | None:
-    """财务最早可见日 = 最早一条 `visible_from`。窗口起点必须夹到它之后（E37）。"""
-    if not records:
-        return None
-    return min(r.visible_from for r in records)
-
-
 # ---------------------------------------------------------------- 区间内汇总
 
 def window_endpoints(start: dt.date, end: dt.date) -> tuple[dt.date, dt.date]:
@@ -438,27 +300,26 @@ def _average_sets(items: Sequence[AttributionSet], *, zone: str, quarters: int
 
 # ---------------------------------------------------------------- 自检
 #
-# ⚠️ 这里有一个**很容易自我欺骗**的地方，v27 犯了：
+# 这里只保留一条：**恒等式闭合**。
 #
-#   把 `residual = dcp − dm − (dcp − dm)` 拿去自检，结果永远恒等于 0。
-#   统计审计实测：把 PB 故意换成 +400% 的错误值，残差仍精确为 0，
-#   `|ε| > 2%` 的报警**永远不可能触发**。更糟的是 `_average_sets` 取均值后，
-#   单笔 5% 的残差被稀释成 1%，连边界都碰不到。
+# 方案 §3.5 的归因是 `Δln(cp) = Δln(倍数) + Δln(基本面)`，第二项按
+# `E ≡ cp / 倍数` **定义**而来。所以残差恒等于 0 —— 这是数学闭合，
+# 不是经验发现，更不是「模型很准」的证据（Q32）。
 #
-#   之所以如此：第二项是**用第一项定义出来的**（隐含基本面 E ≡ cp/倍数），
-#   闭合是恒等式，不是校验。它只能抓浮点误差，抓不到任何真错。
+# v27～v32 期间我在方案之外自造过一条「隐含 E vs 账本 E」的交叉核对，
+# 拿 `npatshaoehopc.ttm` 独立复算 Δln(E) 去和隐含值比，差了几百个百分点，
+# 然后把它登记成待裁定的疑问项。这是错的：
 #
-# 因此自检拆成两条，各管各的：
+#   · 方案要求的是**按点位归因**，`E ≡ cp/PE` 就是方案本意，它不需要第二个来源背书；
+#   · 方案对财务只有一条硬要求——**不许引入未来函数**，靠锚定 `reportDate`
+#     （`visible_from`）而不是 `standardDate` 就已经满足，代码里一直是这么做的；
+#   · 「隐含 E」与「财报口径 E」本来就**不该相等**：前者是全体成分股按指数权重
+#     折算出的点位等价物，后者是成分股报表口径合计，两者相差调样、权重、口径
+#     等一系列早已在 §3.5.3 用「除数项」单列过的因素。把它当校验项，
+#     等于拿两个定义不同的量互相证伪——必然永远"不通过"，且毫无诊断力。
 #
-#   ① `closure_check()`  —— 恒等式闭合。**只抓浮点与 None 顶替**，并如实说明
-#      它抓不到口径错误。不允许把"残差=0"说成"模型很准"。
-#   ② `consistency_check()` —— **有诊断力的那条**。拿账本财务（np/equity/revenue）
-#      独立复算 Δln(基本面)，与隐含 Δln(基本面) 比。两者之差 = 除数项 + 口径偏差，
-#      量级本该与除数项同阶（十年 −58% 那个量级）。差得离谱就说明字段映射错了、
-#      可见性取错了、或财务数据本身有问题。
-#
-# ②才有校验价值，因为它用的输入与恒等式无关。方案 §3.5.3 那条
-# 「成分股净利润十年 +116%、估值 +10%、点位只 +33%」正是靠这条对照得出的。
+# 故 v33 起：删掉该交叉核对、删掉 40% 报警阈值、删掉对应的疑问项 R5。
+# 归因只保留方案要求的恒等式分解 + 闭合自检（只抓浮点与 None 顶替）。
 
 
 def closure_check(rows: Sequence[AttributionRow]) -> list[str]:
@@ -468,9 +329,6 @@ def closure_check(rows: Sequence[AttributionRow]) -> list[str]:
       · 浮点累积误差（量级 1e-16，正常不会报）
       · 某项被 None 顶替导致的 NaN 传播
       · 有人真的改坏了 `dln_fundamental = dcp − dm` 这个定义式
-
-    **抓不到**：字段映射错、可见性取错、财务数据本身错。
-    那些由 `consistency_check()` 负责。
     """
     alerts: list[str] = []
     for r in rows:
@@ -484,57 +342,20 @@ def closure_check(rows: Sequence[AttributionRow]) -> list[str]:
     return alerts
 
 
-#: ②的报警阈值：隐含与账本的差距超过此值即认为口径可疑。
-#: 为什么放到 40%：除数项本身就是几十个百分点量级（十年 −58%），
-#: 差距在这一量级属正常；超过它就不是除数项能解释的了。
-CONSISTENCY_ALERT = 0.40
-
-
-def consistency_check(checks: Sequence["FundamentalCrossCheck"]
-                      ) -> list[str]:
-    """**有诊断力的自检**：账本口径 vs 隐含口径。
-
-    两者之差 = 除数项 + 口径偏差。判据：
-      · `gap` 为 None  → 账本不可算（财务缺失或负基数），提示而非报警
-      · `|gap| > 40%` → 报警，说明字段映射/可见性/数据有问题
-    """
-    alerts: list[str] = []
-    for c in checks:
-        if c.gap is None:
-            if c.book is None:
-                why = REASON_TEXT.get(getattr(c, "reason", ""), "")
-                alerts.append(
-                    f"[{c.suite}] 账本口径不可算：{why} —— "
-                    f"该格归因仅报隐含值，须标注")
-            continue
-        if abs(c.gap) > CONSISTENCY_ALERT:
-            alerts.append(
-                f"[{c.suite}] 隐含 {c.implied * 100:+.2f}pct 与账本 {c.book * 100:+.2f}pct "
-                f"相差 {c.gap * 100:+.2f}pct，超过 {CONSISTENCY_ALERT * 100:.0f}pct —— "
-                f"字段映射 / 可见性 / 财务数据可疑")
-    return alerts
-
-
-def self_check(rows: Sequence[AttributionRow],
-               checks: Sequence["FundamentalCrossCheck"] | None = None) -> list[str]:
-    """兼容旧调用：闭合检查 + （若给了账本对照）一致性检查。
-
-    新代码请直接调用 `closure_check()` 与 `consistency_check()`，
-    名字上就能看出两者在查什么。
-    """
-    alerts = closure_check(rows)
-    if checks:
-        alerts.extend(consistency_check(checks))
-    return alerts
+def self_check(rows: Sequence[AttributionRow]) -> list[str]:
+    """归因自检入口：恒等式闭合。方案之外不再造第二个校验。"""
+    return closure_check(rows)
 
 
 def closure_note() -> str:
     """Q32 强制标注：残差闭合是数学恒等，不是经验发现。
 
-    同时把 v27 的教训写进报告——**这一行是给读者防欺骗用的**，
-    删掉它会让「残差 0」重新变成一句听起来很厉害但毫无信息量的话。
+    这一行是给读者防欺骗用的，删掉它会让「残差 0」重新变成一句
+    听起来很厉害但毫无信息量的话。
     """
     return ("归因残差 ≈ 0 属**数学闭合**（第二项由点位除以倍数定义而得），"
             "非经验发现，不得作为「模型很准」的证据；"
-            "它只能抓浮点误差，抓不到字段映射或数据错误——"
-            "真正的校验是「隐含基本面 vs 账本基本面」对照列。")
+            "它只能抓浮点误差，抓不到字段映射或数据错误。"
+            "方案本就不要求第二个来源来做交叉校验——"
+            "财务口径只受一条约束：**不得引入未来函数**，"
+            "本工具按 `reportDate` 可见性取数，已满足。")
