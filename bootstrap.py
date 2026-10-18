@@ -99,6 +99,22 @@ def step_deps(root: pathlib.Path) -> None:
         print("  ⚠️  环境异常，但未必阻塞自检")
 
 
+def step_git_identity(root: pathlib.Path) -> None:
+    """git 身份兜底：新沙箱常缺 user.name/email，会导致 commit 直接失败。
+    只在本仓库内设置（不动全局），已有则跳过。"""
+    print("\n②b git 身份")
+    if not (root / ".git").is_dir():
+        print("  ⚠️  非仓库，跳过")
+        return
+    for key, val in (("user.name", "index-skill"), ("user.email", "index-skill@local")):
+        rc, cur = run(["git", "config", "--local", "--get", key], cwd=root)
+        if rc == 0 and cur.strip():
+            print(f"  ✓ {key} = {cur.strip()}")
+        else:
+            run(["git", "config", "--local", key, val], cwd=root)
+            print(f"  ↪ 已设置 {key} = {val}（仅本仓库）")
+
+
 def step_preflight(root: pathlib.Path) -> int:
     print("\n④ 启动自检")
     p = root / "preflight.py"
@@ -128,6 +144,7 @@ def main():
     root = step_repo(args.pull_only)
     if not args.no_hooks:
         step_hooks(root)
+    step_git_identity(root)
     step_deps(root)
     rc = step_preflight(root)
     step_done(root)

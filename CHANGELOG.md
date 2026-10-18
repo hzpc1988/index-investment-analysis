@@ -1,5 +1,18 @@
 # 变更日志
 
+## v24 · 2026-10-18
+
+bootstrap 补 git 身份兜底（新沙箱缺 user.name/email 会导致 commit 失败）
+
+改动文件：
+- `VERSION`
+- `bootstrap.py`
+- `manifest.json`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v23 · 2026-10-18
 
 新增 README（对齐参照仓库结构：唯一权威源/目录/三道拦截/能力边界/口径纪律）
