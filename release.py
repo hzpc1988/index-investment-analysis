@@ -441,6 +441,20 @@ def main():
     append_changelog(new, note, changed_files())
 
     # ⑦ commit
+    #
+    # ⚠️ `--no-publish` 在这里必须**拒绝提交**（v41 踩过）。
+    #    它的语义是「只验证到构建，不发布」。可是原来的实现只在闸门那一步
+    #    跳过上传，后面照样 commit + push —— 于是出现过「代码说 v41，
+    #    网盘上还是 v40」的分裂：文档内容在仓库里已经变了，网盘那份没变，
+    #    而 README / 方案都声称「网盘是发布的唯一去处」。
+    #    这种分裂比直接报错糟糕得多，因为**两个地方都看起来正常**。
+    if args.no_publish:
+        print("\n── ⑦ 提交 ──")
+        print("  ⛔ --no-publish 已指定：本次只做了构建验证，**不提交、不推送**。")
+        print("     理由：提交即代表「已发布」，而网盘还没收到这一版，会造成")
+        print("     「仓库是 v{}、网盘还是旧版」的分裂。".format(new))
+        print("     要真正发布，去掉 --no-publish 重跑（可配 --ver 保持版本号）。")
+        return 0
     print("\n── ⑦ 提交 ──")
     for f in changed_files():
         git("add", "--", f)
