@@ -363,12 +363,75 @@ def main():
         print("\n  未配置 origin，仅本地提交。用 gsync.py remote <url> 设置后重试。")
         return 0
     print("\n── ⑧ 推送 ──")
-    r = git("push", "origin", "HEAD")
-    if r.returncode != 0:
-        print("  ✗ 推送失败（远端可能有新提交 → 先 gsync.py pull）")
+    ok, detail = push_to_origin()
+    if not ok:
+        print("  ✗ 推送失败")
+        for ln in detail.strip().splitlines()[-6:]:
+            print("    " + ln)
+        print("  → 上面是 git 的原话。别猜，按它改：")
+        print("     · 'could not read Username' = origin 没带凭证，见下方 push_url()")
+        print("     · 'non-fast-forward' / 'rejected' = 远端确实有新提交，先 pull --rebase")
         return 4
     print(f"  ✓ 已推送 v{new}")
     return 0
+
+
+def push_url() -> str | None:
+    """从 git remote 配置里取带凭证的推送地址。取不到返回 None。
+
+    为什么要这么绕：`origin` 配的是 `https://gitee.com/...`（干净地址，**不带 token**），
+    直接 `git push origin HEAD` 会在没有终端的环境里报
+    `could not read Username for 'https://gitee.com': No such device or address`。
+    而 v34 的 release.py 把这句失败**翻译成了「远端可能有新提交」**——方向完全指错，
+    我照着去 pull，pull 回来什么都没变。
+
+    凭证来源，按优先级：
+      ① 环境变量 GITEE_TOKEN（纯 token，用户名默认 rising-of-the-dragon）
+      ② `~/.gitee_credential`，内容形如 `https://user:TOKEN@gitee.com`（该仓库同门项目的约定）
+    都没有就返回 None，让 git 用自己的缓存（有 credential helper 时也能成）。
+    """
+    import os as _os
+    import pathlib as _pl
+
+    m = re.search(r"gitee\.com[/:]([^/]+)/(.+?)(?:\.git)?$",
+                  _git_out("remote", "get-url", "origin") or "")
+    if not m:
+        return None
+    owner, repo = m.group(1), m.group(2)
+
+    tok = _os.environ.get("GITEE_TOKEN", "").strip()
+    user = "rising-of-the-dragon"
+    if not tok:
+        cred = _pl.Path.home() / ".gitee_credential"
+        if cred.is_file():
+            txt = cred.read_text(encoding="utf-8", errors="replace").strip()
+            cm = re.search(r"https://([^:/@]+):([^@]+)@", txt)
+            if cm:
+                user, tok = cm.group(1), cm.group(2)
+    if not tok:
+        return None
+    return f"https://{user}:{tok}@gitee.com/{owner}/{repo}.git"
+
+
+def _git_out(*args) -> str:
+    r = subprocess.run(["git", *args], cwd=BASE, capture_output=True, text=True)
+    return (r.stdout or "").strip()
+
+
+def push_to_origin() -> tuple[bool, str]:
+    """推送当前 HEAD。带凭证的地址用**一次性 URL**，不改 remote 配置。
+
+    为什么不 `git remote set-url`：那会把 token 写进 `.git/config`，
+    一旦仓库被整目录打包/拷贝，token 就跟着走了。一次性 URL 只在这次进程里出现。
+    """
+    url = push_url()
+    if url:
+        r = subprocess.run(["git", "push", url, "HEAD"], cwd=BASE,
+                           capture_output=True, text=True)
+    else:
+        r = subprocess.run(["git", "push", "origin", "HEAD"], cwd=BASE,
+                           capture_output=True, text=True)
+    return r.returncode == 0, (r.stdout or "") + (r.stderr or "")
 
 
 if __name__ == "__main__":
