@@ -197,6 +197,17 @@ def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
 
 
 def gate_docs(publish: bool, dry_run: bool = False) -> bool:
+    """跑 sync.py 这道闸门，失败时**把真实原因打出来**。
+
+    v33 之前这里是 `subprocess.run(args)` —— sync.py 的输出直通终端，看着没毛病。
+    问题出在调用方：`release.py` 自己又包了一层，真正失败时用户只看到
+    「文档闸门预检未通过，未改动任何文件」这一句，而上面刷过去的几十行里
+    **到底哪条检查红了**，得往上翻屏才找得到。上一版发布时我就是这么被卡住、
+    最后手工绕过闸门提交的——**闸门挡了人却不说为什么，等于逼人绕过闸门**。
+
+    所以改成：既直通输出（照样能看到全过程），又把末尾若干行捕获下来，
+    失败时以「失败原因」为标题重印一遍，并带上退出码。
+    """
     print("\n── ② 文档闸门（检查 → 构建 → 上传 → 核对）──")
     args = [sys.executable, str(BASE / "sync.py")]
     if not publish or dry_run:
@@ -205,7 +216,24 @@ def gate_docs(publish: bool, dry_run: bool = False) -> bool:
             print("  （前置播检：只到构建，不上传）")
         else:
             print("  （--no-publish：只到构建，不上传）")
-    r = subprocess.run(args, cwd=BASE)
+    r = subprocess.run(args, cwd=BASE, capture_output=True, text=True)
+    out = (r.stdout or "") + (r.stderr or "")
+    # 直通：让完整过程照常出现在终端上，不因为要捕获就藏起来
+    if out:
+        print(out, end="" if out.endswith("\n") else "\n")
+    if r.returncode != 0:
+        tail = [ln for ln in out.strip().splitlines() if ln.strip()][-12:]
+        print("\n  ✗ 文档闸门失败，退出码 " + str(r.returncode))
+        print("  ── 失败原因（sync.py 末尾 12 行）──")
+        for ln in tail:
+            print("  " + ln)
+        hint = {
+            1: "检查未通过：看上面 ❌ 那几行，通常是版本漂移或文档与代码不符。",
+            2: "构建失败：HTML 没生成出来，看 build 报错。",
+            3: "上传未成功：多数是票据缺失或过期，需重新 file_upload 拿票据。",
+        }.get(r.returncode)
+        if hint:
+            print("  → " + hint)
     return r.returncode == 0
 
 

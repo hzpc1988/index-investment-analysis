@@ -737,6 +737,12 @@ _TEST_NAMES = [
     "test_scheme_table_covers_universe_fields_without_duplicates",
     "test_ind_table_header_matches_row_width",
     "test_wide_table_has_scroll_affordance",
+    "test_ambiguous_raises_structured_candidates",
+    "test_unique_names_resolve_without_menu",
+    "test_analyze_never_blocks_when_not_a_tty",
+    "test_zhisu_wrapper_exists_and_forwards",
+    "test_agents_md_states_the_no_question_rule",
+    "test_release_gate_prints_why_it_failed",
 ]
 
 
@@ -934,3 +940,134 @@ def test_wide_table_has_scroll_affordance():
     assert "linear-gradient" in css, ".scroll 缺少右侧渐隐提示（读者看不出可以横向滚动）"
     assert ".scroll thead th" in src and "position:sticky" in src, \
         ".scroll thead th 未吸顶，长表滚到底部时列名无从对照"
+
+
+# ---------------------------------------------------------------- 入口层（v34）
+# 这一组测试针对的是「用户怎么开口」，不是统计口径。放在同一个白名单里跑，
+# 是因为它同样是**会被以后的人改坏**的东西：`analyze.py` 里那段「多义就列候选」
+# 的分支，一旦有人图省事删掉，症状是「用户打『沪深』，程序默默跑了沪深300」——
+# 不报错、不显眼，等着出事。所以要钉住。
+
+def test_ambiguous_raises_structured_candidates():
+    """多义必须抛**结构化**异常，而不是一条长字符串（v33 踩过）。
+
+    旧版抛 `ValueError("能匹配到 N 个…请改用完整名称或代码")`，CLI 拿不到候选列表，
+    只能整段打印错误、让用户**重敲整条命令**。用户明确要求「列候选让我选」。
+    这里钉两件事：异常类型对得上；候选里真有 `IndexInfo`，能拿来建菜单。
+    """
+    import index_universe as iu
+
+    uni = iu.get_universe()
+    # 「沪深」的已知歧义：沪深300 / 沪深B股
+    try:
+        uni.resolve("沪深")
+    except iu.AmbiguousIndex as e:
+        assert e.raw == "沪深", e.raw
+        assert len(e.candidates) >= 2, f"候选不足 2 个，无法构成歧义：{e.candidates}"
+        for it in e.candidates:
+            assert hasattr(it, "code") and hasattr(it, "name") and hasattr(it, "area"), it
+        codes = {it.code for it in e.candidates}
+        assert "000300" in codes, f"候选里没有沪深300，菜单会误导人：{codes}"
+    else:
+        raise AssertionError("「沪深」居然能唯一解析——歧义检测失效了")
+
+    # AmbiguousIndex 必须仍是 ValueError，否则历史上 catch ValueError 的地方会漏
+    assert issubclass(iu.AmbiguousIndex, ValueError)
+
+
+def test_unique_names_resolve_without_menu():
+    """三种写法（名称/代码/简称）都必须**唯一**解析，不许弹菜单。
+
+    这是用户最常敲的三下。任何一下变成「歧义」，用户就会觉得工具在刁难他。
+    """
+    import index_universe as iu
+
+    uni = iu.get_universe()
+    for raw in ("沪深300", "000300", "hs300"):
+        hit, how = uni.resolve(raw)            # resolve 返回 (IndexInfo, 命中方式)
+        assert (hit.area, hit.code) == ("cn", "000300"), \
+            f"{raw} 解析成了 {hit.area}/{hit.code}（{how}）"
+
+
+def test_analyze_never_blocks_when_not_a_tty():
+    """非交互环境下遇到歧义，必须**立刻返回**，绝不 `input()`。
+
+    这条最要命：`zhisu 沪深 | tee log`、CI、被别的脚本调用时 stdin 不是 tty。
+    若在那种场合 `input()`，进程会永久挂住，看起来像「卡死」而不是「报错」，
+    排查成本极高。这里用真的子进程 + 关闭 stdin 来验，不信函数返回值。
+    """
+    import subprocess as _sp
+    from pathlib import Path as _P
+
+    base = _P(__file__).resolve().parent.parent
+    r = _sp.run([sys.executable, str(base / "analyze.py"), "沪深"],
+                cwd=str(base), stdin=_sp.DEVNULL,
+                capture_output=True, text=True, timeout=90)
+    assert r.returncode == 2, f"退出码应为 2（歧义），实得 {r.returncode}：{r.stderr[-400:]}"
+    assert "zhisu" in r.stderr, "非交互分支没打印「可直接复制的写法」，用户还得自己查"
+    assert "000300" in r.stderr, "非交互分支的候选里没有沪深300"
+
+
+def test_zhisu_wrapper_exists_and_forwards():
+    """`zhisu` 薄包装必须在 PATH 上，且能转发到 analyze.py。
+
+    用户的要求是「不用敲 python3 run.py」且「任何对话里都有效」。这靠两件事：
+    ① `/usr/local/bin/zhisu` 常驻；② 它只是个转发壳，逻辑全在仓库里。
+    这里查的是 ②：壳里不许出现业务逻辑，否则两份实现迟早走偏。
+    """
+    import os as _os
+    from pathlib import Path as _P
+
+    p = _P("/usr/local/bin/zhisu")
+    if not p.is_file():
+        raise AssertionError("未安装 /usr/local/bin/zhisu——用户就得回去敲 python3")
+    src = p.read_text(encoding="utf-8")
+    assert "analyze.py" in src, "包装壳没有转发到 analyze.py"
+    assert "exec " in src, "包装壳没有用 exec，退出码会被吞掉"
+    assert _os.access(p, _os.X_OK), "zhisu 不可执行"
+
+    # 真跑一次，确认端到端通（合成数据，不联网）
+    import subprocess as _sp
+    r = _sp.run(["zhisu", "hs300", "--synthetic", "--out",
+                 "/tmp/_t_zhisu"],
+                capture_output=True, text=True, timeout=180)
+    assert r.returncode == 0, f"zhisu hs300 跑失败：{(r.stderr or r.stdout)[-400:]}"
+    assert "000300" in (r.stdout + r.stderr), "zhisu 没把 hs300 解析成 000300"
+
+
+def test_agents_md_states_the_no_question_rule():
+    """`AGENTS.md` 必须把「不反问、不教命令」写死在最前面。
+
+    本环境没有自动加载 md 的记忆机制，AGENTS.md 靠人（和 preflight）提醒才被读。
+    既然它已经是唯一的规矩载体，就不能让它哪天被改成一篇含糊的散文。
+    这里只钉最关键的几条关键词，不管文笔。
+    """
+    from pathlib import Path as _P
+
+    base = _P(__file__).resolve().parent.parent
+    txt = (base / "AGENTS.md").read_text(encoding="utf-8")
+    for kw in ("zhisu", "不许反问", "不许要求用户输入", "不要自己替他挑"):
+        assert kw in txt, f"AGENTS.md 缺少关键约定：{kw}"
+    # preflight 必须把这份须知带到每段对话的开场输出里
+    pf = (base / "preflight.py").read_text(encoding="utf-8")
+    assert "AGENTS.md" in pf, "preflight 不再提醒读 AGENTS.md，新对话就看不到规矩了"
+
+
+def test_release_gate_prints_why_it_failed():
+    """发布闸门失败时必须**说出原因**，不能只丢一句「未通过」（v34）。
+
+    v33 发布时我就被这个坑过：`release.py` 只打印「文档闸门预检未通过，
+    未改动任何文件」，真正的 ❌ 行早被刷到屏外，最后只能手工绕过闸门提交。
+    **闸门挡了人却不说为什么，等于逼人绕过闸门。**
+
+    这里不真跑一次失败（太慢且要改文档），改查实现里有没有捕获输出 + 重印原因。
+    """
+    from pathlib import Path as _P
+
+    src = (_P(__file__).resolve().parent.parent / "release.py").read_text(encoding="utf-8")
+    i = src.find("def gate_docs")
+    assert i > 0, "gate_docs 不见了"
+    body = src[i:i + 2400]
+    assert "capture_output=True" in body, "gate_docs 没捕获 sync.py 的输出，拿不到失败原因"
+    assert "失败原因" in body, "gate_docs 失败时没有重印原因"
+    assert "退出码" in body, "gate_docs 失败时没报退出码"

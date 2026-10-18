@@ -1,7 +1,7 @@
 ---
 name: index-investment-analysis
 description: 指数投资分析。输入指数名称或代码，输出估值分位、五档分区持有期统计、点位涨跌归因、相关性与财务分位，生成单文件 HTML 报告。数据源理杏仁开放平台。
-version: 26
+version: 34
 ---
 
 # 指数投资分析技能
@@ -10,18 +10,34 @@ version: 26
 
 ## 快速开始
 
+**最省事的用法**：直接说指数名字。三种写法等价，随便挑：
+
+```bash
+zhisu 沪深300      # 中文全名
+zhisu 000300       # 代码
+zhisu hs300        # 口语简称
+```
+
+`zhisu` 是装在 `/usr/local/bin` 的薄包装，任何目录、任何对话里都能用，**不用记 `python3 run.py`**。
+仓库不在默认位置时，用 `ZHISU_HOME=/path/to/repo zhisu 沪深300` 指过去。
+
+名字不够精确（比如只打「沪深」）时，它在终端里会列候选让你按键选；人不在终端（管道 / CI）时改成打印可直接复制的 `zhisu 000300` 这类写法，**绝不卡住等输入**。
+
 ```bash
 # 零命令开场（新环境：拉仓库 + 装 hooks + 装依赖 + 预检）
 python3 bootstrap.py
 
-# 出报告
+# 底层等价写法（zhisu 内部就是转发给 analyze.py）
 python3 analyze.py 沪深300
 
+# 附加条件直接跟参数
+zhisu 沪深300 --from 2016-01-01
+
 # 无 token 时验证计算链路（报告会强制标注「合成数据」）
-python3 analyze.py 沪深300 --synthetic
+zhisu 沪深300 --synthetic
 
 # 只用已落盘缓存
-python3 analyze.py 沪深300 --offline
+zhisu 沪深300 --offline
 ```
 
 ## 目录（方案 §五 · 6 层架构）
@@ -40,7 +56,9 @@ python3 analyze.py 沪深300 --offline
 | `stats/fundamentals.py` | ⑤ 统计 | 财务分位（季频）+ 环比 |
 | `report.py` | ⑤ 报告 | 单文件 HTML（8 段固定版面）|
 | `run.py` | ⑥ 编排 | 指数名 → 全报告 |
-| `analyze.py` | 入口 | `run.py` 的薄包装（方案 §0.2 定的 CLI 契约）|
+| `analyze.py` | 入口 | `run.py` 的薄包装（方案 §0.2 定的 CLI 契约）+ 多义时列候选 |
+| `index_universe.py` | 入口 | 指数清单（557 条）+ 五级降级解析 |
+| `AGENTS.md` | — | AI 开工须知：用户报名字就直接跑，不反问、不教命令 |
 
 ## 三道拦截
 

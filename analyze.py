@@ -2,17 +2,36 @@
 # -*- coding: utf-8 -*-
 """analyze.py —— 分析入口（唯一 CLI 契约，方案 §0.2）
 
-    python3 analyze.py 沪深300
-    python3 analyze.py 000300 --out reports/
-    python3 analyze.py 沪深300 --synthetic      # 无 token 时验证链路（报告须标注合成）
-    python3 analyze.py 沪深300 --offline        # 只用已落盘缓存
+三种写法都行，**不必记 `python3` 前缀**：
 
-本文件是 `run.py` 的薄包装：参数名与行为完全转发，不重复实现任何逻辑。
-保留它是因为方案 §0.2 把 `python3 analyze.py <指数>` 定为跨对话调用契约，
-换掉这条命令会让所有历史对话里的指令失效。
+    python3 analyze.py 沪深300          # 完整写法
+    ./analyze.py 沪深300                # 直接执行（已 chmod +x，shebang 生效）
+    zhisu 沪深300                       # 装了命令别名后最省事
+
+指数可以给 **名称 / 简称 / 代码**，任一即可：
+    沪深300 / 000300 / hs300 / 沪深三百 → cn/000300
+    上证指数 / 上证综指 / 000001        → cn/000001
+    恒生指数 / HSI / hsi                → hk/HSI
+    标普500 / sp500                     → us/.INX
+
+## 输入有歧义时：列候选让人选，不让人重敲命令
+
+    $ ./analyze.py 沪深
+    「沪深」能匹配到 2 个指数，请选择：
+      1) 沪深300      000300   cn
+      2) 沪深B股      1000008  cn
+      q) 退出
+    请输入序号 [1-2]: 1
+    → 继续按 cn/000300 跑
+
+**为什么要这么做**：v32 遇到多义直接报错退出，用户得把整条命令重打一遍，
+还常常记不住候选里的代码。列成菜单敲个数字，少一步心智负担，也少一次打错的机会。
+
+非交互环境（管道、CI、`| tee log`）**不会卡住等输入**：直接打印候选并以退出码 2 结束，
+提示里给出完整写法，复制即可。
 
 退出码：
-  0 成功 / 1 运行失败 / 2 参数或指数名无法识别
+  0 成功 / 1 运行失败 / 2 参数或指数名无法识别（含歧义未选）
 """
 
 from __future__ import annotations
@@ -24,9 +43,75 @@ import run as _run
 #: 对外暴露的版本标记（由 VERSION 文件决定，非硬编码）
 VERSION = _run._read_version()
 
+#: 交互式选菜单最多列几条。超过这个数，菜单本身就成了负担，
+#: 不如直接告诉用户「换更精确的名字」。
+MAX_CHOICES = 12
+
+
+def _interactive() -> bool:
+    """只有在真人在终端里敲命令时才算交互。
+
+    `python3 analyze.py 沪深 | tee log` 或 CI 里 stdin 不是 tty，
+    此时绝不能 `input()`——那会永久挂住、看起来像卡死。
+    """
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty()
+    except Exception:                      # noqa: BLE001
+        return False
+
+
+def _ask(cands) -> str | None:
+    """列候选让用户选，返回选中的指数代码；用户放弃则返回 None。"""
+    print(f"\n能匹配到 {len(cands)} 个指数，请选择：")
+    for i, it in enumerate(cands[:MAX_CHOICES], 1):
+        print(f"  {i:>2}) {it.name:<14s} {it.code:<10s} {it.area}")
+    print("   q) 退出")
+    top = min(len(cands), MAX_CHOICES)
+    while True:
+        try:
+            ans = input(f"请输入序号 [1-{top}]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return None
+        if ans.lower() in ("q", "quit", "exit", ""):
+            return None
+        if ans.isdigit() and 1 <= int(ans) <= top:
+            return cands[int(ans) - 1].code
+        print("  输入无效，请重试（或 q 退出）。")
+
 
 def main() -> int:
-    return _run.main(sys.argv[1:])
+    """先自己拦一次「多义」，能拦下就给菜单；拦不下再交给 run.main。
+
+    为什么不在 run.main 里做：`run.py` 是编排层，职责是「给什么跑什么」；
+    问人要不要选、怎么问，属于**入口/交互层**的事。
+    v29 曾把展示决策塞进统计层被架构复核判为分层错误，这里不重犯。
+    """
+    argv = sys.argv[1:]
+    # 只处理「第一个非选项参数」——选项（--from 等）原样透传
+    target = next((a for a in argv if not a.startswith("-")), None)
+    if target:
+        try:
+            import index_universe as iu
+            iu.get_universe().resolve(target)
+        except iu.AmbiguousIndex as e:
+            if not _interactive():
+                # 非交互：绝不阻塞。打印候选 + 可直接复制的写法。
+                print(f"❌ {e}", file=sys.stderr)
+                print("\n  可选其一后重跑（把代码换成下面任一）：", file=sys.stderr)
+                for it in e.candidates:
+                    print(f"    zhisu {it.code}      # {it.name}", file=sys.stderr)
+                return 2
+            code = _ask(e.candidates)
+            if code is None:
+                print("已取消。")
+                return 2
+            # 用选中的代码替换原词，其余参数（--from 等）保持不变
+            argv = [code if a == target else a for a in argv]
+        except Exception:                  # noqa: BLE001
+            # 解析失败（含「清单里没有」）交给 run.main 统一报警，这里不抢话语权
+            pass
+    return _run.main(argv)
 
 
 if __name__ == "__main__":

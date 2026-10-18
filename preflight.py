@@ -244,6 +244,15 @@ def summarize(json_mode: bool) -> int:
             print(f"  结论：可跑，{len(warn)} 项需注意")
         else:
             print("  结论：全部就绪")
+        # 这段「开工须知」是刻意留在这里的，不是装饰。
+        # 本环境没有「自动加载 AGENTS.md」的记忆机制，任何一段新对话都不会自己
+        # 去读仓库根的那份须知。preflight 是每段对话开工必跑的一步，把这几行挂在
+        # 它的输出末尾，是让「用户只报指数名就能跑」这条规矩被看见的唯一硬手段。
+        print("=" * 64)
+        print("  开工须知（详见仓库根 AGENTS.md）")
+        print("    · 用户只报指数名/代码/简称，就是在让你跑；直接 `zhisu <原话>`")
+        print("    · 不要反问用哪条命令，不要教用户敲 python3，不要替他猜歧义")
+        print("    · 多义时 `zhisu` 会自己列候选；人不在终端则打印可复制写法")
 
     return 1 if hard else (2 if warn else 0)
 

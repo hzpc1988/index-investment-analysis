@@ -203,6 +203,21 @@ SPOKEN_ALIASES: dict[str, str] = {
 }
 
 
+class AmbiguousIndex(ValueError):
+    """「能匹配到多个，需要人来选」。
+
+    为什么要单独一个异常类：v32 之前遇到多义就抛一条长字符串，CLI 只能整段打印
+    「能匹配到 N 个…请改用完整名称或代码」，然后让用户**重敲整条命令**。
+    用户明确要求「列候选让我选，别让我重敲」。要做到这点，CLI 必须能拿到
+    **结构化的候选列表**，而不是从错误消息里正则抠。故这里把候选挂到异常上。
+    """
+
+    def __init__(self, msg: str, raw: str, cands: list["IndexInfo"]):
+        super().__init__(msg)
+        self.raw = raw
+        self.candidates = cands
+
+
 class Universe:
     """清单的内存索引。`resolve()` 是唯一对外入口。"""
 
@@ -267,11 +282,11 @@ class Universe:
         exact = [it for it in uniq.values() if normalize(it.name) == normalize(raw)]
         if len(exact) == 1:
             return exact[0], how
-        lines = "\n".join(f"    · {it.name}（{it.code}，{it.area}）" for it in
-                          sorted(uniq.values(), key=lambda x: x.code)[:12])
-        raise ValueError(
+        ordered = sorted(uniq.values(), key=lambda x: (x.area, x.code))[:12]
+        lines = "\n".join(f"    · {it.name}（{it.code}，{it.area}）" for it in ordered)
+        raise AmbiguousIndex(
             f"「{raw}」能匹配到 {len(uniq)} 个指数，无法确定是哪一个：\n{lines}\n"
-            f"  请改用完整名称或代码。")
+            f"  请改用完整名称或代码。", raw, ordered)
 
     def _not_found_msg(self, raw: str) -> str:
         hint = "、".join(it.name for it in self.items[:8])
