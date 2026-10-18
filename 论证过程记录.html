@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v36</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v37</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -80,7 +80,7 @@ li{margin:5px 0}
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 36</strong>（2026-10-18）</p>
+<strong>版本 37</strong>（2026-10-18）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -466,6 +466,12 @@ li{margin:5px 0}
 <td>v36: release.py 推送改用一次性带凭证 URL（不再误报『远端有新提交』）/ 失败时打印 git 原话</td>
 <td></td>
 </tr>
+<tr>
+<td><strong>37</strong></td>
+<td>—</td>
+<td>敲一个词就跑：shell 钩子接管 command_not_found，去掉 zhisu 前缀；stats/calendar.py 改名 tradingcal 根治 stdlib 遮蔽</td>
+<td></td>
+</tr>
 </tbody>
 </table>
 <hr />
@@ -709,7 +715,7 @@ li{margin:5px 0}
 <p><strong>待裁</strong>：是否把分档写进方案 §3.10 成为正式判据。</p>
 <h3 id="r4newey-west">R4｜Newey-West 滞后阶：方案说「按持有期」，实现「按频率」</h3>
 <p><strong>方案原文</strong>（§3.9）：滞后阶 = 该频率下的一次<strong>持有期</strong>长度。
-<strong>实现</strong>（<code>stats/calendar.py</code> 的 <code>NW_LAGS</code>）：日 252 / 周 52 / 月 12 / 季 1 —— 即一律按「1 年」冻结。</p>
+<strong>实现</strong>（<code>stats/tradingcal.py</code> 的 <code>NW_LAGS</code>）：日 252 / 周 52 / 月 12 / 季 1 —— 即一律按「1 年」冻结。</p>
 <p><strong>差异后果</strong>：读者关心 3 年持有期的自相关时，这个区间按 1 年算，会偏窄。
 <strong>为什么这么实现</strong>：相关性段（§3.9）原本就不区分用户选的 N，是一张"频率 × 倍数"的通用表；
 若要按 N 走，得为每个 N 各算一套，表会膨胀 12 倍，与"段7 是一张概览表"的定位冲突。</p>

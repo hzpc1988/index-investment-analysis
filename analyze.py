@@ -98,9 +98,9 @@ def main() -> int:
             if not _interactive():
                 # 非交互：绝不阻塞。打印候选 + 可直接复制的写法。
                 print(f"❌ {e}", file=sys.stderr)
-                print("\n  可选其一后重跑（把代码换成下面任一）：", file=sys.stderr)
+                print("\n  可选其一后重跑（把第一个词换成下面任一）：", file=sys.stderr)
                 for it in e.candidates:
-                    print(f"    zhisu {it.code}      # {it.name}", file=sys.stderr)
+                    print(f"    {it.code}      # {it.name}", file=sys.stderr)
                 return 2
             code = _ask(e.candidates)
             if code is None:

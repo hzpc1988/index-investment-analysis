@@ -335,7 +335,7 @@ def test_holding_steps_uses_trading_days():
     实测：低区 1 季有效 N 从 24 掉到 18。
     """
     import datetime as dt
-    from stats.calendar import TradingCalendar
+    from stats.tradingcal import TradingCalendar
     from stats.stats_hold import Trade, implicit_holding_steps
 
     # 构造一个只有工作日的交易日历（一年约 250 个交易日）
@@ -700,6 +700,38 @@ def test_no_lookahead_financial_visibility():
     assert visible_as_of(recs, dt.date(2005, 1, 1)) is None
 
 
+def test_no_module_shadows_stdlib():
+    """`stats/` 里**不许**出现与 stdlib 同名的模块（v37 实测踩过）。
+
+    原来有个 `stats/calendar.py`。看着人畜无害，实际两种跑法结果天差地别：
+
+      · `python3 -m stats.test_stats` —— 全绿
+      · `python3 stats/test_stats.py` —— 12 个测试莫名失败，报
+        `AttributeError: module 'calendar' has no attribute 'day_abbr'`
+
+    原因：后一种跑法把 `stats/` 放进 `sys.path[0]`，于是任何 `import calendar`
+    （包括 pandas 内部的、`_strptime` 内部的）都导到我们那个文件，
+    stdlib 被自己的模块顶掉了。错误栈全在 pandas 里，看着像 pandas 坏了。
+
+    这条测试扫一遍模块名，跟 stdlib 撞名就失败——防止再有人图省事叫个 `json.py`、
+    `types.py`、`queue.py`，把这类「换个方式跑就炸」的雷埋回来。
+    """
+    import sys as _sys
+    from pathlib import Path as _P
+
+    base = _P(__file__).resolve().parent.parent
+    stdlib = _sys.stdlib_module_names          # 3.10+，含全部标准库顶层名
+    stdlib = set(stdlib) | set(getattr(_sys, "builtin_module_names", ()))
+    for d in (base, base / "stats"):
+        for f in d.glob("*.py"):
+            stem = f.stem
+            if stem.startswith("_") or stem in ("__init__", "conftest"):
+                continue
+            assert stem not in stdlib, (
+                f"{f.relative_to(base)} 与标准库模块 `{stem}` 同名，"
+                f"会把 stdlib 顶掉（只在某些跑法下爆炸，极难查）")
+
+
 _TEST_NAMES = [
     "test_official_example",
     "test_official_11_point_exact",
@@ -745,6 +777,9 @@ _TEST_NAMES = [
     "test_pinyin_alias_never_maps_to_two",
     "test_agents_md_states_the_no_question_rule",
     "test_release_gate_prints_why_it_failed",
+    "test_shellhook_takes_over_only_index_words",
+    "test_install_shell_is_idempotent",
+    "test_no_module_shadows_stdlib",
 ]
 
 
@@ -826,9 +861,6 @@ def run_all(verbose: bool = True):
     return passed, failed
 
 
-if __name__ == "__main__":
-    p, f = run_all()
-    sys.exit(0 if not f else 1)
 
 
 
@@ -1006,8 +1038,9 @@ def test_analyze_never_blocks_when_not_a_tty():
                 cwd=str(base), stdin=_sp.DEVNULL,
                 capture_output=True, text=True, timeout=90)
     assert r.returncode == 2, f"退出码应为 2（歧义），实得 {r.returncode}：{r.stderr[-400:]}"
-    assert "zhisu" in r.stderr, "非交互分支没打印「可直接复制的写法」，用户还得自己查"
     assert "000300" in r.stderr, "非交互分支的候选里没有沪深300"
+    # 用户明确说过「不想输入 zhisu 这 5 个字母」，候选提示里也不许再教他敲 zhisu
+    assert "zhisu" not in r.stderr, f"候选提示里还在教人敲 zhisu：{r.stderr[-300:]}"
 
 
 def test_zhisu_wrapper_exists_and_forwards():
@@ -1111,6 +1144,10 @@ def test_agents_md_states_the_no_question_rule():
     txt = (base / "AGENTS.md").read_text(encoding="utf-8")
     for kw in ("zhisu", "不许反问", "不许要求用户输入", "不要自己替他挑"):
         assert kw in txt, f"AGENTS.md 缺少关键约定：{kw}"
+    # 口径必须是「直接敲指数词」，不能又把 zhisu 当成给用户的命令名（v37）
+    assert "没有命令名" in txt, "AGENTS.md 没写清「没有命令名」，AI 又会去教用户敲 zhisu"
+    assert "绝不能抢掉真命令" in txt or "绝不抢真命令" in txt, \
+        "AGENTS.md 没把「不抢真命令」写成红线"
     # preflight 必须把这份须知带到每段对话的开场输出里
     pf = (base / "preflight.py").read_text(encoding="utf-8")
     assert "AGENTS.md" in pf, "preflight 不再提醒读 AGENTS.md，新对话就看不到规矩了"
@@ -1134,3 +1171,78 @@ def test_release_gate_prints_why_it_failed():
     assert "capture_output=True" in body, "gate_docs 没捕获 sync.py 的输出，拿不到失败原因"
     assert "失败原因" in body, "gate_docs 失败时没有重印原因"
     assert "退出码" in body, "gate_docs 失败时没报退出码"
+
+
+# ─────────────────────────────────────────────────────────────
+# 「敲一个词就跑」——shell 钩子（v37）
+#
+# 用户原话：“我不想输入 zhisu 这 5 个字母。”
+# 做法：挂在 shell 的 command_not_found_handler / command_not_found_handle 上。
+# 这两条测试要钉的**不是功能是否灵**，而是**红线**：
+#   ① 绝不接管真命令之外的东西（只有「找不到的命令」才会进来，还得像指数才接）；
+#   ② 绝不猜（不认识的词必须返回 127，保持原生 `command not found` 语义）。
+# ─────────────────────────────────────────────────────────────
+def test_shellhook_takes_over_only_index_words():
+    """`_shellhook.py` 只对**真指数词**放行，其余一律 127。"""
+    import subprocess as _sp
+    import sys as _sys
+    from pathlib import Path as _P
+
+    base = _P(__file__).resolve().parent.parent
+    hook = base / "_shellhook.py"
+    assert hook.is_file(), "仓库根缺 _shellhook.py，敲指数词就不会直接跑了"
+
+    def run(word: str, *rest: str) -> int:
+        r = _sp.run([_sys.executable, str(hook), word, *rest],
+                    cwd=str(base), capture_output=True, text=True, timeout=90)
+        return r.returncode
+
+    # 真指数词：转发给 analyze.py。加 --help，让它打印用法就退出，不真跑数据。
+    assert run("上证50", "--help") == 0, "「上证50」没被接管，用户还得自己敲 zhisu"
+    assert run("000016", "--help") == 0, "代码写法没被接管"
+    assert run("hs300", "--help") == 0, "拼音简称没被接管"
+
+    # 不是指数词：必须 127 —— 保持原生 `command not found` 语义。
+    #   `gti status` 是 git 打错，要是被拿去「分析 gti」就荒唐了。
+    assert run("gti", "status") == 127, "打错的命令被接管了，等于瞎猜"
+    assert run("notanindex") == 127, "不认识的词被接管了"
+    assert run("ll") == 127, "常见别名被接管了"
+    # 带路径的（用户明确指某个文件）不接管
+    assert run("./report.py") == 127, "带路径的参数被接管了"
+    # 没有参数
+    assert run("") == 127
+
+
+def test_install_shell_is_idempotent():
+    """`install_shell.py` 对 rc 文件必须**幂等**：跑 N 遍只有一段。
+
+    为什么钉这个：rc 文件是用户自己的地盘，重复追加会越积越长，
+    哪天用户打开一看满屏是我们的注释，第一反应是「这什么流氓软件」。
+    这里用真文件（临时目录里造一对假 rc）验证，不去动用户真的 ~/.zshrc。
+    """
+    import subprocess as _sp
+    import sys as _sys
+    import tempfile
+    from pathlib import Path as _P
+
+    base = _P(__file__).resolve().parent.parent
+    with tempfile.TemporaryDirectory() as td:
+        home = _P(td)
+        # 预置一段用户自己的内容，验证不会被弄丢
+        (home / ".zshrc").write_text("# 我的配置\nexport FOO=1\n", encoding="utf-8")
+        env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
+        for _ in range(3):
+            _sp.run([_sys.executable, str(base / "install_shell.py")],
+                    cwd=str(base), env=env, capture_output=True, text=True, timeout=90)
+        txt = (home / ".zshrc").read_text(encoding="utf-8")
+        assert txt.count("# >>> 指数投资分析") == 1, f"跑了 3 遍，rc 里出现了多段：\n{txt}"
+        assert "export FOO=1" in txt, "把用户原有配置弄丢了"
+        assert "shellhook.rc" in txt, "没有挂上钩子"
+        # 刻意不把仓库目录塞进 PATH：那会让 report.py / run.py 变成「命令」抢名字
+        assert "PATH:$ZHISU_HOME" not in txt and "path=(" not in txt, \
+            "rc 里又把仓库目录塞进 PATH 了，内部模块会变成命令、抢掉真命令"
+
+
+if __name__ == "__main__":
+    p, f = run_all()
+    sys.exit(0 if not f else 1)

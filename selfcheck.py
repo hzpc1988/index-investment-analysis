@@ -162,7 +162,7 @@ ARCH_REQUIRED = {
     "index_universe.py": "③′ 指数清单：名称/简称/代码 → (area, code)",
     "precompute.py": "④ 预计算层：全量落 Parquet + 断点续传",
     "stats/percentile.py": "⑤ 统计层：扩张窗口分位（官方 INC 公式）",
-    "stats/calendar.py": "⑤ 统计层：分市场交易日历 + 自然月对齐",
+    "stats/tradingcal.py": "⑤ 统计层：分市场交易日历 + 自然月对齐",
     "stats/stats_hold.py": "⑤ 统计层：持有期统计（含有效样本 N、block bootstrap）",
     "stats/attribution.py": "⑤ 统计层：归因（P 用 cp）+ 除数项单列 + 残差自检",
     "stats/correlation.py": "⑤ 统计层：(3-5) 点位 vs PE/PB/PS 四频率相关性",
@@ -182,7 +182,7 @@ ARCH_ANCHORS = {
     "stats/attribution.py": ("RESIDUAL_ALERT", "divisor_term"),
     "stats/correlation.py": ("newey_west_se",),
     "stats/fundamentals.py": ("WARMUP_QUARTERS",),
-    "stats/calendar.py": ("add_months", "TradingCalendar"),
+    "stats/tradingcal.py": ("add_months", "TradingCalendar"),
 }
 
 

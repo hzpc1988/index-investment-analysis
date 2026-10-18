@@ -22,7 +22,28 @@
 
 from __future__ import annotations
 
-import calendar as _cal
+# 说明：本模块原名 `stats/calendar.py`，与 stdlib 的 `calendar` 同名。
+#   那是真出过事的：`python3 stats/test_stats.py` 会把 stats/ 放进 sys.path[0]，
+#   于是 `import calendar` 导到的是本模块（自己导自己），stdlib 被顶掉。
+#   pandas / _strptime 一初始化就崩：
+#       AttributeError: module 'calendar' has no attribute 'day_abbr'
+#   更阴的是错误出现在**别人的栈**里（pandas 内部），看着像 pandas 坏了。
+#   v37 起改名 `tradingcal`，根治；下面的兜底写法保留，防有人再改回同名文件。
+import sys as _sys
+_cal = _sys.modules.get("calendar")
+if _cal is None or not hasattr(_cal, "monthrange"):
+    import importlib.util as _ilu
+    import os as _os
+    import sysconfig as _sc
+
+    _spec = _ilu.find_spec("calendar")
+    _loc = getattr(_spec, "submodule_search_locations", None)
+    _path = next((x for x in (_loc or []) if x), None)
+    if _path is None or _os.path.dirname(_path) == _os.path.dirname(_os.path.abspath(__file__)):
+        _path = _sc.get_paths()["stdlib"]      # 找到的是我们自己 → 直接定位 stdlib
+    _spec = _ilu.spec_from_file_location("_stdlib_calendar", _os.path.join(_path, "calendar.py"))
+    _cal = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_cal)             # type: ignore[union-attr]
 import datetime as dt
 from dataclasses import dataclass
 from typing import Iterable, Sequence

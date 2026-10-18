@@ -32,7 +32,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Mapping, Sequence
 
-from stats.calendar import FREQUENCIES, FREQ_DAILY, NW_LAGS, resample_last
+from stats.tradingcal import FREQUENCIES, FREQ_DAILY, NW_LAGS, resample_last
 
 #: §3.9：三个倍数 × 两个口径
 MULTIPLES = ("PE", "PB", "PS")

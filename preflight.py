@@ -60,6 +60,22 @@ def local_version() -> int | None:
 
 
 # ---------- A ----------
+def _hook_installed() -> bool:
+    """`~/.zshrc` / `~/.bashrc` 里有没有源入本仓库的 shellhook.rc。
+
+    只查文件里有没有那一行，不真起 shell 去验——预检要快，
+    而起 shell 验会互相污染环境变量。真验证在回归测试里做。
+    """
+    for name in (".zshrc", ".bashrc"):
+        f = pathlib.Path.home() / name
+        try:
+            if "shellhook.rc" in f.read_text(encoding="utf-8"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def check_alignment():
     lv = local_version()
     if lv is None:
@@ -188,7 +204,7 @@ def check_token():
 #: 方案 §五 要求的全部模块（缺一个就报出来，不自欺）
 REQUIRED_MODULES = (
     "config.py", "contracts.py", "data_source.py", "precompute.py",
-    "stats/percentile.py", "stats/calendar.py", "stats/stats_hold.py",
+    "stats/percentile.py", "stats/tradingcal.py", "stats/stats_hold.py",
     "stats/attribution.py", "stats/correlation.py", "stats/fundamentals.py",
     "report.py", "run.py", "analyze.py", "SKILL.md",
 )
@@ -248,11 +264,18 @@ def summarize(json_mode: bool) -> int:
         # 本环境没有「自动加载 AGENTS.md」的记忆机制，任何一段新对话都不会自己
         # 去读仓库根的那份须知。preflight 是每段对话开工必跑的一步，把这几行挂在
         # 它的输出末尾，是让「用户只报指数名就能跑」这条规矩被看见的唯一硬手段。
+        # 钩子没挂上时，用户敲裸指数词会得到「command not found」——
+        # 从用户视角就是「功能坏了」。这里当场提醒，而不是等他撞墙再查。
+        if not _hook_installed():
+            warn.append("shell 钩子未安装：敲裸指数词会报 command not found")
+            print("  ⚠️  「敲指数词直接跑」没生效（~/.zshrc 里没有源入段）")
+            print("      先跑一次：python3 install_shell.py")
         print("=" * 64)
         print("  开工须知（详见仓库根 AGENTS.md）")
-        print("    · 用户只报指数名/代码/简称，就是在让你跑；直接 `zhisu <原话>`")
-        print("    · 不要反问用哪条命令，不要教用户敲 python3，不要替他猜歧义")
-        print("    · 多义时 `zhisu` 会自己列候选；人不在终端则打印可复制写法")
+        print("    · 用户只报指数名/代码/简称，就是在让你跑；直接敲那个词本身")
+        print("      （敲 `沪深300`，不是 `zhisu 沪深300`，也不是 `python3 run.py 沪深300`）")
+        print("    · 不要反问用哪条命令，不要教用户敲命令，不要替他猜歧义")
+        print("    · 多义时会自己列候选；人不在终端则打印可直接复制的代码")
 
     return 1 if hard else (2 if warn else 0)
 

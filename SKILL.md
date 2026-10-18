@@ -10,36 +10,43 @@ version: 34
 
 ## 快速开始
 
-**最省事的用法**：直接说指数名字。三种写法等价，随便挑：
+**就这么敲，没有命令名**——直接打指数词本身：
 
 ```bash
-zhisu 沪深300      # 中文全名
-zhisu 000300       # 代码
-zhisu hs300        # 口语简称
+沪深300        # 中文全名
+000300         # 代码
+hs300          # 口语简称
 ```
 
-`zhisu` 是**仓库自带**的可执行文件（仓库根目录），不需要安装；仓库目录已在 `PATH` 里，
-任何目录、任何对话里都能直接敲，**不用记 `python3 run.py`**。
-换新机器 clone 完就能用，不必再装一遍。
+三种写法等价，随便挑。不用 `python3 run.py`，也不用 `zhisu` 前缀——
+那不是给用户记的东西。
 
-名字不够精确（比如只打「沪深」）时，它在终端里会列候选让你按键选；人不在终端（管道 / CI）时改成打印可直接复制的 `zhisu 000300` 这类写法，**绝不卡住等输入**。
+机制：仓库的 `shellhook.rc` 挂在 shell 的 `command_not_found_handler`（zsh）/
+`command_not_found_handle`（bash）上，**只在命令找不到时**才被调用，所以
+`ls` `git` `cd` 这些真命令永远不会被抢。不是指数词就照原样报 `command not found`
+（`gti status` 打错仍照常报错），**绝不猜**。
+
+名字不够精确（比如只打「沪深」）时，终端里会列候选让你按键选；人不在终端（管道 / CI）时
+改成打印可直接复制的 `000300` 这类写法，**绝不卡住等输入**。
 
 ```bash
 # 零命令开场（新环境：拉仓库 + 装 hooks + 装依赖 + 预检）
 python3 bootstrap.py
 
-# 底层等价写法（zhisu 内部就是转发给 analyze.py）
+# 让「敲指数词直接跑」生效（幂等，只往 rc 写一段带标记的 source；只跑一次）
+python3 install_shell.py
+
+# 底层等价写法
 python3 analyze.py 沪深300
 
 # 附加条件直接跟参数
-zhisu 沪深300 --from 2016-01-01
-
-# 无 token 时验证计算链路（报告会强制标注「合成数据」）
-zhisu 沪深300 --synthetic
-
-# 只用已落盘缓存
-zhisu 沪深300 --offline
+沪深300 --from 2016-01-01
+沪深300 --synthetic      # 无 token 时验证计算链路，报告强制标注「合成数据」
+沪深300 --offline        # 只用已落盘缓存
 ```
+
+> shell 配置没加载的场合（自动化脚本、cron），用备用写法 `zhisu 沪深300`——
+> 仓库根目录自带的可执行文件，`/usr/local/bin` 里只有指向它的软链，不是安装。
 
 ## 目录（方案 §五 · 6 层架构）
 
@@ -50,7 +57,7 @@ zhisu 沪深300 --offline
 | `data_source.py` | ③ 数据 | 令牌桶 + 10 年分片 + 429 退避 + 401 降级 + cn/hk/us 路由 |
 | `precompute.py` | ④ 预计算 | Parquet 分区 + 断点续传 + 557 全覆盖校验 + 脱敏归档 |
 | `stats/percentile.py` | ⑤ 统计 | 扩张窗口分位（官方 INC 公式）+ 五档 + 买入区间 |
-| `stats/calendar.py` | ⑤ 统计 | 分市场日历 + 自然月对齐（持有期） |
+| `stats/tradingcal.py` | ⑤ 统计 | 分市场日历 + 自然月对齐（持有期） |
 | `stats/stats_hold.py` | ⑤ 统计 | 持有期统计 + 有效样本 N + block bootstrap |
 | `stats/attribution.py` | ⑤ 统计 | 归因（P 用 `cp`）+ 除数项单列 + 残差自检 |
 | `stats/correlation.py` | ⑤ 统计 | (3-5) 四频率相关性 + Newey-West |
@@ -59,7 +66,9 @@ zhisu 沪深300 --offline
 | `run.py` | ⑥ 编排 | 指数名 → 全报告 |
 | `analyze.py` | 入口 | `run.py` 的薄包装（方案 §0.2 定的 CLI 契约）+ 多义时列候选 |
 | `index_universe.py` | 入口 | 指数清单（557 条）+ 五级降级解析 |
-| `zhisu` | 入口 | 仓库自带可执行入口，exec 转发到 analyze.py（无需安装）|
+| `zhisu` | 入口 | 备用入口（exec 转发到 analyze.py）；首选是直接敲指数词 |
+| `shellhook.rc` | 入口 | 挂到 shell 的 command_not_found 钩子，实现「敲指数词直接跑」|
+| `install_shell.py` | 入口 | 幂等写入 ~/.zshrc / ~/.bashrc 的 source 段 |
 | `AGENTS.md` | — | AI 开工须知：用户报名字就直接跑，不反问、不教命令 |
 
 ## 三道拦截

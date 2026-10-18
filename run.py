@@ -14,7 +14,7 @@
     取财务                   data_source.fetch_fs
     取元数据/跟踪基金         data_source.fetch_index_meta / fetch_tracking_funds
     算分位（PE/PB/PS 各一遍） stats.percentile.expanding_percentiles
-    建日历                   stats.calendar.TradingCalendar
+    建日历                   stats.tradingcal.TradingCalendar
     3-(1) 五档×12期           stats.stats_hold.collect_trades + summarize_matrix
     3-(3) 区间±1pct          同上，加 mask
     3-(2)(4) 归因             stats.attribution.summarize_attribution
@@ -49,7 +49,7 @@ from stats import correlation as corr_mod
 from stats import fundamentals as fund_mod
 from stats import percentile as pct_mod
 from stats import stats_hold
-from stats.calendar import TradingCalendar
+from stats.tradingcal import TradingCalendar
 
 # ---------------------------------------------------------------- 指数名 → 代码
 

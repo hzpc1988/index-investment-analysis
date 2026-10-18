@@ -42,7 +42,7 @@ import random
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Sequence
 
-from stats.calendar import TradingCalendar, effective_independent_n
+from stats.tradingcal import TradingCalendar, effective_independent_n
 from stats.percentile import mean, median, stdev
 
 #: §3.13：输出指标严格 5 项，不增不减（Q16「任何超出用户清单的指标必须删除或单列」）

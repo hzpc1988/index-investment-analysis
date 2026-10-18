@@ -1,3 +1,53 @@
+## v37 —— 敲一个词就跑（去掉 zhisu 前缀）
+
+**用户原话**：「我不想输入 zhisu 这 5 个字母。」
+
+### 1. 入口：直接敲指数词本身
+
+```bash
+沪深300        # 中文全名
+000300         # 代码
+hs300          # 口语简称
+```
+
+没有命令名。挂了 shell 钩子：
+
+- `shellhook.rc` 同时服务 zsh / bash（用 `$ZSH_VERSION` 分支），挂在
+  `command_not_found_handler` / `command_not_found_handle` 上；
+- `_shellhook.py` 只做一件事：问「这个词像不像指数」，像就 `exec` 到 `analyze.py`，
+  不像就返回 127，保持原生 `command not found`；
+- `install_shell.py` 幂等写入 `~/.zshrc` / `~/.bashrc`（带 `MARK`/`END` 标记段，
+  跑 N 遍只有一段，且不碰用户原有内容）。
+
+**两条红线（有测试钉死）**：
+
+1. **绝不抢真命令。** 钩子只在命令找不到时才被调用，`ls` `git` `cd` 永远不经过。
+   曾考虑过「拦截所有输入再判断」，那必然抢命令，弃用。
+2. **绝不猜。** 不是指数词就 127，`gti status` 照常报错。
+
+### 2. 撤掉 PATH 注入（会抢命令）
+
+v34 的 rc 段里有 `path=("$ZHISU_HOME" $path)`，那会把 `run.py` / `analyze.py` /
+`precompute.py` / `report.py` 全变成终端命令，敲 `report` 可能撞上本仓库的文件。
+已删除，`zhisu` 备用写法改走软链。
+
+### 3. `stats/calendar.py` → `stats/tradingcal.py`（根治 stdlib 遮蔽）
+
+自建模块与 stdlib 同名，`python3 stats/test_stats.py` 时 `stats/` 进 `sys.path[0]`，
+于是 pandas / `_strptime` 内部的 `import calendar` 全被顶成本模块，崩在
+`AttributeError: module 'calendar' has no attribute 'day_abbr'`——错误栈还在 pandas 里，
+看着像 pandas 坏了。而 `python3 -m stats.test_stats` 全绿，极具误导。
+改名根治，并加 `test_no_module_shadows_stdlib` 扫描仓库内所有模块名，禁止再撞名。
+
+### 4. 其他
+
+- 歧义提示里不再出现 `zhisu`，直接给可复制的代码；
+- `preflight.py` 增加「钩子没装上」的提醒（否则用户敲裸词只会看到 command not found）；
+- `AGENTS.md` / `SKILL.md` / `manifest.json` 口径统一为「没有命令名，直接敲指数词」；
+- 回归 44 → 47 项，`python3 stats/test_stats.py` 与 `python3 -m stats.test_stats` 两种入口均 47/47。
+
+---
+
 # 变更日志
 
 ## v35 · 2026-10-18
