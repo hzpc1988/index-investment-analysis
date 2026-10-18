@@ -5,7 +5,7 @@
     "任何代码改动若与方案冲突，改代码，不改方案（改方案属于口径变更，必须升版本 + 更新记录）。"
   ],
   "project": "指数投资分析技能",
-  "version": 31,
+  "version": 32,
   "date": "2026-10-18",
   "source_of_truth": "架构论证方案.md",
   "version_truth": "VERSION（根目录，纯整数一行；release.py 维护）",
@@ -178,6 +178,13 @@
       "ref": "v30 修正 / E41",
       "test": "stats.test_stats.test_version_anchor_preserves_bold_markers",
       "_why": "v30 实测两个坑：① 尾注正则要求「版本」后紧跟 `**`，实际中间有空格，永远匹配不上，尾注版本静静停在旧值；② 放宽后把 `**` 吞进捕获组，回写少一个星号破坏加粗。两点都不会被 selfcheck 的「四方一致」抓到（尾注不在核对范围内），所以必须有独立回归。"
+    },
+    {
+      "id": "I24",
+      "rule": "横向溢出的宽表必须同时有 overflow:auto + 右侧渐隐 + 表头吸顶；数据没丢但读者看不出没丢，等于半个 bug",
+      "ref": "v32 修正 / E42",
+      "test": "stats.test_stats.test_wide_table_has_scroll_affordance",
+      "_why": "v31 用 playwright 量了 18 张表：9 张横向溢出（最宽 1690px vs 容器 1230px，差 460px）。容器本来就有 overflow:auto，数据一个没少，但截图里右边缘就是半截字，读者只会判断「表格坏了」。这是只有真渲染才看得见的问题，纯文本校验（检查 HTML 里有没有那张表、数字对不对）完全抓不到。"
     }
   ],
   "pending": [

@@ -122,8 +122,18 @@ tbody tr:hover{background:#1b222b}
 .zone-中区{background:var(--mid)}.zone-次高区{background:var(--high2)}
 .zone-高区{background:var(--high)}
 .zonechip{display:inline-block;padding:2px 12px;border-radius:20px;font-size:13px;color:#fff}
-.scroll{overflow:auto;max-height:520px;border:1px solid var(--bd);border-radius:8px}
+.scroll{overflow:auto;max-height:520px;border:1px solid var(--bd);border-radius:8px;
+ /* 右侧渐隐：表格比容器宽时，边缘的列看起来是「淡出」而不是「被切断」。
+    18 列的归因表在 1280px 下宽 1690px，溢出 460px，而 overflow:auto
+    **默认没有任何视觉提示**——读者看到「2007(242, 48.9%)」后面断了，
+    会以为数据本身不完整。v31 实测确认溢出表有 9 张，全部靠这条提示。
+    用 background 两层：外层做 18px 渐隐条，内层盖住其余部分。 */
+ background:
+  linear-gradient(to left, var(--bg) 0, transparent 18px) right center/18px 100% no-repeat,
+  linear-gradient(var(--card), var(--card))};
 .scroll table{font-size:12px}
+/* 表头吸顶：纵向滚动到底部时仍知道哪一列是什么 */
+.scroll thead th{position:sticky;top:0;z-index:2;background:var(--card2)}
 .scroll th,.scroll td{padding:5px 8px}
 details{border:1px solid var(--bd);border-radius:8px;padding:10px 14px;
  background:var(--card2);margin:12px 0}

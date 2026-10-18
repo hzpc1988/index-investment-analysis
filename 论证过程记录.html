@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v31</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v32</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -80,7 +80,7 @@ li{margin:5px 0}
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 31</strong>（2026-10-18）</p>
+<strong>版本 32</strong>（2026-10-18）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -515,6 +515,12 @@ li{margin:5px 0}
 <td><strong>版本锚点正则「命中」和「写对」是两件事</strong>。v30 发布时 release.py 连报 3 条「版本锚点未命中」：方案首行/尾注、记录首行全部脱靶。真因：尾注实际是 <code>*版本 **30**（…）</code>，「版本」与 <code>**</code> 之间有一个空格，而正则写的是 <code>(\*版本\s*\*\*)</code> 要求紧跟；更隐蔽的是<strong>这类失败不会让发布失败</strong>——只打印一行告警，发布照走，尾注版本号停在旧值，而 selfcheck 的「四方一致」只核对 VERSION / manifest / 方案第 3 行 / 记录版本行，<strong>尾注不在核对范围内</strong>。修的时候还踩了第二个坑：放宽成 <code>[^\d\n]{0,4}</code> 后能命中了，但它把 <code>**</code> 一起吞进第 1 组，回写 <code>*版本 **30**</code> → <code>*版本 30**</code>，加粗被吃掉。现在锚点显式把结尾 <code>**</code> 包进捕获，并加回归 <code>test_version_anchor_preserves_bold_markers</code>（要求：三锚点全命中 + 回写后逐字节等于原文 + <code>**</code> 数量不减少）</td>
 <td>3 个锚点全部脱靶；修复后 35 项回归全绿</td>
 <td><code>stats/test_stats.py</code></td>
+</tr>
+<tr>
+<td><strong>E42</strong></td>
+<td><strong>「数据在不在」和「读者知不知道数据在」是两件事</strong>。v31 用 playwright 把报告真渲染了一遍，量出 18 张表里有 <strong>9 张横向溢出</strong>（归因表 1690px vs 容器 1230px，超 460px）。容器本来就写了 <code>overflow:auto</code>，<strong>一个数字都没少</strong>——但截图右边缘是「2007(242, 48.9%)」后面直接断掉，读者的判断只会是「表格坏了／数据不全」，不会想到「可以往右拖」。修法：右侧 18px 渐隐 + <code>thead th</code> 吸顶（纯 CSS，不引 JS，打印时自动失效）。<strong>这类问题纯文本校验永远抓不到</strong>：检查 HTML 里有没有那张表、数字对不对，全都通过</td>
+<td>溢出 9/18 张，最宽超出 460px</td>
+<td>playwright 实测 1280px 视口</td>
 </tr>
 </tbody>
 </table>

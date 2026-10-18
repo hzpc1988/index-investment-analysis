@@ -795,6 +795,7 @@ _TEST_NAMES = [
     "test_offline_reads_freshly_fetched_cache",
     "test_cross_check_window_start_not_before_first_visible",
     "test_version_anchor_preserves_bold_markers",
+    "test_wide_table_has_scroll_affordance",
 ]
 
 
@@ -879,3 +880,29 @@ def run_all(verbose: bool = True):
 if __name__ == "__main__":
     p, f = run_all()
     sys.exit(0 if not f else 1)
+
+
+def test_wide_table_has_scroll_affordance():
+    """宽表必须有「可以横向滚动」的视觉提示（v31 实测可用性缺陷）。
+
+    实测：1280px 视口下 18 列的归因表宽 1690px，比容器宽 460px。
+    容器虽然写了 `overflow:auto`，但**默认没有任何提示**——读者看到最右边一列
+    半截字（`2007(242, 48.9%)` 后面断了），第一反应是「数据不全」，而不是
+    「我可以往右拖」。数据没丢，但**读者不知道没丢**，等于半个 bug。
+
+    修法要求同时满足三条，缺一条都不算修好：
+      ① 容器保留 `overflow:auto`（能滚）；
+      ② 有右侧渐隐提示（看得出「还有内容」）；
+      ③ `thead th` 吸顶（纵向滚到底时知道列名）。
+    """
+    import re as _re
+    from pathlib import Path as _P
+
+    src = (_P(__file__).resolve().parent.parent / "report.py").read_text(encoding="utf-8")
+    m = _re.search(r"\.scroll\{([^}]*)\}", src)
+    assert m, "找不到 .scroll 样式定义，测试已与实现脱节"
+    css = m.group(1)
+    assert "overflow:auto" in css, ".scroll 丢了 overflow:auto，宽表会被直接截断"
+    assert "linear-gradient" in css, ".scroll 缺少右侧渐隐提示（读者看不出可以横向滚动）"
+    assert ".scroll thead th" in src and "position:sticky" in src, \
+        ".scroll thead th 未吸顶，长表滚到底部时列名无从对照"
