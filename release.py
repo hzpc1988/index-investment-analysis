@@ -126,10 +126,38 @@ def append_changelog(new: int, note: str, files: list[str]) -> None:
 
 
 # ---------- 闸门 ----------
-def gate_selfcheck() -> bool:
+def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
+    """跑 selfcheck。`allow_version_drift=True` 时**只忽略版本不一致那两条**。
+
+    ⚠️ 为什么需要这个开关（v29 实测到的死锁）：
+      原流程是「前置自检 → 版本同步 → 同步后再自检」。但前置自检时
+      VERSION 还是旧值，而 sync_version 之前任何内容改动都已经落盘——
+      只要这次改动了内容文件，前置自检必然报「版本三方不一致」，
+      **release.py 永远迈不过第一步**。等价于自己把自己锁死：
+      只有「改动正好不触发版本检查」时才发布得出去。
+
+      正确性并没有被放宽：版本一致性在 sync_version **之后**还会再检一次
+      （下面第 ⑤ 步），那一次是不带开关的严格模式。所以这里放开，
+      只是把「版本不一致」这一个已知的、马上就要被修掉的中间态放行，
+      其余所有检查（回归、方案结构、架构完整性）一条都不放过。
+    """
     print("── ① 自检 ──")
-    r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")], cwd=BASE)
-    return r.returncode == 0
+    if not allow_version_drift:
+        r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")], cwd=BASE)
+        return r.returncode == 0
+    r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
+                       cwd=BASE, capture_output=True, text=True)
+    out = (r.stdout or "") + (r.stderr or "")
+    bad = [ln for ln in out.splitlines()
+           if ln.strip().startswith("✗") and "版本" not in ln]
+    print("  （预检模式：忽略版本不一致，awaiting 第 ④ 步同步）")
+    for ln in out.splitlines():
+        if ln.strip().startswith(("✓", "✗", "自检")):
+            print(ln if "版本" not in ln else f"  ⋯ 跳过（待同步）：{ln.strip()[2:]}")
+    if bad:
+        print("  ✗ 存在非版本类失败，见上")
+        return False
+    return True
 
 
 def gate_docs(publish: bool, dry_run: bool = False) -> bool:
@@ -214,7 +242,7 @@ def main():
     # 现在的顺序：**所有只读前置检查（自检、闸门）全部通过之后，才动版本号**。
     # 这样任何中途失败都不会留下半成品版本。
     print("\n── ③ 前置检查（只读，不改任何文件）──")
-    if not gate_selfcheck():
+    if not gate_selfcheck(allow_version_drift=True):
         print("\n自检未通过，未改动任何文件。修好后重跑。")
         return 1
     if not gate_docs(publish=False, dry_run=True):

@@ -139,6 +139,35 @@ class AreaRoute:
     def fin_metrics(self) -> tuple[str, ...]:
         return FIN_METRICS if self.has_parent_equity else FIN_METRICS_US
 
+    @property
+    def tracking_fund_extra_fields(self) -> tuple[str, ...]:
+        """跟踪基金**方案要求**、而接口未必给的字段（E38 实测只有 6 个基础字段）。
+
+        字段定义在 `TRACKING_FUND_FIELDS`（唯一一处）；这里只是方便按 route 取用。
+        取数层拿实际返回的键去比对，缺哪个就在报告里明写「接口无此字段」，
+        而不是打一排 `—` 让人误判成取数失败。
+        """
+        return TRACKING_FUND_EXTRA_FIELDS
+
+
+#: §3.14.2 要求报告的基金字段 → 接口里**可能**用的别名（含方案名本身）。
+#: **这是一张表，不许第二处定义**（架构复核意见 E：真值定义分裂）。
+#:   · 取数层拿「实际返回的键」去比对，判哪些字段接口根本没给；
+#:   · 编排层 `_map_funds` 按同一张表的别名顺序取值。
+#: 以前两处各写一份（config 一份、run.py 一份候选名），哪天接口真返回 `aum`，
+#: 报告仍会写「接口无此字段」——结论正确纯属巧合。
+TRACKING_FUND_FIELDS: dict[str, tuple[str, ...]] = {
+    "code": ("stockCode", "code", "fundCode"),
+    "name": ("name", "fundName", "shortName"),
+    "type": ("type", "fundType", "category"),
+    "size": ("size", "aum", "scale", "netAsset"),
+    "fee": ("fee", "manageFee", "totalFee", "feeRate"),
+    "tracking_error": ("trackingError", "tracking_error", "te"),
+    "date": ("date", "latestDate", "dataDate"),
+}
+
+#: 方案要求、实测在开放接口里**不存在**的字段（E38）。从上面那张表派生，不另写一份。
+TRACKING_FUND_EXTRA_FIELDS: tuple[str, ...] = ("size", "fee", "tracking_error", "date")
 
 ROUTES: dict[str, AreaRoute] = {
     "cn": AreaRoute(

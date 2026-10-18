@@ -320,6 +320,8 @@ def run(
     meta: dict[str, Any] = {}
     funds: list[dict[str, Any]] = []
     funds_note = ""
+    funds_missing: list[str] = []
+    funds_fields: list[str] = []
     data_through: dt.date | None = None
     token_status = config.token_status()
 
@@ -375,6 +377,9 @@ def run(
         r4 = ds.fetch_tracking_funds(code)
         if r4.ok:
             funds = _map_funds(r4.data)
+            # E38：如实告诉报告「哪些方案要求的字段接口根本没给」
+            funds_missing = list(r4.missing_fields)
+            funds_fields = list(r4.fields_present)
         else:
             funds_note = r4.reason
 
@@ -410,6 +415,9 @@ def run(
 
     # ---------------- §六 段5 主矩阵
     matrix: dict[tuple[str, int, str], stats_hold.IndicatorBlock] = {}
+    # 各档样本的时间分布：真实数据跑出来才发现高区 99.6% 集中在 2006-2007，
+    # 不披露会让读者把"那个特殊年代的收益"当成"这类估值的普遍规律"。
+    zone_spans: dict[str, dict[str, stats_hold.ZoneTimeSpan]] = {}
     print("⑥ 五档 × 12 期 主表…")
     for m in ("PE", "PB", "PS"):
         seq = pcts.get(m)
@@ -423,6 +431,8 @@ def run(
                 tbz, cal, max_quarters=max_quarters, bootstrap_rounds=bootstrap_rounds)
             for (zone, n), blk in sm.items():
                 matrix[(zone, n, m)] = blk
+            zone_spans[m] = stats_hold.zone_time_spans(
+                daily, seq, zone_index_fn=pct_mod.zone_index)
 
     # ---------------- §六 段4 买入区间
     print("⑦ 最新分位买入区间…")
@@ -485,46 +495,63 @@ def run(
                 bucket = [x for x in cand if x.quarters == n]
                 if not bucket:
                     continue
-                # ⚠️ 这里的取样方式改过两次，两次的教训都值得留着：
-                #
-                #  ① 原实现取「窗口最晚且期数最大」的**一格** → 只覆盖最极端的一格，
-                #     12 季跨 18 年，代表不了全表（P1-6）。
-                #  ② 改成「按 N 分桶、桶内取中位时点」→ 账本两端变成
-                #     全是 [2005-03-31, 2024-xx]，因为**中位时点仍落在数据早期**
-                #     （合成数据里 PE 一路向上，低分位格天然集中在前期）。
-                #     也就是说，「挑一个格子当代表」这个思路本身就是错的方向：
-                #     格子之间窗口起点差 18 年，怎么挑都不公平。
-                #
-                # 现在的做法：**不挑格子，直接把该 N 全部格子的窗口端点各取中位数**，
-                # 得到一个「典型窗口」。这样每一行代表的是该 N 的典型持有区间，
-                # 而不是某个运气好/坏的单格。
-                starts = sorted({x.start for x in bucket if x.start})
-                ends = sorted({x.end for x in bucket if x.end})
-                d0 = starts[len(starts) // 2]
-                d1 = ends[len(ends) // 2]
-                if d1 <= d0:
+                # ⚠️ 这里的取样方式改过三次，前两次的教训都值得留着：
+            #
+            #  ① 原实现取「窗口最晚且期数最大」的**一格** → 只覆盖最极端的一格，
+            #     12 季跨 18 年，代表不了全表（P1-6）。
+            #  ② 改成「按 N 分桶、桶内取中位时点」→ 账本两端变成
+            #     全是 [2005-03-31, 2024-xx]，因为**中位时点仍落在数据早期**
+            #     （合成数据里 PE 一路向上，低分位格天然集中在前期）。
+            #  ③ 再改成「该 N 全部格子窗口端点各取中位数」造「典型窗口」。
+            #     **这条路是错的**，架构复核点破了：中位数端点拼出来的窗口
+            #     不指向任何一笔真实交易，用它去校验「隐含 vs 账本」等于
+            #     在检验一个不存在的东西；而且中位起点配中位终点，
+            #     两端可能来自不同年代，Δln 本身没有意义。
+            #
+            # 现在的做法：**按 N 分桶，每桶取「持有期最贴近该 N 中位持有日数」
+            # 的那笔真实交易**做代表。代表性用「接近中位」来保证，
+            # 合法性用「是一笔真交易」来保证。这样每一行都能追到具体买入日/卖出日。
+            for n in range(1, max_quarters + 1):
+                bucket = [x for x in cand if x.quarters == n]
+                if not bucket:
                     continue
-                # 用「典型窗口」两端的实际倍数算隐含项，与账本项对照
-                p0 = next((q for q in daily if q.date >= d0), None)
-                p1 = next((q for q in reversed(daily) if q.date <= d1), None)
+                med_days = sorted((x.end - x.start).days for x in bucket)
+                target = med_days[len(med_days) // 2]
+                rep = min(bucket, key=lambda x: abs((x.end - x.start).days - target))
+                if rep.start is None or rep.end is None or rep.end <= rep.start:
+                    continue
+                p0 = next((q for q in daily if q.date >= rep.start), None)
+                p1 = next((q for q in reversed(daily) if q.date <= rep.end), None)
                 if p0 is None or p1 is None:
                     continue
-                synth_attr = attr_mod.attribute_one(
+                # E37：窗口起点必须夹到**财务最早可见日**之后。真实数据里
+                # 沪深300 低位格起点 2005-09-15 会被 `visible_as_of` 取到
+                # 2005-06-30 那一期，而该期 np.ttm / toi.ttm 恰好为空。
+                fin_start = attr_mod.earliest_visible(fin)
+                if fin_start is not None and p0.date < fin_start:
+                    p0 = next((q for q in daily if q.date >= fin_start), None)
+                    if p0 is None:
+                        continue
+                real_attr = attr_mod.attribute_one(
                     cp0=p0.cp, cp1=p1.cp, pe0=p0.pe, pe1=p1.pe,
                     pb0=p0.pb, pb1=p1.pb, ps0=p0.ps, ps1=p1.ps,
-                    zone="典型窗口", quarters=n, start=p0.date, end=p1.date)
+                    zone=rep.zone, quarters=n, start=p0.date, end=p1.date)
                 cc = attr_mod.cross_check_with_fundamentals(
-                    synth_attr, fin, d0=p0.date, d1=p1.date)
+                    real_attr, fin, d0=p0.date, d1=p1.date)
                 attr_cross.extend(cc)
-                spans.append(f"{n}季 {p0.date}→{p1.date}")
+                spans.append(f"{n}季 {rep.zone} {p0.date}→{p1.date}"
+                             f"（{len(bucket)} 格中位持有 {target} 天）")
                 attr_alerts.extend(attr_mod.consistency_check(cc))
             if spans:
-                attr_cross_span = (f"每个 N 取全部格子窗口端点的中位数得「典型窗口」"
-                                   f"（不挑单格），共 {len(spans)} 组 × 3 套 = "
-                                   f"{len(attr_cross)} 行：" + "、".join(spans))
+                attr_cross_span = (f"每 N 桶取「持有天数最贴近该桶中位」的**一笔真实交易**"
+                                   f"作代表（不造聚合窗口），共 {len(spans)} 笔 × 3 套 = "
+                                   f"{len(attr_cross)} 行：" + "；".join(spans))
         else:
             attr_alerts.append("无财务记录，账本口径不可算：归因只报隐含值，"
                                "「隐含 vs 账本」交叉核对列为空（须在报告标注）")
+        # 36 行 × 每行至多 3 条 = 上百条同模板提示，逐条列出等于没提示。
+        # 这里统一去重归并（与 consistency_check 内部同一套规则）。
+        attr_alerts = report_mod.dedupe_alerts(attr_alerts)
 
     # ---------------- §六 段7 相关性 + 财务
     print("⑨ 相关性（四频率）+ 财务分位与环比…")
@@ -559,9 +586,11 @@ def run(
         meta=meta,
         manual_base={},   # §3.14.1：基准日/基点人工补录，程序不猜
         funds=funds, funds_note=funds_note,
+        funds_missing=funds_missing, funds_fields=funds_fields,
         buy_window=buy_window, buy_window_hits=buy_hits,
         window_blocks=window_blocks, matrix=matrix,
         attribution=attribution, attr_alerts=attr_alerts, attr_cross=attr_cross, attr_cross_span=attr_cross_span,
+        zone_spans=zone_spans,
         corr_cells=corr_cells, fin_summary=fin_summary, fin_qoq=fin_qoq,
         fin_warn=fin_warn,
         version=_read_version(),
@@ -604,11 +633,14 @@ def _forward_fill(vals: Sequence[float | None]) -> list[float] | None:
 def _map_funds(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """把 tracking-fund 原始行映射成报告列。
 
-    §3.14.2：字段名「待 P1 实测」，**未确认前不硬编码猜测**。
-    这里只做「多候选名试探 + 取不到就留空」，绝不编数。
+    别名表来自 `config.TRACKING_FUND_FIELDS`（**唯一一处定义**）。
+    §3.14.2 的字段名原本标注「待 P1 实测」，实测结论见 E38：
+    接口只返回 stockCode/areaCode/exchange/market/name/shortName 六个，
+    规模/费率/跟踪误差根本不存在。这里仍按别名表取值——
+    哪天接口补上了，这张表会自动接住，不需要改两处。
     """
-    def pick(row: dict[str, Any], *names: str) -> Any:
-        for n in names:
+    def pick(row: dict[str, Any], key: str) -> Any:
+        for n in config.TRACKING_FUND_FIELDS.get(key, (key,)):
             if n in row and row[n] not in (None, ""):
                 return row[n]
         return None
@@ -617,15 +649,11 @@ def _map_funds(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     for r in rows:
         if not isinstance(r, dict):
             continue
-        out.append({
-            "code": pick(r, "stockCode", "code", "fundCode"),
-            "name": pick(r, "name", "fundName", "shortName"),
-            "type": pick(r, "type", "fundType", "category"),
-            "size": pick(r, "size", "aum", "scale", "netAsset"),
-            "fee": pick(r, "fee", "manageFee", "totalFee"),
-            "tracking_error": pick(r, "trackingError", "te"),
-            "date": str(pick(r, "date", "latestDate") or "")[:10] or None,
-        })
+        item = {k: pick(r, k) for k in
+                ("code", "name", "type", "size", "fee", "tracking_error", "date")}
+        if item["date"] is not None:
+            item["date"] = str(item["date"])[:10]
+        out.append(item)
     # §3.14.2：按规模降序，同规模按代码升序
     out.sort(key=lambda x: (-(x["size"] or 0), str(x.get("code") or "")))
     return out

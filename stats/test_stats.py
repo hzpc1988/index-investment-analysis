@@ -575,6 +575,190 @@ def test_synthetic_differs_by_code_and_is_reproducible():
     assert c[-1].r_cp is None, "美股合成数据 r_cp 必须为 None"
 
 
+def test_book_growth_reason_codes_distinguished():
+    """E37：账本不可算必须能分清「上游空」/「数值≤0」/「起点没夹好」。
+
+    真实数据里 PE/PS 的账本口径全报「不可算」，原来只有一句话
+    "财务缺失或负基数"——把三件完全不同的事混成一件：
+      · 上游接口该期就是空（理杏仁 2005Q2 的 np.ttm/toi.ttm 双缺）
+      · 端点净利润为负，取不了对数（Q29，数学限制不是错）
+      · 我们的窗口起点比财务最早可见日还早（流程问题，该修）
+    分不清就无法判断「要不要改代码」。
+    """
+    import datetime as dt
+
+    from contracts import FinPoint
+    from stats.attribution import book_growth_detail
+
+    recs = [
+        FinPoint(period=dt.date(2005, 3, 31), visible_from=dt.date(2005, 5, 1),
+                 np_ttm=None, equity=100.0),
+        FinPoint(period=dt.date(2005, 6, 30), visible_from=dt.date(2005, 8, 31),
+                 np_ttm=None, equity=110.0),
+        FinPoint(period=dt.date(2005, 9, 30), visible_from=dt.date(2005, 10, 31),
+                 np_ttm=-5.0, equity=120.0),
+        FinPoint(period=dt.date(2005, 12, 31), visible_from=dt.date(2006, 4, 29),
+                 np_ttm=20.0, equity=130.0),
+    ]
+    # 起点那一期 np 为空、且 730 天内找不到有值的更早期 → upstream
+    ln, _p0, _p1, why = book_growth_detail(
+        recs, "np_ttm", dt.date(2005, 9, 1), dt.date(2006, 5, 1))
+    assert ln is None and why == "upstream", (ln, why)
+
+    # 起点落在负利润那一期 → nonpos（不是 upstream，改代码也修不好）
+    ln, _p0, _p1, why = book_growth_detail(
+        recs, "np_ttm", dt.date(2005, 11, 1), dt.date(2006, 5, 1))
+    assert ln is None and why == "nonpos", (ln, why)
+
+    # equity 全程有值 → ok，且对数差分正确
+    ln, _p0, _p1, why = book_growth_detail(
+        recs, "equity", dt.date(2005, 9, 1), dt.date(2006, 5, 1))
+    assert why == "ok" and abs(ln - math.log(130.0 / 110.0)) < 1e-12, (ln, why)
+
+    # 起点早于全部可见日 → no_start
+    ln, _p0, _p1, why = book_growth_detail(
+        recs, "equity", dt.date(2004, 1, 1), dt.date(2006, 5, 1))
+    assert ln is None and why == "no_start", (ln, why)
+
+
+def test_book_growth_fallback_never_looks_ahead():
+    """起点该字段为空时允许**往前**回退一期，但绝不能往后取。
+
+    回退是必要的：`visible_as_of(d0)` 取的是整期，本期 np.ttm 空不代表上期也空。
+    真实数据实测 d0=2005-09-16 → 2005Q2（np/rev 双缺），往前一期 2004-12-31 齐。
+    但回退必须单向：往后的期 `visible_from > d0`，那就是前视偏差。
+    """
+    import datetime as dt
+
+    from contracts import FinPoint
+    from stats.attribution import book_growth_detail
+
+    recs = [
+        FinPoint(period=dt.date(2004, 12, 31), visible_from=dt.date(2005, 5, 1),
+                 np_ttm=100.0),
+        FinPoint(period=dt.date(2005, 6, 30), visible_from=dt.date(2005, 8, 31),
+                 np_ttm=None),
+        FinPoint(period=dt.date(2005, 9, 30), visible_from=dt.date(2005, 10, 31),
+                 np_ttm=200.0),
+    ]
+    d0 = dt.date(2005, 9, 16)          # 可见到 2005Q2（空）
+    ln, p0, _p1, why = book_growth_detail(
+        recs, "np_ttm", d0, dt.date(2005, 11, 1))
+    assert why == "ok", why
+    assert p0 == dt.date(2004, 12, 31), p0     # 回退到有值的期
+    assert recs[0].visible_from <= d0           # 必须早于 d0，绝不能是 2005-10-31 那期
+    assert abs(ln - math.log(200.0 / 100.0)) < 1e-12
+
+
+def test_dedupe_collapses_same_template():
+    """36 行 × 3 套的同类提示必须归并成一条。
+
+    真实数据下 PB 隐含−账本在 12 个 N 上都超 ±40pct，原样列出刷出几十条
+    一模一样的提示，读者只会跳过——噪音等于没提示。
+    """
+    from report import dedupe_alerts as dedupe   # 展示决策归报告层（架构复核意见 C）
+
+    alerts = [f"[PB] 隐含 {x:+.2f}pct 与账本 +360.00pct 相差 -180.00pct，超过 40pct —— 可疑"
+              for x in (150.1, 155.2, 160.3)]
+    out = dedupe(alerts)
+    assert len(out) == 1, out
+    assert "3 行" in out[0], out[0]
+
+    # 模板不同的不能被合并
+    mixed = dedupe(["[PE] A 1.00 可疑", "[PB] A 2.00 可疑", "[PS] B 3.00 可疑"])
+    assert len(mixed) == 3, mixed
+
+
+def test_zone_time_spans_flags_concentration():
+    """时间分布：高区 99.6% 挤在 2006-2008 时必须判「高度集中」。
+
+    真实数据（沪深300）实测：档5 共 495 个交易日，2006:232 + 2007:242 + 2008:19，
+    合计 99.6%；PE 在 2007 摸到 50.46，此后近 20 年再没接近。
+    没有这个标注，读者会把「高区 4 季 +90%」当成可外推的规律。
+    """
+    import datetime as dt
+
+    from contracts import DailyPoint
+    from stats.stats_hold import zone_time_spans
+
+    daily = []
+    years = [2006] * 5 + [2007] * 4 + [2016] * 1
+    for i, y in enumerate(years):
+        daily.append(DailyPoint(date=dt.date(y, 6, 1) + dt.timedelta(days=i),
+                                cp=100.0, pe=10.0, pb=1.0, ps=1.0))
+    pcts = [90.0] * 9 + [10.0]
+    # zone_index_fn 必须返回 1..5（真实调用是 `percentile.zone_index`）
+    idx = lambda v: 5 if v >= 80 else 1
+    spans = zone_time_spans(daily, pcts, zone_index_fn=idx)
+    hi = spans["高区"]
+    assert hi.n_days == 9, hi.n_days
+    assert hi.top3_share >= 0.99, hi.top3_share
+    assert hi.concentrated is True
+
+    # 均匀分布则不应标集中
+    daily2 = [DailyPoint(date=dt.date(2000 + i, 6, 1), cp=100.0, pe=10.0,
+                         pb=1.0, ps=1.0) for i in range(10)]
+    spans2 = zone_time_spans(daily2, [10.0] * 10, zone_index_fn=idx)
+    lo = spans2["低区"]
+    assert lo.concentrated is False, (lo.top3_share, lo.years)
+
+
+def test_offline_reads_freshly_fetched_cache():
+    """联网取到 → 立刻 `--offline` 必须读得到。这是 v29 真实故障的回归。
+
+    以前两条路径不一致：数据层写 `cache/{kind}/{area}/{code}.json`（dict 包 data），
+    预计算层读 `cache/{area}/{code}/{kind}.json`（纯行列表）。
+    后果是联网跑完马上 `--offline` 报「缓存里没有数据」，离线复核形同虚设。
+
+    架构复核指出兼容责任应在**写入方**，所以现在：
+      · `data_source._write_cache` 调 `precompute.write_rows_for()` 镜像一份；
+      · `precompute.load()` 只认自己的路径、自己的格式。
+    本测试直接跑完整链路（用临时目录当 CACHE_DIR，不碰真实缓存）。
+    """
+    import tempfile
+    from pathlib import Path
+
+    import config
+    import precompute
+
+    rows = [{"date": "2020-01-02", "cp": 100.0, "pe_ttm.mcw": 10.0}]
+    old_dir = config.CACHE_DIR
+    with tempfile.TemporaryDirectory() as td:
+        config.CACHE_DIR = Path(td)
+        try:
+            import importlib
+
+            import data_source
+            importlib.reload(data_source)   # 让模块级函数用上临时目录
+            data_source._write_cache("fundamental", "cn", "000300",
+                                     {"saved": "now", "data": rows})
+            got = precompute.load("cn", "000300", "fundamental")
+            assert got == rows, got
+            # 本层缓存（带 saved）也必须在
+            p = Path(td) / "fundamental" / "cn" / "000300.json"
+            assert p.is_file(), "数据层自己的缓存丢了"
+        finally:
+            config.CACHE_DIR = old_dir
+            importlib.reload(data_source)
+
+
+def test_cross_check_window_start_not_before_first_visible():
+    """窗口起点被夹到财务最早可见日之后，账本两端才不会取到空期。
+
+    E37：真实数据低位代表交易起点 2005-09-15，`visible_as_of` 取到 2005Q2
+    那一期，而该期 np.ttm/toi.ttm 双缺。夹取后起点不早于 `earliest_visible`。
+    """
+    import datetime as dt
+
+    from contracts import FinPoint
+    from stats.attribution import earliest_visible
+
+    recs = [FinPoint(period=dt.date(2004, 9, 30), visible_from=dt.date(2004, 11, 1)),
+            FinPoint(period=dt.date(2005, 6, 30), visible_from=dt.date(2005, 8, 31))]
+    assert earliest_visible(recs) == dt.date(2004, 11, 1)
+    assert earliest_visible([]) is None
+
+
 _TEST_NAMES = [
     "test_official_example",
     "test_official_11_point_exact",
@@ -604,6 +788,12 @@ _TEST_NAMES = [
     "test_robust_return_measures",
     "test_synthetic_data_in_realistic_range",
     "test_synthetic_differs_by_code_and_is_reproducible",
+    "test_book_growth_reason_codes_distinguished",
+    "test_book_growth_fallback_never_looks_ahead",
+    "test_dedupe_collapses_same_template",
+    "test_zone_time_spans_flags_concentration",
+    "test_offline_reads_freshly_fetched_cache",
+    "test_cross_check_window_start_not_before_first_visible",
 ]
 
 

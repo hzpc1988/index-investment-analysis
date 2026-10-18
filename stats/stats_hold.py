@@ -448,6 +448,117 @@ def block_bootstrap_ci(values: Sequence[float],
     return _quantile(means, alpha), _quantile(means, 1.0 - alpha)
 
 
+# ---------------------------------------------------------------- 分档的时间分布
+#
+# ⚠️ 真实数据跑出来才发现的一件事，必须显式披露：
+#
+# 「五档」是按**滚动分位**切的，而分位是相对当期窗口的比较。
+# 沪深300 的 PE 在 2007 年 10 月见过 50.46，此后近 20 年再没接近过——
+# 2024 年 PE 只有 10~14。于是「高区」这 495 个交易日里，
+# **2006 年 232 天 + 2007 年 242 天 + 2008 年 19 天 = 96% 全在那三年**。
+#
+# 这是滚动分位的**必然结果**，不是 bug：
+# 分位答的是"现在相对最近这些年贵不贵"，不是"相对历史绝对水平贵不贵"。
+# 但如果不披露，读者看到「高区买入 12 季 +50%」会以为"追高也能赚"，
+# 实际那条只描述了 2007 年 10 月见顶前那几百天——**一个不能推广的样本**。
+#
+# 故：每个档位都要给出「样本集中在哪些年份」，让读者自己判断可推广性。
+
+@dataclass
+class ZoneTimeSpan:
+    """一个档位内样本的时间分布（供报告披露可推广性）。"""
+
+    zone: str = ""
+    n_days: int = 0
+    first: dt.date | None = None
+    last: dt.date | None = None
+    #: 年份 → 该年落入本档的交易日数，降序
+    years: list[tuple[int, int]] = field(default_factory=list)
+    #: 占比最高的前 3 年合计占比。**仅作展示**——按「年」切会漏掉
+    #: 「单一行情跨年」的情形（2007-11~2009-02 会被拆成两个年份看似分散），
+    #: 也会把「三个不同年代的几次高点」误判成高度集中。判据见 episodes。
+    top3_share: float = 0.0
+    #: 连续行情段（相邻档位日期间隔 ≤ 一个持有期算同一段）
+    episodes: list[tuple[dt.date, dt.date]] = field(default_factory=list)
+    #: 段数 = **独立事件数**。这才是可推广性的真正分母
+    n_episodes: int = 0
+    #: 最大一段的交易日数 / 该档总天数
+    top_episode_share: float = 0.0
+    #: 是否高度集中（判据：最大一段占比 > 阈值 **或** 段数 ≤ 2）
+    concentrated: bool = False
+    #: 与该档总天数**几乎相等**的那一段（占比 ≥ 0.95），用于报告直接点名
+    #: 「这一档的收益数字讲的就是 2006-01-05~2008-02-19 这一段」。
+    #: 只有它存在时，说「单一事件」才准确——段数 ≤ 2 但最大段只占 40%，
+    #: 那是「两次都不大」而不是「一次独占」，不能混为一谈。
+    dominant: tuple[dt.date, dt.date] | None = None
+
+
+def zone_time_spans(daily: Sequence,
+                    percentiles: Sequence[float | None],
+                    *, zone_index_fn: Callable[[float], int],
+                    gap_days: int = 90,
+                    concentrate_threshold: float = 0.80) -> dict[str, ZoneTimeSpan]:
+    """统计每个档位的交易日落在哪些年份、**以及落在多少个连续行情段里**。
+
+    为什么要做：滚动分位下，某些档位天然被某一段历史垄断
+    （沪深300 实测：高区 495 天里 2006+2007+2008 合计 99.6%）。
+    不披露会让读者把「那个特殊年代的收益」当成「这类估值的普遍规律」。
+
+    为什么判据用「连续段」而不是「前 3 年占比」（统计审计复核意见 A）：
+      · 按年份切会**漏报**「单一行情跨年」——2007-11 到 2009-02 是一次行情，
+        却被拆成 2007/2008/2009 三个年份，看起来"分散"，实际只有 1 个事件；
+      · 也会**误报**「三个不同年代各有一次高点」——每年各占一点，
+        前 3 年占比照样能超 80%，但那实际是 3 个独立事件，并非单段垄断。
+    连续段才是「独立事件数」的正确口径，也是读者真正关心的
+    「这行统计到底建立在几次行情上」。
+
+    `gap_days=90`：相邻两个落入本档的交易日间隔超过 90 个自然日就切成新段。
+    90 天取的是「最短持有期（1 季）量级」，即两个样本若隔了一个季度以上、
+    中间完全没被本档覆盖，就认为它们来自不同行情；同一段内的密集样本
+    **不因重叠而重复计数**——段数是事件数，与样本量无关。
+    `concentrate_threshold=0.80`：最大一段占该档天数 > 80%，或段数 ≤ 2，
+    即判「高度集中」。**披露用经验值，不是方案规定**，故写成参数并在报告标明。
+    """
+    import collections
+
+    buckets: dict[str, collections.Counter[int]] = {
+        z: collections.Counter() for z in ZONE_LABELS}
+    days_by_zone: dict[str, list[dt.date]] = {z: [] for z in ZONE_LABELS}
+    for p, pct in zip(daily, percentiles):
+        if pct is None:
+            continue
+        z = ZONE_LABELS[zone_index_fn(pct) - 1]
+        buckets[z][p.date.year] += 1
+        days_by_zone[z].append(p.date)
+
+    out: dict[str, ZoneTimeSpan] = {}
+    for zone, cnt in buckets.items():
+        span = ZoneTimeSpan(zone=zone, n_days=sum(cnt.values()))
+        out[zone] = span
+        if not span.n_days:
+            continue
+        years_sorted = sorted(cnt.items(), key=lambda kv: kv[1], reverse=True)
+        span.years = years_sorted
+        span.top3_share = sum(c for _, c in years_sorted[:3]) / span.n_days
+
+        ds = sorted(days_by_zone[zone])
+        span.first, span.last = ds[0], ds[-1]
+        eps: list[list[dt.date]] = [[ds[0]]]
+        for prev, cur in zip(ds, ds[1:]):
+            if (cur - prev).days > gap_days:
+                eps.append([cur])
+            else:
+                eps[-1].append(cur)
+        span.episodes = [(e[0], e[-1]) for e in eps]
+        span.n_episodes = len(eps)
+        span.top_episode_share = max(len(e) for e in eps) / span.n_days
+        span.concentrated = (span.top_episode_share > concentrate_threshold
+                             or span.n_episodes <= 2)
+        span.dominant = (max(span.episodes, key=lambda e: (e[1] - e[0]).days)
+                         if span.top_episode_share >= 0.95 else None)
+    return out
+
+
 # ---------------------------------------------------------------- 分档装配
 
 ZONE_LABELS = ("低区", "次低区", "中区", "次高区", "高区")

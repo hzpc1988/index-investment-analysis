@@ -89,6 +89,10 @@ class FetchResult:
     reason: str = ""
     #: 分片明细，供报告披露
     chunks: list[tuple[str, str, int]] = field(default_factory=list)
+    #: 接口**实际返回**的字段名（跟踪基金用）。空 = 未探测
+    fields_present: list[str] = field(default_factory=list)
+    #: 方案要求、但接口根本没返回的字段 → 报告要写「接口无此字段」而非「—」
+    missing_fields: list[str] = field(default_factory=list)
 
     def fail(self, reason: str) -> "FetchResult":
         self.ok = False
@@ -152,11 +156,30 @@ def _read_cache(kind: str, area: str, code: str,
 
 
 def _write_cache(kind: str, area: str, code: str, payload: dict[str, Any]) -> None:
+    """写本层缓存（`cache/{kind}/{area}/{code}.json`，带 saved 时间戳），
+    **并**镜像一份行列表到预计算层约定的路径（`cache/{area}/{code}/{kind}.json`）。
+
+    为什么要镜像：`--offline` 走 `precompute.load()`，它按 §四 分区路径 + 纯行列表
+    读。以前两个路径不一致，联网跑完立刻 `--offline` 会报「缓存里没有数据」，
+    离线复核形同虚设。兼容责任放在**写入方**（架构复核意见 A），
+    读取方因此可以只认一种路径、一种格式。
+    """
     p = _cache_path(kind, area, code)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     tmp.replace(p)
+
+    rows = payload.get("data") if isinstance(payload, dict) else payload
+    if isinstance(rows, list) and rows:
+        # 交给预计算层自己的写函数，**格式只有一处定义**（parquet/json 都能写）。
+        # 这里若自己序列化，就会出现第三份「行列表长什么样」的定义。
+        from precompute import write_rows_for
+        try:
+            write_rows_for(area, code, kind, rows)
+        except OSError:
+            # 镜像失败不该拖垮主流程：联网模式下数据已经拿到手了
+            pass
 
 
 # ---------------------------------------------------------------- HTTP
@@ -485,6 +508,19 @@ class DataSource:
             return res.fail("暂无跟踪基金数据")
         res.data = list(got)
         res.ok = True
+        # E38 实测结论（v29）：`/cn/index/tracking-fund` 的响应**只有 6 个字段**——
+        #   stockCode / areaCode / exchange / market / name / shortName
+        # 规模、综合费率、跟踪误差在开放接口里**根本不存在**。同源佐证：
+        #   `/cn/fund` 只补得到 inceptionDate；`/cn/fund/fundamental`、
+        #   `/cn/fund/detail` 均返回 404。
+        # 所以报告必须如实写「接口无此字段」，不能挂一堆 `—` 让人以为是取数失败。
+        have = set().union(*(set(r) for r in got if isinstance(r, dict))) if got else set()
+        # 判定用**契约层的别名表**：只要某个字段的任一别名出现在返回里，
+        # 就不能说「接口无此字段」。以前直接拿字段名比，接口改名就误报。
+        res.missing_fields = [
+            f for f in config.TRACKING_FUND_EXTRA_FIELDS
+            if not (set(config.TRACKING_FUND_FIELDS.get(f, (f,))) & have)]
+        res.fields_present = sorted(have)
         return res
 
     # ---------------------------------------------------------- 降级

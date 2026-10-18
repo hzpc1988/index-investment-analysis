@@ -181,7 +181,27 @@ def save(area: str, code: str, kind: str, rows: Sequence[dict[str, Any]],
     return SaveResult(area, code, kind, n)
 
 
+def write_rows_for(area: str, code: str, kind: str,
+                   rows: Sequence[dict[str, Any]]) -> int:
+    """供数据层镜像写入用的公开入口（§四 分区路径 + 本层自定格式）。
+
+    数据层联网取到数据后调它写一份，`--offline` 才能读到。
+    格式由本层决定（有 pyarrow 就 parquet，否则 json），**调用方不必知道**。
+    """
+    path, _done, _d = _paths(area, code, kind)
+    return _write_rows(path, rows)
+
+
 def load(area: str, code: str, kind: str) -> list[dict[str, Any]]:
+    """读预计算落盘的行。**只认本层自己的路径**（`cache/{area}/{code}/{kind}.*`）。
+
+    v29 曾在这里加过「兼容 data_source 缓存路径」的分支，理由是 `--offline`
+    读不到刚联网取回的数据。架构复核指出这方向错了：
+      · 写格式的兼容责任在**写入方**（数据层），不在读取方（预计算层）；
+      · 否则数据层以后换一次路径，预计算层要跟着改一次，边界就烂了。
+    现改为 `data_source._write_cache` 同时写一份到本层约定的**行列表**路径，
+    本函数回到「单一路径、单一格式」。
+    """
     return _read_rows(_paths(area, code, kind)[0])
 
 

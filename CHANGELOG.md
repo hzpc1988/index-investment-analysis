@@ -1,5 +1,34 @@
 # 变更日志
 
+## v30 · 2026-10-18
+
+v29/v30 真实数据首跑实测：账本不可算原因码自证、时间分布改按连续段判、归因交叉核对改真实交易、低有效N整行降级、基金字段如实披露数据源缺失，回归34项不变量22条
+
+改动文件：
+- `README.md`
+- `VERSION`
+- `cache/cn/000300/fs.parquet`
+- `cache/cn/000300/fundamental.parquet`
+- `cache/cn/000300/index.parquet`
+- `cache/fs/cn/000300.json`
+- `cache/fundamental/cn/000300.json`
+- `cache/index/cn/000300.json`
+- `config.py`
+- `data_source.py`
+- `manifest.json`
+- `precompute.py`
+- `release.py`
+- `report.py`
+- `run.py`
+- `stats/attribution.py`
+- `stats/stats_hold.py`
+- `stats/test_stats.py`
+- `复核证据/verify_ttm_start.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v28 · 2026-10-18
 
 金融工程复核：修盈亏比算法与合成数据爆值，补4处误读风险与3个链路缺陷，回归28

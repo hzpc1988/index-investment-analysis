@@ -17,7 +17,7 @@
 ```
 index-investment-analysis/
 ├── VERSION                  # 版本号唯一真源（纯整数一行）
-├── manifest.json            # 自描述：版本/入口/8 条不变量/未完成项
+├── manifest.json            # 自描述：版本/入口/不变量清单/未完成项
 ├── 架构论证方案.md / .html    # 口径权威源（唯一的"方案"）
 ├── 论证过程记录.md / .html    # 演进过程、被推翻的结论、答疑
 ├── CHANGELOG.md             # release.py 自动追加

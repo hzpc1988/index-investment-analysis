@@ -105,6 +105,8 @@ th{color:var(--fg2);font-weight:500;font-size:12px;background:var(--card2);
 td:first-child,th:first-child{text-align:left}
 tbody tr:hover{background:#1b222b}
 .degraded{color:var(--warn)}
+/* 有效N<10 的整行数字置灰：不是「不确定」，是「这行只描述那一段行情」 */
+.lowN{color:var(--fg3);opacity:.75}
 .na{color:var(--fg3)}
 .headline{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px}
 .kpi{background:var(--card2);border:1px solid var(--bd);border-radius:8px;padding:14px 16px}
@@ -182,12 +184,18 @@ class ReportData:
     # 段 3
     funds: list[dict[str, Any]] = field(default_factory=list)
     funds_note: str = ""
+    #: 方案要求、而接口没返回的基金字段（E38）—— 报告要写「接口无此字段」
+    funds_missing: list[str] = field(default_factory=list)
+    #: 接口实际返回的字段名，供读者核对
+    funds_fields: list[str] = field(default_factory=list)
 
     # 段 4 / 5
     buy_window: dict[str, tuple[float, float]] = field(default_factory=dict)
     buy_window_hits: dict[str, int] = field(default_factory=dict)
     window_blocks: dict[tuple[str, int], IndicatorBlock] = field(default_factory=dict)
     matrix: dict[tuple[str, int, str], IndicatorBlock] = field(default_factory=dict)
+    #: 指标 → 档位 → 时间分布。用于披露「这一档的样本其实只来自某几年」。
+    zone_spans: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     # 段 6
     attribution: dict[tuple[str, int], AttributionSet] = field(default_factory=dict)
@@ -347,9 +355,23 @@ def render_funds(d: ReportData) -> str:
                  f"<td>{num(f.get('fee'), 4)}</td>"
                  f"<td>{num(f.get('tracking_error'), 4)}</td>"
                  f"<td>{esc(f.get('date', '—'))}</td></tr>")
-    note = ('<div class="sub" style="margin-top:10px">'
-            '规模/费率/跟踪误差的字段名方案标注「待 P1 实测」，'
-            '未确认前<b>不在代码里硬编码猜测</b>；空缺显示 <span class="na">—</span>。</div>')
+    note = ''
+    if d.funds_missing:
+        # E38：接口只返回 6 个基础字段（stockCode/areaCode/exchange/market/name/shortName），
+        # 规模/费率/跟踪误差**根本不在开放接口里**。必须写「接口无此字段」，
+        # 不能挂一排 `—` —— 那会让人以为是我们没取到，进而以为重试就能拿到。
+        note += ('<div class="banner miss" style="margin-top:10px">'
+                 f'接口无此字段：<b>{esc("、".join(FUND_LABELS.get(x, x) for x in d.funds_missing))}</b>。'
+                 '理杏仁开放接口 `/index/tracking-fund` 的实际响应只有 '
+                 f'{esc("、".join(d.funds_fields) or "—")}，'
+                 '规模 / 综合费率 / 跟踪误差<b>在开放接口里不存在</b>（E38 实测）。'
+                 '同源佐证：`/cn/fund` 只能补到 `inceptionDate`，'
+                 '`/cn/fund/fundamental` 与 `/cn/fund/detail` 均返回 404。'
+                 '所以这里<b>不是取数失败，是数据源没有</b>——换时间重试也不会有。'
+                 '若要这三列，须改用其它数据源，本技能不做。</div>')
+    note += ('<div class="sub" style="margin-top:10px">'
+             '规模/费率/跟踪误差的字段名方案标注「待 P1 实测」，'
+             '未确认前<b>不在代码里硬编码猜测</b>；空缺显示 <span class="na">—</span>。</div>')
     return f'<div class="scroll"><table>{head}{body}</table></div>{note}'
 
 
@@ -399,7 +421,15 @@ def _ind_row(label: str, b: IndicatorBlock) -> str:
         flag = ""
     # CI 空 ≠ 区间窄（P2-1）。空的原因是可重抽的块不足 2 个，
     # 若与「降级」共用同一个 ⚠️，读者会读成「区间很窄所以不显示」。
-    if b.ci_low is None and b.n_nominal > 0:
+    #
+    # 更严重的一条（统计审计复核意见 B/E）：有效 N 很小时，CI 与点估计**并排**
+    # 会让读者把区间当成可信区间。真实数据高区 1 季 有效N=2、CI 不可估，
+    # 旁边却是主字号的「+20.80%」——警示语会被当成脚注，数字本身被记住。
+    # 所以有效 N 过少时，**点估计与 CI 一起降级为灰色小字**，不留一个像样的数字。
+    if b.n_effective < 10:
+        cells = [f"<span class='lowN'>{c}</span>" for c in cells]
+        ci_note = "<span class='degraded'>不报（有效N&lt;10）</span>"
+    elif b.ci_low is None and b.n_nominal > 0:
         ci_note = "— <span class='sub'>(块不足，不可估)</span>"
     else:
         ci_note = ci if b.ci_low is not None and b.ci_high is not None else "—"
@@ -415,12 +445,92 @@ def _ind_row(label: str, b: IndicatorBlock) -> str:
             f"<td>{flag}</td></tr>")
 
 
+def _render_zone_spans(d: ReportData) -> str:
+    """档位样本的时间分布 —— **读大表前必须先看这个**。
+
+    为什么必须有：五档是按**滚动分位**切的。分位答的是「现在相对最近这些年
+    贵不贵」，不是「相对历史绝对水平贵不贵」。所以某一档可能被某一小段历史垄断。
+
+    沪深300 实测：高区 495 个交易日里，2006 年 232 天 + 2007 年 242 天 +
+    2008 年 19 天 = **99.6%**。那段是 A 股历史最大泡沫，PE 冲到 50.46，
+    此后近 20 年再没接近过（2024 年 PE 只有 10~14）。
+
+    于是「高区买入 12 季 +50%」这条**只描述 2007 年 10 月见顶前那几百天**，
+    不是「估值高时买入的普遍规律」。不把这个前提摆在大表前面，
+    读者会把一个不可复现的样本当成可用的策略依据。
+    """
+    if not d.zone_spans:
+        return ""
+    # 以 PE 的分布为准做展示（三套指标的档位边界不同，但时间分布形态一致）
+    spans = d.zone_spans.get("PE") or next(iter(d.zone_spans.values()))
+
+    head = ("<tr><th>档位</th><th>交易日数</th><th>时间范围</th>"
+            "<th>连续行情段<br><span class='sub'>段数 = 独立事件数</span></th>"
+            "<th>最大一段</th><th>主要年份（占该档比例）</th><th>可推广性</th></tr>")
+    body = ""
+    any_concentrated = False
+    for zone in ("低区", "次低区", "中区", "次高区", "高区"):
+        sp = spans.get(zone)
+        if sp is None or not getattr(sp, "n_days", 0):
+            body += f"<tr><td>{zone}</td>" + "<td class='na'>—</td>" * 6 + "</tr>"
+            continue
+        yrs = "、".join(f"{y}({c}，{c / sp.n_days * 100:.1f}%)"
+                       for y, c in sp.years[:3])
+        eps = getattr(sp, "episodes", []) or []
+        eps_txt = "、".join(f"{a}~{b}" for a, b in eps[:3])
+        if len(eps) > 3:
+            eps_txt += f"…（共 {sp.n_episodes} 段）"
+        cls = " class='warnrow'" if sp.concentrated else ""
+        if sp.concentrated:
+            any_concentrated = True
+            verdict = "<b>⚠️ 高度集中，不可外推</b>"
+        elif sp.n_episodes <= 4:
+            verdict = "段数偏少，谨慎外推"
+        elif sp.top_episode_share > 0.40:
+            verdict = "单段占比偏高，谨慎外推"
+        else:
+            verdict = "较分散"
+        body += (f"<tr{cls}><td>{zone}</td><td>{sp.n_days}</td>"
+                 f"<td>{sp.first} ~ {sp.last}</td>"
+                 f"<td><b>{sp.n_episodes}</b> 段"
+                 f"<div class='sub'>{esc(eps_txt)}</div></td>"
+                 f"<td>{sp.top_episode_share * 100:.1f}%</td>"
+                 f"<td class='sub'>{esc(yrs)}</td><td>{verdict}</td></tr>")
+
+    banner = ""
+    if any_concentrated:
+        banner = ('<div class="banner miss" style="margin-bottom:10px">'
+                  '<strong>先看这张表，再看大表</strong>'
+                  '<div class="sub">标红的档位，其样本绝大部分来自<b>一段</b>历史。'
+                  '该档的收益数字<b>只描述那段行情，不能当作「这类估值买入会怎样」的规律</b>。'
+                  '根因是分位按<b>滚动窗口</b>算——它比较的是「相对近几年贵不贵」，'
+                  '不是「相对历史绝对水平贵不贵」。估值中枢一旦长期下移，'
+                  '旧的高位在新窗口里会变成「常态」，于是高估档只能落在最早那几年。'
+                  '</div></div>')
+
+    return ('<h3>各档样本的时间分布（必读）</h3>'
+            + banner
+            + '<div class="sub" style="margin-bottom:8px">'
+              '每档的交易日落在哪些年份、切成多少个<b>连续行情段</b>。'
+              '段数才是「这行统计建立在几次行情上」——495 天挤在 2 段里，'
+              '和 495 天散在 10 段里，可推广性完全不同。<br>'
+              '切段规则：相邻两个落入本档的交易日间隔 &gt; 90 个自然日即切成新段；'
+              '最大一段占比 &gt; 80% 或段数 ≤ 2 判「高度集中」。'
+              '（阈值均为披露用经验值，非方案规定。）'
+              '<b>为什么不用「前 3 年占比」</b>：一次跨年行情会被年份切碎显得分散，'
+              '而三个不同年代各有一次高点又会显得集中——按年计数答不了「几次事件」这个问题。'
+              '</div>'
+            f'<div class="scroll"><table>{head}{body}</table></div>')
+
+
 def render_matrix(d: ReportData) -> str:
     """§六 段5：3 指标 × 5 区 × 12 期 × 均值/中位 = 360 格。**唯一一张大表，不拆不复制。**"""
     if not d.matrix:
         return _missing("矩阵未生成（缺少估值序列或持有期数据）")
 
     blocks: list[str] = []
+    # ⚠️ 时间分布表必须放在大表**之前**——它是读大表的前提，不是附录。
+    blocks.append(_render_zone_spans(d))
     head = ("<tr><th>区 / 季度</th>"
             + "".join(f"<th>{h}</th>" for _, h in IND_HEADERS)
             + "<th>名义N/有效N</th><th>σ</th><th>95%CI</th>"
@@ -432,14 +542,28 @@ def render_matrix(d: ReportData) -> str:
     for m in ("PE", "PB", "PS"):
         zoned: dict[str, list[str]] = {}
         any_row = False
+        # 每档的首行带上「该档样本来自几段行情」。读者翻到这张大表时未必还记得
+        # 上面那张时间分布表；而「高区只有 2 段」这件事，恰恰决定这一档
+        # 12 行数字该怎么读（全部来自同一次行情，不是 12 组独立证据）。
+        spans_m = d.zone_spans.get(m) or {}
         for zone in ("低区", "次低区", "中区", "次高区", "高区"):
             rows = []
+            sp = spans_m.get(zone)
+            ep = ""
+            if sp is not None and sp.n_days:
+                if sp.dominant is not None:
+                    # 这一档的收益数字讲的就是这一段，直接把区间点出来
+                    ep = (f"<div class='sub'>{sp.n_episodes} 段，"
+                          f"<b>本档数字只描述 {sp.dominant[0]}~{sp.dominant[1]}</b></div>")
+                else:
+                    ep = (f"<div class='sub'>{sp.n_episodes} 段行情"
+                          f"　最大段 {sp.top_episode_share * 100:.0f}%</div>")
             for n in range(1, 13):
                 b = d.matrix.get((zone, n, m))
                 if b is None:
                     continue
                 any_row = True
-                rows.append(_ind_row(f"{zone} · {n}季", b))
+                rows.append(_ind_row(f"{zone} · {n}季{ep if n == 1 else ''}", b))
             zoned[zone] = rows
         if not any_row:
             blocks.append(f'<h3>{m}-TTM</h3>' + _missing(
@@ -451,7 +575,7 @@ def render_matrix(d: ReportData) -> str:
             f'<div class="scroll"><table>{head}{body}</table></div>')
 
     note = ('<div class="banner info" style="margin-top:12px">'
-            '<strong>读表前必须知道的三件事</strong><ol>'
+            '<strong>读表前必须知道的四件事</strong><ol>'
             '<li><b>所有收益率都是「该持有期累计」，不是年化。</b>'
             '「2 季 +35%」不等于「每年 +35%」——年化约 +16.5%/年，'
             '按年化读会把 2 季的涨幅放大 4 倍。方案 §3.13 明确不输出年化项，'
@@ -463,6 +587,11 @@ def render_matrix(d: ReportData) -> str:
             '<li><b>盈亏比要用「总和口径」</b>（Σ盈利 / |Σ亏损|）——'
             '只有它与「胜率 × 盈亏比 &gt; 1 才正期望」配套。'
             '「均值比」是 mean(盈利)/|mean(亏损)|，只在胜负样本数相等时与之一致。</li>'
+            '<li><b>同一档内 12 行不是 12 组独立证据。</b>'
+            '12 行共用<b>同一批买入日</b>，只是持有期长短不同；'
+            '1 季赚钱通常意味着 2 季、3 季也赚钱——那是同一段行情的不同切片。'
+            '行数多 ≠ 证据多，跨行「一致」不能当交叉验证。'
+            '每档首行标了「几段行情」，那才是独立事件数。</li>'
             '</ol></div>'
             '<div class="sub">'
             '收益为<b>简单收益</b> <code>cp₁/cp₀ − 1</code>，值域 (−1, +∞)；'
@@ -613,6 +742,53 @@ def render_attribution(d: ReportData) -> str:
     return alerts + table + div + cross + notes
 
 
+#: 字段名 → 报告里的中文标签（别把 `tracking_error` 直接甩给读者）
+FUND_LABELS = {"size": "规模", "fee": "综合费率",
+               "tracking_error": "跟踪误差", "date": "数据日期"}
+
+
+def dedupe_alerts(alerts: Sequence[str]) -> list[str]:
+    """同类提示合并成一条并计数。**展示决策，归报告层**。
+
+    真实数据下 12 个 N × 3 套 = 36 行，PB 差额每行都同样超限，
+    原样列出会刷出几十条一模一样的提示，读者只会跳过——**噪音等于没提示**。
+    按「去掉数值后剩下的模板」分组，只保留首条并标出重复次数。
+
+    v29 一度写在 stats/attribution.py 里，架构复核指出位置错了：
+    统计层只该产出告警**事实**，怎么合并、怎么措辞是展示层的事；
+    而且那样会在 `consistency_check` 内部去重一次、run.py 再对整个批次去重一次，
+    同一套规则存在两处，必然漂移。现在只此一处。
+    """
+    import re as _re
+    groups: dict[str, list[str]] = {}
+    for a in alerts:
+        key = _re.sub(r"[-+]?\d+\.\d+", "#", a)
+        groups.setdefault(key, []).append(a)
+    out: list[str] = []
+    for key, items in groups.items():
+        if len(items) == 1:
+            out.append(items[0])
+        else:
+            head = items[0].split(" —— ")[0]
+            out.append(f"{head} —— 同类共 {len(items)} 行，判据相同，不重复列出")
+    return out
+
+
+def reason_cell(c: Any) -> str:
+    """账本不可算的**原因码**翻译成人话（E37）。
+
+    只写一句「财务缺失或负基数」会把三件事混在一起：
+      ① 我们窗口起点选错（no_start，流程问题，应修）
+      ② 上游接口该期就是空（upstream，只能在报告里如实披露）
+      ③ 端点数值 ≤ 0 取不了对数（nonpos，数学限制，不是错）
+    """
+    from stats.attribution import REASON_TEXT
+    reason = getattr(c, "reason", "ok")
+    if reason == "ok":
+        return "—"
+    return REASON_TEXT.get(reason, reason)
+
+
 def _render_attr_cross(d: ReportData) -> str:
     """隐含基本面 vs 账本基本面 —— 归因唯一的**有诊断力**校验。
 
@@ -641,6 +817,7 @@ def _render_attr_cross(d: ReportData) -> str:
                  f"<td>{pct(c.book, 2, signed=True)}</td>"
                  f"<td>{pct(gap, 2, signed=True)}</td>"
                  f"<td>{esc(per)}</td>"
+                 f"<td class='sub'>{esc(reason_cell(c))}</td>"
                  f"<td class='sub'>{esc(c.note)}</td></tr>")
 
     return ('<h3>隐含 vs 账本（归因的真校验）</h3>'

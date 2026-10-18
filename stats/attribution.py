@@ -221,6 +221,73 @@ class FundamentalCrossCheck:
     period0: dt.date | None = None
     period1: dt.date | None = None
     note: str = ""
+    #: 账本不可算的**原因码**（E37）。只写一句「不可算」会把
+    #: 「上游数据缺」和「我们取数取错了」混为一谈，读者无从判断。
+    #:   ok       账本算出
+    #:   no_start 窗口起点早于财务最早可见日 → 窗口没夹好，属流程问题
+    #:   upstream 起点已可见、但该期该字段本身就是空 → 上游数据缺
+    #:   nonpos   两端有一端 ≤ 0（负利润/负净资产），取不了对数
+    reason: str = ""
+
+
+#: 原因码 → 报告里给人看的一句话（报告层直接引用，避免两处措辞不一致）
+REASON_TEXT = {
+    "no_start": "窗口起点早于财务最早可见日（三档 20 季暖机限制）",
+    "upstream": "上游该期该字段本身为空（理杏仁早期 TTM 有空洞，E37）",
+    "nonpos": "端点本期数值 ≤ 0，取不了对数（Q29）",
+}
+
+#: 允许探到的历史深度（自然日）。真实数据里「账本不可算」的根因是
+#: 窗口起点 2005-09 恰好落在 2005Q2 那一期上，而该期在缓存里
+#: **np.ttm / toi.ttm 双缺**（`tetshaoehopc.t` 却正常），只能往前退到
+#: 2004-12-31 那期（三字段齐）。但起点若退得太多，窗口就跑到指数发布前了，
+#: 所以设一个上限：超过它宁可标「不可算」，也不拿 20 年前的窗口硬凑。
+FALLBACK_MAX_DAYS = 730
+
+
+def book_growth_detail(
+    records: Sequence[FinPoint], field_name: str, d0: dt.date, d1: dt.date,
+    *, max_back_days: int = FALLBACK_MAX_DAYS,
+) -> tuple[float | None, dt.date | None, dt.date | None, str]:
+    """同 `book_growth`，但额外返回原因码，并在起点取不到值时**有限回退**。
+
+    为什么需要回退：`visible_as_of(d0)` 取的是「d0 当日可见的最新一期」，
+    这一期是**整期**的（三字段同进同出），本期 `np.ttm` 空不代表上期也空。
+    真实数据实测：d0=2005-09-16 → 该期 2005Q2（np/rev 双缺）；
+    往前一期 2004-12-31 三字段齐。此时正确的做法是退到「最近一期三字段齐」，
+    而不是把整个窗口判成不可算 —— 但**必须记下回退了多少天**，让读者知道
+    这条账本对照的起点与隐含项起点不重合。
+
+    返回四元组末位：ok / no_start / upstream / nonpos（定义见 REASON_TEXT）。
+    """
+    f0 = visible_as_of(records, d0)
+    f1 = visible_as_of(records, d1)
+    if f0 is None or f1 is None:
+        return None, None, None, "no_start"
+
+    def good(rec: FinPoint) -> bool:
+        v = rec.value(field_name)
+        return v is not None and v > 0
+
+    if not good(f0):
+        # 只往前找「更早可见、且该字段有值」的期，绝不往后（往后必是前视）
+        cands = [r for r in records
+                 if r.visible_from <= d0 and good(r)
+                 and (d0 - r.visible_from).days <= max_back_days]
+        if not cands:
+            # 区分「上游本来就空」与「退得不够远/太远」
+            why = "upstream" if f0.value(field_name) is None else "nonpos"
+            return None, f0.period, None, why
+        cands.sort(key=lambda r: (r.visible_from, r.period))
+        f0 = cands[-1]
+
+    v0, v1 = f0.value(field_name), f1.value(field_name)
+    if v0 is None or v1 is None:
+        return None, f0.period, f1.period, "upstream"
+    if v0 <= 0 or v1 <= 0:
+        # 负基数不进对数（Q29：负值净利润照算环比，但取不了对数）
+        return None, f0.period, f1.period, "nonpos"
+    return math.log(v1 / v0), f0.period, f1.period, "ok"
 
 
 def book_growth(records: Sequence[FinPoint], field_name: str,
@@ -229,15 +296,8 @@ def book_growth(records: Sequence[FinPoint], field_name: str,
 
     绝不能用 `period` 判断可见性——年报次年 4 月底才披露，用报告期会提前 4 个月。
     """
-    f0 = visible_as_of(records, d0)
-    f1 = visible_as_of(records, d1)
-    if f0 is None or f1 is None:
-        return None, None, None
-    v0, v1 = f0.value(field_name), f1.value(field_name)
-    if v0 is None or v1 is None or v0 <= 0 or v1 <= 0:
-        # 负基数不进对数（Q29：负值净利润照算环比，但取不了对数）
-        return None, f0.period, f1.period
-    return math.log(v1 / v0), f0.period, f1.period
+    ln, p0, p1, _reason = book_growth_detail(records, field_name, d0, d1)
+    return ln, p0, p1
 
 
 def cross_check_with_fundamentals(
@@ -260,17 +320,25 @@ def cross_check_with_fundamentals(
     for name, row, fld in pairs:
         if row is None or row.dln_fundamental is None:
             continue
-        book, p0, p1 = book_growth(records, fld, d0, d1)
+        book, p0, p1, reason = book_growth_detail(records, fld, d0, d1)
         cc = FundamentalCrossCheck(suite=name, implied=row.dln_fundamental,
-                                   book=book, period0=p0, period1=p1)
+                                   book=book, period0=p0, period1=p1,
+                                   reason=reason)
         if book is None:
-            cc.note = f"{name} 账本口径不可算（财务缺失或负基数）：仅报隐含值"
+            cc.note = f"{name} 账本口径不可算：{REASON_TEXT.get(reason, reason)}"
         else:
             cc.gap = cc.implied - book
             cc.note = (f"{name} 隐含 − 账本 = {cc.gap * 100:+.2f}pct；"
                        "差额为除数/调样效应的另一种算法（§3.5.3）")
         out.append(cc)
     return out
+
+
+def earliest_visible(records: Sequence[FinPoint]) -> dt.date | None:
+    """财务最早可见日 = 最早一条 `visible_from`。窗口起点必须夹到它之后（E37）。"""
+    if not records:
+        return None
+    return min(r.visible_from for r in records)
 
 
 # ---------------------------------------------------------------- 区间内汇总
@@ -434,9 +502,10 @@ def consistency_check(checks: Sequence["FundamentalCrossCheck"]
     for c in checks:
         if c.gap is None:
             if c.book is None:
+                why = REASON_TEXT.get(getattr(c, "reason", ""), "")
                 alerts.append(
-                    f"[{c.suite}] 账本口径不可算（财务缺失或负基数），"
-                    f"无法交叉核对隐含基本面 —— 该格归因仅报隐含值，须标注")
+                    f"[{c.suite}] 账本口径不可算：{why} —— "
+                    f"该格归因仅报隐含值，须标注")
             continue
         if abs(c.gap) > CONSISTENCY_ALERT:
             alerts.append(

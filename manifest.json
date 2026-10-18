@@ -5,7 +5,7 @@
     "任何代码改动若与方案冲突，改代码，不改方案（改方案属于口径变更，必须升版本 + 更新记录）。"
   ],
   "project": "指数投资分析技能",
-  "version": 28,
+  "version": 30,
   "date": "2026-10-18",
   "source_of_truth": "架构论证方案.md",
   "version_truth": "VERSION（根目录，纯整数一行；release.py 维护）",
@@ -17,7 +17,13 @@
     "发布（唯一入口）": "python3 release.py \"一句话说明\"",
     "只自检": "python3 selfcheck.py",
     "取最新": "python3 bootstrap.py --pull-only",
-    "分析入口_别称": "analyze.py 是 run.py 的薄包装，两者行为一致"
+    "分析入口_别称": "analyze.py 是 run.py 的薄包装，两者行为一致",
+    "已知数据源限制": [
+      "接口硬限：时间跨度不能超过 10 年（超出 HTTP 403），抓长序列须分段（E37-c）",
+      "财务 TTM 早期有随机空洞：np.ttm 首 2004-12-31、toi.ttm 首 2005-12-31，2004-06~2006-03 期间 6~7 期为空（E37）",
+      "累计值 c 是单季值、不能反算 TTM，故不自行重建（E37-b）",
+      "跟踪基金只有 6 个字段，规模/费率/跟踪误差在开放接口里不存在（E38）"
+    ]
   },
   "docs": [
     {
@@ -122,6 +128,48 @@
       "id": "I15",
       "rule": "CSV 附件名须含指数代码，不得互相覆盖",
       "ref": "v28 修正",
+      "test": null
+    },
+    {
+      "id": "I16",
+      "rule": "联网取到的数据必须能被 --offline 立刻读到（写入方负责镜像，读取方只认一种格式）",
+      "ref": "v29 修正 / E37",
+      "test": "stats.test_stats.test_offline_reads_freshly_fetched_cache"
+    },
+    {
+      "id": "I17",
+      "rule": "账本不可算必须带原因码（no_start/upstream/nonpos），不得只写「财务缺失」",
+      "ref": "v29 修正 / E37",
+      "test": "stats.test_stats.test_book_growth_reason_codes_distinguished"
+    },
+    {
+      "id": "I18",
+      "rule": "账本起点回退只能往前（visible_from ≤ d0），绝不能往后取",
+      "ref": "v29 修正（防前视）",
+      "test": "stats.test_stats.test_book_growth_fallback_never_looks_ahead"
+    },
+    {
+      "id": "I19",
+      "rule": "档位时间集中度按「连续行情段」判，不按年份；段数即独立事件数",
+      "ref": "v29 修正 / E39",
+      "test": "stats.test_stats.test_zone_time_spans_flags_concentration"
+    },
+    {
+      "id": "I20",
+      "rule": "同类告警按模板归并后展示（归报告层，不得在统计层做）",
+      "ref": "v29 修正",
+      "test": "stats.test_stats.test_dedupe_collapses_same_template"
+    },
+    {
+      "id": "I21",
+      "rule": "归因交叉核对须取真实交易做代表，不得用中位端点拼虚构窗口",
+      "ref": "v29 修正",
+      "test": null
+    },
+    {
+      "id": "I22",
+      "rule": "方案要求而接口没有的字段，报告须写「接口无此字段」并说明，不得只打 `—`",
+      "ref": "v29 修正 / E38",
       "test": null
     }
   ],

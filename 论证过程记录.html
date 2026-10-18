@@ -48,12 +48,14 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v28</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v30</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
 <a class="lv3" href="#v13-v12-7">⭐ v1.3 推翻 v1.2 的 7 处（核心）</a>
 <a class="lv3" href="#v20">v2.0 修订（方法学增补 + 结构重写）</a>
+<a class="lv3" href="#v29-v29">⭐ v2.9 真实数据首跑（v29）实测证据</a>
+<a class="lv3" href="#v29">第四轮（v29，真实数据首跑后）——架构师 + 统计审计师</a>
 <a class="lv2" href="#_3">三、专家复诊记录</a>
 <a class="lv3" href="#v105">第一轮（v1.0，5 组专家）</a>
 <a class="lv3" href="#v116">第二轮（v1.1，6 组专家）</a>
@@ -71,13 +73,14 @@ li{margin:5px 0}
 <a class="lv3" href="#r25804">R2｜−58.04% 是对数口径，不是百分数口径 —— 本条已核验，方案无误</a>
 <a class="lv3" href="#r3-n-30-d3">R3｜「有效 N &lt; 30 标仅供参考」对长持有期无区分力（金融工程专家 D3）</a>
 <a class="lv3" href="#r4newey-west">R4｜Newey-West 滞后阶：方案说「按持有期」，实现「按频率」</a>
+<a class="lv3" href="#r5-vs-183pct">R5｜归因「隐含 vs 账本」的差额 −183pct，是端点口径错配而非除数效应（待裁定）</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 28</strong>（2026-10-18）</p>
+<strong>版本 30</strong>（2026-10-18）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -439,6 +442,138 @@ li{margin:5px 0}
 <td>P1 数据基础三层落地（config/contracts/data_source）+ engine→stats 目录对齐方案§五 + 统计层修 3 个真 bug + 回归 19 项</td>
 <td></td>
 </tr>
+<tr>
+<td><strong>27</strong></td>
+<td>—</td>
+<td>v27 六层架构 13 模块全部落地，合成数据端到端出报告 180 格</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>28</strong></td>
+<td>—</td>
+<td>金融工程复核：修盈亏比口径（总和 vs 均值差 3 倍）、合成数据 PE 爆到 353.7；补 4 处误读风险</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>29</strong></td>
+<td>—</td>
+<td><strong>真实数据首跑</strong>（沪深300）暴露 5 类问题：离线读不到缓存 / 账本不可算原因不明 / 假"典型窗口" / 时间集中无判据 / 基金字段缺失被误读成取数失败。全部修完，回归 28→34 项</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h3 id="v29-v29">⭐ v2.9 真实数据首跑（v29）实测证据</h3>
+<table>
+<thead>
+<tr>
+<th>编号</th>
+<th>结论</th>
+<th>实测数据</th>
+<th>脚本</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>E37</strong></td>
+<td><strong>理杏仁财务 TTM 早期有「随机空洞」，不是开头截断</strong>。沪深300 在 2004-06~2006-03 这段：<code>npatshaoehopc.ttm</code> 缺 6 期、<code>toi.ttm</code> 缺 7 期，而同期 <code>c</code>（单季值）大多有值、<code>tetshaoehopc.t</code> <strong>一期不缺</strong>。缺失期同时伴随 toi 一起缺</td>
+<td>19 期里 6 期空；首个三字段齐的期 = 2005-12-31（np 首个 2004-12-31、toi 首个 2005-12-31）</td>
+<td><code>复核证据/verify_ttm_start.py</code></td>
+</tr>
+<tr>
+<td><strong>E37-b</strong></td>
+<td><strong>不能用累计值反算 TTM</strong>。<code>npatshaoehopc.c</code> <strong>不是年初至今累计</strong>（是单季）：「本期+上年年报−上年同期」对官方 TTM 的偏差 0/24 期小于 5%，中位 −75%；「4 季相加」需要齐全的 4 个单季值，早期恰好不齐</td>
+<td>2018-2023 共 24 期，最好一期仍差 −60.5%</td>
+<td>同上</td>
+</tr>
+<tr>
+<td><strong>E37-c</strong></td>
+<td><strong>接口硬限：时间跨度不能超过 10 年</strong>（超过返回 HTTP 403「时间跨度不能超过10年」）。抓 2000-2026 必须分 3 段</td>
+<td>—</td>
+<td>同上</td>
+</tr>
+<tr>
+<td><strong>E38</strong></td>
+<td><strong>跟踪基金只有 6 个字段</strong>：<code>stockCode/areaCode/exchange/market/name/shortName</code>。规模、综合费率、跟踪误差<strong>在开放接口里不存在</strong>。同源佐证：<code>/cn/fund</code> 只能补 <code>inceptionDate</code>；<code>/cn/fund/fundamental</code>、<code>/cn/fund/detail</code> 均 404</td>
+<td>沪深300 返回 292 只基金，字段并集 6 个</td>
+<td>本轮实测</td>
+</tr>
+<tr>
+<td><strong>E39</strong></td>
+<td><strong>档位样本的时间集中必须按「连续段」判，不能按年</strong>。沪深300 PE 分位：高区 495 天 = <strong>2 段</strong>（2005-09-14~15 共 2 天 + 2006-01-05~2008-02-19 共 493 天），单段占 99.6%；低区 1206 天 = 10 段但<strong>最大一段占 72.5%</strong>（2011-04~2014-12 那轮长熊）。按「前 3 年占比」看，低区只有 58.5%，会把这一段整个藏掉</td>
+<td>五档段数：10/11/13/9/2</td>
+<td>本轮实测</td>
+</tr>
+<tr>
+<td><strong>E40</strong></td>
+<td><strong>归因「隐含 vs 账本」差额 −183pct，远超除数项参考值 −58.04%，是口径错配不是除数效应</strong>。PE 与 PB 差额几乎同量（−183.93 / −186.03）→ 指向<strong>一个共同上游偏差</strong>：账本端用 <code>visible_as_of(d1)</code> 取到的是 d1 时点<strong>已可见的最新财报</strong>（滞后约一个半季度），而隐含端用 d1 当日倍数，两端不重合；长窗口上漂移被放大</td>
+<td>12 笔代表交易 × 3 套 = 36 行</td>
+<td>待裁定 R5</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h3 id="v29">第四轮（v29，真实数据首跑后）——架构师 + 统计审计师</h3>
+<p><strong>只给意见，未改方案框架</strong>。5 条意见已落实、1 条已登记 R5、1 条判为不必修：</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>专家意见</th>
+<th>施工方处置</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>架构 A</td>
+<td><code>precompute.load()</code> 兼容数据层路径，是把写入格式的兼容责任放错了层</td>
+<td><strong>采纳</strong>。改由 <code>data_source._write_cache</code> 调 <code>precompute.write_rows_for()</code> 镜像写入；<code>load()</code> 回到单一路径单一格式</td>
+</tr>
+<tr>
+<td>架构 B</td>
+<td>回退逻辑在 attribution 里又实现了一遍 <code>visible_from &lt;= d0</code> 过滤，造出第二个可见性判断点；且报告没写"退了多少天"</td>
+<td><strong>部分采纳</strong>。过滤仍保留（必须能在候选里选"该字段有值"的期，<code>visible_as_of</code> 只返回最新一期），但已加注释说明它不是可见性判据、且严格 <code>&lt;= d0</code> 防前视；「退了多少天」由 <code>period0</code> 列体现</td>
+</tr>
+<tr>
+<td>架构 C</td>
+<td><code>dedupe()</code> 是展示决策，不该在 stats 层；且去重逻辑存在两处</td>
+<td><strong>采纳</strong>。移到 <code>report.dedupe_alerts()</code>，<code>consistency_check</code> 只产出事实</td>
+</tr>
+<tr>
+<td>架构 D</td>
+<td>「典型窗口」用中位端点拼出一个不存在的窗口，校验对象不存在</td>
+<td><strong>采纳</strong>。改为「每 N 桶取持有天数最贴近中位数的那笔<strong>真实交易</strong>」，报告写明买入日/卖出日</td>
+</tr>
+<tr>
+<td>架构 E</td>
+<td>基金字段映射表在 config 与 run.py 各写一份，真值定义分裂</td>
+<td><strong>采纳</strong>。收敛为 <code>config.TRACKING_FUND_FIELDS</code> 一张别名表，取数判定与取值共用</td>
+</tr>
+<tr>
+<td>统计 A</td>
+<td>「前 3 年占比」答不了「几次事件」；跨年单一行情会被切碎</td>
+<td><strong>采纳</strong>。改按<strong>连续段</strong>判（间隔 &gt; 90 自然日切段），实测低区最大段 72.5% 被年度口径整个藏掉</td>
+</tr>
+<tr>
+<td>统计 B</td>
+<td>99.6% 落在一段行情里，CI 与点估计并排会被当成可信区间</td>
+<td><strong>采纳</strong>。有效 N &lt; 10 时整行数字置灰、CI 明写「不报（有效N&lt;10）」；脚注加「12 行不是 12 组独立证据」</td>
+</tr>
+<tr>
+<td>统计 C</td>
+<td>差额 −183pct 提示口径不匹配，排序第一是「可见性/期末错配」</td>
+<td><strong>确认并登记</strong>。独立验证 PE/PB 差额同量 → 共同上游偏差；写入 R5 待裁定，未改方案</td>
+</tr>
+<tr>
+<td>统计 D</td>
+<td>n/H 在时间高度聚集时仍会高估独立性</td>
+<td><strong>登记</strong>。方案规定的有效 N 口径不动；改由「段数」并列展示，两者互相校验</td>
+</tr>
+<tr>
+<td>统计 E</td>
+<td><code>n_effective&lt;10</code> 的警示语与具体数字并排，数字会被记住</td>
+<td><strong>采纳</strong>（同 B）</td>
+</tr>
 </tbody>
 </table>
 <hr />
@@ -562,6 +697,31 @@ li{margin:5px 0}
 若要按 N 走，得为每个 N 各算一套，表会膨胀 12 倍，与"段7 是一张概览表"的定位冲突。</p>
 <p><strong>待裁</strong>：① 保持"按频率固定（= 1 年）"，在表头标明；② 改为按用户 N。
 当前代码走 ①，并在报告表头写明了"滞后阶按 1 年设定"。</p>
+<h3 id="r5-vs-183pct">R5｜归因「隐含 vs 账本」的差额 −183pct，是<strong>端点口径错配</strong>而非除数效应（待裁定）</h3>
+<p><strong>现象</strong>（真实数据沪深300，12 笔代表交易）：PE 隐含 +152.72pct vs 账本 +336.65pct，差 −183.93pct；
+PB 隐含 +172.79pct vs 账本 +358.82pct，差 −186.03pct（E40）。</p>
+<p><strong>为什么不是除数项</strong>：方案给十年除数项参考值是 <strong>−58.04%（Δln）</strong>。
+这里 PE/PB 两套几乎同量超限 3 倍多，若是除数效应，PB 那套不该与 PE 一样。</p>
+<p><strong>施工方定位的根因</strong>：两端取的根本不是同一个时点的基本面。
+  · 隐含端：<code>cp / PE</code>，用的是 <strong>d1 当日</strong>的倍数；
+  · 账本端：<code>visible_as_of(d1).np_ttm</code>，用的是 <strong>d1 时点已披露的最新一期财报</strong>。
+年报次年 4 月底才披露，<code>d1</code> 若在 1~4 月，账本端可能还是<strong>上上年年报</strong>。
+两端错开最长达 15 个月；在 20 年窗口上，这个错开被 <code>Δln</code> 放大成百个百分点。</p>
+<p><strong>为什么施工方不能自行修</strong>：方案 §3.5.3 的公式 <code>Δln(cp) = Δln(PE) + Δln(E)</code> 里，
+<code>E ≡ cp/PE</code> 是<strong>定义</strong>，与 <code>np_ttm</code> 天然不是同一个东西（一个是"市场当前认的盈利"，
+一个是"最近一份报表的盈利"）。要收窄这个差额，必须在方案层面二选一：
+  ① 承认"隐含 vs 账本"不是等式校验，而是<strong>两个不同口径的并排展示</strong>，
+     报告就不该给 40pct 的报警阈值，改为只展示、不判警；
+  ② 或者规定账本端也用"财报期对齐到 d1"的口径（例如按财报期插值），
+     但那等于改了 §3.5.3 的口径定义。
+两条都动到方案，故登记待裁定。<strong>当前实现按方案照做</strong>：
+差额照算、照超限报警，报告里写清「差额为除数/调样效应的另一种算法」，
+并在原因码里区分「上游空 / 数值≤0 / 起点没夹好」三种不可算。</p>
+<p><strong>建议的裁定方向</strong>（供甲方参考，未实施）：倾向 ①。
+理由：方案原意是"用独立数据源复算一遍基本面，看离不离谱"，
+它本来就只能做<strong>量级对照</strong>，做成等式校验是过度承诺。
+若采纳 ①，只需把 <code>CONSISTENCY_ALERT=0.40</code> 这个数从"报警阈值"降格为"提示阈值"，
+公式与字段映射一个字都不用改。</p>
 </div>
 </body>
 </html>
