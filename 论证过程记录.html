@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v52</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v53</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -103,13 +103,21 @@ li{margin:5px 0}
 <a class="lv3" href="#97">9.7 定时探测：装不上就说装不上</a>
 <a class="lv3" href="#98">9.8 五条教训</a>
 <a class="lv3" href="#99">9.9 方案改了什么</a>
+<a class="lv2" href="#v53">十、v53 复盘 · 把「提醒」做到能照着做（一次关于措辞的返工）</a>
+<a class="lv3" href="#101">10.1 用户把标准抬高了一格</a>
+<a class="lv3" href="#102">10.2 三种处境不能共用一套话</a>
+<a class="lv3" href="#103">10.3 又差点编了个网址</a>
+<a class="lv3" href="#104">10.4 预检里塞太多，反而把正文挤散了</a>
+<a class="lv3" href="#105">10.5 顺手把「提醒」写成测试</a>
+<a class="lv3" href="#106">10.6 三条教训</a>
+<a class="lv3" href="#107">10.7 方案改了什么</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 52</strong>（2026-10-19）</p>
+<strong>版本 53</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -589,6 +597,12 @@ li{margin:5px 0}
 <td><strong>52</strong></td>
 <td>—</td>
 <td>token 池自动轮换 + 每日探测 + 跨终端搬运（§4.3 L0/L7/L8）</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>53</strong></td>
+<td>—</td>
+<td>token 失效时给出可照做的换新步骤（§4.3 L8a）</td>
 <td></td>
 </tr>
 </tbody>
@@ -1883,6 +1897,167 @@ rotations: 1
 <tr>
 <td>新增测试</td>
 <td><code>test_token_pool_all_paths_are_module_level</code>、<code>test_token_pool_dedups_main_and_pool</code>、<code>test_token_pool_rotates_and_never_returns_same</code>、<code>test_token_pool_single_token_reports_pool_too_small</code>、<code>test_token_pool_dead_fingerprint_only</code>、<code>test_token_pool_dead_goes_last_not_dropped</code>、<code>test_data_source_rotates_on_401</code>、<code>test_data_source_all_dead_still_degrades</code>（65 → 73）</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="v53">十、v53 复盘 · 把「提醒」做到能照着做（一次关于措辞的返工）</h2>
+<h3 id="101">10.1 用户把标准抬高了一格</h3>
+<p>v52 交付后我说了一句：「只有你在理杏仁后台主动作废并重建，token 才会变」。
+用户接了一句：</p>
+<blockquote>
+<p>「那你留做待办，当其失效时提醒我怎么做，可否。」</p>
+</blockquote>
+<p>这句话把我原来那句<strong>解释</strong>变成了一个<strong>要求</strong>。而且它比「告警」高一层：</p>
+<table>
+<thead>
+<tr>
+<th>层次</th>
+<th>说什么</th>
+<th>效果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>现状（v52）</td>
+<td>「可用 1 / 共 1 —— 换不了」</td>
+<td>用户知道坏了，但<strong>不知道该干什么</strong></td>
+</tr>
+<tr>
+<td>告警</td>
+<td>「token 已失效，请更换」</td>
+<td>稍好，仍要去别处找「怎么换」</td>
+</tr>
+<tr>
+<td><strong>提醒（v53）</strong></td>
+<td>「① 登录理杏仁 → 用户中心找 Token → 新建并复制 ② <code>echo … &gt;&gt; 路径</code> ③ 跑这条命令确认」</td>
+<td><strong>两分钟能自己修好</strong></td>
+</tr>
+</tbody>
+</table>
+<p>差别不在语气，在<strong>有没有把手指按到具体那一步上</strong>。</p>
+<h3 id="102">10.2 三种处境不能共用一套话</h3>
+<p>一开始我只写了「再建一颗写入 <code>&lt;池文件&gt;</code>」。写完自己跑了一遍三种情形，发现不行：</p>
+<table>
+<thead>
+<tr>
+<th>处境</th>
+<th>如果我仍说「再建一颗」</th>
+<th>问题</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>有 1 颗可用</td>
+<td>说得过去</td>
+<td>但没说明「现在还能跑，只是没备用」——用户会以为已经坏了</td>
+</tr>
+<tr>
+<td>0 颗可用</td>
+<td><strong>误导</strong></td>
+<td>真实数据已经取不到了，重点应该是「马上补」</td>
+</tr>
+<tr>
+<td>池是空的</td>
+<td>也说得过去</td>
+<td>但没告诉他从零该怎么起</td>
+</tr>
+</tbody>
+</table>
+<p>所以拆成 <code>only_one</code> / <code>none_alive</code> / <code>empty</code> 三套。而且 <code>none_alive</code> 必须加一句：</p>
+<blockquote>
+<p>「仍可用 <code>--offline</code> / <code>--synthetic</code> 出报告，但数据停在缓存截止日」</p>
+</blockquote>
+<p><strong>这句话是救命的一句。</strong> 不说，人会以为「token 废了 = 彻底没用了」而放弃；
+说了，他会知道「结论照样有，只是数据旧一点」——这正是方案 §4.2 的 B 目标。</p>
+<h3 id="103">10.3 又差点编了个网址</h3>
+<p>第一版我写了 <code>https://www.lixinger.com/user/token</code>，看起来很确定。写完随手 curl 了一下：</p>
+<pre><code>https://www.lixinger.com/user/token -&gt; 200
+https://www.lixinger.com/account/token -&gt; 404
+</code></pre>
+<p>200，看着像是对的。但把页面抓下来看：<strong>7381 字节，<code>&lt;title&gt;理杏仁 - 用数据认知世界&lt;/title&gt;</code></strong>，
+是一个单页应用的空壳，正文里搜不到任何 Token 相关文案。</p>
+<p>也就是说：<strong>200 只证明这个路由存在，不证明这条路走对了。</strong>
+如果我把它写进提示，用户点进去可能落到首页或 404 页面，然后怀疑整套东西。</p>
+<p>改成只给站点根 <code>https://www.lixinger.com</code> + 「登录后进用户中心 / 个人设置」。
+<strong>证不了的事，不给用户指路。</strong> 这与记录 §9.8 第（1）条同源：
+先把「不知道的那一小块」圈出来，别用自信的语气盖过去。</p>
+<h3 id="104">10.4 预检里塞太多，反而把正文挤散了</h3>
+<p>一开始我把完整的十来行步骤直接 <code>add()</code> 进 <code>preflight.py</code> 的检查表。跑出来是这样：</p>
+<pre><code>  ✅  A1 真源对齐
+  ✅  B1 工作区
+  ⚠️  E2 token 池     可用 1 / 共 1 —— 换不了
+     E2 怎么办         — 还能跑（有 1 颗可用）…
+     E2 怎么办         按下面三步做，大约 2 分钟：
+     E2 怎么办         ① 打开理杏仁…
+     E2 怎么办         （站点：…）
+     … 十行 …
+  ✅  F1 分析引擎
+</code></pre>
+<p>A–F 七项本来是<strong>一屏对齐、三态一眼扫完</strong>的东西，被这十行撑散以后，
+反而不容易看出哪项红了。</p>
+<p>修法：预检里只留<strong>一行摘要</strong> + 指向脚本；完整步骤让人 <code>python3 token_probe.py</code> 看。</p>
+<blockquote>
+<p><strong>提醒挤掉了正文，就不是提醒了。</strong>
+一个页面只能有一个主角。预检的主角永远是「七项三态」，token 步骤是配角。</p>
+</blockquote>
+<h3 id="105">10.5 顺手把「提醒」写成测试</h3>
+<p>新增两条，都做了反向验证（把 <code>action_steps</code> 换成返回空列表，两条立刻红）：</p>
+<ul>
+<li><code>test_probe_tells_you_what_to_do_when_token_dies</code>：
+  三态各自必须有 ①②③、必须含<strong>真实池路径</strong>（不是写死的示例）、必须含确认命令；
+  <code>none_alive</code> 必须提到「缓存 / offline」；三态首句必须互不相同。</li>
+<li><code>test_probe_output_contains_action_steps_when_not_rotatable</code>：
+  测的是 <code>describe()</code> 的<strong>接线</strong>——函数写得再好，忘了一行调用，用户还是只看到结论。
+  并且反向也守：能自动换的时候<strong>不许</strong>刷步骤（噪音）。</li>
+</ul>
+<p>第二条尤其值得留：v52 的毛病恰恰是「函数可能有，但输出里没有」。</p>
+<h3 id="106">10.6 三条教训</h3>
+<p><strong>（1）「提醒」的标准是「照着能做完」，不是「知道出事了」。</strong>
+判断方法很简单：把提示抄给一个不懂这套东西的人，他能不能独立做完。
+做不完就还是告警。</p>
+<p><strong>（2）提示里的路径要用运行时真值。</strong>
+写 <code>~/.lixinger_tokens</code> 好看，但池文件一旦被指到别处（测试、异地部署），
+用户会照着一个错路径去粘 token，然后「明明粘了却说没有」。
+这和 §9.5「四个路径隔离了三个」是同一类病：<strong>写死的东西，在环境变了以后就变成谎言。</strong></p>
+<p><strong>（3）一个页面只能有一个主角。</strong>
+预检的主角是七项三态。想往里加的每一样东西，都要先问「它会不会把主角挤掉」。</p>
+<h3 id="107">10.7 方案改了什么</h3>
+<table>
+<thead>
+<tr>
+<th>位置</th>
+<th>改动</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>§0.4 能力边界</td>
+<td>新增「token 失效时会告诉我具体怎么做」✅（v53 起）</td>
+</tr>
+<tr>
+<td>§4.3 示意图</td>
+<td>补 <code>L8a 失效给步骤</code></td>
+</tr>
+<tr>
+<td>§4.3 <strong>L8a</strong>（新增）</td>
+<td>三态话术表、两个刻意细节（真实路径 / 只写一处）、预检只留一行的理由</td>
+</tr>
+<tr>
+<td>附录 A</td>
+<td>新增 <strong>E51</strong>（<code>/user/token</code> 200 但内容无法证实）、<strong>E52</strong>（三态实跑验证）</td>
+</tr>
+<tr>
+<td><code>token_probe.py</code></td>
+<td>新增 <code>action_steps()</code> 与 <code>SITE</code>；<code>describe()</code> 接上三态</td>
+</tr>
+<tr>
+<td><code>preflight.py</code></td>
+<td>新增 <code>one_liner()</code>；E1 失效与 E2 换不了时各给一行摘要</td>
+</tr>
+<tr>
+<td>新增测试</td>
+<td><code>test_probe_tells_you_what_to_do_when_token_dies</code>、<code>test_probe_output_contains_action_steps_when_not_rotatable</code>（75 → 77）</td>
 </tr>
 </tbody>
 </table>

@@ -114,6 +114,7 @@ def describe(res: dict) -> list[str]:
     lines = [f"探测时间 {res['checked_at']}"]
     if not res["rows"]:
         lines.append("池是空的：既没有 ~/.lixinger_token，也没有 ~/.lixinger_tokens")
+        lines.extend(action_steps(res, reason="empty"))
         return lines
     for r in res["rows"]:
         mark = "✓" if r["ok"] else "✗"
@@ -123,10 +124,73 @@ def describe(res: dict) -> list[str]:
         f"可用 {res['alive']} / 共 {res['total']}；"
         f"「失效立即换」{'成立' if res['can_rotate'] else '不成立（可用 < 2）'}")
     if not res["can_rotate"]:
-        lines.append(
-            f"  → 去理杏仁后台再建一颗，追加到 {token_pool.POOL}（一行一个），"
-            f"这是这套机制唯一的硬前提。")
+        # v53：这里以前只写「再建一颗」。用户明确要求——
+        # **失效时要把「怎么做」说清**，而不是丢一个结论让人自己琢磨。
+        lines.extend(action_steps(
+            res, reason="none_alive" if res["alive"] == 0 else "only_one"))
     return lines
+
+
+# ---------------------------------------------------------------- 怎么做（v53）
+
+#: 理杏仁站点。**只给站点根地址，不编具体路径**——
+#: v53 第一版我写了 `https://www.lixinger.com/user/token`，它确实返回 200，
+#: 但抓回来的只是一个 7381 字节的单页应用空壳（`<title>理杏仁 - 用数据认知世界</title>`），
+#: 没有任何 token 相关内容。**200 只证明路由存在，不证明那条路走对了。**
+#: 按 §4.3 的纪律：证不了的事，不给用户指路，让他从「用户中心」自己进。
+SITE = "https://www.lixinger.com"
+
+
+def action_steps(res: dict, reason: str) -> list[str]:
+    """给出**可以直接照做**的换新步骤。
+
+    为什么单独抽成函数：`preflight.py` 也要用同一份文案。
+    两处各写一份，迟早走偏，而走偏的那份用户看不见（§4.3 的一贯教训）。
+
+    `reason` 三态，对应三种不同处境，话不能混着说：
+      · `only_one`    还有一颗活，但换不了 —— 不急，但要补
+      · `none_alive`  一颗都不活 —— **现在就跑不了真实数据**，必须马上补
+      · `empty`       连文件都没有 —— 从零开始配
+    """
+    pool = token_pool.POOL
+    main = token_pool.MAIN
+    head = {
+        "only_one": "还能跑（有 1 颗可用），但它一失效就没有备用的了。",
+        "none_alive": "⚠️ 现在一颗可用的都没有，真实取数跑不了"
+                      "（仍可用 --offline / --synthetic 出报告，但数据停在缓存截止日）。",
+        "empty": "⚠️ 还没有配置任何 token。",
+    }[reason]
+
+    steps = [
+        "",
+        f"— {head}",
+        "  按下面三步做，大约 2 分钟：",
+        "",
+        "  ① 打开理杏仁，登录后进「用户中心 / 个人设置」，找到 Token 一栏",
+        f"     （站点：{SITE}）",
+        "     点「新建 / 生成 Token」，复制那串 36 位字符。",
+        "",
+        "  ② 粘进来（终端里执行，单引号别丢）：",
+        f"     echo '<刚复制的 token>' >> {pool}",
+        f"     chmod 600 {pool}",
+        "",
+        "  ③ 确认已生效：",
+        f"     python3 {os.path.join(BASE, 'token_probe.py')}",
+        "     看到「可用 N / 共 N；失效立即换 成立」就完事。",
+    ]
+    if reason == "none_alive":
+        steps += [
+            "",
+            "  说明：旧的失效 token 不用手动删——它已在死亡名单里，",
+            f"  下次会排到最后再试一次（万一是我误判，它能自己复活）。名单在 {token_pool.DEAD}",
+        ]
+    if reason == "empty":
+        steps += [
+            "",
+            f"  也可以只写主文件（路径 {main}），但那样只有一颗，",
+            "  「失效立即换」就不成立。建议直接写池文件，一次配两颗。",
+        ]
+    return steps
 
 
 def main(argv: list[str] | None = None) -> int:

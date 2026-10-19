@@ -198,9 +198,28 @@ def check_token():
         add("E1 理杏仁 token", "✅", detail)
     else:
         add("E1 理杏仁 token", "❌",
-            f"已配置但不可用：{msg} —— 换 token 或先用 --offline / --synthetic")
+            f"已配置但不可用：{msg}（可先用 --offline / --synthetic 出报告）")
+        # v53：失效时把「怎么换」直接印出来，而不是让人去翻文档。
+        add("E1 怎么办", " ", one_liner("none_alive"))
+        check_token_pool()
         return
     check_token_pool()
+
+
+def one_liner(reason: str) -> str:
+    """预检表格里只放**一句话**，完整三步让人去看 `token_probe.py`。
+
+    为什么不在这里铺开：预检的价值是一屏看完（7 项三态）。
+    v53 第一版把十来行步骤塞进表格，把整张表撑散了，
+    反而让 A–F 七项对不齐——**提醒挤掉了正文，就不是提醒了**。
+    """
+    import token_probe
+    steps = [x.strip() for x in token_probe.action_steps({}, reason) if x.strip()]
+    # 取「① …」那一条作为摘要，其余让人去看脚本
+    first = next((x for x in steps if x.startswith("①")), "")
+    if reason == "empty":
+        first = f"① 登录理杏仁建一颗，写入 {token_probe.token_pool.POOL}"
+    return f"{first}  详细三步：python3 token_probe.py"
 
 
 def check_token_pool():
@@ -212,20 +231,25 @@ def check_token_pool():
     """
     try:
         import token_pool
+        import token_probe
         st = token_pool.status()
     except Exception as e:                       # noqa: BLE001
         add("E2 token 池", "⚠️", f"读不了池状态：{type(e).__name__}")
         return
 
     if st["total"] == 0:
-        add("E2 token 池", "⚠️", "池为空")
+        add("E2 token 池", "⚠️", "池为空 —— 没有 token 就跑不了真实取数")
+        add("E2 怎么办", " ", "一句话：" + one_liner("empty"))
     elif st["can_rotate"]:
         add("E2 token 池", "✅",
             f"可用 {st['alive']} / 共 {st['total']} —— 401 时能自动换")
     else:
+        # v53：不只报「换不了」，直接把「怎么补」的三步印出来。
+        # 用户原话：「当其失效时提醒我怎么做」——只报状态不算提醒。
+        reason = "none_alive" if st["alive"] == 0 else "only_one"
         add("E2 token 池", "⚠️",
-            f"可用 {st['alive']} / 共 {st['total']} —— **换不了**："
-            f"再建一颗写入 {st['pool_file']}，否则这颗一失效就只能降级出报告")
+            f"可用 {st['alive']} / 共 {st['total']} —— **换不了**")
+        add("E2 怎么办", " ", one_liner(reason))
 
 
 # ---------- F ----------

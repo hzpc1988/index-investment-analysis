@@ -892,6 +892,8 @@ _TEST_NAMES = [
     "test_verify_remote_parses_real_dir_list_shape",
     "test_sync_dry_run_does_not_pretend_to_verify",
     "test_sync_already_uploaded_still_verifies",
+    "test_probe_tells_you_what_to_do_when_token_dies",
+    "test_probe_output_contains_action_steps_when_not_rotatable",
     "test_token_pool_all_paths_are_module_level",
     "test_token_pool_dedups_main_and_pool",
     "test_token_pool_rotates_and_never_returns_same",
@@ -1960,6 +1962,60 @@ def test_sync_already_uploaded_still_verifies():
     # 核对结果非 0 就要如实失败——不许因为「已经传过了」就默认通过
     if r.returncode == 4:
         assert "不一致" in out
+
+
+def test_probe_tells_you_what_to_do_when_token_dies():
+    """token 失效时必须给出**可直接照做的步骤**，不能只报一个状态（v53）。
+
+    用户原话：「当其失效时提醒我怎么做」。
+    这条要求比「告警」高一层：告警只说「坏了」，提醒要说「这样修」。
+
+    守三条：
+      ① 三种处境（只剩一颗 / 一颗不活 / 池子空）话术不同——处境不同，话不能混着说；
+      ② 每种都必须出现「① ② ③」三步，且步骤里带上**真实的池文件路径**
+         （写成写死的 `~` 或示例路径，用户照着敲会写错地方）；
+      ③ 一颗不活时，必须同时说清「还能出报告（缓存）」——
+         否则人会以为彻底没救了，直接放弃。
+    """
+    import token_probe as P
+    import token_pool as TP
+
+    for reason in ("only_one", "none_alive", "empty"):
+        steps = P.action_steps({}, reason)
+        text = "\n".join(steps)
+        for mark in ("①", "②", "③"):
+            assert mark in text, f"{reason} 缺第 {mark} 步：{text}"
+        assert str(TP.POOL) in text, f"{reason} 的步骤里没有真实池文件路径"
+        assert "token_probe.py" in text, f"{reason} 没告诉人怎么确认生效"
+
+    all_dead = "\n".join(P.action_steps({}, "none_alive"))
+    assert "缓存" in all_dead or "offline" in all_dead, \
+        "一颗不活时必须说明「还能用缓存出报告」，否则人会以为彻底没救"
+
+    # 三种处境的**开头**必须不一样（不是同一个模板换个变量）
+    heads = {r: P.action_steps({}, r)[1] for r in ("only_one", "none_alive", "empty")}
+    assert len(set(heads.values())) == 3, f"三种处境的说明没有区分：{heads}"
+
+
+def test_probe_output_contains_action_steps_when_not_rotatable():
+    """探测输出里，只要「换不了」，就必须接上行动步骤（v53）。
+
+    ⚠️ 这条测的是 `describe()` 的**接线**，不是 `action_steps()` 的内容——
+    两者都要守：函数写得再好，`describe` 忘了调它，用户照样只看到一行结论。
+    v52 就是这样：只写「去后台再建一颗」，没写在哪建、建完怎么确认。
+    """
+    import token_probe as P
+
+    one = {"checked_at": "x", "total": 1, "alive": 1, "can_rotate": False,
+           "rows": [{"fp": "aaaaaaaa", "ok": True, "msg": "可用", "revived": False}]}
+    out = "\n".join(P.describe(one))
+    assert "①" in out and "②" in out, f"换不了时必须给出步骤：{out}"
+
+    ok = {"checked_at": "x", "total": 2, "alive": 2, "can_rotate": True,
+          "rows": [{"fp": "aaaaaaaa", "ok": True, "msg": "可用", "revived": False},
+                   {"fp": "bbbbbbbb", "ok": True, "msg": "可用", "revived": False}]}
+    out2 = "\n".join(P.describe(ok))
+    assert "①" not in out2, f"能自动换的时候不该刷步骤（噪音）：{out2}"
 
 
 # ---------------------------------------------------------------- token 池（v52）

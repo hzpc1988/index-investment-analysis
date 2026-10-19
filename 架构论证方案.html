@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v52</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v53</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -91,7 +91,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 52</strong>（2026-10-19）</p>
+<p><strong>版本 53</strong>（2026-10-19）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -294,6 +294,10 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 <tr>
 <td><strong>"不用你管，每天自己检查 token"</strong></td>
 <td>✅ <strong>真</strong>（v52 起）：<code>token_probe.py</code> + <code>install_probe.py</code>。<strong>但调度要装到你的机器上</strong>——本仓库所在的沙箱没有 cron，<code>install_probe.py</code> 会在装不上时明确返回 3，不假装成功（§4.3 L8）</td>
+</tr>
+<tr>
+<td><strong>"token 失效时会告诉我具体怎么做"</strong></td>
+<td>✅ <strong>真</strong>（v53 起）：<code>action_steps()</code> 给三种处境三套「①②③」，含真实池路径与确认命令；预检与探测共用同一份文案（§4.3 L8a）</td>
 </tr>
 </tbody>
 </table>
@@ -1402,7 +1406,9 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
         │
         ├─ L7 失效即轮换 ────────── 防「一颗废了，整套就不动了」
         │
-        └─ L8 每日预探 ──────────── 防「要用的时候才发现早废了」
+        ├─ L8 每日预探 ──────────── 防「要用的时候才发现早废了」
+        │
+        └─ L8a 失效给步骤 ───────── 防「知道坏了，但不知道该做什么」
 </code></pre>
 <blockquote>
 <p>L1–L4 管<strong>可用性</strong>（token 废了也有结果），L5–L6 管<strong>可信性</strong>（发出去的东西真是那一份），
@@ -1758,6 +1764,57 @@ C 整批旧版本号 → 3），见 <code>stats/test_stats.py</code> 的
 都没有就打印<strong>手动挂的命令</strong>并返回 <code>3</code>。
 这与 L6 「没有 <code>dir_list</code> 就报无法核对、绝不默认通过」是同一条纪律：
 <strong>装不上就说装不上，不写一句「请自行配置」然后返回成功。</strong></p>
+<h4 id="l8a-v53">L8a · 失效时给「怎么做」，不只给「坏了」（v53 补）</h4>
+<p>用户的原话把标准抬高了：</p>
+<blockquote>
+<p>「那你留做待办，当其失效时提醒我怎么做，可否。」</p>
+</blockquote>
+<p>注意区别：<strong>告警说的是「坏了」，提醒说的是「这样修」。</strong> 前者只是让人焦虑，
+后者才让人在两分钟内恢复。v52 的 <code>token_probe.py</code> 只做到前者——
+末尾一行「去理杏仁后台再建一颗，追加到某文件」，没写在哪建、建完怎么确认。
+这恰好是《论证过程记录》8.7 第四条批评过的毛病：<strong>把建议写成一句话，等于没写。</strong>
+（记录里的小节不编进方案的 § 编号体系，所以这里写文件名+小节号，不写 <code>§</code>——
+<code>§</code> 在方案里专指方案自身的章节，混用会让交叉引用检查指向不存在的标题。）</p>
+<p>v53 补的 <code>token_probe.action_steps()</code> 给三种处境三套话术，都必须含「①②③」：</p>
+<table>
+<thead>
+<tr>
+<th>处境</th>
+<th>触发条件</th>
+<th>第一句话该说什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>only_one</code></td>
+<td>有 1 颗可用，换不了</td>
+<td>「还能跑，但它一失效就没有备用的了」——<strong>不急，但要补</strong></td>
+</tr>
+<tr>
+<td><code>none_alive</code></td>
+<td>0 颗可用</td>
+<td>「现在一颗可用的都没有，真实取数跑不了」+ <strong>明说还能用 <code>--offline</code> / <code>--synthetic</code> 出报告</strong>，否则人会以为彻底没救而放弃</td>
+</tr>
+<tr>
+<td><code>empty</code></td>
+<td>连文件都没有</td>
+<td>「还没有配置任何 token」——从零开始配</td>
+</tr>
+</tbody>
+</table>
+<p>三步固定为：① 登录理杏仁 → 用户中心找 Token → 新建并复制；
+② <code>echo '&lt;token&gt;' &gt;&gt; &lt;真实池路径&gt;</code> + <code>chmod 600</code>；③ 跑 <code>token_probe.py</code> 确认看到「生效」。</p>
+<p>两个细节是刻意的：</p>
+<ul>
+<li><strong>路径必须是运行时真实值</strong>，不能写 <code>~/.lixinger_tokens</code> 示例。
+  池文件被指到别处时（测试、异地部署），写死的示例会让人把 token 粘错地方。</li>
+<li><strong>步骤只在一处写</strong>。<code>preflight.py</code> 复用同一个函数，只取一句摘要 + 指向脚本。
+  v53 第一版我把十来行步骤铺进预检表格，结果把 A–F 七项撑散、对不齐——
+  <strong>提醒挤掉了正文，就不是提醒了</strong>，所以预检里只留一行。</li>
+</ul>
+<blockquote>
+<p>一句话：<strong>能跑的时候不要吵，不能跑的时候要把手指按在具体的那一步上。</strong></p>
+</blockquote>
 <h3 id="44-parquet">4.4 缓存与预计算（Parquet）</h3>
 <p>全量估值/财务落 Parquet 分区（<code>cache/{area}/{code}/</code>），统计层纯内存运算，与网络解耦。
 作用：① 增量只补新交易日；② token 失效时统计仍可运行；③ 557 指数批量可行。
@@ -2428,10 +2485,22 @@ C 整批旧版本号 → 3），见 <code>stats/test_stats.py</code> 的
 <td>一颗一次（E10 的 <code>999999</code> + 单日区间，0.21–0.27 秒）→ 3 颗 × 1 次/日 = 3 次，占 60,000/日 的 <strong>0.005%</strong></td>
 <td>推导自 E7 / E9 / E10</td>
 </tr>
+<tr>
+<td><strong>E51</strong></td>
+<td><strong><code>lixinger.com/user/token</code> 返回 200，但页面内容无法证实是 Token 页</strong></td>
+<td>抓回来 7381 字节，<code>&lt;title&gt;理杏仁 - 用数据认知世界&lt;/title&gt;</code>，是单页应用空壳，正文里搜不到 Token 相关文案。<strong>200 只证明路由存在，不证明走对了路</strong>。因此 L8a 的指引只给站点根 + 「用户中心 / 个人设置」，不编具体路径</td>
+<td>2026-10-19 实测</td>
+</tr>
+<tr>
+<td><strong>E52</strong></td>
+<td><strong>失效提示三态实跑验证</strong></td>
+<td>造假 token + 真 token：<code>alive:1 / can_rotate:False</code> → 走 <code>only_one</code>；两颗全假：<code>alive:0</code> → 走 <code>none_alive</code> 并带「还能用缓存」；池为空 → 走 <code>empty</code>。三套文案首句互不相同，步骤里的池路径随 <code>token_pool.POOL</code> 实际值变化</td>
+<td>2026-10-19 实测</td>
+</tr>
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>52</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>53</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>
