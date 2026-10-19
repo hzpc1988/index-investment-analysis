@@ -323,6 +323,10 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 <td><strong>"回测收益等于实盘能拿到的"</strong></td>
 <td>❌ <strong>假</strong>：T 日收盘成交是账户模拟的常见约定，但实盘只能近似那个价；未计冲击成本、隔夜跳空、ETF 跟踪误差。报告第 8 段顶部红字明写这一条</td>
 </tr>
+<tr>
+<td><strong>"代码改完就自动进了公开仓库"</strong></td>
+<td>❌ <strong>假</strong>：<code>git push</code> 依赖 Gitee 凭据，<strong>沙箱/无人值守环境里取不到凭据就推不上去</strong>（实测 <code>could not read Username for 'https://gitee.com'</code>）。v57 就卡在这里：本地提交成功、自检全过、远端仍是 v55。<strong>这一条必须每次用干净克隆验回来</strong>（<code>git clone</code> 后看 <code>VERSION</code>），不能看 <code>git commit</code> 有没有成功</td>
+</tr>
 </tbody>
 </table>
 <blockquote>
