@@ -7,10 +7,15 @@
 
 | 动作 | 命令 | 是否需要凭证 |
 |---|---|---|
-| 换终端/换对话首次就绪 | `python3 bootstrap.py` | ❌ 不需要（仓库公开） |
+| **新终端（还没仓库）** | `curl -fsSL https://gitee.com/rising-of-the-dragon/index-investment-analysis/raw/main/setup.sh \| bash` | ❌ 不需要（仓库公开） |
+| 已有仓库、只想对齐 | `python3 bootstrap.py` | ❌ |
 | 每次新对话开头 | `python3 preflight.py` | ❌ |
-| 跑分析 | `python3 analyze.py 沪深300` | 需要 `LIXINGER_TOKEN` |
+| 跑分析 | `沪深300`（或 `./zhisu 沪深300`） | 需要 `~/.lixinger_tokens` |
 | 改完方案/代码发布 | `python3 release.py "说明"` | ✅ 需要写权限（token） |
+
+> 第一条是 v55 补的。v54 及以前，这张表的第一行是「跑 `bootstrap.py`」——
+> 而 `bootstrap.py` 就在仓库里，**对一个还没有仓库的人来说，那条命令根本敲不了**。
+> 用户 2026-10-19 19:31 就是在这一步卡住，然后被反问「怎么获取数据」（§4.3 L9）。
 
 ## 目录结构
 
@@ -59,7 +64,8 @@ index-investment-analysis/
 
 | 说法 | 真假 |
 |---|---|
-| 任何终端 `bootstrap.py` 一次即就绪 | ✅ 真（公开仓库零凭证） |
+| 任何终端一条 curl 即就绪 | ✅ 真（v55 起，`setup.sh`；之前那句「`bootstrap.py` 一次即就绪」是**假**的，因为它要求你先有仓库） |
+| token 自动跟到新终端 | ❌ 假：凭据是本地文件，不随仓库走。新机器要手工粘一次（`setup.sh` 会检查并给命令） |
 | 内容改动不升版提交不上去 | ✅ 真（hook 物理拦截） |
 | 改了文件就自动飘到远端 | ❌ 假：**无文件监听、无 CI runner**，必须敲 `release.py` |
 | Gitee 变更能反向驱动本环境 | ❌ 假：只能 `bootstrap.py --pull-only` 主动拉 |

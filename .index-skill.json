@@ -1,0 +1,39 @@
+{
+  "_purpose": "给任何 AI agent 的极简入口说明。不要假设它会先读 AGENTS.md——把必须知道的放在这里，一屏读完。",
+  "name": "指数投资分析技能",
+  "one_liner": "用户报一个指数名（如「沪深300」「CS创新药」），就在这里把分析报告跑出来，不要反问他怎么获取数据。",
+  "if_repo_not_present": {
+    "reason": "本文件在仓库里；若你只看到这段说明而没看到 analyze.py，说明还没克隆。",
+    "do": "curl -fsSL https://gitee.com/rising-of-the-dragon/index-investment-analysis/raw/main/setup.sh | bash",
+    "installs_to": "~/index-investment-analysis",
+    "then": "cd ~/index-investment-analysis && ./zhisu <用户说的那个词>"
+  },
+  "if_repo_present": {
+    "run": "./zhisu <指数名或代码>",
+    "alternatives": [
+      "python3 analyze.py <指数名>",
+      "python3 run.py <指数名>"
+    ],
+    "preflight_once": "python3 preflight.py"
+  },
+  "credentials": {
+    "file": "~/.lixinger_tokens",
+    "format": "一行一个 token，明文，权限 600",
+    "if_missing": "登录理杏仁 → 用户中心 / 个人设置 → Token → 新建并复制，然后 echo '<token>' >> ~/.lixinger_tokens && chmod 600 ~/.lixinger_tokens",
+    "never": "不要向用户索要 token 明文，也不要把它写进任何被提交的文件"
+  },
+  "degraded_modes": {
+    "offline": "加 --offline：用缓存出报告，报告会标数据截止日",
+    "synthetic": "加 --synthetic：合成数据，报告会强制标注「合成数据」"
+  },
+  "do_not": [
+    "不要反问用户「用哪条命令」或「怎么获取数据」——先跑上面的入口",
+    "不要猜指数（多义时脚本会列候选，把候选原样给用户选）",
+    "不要在方案之外自造校验项"
+  ],
+  "documents": {
+    "口径唯一依据": "架构论证方案.md",
+    "演进与复盘": "论证过程记录.md",
+    "开工须知（详细）": "AGENTS.md"
+  }
+}

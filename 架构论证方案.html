@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v54</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v55</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -79,7 +79,7 @@ li{margin:5px 0}
 <a class="lv2" href="#_6">四、鉴权、缓存与降级</a>
 <a class="lv3" href="#41">4.1 已核实的事实（不是推测）</a>
 <a class="lv3" href="#42-token">4.2 「任何时候都有有效 token」这句话，先把它拆成两半</a>
-<a class="lv3" href="#43">4.3 八层机制（每一层防的是不同的失效）</a>
+<a class="lv3" href="#43">4.3 九层机制（每一层防的是不同的失效）</a>
 <a class="lv3" href="#44-parquet">4.4 缓存与预计算（Parquet）</a>
 <a class="lv3" href="#45">4.5 仍有的三个硬约束</a>
 <a class="lv2" href="#6">五、目录结构（6 层架构）</a>
@@ -91,7 +91,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 54</strong>（2026-10-19）</p>
+<p><strong>版本 55</strong>（2026-10-19）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -299,6 +299,14 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 <td><strong>"token 失效时会告诉我具体怎么做"</strong></td>
 <td>✅ <strong>真</strong>（v53 起）：<code>action_steps()</code> 给三种处境三套「①②③」，含真实池路径与确认命令；预检与探测共用同一份文案（§4.3 L8a）</td>
 </tr>
+<tr>
+<td><strong>"任何终端一条命令就能跑起来"</strong></td>
+<td>✅ <strong>真</strong>（v55 起）：<code>setup.sh</code> 一行 curl → 克隆/对齐 → <code>bootstrap.py</code> → 预检。<strong>v54 及以前是假</strong>——所有机制都要求你已经在仓库里，等于把循环依赖当说明书（§4.3 L9）</td>
+</tr>
+<tr>
+<td><strong>"任何终端都自动认得你那个 token"</strong></td>
+<td>❌ <strong>假</strong>：凭据是本地文件 <code>~/.lixinger_tokens</code>，不随仓库走、绝不进 Git。新机器<strong>必须手工粘一次</strong>（<code>setup.sh</code> 第 ③ 步会检查并给出那一行命令）。这是为安全刻意设的墙，不是没做</td>
+</tr>
 </tbody>
 </table>
 <blockquote>
@@ -307,7 +315,10 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 再加一句：<strong>能保证的是"网盘上的字节数等于本地"，不能保证的是"上传时每一步都真的成功了"</strong>——
 后者靠的是核对，不是靠相信返回值（§4.3 L6）。
 最后一句，也是 v52 最该被记住的：<strong>能保证的是"有第二颗就自动换"，不能保证的是"你替我建了第二颗"。</strong>
-这条不是缺陷，是<strong>前提</strong>——说清前提，比含糊承诺「永远有 token」有用得多（§4.3 L0）。</p>
+这条不是缺陷，是<strong>前提</strong>——说清前提，比含糊承诺「永远有 token」有用得多（§4.3 L0）。
+v55 补最后一句：<strong>能保证的是"任何终端一条命令装好"，不能保证的是"你的 token 自己飞过去"。</strong>
+上一句是能力，这一句是边界，两句必须一起说——只提前者，就是 v54 那次「换个终端照样
+UnauthorizedError」还反问用户的由来（§4.3 L9）。</p>
 </blockquote>
 <h3 id="05">0.5 版本号唯一真源</h3>
 <p><code>VERSION</code>（根目录，纯整数一行）。<code>manifest.json</code>、方案第 3 行、尾注、记录版本行全部由 <code>release.py</code> 从它同步；<code>selfcheck.py</code> 检查四方一致，不一致即失败。</p>
@@ -1391,7 +1402,7 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 </table>
 <p><strong>这是本节最重要的一句话：不要承诺 A，要保证 B。</strong>
 把 B 做到了，token 失效就只是「报告日期停在昨天」，而不是「今天什么都出不来」。</p>
-<h3 id="43">4.3 八层机制（每一层防的是不同的失效）</h3>
+<h3 id="43">4.3 九层机制（每一层防的是不同的失效）</h3>
 <pre><code>        ┌─ L1 单一真源 ──────────── 防「四份副本互相打架」
         │
         ├─ L2 有效性探测 ────────── 防「以为能用，其实早废了」
@@ -1409,6 +1420,8 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
         ├─ L8 每日预探 ──────────── 防「要用的时候才发现早废了」
         │
         └─ L8a 失效给步骤 ───────── 防「知道坏了，但不知道该做什么」
+
+        └─ L9 新终端就绪 ───────── 防「换台机器，整套连启动都不会」
 </code></pre>
 <blockquote>
 <p>L1–L4 管<strong>可用性</strong>（token 废了也有结果），L5–L6 管<strong>可信性</strong>（发出去的东西真是那一份），
@@ -1820,6 +1833,36 @@ C 整批旧版本号 → 3），见 <code>stats/test_stats.py</code> 的
 换句话说，<strong>「留做待办」在这里落成了代码，不是落成一句承诺</strong>——
 人会忘，检查表不会（这也是本方案从头到尾的立场：§八 锁定清单里的那些闸门，
 防的都是「我明明说了，但没人在做」）。</p>
+<h4 id="l9-v55">L9 · 新终端一条命令就绪（v55 补）</h4>
+<p>L1–L8a 全都在讲「同一个环境里 token 坏了怎么办」，却漏了一个更基础的问题：
+<strong>换一台机器、换一段对话，连仓库都还没有的时候，谁把这些机制装上去？</strong></p>
+<p>v54 及以前，答案是「让人跑 <code>python3 bootstrap.py</code>」——而 <code>bootstrap.py</code> 本身
+就在仓库里。<strong>要求一个还没克隆的人去跑仓库里的脚本，是把循环依赖当说明书。</strong>
+这正是用户 2026-10-19 19:31 那次失败的形态：换个终端，第一句仍是
+<code>UnauthorizedError</code>，然后被反问「怎么获取数据」。用户的原话：</p>
+<blockquote>
+<p>「你根本没有实现《无论何时，何地，任何终端…》。你骗人」</p>
+</blockquote>
+<p>他骂得对。不是代码没写，是<strong>入口不在实际能走的位置上</strong>。</p>
+<p>L9 只做一件事，<code>setup.sh</code>：</p>
+<pre><code class="language-bash">curl -fsSL https://gitee.com/rising-of-the-dragon/index-investment-analysis/raw/main/setup.sh | bash
+</code></pre>
+<p>① 没有仓库就浅克隆（公开仓库、零凭证），有就 <code>pull --rebase</code> 对齐；
+② 交给 <code>bootstrap.py</code> 跑依赖检查 + hooks + preflight；
+③ 最后<strong>只说凭据那一件事</strong>，并且检查本机到底有没有。</p>
+<p>三处刻意的取舍：</p>
+<ul>
+<li><strong>只做「就绪」，不做「分析」，也不做「装载 token」。</strong>
+  setup.sh 一旦开始管 token，它就会索要 token——而它要联网执行，
+  把凭据交给一个 pipe 来的脚本是不可接受的。凭据那一步永远由人手工粘。</li>
+<li><strong>不做 <code>install --shell</code> 那种「安装」话术。</strong> 换终端是一次性动作，
+  装一个进程常驻没有意义；仓库自带 <code>zhisu</code>，<code>cd</code> 进去就能敲指数名。</li>
+<li><strong>幂等</strong>：重复跑只是再 pull 一次（v55 实测，第二次输出「已是最新」）。</li>
+</ul>
+<blockquote>
+<p>一句话：<strong>「任何终端」不是一句承诺，是一条能粘贴的命令。</strong> 没有那条命令，
+前面八层再严密，也只是在已经布好线的房间里严密。</p>
+</blockquote>
 <h3 id="44-parquet">4.4 缓存与预计算（Parquet）</h3>
 <p>全量估值/财务落 Parquet 分区（<code>cache/{area}/{code}/</code>），统计层纯内存运算，与网络解耦。
 作用：① 增量只补新交易日；② token 失效时统计仍可运行；③ 557 指数批量可行。
@@ -2502,10 +2545,22 @@ C 整批旧版本号 → 3），见 <code>stats/test_stats.py</code> 的
 <td>造假 token + 真 token：<code>alive:1 / can_rotate:False</code> → 走 <code>only_one</code>；两颗全假：<code>alive:0</code> → 走 <code>none_alive</code> 并带「还能用缓存」；池为空 → 走 <code>empty</code>。三套文案首句互不相同，步骤里的池路径随 <code>token_pool.POOL</code> 实际值变化</td>
 <td>2026-10-19 实测</td>
 </tr>
+<tr>
+<td><strong>E53</strong></td>
+<td><strong>换一个终端/对话直接 401，然后反问用户「如何获取数据」</strong></td>
+<td>2026-10-19 19:31 用户截图：另一段对话（CS创新药）执行到「测试理杏仁 API 连通性」「带压缩重试」后 <code>UnauthorizedError</code>，弹出「请问如何获取数据？」两个选项。该环境既没克隆仓库也没读 <code>AGENTS.md</code>。<strong>结论：L1–L8a 全部以「你已在仓库里」为前提，「任何终端」因此是假的</strong>，v55 补 L9</td>
+<td>2026-10-19 用户实证</td>
+</tr>
+<tr>
+<td><strong>E54</strong></td>
+<td><strong><code>setup.sh</code> 全新克隆 + 幂等实测</strong></td>
+<td>空目录 <code>INDEX_SKILL_DIR=/tmp/_setup_test</code>：首跑克隆成功 → <code>bootstrap.py</code> → preflight 全项通过（E2 报「换不了」，与池内 1 颗一致）；二跑输出「已是最新」，未重复克隆、未报错</td>
+<td>2026-10-19 实测</td>
+</tr>
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>54</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>55</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

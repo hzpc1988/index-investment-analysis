@@ -1,5 +1,25 @@
 ## v38 —— 财务报表类型按「指数」取，不再按「市场」一刀切
 
+## v55 · 2026-10-19
+
+补 L9：新终端一条命令就绪（setup.sh），修掉「任何终端」那句假话
+
+改动文件：
+- `.index-skill.json`
+- `AGENTS.md`
+- `README.md`
+- `VERSION`
+- `cache/cn/931152/fundamental.parquet`
+- `cache/fs/cn/931152.json`
+- `cache/fundamental/cn/931152.json`
+- `cache/index/cn/931152.json`
+- `manifest.json`
+- `setup.sh`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v54 · 2026-10-19
 
 L8a 补一句：提醒已落成检查表，不是口头承诺

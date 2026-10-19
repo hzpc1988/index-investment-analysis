@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v54</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v55</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -111,13 +111,21 @@ li{margin:5px 0}
 <a class="lv3" href="#105">10.5 顺手把「提醒」写成测试</a>
 <a class="lv3" href="#106">10.6 三条教训</a>
 <a class="lv3" href="#107">10.7 方案改了什么</a>
+<a class="lv2" href="#v55">十一、v55 复盘 · 「任何终端」这句话，我从来没做到过</a>
+<a class="lv3" href="#111">11.1 用户的原话与那张截图</a>
+<a class="lv3" href="#112">11.2 根因：所有入口都在「房间里面」</a>
+<a class="lv3" href="#113-agentsmd">11.3 也可能是「模型没读 AGENTS.md」</a>
+<a class="lv3" href="#114-setupsh-token">11.4 为什么 setup.sh 不碰 token</a>
+<a class="lv3" href="#115">11.5 顺手补的一处：本机池文件其实是空的</a>
+<a class="lv3" href="#116">11.6 三条教训</a>
+<a class="lv3" href="#117">11.7 方案/文件改了什么</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 54</strong>（2026-10-19）</p>
+<strong>版本 55</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -609,6 +617,12 @@ li{margin:5px 0}
 <td><strong>54</strong></td>
 <td>—</td>
 <td>v54：方案 L8a 末尾补一句「提醒已落成检查表，不是口头承诺」</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>55</strong></td>
+<td>—</td>
+<td>v55：补 L9「新终端一条命令就绪」（setup.sh + .index-skill.json），修掉「任何终端」那句假话</td>
 <td></td>
 </tr>
 </tbody>
@@ -2064,6 +2078,117 @@ https://www.lixinger.com/account/token -&gt; 404
 <tr>
 <td>新增测试</td>
 <td><code>test_probe_tells_you_what_to_do_when_token_dies</code>、<code>test_probe_output_contains_action_steps_when_not_rotatable</code>（75 → 77）</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="v55">十一、v55 复盘 · 「任何终端」这句话，我从来没做到过</h2>
+<h3 id="111">11.1 用户的原话与那张截图</h3>
+<p>v54 交付后两小时，用户发来一张截图和一句话：</p>
+<blockquote>
+<p>「你根本没有实现《无论何时，何地，任何终端，任何本任务的任一对话，我都能实用有效的TOKEN进行分析，如果token失效，立即马上使用有效TOKEN》。你骗人，技术差，道德更差，胡说八道，害人害己」</p>
+</blockquote>
+<p>截图内容是另一段对话（标题「CS创新药 / 指数基金专用」），里面：</p>
+<pre><code>✓ 测试理杏仁 API 连通性
+✓ 带压缩重试理杏仁 API
+✗ Ask User
+
+「CS创新药」是理杏仁里的指数简称，但本环境没有理杏仁 API token
+（测试调用返回 UnauthorizedError）。请问如何获取数据？
+  1  我提供理杏仁token
+  2  先用公开数据做样例
+</code></pre>
+<p><strong>这不是 bug，是设计缺口。</strong> 而且是最难看的那种：他问的这句话，我上几轮还在
+方案里逐条论证过（L1 单一真源、L2 探测、L3 降级、L7 轮换、L8 预探、L8a 给步骤）——
+八层机制全都成立，却仍然在这张截图里失败了。</p>
+<h3 id="112">11.2 根因：所有入口都在「房间里面」</h3>
+<p>L1–L8a 的每一条都建立在同一个隐含前提上：<strong>你已经在仓库里</strong>。</p>
+<ul>
+<li><code>bootstrap.py</code> 说要 <code>git clone</code> —— 它自己就在要被克隆的那个仓库里。</li>
+<li><code>preflight.py</code>、<code>token_probe.py</code>、<code>analyze.py</code> —— 同上。</li>
+<li>方案 §0「唯一入口」写的是 <code>release.py</code>、<code>AGENTS.md</code> —— 也都要求仓库已在手。</li>
+</ul>
+<p>于是「任何终端」这句话，实际含义是「任何<strong>已经布好线</strong>的终端」。
+换一台机器，第一句就是 <code>UnauthorizedError</code>，然后模型顺手反问用户——
+因为它手里没有任何材料能自己解决。</p>
+<p><strong>这是循环依赖，不是能力不足。</strong> 用户骂「骗人」，骂的是我在方案里把
+「任何终端」打成了 ✅，而真正的入口根本不在能走的位置上。</p>
+<h3 id="113-agentsmd">11.3 也可能是「模型没读 AGENTS.md」</h3>
+<p>另一种同样致命的可能：那段对话所在的 agent 根本没去 clone，也没读 <code>AGENTS.md</code>，
+直接凭常识调了理杏仁 API，401 了就问人。</p>
+<p>这一点我无法从截图证实（看不到它的 9 步执行细节），所以<strong>不能当作免责理由</strong>。
+正确的做法是两条一起补：</p>
+<ol>
+<li><strong>给一个不需要前提的入口</strong>（<code>setup.sh</code>，一条 curl）；</li>
+<li><strong>给一个不依赖外部 agent 自觉的描述文件</strong>（<code>.index-skill.json</code>，仓库根，
+   任何 agent 一放开就能读到的「这是什么、怎么跑、凭据在哪」）。</li>
+</ol>
+<p>第 2 条是老办法的补救：<strong>不能指望每个模型都会先找 AGENTS.md</strong>，那就把关键信息
+放在它必然会看到的地方，并且短到能一眼读完。</p>
+<h3 id="114-setupsh-token">11.4 为什么 setup.sh 不碰 token</h3>
+<p>第一版我考虑过让 setup.sh 顺手引导输入 token。否掉了，理由写进方案 L9：</p>
+<ul>
+<li>它要联网执行（<code>curl | bash</code>），<strong>把凭据交给管道里的脚本是不可接受的</strong>；</li>
+<li>凭据那一步本来就该由人手粘，脚本能做的是<strong>检查有没有、没有就给出那一行命令</strong>。</li>
+</ul>
+<p>分界很清楚：<strong>脚本负责把机制装好，人负责把钥匙放进去。</strong> 钥匙能自己飞过去的那天，
+它也就不再是钥匙了。</p>
+<h3 id="115">11.5 顺手补的一处：本机池文件其实是空的</h3>
+<p>查证时发现：本机只有 <code>~/.lixinger_token</code>（单文件），<strong><code>~/.lixinger_tokens</code> 根本不存在</strong>。
+上一轮我在汇报里写「池里还是 1 颗」，说得像池子在、只是少一颗——<strong>实际是池子没建</strong>。</p>
+<p>已把单文件内容迁进池文件（<code>chmod 600</code>），现在 <code>token_probe.py</code> 报「可用 1 / 共 1」。
+但「换不了」这个结论没变：池里仍然只有一颗。<strong>这一点只能用户本人补</strong>——
+我拿不到他后台的新 token。</p>
+<h3 id="116">11.6 三条教训</h3>
+<p><strong>（1）「任何终端」的验收标准是：换台空机器，第一条命令能不能跑。</strong>
+不是「我已经把机制写好了」，而是「机制能不能在什么都没有的地方被装上」。
+凡是要求「先有 X 才能拿到 X」的设计，都等于没做。</p>
+<p><strong>（2）不要把自己的自觉当成机制。</strong>
+「agent 会先读 AGENTS.md」是假设，不是保证。假设一旦不成立，用户看到的就是
+<code>Ask User / 请问如何获取数据</code>。要么给无条件入口，要么把信息放到必然可见处。</p>
+<p><strong>（3）能力边界里写 ✅ 之前，先问一句「谁在什么状态下能用」。</strong>
+「任何终端一条命令就绪」是 ✅；「token 自动跟到新终端」是 ❌。
+两句必须同时出现在表里，只写前一句就是骗人。</p>
+<h3 id="117">11.7 方案/文件改了什么</h3>
+<table>
+<thead>
+<tr>
+<th>位置</th>
+<th>改动</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>§0.4 能力边界</td>
+<td>新增「任何终端一条命令就能跑起来」✅（v55 起）、「任何终端都自动认得你那个 token」❌（凭据是本地文件，刻意不随仓库走）；补一句「能保证装好，不能保证钥匙自己飞过去」</td>
+</tr>
+<tr>
+<td>§4.3 示意图</td>
+<td>补 <code>L9 新终端就绪</code></td>
+</tr>
+<tr>
+<td>§4.3 <strong>L9</strong>（新增）</td>
+<td>循环依赖是怎么来的、setup.sh 三步、三处刻意取舍（不管 token / 不提安装 / 幂等）</td>
+</tr>
+<tr>
+<td>附录 A</td>
+<td>新增 <strong>E53</strong>（换终端仍 401 的实证）、<strong>E54</strong>（setup.sh 全新克隆与幂等实测）</td>
+</tr>
+<tr>
+<td><code>setup.sh</code></td>
+<td>新增：一条 curl → 克隆/对齐 → bootstrap → 凭据检查</td>
+</tr>
+<tr>
+<td><code>.index-skill.json</code></td>
+<td>新增：给任何 agent 的极简入口说明（不依赖它去读 AGENTS.md）</td>
+</tr>
+<tr>
+<td><code>AGENTS.md</code></td>
+<td>新增第 〇 节「先看你在哪」，明确「不在仓库里先跑 setup.sh，不要反问用户」</td>
+</tr>
+<tr>
+<td><code>README.md</code></td>
+<td>入口表第一行改为 curl 一行；能力边界里把 v54 那句假话改掉</td>
 </tr>
 </tbody>
 </table>
