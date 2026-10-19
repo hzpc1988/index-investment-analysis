@@ -492,10 +492,12 @@ def run(
 
     fin_summary: list[fund_mod.FinSummary] = []
     fin_qoq: dict[str, dict[str, Any]] = {}
+    fin_points: list[Any] = []
     fin_warn = ""
     with _guard(degraded, "财务分位与环比"):
         pts = fund_mod.build(fin) if fin else []
         fin_summary = fund_mod.summarize(pts) if pts else []
+        fin_points = pts or []
         for fld, _ in fund_mod.FIN_FIELDS:
             fin_qoq[fld] = fund_mod.qoq_distribution(pts, fld)
         if not pts:
@@ -523,6 +525,7 @@ def run(
         attribution=attribution, attr_alerts=attr_alerts,
         zone_spans=zone_spans,
         corr_cells=corr_cells, fin_summary=fin_summary, fin_qoq=fin_qoq,
+        fin_points=fin_points,
         fin_warn=fin_warn,
         version=_read_version(),
         notes=_build_notes(daily, fin, fin_stats, degraded, synthetic),

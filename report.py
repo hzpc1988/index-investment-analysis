@@ -36,7 +36,8 @@ from typing import Any, Iterable, Mapping, Sequence
 import config
 from stats.attribution import AttributionSet, closure_note, self_check as attr_self_check
 from stats.correlation import CorrCell
-from stats.fundamentals import FinSummary
+import stats.fundamentals as fund_mod
+from stats.fundamentals import FinSummary, QuarterPoint
 from stats.stats_hold import IndicatorBlock, MIN_INDEPENDENT_N
 
 # ---------------------------------------------------------------- 转义与格式
@@ -224,6 +225,9 @@ class ReportData:
     corr_cells: list[CorrCell] = field(default_factory=list)
     fin_summary: list[FinSummary] = field(default_factory=list)
     fin_qoq: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: 季频财务点列（含已算好的分位与环比）。P18 形式的分段分布要**逐期**数据，
+    #: 只靠 fin_summary 的「最新值」算不出来——那是单点，分布需要全序列。
+    fin_points: list[QuarterPoint] = field(default_factory=list)
     fin_warn: str = ""
 
     # 元信息
@@ -1039,7 +1043,91 @@ def render_fundamentals(d: ReportData) -> str:
             '<li>标注：季频分位样本少，端点含义弱于日频。</li>'
             '</ul></div>')
 
-    return f'<div class="scroll"><table>{head}{body}</table></div>{qoq_parts}{note}'
+    return (f'<div class="scroll"><table>{head}{body}</table></div>'
+            f'{qoq_parts}{render_fin_distribution(d)}{note}')
+
+
+def render_fin_distribution(d: ReportData) -> str:
+    """《投资历程回顾及经验分享》P18 的四张表的**单指数版本**。
+
+    P18 原表是 326 只指数的横截面分布（776,054 个观测）。这里按甲方要求
+    只搬**统计形式**（七段分位占比 / 六段环比占比 / 上涨占比 / p10-p90），
+    样本是这一只指数自己的几十个季度。
+
+    ⚠️ 分母不同 ⇒ 百分比含义不同，报告里必须写清，否则读者会把
+    「这只指数 47% 的季度处于 ≥95% 分位」读成「全市场 47% 的观测处于极高分位」。
+    """
+    if not d.fin_points:
+        return ""
+
+    blocks = []
+    for fld, label, tno in (("equity", "净资产", 1), ("np_ttm", "净利润TTM", 3)):
+        pdist = fund_mod.pct_distribution(d.fin_points, fld)
+        qdist = fund_mod.qoq_bins(d.fin_points, fld)
+
+        # ---- 表1/表3：分位分布
+        if pdist["n"]:
+            bin_head = "".join(f"<th>{esc(b['label'])}</th>" for b in pdist["bins"])
+            bin_cell = "".join(f"<td>{b['share'] * 100:.1f}%</td>" for b in pdist["bins"])
+            pct_tbl = (
+                f'<table><tr><th colspan="2">表{tno}　{esc(label)} · 分位分布</th></tr>'
+                f'<tr><td>样本点</td><td>本指数 {pdist["n"]} 期有效分位</td></tr>'
+                f'<tr><td>分位 均值 / 中位</td><td>{pdist["mean"] * 100:.1f}% / '
+                f'{pdist["median"] * 100:.1f}%</td></tr>'
+                f'<tr><td>&lt;50% 占比</td><td>{pdist["lt50"] * 100:.1f}%</td></tr>'
+                f'<tr><td>≥95% 占比</td><td>{pdist["ge95"] * 100:.1f}%</td></tr>'
+                f'<tr><td>≥99% 占比</td><td>{pdist["ge99"] * 100:.1f}%</td></tr>'
+                f'</table>'
+                f'<table><tr><th>区间</th>{bin_head}</tr>'
+                f'<tr><td>占比</td>{bin_cell}</tr></table>'
+            )
+            note = ""
+            if fld == "equity":
+                diag = fund_mod.flat_asset_pct_distribution(d.fin_points)
+                if diag["flag"]:
+                    note = (f'<p class="sub">解读：分位分布<b>结构性偏高</b>'
+                            f'（中位 {diag["median"] * 100:.1f}%，&lt;50% 仅占 '
+                            f'{diag["lt50"] * 100:.1f}%），根因为净资产长期单边上滚——'
+                            f'这是资产负债表科目的常态，不代表「贵」。</p>')
+            pct_tbl += note
+        else:
+            pct_tbl = (f'<p class="sub">表{tno}　{esc(label)} · 分位分布：'
+                       f'{esc(pdist["note"])}</p>')
+
+        # ---- 表2/表4：环比增速分布
+        if qdist["n"]:
+            q_head = "".join(f"<th>{esc(b['label'])}</th>" for b in qdist["bins"])
+            q_cell = "".join(f"<td>{b['share'] * 100:.1f}%</td>" for b in qdist["bins"])
+            qoq_tbl = (
+                f'<table><tr><th colspan="2">表{tno + 1}　{esc(label)} · 季度环比增速（QoQ）</th></tr>'
+                f'<tr><td>环比期数</td><td>本指数 {qdist["n"]} 期</td></tr>'
+                f'<tr><td>上涨占比</td><td>{qdist["up_share"] * 100:.1f}%</td></tr>'
+                f'<tr><td>中位 / 均值</td><td>{qdist["median"]:+.2f}% / {qdist["mean"]:+.2f}%</td></tr>'
+                f'<tr><td>p10 / p90</td><td>{qdist["p10"]:+.2f}% / {qdist["p90"]:+.2f}%</td></tr>'
+                f'</table>'
+                f'<table><tr><th>区间</th>{q_head}</tr>'
+                f'<tr><td>占比</td>{q_cell}</tr></table>'
+            )
+            if qdist["note"]:
+                qoq_tbl += f'<p class="sub">{esc(qdist["note"])}</p>'
+        else:
+            qoq_tbl = (f'<p class="sub">表{tno + 1}　{esc(label)} · 环比：'
+                       f'{esc(qdist["note"])}</p>')
+
+        blocks.append(f'<div class="cols2">{pct_tbl}{qoq_tbl}</div>')
+
+    if not blocks:
+        return ""
+
+    head = ('<h3>财务分位与环比分布（分段占比）</h3>'
+            '<div class="banner warn"><strong>分母说明（必读）</strong>：'
+            '本节形式取自《投资历程回顾及经验分享》P18，但 P18 的分母是 '
+            '<b>326 只指数 / 776,054 个观测</b>（横截面），本报告的分母是'
+            '<b>这一只指数自己的季数</b>（时序）。所以同样写「≥95% 占比 47.1%」：'
+            'P18 指的是<b>全市场 47.1% 的观测</b>处于极高分位，'
+            '本节指的是<b>这只指数自己 47.1% 的季度</b>处于极高分位。'
+            '两者不可互相比对，也不能拿来判断「市场贵不贵」。</div>')
+    return head + "".join(blocks)
 
 
 # ---------------------------------------------------------------- 组装

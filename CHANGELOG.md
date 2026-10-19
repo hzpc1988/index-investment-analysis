@@ -1,5 +1,44 @@
 ## v38 —— 财务报表类型按「指数」取，不再按「市场」一刀切
 
+## v45 · 2026-10-19
+
+财务段按 P18 形式出分段分布（分位七段 + 环比六段），并写明分母与 P18 不同
+
+改动文件：
+- `CHANGELOG.md`
+- `VERSION`
+- `cache/fs/cn/000300.json`
+- `cache/fundamental/cn/000300.json`
+- `cache/index/cn/000300.json`
+- `manifest.json`
+- `report.py`
+- `run.py`
+- `stats/fundamentals.py`
+- `stats/test_stats.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
+## v45 · 2026-10-19
+
+财务段按 P18 形式出分段分布（分位七段 + 环比六段），并写明分母与 P18 不同
+
+改动文件：
+- `VERSION`
+- `cache/fs/cn/000300.json`
+- `cache/fundamental/cn/000300.json`
+- `cache/index/cn/000300.json`
+- `manifest.json`
+- `report.py`
+- `run.py`
+- `stats/fundamentals.py`
+- `stats/test_stats.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v44 · 2026-10-19
 
 有效独立 N 按覆盖年数算（n/H 是块数不是年数，稀疏样本上差 39 倍）

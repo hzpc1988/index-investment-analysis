@@ -234,3 +234,169 @@ def qoq_distribution(points: Sequence[QuarterPoint], fld: str) -> dict[str, dict
     for k, xs in groups.items():
         out[k] = {"count": len(xs), "mean": mean(xs), "median": median(xs)}
     return out
+
+
+# ---------------------------------------------------------------- P18 形式：分段分布
+#
+# 甲方要求把 PDF《投资历程回顾及经验分享》P18 的**统计形式**搬到单指数上（选 B 方案：
+# 只搬形式，不做 326 只指数的横截面）。P18 的四张表长这样：
+#
+#   表1 净资产 · 分位分布：<50% 占 9.2%、≥95% 占 47.1%、≥99% 占 12.5%，
+#        并按 [0,20) [20,40) [40,60) [60,80) [80,95) [95,99) [99,100] 七段给占比
+#   表2 净资产 · 环比增速：<0% 17.7% / [0,1%) 8.1% / [1,2%) 11.0% / [2,4%) 25.8%
+#                        / [4,8%) 24.8% / >8% 12.7%，另给上涨占比、只涨不跌指数
+#   表3/表4 净利润同构
+#
+# ⚠️ **单指数上这些百分比的含义与 PDF 不同**，必须说清：
+#    PDF 的分母是「326 只指数 × 各自的季度」= 776,054 个样本点，
+#    所以「≥95% 占 47.1%」= 全市场有 47.1% 的观测落在极高分位。
+#    本模块的分母是**这一只指数的几十个季度**，
+#    所以「≥95% 占 47.1%」= 这只指数自己有 47.1% 的季度处于极高分位。
+#    前者描述「市场普遍贵不贵」，后者描述「这只指数是不是长期贴顶」。
+#    报告里必须把分母写出来，不能让读者把后者当前者。
+
+#: P18 表1/表3 的分位七段（左闭右开，最后一段含 1.0）
+PCT_BINS: tuple[tuple[str, float, float], ...] = (
+    ("[0,20%)", 0.00, 0.20),
+    ("[20,40%)", 0.20, 0.40),
+    ("[40,60%)", 0.40, 0.60),
+    ("[60,80%)", 0.60, 0.80),
+    ("[80,95%)", 0.80, 0.95),
+    ("[95%,99%)", 0.95, 0.99),
+    ("[99%,100%]", 0.99, 1.0000001),
+)
+
+#: P18 表2/表4 的环比六段（单位 %，左闭右开，最后一段开口）
+QOQ_BINS: tuple[tuple[str, float | None, float | None], ...] = (
+    ("<0% 下降", None, 0.0),
+    ("[0,1%)", 0.0, 1.0),
+    ("[1%,2%)", 1.0, 2.0),
+    ("[2%,4%)", 2.0, 4.0),
+    ("[4%,8%)", 4.0, 8.0),
+    (">8% 高速", 8.0, None),
+)
+
+
+def _in_bin(x: float, lo: float | None, hi: float | None) -> bool:
+    """左闭右开；lo=None 表示无下界，hi=None 表示无上界。"""
+    if lo is not None and x < lo:
+        return False
+    if hi is not None and x >= hi:
+        return False
+    return True
+
+
+def pct_distribution(points: Sequence[QuarterPoint], fld: str) -> dict[str, object]:
+    """P18 表1/表3 形式：分位分布的七段占比 + 三个阈值占比。
+
+    分母 = **本指数该指标的有效分位期数**（暖机 20 季之后的那些季），
+    不是全部季数——暖机期没有分位，混进分母会把占比稀释。
+    """
+    xs = [p.percentile.get(fld) for p in points]
+    xs = [v for v in xs if v is not None]
+    n = len(xs)
+    if n == 0:
+        return {"n": 0, "bins": [], "lt50": None, "ge95": None, "ge99": None,
+                "mean": None, "median": None,
+                "note": f"无有效分位（不足 {WARMUP_QUARTERS + 1} 季暖机）"}
+
+    bins = []
+    for label, lo, hi in PCT_BINS:
+        k = sum(1 for v in xs if _in_bin(v, lo, hi))
+        bins.append({"label": label, "count": k, "share": k / n})
+
+    return {
+        "n": n,
+        "bins": bins,
+        "lt50": sum(1 for v in xs if v < 0.50) / n,
+        "ge95": sum(1 for v in xs if v >= 0.95) / n,
+        "ge99": sum(1 for v in xs if v >= 0.99) / n,
+        "mean": mean(xs),
+        "median": median(xs),
+        "note": "",
+    }
+
+
+def qoq_bins(points: Sequence[QuarterPoint], fld: str) -> dict[str, object]:
+    """P18 表2/表4 形式：环比增速的六段占比 + 上涨占比 + 分位数。
+
+    ⚠️ 与 `qoq_distribution()` 的区别：那个按**上期基数符号**分组（Q29 要求，
+    负基数不能与正基数混算均值）；本函数按**增速区间**分箱（P18 形式）。
+    两者并存，各管一件事，不要互相替代。
+
+    ⚠️ 负基数样本（上期 < 0）的环比是「变化倍数」不是收益率（Q29），
+    放进增速分箱会误导——所以本函数**排除负基数样本**，并把排除数写进 note。
+    """
+    xs: list[float] = []
+    excluded_neg = 0
+    excluded_zero = 0
+    for p in points:
+        g = p.qoq.get(fld)
+        sg = p.base_sign.get(fld, 0)
+        if g is None:
+            if sg == 0:
+                excluded_zero += 1
+            continue
+        if sg < 0:
+            excluded_neg += 1
+            continue
+        xs.append(g)
+
+    n = len(xs)
+    note_parts = []
+    if excluded_neg:
+        note_parts.append(f"已排除 {excluded_neg} 期负基数（环比为变化倍数非收益率，Q29）")
+    if excluded_zero:
+        note_parts.append(f"{excluded_zero} 期上期为 0/缺失记 N/A")
+
+    if n == 0:
+        return {"n": 0, "bins": [], "up_share": None, "median": None, "mean": None,
+                "p10": None, "p90": None, "note": "；".join(note_parts) or "无有效环比"}
+
+    bins = []
+    for label, lo, hi in QOQ_BINS:
+        k = sum(1 for v in xs if _in_bin(v, lo, hi))
+        bins.append({"label": label, "count": k, "share": k / n})
+
+    srt = sorted(xs)
+    return {
+        "n": n,
+        "bins": bins,
+        "up_share": sum(1 for v in xs if v > 0) / n,
+        "median": median(xs),
+        "mean": mean(xs),
+        "p10": _pct(srt, 0.10),
+        "p90": _pct(srt, 0.90),
+        "note": "；".join(note_parts),
+    }
+
+
+def _pct(sorted_vals: Sequence[float], q: float) -> float | None:
+    """线性插值分位数（与 numpy 默认一致）。"""
+    if not sorted_vals:
+        return None
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = q * (len(sorted_vals) - 1)
+    lo = int(pos)
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    frac = pos - lo
+    return sorted_vals[lo] * (1 - frac) + sorted_vals[hi] * frac
+
+
+def flat_asset_pct_distribution(points: Sequence[QuarterPoint]) -> dict[str, object]:
+    """「单边上涨」诊断：分位分布是否结构性偏高（P18 的解读句）。
+
+    P18 原文：「分位分布结构性偏高（中位 94.4%），根因为净资产长期单边上滚。」
+
+    这里给的是判定依据而不是结论：中位分位 + `<50%` 占比。两者同时出现
+    （中位 > 80% 且 <50% 占比 < 15%）才提示「结构性偏高」。
+    阈值写死在代码里，报告里同时给出原始数值，读者可自行判断。
+    """
+    d = pct_distribution(points, "equity")
+    med = d.get("median")
+    lt50 = d.get("lt50")
+    flag = False
+    if med is not None and lt50 is not None:
+        flag = med > 0.80 and lt50 < 0.15
+    return {"median": med, "lt50": lt50, "flag": flag}

@@ -873,6 +873,10 @@ _TEST_NAMES = [
     # v44：有效独立 N 的口径（覆盖年数 ≠ n/H 块数）
     "test_effective_n_is_span_years_not_n_over_h",
     "test_report_does_not_label_effective_n_as_years_for_quarters",
+    # v45：P18 形式的分段分布（分位七段 / 环比六段）
+    "test_pct_bins_cover_all_values_without_gap",
+    "test_qoq_bins_exclude_negative_base",
+    "test_report_declares_p18_denominator_difference",
 ]
 
 
@@ -1525,3 +1529,97 @@ def test_report_does_not_label_effective_n_as_years_for_quarters():
 if __name__ == "__main__":
     p, f = run_all()
     sys.exit(0 if not f else 1)
+
+
+def test_pct_bins_cover_all_values_without_gap():
+    """分位七段必须**不重不漏**，边界归属明确（P18 表1/表3 形式）。
+
+    漏一段会让占比之和不等于 100%（读者以为是算错）；
+    重叠一段会让某个观测被数两次（占比之和超过 100%）。
+    分位最小值 0 和最大值 1.0 是最容易漏的两个端点。
+    """
+    import datetime as _dt
+
+    from stats.fundamentals import PCT_BINS, QuarterPoint, pct_distribution
+
+    # ① 段之间首尾相接，无缝隙无边重叠
+    for a, b in zip(PCT_BINS, PCT_BINS[1:]):
+        assert abs(a[2] - b[1]) < 1e-12, f"段 {a[0]} 与 {b[0]} 之间有空隙或重叠"
+
+    # ② 端点 0 与 1.0 都要被覆盖
+    for v in (0.0, 1.0):
+        hit = [lab for lab, lo, hi in PCT_BINS if lo <= v < hi]
+        assert hit, f"分位 {v} 不落在任何段内"
+
+    # ③ 用覆盖全值的样本验证占比之和为 1
+    pts = []
+    for i, v in enumerate([0.0, 0.05, 0.19, 0.2, 0.5, 0.79, 0.8, 0.949, 0.95,
+                           0.989, 0.99, 1.0]):
+        q = QuarterPoint(period=_dt.date(2020, 1, 1), visible_from=_dt.date(2020, 4, 1))
+        q.percentile["equity"] = v
+        pts.append(q)
+    d = pct_distribution(pts, "equity")
+    total = sum(b["share"] for b in d["bins"])
+    assert abs(total - 1.0) < 1e-9, f"七段占比之和 {total}，应为 1（有样本被漏或重复计数）"
+    assert d["n"] == 12
+    # 0.2 应落在 [20,40)（左闭右开，不回到 [0,20)）；0.5 应落在 [40,60)
+    b20 = [b for b in d["bins"] if b["label"] == "[20,40%)"][0]
+    assert b20["count"] == 1, f"只有 0.2 落在 [20,40)，实得 {b20['count']}"
+    b40 = [b for b in d["bins"] if b["label"] == "[40,60%)"][0]
+    assert b40["count"] == 1, f"只有 0.5 落在 [40,60)，实得 {b40['count']}"
+    b80 = [b for b in d["bins"] if b["label"] == "[80,95%)"][0]
+    assert b80["count"] == 2, f"0.8 与 0.949 落在 [80,95)，实得 {b80['count']}"
+
+
+def test_qoq_bins_exclude_negative_base():
+    """环比六段必须**排除负基数**（Q29：负基数时 g 是变化倍数不是收益率）。
+
+    若把负基数的 g 混进增速分箱，会出现「净资产 −500% 增长」这种
+    在「收益率」语义下不可能的数，而且它会被塞进「<0% 下降」段，
+    让「下跌占比」虚高——读者会以为企业在萎缩，其实是基数符号问题。
+    """
+    import datetime as _dt
+
+    from stats.fundamentals import QuarterPoint, qoq_bins
+
+    pts = []
+    cases = [
+        (5.0, 1, "正基数 +5%"),
+        (-3.0, 1, "正基数 -3%"),
+        (50.0, -1, "负基数 +50%（变化倍数，必须排除）"),
+        (12.0, 1, "正基数 +12%"),
+        (None, 0, "上期 0 → N/A"),
+    ]
+    for g, sg, _ in cases:
+        q = QuarterPoint(period=_dt.date(2020, 1, 1), visible_from=_dt.date(2020, 4, 1))
+        q.qoq["equity"] = g
+        q.base_sign["equity"] = sg
+        pts.append(q)
+
+    d = qoq_bins(pts, "equity")
+    assert d["n"] == 3, f"应只纳入 3 期正基数，实得 {d['n']}"
+    assert "负基数" in d["note"], f"排除数没写进 note：{d['note']!r}"
+    total = sum(b["share"] for b in d["bins"])
+    assert abs(total - 1.0) < 1e-9, f"六段占比之和 {total}"
+    # +5 落 [4,8)、-3 落 <0%、+12 落 >8%
+    got = {b["label"]: b["count"] for b in d["bins"]}
+    assert got["<0% 下降"] == 1 and got[">8% 高速"] == 1, got
+
+
+def test_report_declares_p18_denominator_difference():
+    """报告必须写明「本报告分母 ≠ P18 分母」，否则百分比的语义被偷换。
+
+    这是这套表最容易出错的地方：P18 的「≥95% 占比 47.1%」是
+    **全市场 776,054 个观测**里的占比；单指数报告的对应数字是
+    **这一只指数几十个季度**里的占比。两个 47.1% 长得一样，含义完全不同。
+    报告不写这句，读者一定会拿去和 PDF 对，然后得出错误结论。
+    """
+    from pathlib import Path as _P
+    root = _P(__file__).resolve().parent.parent
+    src = (root / "report.py").read_text(encoding="utf-8")
+    assert "326 只指数" in src and "776,054" in src, (
+        "报告没写 P18 的分母（326 只 / 776,054 观测）")
+    assert "这一只指数自己的季数" in src, (
+        "报告没写本报告的分母")
+    assert "两者不可互相比对" in src, (
+        "报告没明确警告两者不可互相比对")
