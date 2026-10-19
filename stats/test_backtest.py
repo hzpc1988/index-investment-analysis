@@ -25,6 +25,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 import os
+import pathlib
 import sys
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -445,6 +446,54 @@ def test_location_file_exemption_is_narrow():
         "普通文件里的 token 赋值没被检查到——豁免外溢了"
 
 
+def test_sync_never_claims_latest_when_unverified():
+    """同步命令不许把「没验证过」说成「已是最新」（v59）。
+
+    起因是用户一句「你 git 同步更新都搞不定了？」。查下去发现是**两个方向都断**：
+
+    ① 我这边推不上去：凭据 helper 返回空、跑完退出码 0 什么都不说。
+       用 `GIT_ASKPASS` 喂空密码才逼出真话：
+       `remote: Incorrect username or password (access token)`。
+       **成功时静默、失败时也静默**，这种工具链会让人反复怀疑自己。
+
+    ② 用户那边「更新」只能靠人记得敲 `git pull`。而 `install.py` 里的旧写法
+       拉取失败时打印「⚠️ 对齐未完成，继续用现有版本」——在只有一份副本时合理，
+       但机器上同时有 v55 和 v58 两份时，它就成了事故本身：
+       在 v55 那份里装 → 拉不动 → 继续 → 注册 v55 → **技能永远读旧的，无一处红字**。
+
+    这条测试钉住的是**措辞的诚实性**，不是 git 行为（git 行为要联网，不能进单测）：
+    `pull_to_latest` 在「远端版本与本地相同」时必须说「没有任何更新」，
+    不许说「已是最新」——因为那个远端版本来自**上次 fetch 的引用**，
+    不代表此刻的远端。
+    """
+    src = (pathlib.Path(__file__).resolve().parent.parent / "install.py").read_text(
+        encoding="utf-8")
+
+    # ① 不许有「已是最新（vX）」这种断言式措辞（它把未知说成了已知）。
+    #    只查**生成输出字符串的代码行**，不查注释：注释里为了讲清这个教训，
+    #    必须能引用那句被禁止的话。第一版不区分，于是它把解释文字判成了违规——
+    #    和 v58 那次「讲规则的文档被规则拦」是同一个错误，只是换了个位置。
+    live = [ln for ln in src.splitlines()
+            if not ln.lstrip().startswith("#") and "已是最新（v" in ln]
+    assert not live, f"同步逻辑仍在输出「已是最新（vX）」，但远端引用可能过期：{live[:1]}"
+
+    # ② 「领先远端」与「没有任何更新」要分开说，两者含义不同
+    assert "没有任何更新" in src, "缺少「pull 成功但内容未变」这一情形的明确措辞"
+    assert "领先已知远端" in src, "缺少「本地领先远端」这一情形的明确措辞"
+
+    # ③ 拉取失败必须给出可复制的命令，而不只是「失败」两个字
+    assert "pull --rebase --autostash" in src, "拉取失败时没有给出可直接复制的命令"
+
+    # ④ 目标目录必须可被显式指定，否则从别的目录调用会同步错仓库。
+    #    这条来自 v59 实测：`zhisu --sync` 第一版用脚本自身位置当目标，
+    #    于是 `cd /tmp/v55克隆 && /别处/zhisu --sync` 同步的是 /workspace 那份。
+    zhisu = (pathlib.Path(__file__).resolve().parent.parent / "zhisu").read_text(
+        encoding="utf-8")
+    assert "ZHISU_HOME" in zhisu and "cwd()" in zhisu, \
+        "zhisu --sync 没有按当前目录（可被 ZHISU_HOME 覆盖）确定目标仓库"
+    assert ".git" in zhisu, "zhisu --sync 没有先确认当前目录是仓库"
+
+
 # ---------------------------------------------------------------- runner
 
 #: 显式白名单。**不要改成 `globals()` 扫描**——`test_stats.py` 的注释里
@@ -465,6 +514,7 @@ _TEST_NAMES = (
     "test_entry_has_no_second_credential_source",
     "test_stale_cache_falls_back_instead_of_empty",
     "test_location_file_exemption_is_narrow",
+    "test_sync_never_claims_latest_when_unverified",
 )
 
 

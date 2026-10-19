@@ -1,5 +1,20 @@
 ## v38 —— 财务报表类型按「指数」取，不再按「市场」一刀切
 
+## v59 · 2026-10-20
+
+v59 同步链路：pull 不许把「不知道」说成「已是最新」、zhisu --sync 按当前目录定位
+
+改动文件：
+- `VERSION`
+- `install.py`
+- `manifest.json`
+- `stats/test_backtest.py`
+- `zhisu`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v58 · 2026-10-19
 
 v58 自检闸门扩到两套测试、回测SVG按像素抽样、install.py 按 remote 认仓库

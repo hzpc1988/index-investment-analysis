@@ -136,19 +136,7 @@ def step_repo() -> pathlib.Path:
         return local
     say(f"① 仓库  {DEST}")
     if (DEST / ".git").is_dir():
-        rc, out = run(["git", "-C", str(DEST), "pull", "--rebase", "--autostash"], timeout=300)
-        if rc == 0:
-            say("  ✓ 已对齐远端")
-        else:
-            # 拉不到不是失败：本地这份还能用。但必须说出来，不能假装成功。
-            say("  ⚠️ 对齐未完成（离线或本地有改动），继续用现有版本")
-            # 只说与对齐有关的那一行。以前取「最后一行」，结果常是
-            # 「set-upstream-to」这种无关提示，把人往错误方向带。
-            hint = next((x.strip() for x in out.splitlines()
-                         if any(k in x for k in ("fatal", "error", "conflict",
-                                                 "rebase", "upstream", "diverged"))), "")
-            if hint:
-                say("     " + hint[:160])
+        pull_to_latest(DEST)
         return DEST
     DEST.parent.mkdir(parents=True, exist_ok=True)
     say("  ↪ 克隆中…")
@@ -158,6 +146,84 @@ def step_repo() -> pathlib.Path:
         raise SystemExit(1)
     say("  ✓ 克隆完成")
     return DEST
+
+
+def pull_to_latest(dest: pathlib.Path) -> bool:
+    """把 dest 对齐到远端最新，返回**是否真的对齐了**。
+
+    这个函数存在的理由（v59 补，用户原话：「你 git 同步更新都搞不定了？」）：
+    v58 及以前，`install.py` 里内联了一段 `git pull --rebase --autostash`，
+    **拉不到就打印一句「⚠️ 对齐未完成（离线或本地有改动），继续用现有版本」然后往下走**。
+
+    那句话在只有一份本机副本时是合理的（离线也能用）。
+    但当机器上**同时存在 v55 和 v58 两份副本**时，它就变成了事故本身：
+    在 v55 那份里跑 install → 拉取失败 → 「继续用现有版本」→ 注册 v55 →
+    **技能读的那份永远是旧的，而屏幕上没有任何一处红字**。
+
+    这与 L10a（改的是 A，读的是 B）是同一个形状，只是发生在「安装」而不是「配置」。
+    所以这里改成：
+      · 拉取失败 → 明确说明**这份可能不是最新**，给出可以直接复制的一条命令；
+      · 版本明显落后 → 说清落后多少。
+    **不抛异常**（离线时仍要能用），但也不假装对齐成功。
+    """
+    def _remote_ver() -> int | None:
+        """远端 VERSION 是多少。取不到就返回 None（不猜）。"""
+        rc, out = run(["git", "-C", str(dest), "ls-remote", "--heads", "origin"], timeout=60)
+        if rc != 0 or not out.strip():
+            return None
+        # 用远端分支名（不硬编码 main/master：v57 就是因为硬编码 master 白卡了一轮）
+        branch = next((ln.split("refs/heads/")[-1].strip()
+                       for ln in out.splitlines() if "refs/heads/" in ln), None)
+        if not branch:
+            return None
+        rc2, _ = run(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", branch],
+                     timeout=120)
+        if rc2 != 0:
+            return None
+        rc3, txt = run(["git", "-C", str(dest), "show", f"origin/{branch}:VERSION"], timeout=30)
+        try:
+            return int(txt.strip()) if rc3 == 0 else None
+        except ValueError:
+            return None
+
+    # ⚠️ `_remote_ver()` 走的是 `ls-remote` + `show origin/<branch>:VERSION`。
+    #    那是**已经在本地拿到的远端引用**——它只反映「上次 fetch 时的远端」。
+    #    如果这份副本长时间没联网，它读到的就是当年的远端，而不是今天的。
+    #    所以下面的 `remote_v` 只能用来判断「**本地有没有落后于已知的远端**」，
+    #    **不能**用来宣称「已是最新」。这一点在 v59 第一次实测时就被证伪过：
+    #    在 /tmp 的 v55 浅克隆上跑，它打印「✓ 已是最新（v55）」，而同一次
+    #    ls-remote 的远端确实也是 v55（那个时刻），于是两句都对、结论却容易读错。
+    local_v = _ver(dest)
+    remote_v = _remote_ver()
+    if remote_v is not None and remote_v < local_v:
+        say(f"  ✓ 本地 v{local_v} 已领先已知远端 v{remote_v}（无需更新）")
+        return True
+
+    rc, out = run(["git", "-C", str(dest), "pull", "--rebase", "--autostash"], timeout=300)
+    if rc != 0:
+        # `pull` 非零：明确是没更新成功
+        say("  ⚠️ 无法从远端更新——离线、需认证、或本地有未提交改动。")
+        if remote_v is not None and remote_v > local_v:
+            say(f"     远端已经是 v{remote_v}，而这份是 v{local_v}，落后 {remote_v - local_v} 个版本。")
+            say("     ⚠️ 这意味着**下面用的是旧代码**，不是你刚改的那份。")
+        else:
+            say(f"     这份是 v{local_v}，无法保证是最新。")
+        hint = next((x.strip() for x in out.splitlines()
+                     if any(k in x for k in ("fatal", "error", "conflict",
+                                             "rebase", "upstream", "diverged", "Authentication"))), "")
+        if hint:
+            say("     " + hint[:160])
+        say("     想更新就自己跑（复制即可）：")
+        say(f"       git -C '{dest}' pull --rebase --autostash")
+        return False
+
+    after_v = _ver(dest)
+    if after_v > local_v:
+        say(f"  ✓ 已对齐远端（v{local_v} → v{after_v}）")
+    else:
+        # `pull` 成功但版本没变。这是最常见、也最容易骗人的一种「成功」。
+        say(f"  ✓ 本地 v{after_v}，没有任何更新（pull 返回成功，内容未变）")
+    return True
 
 
 # ---------------------------------------------------------------- ② 注册

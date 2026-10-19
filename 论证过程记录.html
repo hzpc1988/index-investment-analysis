@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v58</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v59</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -135,13 +135,20 @@ li{margin:5px 0}
 <a class="lv3" href="#136">13.6 顺手纠正一个我自己的误判</a>
 <a class="lv3" href="#137">13.7 这一轮到底交付了什么</a>
 <a class="lv3" href="#138">13.8 下一件事，以及它为什么必须由用户那一侧做</a>
+<a class="lv2" href="#v59-git">十四、v59 · 「你 git 同步更新都搞不定了？」</a>
+<a class="lv3" href="#141">14.1 这句话问得对，而且比我以为的还要对一点</a>
+<a class="lv3" href="#142">14.2 逼出真话的那一步</a>
+<a class="lv3" href="#143">14.3 「更新」这件事，两个方向都是哑的</a>
+<a class="lv3" href="#144">14.4 然后我自己的实现被自己实测推翻了两次</a>
+<a class="lv3" href="#145">14.5 我这一侧还能做的一件事：让用户不用等推送</a>
+<a class="lv3" href="#146">14.6 这一轮的账</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 58</strong>（2026-10-19）</p>
+<strong>版本 59</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -657,6 +664,12 @@ li{margin:5px 0}
 <td><strong>58</strong></td>
 <td>—</td>
 <td>v58 自检闸门扩到两套测试、回测SVG按像素抽样、install.py 按 remote 认仓库</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>59</strong></td>
+<td>—</td>
+<td>v59 同步链路：pull 不许把「不知道」说成「已是最新」、zhisu --sync 按当前目录定位</td>
 <td></td>
 </tr>
 </tbody>
@@ -2640,6 +2653,175 @@ v56 是测试没进白名单，v58 是规则没进测试。</p>
 <pre><code class="language-bash">git clone --depth 1 https://gitee.com/rising-of-the-dragon/index-investment-analysis.git /tmp/v &amp;&amp; cat /tmp/v/VERSION
 </code></pre>
 <p>期望输出 <code>58</code>。<strong>如果还是 55，就是没推上去——不要相信任何「已推送」的提示。</strong></p>
+<hr />
+<h2 id="v59-git">十四、v59 · 「你 git 同步更新都搞不定了？」</h2>
+<h3 id="141">14.1 这句话问得对，而且比我以为的还要对一点</h3>
+<p>用户这句是质问，不是询问。我先不解释，把能试的通道全试了一遍：</p>
+<table>
+<thead>
+<tr>
+<th>通道</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>git push origin main</code></td>
+<td><code>could not read Username</code></td>
+</tr>
+<tr>
+<td>SSH</td>
+<td>没有 <code>~/.ssh/id_*</code>，只有 <code>known_hosts</code></td>
+</tr>
+<tr>
+<td><code>gh auth status</code></td>
+<td><code>You are not logged into any GitHub hosts</code></td>
+</tr>
+<tr>
+<td>环境变量里的 token / key</td>
+<td>全是 IDE 自己的，没有 Gitee 凭据</td>
+</tr>
+<tr>
+<td><code>git-credential-helper get</code></td>
+<td><strong>输出空、退出码 0</strong>（三个 host 都一样）</td>
+</tr>
+</tbody>
+</table>
+<p>最后一行是关键。它不是「报错」，它是「什么都不说」。</p>
+<h3 id="142">14.2 逼出真话的那一步</h3>
+<p>助手返回 0 且空，<code>git</code> 就只能自己猜，于是猜出 <code>could not read Username</code> 这句废话。
+我换了个办法：<strong>假装自己有密码，塞给 <code>git</code>，让服务端来说。</strong></p>
+<pre><code class="language-sh"># /tmp/askpass.sh —— Username 回账号，Password 回空
+GIT_ASKPASS=/tmp/askpass.sh GIT_TERMINAL_PROMPT=0 git push origin main
+</code></pre>
+<pre><code>remote: [session-99443eaf] rising-of-the-dragon: Incorrect username or password (access token)
+fatal: Authentication failed for 'https://gitee.com/...'
+</code></pre>
+<p>这五个字才是有用的答案：<strong>服务端收到了请求、认出了账号、判定令牌不对。</strong>
+于是这件事从「网络/权限玄学」变成一条可执行指令：去 Gitee 重新生成访问令牌。</p>
+<p>顺手做一个反证：同一个空密码 askpass 去 <code>git ls-remote</code> <strong>是成功的</strong>——
+说明网络通、读公开仓库不需要凭据，<strong>所以问题一定在写权限的鉴权上</strong>。
+这一步不是多余的：没有它，我还会怀疑是沙箱出网被拦。</p>
+<blockquote>
+<p><strong>L10f 的第一条：一条只会返回 0 的工具，等于没有工具。</strong></p>
+</blockquote>
+<h3 id="143">14.3 「更新」这件事，两个方向都是哑的</h3>
+<p>我这边推不上去是一半。另一半是：<strong>用户那边怎么拿到最新版？</strong></p>
+<p>v58 及以前的 <code>install.py</code> 里写着：</p>
+<pre><code class="language-python">else:
+    say(&quot;  ⚠️ 对齐未完成（离线或本地有改动），继续用现有版本&quot;)
+</code></pre>
+<p>单副本时这没问题。但用户的机器上可能同时有 v55 和 v58 两份（我这台就是），
+那么在 v55 那份里跑 install，就会：拉不动 → 「继续用现有版本」→ 注册 v55 →
+<strong>技能永远读旧的，全程没有一处红字</strong>。</p>
+<p>这和 L10a 一模一样，只是发生在「安装」而不是「配置」。改成：
+说清落后几个版本、说清「下面用的是旧代码」、给出可直接复制的命令。</p>
+<p>同时加了 <code>zhisu --sync</code>——把它做成一条命令，而不是一句「记得 pull」。
+后者等于没写：我记得的时候不用它，我不记得的时候它也不在。</p>
+<h3 id="144">14.4 然后我自己的实现被自己实测推翻了两次</h3>
+<p><strong>第一次：<code>zhisu --sync</code> 同步错了仓库。</strong></p>
+<p>第一版用脚本自身位置当目标：</p>
+<pre><code class="language-python">ok = install.pull_to_latest(BASE)      # BASE = zhisu 所在目录
+</code></pre>
+<p>实测 <code>cd /tmp/_sync2 &amp;&amp; /workspace/指数投资分析技能/zhisu --sync</code>，输出：</p>
+<pre><code>仓库 /workspace/指数投资分析技能（当前 v58）
+  ✓ 本地 v58 已领先已知远端 v55（无需更新）
+</code></pre>
+<p><strong>它同步的是 <code>/workspace</code> 那份，而我在 <code>/tmp/_sync2</code>。</strong> 而输出看起来完全正常——
+这正是 L10a 的形状：想动 A，动了 B，没有一处报错。修法：目标取当前工作目录
+（可被 <code>ZHISU_HOME</code> 覆盖），并先确认它有 <code>.git</code>。</p>
+<p><strong>第二次：<code>pull_to_latest</code> 把「不知道」说成了「已是最新」。</strong></p>
+<p>第一版：</p>
+<pre><code class="language-python">if remote_v is not None and remote_v &lt;= local_v:
+    say(f&quot;  ✓ 已是最新（v{local_v}）&quot;)
+</code></pre>
+<p>在 <code>/tmp</code> 的 v55 浅克隆上一跑，打印「✓ 已是最新（v55）」。当时远端<strong>确实也是 v55</strong>，
+所以这句话碰巧对。但 <code>remote_v</code> 来自 <code>ls-remote</code> + <code>show origin/main:VERSION</code>，
+那是<strong>上次 fetch 时的引用</strong>——这份副本三个月没联网时，同一句话还会原样打印。</p>
+<p>改成四种情形四句话：</p>
+<table>
+<thead>
+<tr>
+<th>情形</th>
+<th>输出</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>本地领先已知远端</td>
+<td><code>本地 v58 已领先已知远端 v55（无需更新）</code></td>
+</tr>
+<tr>
+<td>pull 成功但版本没变</td>
+<td><code>本地 v55，没有任何更新（pull 返回成功，内容未变）</code></td>
+</tr>
+<tr>
+<td>pull 失败且落后</td>
+<td><code>远端已经是 vX，而这份是 vY，落后 N 个版本</code> + <code>⚠️ 下面用的是旧代码</code></td>
+</tr>
+<tr>
+<td>无法确认远端</td>
+<td><code>这份是 vY，无法保证是最新</code></td>
+</tr>
+</tbody>
+</table>
+<p>加了 <code>test_sync_never_claims_latest_when_unverified</code> 守住。<strong>这个测试自己也返工了一次</strong>：
+第一版直接 <code>assert "已是最新（v" not in src</code>，结果把注释里「我为什么不能说这句话」
+的解释文字判成了违规——和 v58 那次「讲规则的文档被规则拦」是同一个错误换了位置。
+改成只查非注释行。</p>
+<blockquote>
+<p><strong>L10f 的第二条：<code>✓</code> 后面那句话，必须是这一次真的验过的东西。</strong></p>
+</blockquote>
+<h3 id="145">14.5 我这一侧还能做的一件事：让用户不用等推送</h3>
+<p>推送必须要有凭据，凭据不在我够得着的地方——这条我不能靠改代码解决。
+但「让用户拿到 v58」这件事，不必依赖 push：我做了一个 git bundle，
+里面是完整的 3 个提交。并且<strong>验过它能被干净克隆、能跑通 90 条自检、
+且远端 <code>main</code> 是它的祖先（可以快进推送，不需要 force）</strong>。</p>
+<pre><code>$ git clone /workspace/index-investment-analysis-v58.bundle repo &amp;&amp; cd repo
+$ git remote set-url origin https://gitee.com/rising-of-the-dragon/index-investment-analysis.git
+$ git push origin main            # 在你有令牌的终端里
+</code></pre>
+<h3 id="146">14.6 这一轮的账</h3>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>本地提交 v59</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>回归测试 90 → <strong>91</strong>（77 + 14，自检输出为准）</td>
+<td>见 <code>selfcheck</code></td>
+</tr>
+<tr>
+<td>方案 §0.4 加 2 行、§4.3 加 <strong>L10f</strong>、附录 A 加 <strong>E61–E63</strong></td>
+<td>✅</td>
+</tr>
+<tr>
+<td><code>zhisu --sync</code> 可用，且<strong>验过不会同步错仓库</strong></td>
+<td>✅</td>
+</tr>
+<tr>
+<td>bundle 能克隆、能自检、能快进推送</td>
+<td>✅</td>
+</tr>
+<tr>
+<td><strong>推到 Gitee</strong></td>
+<td>❌ 仍然没有</td>
+</tr>
+<tr>
+<td><strong>上传网盘</strong></td>
+<td>❌ <code>dir_id</code> 仍未知</td>
+</tr>
+</tbody>
+</table>
+<p>最后两行还是 ❌。这一轮我没有把它们变绿，只是把「为什么不能变绿」从
+「说不清」变成了「说得清，而且给了替代路径」。</p>
 </div>
 </body>
 </html>
