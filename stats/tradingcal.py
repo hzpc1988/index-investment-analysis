@@ -248,12 +248,58 @@ def resample_last(days: Sequence[dt.date], freq: str) -> list[dt.date]:
 
 
 def effective_independent_n(nominal: int, holding_days: int) -> int:
-    """有效独立样本数 ≈ 名义样本 / 持有期长度（§3.10）。
+    """**已废弃 · 不要在新代码里调用**。保留仅为兼容旧测试与历史对照。
 
-    这是「不重叠块数」估计：4545 个交易日、持有 252 日 → ≈18。
-    §3.10 同时要求用「重叠矩阵」独立算一遍做交叉核对，
-    见 stats/stats_hold.py::overlap_effective_n。
+    ⚠️ v44 之前这里返回 `nominal / holding_days`，即「不重叠块数」。
+    它被当成「有效独立样本数」写进了报告，是**错的**：
+
+      · §3.10 原文的定义是「真正互相独立的只有**不重叠的年份数**那么多个」，
+        正文三次出现「有效独立 ≈ 年数」，输出要求给的例子就是 `4545 / 18`
+        表示「4545 个样本 / 18 年」——**分母是年数，不是块数**。
+      · `n / H` 在**样本连续铺开**的前提下数值上贴近年数（4545/252 ≈ 18），
+        所以连续主表（五档 × 12 期）里看不出问题。
+      · 一旦样本**稀疏**（买入区间那种只落在若干孤立交易日上的子集），
+        `n / H` 会塌成 1~2，而真实覆盖仍横跨二十年。此时它不再近似年数，
+        而是变成「这堆样本能切出几个满块」——一个与「有多少独立证据」无关的量。
+
+    正确实现见 `effective_independent_n_from_span()`：**按样本首尾日期算覆盖年数**。
     """
     if holding_days <= 0:
         return nominal
     return max(1, int(round(nominal / holding_days)))
+
+
+def effective_independent_n_from_span(first: dt.date | None,
+                                      last: dt.date | None,
+                                      holding_days: int) -> int:
+    """有效独立样本数 = **样本覆盖的年数**（§3.10 原文定义）。
+
+    方案 §3.10：「真正互相独立的只有『不重叠的年份数』那么多个」，
+    表格里「有效样本」一栏写的是「有效独立 ≈ 年数（如 18）」。
+
+    所以口径是：**被样本覆盖的时间跨度里，能放下几个不重叠的持有期**。
+    稀疏样本同样适用——08 年有 3 天、17 年有 15 天，覆盖跨度仍是 20 年，
+    有效独立就该是 20 量级，而不是「98 / 61 ≈ 2」。
+
+    与旧 `nominal / holding_days` 的关系：样本连续铺开时两者几乎相等
+    （这正是旧口径多年没被发现的原因）；样本稀疏时旧口径严重低估。
+
+    `holding_days` 是该格的持有期长度（**交易日**，与样本序列同单位），
+    `first`/`last` 是首个/末个**信号日**。
+
+    ⚠️ 单位必须统一。v44 第一版写错过一次：那边用**自然日**跨度直接除
+    `holding_days`（交易日），实测沪深300 1 季格算出「跨 78 年」——
+    数据本身只有 21 年。自然日跨度必须先折成交易日再除。
+
+    ⚠️ 为什么用信号日跨度而不是「买入日→卖出日」跨度：
+    信号日跨度 = 可下单的机会窗口；买入日跨度会因 T+1 与顺延而整体右移，
+    在样本极小时会凭空多算一个持有期。
+    """
+    if first is None or last is None or holding_days <= 0:
+        return 1
+    span_cal = (last - first).days
+    if span_cal <= 0:
+        return 1
+    # 自然日 → 交易日（E10：年均 242.95 交易日），再与持有期交易日数相比
+    span_steps = span_cal * 242.95 / 365.0
+    return max(1, int(round(span_steps / holding_days)))

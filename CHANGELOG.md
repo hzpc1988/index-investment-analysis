@@ -1,5 +1,27 @@
 ## v38 —— 财务报表类型按「指数」取，不再按「市场」一刀切
 
+## v44 · 2026-10-19
+
+有效独立 N 按覆盖年数算（n/H 是块数不是年数，稀疏样本上差 39 倍）
+
+改动文件：
+- `VERSION`
+- `cache/fs/cn/000300.json`
+- `cache/fs/cn/931152.json`
+- `cache/fundamental/cn/000300.json`
+- `cache/fundamental/cn/931152.json`
+- `cache/index/cn/000300.json`
+- `cache/index/cn/931152.json`
+- `manifest.json`
+- `report.py`
+- `stats/stats_hold.py`
+- `stats/test_stats.py`
+- `stats/tradingcal.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v43 · 2026-10-19
 
 zhisu 软链断言不再绑定本仓库绝对路径（换 clone 即可复现的假门禁）

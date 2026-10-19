@@ -554,7 +554,19 @@ def _ind_row(label: str, b: IndicatorBlock) -> str:
         ratio(b.plr_sum),
     ]
     # N / 有效N 同字号并排（§3.10 / Q14）
+    #
+    # ⚠️ v44：有效 N 的口径从「n/H 块数」改为「覆盖年数」（§3.10 原文「不重叠的年份数」）。
+    #    两者在连续主表里数值贴近，但在**稀疏子集**（买入区间）上差一个量级：
+    #    98 个落窗交易日只切得出 2 个满块，却横跨 21 年。
+    #    只报一个数会让人以为「样本几乎耗尽」，所以并列披露。
     ncell = f"{b.n_nominal} / {b.n_effective}"
+    if b.n_blocks and b.n_nominal and b.n_blocks * 3 < b.n_effective:
+        # 块数口径显著低于年数口径 → 该格样本是稀疏的（如买入区间子集）。
+        # ⚠️ 措辞用「个持有期」不是「年」：1 季格的 78 是 78 个季度、约 19 年，
+        #    写成「跨 78 年」会被读成数据有 78 年历史（实际只有 21 年）。
+        ncell = (f"{b.n_nominal} / {b.n_effective}"
+                 f"<br><span class='sub'>（{b.n_nominal} 天分布在 {b.n_years} 个年份，"
+                 f"覆盖 {b.n_effective} 个不重叠持有期；连续满块仅 {b.n_blocks} 段）</span>")
     sig = ("—" if b.sigma is None else f"{b.sigma * 100:.2f}%")
     ci = (f"[{b.ci_low * 100:+.2f}%, {b.ci_high * 100:+.2f}%]"
           if b.ci_low is not None and b.ci_high is not None else "—")
@@ -1090,7 +1102,8 @@ def write_csv_attachments(out_dir: Path, d: ReportData) -> list[Path]:
         # v28 前从 HTML 表头正则剥标签，剥出「盈亏比(总和(期望用))」这种畸形名，
         # 而且与末尾手写的「盈亏比(总和)」重复。键名与 as_row() 一致才不会有歧义。
         cols = ["指标", "区", "季度"] + [k for k, _ in IND_HEADERS] + \
-               ["名义N", "有效N", "σ", "CI下", "CI上",
+               ["名义N", "有效N(覆盖年数)", "有效N(连续满块)", "落窗年份数",
+                "样本起", "样本止", "σ", "CI下", "CI上",
                 "块长(交易日)", "胜数", "败数", "零收益",
                 "收益率(截尾均值)", "收益率(几何)",
                 "盈亏比(字面)", "降级"]
@@ -1098,7 +1111,10 @@ def write_csv_attachments(out_dir: Path, d: ReportData) -> list[Path]:
         for (zone, n, m), b in sorted(d.matrix.items()):
             r = b.as_row()
             vals = [m, zone, n] + [_num(r.get(k)) for k, _ in IND_HEADERS] + [
-                b.n_nominal, b.n_effective, _num(b.sigma), _num(b.ci_low), _num(b.ci_high),
+                b.n_nominal, b.n_effective, b.n_blocks, b.n_years,
+                b.span_first.isoformat() if b.span_first else "",
+                b.span_last.isoformat() if b.span_last else "",
+                _num(b.sigma), _num(b.ci_low), _num(b.ci_high),
                 b.holding_steps, b.n_win, b.n_loss, b.n_zero,
                 _num(b.ret_trimmed), _num(b.ret_geometric),
                 _num(b.plr_raw_mean),

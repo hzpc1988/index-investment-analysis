@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v43</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v44</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -81,7 +81,7 @@ li{margin:5px 0}
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 43</strong>（2026-10-18）</p>
+<strong>版本 44</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -509,6 +509,12 @@ li{margin:5px 0}
 <td>zhisu 软链断言不再绑定本仓库绝对路径（换 clone 即可复现的假门禁）</td>
 <td></td>
 </tr>
+<tr>
+<td><strong>44</strong></td>
+<td>—</td>
+<td>有效独立 N 改按「覆盖年数」算（原 <code>n/H</code> 是块数不是年数，稀疏样本上差 39 倍，把整张买入区间表误判成灰字）</td>
+<td></td>
+</tr>
 </tbody>
 </table>
 <hr />
@@ -617,6 +623,62 @@ v38 记的是下一步：<strong>闸门说了为什么，但如果那个「为�
 <blockquote>
 <p><strong>可复用的模式</strong>：测试里凡是出现「本仓库的绝对路径」，都要问一句
 「换个目录 clone 还成立吗」。不成立的，就是断言绑错了对象。</p>
+</blockquote>
+<h4 id="v44n-h">六、v44：<code>n / H</code> 不是有效样本数，是「能切几个满块」</h4>
+<p>甲方一句质问把这条掀出来了：<strong>「4545/252=18.0357143，这除法是脑子有病吧」。</strong></p>
+<p>对。而且比「无意义」更糟——它被当成「有效独立样本数」印进了报告。</p>
+<p><strong>错在哪</strong>：§3.10 原文自己写了定义：</p>
+<blockquote>
+<p>真正互相独立的只有「<strong>不重叠的年份数</strong>」那么多个。
+（表格）有效样本：<strong>有效独立 ≈ 年数（如 18）</strong></p>
+</blockquote>
+<p>分母是<strong>年数</strong>。而代码里是 <code>nominal / holding_days</code>，即「样本数 ÷ 持有期长度」，
+单位是「块」不是「年」。两种东西在<strong>每个交易日都买</strong>的连续主表里数值几乎相同
+（4545/252 ≈ 18 个不重叠年度段，也对），所以三年没露馅。</p>
+<p><strong>一旦样本稀疏就露馅</strong>。买入区间那一节（§3.12）只取落在最新分位 ±1 个百分点窗内的
+交易日，沪深300 PE 只有 96 天，撒在 13 个年份里、横跨 21 年。此时：</p>
+<table>
+<thead>
+<tr>
+<th>口径</th>
+<th>结果</th>
+<th>读者读到什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>旧 <code>n/H</code> = 96/61</td>
+<td><strong>2</strong></td>
+<td>「只有 2 份证据，几乎什么都没测到」</td>
+</tr>
+<tr>
+<td>覆盖年数</td>
+<td><strong>78</strong></td>
+<td>「横跨 21 年，78 个不重叠季度」</td>
+</tr>
+</tbody>
+</table>
+<p>差 39 倍。而且旧口径的产物 <code>2</code> 触发了「有效N&lt;10 → 不报 CI、全部灰化」，
+把本来有 78 个独立季度的结果<strong>整表格降级成灰字</strong>——
+一个口径错误，连带把整张表废掉了。</p>
+<p><strong>修法</strong>：<code>effective_independent_n_from_span(first, last, holding_days)</code>，
+按样本首尾<strong>信号日</strong>跨度算覆盖年数。旧函数保留但明确标为废弃，
+并在报告里<strong>两口径并列披露</strong>（覆盖数 / 连续满块数 / 落窗年份数），
+让「差距大 ⇒ 样本稀疏」这件事自己显形，而不是靠一句话解释。</p>
+<p><strong>中间还错了一次</strong>：第一版用自然日跨度直接除 <code>holding_days</code>（交易日），
+1 季格算成「跨 78 年」——而沪深300 总共只有 21 年历史。
+这个错误是我自己在看输出时发现的（数字大得不合理），已加断言守住单位。</p>
+<p>另外把报告措辞从「跨 78 年」改成「覆盖 78 个<strong>不重叠持有期</strong>」：
+1 季的 78 是 78 个季度，写成「年」等于宣称数据有 78 年历史。
+<strong>数字算对了但单位说错，比算错更难发现</strong>——读者不会去核对历史长度。</p>
+<p>负向验证 2 次（改回 <code>n/H</code>、措辞改回「年」），均精确报红；还原后 53/53。</p>
+<blockquote>
+<p><strong>可复用的模式</strong>：一个公式在「样本密集」时对，不代表它在「样本稀疏」时也对。
+凡是形如 <code>总数 / 单个长度</code> 的折算，都要问一句「这个总数是不是连续铺开的」。
+稀疏样本上，<code>总数/长度</code> 会塌成 1~2，而真实覆盖可能横跨二十年。</p>
+<p><strong>更值得记的一条</strong>：这个错误的价值是<strong>它不影响胜率、收益率、盈亏比任何一个数</strong>。
+它只影响「样本够不够」这个判断，进而影响「要不要报 CI」。
+所以它一路绿灯过了所有回归测试——因为测试检查的是数字，不是<strong>数字旁边那句限定语</strong>。</p>
 </blockquote>
 <hr />
 <h3 id="v29-v29">⭐ v2.9 真实数据首跑（v29）实测证据</h3>

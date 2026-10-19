@@ -42,7 +42,8 @@ import random
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Sequence
 
-from stats.tradingcal import TradingCalendar, effective_independent_n
+from stats.tradingcal import (TradingCalendar, effective_independent_n,
+                              effective_independent_n_from_span)
 from stats.percentile import mean, median, stdev
 
 #: §3.13：输出指标严格 5 项，不增不减（Q16「任何超出用户清单的指标必须删除或单列」）
@@ -170,6 +171,14 @@ class IndicatorBlock:
     # 4 列辅助（§3.13「每格附 4 列贡献值」）
     n_nominal: int = 0
     n_effective: int = 0
+    #: 旧口径 `n / H`（能切出几个满块）。**不是**有效独立样本数，仅作参考披露：
+    #: 与 `n_effective` 差距大 ⇒ 该格样本是稀疏的（买入区间子集即如此）。
+    n_blocks: int = 0
+    #: 样本实际落在几个不同年份上（稀疏程度，供报告一句话说明）
+    n_years: int = 0
+    #: 首个 / 末个信号日，对应 §3.10「样本窗口：披露各持有期的真实样本起止日期」
+    span_first: "dt.date | None" = None
+    span_last: "dt.date | None" = None
     sigma: float | None = None
     ci_low: float | None = None
     ci_high: float | None = None
@@ -295,7 +304,25 @@ def summarize(trades: Sequence[Trade],
     if holding_days is None:
         holding_days = implicit_holding_steps(trades, None)
     blk.holding_steps = holding_days
-    blk.n_effective = effective_independent_n(n, holding_days)
+
+    # 有效独立样本 = **样本覆盖的年数**（§3.10 原文：「不重叠的年份数」）。
+    #
+    # ⚠️ v44 之前这里是 `effective_independent_n(n, holding_days)` 即 `n / H`。
+    #    那个式子在「每个交易日都买」的连续主表里恰好贴近年数，所以一直没露馅；
+    #    但买入区间这类**稀疏子集**（只落在若干孤立交易日）会塌成 1~2，
+    #    与「覆盖二十年」的事实完全矛盾。详见 tradingcal 里的说明。
+    blk.n_effective = effective_independent_n_from_span(
+        min(t.signal_date for t in trades),
+        max(t.signal_date for t in trades),
+        holding_days,
+    )
+    #: 跨度口径与原「n/H」口径并存披露：两者差距大，就说明样本是稀疏的，
+    #: 此时**必须以年数口径为准**，块数口径只作「能切几个满块」的参考。
+    blk.n_blocks = effective_independent_n(n, holding_days)
+    #: 样本实际覆盖的年份（去重后计数），供报告写「98 天分布在 14 个年份」
+    blk.n_years = len({t.signal_date.year for t in trades})
+    blk.span_first = min(t.signal_date for t in trades)
+    blk.span_last = max(t.signal_date for t in trades)
 
     lo, hi = block_bootstrap_ci(
         rets, block=holding_days, rounds=bootstrap_rounds, rng=rng)

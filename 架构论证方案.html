@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v43</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v44</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -85,7 +85,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 43</strong>（2026-10-18）</p>
+<p><strong>版本 44</strong>（2026-10-19）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -784,7 +784,16 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 </tr>
 </tbody>
 </table>
-<p><strong>后果</strong>：名义 4545 个样本，<strong>有效独立只有约 18 个</strong>（≈19 年），虚增约 252 倍。同一组数据，按独立样本算 t = <strong>20.1</strong>（"极其显著"），按有效样本算 t = <strong>1.2</strong>（"不显著"）。<strong>不折算，结论就是假的。</strong></p>
+<p><strong>后果</strong>：名义 4545 个样本，<strong>有效独立只有约 19 个</strong>（≈19 个不重叠年份，不是 <code>4545/252</code> 除出来的块数——见下方口径说明），虚增约 240 倍。同一组数据，按独立样本算 t = <strong>20.1</strong>（"极其显著"），按有效样本算 t = <strong>1.2</strong>（"不显著"）。<strong>不折算，结论就是假的。</strong></p>
+<blockquote>
+<p><strong>有效独立 N 的口径（v44 澄清）</strong>：上文的「≈19」是<strong>样本覆盖的不重叠年份数</strong>，即
+<code>(末个信号日 − 首个信号日) / 持有期</code>。<strong>不是</strong> <code>名义N / 持有期交易日数</code> 那个商。
+二者在「每个交易日都买」的连续主表里数值几乎相同（所以才长期没被发现），
+但在<strong>稀疏子集</strong>（如 §3.12 买入区间只落在若干孤立交易日）上会差一个量级：
+沪深300 PE 落窗 98 天只切得出 2 个满块，却横跨 14 个年份、21 年。
+此时若报「98 / 2」，读者会以为样本几乎耗尽；报「98 / 21」才是事实。
+实现见 <code>stats/tradingcal.py::effective_independent_n_from_span</code>，报告两口径并列披露。</p>
+</blockquote>
 <p><strong>怎么算</strong>：单指数报告用 <strong>block bootstrap</strong>——不逐个抽交易日，而是抽"长度为持有期的时间块"，块与块不重叠，重抽 1000 次得到区间。块长 = 持有期，正好把重叠切干净。</p>
 <table>
 <thead>
@@ -799,7 +808,7 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 <tr>
 <td><strong>单指数报告（主干）</strong></td>
 <td><strong>时间块</strong>（块长 = 持有期）</td>
-<td>有效独立 ≈ 年数（如 18）</td>
+<td>有效独立 ≈ 年数（如 19）</td>
 <td><strong>block bootstrap</strong>，重抽 1000 次</td>
 </tr>
 <tr>
@@ -824,7 +833,7 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 <tbody>
 <tr>
 <td>样本数</td>
-<td><strong>「名义 N」与「有效独立 N」同字号并排</strong>（如 <code>4545 / 18</code>）</td>
+<td><strong>「名义 N」与「有效独立 N」同字号并排</strong>（如 <code>4545 / 19</code>，19 = 不重叠年份数）</td>
 </tr>
 <tr>
 <td>显著性</td>
@@ -1613,7 +1622,7 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 <tr>
 <td>E15</td>
 <td>样本自相关</td>
-<td>252日持有 <strong>0.9985</strong>，有效独立样本≈18</td>
+<td>252日持有 <strong>0.9985</strong>，有效独立样本≈19（不重叠年份数）</td>
 <td>—</td>
 </tr>
 <tr>
@@ -1649,7 +1658,7 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 <tr>
 <td>E21</td>
 <td>双轨抽样</td>
-<td>单指数 block bootstrap（≈18）；跨指数按指数重抽样（507 只）</td>
+<td>单指数 block bootstrap（有效独立≈19 年）；跨指数按指数重抽样（507 只）</td>
 <td>block_vs_index.py</td>
 </tr>
 <tr>
@@ -1745,7 +1754,7 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>43</em><em>（2026-10-18）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>44</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

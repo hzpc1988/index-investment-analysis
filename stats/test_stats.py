@@ -870,6 +870,9 @@ _TEST_NAMES = [
     "test_fs_falls_back_and_says_so",
     "test_release_detects_stale_tickets_before_upload",
     "test_fs_table_type_always_recorded_not_only_on_fallback",
+    # v44：有效独立 N 的口径（覆盖年数 ≠ n/H 块数）
+    "test_effective_n_is_span_years_not_n_over_h",
+    "test_report_does_not_label_effective_n_as_years_for_quarters",
 ]
 
 
@@ -1453,6 +1456,70 @@ def test_release_detects_stale_tickets_before_upload():
     assert "changed_files()" in add_zone, (
         "提交段没有重新取 changed_files()，还在用进闸门之前的旧快照——"
         "记录/方案/HTML 会漏进不了 commit")
+
+
+def test_effective_n_is_span_years_not_n_over_h():
+    """有效独立 N 必须是**覆盖年数**（§3.10 原文），不是 `名义N / 持有期`。
+
+    v44 实测的真实反例（沪深300 PE 买入区间，1 季格）：
+      名义 96 天、块长 61 交易日、样本从 2005-09 到 2026-04
+      · 旧口径 `96 / 61 ≈ 2`  → 报告写「96 / 2」，读者以为样本几乎耗尽
+      · 年数口径 ≈ 78        → 实际横跨 21 年，78 个不重叠季度
+    差 39 倍。这不是精度问题，是把「能切几个满块」当成了「有几份独立证据」。
+    """
+    import datetime as dt
+
+    from stats.tradingcal import (effective_independent_n,
+                                  effective_independent_n_from_span)
+
+    # ① 连续铺开时两口径应几乎相等（这才是旧口径长期没被发现的原因）
+    dense_span = effective_independent_n_from_span(
+        dt.date(2005, 4, 8), dt.date(2026, 10, 16), 61)
+    assert 70 <= dense_span <= 90, f"21 年 / 61 交易日 应≈78~86 个季度，实得 {dense_span}"
+
+    # ② 稀疏子集：96 天撒在 21 年里
+    sparse_span = effective_independent_n_from_span(
+        dt.date(2005, 9, 6), dt.date(2026, 4, 9), 61)
+    sparse_blocks = effective_independent_n(96, 61)
+    assert sparse_blocks <= 2, f"块数口径应≈2，实得 {sparse_blocks}"
+    assert sparse_span >= 70, (
+        f"稀疏样本的覆盖口径被压成了 {sparse_span}——"
+        "这是把 n/H 当成年数的老 bug（96 天横跨 21 年，不可能是 2 份证据）")
+    assert sparse_span > sparse_blocks * 10, (
+        f"两口径必须显著分离（否则说明还在用旧口径）：{sparse_span} vs {sparse_blocks}")
+
+    # ③ 单位必须统一：自然日跨度要先折成交易日再除
+    #    写错时 1 季格会算出「跨 78 年」，而数据只有 21 年
+    one_day = effective_independent_n_from_span(
+        dt.date(2020, 1, 2), dt.date(2020, 1, 2), 61)
+    assert one_day == 1, f"单日样本应得 1，实得 {one_day}"
+
+    # ④ summarize 里必须真的用了新函数（防「函数写了但没接上」）
+    from pathlib import Path as _P
+    root = _P(__file__).resolve().parent.parent
+    src = (root / "stats" / "stats_hold.py").read_text(encoding="utf-8")
+    assert "effective_independent_n_from_span(" in src, (
+        "stats_hold.py 没有调用 years 口径，有效 N 仍在走 n/H")
+    i = src.find("blk.n_effective = ")
+    seg = src[i:i + 200]
+    assert "from_span" in seg, (
+        f"blk.n_effective 的赋值还在用旧口径：{seg[:120]!r}")
+
+
+def test_report_does_not_label_effective_n_as_years_for_quarters():
+    """报告不得把「不重叠持有期个数」写成「年」。
+
+    1 季格的 78 是 78 个季度（≈19 年），写成「跨 78 年」等于宣称
+    数据有 78 年历史——而沪深300 只有 21 年。这是**读数级错误**，
+    比数字算错更容易误导（读者会以为样本跨了好几轮周期）。
+    """
+    from pathlib import Path as _P
+    root = _P(__file__).resolve().parent.parent
+    src = (root / "report.py").read_text(encoding="utf-8")
+    assert "覆盖 {b.n_effective} 个不重叠持有期" in src, (
+        "报告里的稀疏样本说明没改口径措辞")
+    assert "跨 {b.n_effective} 年" not in src, (
+        "报告仍在把不重叠个数写成「年」")
 
 
 if __name__ == "__main__":
