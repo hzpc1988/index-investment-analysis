@@ -10,16 +10,18 @@ import json, os, pathlib, subprocess, statistics
 # 起因：v18 初始化时本行曾硬编码明文 token 并 push 到公开仓库，泄漏后只能作废重发。
 # 读取顺序与环境变量 > 文件 的优先级由 config.read_token 统一负责，本文件不重复实现。
 def _token():
-    env = os.environ.get("LIXINGER_TOKEN", "").strip()
-    if env:
-        return env
-    for p in (pathlib.Path(__file__).resolve().parent.parent / "token.txt",
-              pathlib.Path.home() / ".lixinger_token"):
-        if p.is_file():
-            v = p.read_text(encoding="utf-8").strip()
-            if v:
-                return v
-    raise SystemExit("未找到 token：请设 LIXINGER_TOKEN 或写 ~/.lixinger_token")
+    """v56：不再自己找文件，统一走 `config.read_token()`。
+
+    以前这里自己实现了一遍「环境变量 > token.txt > ~/.lixinger_token」。
+    两处实现就有两个真相：本仓库删掉 token.txt 那条之后，这段仍会去读它，
+    于是「删了凭据文件、验证脚本还在用」——而没有任何地方会报错。
+    """
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+    import config
+    try:
+        return config.read_token()
+    except config.TokenMissing as e:
+        raise SystemExit(str(e))
 
 T = _token()
 

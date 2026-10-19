@@ -230,6 +230,11 @@ class ReportData:
     fin_points: list[QuarterPoint] = field(default_factory=list)
     fin_warn: str = ""
 
+    #: 段 8：纪律回测（v56 并入）。**由 `report_backtest.render_backtest` 生成**
+    #: ——统计层只产事实，排版在展示层，这里只负责把成品 HTML 放对位置。
+    #: 空串 = 未跑回测（`--no-backtest`），此时该段整段不出现，而不是显示一张空表。
+    bt_html: str = ""
+
     # 元信息
     generated_at: dt.datetime = field(default_factory=dt.datetime.now)
     version: str = ""
@@ -1216,6 +1221,8 @@ def build_html(d: ReportData) -> str:
         _section("7", "点位 vs 估值 相关性 · 财务分位与环比",
                  render_correlation(d) + "<h3>财务分位与季度环比</h3>" + render_fundamentals(d)),
     ]
+    if d.bt_html:
+        body.append(_section("8", "估值分位纪律回测（PE / PB / PS / DYR 四套并列）", d.bt_html))
     extra_notes = ""
     if d.notes:
         extra_notes = ('<div class="foot"><strong>补充说明</strong><ul>'

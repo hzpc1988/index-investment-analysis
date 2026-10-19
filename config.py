@@ -26,8 +26,18 @@ REPORTS_DIR = BASE_DIR / "reports"
 
 #: token 落盘位置（§四 第①层：环境变量优先，其次文件）
 TOKEN_ENV = "LIXINGER_TOKEN"
+#: ⚠️ v56：**`token.txt` 已从候选里删掉**。
+#:
+#: 起因：2026-10-19 用户在新对话里命中了另一个技能，那个技能自己目录里塞着
+#: 一颗 `token.txt`（已失效），与本仓库、与用户维护的池都毫无关系。
+#: 401 之后用户去换 token 也不会生效——因为改的不是它读的那份。
+#:
+#: 「一套系统里同一件事有两个来源」这件事本身就会导致这种事故：改了一处，
+#: 另一处照旧，而且**没有任何地方会报错**。所以这里有且只有两处：
+#: `token_pool.MAIN`（运行期的唯一权威）与环境变量（临时覆盖）。
+#: 用户在仓库根目录手放的 `token.txt` 不再被读——这是**故意**的，
+#: `token_pool` 会在池为空时提示怎么加。
 TOKEN_FILE_CANDIDATES = (
-    BASE_DIR / "token.txt",
     Path.home() / ".lixinger_token",
 )
 #: v52：备用 token 池（一行一个）。「失效立即换」全靠这个文件里有第二颗，
@@ -275,10 +285,13 @@ def _token_files() -> tuple:
 
 
 def read_token() -> str:
-    """按 §四 第①层优先级读 token：环境变量 > token.txt > ~/.lixinger_token。
+    """按 §四 第①层优先级读 token：环境变量 > `token_pool.MAIN`。
 
-    注意：**这里只读配置，不验证有效性**。有效性必须由真实请求判定
+    **这里只读配置，不验证有效性**。有效性必须由真实请求判定
     （见 data_source.HealthCheck）——「有 token 文件」≠「token 能用」。
+
+    v56：候选里已删掉仓库根目录的 `token.txt`。理由见上方 `TOKEN_FILE_CANDIDATES`：
+    同一件事有两个来源，改一处不会生效，而且不会有任何地方报错。
     """
     env = os.environ.get(TOKEN_ENV, "").strip()
     if env:

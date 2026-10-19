@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v55</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v57</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -79,7 +79,7 @@ li{margin:5px 0}
 <a class="lv2" href="#_6">四、鉴权、缓存与降级</a>
 <a class="lv3" href="#41">4.1 已核实的事实（不是推测）</a>
 <a class="lv3" href="#42-token">4.2 「任何时候都有有效 token」这句话，先把它拆成两半</a>
-<a class="lv3" href="#43">4.3 九层机制（每一层防的是不同的失效）</a>
+<a class="lv3" href="#43">4.3 十一层机制（每一层防的是不同的失效）</a>
 <a class="lv3" href="#44-parquet">4.4 缓存与预计算（Parquet）</a>
 <a class="lv3" href="#45">4.5 仍有的三个硬约束</a>
 <a class="lv2" href="#6">五、目录结构（6 层架构）</a>
@@ -91,7 +91,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 55</strong>（2026-10-19）</p>
+<p><strong>版本 57</strong>（2026-10-19）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -307,6 +307,22 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 <td><strong>"任何终端都自动认得你那个 token"</strong></td>
 <td>❌ <strong>假</strong>：凭据是本地文件 <code>~/.lixinger_tokens</code>，不随仓库走、绝不进 Git。新机器<strong>必须手工粘一次</strong>（<code>setup.sh</code> 第 ③ 步会检查并给出那一行命令）。这是为安全刻意设的墙，不是没做</td>
 </tr>
+<tr>
+<td><strong>"凭据只有一个来源"</strong></td>
+<td>✅ <strong>真</strong>（v56 起）：<code>config.TOKEN_FILE_CANDIDATES</code> 里删掉了仓库根目录的 <code>token.txt</code>，只剩 <code>token_pool.MAIN</code> 与环境变量两处。<strong>v55 及以前是假</strong>——候选表里挂着 <code>token.txt</code>，于是「改 token」可能改的不是程序读的那份，而没有任何地方会报错（§4.3 L10a）</td>
+</tr>
+<tr>
+<td><strong>"清单缓存过期不会让技能瘫痪"</strong></td>
+<td>✅ <strong>真</strong>（v56 起）：拉取失败时退回<strong>过期缓存</strong>并标 <code>stale</code>，「找不到指数」的文案会写明「清单可能不全，不代表没这个指数」。<strong>v55 及以前是假</strong>——缓存过期 + 拉不到 → 空列表 → 任何指数名都报「找不到」（§4.3 L10b）</td>
+</tr>
+<tr>
+<td><strong>"报告里有纪律回测"</strong></td>
+<td>✅ <strong>真</strong>（v56 起）：<code>stats/backtest.py</code> + <code>report_backtest.py</code>，PE/PB/PS/DYR 四套并列，出净值图、资金占用图、逐日 CSV。<strong>口径差写在摘要里跟着数字走</strong>：本段 T 日收盘成交，与持有期统计的 T+1 不同（§4.3 L10c）</td>
+</tr>
+<tr>
+<td><strong>"回测收益等于实盘能拿到的"</strong></td>
+<td>❌ <strong>假</strong>：T 日收盘成交是账户模拟的常见约定，但实盘只能近似那个价；未计冲击成本、隔夜跳空、ETF 跟踪误差。报告第 8 段顶部红字明写这一条</td>
+</tr>
 </tbody>
 </table>
 <blockquote>
@@ -318,7 +334,10 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 这条不是缺陷，是<strong>前提</strong>——说清前提，比含糊承诺「永远有 token」有用得多（§4.3 L0）。
 v55 补最后一句：<strong>能保证的是"任何终端一条命令装好"，不能保证的是"你的 token 自己飞过去"。</strong>
 上一句是能力，这一句是边界，两句必须一起说——只提前者，就是 v54 那次「换个终端照样
-UnauthorizedError」还反问用户的由来（§4.3 L9）。</p>
+UnauthorizedError」还反问用户的由来（§4.3 L9）。
+v56 再补两句，都是<strong>删东西</strong>换来的：<strong>能保证的是"凭据只有一处可改"，不能保证的是"你改的
+就是它读的"</strong>（除非先把第二处删掉，§4.3 L10a）；<strong>能保证的是"没连上也有名单"，不能保证
+的是"名单是今天的"</strong>（能保证的一定要标出来，§4.3 L10b）。</p>
 </blockquote>
 <h3 id="05">0.5 版本号唯一真源</h3>
 <p><code>VERSION</code>（根目录，纯整数一行）。<code>manifest.json</code>、方案第 3 行、尾注、记录版本行全部由 <code>release.py</code> 从它同步；<code>selfcheck.py</code> 检查四方一致，不一致即失败。</p>
@@ -1402,7 +1421,7 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 </table>
 <p><strong>这是本节最重要的一句话：不要承诺 A，要保证 B。</strong>
 把 B 做到了，token 失效就只是「报告日期停在昨天」，而不是「今天什么都出不来」。</p>
-<h3 id="43">4.3 九层机制（每一层防的是不同的失效）</h3>
+<h3 id="43">4.3 十一层机制（每一层防的是不同的失效）</h3>
 <pre><code>        ┌─ L1 单一真源 ──────────── 防「四份副本互相打架」
         │
         ├─ L2 有效性探测 ────────── 防「以为能用，其实早废了」
@@ -1419,14 +1438,20 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
         │
         ├─ L8 每日预探 ──────────── 防「要用的时候才发现早废了」
         │
-        └─ L8a 失效给步骤 ───────── 防「知道坏了，但不知道该做什么」
-
-        └─ L9 新终端就绪 ───────── 防「换台机器，整套连启动都不会」
+        ├─ L8a 失效给步骤 ───────── 防「知道坏了，但不知道该做什么」
+        │
+        ├─ L9 新终端就绪 ───────── 防「换台机器，整套连启动都不会」
+        │
+        ├─ L10a 凭据只一处 ──────── 防「改的是 A，读的是 B，没人报错」
+        │
+        ├─ L10b 缓存兜底 ────────── 防「没连上被读成『没这个东西』」
+        │
+        └─ L10c 回测口径随数走 ──── 防「模拟收益被当成实盘收益」
 </code></pre>
 <blockquote>
 <p>L1–L4 管<strong>可用性</strong>（token 废了也有结果），L5–L6 管<strong>可信性</strong>（发出去的东西真是那一份），
-L7–L8 管<strong>连续性</strong>（废了不用你动手，接着跑）。
-三者不能互相替代：可用不等于可信，可信不等于不用人管。</p>
+L7–L8 管<strong>连续性</strong>（废了不用你动手，接着跑），L10a–L10c 管<strong>一致性</strong>（改的地方就是生效的地方，
+空缺的地方会被解释，口径差跟着数字走）。四者不能互相替代。</p>
 </blockquote>
 <h4 id="l0-v52">L0 · 先划清「可达」与「不可达」（v52 新增，这是全节的前提）</h4>
 <p>用户的要求原话是：</p>
@@ -1862,6 +1887,116 @@ C 整批旧版本号 → 3），见 <code>stats/test_stats.py</code> 的
 <blockquote>
 <p>一句话：<strong>「任何终端」不是一句承诺，是一条能粘贴的命令。</strong> 没有那条命令，
 前面八层再严密，也只是在已经布好线的房间里严密。</p>
+</blockquote>
+<h4 id="l10a-v56">L10a · 凭据只一处可改（v56 补，这是<strong>删代码</strong>换来的）</h4>
+<p><strong>事故形态</strong>：2026-10-19，用户在一段新对话里输入指数名，被另一个技能接手——
+那个技能（2026-10-12 建，名为 <code>index-valuation-backtest</code>）<strong>自己目录里塞着一颗
+<code>token.txt</code></strong>。那颗 token 早已失效（实测 <code>HTTP 401 UnauthorizedError</code>）。
+用户手里有有效 token，也换过，<strong>但换的不是那个技能读的那份</strong>。</p>
+<p>这个事故里没有任何一行代码报错。它坏在一条更隐蔽的规则上：</p>
+<blockquote>
+<p><strong>同一件事有两个来源，就一定会有一次改的不是生效的那一处。</strong></p>
+</blockquote>
+<p>所以 L10a 不是加检查，是<strong>删</strong>：</p>
+<table>
+<thead>
+<tr>
+<th>删掉</th>
+<th>原因</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>config.TOKEN_FILE_CANDIDATES</code> 里的 <code>BASE_DIR / "token.txt"</code></td>
+<td>仓库根目录放一份就能覆盖池子，等于给「改错地方」开了正门</td>
+</tr>
+<tr>
+<td>那个旧技能整个目录</td>
+<td>已移到 <code>~/.codebuddy/skills/_disabled/</code>，扫描目录里零命中</td>
+</tr>
+<tr>
+<td><code>复核证据/verify_pb_gap.py</code> 里自己实现的 token 查找</td>
+<td>它抄了一遍优先级逻辑；主线改了它不知道，会在删掉凭据后仍去读</td>
+</tr>
+<tr>
+<td>注册副本里<strong>复制整套代码</strong>的做法</td>
+<td>复制出来的那份迟早与仓库分叉，分叉后用户拿到的是「另一套东西」</td>
+</tr>
+</tbody>
+</table>
+<p>留下的<strong>只有两条</strong>：<code>token_pool.MAIN</code>（运行期唯一权威，因为它要轮换）与环境变量
+（临时覆盖）。<code>token_pool</code> 在池子为空时会告诉人往哪写。</p>
+<p><strong>并且这件事有测试守着</strong>，不是靠记性（<code>stats/test_backtest.py::
+test_entry_has_no_second_credential_source</code>）：用 AST 扫「技能会真的跑到」的那一层代码，
+只要有一处<strong>在代码里</strong>构造了 <code>token.txt</code> 这个路径，测试就红。
+（文档字符串与「不存在/不许/禁止」这类否定声明不算——<code>SKILL.md</code> 模板里必须写
+「不存在任何 token.txt」，否则下一个 agent 会自己再去找一份。）</p>
+<blockquote>
+<p>一句话：<strong>「只有一个来源」不是靠所有人自觉，是靠把第二个来源删掉、并钉一条测试。</strong></p>
+</blockquote>
+<h4 id="l10b-v56">L10b · 没连上 ≠ 没有这个东西（v56 补）</h4>
+<p><strong>事故形态</strong>（同一个旧技能）：指数清单缓存 24h 过期 → 去拉 → 401 → <strong>返回空列表</strong> →
+任何指数名都解析失败 → 屏幕上写「找不到这个指数」。</p>
+<p>用户看到的结论是「这个指数不存在」。真相是「今天没连上」。<strong>这两句话的后果差得很远</strong>：
+前者让人怀疑自己打错了字，后者只要重试。</p>
+<p>本仓库原本<strong>部分</strong>做对了（<code>fetch_universe</code> 里 <code>_read_cache(area, allow_stale=True)</code>），
+但<strong>退回旧缓存时来源仍标成 <code>cache</code></strong>，与「今天刚拉的」长得一样——
+「可能不全」这个事实被丢掉了。</p>
+<p>v56 补三件事：</p>
+<ol>
+<li>用到过期缓存时来源标 <strong><code>stale</code></strong>（<code>index_universe.fetch_universe</code>）；</li>
+<li>「找不到」的文案<strong>按来源分三种</strong>（<code>Universe._not_found_msg</code>）：
+   <code>fallback</code> → 「用的是内置简表」；<code>stale</code> → 「<strong>清单可能不全</strong>，不代表这个指数不存在，
+   连上后重试，或直接给代码试试」；<code>cache</code> → 「可能是上一交易日拉取的」；</li>
+<li>有一条真的打假接口的测试（<code>test_stale_cache_falls_back_instead_of_empty</code>）：
+   把缓存改成 20 天前、把 <code>_request_with_retry</code> 换成必抛异常的桩，
+   断言<strong>仍返回非空</strong>且来源是 <code>stale</code>，并且文案里有「可能不全」。</li>
+</ol>
+<blockquote>
+<p>一句话：<strong>缓存过期不是服务中断的理由。它是兜底，不是命门。</strong></p>
+</blockquote>
+<h4 id="l10c-v56">L10c · 回测的口径差跟着数字走（v56 补）</h4>
+<p>v56 把原本在旧技能里的「估值分位纪律回测」并进主线（<code>stats/backtest.py</code> +
+<code>report_backtest.py</code>）。并进来时最容易出的错是<strong>口径混说</strong>：</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>持有期统计（§3.6）</th>
+<th>纪律回测（本层）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>成交价</td>
+<td><strong>T+1</strong> 收盘</td>
+<td><strong>T 日</strong>收盘</td>
+</tr>
+<tr>
+<td>为什么</td>
+<td>防偷看：T 日收盘才知道 T 日分位</td>
+<td>账户模拟：日频回测的常见约定</td>
+</tr>
+<tr>
+<td>回答的问题</td>
+<td>「这个分位买入，N 季后怎样」</td>
+<td>「每天按纪律操作，账户会怎样」</td>
+</tr>
+</tbody>
+</table>
+<p>两条都对，但<strong>不能混着说</strong>。所以 <code>stats/backtest.summarize()</code> 的返回值里直接带一行
+<code>caveat</code>，报告第 8 段顶部用红字打出来，CSV 不带但摘要带——
+<strong>口径差写在文档里没人看，写在数字旁边才有人看。</strong></p>
+<p>同一层还钉了三件报告中容易「看着正常其实错」的事：</p>
+<ul>
+<li><strong>量纲</strong>：<code>expanding_percentiles</code> 返回 0–1，边界是 0–100。直接比 → 全落低区 →
+  天天满仓，而<strong>屏幕上没有任何报错，只有收益率离谱</strong>（v56 第一版就是这个）。</li>
+<li><strong>分档必须一档一行</strong>：<code>if p&lt;=L1 or p&lt;=L2</code> 这个 <code>or</code> 永不报错，只会悄悄多买。</li>
+<li><strong>「观望」与「空仓」是两个词</strong>：中区里「持仓不动」和「一笔没买」混成一个词之后，
+  「空仓天数 = 全部天数」既可能是「从没触发」也可能是「一直在中区」，<strong>结论相反而长得一样</strong>。</li>
+</ul>
+<blockquote>
+<p>一句话：<strong>口径差不是脚注，是数字的一部分。</strong></p>
 </blockquote>
 <h3 id="44-parquet">4.4 缓存与预计算（Parquet）</h3>
 <p>全量估值/财务落 Parquet 分区（<code>cache/{area}/{code}/</code>），统计层纯内存运算，与网络解耦。
@@ -2557,10 +2692,28 @@ C 整批旧版本号 → 3），见 <code>stats/test_stats.py</code> 的
 <td>空目录 <code>INDEX_SKILL_DIR=/tmp/_setup_test</code>：首跑克隆成功 → <code>bootstrap.py</code> → preflight 全项通过（E2 报「换不了」，与池内 1 颗一致）；二跑输出「已是最新」，未重复克隆、未报错</td>
 <td>2026-10-19 实测</td>
 </tr>
+<tr>
+<td><strong>E55</strong></td>
+<td><strong>旧技能自带 <code>token.txt</code>，且过期缓存被读成空列表</strong></td>
+<td><code>~/.codebuddy/skills/skill_2109999999999999999/index-valuation-backtest</code> 目录内 <code>token.txt</code> 内容 <code>a5f54d…</code> → 实际请求 <code>HTTP 401 UnauthorizedError</code>；其指数清单缓存戳 <code>169 小时前</code> &gt; 24h TTL → 拉取失败 → 返回 <code>[]</code> → 任何指数名解析失败，报「找不到」。两个缺陷都与本仓库无关，但用户在新对话里撞上的是它。<strong>结论：L10a、L10b</strong></td>
+<td>2026-10-19 实测 + 用户截图</td>
+</tr>
+<tr>
+<td><strong>E56</strong></td>
+<td><strong>回测量纲错一次，屏幕完全正常</strong></td>
+<td>v56 第一版把 <code>expanding_percentiles</code> 返回的 0–1 直接比边界 20/35/65/80 → 全部判为低区 → 天天满仓买入。<strong>无异常、无告警</strong>，只有 XIRR 与恒等式误差同步跑到离谱值。修法：<code>pct_by_pos[i] = eff_pct[pos] * 100.0</code>，并加 <code>test_percentile_scale_locked</code> 锁死「分位 0.5 ↔ 边界 50」</td>
+<td>2026-10-19 实测</td>
+</tr>
+<tr>
+<td><strong>E57</strong></td>
+<td><strong>回测「胜率 —」是结论不是缺数据</strong></td>
+<td>CS创新药 931152 全区间 1816 交易日：PE/PB/PS/DYR 四套全部「轮次 1、已平轮 0」——7 年里一次都没卖光（要分位升过 65 且卖够份额才平轮）。表格里胜率一列全空，读者会当缺数据。<strong>结论：报告必须自解释</strong>，v56 加「为什么『胜率』是『—』」块 + <code>test_unfinished_round_is_explained_not_left_blank</code></td>
+<td>2026-10-19 实测</td>
+</tr>
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>55</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>57</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

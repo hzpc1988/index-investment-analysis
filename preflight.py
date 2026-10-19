@@ -178,7 +178,8 @@ def check_token():
     if not st["configured"]:
         add("E1 理杏仁 token", "⚠️",
             "未配置 —— 只能跑 --offline / --synthetic，不能取真实数据"
-            f"（export {_cfg.TOKEN_ENV}=… 或写入 token.txt）")
+            f"（python3 token_probe.py 看具体该做什么；"
+            f"或 export {_cfg.TOKEN_ENV}=…）")
         return
 
     if NO_NETWORK:

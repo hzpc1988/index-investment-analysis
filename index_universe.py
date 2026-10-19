@@ -137,6 +137,10 @@ def fetch_universe(*, force: bool = False) -> tuple[list[IndexInfo], str]:
     """
     out: list[IndexInfo] = []
     used_live = False
+    #: 有没有用到「过期缓存」或「内置兜底表」。用到就必须让调用方知道
+    #: 名单**可能不全**——否则「找不到这个指数」会被读者理解成
+    #: 「世上没这个指数」，而真相只是「今天没连上」。（v56 事故第四条）
+    degraded_src = ""
     for area, path in AREA_ENDPOINTS.items():
         rows = None if force else _read_cache(area)
         fetched = False
@@ -154,7 +158,12 @@ def fetch_universe(*, force: bool = False) -> tuple[list[IndexInfo], str]:
                     _write_cache(area, rows)
                     fetched = True
             except Exception:                                   # noqa: BLE001
+                # **缓存过期不等于服务中断**：拉不到就退回旧缓存。
+                # 旧技能在这一点上返回空列表，于是整条链路判「找不到指数」，
+                # 而用户手上明明有有效 token——只是那条代码路径不去读它。
                 rows = _read_cache(area, allow_stale=True)
+                if rows:
+                    degraded_src = "stale"
         if rows is None:
             continue
         used_live = used_live or fetched
@@ -176,8 +185,11 @@ def fetch_universe(*, force: bool = False) -> tuple[list[IndexInfo], str]:
                 fs_table_type=str(r.get("fsTableType") or ""),
             ))
     if not out:
-        return [IndexInfo(area=a, code=c, name=n) for n, (a, c) in CORE_FALLBACK.items()], "fallback"
-    return out, ("live" if used_live else "cache")
+        return ([IndexInfo(area=a, code=c, name=n) for n, (a, c) in CORE_FALLBACK.items()],
+                "fallback")
+    if used_live:
+        return out, "live"
+    return out, (degraded_src or "cache")
 
 
 #: 用户口语简称 → 清单里的正式名。
@@ -399,8 +411,17 @@ class Universe:
 
     def _not_found_msg(self, raw: str) -> str:
         hint = "、".join(it.name for it in self.items[:8])
-        tail = ("" if self.source != "fallback"
-                else "（当前用的是内置简表，未取到全量清单；配好 token 后重试可覆盖全部指数）")
+        # 三种兜底状态的提示**必须不一样**，否则读者分不清「世上没这个指数」
+        # 和「今天没连上」。这正是 v56 那次事故里用户看到的那句
+        # 「找不到这个指数」——他手上有有效 token，只是代码没去读。
+        tail = {
+            "fallback": "（当前用的是内置简表，未取到全量清单；"
+                        "配好 token 后重试可覆盖全部指数）",
+            "stale": "（当前清单来自本地旧缓存——本次未能连上理杏仁，"
+                     "**清单可能不全**，不代表这个指数不存在；"
+                     "连上后重试，或直接给代码试试）",
+            "cache": "（清单来自本地缓存，可能是上一交易日拉取的）",
+        }.get(self.source, "")
         return (f"清单里没有「{raw}」。共 {len(self.items)} 个指数{tail}。"
                 f"例如：{hint} …。也可以直接给代码（000300 / HSI / .INX）。")
 

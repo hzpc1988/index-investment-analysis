@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""stats/test_backtest.py —— 回测口径 + 单一入口 + 缓存兜底 的回归测试（v56）
+
+这四条测试对应 2026-10-19 那次事故的四个根因。**每一条都写过「为什么」**，
+因为只写断言的测试，下一个人删它的时候不会知道删掉的是什么。
+
+| 测试 | 钉住的根因 |
+|---|---|
+| `test_percentile_scale_locked` | 分位 0–1 误当 0–100 → 全落低区 → 天天满仓，屏幕无报错 |
+| `test_zone_branches_are_one_per_line` | `a<=l1 or a<=l2` 永不报错、只悄悄多买 |
+| `test_bounded_range_forces_correct_actions` | 端到端：造一段「便宜→贵」的行情，动作序列必须对 |
+| `test_short_sample_says_so_instead_of_silently_empty` | 样本不足要给话，不能返回一张空表让人以为「没信号」 |
+| `test_hold_identity_never_drifts` | 浮盈 = 市值 − 净投入，份额守恒；一漂就是记账错了 |
+| `test_entry_has_no_second_credential_source` | 技能入口不许出现 `token.txt` 之类第二套凭据 |
+| `test_stale_cache_falls_back_instead_of_empty` | 缓存过期 + 拉不到 ≠ 服务中断，必须退回旧缓存并标注 |
+
+运行：
+
+    python3 -m stats.test_backtest
+    python3 stats/test_backtest.py
+"""
+from __future__ import annotations
+
+import datetime as dt
+import math
+import os
+import sys
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from stats import backtest as bt  # noqa: E402
+
+
+# ---------------------------------------------------------------- 造数据
+
+def _mk(vals: list[float], p0: float = 100.0, step: float = 1.0) -> list[dict]:
+    """按给定的估值序列造日频记录。点位线性上涨，便于手算。"""
+    d0 = dt.date(2020, 1, 1)
+    return [{"date": (d0 + dt.timedelta(days=i)).isoformat(),
+             "cp": p0 + step * i, "pe_ttm.mcw": v}
+            for i, v in enumerate(vals)]
+
+
+def _ramp(n: int, lo: float, hi: float) -> list[float]:
+    return [lo + (hi - lo) * i / (n - 1) for i in range(n)]
+
+
+def _wave(n: int, lo: float, hi: float, period: int = 80) -> list[float]:
+    """正弦波：能反复穿越中位数，才测得到「中区」和「卖出」。
+
+    为什么不能只用 `_ramp`：单调递增序列**到最后必然是历史新高**，
+    分位恒等于 100——这不是 bug，是「今天比历史任何一天都贵」的定义。
+    我第一版测试用 `_ramp` 断言「中位应接近 50」，那是**测试写错了**，
+    不是代码错了。这一条值得记下来：造数据的方式错了，
+    测试会去指责一段正确的代码。
+    """
+    return [lo + (hi - lo) * (1 + math.sin(2 * math.pi * i / period)) / 2
+            for i in range(n)]
+
+
+# ---------------------------------------------------------------- 量纲
+
+def test_percentile_scale_locked():
+    """分位必须是 **0–100**，边界也是 **0–100**（v56 头号静默错误）。
+
+    v56 第一版把 `expanding_percentiles` 返回的 0–1 直接去比 20/35/65/80。
+    后果不是崩溃，而是**每天都被判成「极低区」→ 天天满仓买入**，
+    屏幕上没有任何异常，只有收益率离谱到不像真的。
+    这里锁死「同一量纲」这条：造一个从最低涨到最高的序列，
+    末位的分位必须接近 100（不是 1）。
+    """
+    # 单调递增：末位必是历史新高 → 分位 100（若量纲错成 0–1，这里会是 1.0）
+    res = bt.run(_mk(_ramp(300, 10.0, 30.0)), metric="PE")
+    last = res.rows[-1]
+    assert last.pct is not None
+    assert 95.0 <= last.pct <= 100.0, \
+        f"末位分位应接近 100（0–100 量纲），实际 {last.pct}——量纲又跑偏了"
+
+    # 波动序列：分位必须真的散开到 0–100 全区间（若量纲错，全挤在 0–1）
+    pcts = [r.pct for r in bt.run(_mk(_wave(600, 10.0, 30.0)), metric="PE").rows
+            if r.pct is not None]
+    assert pcts, "波动序列没产出分位"
+    assert max(pcts) > 90.0 and min(pcts) < 10.0, \
+        f"分位没铺满 0–100（min={min(pcts):.1f} max={max(pcts):.1f}）——量纲可疑"
+
+    # 第一档边界 20 是「0–100 里的 20」，不是「0–1 里的 20」（后者的 20 无意义）
+    b = bt._validate_bounds((20, 35, 65, 80))
+    assert b == (20.0, 35.0, 65.0, 80.0)
+
+
+def test_zone_branches_are_one_per_line():
+    """分档必须一档一行；`or` 链会悄悄把中区判成买入（v56 第二个静默错误）。
+
+    旧写法 `if pct <= l1 or pct <= l2: 买入` 在 `l1 < l2` 时等价于
+    `pct <= l2`，看起来「没错」，但它掩盖了「L1 那一档根本没独立判断」的事实。
+    真正危险的是后续维护者照着这个模式再加一档，就变成 `pct <= l4` 全买入。
+    这里逐点验证四个边界的内外两侧动作**全部**正确。
+    """
+    b = (20.0, 35.0, 65.0, 80.0)
+    cases = [
+        (0.0, "买入"), (19.9, "买入"), (20.0, "买入"),      # 端点归左档
+        (20.1, "买入"), (35.0, "买入"),                     # L2 之内仍是买入
+        (35.1, "持有"), (50.0, "持有"), (65.0, "持有"),
+        (65.1, "卖出"), (80.0, "卖出"), (80.1, "卖出"), (100.0, "卖出"),
+    ]
+    for pct, want in cases:
+        got = bt.zone_action(pct, b)
+        assert got == want, f"分位 {pct} 应判「{want}」，实际「{got}」"
+
+    # 显式排除 `or` 链能表达出的那类错误：不存在「中区被判成买入」
+    for pct in (40.0, 50.0, 60.0):
+        assert bt.zone_action(pct, b) == "持有", f"中区 {pct} 被判成 {bt.zone_action(pct, b)}"
+
+
+def test_bounded_range_forces_correct_actions():
+    """端到端：便宜段必须买、贵段必须卖、卖光后不再卖成负数。
+
+    数据造法：前 150 天在 10→12（低位），后 150 天拉到 40（高位）。
+    低位时 P50 也低，分位不高，所以**不能指望它一定买**——
+    真正稳的判断是：一旦分位跌破 L1，份额必须增加；一旦升破 L3，份额必须不再增加。
+    """
+    # 慢波（周期 400 天）：让分位真的走完「低位 → 高位」一整圈。
+    # 用 `_ramp(150)+ _ramp(150)` 那种「先平后拉」的造法，P50 会跟着抬高，
+    # 分位永远上不去，于是「一次卖出都没有」——数据造错，不是策略错。
+    res = bt.run(_mk(_wave(800, 8.0, 40.0, period=400)), metric="PE",
+                 bounds=(20, 35, 65, 80))
+
+    assert res.rows, "没有产出任何行"
+    # 份额不得为负（卖到 0 为止）
+    for r in res.rows:
+        assert r.shares >= -1e-9, f"{r.date} 份额为负：{r.shares}"
+    # 累计买入在「卖出」日不得增加
+    prev_inv = 0.0
+    for r in res.rows:
+        if r.action == "卖出":
+            assert r.invested <= prev_inv + 1e-9, \
+                f"{r.date} 判定为卖出却还在增加累计买入"
+        prev_inv = r.invested
+    # 高位段至少发生过一次卖出（否则说明分位根本没升上去）
+    assert any(r.action == "卖出" for r in res.rows), \
+        "估值从 12 涨到 40 却没有一次卖出——分位可能没算对"
+
+
+def test_short_sample_says_so_instead_of_silently_empty():
+    """样本不足 100 天要给**一句话**，不能返回空表让人以为「这指数没信号」。"""
+    res = bt.run(_mk(_ramp(50, 10, 20)), metric="PE")
+    assert res.rows == []
+    assert res.note, "样本不足时必须写 note，不能静默返回空"
+    assert "100" in res.note, f"note 应写明门槛是 100 天，实际：{res.note}"
+    assert "50" in res.note, f"note 应写明实际样本数，实际：{res.note}"
+    assert "差" in res.note, f"note 应告诉读者还差多少天，实际：{res.note}"
+
+    s = bt.summarize(res)
+    assert s["days"] == 0 and s["note"]
+
+
+def test_hold_identity_never_drifts():
+    """浮盈 = 市值 − 净投入；净投入 = 累计买入 − 累计回收。恒等式误差必须为 0。"""
+    vals = _ramp(200, 8.0, 45.0)
+    res = bt.run(_mk(vals), metric="PE")
+    assert res.identity_err < 1e-6, f"恒等式误差 {res.identity_err:.3e} 太大"
+    for r in res.rows:
+        assert abs(r.pnl - (r.market_value - r.net)) < 1e-6
+        assert abs(r.net - (r.invested - r.recovered)) < 1e-6
+
+    # 摘要里必须带「口径差」——不藏在文档里，跟着数字一起走
+    assert "T+1" in bt.summarize(res)["caveat"], "摘要丢了 T 日/T+1 口径差说明"
+
+
+def test_bad_bounds_raise_instead_of_guess():
+    """边界不合法要**抛**，不许静默纠正成「差不多能跑」的默认值。"""
+    for bad in [(20, 20, 65, 80), (35, 20, 65, 80), (20, 35, 65), (0, 35, 65, 80),
+                (20, 35, 65, 120)]:
+        try:
+            bt._validate_bounds(bad)
+        except bt.BacktestError:
+            continue
+        raise AssertionError(f"非法边界 {bad} 居然通过了校验")
+
+
+def test_unfinished_round_is_explained_not_left_blank():
+    """「胜率 —」必须有一句解释，否则读者会当成缺数据（v56 实测踩到）。
+
+    CS创新药 那一跑，四套口径全是「轮次 1、已平轮 0」——7 年里一次都没卖光。
+    表格里胜率一列全空。而**这个空白是结论，不是故障**：这套纪律要涨到
+    分位 > L3 且卖够份额才平轮。看不见这句话，读者只会以为表坏了。
+    """
+    import report_backtest as view
+
+    # 先大幅下杀（逼出买入），再缓慢爬升但**始终不越过 L3**（永不平轮）。
+    # 用纯 `_ramp` 造不出这个形状：一路单调时 P50 跟着走，分位恒在中位，一笔都不买。
+    vals = _ramp(120, 40.0, 6.0) + _ramp(280, 6.0, 9.0)
+    res = bt.run(_mk(vals), metric="PE")
+    assert res.trades and not any(t.closed for t in res.trades), \
+        "构造失败：需要「有轮次但一轮未平」的数据"
+    html = view.render_backtest({"PE": res}, (20, 35, 65, 80), caveat="T 日")
+    assert "为什么「胜率」是「—」" in html, "未平轮没有解释，读者会把空白当缺数据"
+    assert "还没有卖光平仓" in html
+
+
+def test_verdict_states_who_beat_buy_and_hold():
+    """必须**直接说**跑赢/跑输几个口径，不能让读者从表格里自己找。
+
+    XIRR 那一列是 −4.51% / −1.76% / +0.93% / −1.96%，字号小、正负混杂，
+    读者很容易读成「都差不多」。而这四个数里只有一个跑赢。
+    """
+    import report_backtest as view
+
+    res = bt.run(_mk(_wave(800, 8.0, 40.0, period=400)), metric="PE")
+    html = view.render_backtest({"PE": res}, (20, 35, 65, 80), caveat="T 日")
+    assert "先说结论" in html, "缺「先说结论」块，跑赢/跑输要读者自己去表里抠"
+    assert "跑赢买入持有" in html or "跑输买入持有" in html
+
+
+def test_legend_is_outside_svg():
+    """图例必须在 HTML 层，不能画进 SVG——会压住坐标刻度（v56 实测）。
+
+    第一版把「策略累计收益率」写进 SVG 的 (pad_l+6, pad_t+14)，
+    正好落在 223% 那个刻度上，两块字叠成一团黑块。
+    """
+    import report_backtest as view
+
+    res = bt.run(_mk(_wave(400, 8.0, 40.0)), metric="PE")
+    svg = view.render_equity_svg(res)
+    assert "策略累计收益率（左轴" not in svg, "图例又画进 SVG 了，会和刻度重叠"
+    assert "4aa8ff" in svg, "策略线颜色丢了"
+    html = view.render_backtest({"PE": res}, (20, 35, 65, 80), caveat="T 日")
+    assert "bt-legend" in html, "HTML 层图例缺失"
+
+
+# ---------------------------------------------------------------- 入口不许分叉
+
+def test_entry_has_no_second_credential_source():
+    """技能入口与统计层**不许**出现第二套凭据来源（v56 事故根因）。
+
+    旧技能自己目录里塞了一颗 `token.txt`，与用户维护的池毫无关系。
+    它 401 之后，任何「换 token」的动作都不会生效——因为改的不是它读的那份。
+    这里扫**代码**里有没有人去读 `token.txt` 这类文件；只允许 `token_pool` 一处。
+    """
+    import re
+    from pathlib import Path
+
+    import ast
+    from pathlib import Path
+
+    root = Path(_ROOT)
+    bad = re.compile(r"""token\.txt""")
+    scope = {"install.py", "analyze.py", "run.py", "zhisu.py", "bootstrap.py",
+             "data_source.py", "config.py", "index_universe.py",
+             "token_pool.py", "token_probe.py", "preflight.py", "report.py",
+             "report_backtest.py"}
+    # 「不存在/不许/禁止」这类**否定声明**是正面证据，不是违规。
+    # SKILL.md 模板里必须写这句，否则下一个 agent 会自己再去找一份凭据。
+    negations = ("不存在", "不许", "不要", "禁止", "已删除", "不再")
+
+    offenders = []
+    for p in root.rglob("*.py"):
+        if "__pycache__" in p.parts or "reports" in p.parts:
+            continue
+        if p.name.startswith("test_"):
+            continue
+        if p.name not in scope and p.parent.name != "stats":
+            continue
+        src = p.read_text(encoding="utf-8", errors="ignore")
+        try:
+            tree = ast.parse(src)
+        except SyntaxError:
+            continue                     # 解析不了的文件不在这里判罪
+        # 用 AST 精确取文档字符串的**行号范围**：手写 tokenize 判断
+        # 会把多行文档字符串漏成"代码"，然后把自己的说明文字当成违规。
+        # 第一版我就踩了这个坑（config.py 的 read_token 文档串被误判）。
+        doc_nodes = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                body = getattr(node, "body", None)
+                if body and isinstance(body[0], ast.Expr) and \
+                        isinstance(body[0].value, ast.Constant) and \
+                        isinstance(body[0].value.value, str):
+                    d = body[0].value
+                    for ln in range(d.lineno, (d.end_lineno or d.lineno) + 1):
+                        doc_nodes.add(ln)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                continue
+            if not bad.search(node.value):
+                continue
+            if getattr(node, "lineno", 0) in doc_nodes:
+                continue                 # 说明文字，不是代码在读文件
+            if any(w in node.value for w in negations):
+                continue
+            offenders.append(f"{p.relative_to(root)}:{node.lineno}: {node.value[:60]!r}")
+    assert not offenders, "发现第二套凭据来源：\n" + "\n".join(offenders)
+
+
+def test_stale_cache_falls_back_instead_of_empty():
+    """缓存过期 + 拉不到 → **退回旧缓存并标注**，不是返回空列表（v56 事故根因）。
+
+    旧技能的行为：24h 缓存过期 → 去拉 → 401 → 返回 `[]` →
+    任何指数名都解析失败 → 用户看到「找不到这个指数」。
+    而用户明明有有效 token，只是不在那条代码路径上。
+
+    这条测试**真的打一次假接口**（把取数函数换成必抛异常的桩），断言：
+      ① 仍返回非空清单（退回旧缓存）；
+      ② 来源标记是 `stale`（不是 `cache`、更不是空）；
+      ③ 「找不到」的文案里出现「可能不全」，而**不是**「没有这个指数」这种定罪句。
+    """
+    import json
+    import tempfile
+    from pathlib import Path
+
+    import index_universe as iu
+    import data_source as ds
+
+    saved_cache = iu.CACHE_DIR
+    saved_req = ds._request_with_retry
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        iu.CACHE_DIR = tmp
+        iu._UNI = None
+        # 造一份「20 天前」的缓存：超过 TTL，`_read_cache` 常规路径会拒绝它
+        old = (dt.date.today() - dt.timedelta(days=20)).isoformat()
+        for area in iu.AREA_ENDPOINTS:
+            (tmp / f"{area}.json").write_text(json.dumps({
+                "fetched_at": old,
+                "data": [{"stockCode": "000300", "name": "沪深300", "areaCode": area}],
+            }, ensure_ascii=False), encoding="utf-8")
+
+        def boom(*a, **k):
+            raise RuntimeError("401 Unauthorized（模拟 token 失效）")
+
+        ds._request_with_retry = boom
+        items, src = iu.fetch_universe(force=False)
+    finally:
+        iu.CACHE_DIR = saved_cache
+        ds._request_with_retry = saved_req
+        iu._UNI = None
+
+    assert items, "缓存过期且拉取失败时返回了空清单——这正是旧技能瘫痪的原因"
+    assert any(it.code == "000300" for it in items), f"旧缓存没被用上：{items[:3]}"
+    assert src == "stale", f"来源标记应为 stale（表示「可能不全」），实际 {src!r}"
+
+    # 「找不到」的文案必须区分这两种处境
+    uni = iu.Universe(items, src)
+    msg = uni._not_found_msg("不存在的指数")
+    assert "可能" in msg and "不全" in msg, \
+        f"stale 状态下的「找不到」没有提示名单可能不全，用户会以为是世上没这个指数：{msg}"
+
+    # 反过来：live 时不该挂这句，否则每句都提示「可能不全」等于没提示
+    assert "不全" not in iu.Universe(items, "live")._not_found_msg("x")
+
+
+# ---------------------------------------------------------------- runner
+
+def run_all() -> tuple[int, int]:
+    fns = [(n, g) for n, g in sorted(globals().items())
+           if n.startswith("test_") and callable(g)]
+    p = f = 0
+    for n, g in fns:
+        try:
+            g()
+            print(f"  ✅ {n}")
+            p += 1
+        except Exception as e:                      # noqa: BLE001
+            print(f"  ❌ {n}: {type(e).__name__}: {e}")
+            f += 1
+    print(f"\n通过 {p}　失败 {f}")
+    return p, f
+
+
+if __name__ == "__main__":
+    p, f = run_all()
+    sys.exit(0 if not f else 1)

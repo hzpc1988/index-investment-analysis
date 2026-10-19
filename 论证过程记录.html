@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v55</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v57</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -119,13 +119,20 @@ li{margin:5px 0}
 <a class="lv3" href="#115">11.5 顺手补的一处：本机池文件其实是空的</a>
 <a class="lv3" href="#116">11.6 三条教训</a>
 <a class="lv3" href="#117">11.7 方案/文件改了什么</a>
+<a class="lv2" href="#v56">十二、v56 复盘 · 用户在新对话里撞见的那个「我」，根本不是我</a>
+<a class="lv3" href="#121">12.1 用户的原话</a>
+<a class="lv3" href="#122">12.2 先查清楚：那次到底是哪个技能在跑</a>
+<a class="lv3" href="#123">12.3 四条整改，逐条落成代码</a>
+<a class="lv3" href="#124">12.4 顺带把旧技能里算得对的部分并进来</a>
+<a class="lv3" href="#125">12.5 这一版最该被记住的三句话</a>
+<a class="lv3" href="#126">12.6 方案/文件改了什么</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 55</strong>（2026-10-19）</p>
+<strong>版本 57</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -623,6 +630,18 @@ li{margin:5px 0}
 <td><strong>55</strong></td>
 <td>—</td>
 <td>v55：补 L9「新终端一条命令就绪」（setup.sh + .index-skill.json），修掉「任何终端」那句假话</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>56</strong></td>
+<td>—</td>
+<td>v56：删旧技能（自带 token.txt 的第二套）、凭据只留一处、清单退回旧缓存并标 stale、并入纪律回测（PE/PB/PS/DYR 四套）</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>57</strong></td>
+<td>—</td>
+<td>release: v56 凭据只留一处、清单退回旧缓存并标 stale、并入纪律回测</td>
 <td></td>
 </tr>
 </tbody>
@@ -2189,6 +2208,200 @@ https://www.lixinger.com/account/token -&gt; 404
 <tr>
 <td><code>README.md</code></td>
 <td>入口表第一行改为 curl 一行；能力边界里把 v54 那句假话改掉</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="v56">十二、v56 复盘 · 用户在新对话里撞见的那个「我」，根本不是我</h2>
+<h3 id="121">12.1 用户的原话</h3>
+<p>v55 交付后，用户又发来一段：</p>
+<blockquote>
+<p>「是你的技能，新开对话，就跑出这拉稀的玩意。你的技能只能在本对话跑。肿胀死你」</p>
+</blockquote>
+<p>然后：</p>
+<blockquote>
+<p>「要，今天反复对话的要求，你真的懂了吗，仓库上行下载最新版本，无论何时何地的无论任意终端本任务任一对话，都能跑指数分析，你真的懂了吗，你能改到位吗？」</p>
+</blockquote>
+<h3 id="122">12.2 先查清楚：那次到底是哪个技能在跑</h3>
+<p>用户说「是你的技能」，我一开始下意识想说「那是另一个 agent 建的」。<strong>这个念头本身就该被掐掉</strong>——
+他看到的界面只有「技能」两个字，凭什么知道是哪个目录？查完才发现：</p>
+<p><code>~/.codebuddy/skills/</code> 下有两个技能都在抢「指数分析」这件事：</p>
+<table>
+<thead>
+<tr>
+<th>目录</th>
+<th>建于</th>
+<th>实现</th>
+<th>凭据</th>
+<th>结局</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>index-investment-analysis</code>（本仓库注册副本）</td>
+<td>v56 前的薄壳</td>
+<td>指向本仓库</td>
+<td>池 <code>~/.lixinger_tokens</code></td>
+<td>保留</td>
+</tr>
+<tr>
+<td><code>skill_2109999999999999999/index-valuation-backtest</code></td>
+<td>2026-10-12</td>
+<td><strong>自己一套代码</strong></td>
+<td><strong>自己目录里的 <code>token.txt</code></strong></td>
+<td>移到 <code>_disabled/</code></td>
+</tr>
+</tbody>
+</table>
+<p>实测那个旧技能的两处硬伤：</p>
+<pre><code>token.txt 内容 a5f54d… → HTTP 401 UnauthorizedError
+清单缓存时间戳 169 小时前 &gt; 24h TTL → 拉取失败 → 返回 [] → 任何指数名都报「找不到」
+</code></pre>
+<p>两处都不是「代码写错了」，是<strong>结构错了</strong>：一套系统里同一件事有两个来源。</p>
+<h3 id="123">12.3 四条整改，逐条落成代码</h3>
+<p>用户批准的四条，v56 逐条落地，每条都有测试守着：</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>整改</th>
+<th>落在哪</th>
+<th>守着它的测试</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>①</td>
+<td>删掉旧技能，扫描目录零残留</td>
+<td><code>~/.codebuddy/skills/_disabled/</code></td>
+<td>人工核对：28 个 SKILL.md，<code>index-valuation</code> 零命中</td>
+</tr>
+<tr>
+<td>②</td>
+<td>一条命令装好（克隆+注册+自证）</td>
+<td><code>install.py</code></td>
+<td>全新目录实测：克隆成功、注册成功、合成数据出 185KB HTML</td>
+</tr>
+<tr>
+<td>③</td>
+<td><strong>token 只认一处</strong></td>
+<td><code>config.TOKEN_FILE_CANDIDATES</code> 删掉 <code>token.txt</code></td>
+<td><code>test_entry_has_no_second_credential_source</code>（AST 扫代码层）</td>
+</tr>
+<tr>
+<td>④</td>
+<td><strong>缓存不许成为单点</strong></td>
+<td><code>index_universe</code> 标 <code>stale</code> + 三套「找不到」文案</td>
+<td><code>test_stale_cache_falls_back_instead_of_empty</code>（真打假接口）</td>
+</tr>
+</tbody>
+</table>
+<h3 id="124">12.4 顺带把旧技能里<strong>算得对的部分</strong>并进来</h3>
+<p>旧技能不是全错。它的回测口径（份额法 + P50 + 扩张分位）是对的，错的是凭据和清单解析。
+所以 v56 把它并进主线，而不是整个扔掉：</p>
+<ul>
+<li>引擎 <code>stats/backtest.py</code>（只产事实，不碰排版）</li>
+<li>展示 <code>report_backtest.py</code>（净值/资金占用 SVG + 逐轮表 + CSV）</li>
+<li>报告第 8 段，PE/PB/PS/DYR 四套并列</li>
+</ul>
+<p>并进来时踩到三个「屏幕上看不出来」的坑，全部记进 E56/E57：</p>
+<table>
+<thead>
+<tr>
+<th>坑</th>
+<th>症状</th>
+<th>为什么危险</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>分位 0–1 比边界 0–100</td>
+<td>全落低区 → 天天满仓</td>
+<td><strong>不报错</strong>，只有收益率离谱</td>
+</tr>
+<tr>
+<td><code>if p&lt;=L1 or p&lt;=L2</code></td>
+<td>中区被判成买入</td>
+<td><strong>不报错</strong>，只会悄悄多买</td>
+</tr>
+<tr>
+<td>「观望」与「空仓」混成一个词</td>
+<td>「空仓=全部天数」既可能是从没触发、也可能是从没离场</td>
+<td>两种结论相反而长得一样</td>
+</tr>
+</tbody>
+</table>
+<h3 id="125">12.5 这一版最该被记住的三句话</h3>
+<p><strong>（1）「改一处就生效」是一种必须主动维护的性质，不是自然状态。</strong>
+只要同一件事有两个来源，就一定会有一次改的不是生效的那一处，而且不会有报错。
+L10a 的做法不是加检查，是<strong>把第二个来源删掉</strong>。</p>
+<p><strong>（2）缓存过期不是服务中断的理由。它是兜底，不是命门。</strong>
+旧技能把「没连上」翻译成了「没这个东西」，用户因此怀疑自己打错了字。
+L10b 的做法是让那句文案自己说清楚：<strong>是没连上，不是不存在</strong>。</p>
+<p><strong>（3）报告的空白必须自解释。</strong>
+「胜率 —」不是缺数据，是这一轮七年都没卖光。不写这句话，读者只会以为表坏了。
+同理，「XIRR −4.51% vs 买入持有 −3.81%」这种小字号的四个数，必须有人在旁边
+直接说「只有一个跑赢了」——让人从表格里自己抠结论，等于没给结论。</p>
+<h3 id="126">12.6 方案/文件改了什么</h3>
+<table>
+<thead>
+<tr>
+<th>位置</th>
+<th>改动</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>§0.4 能力边界</td>
+<td>新增三行 ✅（凭据只一处 / 缓存过期不瘫痪 / 报告有回测）与一行 ❌（回测≠实盘收益）</td>
+</tr>
+<tr>
+<td>§4.3</td>
+<td>「九层」→「十一层」，新增 <strong>L10a</strong>（凭据只一处，删代码换来的）、<strong>L10b</strong>（没连上≠没这个东西）、<strong>L10c</strong>（回测口径差随数走）</td>
+</tr>
+<tr>
+<td>附录 A</td>
+<td>新增 <strong>E55</strong>（旧技能双缺陷实证）、<strong>E56</strong>（回测量纲错、屏幕正常）、<strong>E57</strong>（胜率空白是结论）</td>
+</tr>
+<tr>
+<td><code>stats/backtest.py</code></td>
+<td>新增：回测引擎（份额法 + XIRR 二分 + 恒等式自检）</td>
+</tr>
+<tr>
+<td><code>report_backtest.py</code></td>
+<td>新增：展示层（双轴 SVG + 资金摘要 + 结论前置 + 逐轮表 + CSV）</td>
+</tr>
+<tr>
+<td><code>stats/test_backtest.py</code></td>
+<td>新增：11 条回归测试</td>
+</tr>
+<tr>
+<td><code>install.py</code></td>
+<td>改：注册副本的开工段改为「一行 + 目录在不在」，补回测说明</td>
+</tr>
+<tr>
+<td><code>config.py</code></td>
+<td>改：删掉 <code>token.txt</code> 候选；<code>read_token</code> 文档同步</td>
+</tr>
+<tr>
+<td><code>index_universe.py</code></td>
+<td>改：<code>fetch_universe</code> 标 <code>stale</code>；<code>_not_found_msg</code> 按来源三态</td>
+</tr>
+<tr>
+<td><code>preflight.py</code></td>
+<td>改：token 缺失提示指向 <code>token_probe.py</code>，不再教人写 <code>token.txt</code></td>
+</tr>
+<tr>
+<td><code>复核证据/verify_pb_gap.py</code></td>
+<td>改：不再自己实现 token 查找，统一走 <code>config.read_token()</code></td>
+</tr>
+<tr>
+<td><code>SKILL.md</code></td>
+<td>改：版本 34 → 56，description 覆盖「裸指数名即触发」</td>
+</tr>
+<tr>
+<td>测试总数</td>
+<td>77 → 88（77 + 11）</td>
 </tr>
 </tbody>
 </table>

@@ -44,7 +44,9 @@ import contracts
 import data_source
 import precompute
 import report as report_mod
+import report_backtest as bt_view
 from stats import attribution as attr_mod
+from stats import backtest as bt_mod
 from stats import correlation as corr_mod
 from stats import fundamentals as fund_mod
 from stats import percentile as pct_mod
@@ -287,6 +289,8 @@ def run(
     max_quarters: int = 12,
     bootstrap_rounds: int = config.RunConfig.bootstrap_rounds,
     token: str | None = None,
+    backtest: bool = True,
+    bt_bounds: Sequence[float] | None = None,
 ) -> RunOutcome:
     area, code, uinfo, how = resolve_detail(query)
     route = config.route_of(area)
@@ -511,8 +515,32 @@ def run(
         if not pts:
             fin_warn = "无可用财务记录（可能超出接口免费额度可回溯范围）"
 
+    # ---------------- 回测（v56 并入旧技能口径）
+    # 这一段**不影响**上面任何一段，失败只让本段显示「数据不足」。
+    # 口径差（T 日 vs T+1）写在摘要里跟着走，不藏在文档里。
+    bt_results: dict[str, bt_mod.MetricResult] = {}
+    bt_bounds = tuple(bt_bounds) if bt_bounds else bt_mod.DEFAULT_BOUNDS
+    print("⑩ 纪律回测…")
+    # `stats/backtest.py` 吃的是「字段名即计算用名」的 dict——
+    # 直接复用 `contracts.DailyPoint`，不再另建一层映射表：
+    # 两张表迟早对不上，而对不上的时候没人会收到通知。
+    bt_rows: list[dict[str, Any]] = [
+        {"date": p.date.isoformat(), "cp": p.cp,
+         "pe_ttm.mcw": p.pe, "pb.mcw": p.pb, "ps_ttm.mcw": p.ps, "dyr.mcw": p.dyr}
+        for p in daily if p.cp
+    ]
+    for m in ("PE", "PB", "PS", "DYR"):
+        with _guard(degraded, f"回测（{m}）"):
+            r = bt_mod.run(bt_rows, metric=m, bounds=bt_bounds)
+            if r.rows:
+                bt_results[m] = r
+                s = bt_mod.summarize(r)
+                print(f"   {m}: XIRR {s['xirr'] if s['xirr'] is None else round(s['xirr'] * 100, 1)}%"
+                      f"  买入持有 {round(s['bh_return'] * 100, 1)}%"
+                      f"  空仓 {s['zero_hold_days']}/{s['days']} 天")
+
     # ---------------- 报告
-    print("⑩ 生成报告…")
+    print("⑪ 生成报告…")
     rd = report_mod.ReportData(
         code=code, name=str(meta.get("shortName") or meta.get("name") or query),
         full_name=str(meta.get("name") or query), area=area,
@@ -537,6 +565,12 @@ def run(
         fin_warn=fin_warn,
         version=_read_version(),
         notes=_build_notes(daily, fin, fin_stats, degraded, synthetic),
+        bt_html=(bt_view.render_backtest(
+            bt_results, bt_bounds,
+            caveat=(bt_mod.summarize(next(iter(bt_results.values())))["caveat"]
+                    if bt_results else
+                    "T 日收盘成交（账户模拟），与持有期统计的 T+1 口径不同"))
+            if backtest else ""),
     )
 
     outdir = out_dir or config.REPORTS_DIR
@@ -559,6 +593,18 @@ def run(
         out.html = report_mod.write(target, rd)
     with _guard(degraded, "CSV 附件"):
         out.csvs = report_mod.write_csv_attachments(outdir, rd)
+    if bt_results:
+        with _guard(degraded, "回测 CSV"):
+            prefix = outdir / (f"{label + '_' if label else ''}{code_s}_")
+            for c in bt_view.write_csv(outdir, bt_results):
+                # 给 CSV 加指数前缀：附件散在同一个目录里，
+                # 不带前缀的话跑十只指数就有十份「回测明细_PE.csv」互相覆盖。
+                tgt = prefix.parent / (prefix.name + c.name)
+                try:
+                    c.replace(tgt)
+                    out.csvs.append(tgt)
+                except OSError:
+                    out.csvs.append(c)
 
     out.ok = out.html is not None
     if not out.ok:
@@ -677,6 +723,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--out", help="输出目录（默认 reports/）")
     ap.add_argument("--bootstrap", type=int, default=config.RunConfig.bootstrap_rounds,
                     help="block bootstrap 重抽次数（默认 1000）")
+    ap.add_argument("--no-backtest", action="store_true",
+                    help="跳过第八段「纪律回测」（数据很短时跑不跑都一样，跳过省时）")
+    ap.add_argument("--bounds", default=None,
+                    help="回测四档边界，逗号分隔，默认 20,35,65,80")
     args = ap.parse_args(argv)
 
     def d(s: str | None) -> dt.date | None:
@@ -686,7 +736,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         res = run(args.index, start=d(args.start), end=d(args.end),
                   synthetic=args.synthetic, offline=args.offline,
                   out_dir=Path(args.out) if args.out else None,
-                  bootstrap_rounds=args.bootstrap)
+                  bootstrap_rounds=args.bootstrap,
+                  backtest=not args.no_backtest,
+                  bt_bounds=([float(x) for x in args.bounds.split(",")]
+                             if args.bounds else None))
     except ValueError as e:
         print(f"❌ {e}", file=sys.stderr)
         return 2

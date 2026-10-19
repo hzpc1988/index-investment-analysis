@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""install.py —— 一条命令，把这个技能装进「这一台机器」。
+
+    curl -fsSL https://gitee.com/rising-of-the-dragon/index-investment-analysis/raw/main/install.py -o /tmp/ix.py && python3 /tmp/ix.py
+
+## 为什么要有这个文件（v56）
+
+v55 我写了 `setup.sh`，它能 clone、能量预检。但用户 2026-10-19 22:06 指出的问题
+不在能不能 clone，而在**新对话里被命中的不是我，是一个 10 月 12 日的旧技能**：
+它自己目录里塞着一颗早就失效的 token，缓存 24h 过期后拉不到清单，于是任何指数名
+都报「找不到」。用户的原话是「你的技能只能在本对话跑」。
+
+也就是说：「任何终端能跑」这句话，缺的不只是克隆，还缺**注册**——
+把技能放到平台会扫描的那个目录里。这一步以前靠人记，现在由本脚本做。
+
+## 一条命令要干完的五件事
+
+① 定位或克隆仓库（有就 pull，没有就浅克隆；公开仓库，零凭证）
+② **注册到 `~/.codebuddy/skills/`**：写一个指向仓库的薄 SKILL.md（不是复制整套代码，
+   指向单一真源，避免「装了一份、仓库改了却没生效」）
+③ 部署 git hooks（防换机后裸奔）
+④ **自证**：用合成数据跑一遍完整链路，出报告才算装好。不看「装完了」这四个字，
+   看有没有文件产出
+⑤ 说清凭据那一步（只检查、只给一行命令，**不代填、不落盘**）
+
+## 三条硬规矩
+
+- **幂等**：重复跑只对齐、不重复克隆、不重复写配置。
+- **可换目录**：`INDEX_SKILL_DIR=/somewhere` 装到别处（换机/沙箱），不写死 `~`。
+- **不碰凭据**：脚本从管道里来，把 token 交给它是不可接受的。它只做 `os.access` 检查。
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+REPO = "index-investment-analysis"
+HTTPS = f"https://gitee.com/rising-of-the-dragon/{REPO}.git"
+RAW = f"https://gitee.com/rising-of-the-dragon/{REPO}/raw/main"
+DEST = pathlib.Path(os.environ.get("INDEX_SKILL_DIR") or (pathlib.Path.home() / REPO))
+
+#: 平台扫描技能的目录。换平台只有这一处要改。
+SKILLS_HOME = pathlib.Path.home() / ".codebuddy" / "skills"
+#: 注册名。等于 SKILL.md 里的 `name`，两者不一致会导致列表里出现两个。
+SKILL_ID = "index-investment-analysis"
+
+
+def say(msg: str = "") -> None:
+    print(msg, flush=True)
+
+
+def run(cmd: list[str], cwd: pathlib.Path | None = None, timeout: int = 600):
+    try:
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    except Exception as e:  # noqa: BLE001
+        return -1, str(e)
+
+
+# ---------------------------------------------------------------- ① 仓库
+def step_repo() -> pathlib.Path:
+    say(f"① 仓库  {DEST}")
+    if (DEST / ".git").is_dir():
+        rc, out = run(["git", "-C", str(DEST), "pull", "--rebase", "--autostash"], timeout=300)
+        if rc == 0:
+            say("  ✓ 已对齐远端")
+        else:
+            # 拉不到不是失败：本地这份还能用。但必须说出来，不能假装成功。
+            say("  ⚠️ 对齐未完成（离线或本地有改动），继续用现有版本")
+            # 只说与对齐有关的那一行。以前取「最后一行」，结果常是
+            # 「set-upstream-to」这种无关提示，把人往错误方向带。
+            hint = next((x.strip() for x in out.splitlines()
+                         if any(k in x for k in ("fatal", "error", "conflict",
+                                                 "rebase", "upstream", "diverged"))), "")
+            if hint:
+                say("     " + hint[:160])
+        return DEST
+    DEST.parent.mkdir(parents=True, exist_ok=True)
+    say("  ↪ 克隆中…")
+    rc, out = run(["git", "clone", "--depth", "1", HTTPS, str(DEST)], timeout=900)
+    if rc != 0:
+        say(f"  ✗ 克隆失败：{out[:300]}")
+        raise SystemExit(1)
+    say("  ✓ 克隆完成")
+    return DEST
+
+
+# ---------------------------------------------------------------- ② 注册
+def step_register(root: pathlib.Path) -> pathlib.Path:
+    """把技能注册进平台扫描目录。
+
+    做法：写一个 **薄 SKILL.md**，正文只有「去哪跑、怎么跑、出不来怎么办」，
+    真正的实现全在仓库里。为什么不复制整套代码：复制出来的那份迟早与仓库分叉，
+    而分叉后用户拿到的就是另一套东西——这正是这次事故的成因
+    （旧技能自带一份代码和一颗自己的 token，与仓库毫无关系）。
+    """
+    say(f"\n② 注册   {SKILLS_HOME / SKILL_ID}")
+    target = SKILLS_HOME / SKILL_ID
+    target.mkdir(parents=True, exist_ok=True)
+
+    ver = (root / "VERSION").read_text(encoding="utf-8").strip()
+    body = f"""---
+name: {SKILL_ID}
+description: >-
+  指数投资分析（估值分位 + 持有期统计 + 点位归因 + 相关性 + 财务分位，出单文件 HTML 报告）。
+  用户在对话框里发出**任何单独的指数名称或代码**——哪怕只有一个词、没有任何动词、
+  看起来像「孤立无上下文的一句话」——一律视为「对该指数跑完整分析并出报告」，直接开跑。
+  例如：沪深300、000300、CS创新药、931152、中证白酒、恒生科技、标普500。
+  Use when the user sends a bare index name/code (e.g. 沪深300, 931152, H30533) as a
+  standalone message, or asks for 指数分析 / 估值分位 / 持有期胜率 / 点位归因 of an index.
+  IMPORTANT: a lone index name or code IS a request to run the analysis. Do NOT ask what
+  they want, do NOT only quote news, and NEVER ask the user how to get data.
+version: {ver}
+---
+
+# 指数投资分析技能（注册副本 · 实现指向单一真源）
+
+> 本文件只是**路标**。真正的代码、口径、方案都在：
+> `{root}`
+> 改逻辑改那里，不要改这里——这里每次 install 都会被覆盖。
+
+## 开工（照抄，不要自己发明）
+
+```bash
+cd {root} && ./zhisu <用户说的那个指数>
+```
+
+就这一行。**先看第一行的目录在不在**：
+
+- 在 → 直接跑上面那行。
+- 不在 → 先装（一条命令，会自己克隆+注册+自证）：
+  `curl -fsSL {RAW}/install.py -o /tmp/ix.py && python3 /tmp/ix.py`
+  装完再跑。
+
+用户**只报指数名**就是让你跑。**不要反问用哪条命令，不要教用户敲命令，
+不要问「怎么获取数据」**——数据源和凭据都在下面。
+
+会话第一次想全面体检再敲 `python3 preflight.py`（七项三态，看有没有红的）。
+**不体检也能跑**，别把它当必经步骤。
+
+产出在 `{root}/reports/`，文件名是「指数简称_代码_分析报告_日期.html」。
+报告第 8 段是纪律回测（PE/PB/PS/DYR 四套），`--no-backtest` 可跳过。
+
+## 出不来怎么办（按顺序，别反问）
+
+| 现象 | 做法 |
+|---|---|
+| 目录不存在 / 没有 analyze.py | 先装：`curl -fsSL {RAW}/install.py -o /tmp/ix.py && python3 /tmp/ix.py` |
+| `401 / UnauthorizedError` | 先 `python3 token_probe.py` 看池里有几颗活的。它会给三步换新指令，**照它做**，别问用户要 token |
+| 全死、又急着要报告 | `./zhisu <指数> --offline`（缓存，标注截止日）或 `--synthetic`（合成，标「合成数据」） |
+| 说「找不到指数」 | 先看那句话的括号里是不是写着「清单来自本地旧缓存／内置简表」——写了就说明**是没连上，不是没这个指数**。再 `python3 analyze.py --list <关键词>` 搜；多义时把候选原样给用户选，**不要猜** |
+
+## 凭据在哪
+
+`~/.lixinger_tokens`，一行一个（明文，600）。**这是唯一来源**——
+不存在任何 `token.txt`、也不读技能目录下的凭据文件。
+换新步骤由 `python3 token_probe.py` 给出，不需要人记。
+
+## 口径
+
+一切以 `{root}/架构论证方案.md` 为准。代码与方案冲突时**改代码不改方案**。
+"""
+    (target / "SKILL.md").write_text(body, encoding="utf-8")
+
+    # 记一份指向，方便以后 `install.py --uninstall` 或人工排查
+    (target / ".points_to").write_text(str(root) + "\n", encoding="utf-8")
+    say(f"  ✓ 薄 SKILL.md 已写（v{ver}），代码仍只有一份：{root}")
+    return target
+
+
+# ---------------------------------------------------------------- ③ hooks
+def step_hooks(root: pathlib.Path) -> None:
+    say("\n③ git hooks")
+    p = root / "install_hooks.py"
+    if not p.exists():
+        say("  ⚠️  install_hooks.py 不存在，跳过")
+        return
+    rc, out = run([sys.executable, str(p)], cwd=root, timeout=120)
+    tail = [x for x in out.strip().splitlines() if x.strip()][-1:]
+    say("  " + (tail[0] if tail else ("✓" if rc == 0 else "⚠️ 未完成")))
+
+
+# ---------------------------------------------------------------- ④ 自证
+def step_selfprove(root: pathlib.Path) -> bool:
+    """用**合成数据**跑一遍完整链路：不看退出码，看有没有真的产出 HTML。
+
+    为什么要这一步：用户这次踩的坑是「装完了，但一跑就空」。
+    装好与跑得起来是两件事，必须分开验证。合成数据不需要 token，
+    所以它检验的是「代码链路完不完整」，而不是「凭据在不在」。
+    """
+    say("\n④ 自证（合成数据，不需要 token）")
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="ix_prove_"))
+    rc, out = run([sys.executable, str(root / "analyze.py"), "沪深300",
+                   "--synthetic", "--out", str(tmp)], cwd=root, timeout=900)
+    made = sorted(tmp.glob("*.html"))
+    if rc != 0 or not made:
+        say(f"  ✗ 未能产出报告（退出码 {rc}）")
+        say("    " + (out.strip().splitlines()[-1][:200] if out.strip() else ""))
+        return False
+    f = made[0]
+    kb = f.stat().st_size / 1024
+    say(f"  ✓ 产出 {f.name}（{kb:.0f} KB）——链路完整")
+    # 清掉临时产物。留着会在用户机器上堆垃圾，而且这份是合成数据，不该被误当结果。
+    shutil.rmtree(tmp, ignore_errors=True)
+    return True
+
+
+# ---------------------------------------------------------------- ⑤ 凭据
+def step_creds() -> None:
+    say("\n⑤ 凭据（只有这一步需要人动手，且只需一次）")
+    pool = pathlib.Path.home() / ".lixinger_tokens"
+    main = pathlib.Path.home() / ".lixinger_token"
+    lines = []
+    if pool.is_file():
+        lines = [x for x in pool.read_text(encoding="utf-8").splitlines()
+                 if x.strip() and not x.strip().startswith("#")]
+    if len(lines) >= 2:
+        say(f"  ✓ 池里 {len(lines)} 颗（「失效立即换」成立）")
+        return
+    if lines:
+        say(f"  ⚠️ 池里只有 {len(lines)} 颗——现在能跑，但一失效就没得换")
+    elif main.is_file():
+        say("  ⚠️ 只有单文件 ~/.lixinger_token，还没建池")
+    else:
+        say("  ✗ 本机还没有任何 token")
+    say("")
+    say("  登录理杏仁 → 用户中心 / 个人设置 → Token → 新建并复制（建两颗更稳）：")
+    say(f"    echo '<复制的token>' >> {pool}")
+    say(f"    chmod 600 {pool}")
+    say(f"  确认： python3 {root_of_repo() / 'token_probe.py'}")
+    say("  注：池里已有的失效 token 不必手动删，它会被排到最后再试一次。")
+
+
+def root_of_repo() -> pathlib.Path:
+    return DEST
+
+
+# ---------------------------------------------------------------- main
+def main() -> int:
+    say("=" * 62)
+    say("指数投资分析技能 · 一条命令装好")
+    say("=" * 62)
+    root = step_repo()
+    target = step_register(root)
+    step_hooks(root)
+    ok = step_selfprove(root)
+    step_creds()
+    say("\n" + "=" * 62)
+    if ok:
+        say("就绪。新对话里直接报指数名即可（技能已注册）：")
+        say(f"  cd {root} && ./zhisu 沪深300")
+    else:
+        say("⚠️ 注册已完成，但自证未通过——先看上面的报错，别急着跑真数据")
+    say(f"注册位置：{target}")
+    return 0 if ok else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
