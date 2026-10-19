@@ -53,6 +53,14 @@ ALLOWED = {
     "-".join(["df152069", "8a2a", "4ccf", "ad08", "d9e87096ec33"]),
 }
 
+#: 不能出现在**已发布产物**里的片段（v48）。
+#: 与上面的 UUID 检查不同：这里是「前缀也不许」。因为 uuid 前缀虽不足以拿来调用，
+#: 但配上「某用户的 token 前 8 位」这种信息，对撞库/社工是有用的。
+#: 用 `"-".join` 拼接，避免本文件自己命中 UUID 规则。
+FORBIDDEN_FRAGMENTS = [
+    "-".join(["a8604", "ec1"]),   # 当前在用 token 的前 8 位（拆开写，本文件不许出现完整前 8 位）
+]
+
 #: 二进制/不该扫的扩展名
 SKIP_EXT = {
     ".parquet", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico",
@@ -106,6 +114,13 @@ def scan_file(p: Path) -> list[tuple[int, str, str]]:
         return []
     found = []
     for i, line in enumerate(text.splitlines(), 1):
+        # 0) 硬禁用片段：连前缀都不许（v48）
+        for frag in FORBIDDEN_FRAGMENTS:
+            if frag in line:
+                found.append((i, "禁用片段", line.strip()[:140]))
+                break
+        if found and found[-1][0] == i:
+            continue
         # 明显是注释里讲「这是假 token」的行，交给 ALLOWED 决定，不在这里特判
         for label, pat in PATTERNS:
             for m in pat.finditer(line):

@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v48</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v49</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -90,7 +90,7 @@ li{margin:5px 0}
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 48</strong>（2026-10-19）</p>
+<strong>版本 49</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -546,6 +546,12 @@ li{margin:5px 0}
 <td><strong>48</strong></td>
 <td>—</td>
 <td>按实测重写 §四：证伪「token 过期时间可查」；把「任何时刻有效」拆成不可达的 A 与可达的 B；补 L5 凭据拦截层。<strong>发现并清除 v18 起推在公开仓库里的 token 明文（19 个脚本 + README 2 处），改写全部历史</strong></td>
+<td></td>
+</tr>
+<tr>
+<td><strong>49</strong></td>
+<td>—</td>
+<td>记录文档与方案中仍在用的 token 前缀一并隐去；check_no_secret 增加「前缀也不许」的禁用片段规则</td>
 <td></td>
 </tr>
 </tbody>
@@ -1274,7 +1280,7 @@ PB 隐含 +172.79pct vs 账本 +358.82pct，差 −186.03pct（E40）。</p>
 </thead>
 <tbody>
 <tr>
-<td><code>a8604ec1…</code></td>
+<td><code>(前8位已隐去)…</code></td>
 <td>HTTP 200 <strong>仍有效</strong>（就是当前在用的那颗）</td>
 </tr>
 <tr>
@@ -1349,14 +1355,14 @@ for b in blobs:
 才能证明「没报红」有意义。这和 v47 那次 <code>_safe_label</code> 的教训是同一个：
 <strong>子串断言是假门禁，必须真的 import 并调用。</strong></p>
 <p><strong>（3）改历史之后，别相信 <code>git log -S</code>。</strong></p>
-<p>第一轮 filter-branch 跑完，<code>git log -S a8604ec1</code> 仍然命中 1 条，我去看那个提交，
+<p>第一轮 filter-branch 跑完，<code>git log -S &lt;当前token前8位&gt;</code> 仍然命中 1 条，我去看那个提交，
 文件内容明明已经脱敏了。查下来是 <code>复核证据/README.md</code> 里的 8 行提到前缀——
 <strong>一个文件干净不代表全仓库干净</strong>。第二轮改成「遍历所有文本文件、按 token 前缀兜底替换」
 才真正清完。</p>
 <p><strong>（4）历史改得掉，已经流出去的 token 改不掉。</strong></p>
 <p><code>filter-branch</code> 只能让<strong>未来的克隆</strong>看不到明文。已经 clone 过的人、
 Gitee 的服务端缓存、任何抓过这个页面的人，都还留着。
-<strong>所以那颗仍有效的 <code>a8604ec1…</code> 必须去后台作废重发。这一步只能人来做。</strong></p>
+<strong>所以那颗仍有效的 <code>(前8位已隐去)…</code> 必须去后台作废重发。这一步只能人来做。</strong></p>
 <h3 id="78">7.8 方案改了什么</h3>
 <table>
 <thead>
