@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v51</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v52</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -93,13 +93,23 @@ li{margin:5px 0}
 <a class="lv3" href="#86">8.6 这道闸门当天就抓到了两次真问题</a>
 <a class="lv3" href="#87">8.7 这一节的四条可复用教训</a>
 <a class="lv3" href="#88">8.8 方案改了什么</a>
+<a class="lv2" href="#v52-token">九、v52 复盘 · token 连续可用（一次「把不可能拆成两半，其中一半真的做到了」）</a>
+<a class="lv3" href="#91">9.1 用户的原话，和它里面的三个子句</a>
+<a class="lv3" href="#92">9.2 关键判断：「立即换成有效的」在逻辑上要求「另一颗存在」</a>
+<a class="lv3" href="#93">9.3 三个设计判断，每个都选了「看起来笨一点」的那种</a>
+<a class="lv3" href="#94-token">9.4 最阴的一个坑：换了 token，请求体里还是旧的</a>
+<a class="lv3" href="#95">9.5 我自己又制造了一次污染，而且是最难查的那种</a>
+<a class="lv3" href="#96">9.6 实弹演练：不是「应该能换」，是「换了，日志在这」</a>
+<a class="lv3" href="#97">9.7 定时探测：装不上就说装不上</a>
+<a class="lv3" href="#98">9.8 五条教训</a>
+<a class="lv3" href="#99">9.9 方案改了什么</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 51</strong>（2026-10-19）</p>
+<strong>版本 52</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -573,6 +583,12 @@ li{margin:5px 0}
 <td><strong>51</strong></td>
 <td>—</td>
 <td>v51：记录补第八节复盘（201 字节事故、票据一次性、overwrite 复发旧 file_id、解析器假阴性）</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>52</strong></td>
+<td>—</td>
+<td>token 池自动轮换 + 每日探测 + 跨终端搬运（§4.3 L0/L7/L8）</td>
 <td></td>
 </tr>
 </tbody>
@@ -1632,6 +1648,241 @@ Gitee 的服务端缓存、任何抓过这个页面的人，都还留着。
 <tr>
 <td>新增测试</td>
 <td><code>test_verify_remote_matches_by_name_not_order</code>、<code>test_verify_remote_refuses_to_pass_without_listing</code>、<code>test_verify_remote_parses_real_dir_list_shape</code>（62 → 65）</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="v52-token">九、v52 复盘 · token 连续可用（一次「把不可能拆成两半，其中一半真的做到了」）</h2>
+<h3 id="91">9.1 用户的原话，和它里面的三个子句</h3>
+<blockquote>
+<p>「无论何时、何地、任何终端、任何本任务的任一对话，我都能使用有效的 TOKEN 进行分析，
+如果 token 失效，立即马上使用有效 TOKEN。」</p>
+</blockquote>
+<p>这句话读起来是一件事，其实是<strong>三件可达性完全不同的事</strong>。不拆开，就一定会有一项落空而没人承认：</p>
+<table>
+<thead>
+<tr>
+<th>子句</th>
+<th>可达?</th>
+<th>为什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>① 任何时刻都有客观有效的 token</td>
+<td>❌</td>
+<td>凭据由理杏仁签发，代码变不出来</td>
+</tr>
+<tr>
+<td>② 任何时刻都能跑出结论</td>
+<td>✅</td>
+<td>缓存降级（L3），已实现</td>
+</tr>
+<tr>
+<td>③ 失效时立即换成有效的那颗</td>
+<td>✅（有前提）</td>
+<td>需要池里有第二颗</td>
+</tr>
+</tbody>
+</table>
+<p><strong>第三项是本次的重点，也是最容易被含糊过去的一项。</strong></p>
+<h3 id="92">9.2 关键判断：「立即换成有效的」在逻辑上要求「另一颗存在」</h3>
+<p>一开始我按老习惯去写「检测到 401 就刷新 token」的代码。写到一半发现一个更基础的问题：</p>
+<blockquote>
+<p>如果池里只有一颗 token，它失效了，那么「换成有效的那颗」这句话，<strong>指称对象是谁？</strong></p>
+</blockquote>
+<p>没有。这不是代码写不出来，是<strong>没有东西可换</strong>。</p>
+<p>于是整个设计从这里翻过来了：真正要做的不是「刷新」，是<strong>「池里至少有两颗」</strong>，
+而代码能做的是<strong>「第一颗死了，自动用第二颗，并且不让任何人察觉」</strong>。</p>
+<p>按这个思路，<code>rotate()</code> 在最坏情况下（只剩一颗）不抛一个含糊的 <code>AllTokensDead</code>，
+而是明确说：</p>
+<pre><code>池里只有 1 个 token（a8604ec1…），它失效后没有可换的。
+这不是代码问题，是**池子太小**：请再建一个写入 /root/.lixinger_tokens
+</code></pre>
+<p><strong>「这不是代码问题」这句话是刻意写的。</strong> 一个负责任的报错，应该告诉人
+「这件事不归我管，你该去哪做什么」，而不是把一个它解决不了的问题
+包装成一个它解决不了的技术错误。</p>
+<h3 id="93">9.3 三个设计判断，每个都选了「看起来笨一点」的那种</h3>
+<p><strong>（1）一次 401 就判死，不搞「失败 3 次才换」。</strong></p>
+<p>直觉上，「一次就判死」太激进，万一 401 是偶发呢？
+但 E11 已经实测过：理杏仁的 401 是<strong>确定的</strong>，失效与有效在响应上完全可区分，
+不存在「偶发 401」。既然如此，「失败 3 次再换」的唯一效果就是<strong>白扣两次配额</strong>（E8：每次重试都计费）。</p>
+<blockquote>
+<p><strong>容错不是越多越好。容错要有对象——针对一个不存在的随机性做容错，只是浪费。</strong></p>
+</blockquote>
+<p><strong>（2）死了的 token 排到最后，而不是从池里删掉。</strong></p>
+<p>死亡名单可能是误判。全部试完之前排除任何一颗，等于把一个可能可恢复的 token 永久废掉。
+所以 <code>candidates()</code> 返回的是 <code>alive + zombie</code>，不是 <code>alive</code>。</p>
+<p><strong>（3）轮换放在降级之前，而不是替代降级。</strong></p>
+<p>顺序是：401 → 换 → 重试 → 还 401 → 再换 → 全试完 → <strong>降级出报告</strong>。
+降级仍是最后一道。轮换的价值是「让降级不发生」，不是「让降级消失」。</p>
+<h3 id="94-token">9.4 最阴的一个坑：换了 token，请求体里还是旧的</h3>
+<p>写 <code>_call()</code> 时差点写成这样：</p>
+<pre><code class="language-python"># 错的写法（示意）
+body = {&quot;token&quot;: self._tok(), ...}
+try:
+    return _request_with_retry(url, body)
+except _AuthFailed:
+    self.token = rotate(...)      # ← 换了个变量
+    return _request_with_retry(url, body)   # ← 还是旧 body！
+</code></pre>
+<p>这段代码<strong>不会报错</strong>。它会打印「已换到 aaaa…」，服务端照样 401，
+而下一层会把这理解成「池里全死了」——<strong>把好 token 也记进死亡名单</strong>。
+一个 bug 顺手污染两份数据。</p>
+<p>修法是把签名改成<strong>接收一个「token → body」的函数</strong>，而不是现成的 body：</p>
+<pre><code class="language-python">def _call(self, url, body_of):
+    while True:
+        tok = self._tok()
+        try:
+            return _request_with_retry(url, body_of(tok))
+        except _AuthFailed:
+            if not self._rotate(tok, ...):
+                raise
+</code></pre>
+<p><code>test_data_source_rotates_on_401</code> 断言的不是「换没换」，而是<strong>实际发出的 token 序列必须是 <code>[旧的, 新的]</code></strong>。
+这条测试我做了反向验证：把 <code>rotate</code> 换成一个必然抛异常的假函数，测试立刻失败。
+<strong>它真的在测轮换，不是在测自己。</strong></p>
+<h3 id="95">9.5 我自己又制造了一次污染，而且是最难查的那种</h3>
+<p>测试写完跑起来，<code>test_data_source_rotates_on_401</code> 第一次报的错是：</p>
+<pre><code>AssertionError: 实际发出的 token 序列不对：['a8604ec1-6fe7-4b8b-…（真实 token，已脱敏）']
+</code></pre>
+<p>那不是测试里的假 token，是<strong>用户真实的 token</strong>。
+说明我精心写的「把路径指到临时目录」的隔离，根本没生效——<code>Data Source</code> 走的是 <code>config.read_token()</code>，
+它读的是真实的 <code>~/.lixinger_token</code>。</p>
+<p>修完这条，又在 <code>token_pool_cli.py status</code> 的输出里看到：</p>
+<pre><code>· a8604ec1…  首次成功 2026-10-19 最近成功 2026-10-19
+· NEWNEWNE…  首次成功 2026-10-19 最近成功 2026-10-19     ← 假的
+</code></pre>
+<p><code>NEWNEWNE…</code> 是我测试里用的假 token，<strong>它被真的写进了用户的 <code>~/.lixinger_token_hist</code></strong>。
+原因：<code>record_success()</code> 里现拼 <code>pathlib.Path.home() / ".lixinger_token_hist"</code>，
+而测试只重定向了 <code>MAIN / POOL / DEAD</code> 三个路径。第四个漏了。</p>
+<p>两处错误同一个病根：<strong>「我隔离了大部分」被当成了「我隔离了」。</strong></p>
+<p>修法两步：
+1. 把 <code>HIST</code> 也提成模块级变量（<strong>四个路径全提</strong>），并清理已被污染的家目录文件；
+2. 新增 <code>test_token_pool_all_paths_are_module_level</code>——它不测功能，
+   <strong>只测「隔离本身是否成立」</strong>：把四个路径全指到临时目录，然后检查家目录<strong>没有新增文件</strong>。</p>
+<blockquote>
+<p><strong>测试「看着隔离了」比不隔离更危险。</strong>
+不隔离的测试至少会失败得莫名其妙；看着隔离的测试会全绿，同时在真实环境里留下垃圾。
+这一条与 §4.3 L6 那个「解析器返回空集、永远不误报」是同族：<strong>假阴性比误报危险。</strong></p>
+</blockquote>
+<h3 id="96">9.6 实弹演练：不是「应该能换」，是「换了，日志在这」</h3>
+<p>所有测试都是假的。所以最后必须用真的。</p>
+<p>做法：造一个池子，第一行放一颗<strong>假 token</strong>（<code>00000000-dead-beef-0000-000000000000</code>），
+第二行放<strong>真 token</strong>，然后调 <code>DataSource.health()</code>：</p>
+<pre><code>health: True | 鉴权通过（本轮换过 1 次 token）
+rotations: 1
+轮换日志: ['401@fundamental：00000000… 返回 401，已换到 a8604ec1…（第 1 次）']
+死亡名单: {'00000000'}
+</code></pre>
+<p>三件事同时被证实：① 真发出去的第一颗被服务端 401 拒了（不是我造的假 401）；
+② 自动换到第二颗并成功；③ 假的那颗进了死亡名单，且只记前 8 位。</p>
+<p><strong>这是本次唯一一条不可辩驳的证据。</strong> 前面 73 条测试都是「我写的假服务端说可以」，
+这一条是「真的服务端说可以」。</p>
+<h3 id="97">9.7 定时探测：装不上就说装不上</h3>
+<p>用户明确要了「定时探测」。写完 <code>token_probe.py</code>，接着写 <code>install_probe.py</code>，
+按 cron → systemd 用户定时器的顺序试。</p>
+<p>在本沙箱里跑的结果：</p>
+<pre><code>本机既没有 crontab，也没有可用的 systemd 用户实例。
+请任选一种手动挂（都不依赖本脚本）：
+  · 每天一跑：python3 .../token_probe.py --quiet
+...
+退出码=3
+</code></pre>
+<p><strong>这里返回 3 而不是 0，是刻意的。</strong>
+「打印一句『请自行配置』然后返回成功」是这类安装脚本最常见的糊弄方式，
+后果是用户以为装好了，一个月后才发现从来没跑过。
+<code>3</code> 这个退出码跟 §4.3 L6 的「没有 <code>dir_list</code> 就返回 4 报无法核对」是同一条纪律：
+<strong>没做成的事，不返回成功。</strong></p>
+<p>用户机器上通常有 cron，届时一行 <code>python3 install_probe.py</code> 就装上了；
+真没有的话，脚本打印的那行命令可以直接抄进任何调度器。</p>
+<h3 id="98">9.8 五条教训</h3>
+<p><strong>（1）先把「不可能」指出来，再谈「怎么做到」。</strong>
+如果一上来就答「能」，那必然是在含糊某一部分。把「不可能的那一小块」精确地圈出来，
+剩下的部分才谈得上做到——而且圈出来的那一块往往是<strong>用户自己一步就能补上的</strong>。</p>
+<p><strong>（2）需求里的动词，要检查它有没有宾语。</strong>
+「换成有效的 token」——有效的那个在哪？如果没有，这个动词就没有着落。
+<strong>「代码写不出来」和「没有东西可操作」是两件事，不能混着报错。</strong></p>
+<p><strong>（3）容错要有对象。</strong>
+针对不存在的随机性做容错（偶发 401），代价是每次多扣配额，收益是零。</p>
+<p><strong>（4）「我隔离了大部分」≠「我隔离了」。</strong>
+四个路径隔离了三个，剩下那个就会把假数据写进真实环境。
+<strong>凡是「一组路径 / 一组开关」，要么全提、要么全不提；提一半最糟。</strong></p>
+<p><strong>（5）最后一定要用真的跑一遍。</strong>
+测试是我写的，假服务端也是我写的，它们一起错的时候会显示全绿。
+只有真服务端能证明「401 之后确实换过去并且成功了」。</p>
+<h3 id="99">9.9 方案改了什么</h3>
+<table>
+<thead>
+<tr>
+<th>位置</th>
+<th>改动</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>§0.4 能力边界</td>
+<td>新增三行：自动换✅（前提两颗）、只有一颗❌、每日自查✅（调度要装）</td>
+</tr>
+<tr>
+<td>§4.3 标题</td>
+<td>「六层机制」→「<strong>八层</strong>机制」；示意图补 L7 / L8</td>
+</tr>
+<tr>
+<td>§4.3 <strong>L0</strong>（新增）</td>
+<td>把用户那句话拆成三个子句，逐项标可达性；明确「池里两颗」是唯一需人动手的前提</td>
+</tr>
+<tr>
+<td>§4.3 L1</td>
+<td>重写为「单一真源 <strong>+ 跨终端搬运</strong>」，A/B/C 三方案全部落到命令；说明「只写路径不写 token 本体」的理由</td>
+</tr>
+<tr>
+<td>§4.3 L2</td>
+<td>补 <code>record_success</code> / <code>lifetimes</code>，明确措辞是「<strong>至少</strong>活了 N 天」</td>
+</tr>
+<tr>
+<td>§4.3 L4</td>
+<td>补 <strong>E2 池状态检查</strong>（预检现在会明说「换不了」）</td>
+</tr>
+<tr>
+<td>§4.3 <strong>L7</strong>（新增）</td>
+<td>失效即轮换：三处判断的取舍、<code>body_of</code> 签名的由来、全死仍回降级、轮换必须留痕</td>
+</tr>
+<tr>
+<td>§4.3 <strong>L8</strong>（新增）</td>
+<td>每日预探：为什么不复用 <code>DataSource.health()</code>、配额成本、退出码 3 的含义</td>
+</tr>
+<tr>
+<td>§4.5</td>
+<td>「两个硬约束」→「<strong>三个</strong>」，新增「池里必须有两颗」</td>
+</tr>
+<tr>
+<td>附录 A</td>
+<td>新增 <strong>E47</strong>（401 换 token 一次就够，实弹）、<strong>E48</strong>（四路径必须全提）、<strong>E49</strong>（沙箱无 cron，返回 3）、<strong>E50</strong>（每日探测占配额 0.005%）</td>
+</tr>
+<tr>
+<td>新增文件</td>
+<td><code>token_pool.py</code>、<code>token_probe.py</code>、<code>token_pool_cli.py</code>、<code>install_probe.py</code></td>
+</tr>
+<tr>
+<td><code>data_source.py</code></td>
+<td>新增 <code>_call(url, body_of)</code>、<code>_rotate()</code>、<code>rotate_log</code>、<code>rotations</code>；4 处调用点全部改走 <code>_call</code></td>
+</tr>
+<tr>
+<td><code>config.py</code></td>
+<td>新增 <code>TOKEN_POOL_FILE</code>、<code>MAX_TOKEN_ROTATIONS</code>、<code>_token_files()</code>（让取数路径跟着池子走）</td>
+</tr>
+<tr>
+<td><code>preflight.py</code></td>
+<td>新增 E2 token 池检查</td>
+</tr>
+<tr>
+<td><code>run.py</code></td>
+<td>轮换日志写进报告「数据状态」，并在 stderr 提示</td>
+</tr>
+<tr>
+<td>新增测试</td>
+<td><code>test_token_pool_all_paths_are_module_level</code>、<code>test_token_pool_dedups_main_and_pool</code>、<code>test_token_pool_rotates_and_never_returns_same</code>、<code>test_token_pool_single_token_reports_pool_too_small</code>、<code>test_token_pool_dead_fingerprint_only</code>、<code>test_token_pool_dead_goes_last_not_dropped</code>、<code>test_data_source_rotates_on_401</code>、<code>test_data_source_all_dead_still_degrades</code>（65 → 73）</td>
 </tr>
 </tbody>
 </table>

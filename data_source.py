@@ -287,6 +287,13 @@ class DataSource:
         self.allow_degraded = allow_degraded
         self.last_error = ""
         self.calls = 0
+        #: v52：本次运行已经换过几次 token（上限 config.MAX_TOKEN_ROTATIONS）
+        self.rotations = 0
+        #: 发生过的轮换事件，供报告/日志交代（不含 token 本体）
+        self.rotate_log: list[str] = []
+        #: 一开始就明确指定的 token（构造参数）不参与轮换——
+        #: 调用方既然点名用这一颗，就说明它要的就是这一颗的行为
+        self._pinned = bool(token)
 
     # ---------------------------------------------------------- token
 
@@ -296,23 +303,77 @@ class DataSource:
         self.token = config.read_token()
         return self.token
 
+    def _rotate(self, bad: str, where: str) -> bool:
+        """把 `bad` 记入死亡名单，换下一个 token。换到了返回 True。
+
+        为什么不在这里重试、只负责「换」：重试属于 `_call` 的职责，
+        这样每个调用点都走同一条路径，不会出现「某个接口忘了带重试」。
+        """
+        if self._pinned:
+            return False
+        if self.rotations >= config.MAX_TOKEN_ROTATIONS:
+            self.rotate_log.append(f"{where}：已换满 {self.rotations} 次，不再换")
+            return False
+        import token_pool
+        token_pool.mark_dead(bad)
+        try:
+            nxt = token_pool.rotate(bad)
+        except token_pool.AllTokensDead as e:
+            self.rotate_log.append(f"{where}：{e}")
+            return False
+        self.rotations += 1
+        self.token = nxt
+        self.rotate_log.append(
+            f"{where}：{token_pool.fingerprint(bad)}… 返回 401，已换到 "
+            f"{token_pool.fingerprint(nxt)}…（第 {self.rotations} 次）")
+        return True
+
+    def _call(self, url: str, body_of: Any) -> dict[str, Any]:
+        """发一次请求，**401 时自动换 token 重试**（v52，方案 §4.3 L7）。
+
+        `body_of` 是一个接收 token 返回 body 的函数，而不是现成的 body——
+        因为 body 里嵌着 token 本身，换了 token 必须重建 body。
+        这个签名是刻意的：如果传现成 body，换 token 就成了「换了个变量但请求里还是旧的」，
+        这种错误不会报错，只会在日志里显示「换了」而服务端仍然 401。
+        """
+        while True:
+            tok = self._tok()
+            try:
+                obj = _request_with_retry(url, body_of(tok))
+                if not self._pinned:
+                    import token_pool
+                    token_pool.record_success(tok)
+                return obj
+            except _AuthFailed as e:
+                if not self._rotate(tok, f"401@{url.rsplit('/', 1)[-1]}"):
+                    raise _AuthFailed(
+                        f"{e}；且无可换 token（{'；'.join(self.rotate_log[-1:]) or '池为空'}）"
+                    ) from e
+                # 换到了，用新 token 重试一次；再 401 会继续走本循环
+
     def health(self, code: str = "000300", area: str = "cn") -> tuple[bool, str]:
         """**真实请求一次**判定 token 是否可用。
 
         D3 教训：只检查「token 文件存在」会把过期当成可用，预检全绿而取数全 401。
         这里的 ok 只由服务端响应决定。
+
+        v52：带自动轮换——第一颗 401 会自动换下一颗再试，
+        所以「health 通过」现在意味着「**池里至少有一颗能用**」，而不是「主文件那颗能用」。
         """
         try:
             route = config.route_of(area)
-            body = {
-                "token": self._tok(),
+            today = dt.date.today()
+            start = (today - dt.timedelta(days=10)).isoformat()
+            end = today.isoformat()
+            self._call(route.fundamental_url, lambda t: {
+                "token": t,
                 "stockCodes": [code],
-                "startDate": (dt.date.today() - dt.timedelta(days=10)).isoformat(),
-                "endDate": dt.date.today().isoformat(),
+                "startDate": start,
+                "endDate": end,
                 "metricsList": ["cp"],
-            }
-            _request_with_retry(route.fundamental_url, body)
-            return True, "鉴权通过"
+            })
+            note = f"（本轮换过 {self.rotations} 次 token）" if self.rotations else ""
+            return True, f"鉴权通过{note}"
         except _AuthFailed as e:
             return False, f"401 token 无效或已过期：{e}"
         except _NoData:
@@ -349,15 +410,14 @@ class DataSource:
         chunks = split_by_years(start, end)
         rows: list[dict[str, Any]] = []
         for i, (cs, ce) in enumerate(chunks):
-            body = {
-                "token": self._tok(),
-                "stockCodes": [code],
-                "startDate": cs.isoformat(),
-                "endDate": ce.isoformat(),
-                "metricsList": use_metrics,
-            }
             try:
-                obj = _request_with_retry(route.fundamental_url, body)
+                obj = self._call(route.fundamental_url, lambda t, cs=cs, ce=ce: {
+                    "token": t,
+                    "stockCodes": [code],
+                    "startDate": cs.isoformat(),
+                    "endDate": ce.isoformat(),
+                    "metricsList": use_metrics,
+                })
                 self.calls += 1
             except _NoData:
                 res.chunks.append((cs.isoformat(), ce.isoformat(), 0))
@@ -427,15 +487,15 @@ class DataSource:
         chunks = split_by_years(start, end)
         rows: list[dict[str, Any]] = []
         for cs, ce in chunks:
-            body = {
-                "token": self._tok(),
-                "stockCodes": [code],
-                "startDate": cs.isoformat(),
-                "endDate": ce.isoformat(),
-                "metricsList": use_metrics,
-            }
             try:
-                obj = _request_with_retry(route.fs_url_for(fs_table_type), body)
+                obj = self._call(route.fs_url_for(fs_table_type),
+                                 lambda t, cs=cs, ce=ce: {
+                                     "token": t,
+                                     "stockCodes": [code],
+                                     "startDate": cs.isoformat(),
+                                     "endDate": ce.isoformat(),
+                                     "metricsList": use_metrics,
+                                 })
                 self.calls += 1
             except _NoData:
                 res.chunks.append((cs.isoformat(), ce.isoformat(), 0))
@@ -503,16 +563,18 @@ class DataSource:
         for sub in order:
             got: list[dict] = []
             for cs, ce in split_by_years(start, end):
-                body = {
-                    "token": self._tok(),
-                    "stockCodes": [code],
-                    "startDate": cs.isoformat(),
-                    "endDate": ce.isoformat(),
-                    "metricsList": list(metrics),
-                }
                 try:
-                    obj = _request_with_retry(route.fs_url_for(sub), body)
+                    obj = self._call(route.fs_url_for(sub),
+                                     lambda t, cs=cs, ce=ce: {
+                                         "token": t,
+                                         "stockCodes": [code],
+                                         "startDate": cs.isoformat(),
+                                         "endDate": ce.isoformat(),
+                                         "metricsList": list(metrics),
+                                     })
                     self.calls += 1
+                except _AuthFailed:
+                    raise                              # 鉴权问题不是「该类型不支持」
                 except Exception:                      # noqa: BLE001
                     continue                           # 某类型不支持就跳过，不是错误
                 data = obj.get("data") or []
@@ -533,9 +595,8 @@ class DataSource:
         """
         route = config.route_of(area) if area else config.route_of_code(code)
         res = FetchResult()
-        body = {"token": self._tok(), "stockCodes": [code]}
         try:
-            obj = _request_with_retry(route.index_url, body)
+            obj = self._call(route.index_url, lambda t: {"token": t, "stockCodes": [code]})
             self.calls += 1
         except _NoData:
             return res.fail("元数据接口无此指数")
@@ -566,9 +627,9 @@ class DataSource:
         """
         route = config.route_of(area) if area else config.route_of_code(code)
         res = FetchResult()
-        body = {"token": self._tok(), "stockCode": code}
         try:
-            obj = _request_with_retry(route.tracking_fund_url, body)
+            obj = self._call(route.tracking_fund_url,
+                             lambda t: {"token": t, "stockCode": code})
             self.calls += 1
         except _NoData:
             return res.fail("暂无跟踪基金数据")

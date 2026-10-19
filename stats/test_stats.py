@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import os
+import subprocess
 import sys
 
 # 仓库根目录必须在 sys.path 里（v47）。
@@ -889,6 +890,16 @@ _TEST_NAMES = [
     "test_verify_remote_matches_by_name_not_order",
     "test_verify_remote_refuses_to_pass_without_listing",
     "test_verify_remote_parses_real_dir_list_shape",
+    "test_sync_dry_run_does_not_pretend_to_verify",
+    "test_sync_already_uploaded_still_verifies",
+    "test_token_pool_all_paths_are_module_level",
+    "test_token_pool_dedups_main_and_pool",
+    "test_token_pool_rotates_and_never_returns_same",
+    "test_token_pool_single_token_reports_pool_too_small",
+    "test_token_pool_dead_fingerprint_only",
+    "test_token_pool_dead_goes_last_not_dropped",
+    "test_data_source_rotates_on_401",
+    "test_data_source_all_dead_still_degrades",
     "test_entry_block_is_at_file_end",
 ]
 
@@ -1899,6 +1910,250 @@ def test_verify_remote_parses_real_dir_list_shape():
     # 另外两种常见形状也要兜住，否则换个调用方就哑了
     assert V.remote_sizes([{"file_name": "a_v1.md", "file_size": 7}]) == {"a_v1.md": 7}
     assert V.remote_sizes([{"name": "a_v1.md", "size": 8}]) == {"a_v1.md": 8}
+
+
+def test_sync_dry_run_does_not_pretend_to_verify():
+    """`--dry-run` 没上传，就必须明说「核对跳过」，不能既跳过又不吭声（v52）。
+
+    这条是 v52 发布时真踩出来的：`release.py` 的预检走 dry-run，
+    上传被跳过，但第 5 步核对仍然拿**上一次**留在 /tmp 的 dir_list
+    去比**这一次**刚构建的本地文件，四条全红、退出码 4。
+
+    错在两处，都要守：
+      ① dry-run 不该去核对（凭空制造一个必然失败的结论，会把真问题淹掉）；
+      ② 但跳过的**话必须说出来**——静默返回 0 等于让人以为「核对过了」，
+         这与「没有 dir_list 就报无法核对」是同一条纪律：**跳过 ≠ 通过**。
+    """
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    r = subprocess.run(
+        [sys.executable, os.path.join(here, "sync.py"), "--dry-run"],
+        cwd=here, capture_output=True, text=True, timeout=180,
+    )
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, f"dry-run 应返回 0，实际 {r.returncode}：{out[-400:]}"
+    assert "落库核对" in out and "跳过" in out, f"dry-run 必须明说核对被跳过：{out[-400:]}"
+    assert "这不是「通过」" in out, "跳过时必须写明「这不是通过」，否则等同谎报"
+
+
+def test_sync_already_uploaded_still_verifies():
+    """`--already-uploaded` 只许跳过**上传**，不许跳过**核对**（v52）。
+
+    为什么要这个开关：一条票据只能 PUT 一次（E43），因此发布必须分两步——
+    ① 取票 → 上传 → confirm；② 只核对。第 ② 步若不能执行，前面就变成
+    「传完没人核」，正好退回 v49 那个事故。
+
+    它与 `--no-publish` 的区别必须守住：
+      · `--already-uploaded`：不传，**但核对**（dir_list 说了算）
+      · `--no-publish`：不传，不核（明确说「只做了构建验证」）
+    这条测试查的就是：带 `--already-uploaded` 时，输出里必须出现核对段，
+    **不许**出现「跳过」。
+    """
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    r = subprocess.run(
+        [sys.executable, os.path.join(here, "sync.py"), "--already-uploaded"],
+        cwd=here, capture_output=True, text=True, timeout=180,
+    )
+    out = r.stdout + r.stderr
+    assert "already-uploaded" in out, f"应打印跳过上传的说明：{out[-300:]}"
+    assert "5/5 落库核对" in out, f"必须仍然执行核对：{out[-400:]}"
+    assert "落库核对：跳过" not in out, "already-uploaded 不许跳过核对"
+    # 核对结果非 0 就要如实失败——不许因为「已经传过了」就默认通过
+    if r.returncode == 4:
+        assert "不一致" in out
+
+
+# ---------------------------------------------------------------- token 池（v52）
+def _isolate_token_home():
+    """把 token_pool 的三个路径指到临时目录，避免碰用户真实的 ~/.lixinger_*。
+
+    必须改模块属性而不是改 HOME：`pathlib.Path.home()` 在 import 时已求值，
+    之后再改 HOME 不会生效——这种「以为隔离了其实没隔离」的测试
+    会真的把用户的活 token 记进死亡名单。
+    """
+    import tempfile
+    import pathlib
+    import token_pool as TP
+
+    d = pathlib.Path(tempfile.mkdtemp(prefix="tokpool_"))
+    TP.MAIN = d / ".lixinger_token"
+    TP.POOL = d / ".lixinger_tokens"
+    TP.DEAD = d / ".lixinger_token_dead"
+    TP.HIST = d / ".lixinger_token_hist"
+    os.environ.pop("LIXINGER_TOKEN", None)
+    return TP, d
+
+
+def test_token_pool_all_paths_are_module_level():
+    """池子的**四个**路径都必须是模块级可改的变量（v52）。
+
+    这条测试是一次真实污染换来的：`record_success` 里现拼
+    `Path.home()/".lixinger_token_hist"`，绕过了测试对另三个路径的重定向，
+    于是假 token「NEWNEWNE」被真的写进了用户家目录。
+    测试「看着隔离了」比不隔离更危险——它污染了真实环境却不告诉你。
+
+    判据：把四个路径全指到临时目录后，任何写操作都不许落到家目录。
+    """
+    import pathlib
+    import tempfile
+    import token_pool as TP
+
+    for name in ("MAIN", "POOL", "DEAD", "HIST"):
+        assert name in vars(TP), f"token_pool 缺少模块级 {name}，测试无法隔离"
+
+    home_files = {".lixinger_token", ".lixinger_tokens",
+                  ".lixinger_token_dead", ".lixinger_token_hist"}
+    before = {n for n in home_files if (pathlib.Path.home() / n).exists()}
+
+    d = pathlib.Path(tempfile.mkdtemp(prefix="tokpool_iso_"))
+    TP.MAIN = d / ".lixinger_token"
+    TP.POOL = d / ".lixinger_tokens"
+    TP.DEAD = d / ".lixinger_token_dead"
+    TP.HIST = d / ".lixinger_token_hist"
+    TP.record_success("Z" * 32)
+    TP.mark_dead("Z" * 32)
+
+    after = {n for n in home_files if (pathlib.Path.home() / n).exists()}
+    assert after <= before, f"隔离失效：写到了家目录 {after - before}"
+    assert (d / ".lixinger_token_hist").is_file(), "record_success 没写到隔离目录"
+    assert (d / ".lixinger_token_dead").is_file(), "mark_dead 没写到隔离目录"
+
+
+def test_token_pool_dedups_main_and_pool():
+    """主文件那颗通常也在池里第一行，**必须去重**（v52）。
+
+    不去重的后果不是崩溃，而是「401 → 换 → 又拿到同一颗 → 再 401」，
+    日志里看着换了两次，实际一次都没换掉。这种空转最难查。
+    """
+    TP, d = _isolate_token_home()
+    tok = "a" * 32
+    TP.MAIN.write_text(tok + "\n", encoding="utf-8")
+    TP.POOL.write_text(f"# 备用\n{tok}\n{'b' * 32}\n", encoding="utf-8")
+    c = TP.candidates()
+    assert c == [tok, "b" * 32], f"去重失败：{[x[:4] for x in c]}"
+
+
+def test_token_pool_rotates_and_never_returns_same():
+    """401 之后 rotate() 必须给出一颗**不同的** token（v52）。"""
+    TP, d = _isolate_token_home()
+    TP.MAIN.write_text("a" * 32 + "\n", encoding="utf-8")
+    TP.POOL.write_text("a" * 32 + "\n" + "b" * 32 + "\n", encoding="utf-8")
+    assert TP.rotate("a" * 32) == "b" * 32
+    assert TP.rotate("b" * 32) == "a" * 32   # b 死了还能退回 a（a 未必真死）
+
+
+def test_token_pool_single_token_reports_pool_too_small():
+    """池里只有一颗时，必须**明确说「池子太小」**，而不是含糊报错（v52）。
+
+    这是本需求的真实边界：代码能换，但池里没第二颗就换不出来。
+    报错要说人话，否则用户只会看到「AllTokensDead」而不知道该干什么。
+    """
+    TP, d = _isolate_token_home()
+    TP.MAIN.write_text("a" * 32 + "\n", encoding="utf-8")
+    try:
+        TP.rotate("a" * 32)
+    except TP.AllTokensDead as e:
+        assert "池子太小" in str(e), str(e)
+        assert "a" * 32 not in str(e), "报错里不许出现完整 token"
+    else:
+        raise AssertionError("只有一颗 token 时 rotate 必须抛 AllTokensDead")
+
+    st = TP.status()
+    assert st["total"] == 1 and st["can_rotate"] is False, st
+
+
+def test_token_pool_dead_fingerprint_only():
+    """死亡名单只许存前 8 位指纹，**不许存完整 token**（v52，同 §4.3 L5）。"""
+    TP, d = _isolate_token_home()
+    tok = "0123456789abcdef0123456789abcdef"
+    TP.mark_dead(tok)
+    raw = TP.DEAD.read_text(encoding="utf-8")
+    assert tok not in raw, "死亡名单里出现了完整 token"
+    assert raw.strip() == tok[:8]
+    assert oct(TP.DEAD.stat().st_mode)[-3:] == "600"
+
+
+def test_token_pool_dead_goes_last_not_dropped():
+    """已死的 token 要排到最后，**不能直接丢掉**（v52）。
+
+    死亡名单可能是误判（服务端短暂异常被记成 401）。
+    全部试完之前排除任何一颗，等于把一个可恢复的 token 永久废掉。
+    """
+    TP, d = _isolate_token_home()
+    TP.MAIN.write_text("a" * 32 + "\n", encoding="utf-8")
+    TP.POOL.write_text("a" * 32 + "\n" + "b" * 32 + "\n", encoding="utf-8")
+    TP.mark_dead("a" * 32)
+    c = TP.candidates()
+    assert c == ["b" * 32, "a" * 32], f"死 token 应排最后而不是消失：{c}"
+
+
+def test_data_source_rotates_on_401():
+    """401 → 自动换 token → **用新 token 重新构造 body** → 成功（v52）。
+
+    这条测的不是「换没换」，而是「换完之后请求体里是不是新 token」。
+    最阴的错法是 `self.token = new` 之后仍用缓存下来的旧 body，
+    日志全绿显示「已换到 xxxx」，服务端照样 401 —— 而且会被下一层
+    当成「池里全死了」，把好 token 也记进死亡名单。
+    """
+    import data_source as DS
+
+    DS_saved = DS._request_with_retry
+    sent: list[str] = []
+
+    def fake(url, body):
+        sent.append(body["token"])
+        if body["token"] == "OLD" * 8:
+            raise DS._AuthFailed("Unauthorized")
+        return {"code": 1, "data": []}
+
+    TP, d = _isolate_token_home()
+    TP.MAIN.write_text("OLD" * 8 + "\n", encoding="utf-8")
+    TP.POOL.write_text("OLD" * 8 + "\n" + "NEW" * 8 + "\n", encoding="utf-8")
+
+    DS._request_with_retry = fake
+    try:
+        src = DS.DataSource(use_cache=False, allow_degraded=False)
+        ok, msg = src.health()
+    finally:
+        DS._request_with_retry = DS_saved
+
+    assert ok, f"换到有效 token 后应通过，实际：{msg}"
+    assert sent == ["OLD" * 8, "NEW" * 8], f"实际发出的 token 序列不对：{sent}"
+    assert src.rotations == 1
+    assert TP.dead_set() == {("OLD" * 8)[:8]}, "旧 token 应被记死"
+    assert src.token == "NEW" * 8
+
+
+def test_data_source_all_dead_still_degrades():
+    """池里全死时必须**回到降级**，不能死循环也不能把异常吞掉（v52）。
+
+    轮换是加在「降级之前」的一层，不是替代降级。
+    如果轮换把所有 token 试完还 401，最终仍要走到 `_degrade`，
+    报告照出、标 degraded + 数据截止日 —— 这是方案 §4.2 的底线。
+    """
+    import data_source as DS
+
+    saved = DS._request_with_retry
+    n = [0]
+
+    def fake(url, body):
+        n[0] += 1
+        raise DS._AuthFailed("Unauthorized")
+
+    TP, d = _isolate_token_home()
+    TP.MAIN.write_text("A" * 32 + "\n", encoding="utf-8")
+    TP.POOL.write_text("A" * 32 + "\n" + "B" * 32 + "\n", encoding="utf-8")
+
+    DS._request_with_retry = fake
+    try:
+        src = DS.DataSource(use_cache=False, allow_degraded=True)
+        ok, msg = src.health()
+    finally:
+        DS._request_with_retry = saved
+
+    assert ok is False, "全死时 health 必须返回 False"
+    assert "401" in msg
+    # 2 颗 token，各试一次；换满上限或池空即停，绝不无限重试
+    assert n[0] <= 4, f"重试次数失控：{n[0]}"
 
 
 if __name__ == "__main__":

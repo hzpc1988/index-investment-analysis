@@ -194,10 +194,38 @@ def check_token():
         return
 
     if ok:
-        add("E1 理杏仁 token", "✅", f"已配置（来源 {st['source']}）且真实请求通过")
+        detail = f"已配置（来源 {st['source']}）且真实请求通过"
+        add("E1 理杏仁 token", "✅", detail)
     else:
         add("E1 理杏仁 token", "❌",
             f"已配置但不可用：{msg} —— 换 token 或先用 --offline / --synthetic")
+        return
+    check_token_pool()
+
+
+def check_token_pool():
+    """v52：池里有几颗活的？这决定「失效立即换」到底成不成立。
+
+    ⚠️ 只有 1 颗时**不算错**（能跑），但必须把话说明白：
+    这颗一死，下一次运行只能降级。旧版连这个数都不报，
+    等于让用户以为「有自动换」，其实池里从来没第二颗。
+    """
+    try:
+        import token_pool
+        st = token_pool.status()
+    except Exception as e:                       # noqa: BLE001
+        add("E2 token 池", "⚠️", f"读不了池状态：{type(e).__name__}")
+        return
+
+    if st["total"] == 0:
+        add("E2 token 池", "⚠️", "池为空")
+    elif st["can_rotate"]:
+        add("E2 token 池", "✅",
+            f"可用 {st['alive']} / 共 {st['total']} —— 401 时能自动换")
+    else:
+        add("E2 token 池", "⚠️",
+            f"可用 {st['alive']} / 共 {st['total']} —— **换不了**："
+            f"再建一颗写入 {st['pool_file']}，否则这颗一失效就只能降级出报告")
 
 
 # ---------- F ----------

@@ -254,7 +254,8 @@ def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
     return True
 
 
-def gate_docs(publish: bool, dry_run: bool = False) -> bool:
+def gate_docs(publish: bool, dry_run: bool = False,
+              already_uploaded: bool = False) -> bool:
     """跑 sync.py 这道闸门，失败时**把真实原因打出来**。
 
     v33 之前这里是 `subprocess.run(args)` —— sync.py 的输出直通终端，看着没毛病。
@@ -268,7 +269,12 @@ def gate_docs(publish: bool, dry_run: bool = False) -> bool:
     """
     print("\n── ② 文档闸门（检查 → 构建 → 上传 → 核对）──")
     args = [sys.executable, str(BASE / "sync.py")]
-    if not publish or dry_run:
+    if already_uploaded:
+        # v52：一条票据只能 PUT 一次（E43），所以「先传后核」是必需的分步方式。
+        # 这里的「跳过上传」并不降低标准——第 5 步核对还在，网盘上到底是不是
+        # 这一份，仍然只由 dir_list 说了算。
+        args.append("--already-uploaded")
+    elif not publish or dry_run:
         args.append("--dry-run")
         if dry_run:
             print("  （前置播检：只到构建，不上传）")
@@ -344,6 +350,8 @@ def main():
     ap.add_argument("--ver", type=int, default=None, help="指定版本号（缺省次版本+1）")
     ap.add_argument("--check", action="store_true", help="只自检")
     ap.add_argument("--no-publish", action="store_true", help="跳过网盘上传")
+    ap.add_argument("--already-uploaded", action="store_true",
+                    help="四份文档已上传并 confirm，只做落库核对（v52，用于分步发布）")
     ap.add_argument("--no-push", action="store_true", help="只提交不推送")
     args = ap.parse_args()
 
@@ -430,7 +438,8 @@ def main():
             print("  ⛔ 必须带 --ver：不带会再 +1，文档再变，刚取的票据又作废。")
             print(f"  票据 file_name 需为 <文档名>_v{new}.<扩展名>，expected_size 用本地当前字节数。")
             return 3
-    if not gate_docs(publish=not args.no_publish):
+    if not gate_docs(publish=not args.no_publish,
+                     already_uploaded=args.already_uploaded):
         # 不回滚：文档可能已部分上传，回滚版本号会让「已发布的文档」对不上磁盘。
         print("\n文档闸门未通过，未提交。版本号保留（可用 git checkout 手工回退）。")
         return 2

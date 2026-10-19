@@ -344,6 +344,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true", help="只检查")
     ap.add_argument("--dry-run", action="store_true", help="检查+构建，不上传")
+    ap.add_argument(
+        "--already-uploaded", action="store_true",
+        help="四份文档已由外部上传并 confirm，只做核对不做上传（v52）。"
+             "用于「先传后核」的分步发布：网盘状态由 dir_list 证明，不是靠信任")
     args = ap.parse_args()
 
     print("=" * 60)
@@ -371,19 +375,33 @@ def main():
         return 2
 
     print("\n" + "=" * 60)
-    print("3/4 上传网盘")
+    print("3/5 上传网盘")
     print("=" * 60)
-    if not do_upload(dry=args.dry_run):
+    if args.already_uploaded:
+        # 跳过上传，但**不跳过核对**——这正是与「直接返回 True」的区别：
+        # 网盘上到底是不是这一份，仍然只由下面的 dir_list 核对说了算。
+        # 一条票据只能 PUT 一次（E43），所以「先传后核」是合法且必要的分步方式：
+        # 第 1 步取票上传并 confirm，第 2 步（本分支）只核对。
+        print("  --already-uploaded：跳过上传，只做落库核对（网盘状态由 dir_list 证明）")
+    elif not do_upload(dry=args.dry_run):
         print("\n上传未全部成功，网盘保持原样，请检查票据后重试。")
         return 3
 
     print("\n" + "=" * 60)
     print("4/5 待确认（file_upload_complete）")
     print("=" * 60)
-    st = load_state().get("pending_confirm", {})
-    for name, info in st.items():
-        print(f"  - {info['file_name']}  confirm_key={info['confirm_key']}")
-    print("  ⚠️ confirm 用了旧 file_id 会复用旧对象，落库尺寸不更新（v49 踩过）。")
+    if args.dry_run:
+        # v52：dry-run 没上传，这里列出来的全是**上一次**留下的旧票据。
+        # 把它们一条条印出来，读的人会以为「这些是这次要 confirm 的」，
+        # 顺手照着去 confirm，就把旧内容落进新版本号里了。
+        print("  （dry-run 没有上传，无待确认项）")
+    elif args.already_uploaded:
+        print("  （--already-uploaded：confirm 已在外部完成，此处无待确认项）")
+    else:
+        st = load_state().get("pending_confirm", {})
+        for name, info in st.items():
+            print(f"  - {info['file_name']}  confirm_key={info['confirm_key']}")
+        print("  ⚠️ confirm 用了旧 file_id 会复用旧对象，落库尺寸不更新（v49 踩过）。")
 
     # ---------------------------------------------------------------
     # 5/5 落库核对
@@ -398,6 +416,18 @@ def main():
     # 没有这份文件就明确报「未核对」，**不许默认通过**。
     # ---------------------------------------------------------------
     listing = TICKET_DIR / "_tdrive_list.json"
+    if args.dry_run:
+        # v52：dry-run 把「上传 + confirm + 核对」全跳过了，第 5 步核对
+        # 拿的是**上一次**留在这儿的 dir_list，比的是**这一次**构建出的本地文件，
+        # 两者必然不等。这不是「核对失败」，是「根本没上传就核对了」。
+        #
+        # 必须显式说出来，不能悄悄返回 0 —— 那会让人误以为「核对过了、没问题」。
+        # 这与「没有 dir_list 就报无法核对」是同一条纪律：**跳过 ≠ 通过**。
+        print("\n" + "=" * 60)
+        print("5/5 落库核对：**跳过**（dry-run 没有上传，无从核对）")
+        print("=" * 60)
+        print("  ⚠️ 这不是「通过」。要真核对，去掉 --dry-run 走完整发布。")
+        return 0
     if not listing.exists():
         print("\n" + "=" * 60)
         print("5/5 落库核对：跳过（没有 dir_list 结果）")

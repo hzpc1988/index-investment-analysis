@@ -1,5 +1,65 @@
 ## v38 —— 财务报表类型按「指数」取，不再按「市场」一刀切
 
+## v52 · 2026-10-19
+
+token 池自动轮换 + 每日探测 + 跨终端搬运（§4.3 L0/L7/L8）
+
+改动文件：
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `VERSION`
+- `_ticket_save.py`
+- `_upload_now.py`
+- `cache/cn/000300/fundamental.parquet`
+- `cache/fs/cn/000300.json`
+- `cache/fundamental/cn/000300.json`
+- `cache/index/cn/000300.json`
+- `config.py`
+- `data_source.py`
+- `install_probe.py`
+- `manifest.json`
+- `preflight.py`
+- `release.py`
+- `run.py`
+- `stats/test_stats.py`
+- `sync.py`
+- `token_pool.py`
+- `token_pool_cli.py`
+- `token_probe.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
+## v52 · 2026-10-19
+
+token 池自动轮换 + 每日探测 + 跨终端搬运（§4.3 L0/L7/L8）
+
+改动文件：
+- `README.md`
+- `SKILL.md`
+- `VERSION`
+- `cache/cn/000300/fundamental.parquet`
+- `cache/fs/cn/000300.json`
+- `cache/fundamental/cn/000300.json`
+- `cache/index/cn/000300.json`
+- `config.py`
+- `data_source.py`
+- `install_probe.py`
+- `manifest.json`
+- `preflight.py`
+- `run.py`
+- `stats/test_stats.py`
+- `sync.py`
+- `token_pool.py`
+- `token_pool_cli.py`
+- `token_probe.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v51 · 2026-10-19
 
 记录补第八节复盘：201 字节事故的排查链、票据一次性、overwrite 复发旧 file_id、解析器假阴性

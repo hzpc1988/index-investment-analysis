@@ -30,6 +30,14 @@ TOKEN_FILE_CANDIDATES = (
     BASE_DIR / "token.txt",
     Path.home() / ".lixinger_token",
 )
+#: v52：备用 token 池（一行一个）。「失效立即换」全靠这个文件里有第二颗，
+#: 见 token_pool.py 与方案 §4.3 L7。没有它，401 之后只能降级。
+TOKEN_POOL_FILE = Path.home() / ".lixinger_tokens"
+
+#: v52：一次完整的取数流程里，最多换几次 token。
+#: 为什么不设 3：池里通常只有 2–3 颗，换满一轮就够判定「全死」；
+#: 设大了会在全死的情况下反复空转、白等退避。
+MAX_TOKEN_ROTATIONS = 3
 
 # ---------------------------------------------------------------- 接口
 
@@ -245,6 +253,27 @@ class TokenMissing(RuntimeError):
     """没有任何可用的 token 配置。"""
 
 
+def _token_files() -> tuple:
+    """读 token 时的文件候选顺序。
+
+    v52 的来源：`token_pool` 是「谁是当前 token」的唯一权威（它要轮换），
+    所以只要它被 import 过，就以它的 `MAIN` 为准。
+    这样测试把 `token_pool` 指到临时目录时，**取数路径也跟着隔离**——
+    否则会出现「换了 token 但请求里还是真实的那个」，
+    测试看着失败、实际是真的在用线上凭据，比测试失败本身更糟。
+    """
+    try:
+        import token_pool
+        extra = (token_pool.MAIN,)
+    except Exception:  # noqa: BLE001 - 没有这个模块时退回静态候选
+        extra = ()
+    out = []
+    for p in extra + tuple(TOKEN_FILE_CANDIDATES):
+        if p not in out:
+            out.append(p)
+    return tuple(out)
+
+
 def read_token() -> str:
     """按 §四 第①层优先级读 token：环境变量 > token.txt > ~/.lixinger_token。
 
@@ -254,7 +283,8 @@ def read_token() -> str:
     env = os.environ.get(TOKEN_ENV, "").strip()
     if env:
         return env
-    for p in TOKEN_FILE_CANDIDATES:
+    # v52：`token_pool` 可能已被运行期改过路径（测试隔离靠这个），优先走它
+    for p in _token_files():
         try:
             if p.is_file():
                 val = p.read_text(encoding="utf-8").strip()

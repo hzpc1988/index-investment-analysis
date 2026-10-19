@@ -25,7 +25,7 @@ index-investment-analysis/
 ├── analyze.py               # 分析入口（当前占位，P0 未实现）
 ├── stats/                    # 统计层（纯函数，可单测）
 │   ├── percentile.py        #   分位 + 五档分区
-│   └── test_stats.py        #   6 条回归
+│   └── test_stats.py        #   73 条回归
 │
 ├── release.py               # 唯一发布入口（升版→校验→网盘→CHANGELOG→commit→push）
 ├── precommit_check.py       # 提交前强制校验（hook 核心）
@@ -37,8 +37,12 @@ index-investment-analysis/
 ├── sync.py                  # 方案文档发布闸门（上传网盘 + confirm + 落库核对）
 ├── verify_remote.py         # 落库核对：以 dir_list 为准比字节数（PUT 200 ≠ 发对了）
 ├── check_no_secret.py       # 凭据明文扫描（UUID / token= / Authorization 三类）
+├── token_pool.py            # token 池：401 → 标记失效 → 换下一个（§4.3 L7）
+├── token_probe.py           # 每日探测：逐颗真请求，报「几颗活 / 能不能换」（§4.3 L8）
+├── token_pool_cli.py        # 跨终端搬运：install / export / copy / paste（§4.3 L1）
+├── install_probe.py         # 把每日探测挂到 cron 或 systemd（装不上返回 3）
 ├── gsync.py                 # 轻量 git 助手（status/handoff/pull）
-└── 复核证据/                 # 口径实测脚本（E1–E45 的来源）
+└── 复核证据/                 # 口径实测脚本（E1–E50 的来源）
 ```
 
 ## 三道拦截，堵死"改了 A 漏了 B"
@@ -62,9 +66,13 @@ index-investment-analysis/
 | 现在输入指数名就能出报告 | ❌ 假：`analyze.py` 是占位，`preflight.py` 会报 ❌ |
 | 上传返回 200 就等于网盘上是这一份 | ❌ 假：v49 就出过网盘留旧对象、终端全绿的事（§4.3 L6）。**唯一可信源是 `dir_list`** |
 | token 明文进不了仓库 | ✅ 真（v48 起，`check_no_secret.py` 双闸门拦） |
+| token 失效时自动换下一颗 | ✅ 真（v52 起，`token_pool` + 401 即换）。**前提：池里有两颗活的** |
+| 池里只有一颗也能自动换 | ❌ 假：没有第二颗就没有可换的对象。代码会明说「池子太小」，不假装换过 |
+| 不用你管，每天自己查 token | ✅ 代码有了（`token_probe.py`）；**调度要装到你的机器上**，装不上时 `install_probe.py` 返回 3，不假装成功 |
 
 > 能保证的是「坏东西进不了仓库/网盘」，不能保证「无人值守自动发生」。
 > 另一句：**「看起来成功了」是最贵的失败**——PUT 200、终端全勾、日志无错，都可能不对。
+> 第三句：**「有第二颗就自动换」是真的，「你替我建第二颗」是假的**——这是前提，不是缺陷。
 
 ## 口径纪律
 

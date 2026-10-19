@@ -77,12 +77,39 @@ python3 analyze.py 沪深300
 |---|---|---|
 | 提交前 | `precommit_check.py`（由 `githooks/pre-commit` 调） | 内容改动未升版 / 提交信息与 VERSION 不符 / 绕过检测 |
 | 发布前 | `release.py` | 版本漂移 / 自检不过 / 文档闸门不过 |
-| 对话开场 | `preflight.py` | 真源对齐 / 工作区 / hooks / 代码自检 / token / 引擎可用性 |
+| 对话开场 | `preflight.py` | 真源对齐 / 工作区 / hooks / 代码自检 / token 有效性 / **token 池能否自动换** / 引擎可用性 |
 
 发布只有一个入口：
 
 ```bash
 python3 release.py "一句话说明"
+```
+
+## token 池（v52）：让「失效立即换」真的成立
+
+只做三件事，都是一次性的：
+
+```bash
+# ① 再建一颗：理杏仁后台「新建 Token」，粘进池子（一行一个）
+echo '<新 token>' >> ~/.lixinger_tokens && chmod 600 ~/.lixinger_tokens
+
+# ② 确认「能自动换」（它要求可用 ≥2）
+python3 token_probe.py
+
+# ③ 装每日探测（cron 或 systemd；装不上会返回 3 并给手动命令）
+python3 install_probe.py
+```
+
+之后不需要再管：任何终端跑分析，第一颗失效就自动换第二颗，报告里会留一行
+「token 轮换：… 返回 401，已换到 …（第 1 次）」。
+
+跨机器搬运（三选一，都不需要记住 token）：
+
+```bash
+python3 token_pool_cli.py install            # A：写进 ~/.zshrc（只写路径，不写 token）
+python3 token_pool_cli.py export --to-clipboard   # B：粘到另一台机执行
+python3 token_pool_cli.py copy               # C：复制去存密码管理器
+python3 token_pool_cli.py paste < 粘回来的文件    # C：搬回本机
 ```
 
 ## 能力边界（真假表，不含糊）
@@ -92,6 +119,9 @@ python3 release.py "一句话说明"
 | 输入指数名能出报告 | ✅ 真 | 需要有效 token；token 失效时走缓存降级并标注截止日 |
 | 无 token 也能跑通全链路 | ✅ 真（但出的是合成数据） | `--synthetic`，报告顶部强制打「合成数据」横幅 |
 | token 失效时能出旧报告 | ✅ 真 | `--offline` 用缓存，报告标注数据截止日 |
+| token 失效时自动换下一颗 | ✅ 真（v52） | 401 即换、重试一次、落死亡名单、记进报告。**前提：池里有两颗活的** |
+| 池里只有一颗也能自动换 | ❌ 假 | 没有第二颗就没有可换的对象；此时明确报「池子太小」并告知写哪个文件 |
+| 每天自动检查 token | ✅ 代码齐了 | `token_probe.py` + `install_probe.py`；**调度要装到本机**，装不上返回 3 |
 | 财务分位一定能出 | ❌ 假 | 需 ≥21 季；不足则明确标「财务数据不足」，**不用短样本硬算** |
 | 相邻样本可当独立样本检验 | ❌ 假 | 自相关 0.9985，名义 4545 个的有效独立只有约 18 个 |
 | 归因残差≈0 说明模型准 | ❌ 假 | 是**数学闭合**，非经验发现 |

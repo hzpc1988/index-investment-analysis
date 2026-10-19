@@ -379,6 +379,14 @@ def run(
         else:
             funds_note = r4.reason
 
+        # v52：这一轮换过 token 的话，必须写进报告，不能只在内存里发生。
+        # 为什么不只在终端打印：终端关了就没有证据了；而「这份报告用的到底是哪颗
+        # token 取的数」是复核口径的一部分。轮换日志里只有指纹，没有明文。
+        if ds.rotate_log:
+            degraded.append(("token 轮换", "；".join(ds.rotate_log)))
+            for ln in ds.rotate_log:
+                print(f"  🔁 {ln}", file=sys.stderr)
+
         token_status = config.token_status()
 
     if not daily:
