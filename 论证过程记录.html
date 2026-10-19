@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v47</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v48</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -75,13 +75,22 @@ li{margin:5px 0}
 <a class="lv3" href="#r3-n-30-d3">R3｜「有效 N &lt; 30 标仅供参考」对长持有期无区分力（金融工程专家 D3）</a>
 <a class="lv3" href="#r4newey-west">R4｜Newey-West 滞后阶：方案说「按持有期」，实现「按频率」</a>
 <a class="lv3" href="#r5-vs-183pct">R5｜归因「隐含 vs 账本」的差额 −183pct，是端点口径错配而非除数效应（待裁定）</a>
+<a class="lv2" href="#v48-token">七、v48 复盘 · token 治理（一次「先证实、再证伪、最后发现更严重的事」）</a>
+<a class="lv3" href="#71">7.1 起因</a>
+<a class="lv3" href="#72">7.2 最重要的一条：那条线索是假的</a>
+<a class="lv3" href="#73-token">7.3 把「任何时刻都有有效 token」拆开，才谈得下去</a>
+<a class="lv3" href="#74-token">7.4 一个意外的技术发现：token 校验先于参数校验</a>
+<a class="lv3" href="#75-token-30">7.5 查证途中撞到的事故：token 明文在公开仓库里挂了 30 个版本</a>
+<a class="lv3" href="#76">7.6 修法：三道，缺一不可</a>
+<a class="lv3" href="#77">7.7 这一节最值得复用的四条</a>
+<a class="lv3" href="#78">7.8 方案改了什么</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 47</strong>（2026-10-19）</p>
+<strong>版本 48</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -531,6 +540,12 @@ li{margin:5px 0}
 <td><strong>47</strong></td>
 <td>—</td>
 <td>报告文件名改成「简称_代码_分析报告_日期」（旧名只有代码+日期，几十只指数后无法辨认）；相关性章节补 P17 的 PB vs PE 对照，分口径呈现</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>48</strong></td>
+<td>—</td>
+<td>按实测重写 §四：证伪「token 过期时间可查」；把「任何时刻有效」拆成不可达的 A 与可达的 B；补 L5 凭据拦截层。<strong>发现并清除 v18 起推在公开仓库里的 token 明文（19 个脚本 + README 2 处），改写全部历史</strong></td>
 <td></td>
 </tr>
 </tbody>
@@ -1109,6 +1124,270 @@ PB 隐含 +172.79pct vs 账本 +358.82pct，差 −186.03pct（E40）。</p>
 它本来就只能做<strong>量级对照</strong>，做成等式校验是过度承诺。
 若采纳 ①，只需把 <code>CONSISTENCY_ALERT=0.40</code> 这个数从"报警阈值"降格为"提示阈值"，
 公式与字段映射一个字都不用改。</p>
+<hr />
+<h2 id="v48-token">七、v48 复盘 · token 治理（一次「先证实、再证伪、最后发现更严重的事」）</h2>
+<h3 id="71">7.1 起因</h3>
+<p>用户要求：「全面论证如何无论何时、何地、任何终端、任何本任务的任一对话，
+我都能使用有效的 TOKEN 进行分析，如果 token 失效，立即马上使用有效 TOKEN。」</p>
+<p>并附了一份外部研究材料，其中三条关键主张需要核验：</p>
+<table>
+<thead>
+<tr>
+<th>材料主张</th>
+<th>核验结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>token 不会自己变，是失效后重新生成才变</td>
+<td>✅ <strong>成立</strong>，符合 UUID 不透明串的性质</td>
+</tr>
+<tr>
+<td>「实测约 2 天失效」</td>
+<td>⚠️ <strong>弱证据</strong>：单次观测被当成了常量。方案 §四 原文就是照着写的</td>
+</tr>
+<tr>
+<td>「查看 Token 状态可显示过期时间」</td>
+<td>❌ <strong>证伪</strong>，见 7.2</td>
+</tr>
+</tbody>
+</table>
+<h3 id="72">7.2 最重要的一条：那条线索是假的</h3>
+<p>为了验证「能不能查到 token 还剩多久过期」，我逐个打了 7 个可能的账户接口：</p>
+<pre><code>/api/account/token          HTTP 404
+/api/account/info           HTTP 404
+/api/account/me             HTTP 404
+/api/account/token/info     HTTP 404
+/api/account/tokenStatus    HTTP 404
+/api/account/usage          HTTP 404
+/api/account/profile        HTTP 404
+</code></pre>
+<p>官方 API 文档页只写「我的 Token 页有用户专属且唯一的 Token」，<strong>没有任何有效期字段</strong>。
+第三方 skill 里那句「查看 Token 状态」，读的是它<strong>自己本地的 <code>config.json</code></strong>，
+不是服务端返回的过期时间。</p>
+<p><strong>所以「提前知道还剩多久」这件事，理杏仁根本没提供，我们只能自己测出来。</strong></p>
+<p>这条如果不查证就照抄进方案，后果是：方案会写一个不存在的功能，
+然后有人按它去实现，发现做不到，再回头怀疑整个鉴权章节。</p>
+<h3 id="73-token">7.3 把「任何时刻都有有效 token」拆开，才谈得下去</h3>
+<p>原话有两个可能的意思，混在一起就永远答不清：</p>
+<ul>
+<li><strong>A. 任何时刻都有「一个客观有效的 token」</strong> → <strong>不可达</strong>。
+  凭据理杏仁签发，我们造不出来。从过期到换新之间那段真空，<strong>任何方案都消灭不了</strong>。</li>
+<li><strong>B. 任何时刻都能「跑出结论」</strong> → <strong>可达</strong>。
+  历史数据在缓存里不会过期，报告如实标注数据截止日即可。</li>
+</ul>
+<blockquote>
+<p><strong>不承诺 A，保证 B。</strong> 这是这次最核心的一句判断。</p>
+</blockquote>
+<p>做到 B 之后，token 失效的后果就从「今天什么都出不来」降级成「报告日期停在昨天」。
+对一个<strong>基于历史序列</strong>的分析工具，这个差别是致命的 vs 可接受的。</p>
+<h3 id="74-token">7.4 一个意外的技术发现：token 校验先于参数校验</h3>
+<p>探测时要先知道「用哪种请求最省」。试错过程中发现：</p>
+<table>
+<thead>
+<tr>
+<th>请求</th>
+<th>有效 token</th>
+<th>坏 token</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>metricsList: ["pe_ttm","pb"]</code>（非法）</td>
+<td>HTTP <strong>400</strong> ValidationError</td>
+<td>HTTP <strong>401</strong> UnauthorizedError</td>
+</tr>
+<tr>
+<td>参数全对</td>
+<td>HTTP <strong>200</strong></td>
+<td>HTTP 401</td>
+</tr>
+</tbody>
+</table>
+<p>也就是说 <strong>鉴权在参数校验之前就做完了</strong>。这条有两个用处：</p>
+<ol>
+<li>探测请求可以<strong>故意用一个不存在的指数代码</strong>（<code>999999</code>），
+   返回 <code>HTTP 200 + code=1 + data=[]</code>，<strong>照样带配额头，照样能判鉴权</strong>，
+   而且不占任何真实数据的分页——比拉沪深300 十天数据轻得多。</li>
+<li>401 时<strong>头集合是空的</strong>（连配额头都没有），所以「有没有 <code>x-acl-by-userId-avail</code>」
+   本身就是一个「请求是否真的到了鉴权层」的信号。</li>
+</ol>
+<p>顺带把配额头拆明白了：</p>
+<pre><code>userId:2000:36:35|60000:1000:997
+       └每分上限 └本分剩余 └本分已用   └每日上限 └每日剩余
+</code></pre>
+<p><strong>配额是按「实体请求」扣的，不是按「用户动作」扣。</strong> 实测并发 4 个有效请求，
+剩余从 990 掉到 987——<strong>差 3，不是 1</strong>。这意味着 <code>MAX_RETRIES = 3</code> 的探测，
+在 token 已失效时可能一次扣 3 个配额。数值上无所谓（60000/日），
+但必须写进方案，否则有人会以为探测免费。</p>
+<h3 id="75-token-30">7.5 查证途中撞到的事故：token 明文在公开仓库里挂了 30 个版本</h3>
+<p>本来只是顺手扫一下「工作区里有没有 token 明文」，结果：</p>
+<pre><code>明文 token 出现的文件：
+    复核证据/verify_pb_gap.py (3KB)
+</code></pre>
+<p>继续追，问题比这大得多：</p>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>实测</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>写入明文的文件数</td>
+<td><strong>19 个</strong> <code>.py</code>（<code>复核证据/</code> 下几乎全部）</td>
+</tr>
+<tr>
+<td>文档里的提及</td>
+<td><code>复核证据/README.md</code> 第 71、99 行，还带着 8 位前缀</td>
+</tr>
+<tr>
+<td>起始提交</td>
+<td><code>ce0ceba</code> <strong>chore: 初始化仓库 v18</strong></td>
+</tr>
+<tr>
+<td>已推送</td>
+<td>✅ <code>origin/main</code> 包含该提交</td>
+</tr>
+<tr>
+<td>仓库性质</td>
+<td><strong>公开</strong>（<code>gitee.com/rising-of-the-dragon/...</code>）</td>
+</tr>
+<tr>
+<td>跨度</td>
+<td>v18 → v47，<strong>30 个版本</strong></td>
+</tr>
+<tr>
+<td>有没有闸门拦</td>
+<td><strong>没有</strong>。<code>precommit_check.py</code> 只有一个「版本漂移」闸门</td>
+</tr>
+</tbody>
+</table>
+<p>三个历史 token 的现状（逐个实测）：</p>
+<table>
+<thead>
+<tr>
+<th>token 前缀</th>
+<th>实测</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>a8604ec1…</code></td>
+<td>HTTP 200 <strong>仍有效</strong>（就是当前在用的那颗）</td>
+</tr>
+<tr>
+<td><code>df152069…</code></td>
+<td>HTTP 401 已失效</td>
+</tr>
+<tr>
+<td><code>e01c4a8c…</code></td>
+<td>HTTP 401 已失效</td>
+</tr>
+</tbody>
+</table>
+<p><strong>一个仍然有效的凭据，在公开仓库上躺了 30 个版本。</strong></p>
+<h3 id="76">7.6 修法：三道，缺一不可</h3>
+<p><strong>① 工作区脱敏</strong></p>
+<p>19 个脚本里的 <code>T = "xxxx"</code> 一律换成 <code>T = os.environ["LIXINGER_TOKEN"]</code>，
+README 的两处前缀换成「已脱敏」。</p>
+<p><strong>② 改写历史（关键，且容易做错）</strong></p>
+<p>只改当前文件是没用的——<code>git log -p</code> 照样能看到旧值。
+用 <code>git filter-branch --tree-filter</code> 对<strong>每一个提交</strong>跑一遍脱敏，然后：
+删 <code>refs/original/*</code> 备份 → <code>git stash</code> 全清 → <code>git reflog expire --expire=now --all</code>
+→ <code>git gc --prune=now --aggressive</code>。</p>
+<p><strong>验证方式不能只用 <code>git log -S</code>。</strong> 它只扫可达提交的树，扫不到悬空对象。
+真正可靠的验证是<strong>把每个 blob 解压出来搜</strong>：</p>
+<pre><code class="language-python">blobs = [每个 objecttype==blob 的对象]
+for b in blobs:
+    data = git cat-file -p b
+    命中 three_prefixes ?
+</code></pre>
+<p>结果：<strong>381 个 blob，0 命中</strong>；仓库体积 11M → 3.2M。</p>
+<p><strong>③ 加闸门（防止再来一次）</strong></p>
+<p>新增 <code>check_no_secret.py</code>，扫 <code>git ls-files</code> 的实际清单，抓三类模式。
+接进两处：<code>precommit_check.py</code>（提交前）与 <code>selfcheck.py</code>（发布前）。</p>
+<h3 id="77">7.7 这一节最值得复用的四条</h3>
+<p><strong>（1）「检查器通过」不等于「检查器在工作」。</strong></p>
+<p><code>check_no_secret.py</code> 第一次跑就输出「✓ 未发现凭据明文」。但那一刻
+<strong>它到底是真的扫了、还是根本没扫到东西，从输出上完全看不出来</strong>。
+所以我做了三组负向验证：</p>
+<table>
+<thead>
+<tr>
+<th>负向验证</th>
+<th>期望</th>
+<th>实测</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>植入一颗真实 token</td>
+<td>报红并指名文件行号</td>
+<td>✅ <code>_leak_probe_tmp.py:1 [UUID 形态凭据]</code></td>
+</tr>
+<tr>
+<td>植入一个白名单里的失效 token</td>
+<td>放行</td>
+<td>✅ 退出码 0</td>
+</tr>
+<tr>
+<td>清空白名单</td>
+<td>命中 <strong>0</strong> 处（说明仓库真干净）</td>
+<td>第一次 <strong>4 处</strong> ← <strong>暴露缺陷</strong></td>
+</tr>
+</tbody>
+</table>
+<p>第三组直接抓到我自己的设计错误：<strong>白名单写成完整 UUID 字面量，
+于是检查器扫到了自己</strong>。做负向验证时，命中的全是白名单那 4 行，
+真实的泄漏点会被这层自噪声盖住。修法：白名单改成 <code>"-".join([...])</code> 拼接，
+源码里不存在完整 UUID。改完再跑，清空白名单后命中 0 处。</p>
+<p><strong>（2）同一个「通过」有两种成因，必须能区分。</strong></p>
+<p><code>check()</code> 返回空列表，可能是「仓库干净」，也可能是「扫描范围是空的」。
+这就是为什么测试里要<strong>真塞一个探针文件进去</strong>——只有「塞进去会报红」，
+才能证明「没报红」有意义。这和 v47 那次 <code>_safe_label</code> 的教训是同一个：
+<strong>子串断言是假门禁，必须真的 import 并调用。</strong></p>
+<p><strong>（3）改历史之后，别相信 <code>git log -S</code>。</strong></p>
+<p>第一轮 filter-branch 跑完，<code>git log -S a8604ec1</code> 仍然命中 1 条，我去看那个提交，
+文件内容明明已经脱敏了。查下来是 <code>复核证据/README.md</code> 里的 8 行提到前缀——
+<strong>一个文件干净不代表全仓库干净</strong>。第二轮改成「遍历所有文本文件、按 token 前缀兜底替换」
+才真正清完。</p>
+<p><strong>（4）历史改得掉，已经流出去的 token 改不掉。</strong></p>
+<p><code>filter-branch</code> 只能让<strong>未来的克隆</strong>看不到明文。已经 clone 过的人、
+Gitee 的服务端缓存、任何抓过这个页面的人，都还留着。
+<strong>所以那颗仍有效的 <code>a8604ec1…</code> 必须去后台作废重发。这一步只能人来做。</strong></p>
+<h3 id="78">7.8 方案改了什么</h3>
+<table>
+<thead>
+<tr>
+<th>位置</th>
+<th>改动</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>§0.4 能力边界</td>
+<td>新增 4 行：「任何时刻有有效 token」❌、「失效也能出报告」✅、「能查剩余有效期」❌、「明文进不了仓库」✅（v48 起）</td>
+</tr>
+<tr>
+<td>§四</td>
+<td><strong>整节重写</strong>。原来的「四层机制」第①层漏了 <code>~/.lixinger_token</code>（而仓库实际用的正是这一档）；「约 2 天失效」降格为待测；新增 4.1 事实表（E1–E11）、4.2 A/B 拆分、4.3 五层机制、4.5 硬约束</td>
+</tr>
+<tr>
+<td>附录 A</td>
+<td>新增 E37–E42 六条实测证据</td>
+</tr>
+<tr>
+<td>新增文件</td>
+<td><code>check_no_secret.py</code></td>
+</tr>
+<tr>
+<td>新增测试</td>
+<td><code>test_no_secret_check_catches_real_token</code>、<code>test_no_secret_check_has_no_self_noise</code>（60 → 62）</td>
+</tr>
+</tbody>
+</table>
 </div>
 </body>
 </html>

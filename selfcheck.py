@@ -220,6 +220,29 @@ def check_architecture():
 
 
 
+# ---------- 3.5 凭据明文（v48） ----------
+def check_secrets():
+    """仓库里不许出现凭据明文。
+
+    这条检查防的是**真实发生过**的事故：v18 把 token 明文写进
+    `复核证据/verify_pb_gap.py` 并推到公开仓库。当时没有任何检查会拦，
+    于是一个能用的 token 在公网上挂了 30 个版本。
+    """
+    try:
+        import check_no_secret
+    except Exception as e:  # noqa: BLE001
+        err(f"check_no_secret 无法导入：{type(e).__name__} {e}")
+        return
+    problems = check_no_secret.check()
+    if problems:
+        for p in problems[:10]:
+            err(f"凭据明文 {p}")
+        if len(problems) > 10:
+            err(f"凭据明文 另有 {len(problems) - 10} 处未列出")
+    else:
+        ok("无凭据明文")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -229,6 +252,7 @@ def main():
     check_stats()
     check_docs()
     check_architecture()
+    check_secrets()
 
     for x in oks:
         print(f"  ✓ {x}")

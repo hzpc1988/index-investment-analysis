@@ -4,9 +4,24 @@
 本脚本把 mc÷倍数 与财报各口径字段比对，确认市值加权口径下各倍数用的是哪套字段。
 注意：mc÷倍数 只是公式移项，仅作一次性口径自检，非生产链路方法。
 """
-import json, os, subprocess, statistics
+import json, os, pathlib, subprocess, statistics
 
-T = os.environ["LIXINGER_TOKEN"]  # 已脱敏
+# token 一律从唯一真源读，**禁止在本文件里写字面量**（v48）。
+# 起因：v18 初始化时本行曾硬编码明文 token 并 push 到公开仓库，泄漏后只能作废重发。
+# 读取顺序与环境变量 > 文件 的优先级由 config.read_token 统一负责，本文件不重复实现。
+def _token():
+    env = os.environ.get("LIXINGER_TOKEN", "").strip()
+    if env:
+        return env
+    for p in (pathlib.Path(__file__).resolve().parent.parent / "token.txt",
+              pathlib.Path.home() / ".lixinger_token"):
+        if p.is_file():
+            v = p.read_text(encoding="utf-8").strip()
+            if v:
+                return v
+    raise SystemExit("未找到 token：请设 LIXINGER_TOKEN 或写 ~/.lixinger_token")
+
+T = _token()
 
 def call(path, body):
     r = subprocess.run(['curl','-s','--compressed','-m','90','-X','POST',

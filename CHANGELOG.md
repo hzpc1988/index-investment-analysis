@@ -1,5 +1,22 @@
 ## v38 —— 财务报表类型按「指数」取，不再按「市场」一刀切
 
+## v48 · 2026-10-19
+
+§四 按实测重写：证伪 token 过期时间可查，拆开「时刻有效」与「时刻可用」，补 L5 凭据拦截；清除 v18 起推在公开仓库的 token 明文并改写全部历史
+
+改动文件：
+- `VERSION`
+- `check_no_secret.py`
+- `manifest.json`
+- `precommit_check.py`
+- `selfcheck.py`
+- `stats/test_stats.py`
+- `复核证据/verify_pb_gap.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v47 · 2026-10-19
 
 文件名改为简称_代码_分析报告_日期；相关性补 P17 的 PB vs PE 对照并分口径呈现；修测试入口块位置导致的静默漏跑

@@ -2,11 +2,12 @@
 # -*- coding: utf-8 -*-
 """提交前强制校验（git hook 的核心逻辑，可独立测试）
 
-四个闸门，任一不过即非零退出，git 拒绝提交：
+五个闸门，任一不过即非零退出，git 拒绝提交：
   ① 版本漂移：内容文件有改动但 VERSION 没升 → 拒
   ② 自检：selfcheck.py 不过 → 拒
-  ③ 版本一致：selfcheck 已覆盖（VERSION/manifest/方案/记录四方）
-  ④ 绕过检测：release 类提交必须带版本号，且与 VERSION 一致
+  ③ 凭据明文：check_no_secret.py 命中 → 拒（v48 新增）
+  ④ 版本一致：selfcheck 已覆盖（VERSION/manifest/方案/记录四方）
+  ⑤ 绕过检测：release 类提交必须带版本号，且与 VERSION 一致
 
 设计要点（吸取教训）：
   * 内容文件清单**不手写**，用 git ls-files 动态判定（手写名单必漏）。
@@ -97,7 +98,20 @@ def main() -> int:
         print(log)
         return 1
 
-    # ④ 绕过检测：commit message 若自称 release vN，必须与 VERSION 一致
+    # ③ 凭据明文（v48 新增）
+    # 为什么放在最前面而不是最后：泄漏一旦 push 出去就收不回来。
+    # 这道闸门与「版本漂移」同级——都属于「发生即事故」。
+    import check_no_secret
+    secrets = check_no_secret.check()
+    if secrets:
+        print("\n❌ 拒绝提交：发现凭据明文。")
+        for s in secrets:
+            print("   ", s)
+        print("   改成从 config.read_token() 或环境变量读；"
+              "已泄漏的 token 必须去理杏仁后台作废重发。")
+        return 1
+
+    # ⑤ 绕过检测：commit message 若自称 release vN，必须与 VERSION 一致
     # 注意：COMMIT_EDITMSG 是上一次的残留，只在它是「本次」消息时才可信。
     # 判据：该文件修改时间晚于 .git/index（暂存动作）或与之同秒。
     msg_file = BASE / ".git" / "COMMIT_EDITMSG"

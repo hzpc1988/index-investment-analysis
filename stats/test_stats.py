@@ -884,6 +884,8 @@ _TEST_NAMES = [
     "test_report_warns_on_small_fin_sample",
     "test_report_filename_is_name_code_report_date",
     "test_report_has_pb_vs_pe_block_with_denominator_warning",
+    "test_no_secret_check_catches_real_token",
+    "test_no_secret_check_has_no_self_noise",
     "test_entry_block_is_at_file_end",
 ]
 
@@ -1744,6 +1746,68 @@ def test_entry_block_is_at_file_end():
     missing = [n for n in _TEST_NAMES if n not in globals()]
     assert not missing, f"白名单里有但未定义（会被静默漏跑）：{missing}"
     assert len(_TEST_NAMES) == len(set(_TEST_NAMES)), "白名单有重复项"
+
+
+def test_no_secret_check_catches_real_token():
+    """凭据检查必须真的抓得住 token（v48）。
+
+    这条测试防的是「检查器看起来在跑、其实什么都没抓」。v18–v47 期间，
+    `复核证据/` 下 19 个脚本写死 token 并推到公开仓库，**没有任何闸门拦**，
+    一直漏了 30 个版本。所以这里不能只断言「函数返回空列表」——
+    空列表既可能是「真没有」，也可能是「根本没在扫」。
+
+    做法：构造一个「长得像 token 但不在白名单里」的串，塞进一个临时文件，
+    确认它被点名；再删掉。
+    """
+    import check_no_secret as cs
+
+    # 一个合法的 UUID v4，但不是任何一个真实 token，也不在白名单里
+    fake = "-".join(["abcdef01", "2345", "4678", "9abc", "def012345678"])
+    assert fake not in cs.ALLOWED, "测试用假 token 不能出现在白名单里"
+
+    probe = os.path.join(str(cs.BASE), "_secret_probe_tmp.py")
+    try:
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write(f'T = "{fake}"\n')
+        problems = cs.check()
+        hit = [p for p in problems if "_secret_probe_tmp.py" in p]
+        assert hit, f"检查器没抓住临时植入的假 token（扫到 {len(problems)} 处，都不含探针）"
+    finally:
+        if os.path.exists(probe):
+            os.remove(probe)
+
+    # 删掉之后必须立刻恢复干净——否则说明有残留缓存，下次发布会被误拦
+    assert not [p for p in cs.check() if "_secret_probe_tmp.py" in p]
+
+
+def test_no_secret_check_has_no_self_noise():
+    """白名单文件自己不能产生「UUID 形态」的完整串（v48）。
+
+    第一版把白名单写成完整 UUID 字面量，结果这个文件被自己扫到。
+    做负向验证（清空白名单，期望命中 0 处）时，命中的全是白名单自己那几行，
+    真正的泄漏点反而看不见——**检查器的自噪声会掩盖检查结果**。
+    现在白名单一律用 `"-".join([...])` 拼接，源码里不存在完整 UUID。
+    """
+    import re as _re
+    import check_no_secret as cs
+
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "check_no_secret.py"), encoding="utf-8") as f:
+        src = f.read()
+    uuid_pat = _re.compile(
+        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}")
+    hits = uuid_pat.findall(src)
+    assert not hits, f"check_no_secret.py 源码里出现了完整 UUID 字面量（自噪声）：{hits}"
+
+    # 清空白名单后应当 0 命中——这是「仓库里此刻确实没有凭据」的证明
+    saved = set(cs.ALLOWED)
+    try:
+        cs.ALLOWED.clear()
+        residual = cs.check()
+        assert not residual, f"清空白名单后仍有命中（说明仓库里有未清理的凭据）：{residual[:3]}"
+    finally:
+        cs.ALLOWED.clear()
+        cs.ALLOWED.update(saved)
 
 
 if __name__ == "__main__":

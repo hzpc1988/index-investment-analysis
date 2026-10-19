@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v47</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v48</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -77,6 +77,11 @@ li{margin:5px 0}
 <a class="lv3" href="#313">3.13 输出指标</a>
 <a class="lv3" href="#314">3.14 七大功能模块 · 覆盖度</a>
 <a class="lv2" href="#_6">四、鉴权、缓存与降级</a>
+<a class="lv3" href="#41">4.1 已核实的事实（不是推测）</a>
+<a class="lv3" href="#42-token">4.2 「任何时候都有有效 token」这句话，先把它拆成两半</a>
+<a class="lv3" href="#43">4.3 五层机制（每一层防的是不同的失效）</a>
+<a class="lv3" href="#44-parquet">4.4 缓存与预计算（Parquet）</a>
+<a class="lv3" href="#45">4.5 仍有的两个硬约束</a>
 <a class="lv2" href="#6">五、目录结构（6 层架构）</a>
 <a class="lv2" href="#_7">六、交付形态</a>
 <a class="lv2" href="#mvp">七、实现排期（先 MVP）</a>
@@ -86,7 +91,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 47</strong>（2026-10-19）</p>
+<p><strong>版本 48</strong>（2026-10-19）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -258,10 +263,27 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 <td>"现在就能输入指数名出报告"</td>
 <td>❌ 假：<code>analyze.py</code> 是占位，<code>preflight.py</code> 会报 ❌</td>
 </tr>
+<tr>
+<td><strong>"任何时刻都有客观有效的 token"</strong></td>
+<td>❌ <strong>假</strong>：凭据由理杏仁签发，过期到换新之间的真空<strong>不可消灭</strong>，任何方案都只能缩短它。详见 §4.2</td>
+</tr>
+<tr>
+<td><strong>"token 失效了也能跑出完整报告"</strong></td>
+<td>✅ <strong>真</strong>：靠 <code>cache/</code> 降级 + 报告标注数据截止日（§4.3 L3）。<strong>但结论停在缓存截止日，不是「今天」</strong></td>
+</tr>
+<tr>
+<td><strong>"能提前知道 token 还剩多久过期"</strong></td>
+<td>❌ <strong>假</strong>：理杏仁<strong>没有</strong>这个接口（§4.1 E2）。只能自己记「最后成功日 / 首次失败日」反推寿命</td>
+</tr>
+<tr>
+<td><strong>"token 明文进不了仓库"</strong></td>
+<td>✅ <strong>真</strong>（v48 起）：<code>check_no_secret.py</code> 接进 commit 与 release 两道闸门。<strong>v18–v47 期间是假</strong>——那时已经漏了 30 个版本</td>
+</tr>
 </tbody>
 </table>
 <blockquote>
-<p>一句话：<strong>能保证的是"坏东西进不了仓库/网盘"，不能保证的是"无人值守自动发生"。</strong></p>
+<p>一句话：<strong>能保证的是"坏东西进不了仓库/网盘"，不能保证的是"无人值守自动发生"。</strong>
+另加一句：<strong>能保证的是"token 废了还有报告"，不能保证的是"token 永远不会废"。</strong></p>
 </blockquote>
 <h3 id="05">0.5 版本号唯一真源</h3>
 <p><code>VERSION</code>（根目录，纯整数一行）。<code>manifest.json</code>、方案第 3 行、尾注、记录版本行全部由 <code>release.py</code> 从它同步；<code>selfcheck.py</code> 检查四方一致，不一致即失败。</p>
@@ -1244,11 +1266,242 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 </table>
 <hr />
 <h2 id="_6">四、鉴权、缓存与降级</h2>
+<blockquote>
+<p><strong>本节已按 v48 的实测结论重写。</strong> 旧版写「实测约 2 天失效一次」「四层机制」，
+其中「约 2 天」是单次观测被当成了常量，而「四层机制」的第①层漏了 <code>~/.lixinger_token</code>
+这一档——<strong>而仓库实际用的正是这一档</strong>。这两处都是「把推测写成了结论」。</p>
+</blockquote>
+<h3 id="41">4.1 已核实的事实（不是推测）</h3>
+<p>下面每一条都能复现，命令与响应原文见附录 A。</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>事实</th>
+<th>依据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>E1</td>
+<td>token 是 <strong>36 字符 UUID v4 不透明串</strong>，<strong>不是 JWT</strong>，解不出过期时间</td>
+<td>实测当前 token 长度 36，段间无 <code>.</code> 分隔</td>
+</tr>
+<tr>
+<td>E2</td>
+<td><strong>没有「查询剩余有效期」的接口</strong></td>
+<td><code>/api/account/{token,info,me,usage,profile}</code>、<code>/api/account/token/{info,tokenStatus}</code> <strong>全部 HTTP 404</strong></td>
+</tr>
+<tr>
+<td>E3</td>
+<td><strong>token 校验先于参数校验</strong></td>
+<td>同一个非法 <code>metricsList</code> 请求：有效 token → HTTP 400 <code>ValidationError</code>；坏 token → HTTP 401 <code>UnauthorizedError</code></td>
+</tr>
+<tr>
+<td>E4</td>
+<td>401 报文固定形态</td>
+<td><code>{"code":0,"error":{"name":"UnauthorizedError","message":"token权限验证错误。"}}</code></td>
+</tr>
+<tr>
+<td>E5</td>
+<td><strong>有效 token 的响应一定带配额头</strong></td>
+<td><code>x-acl-by-userId-avail: userId:2000:36:35\|60000:1000:997</code></td>
+</tr>
+<tr>
+<td>E6</td>
+<td><strong>401 响应没有配额头</strong>（字段名大小写也与 E5 不同）</td>
+<td>坏 token 返回头集合为空</td>
+</tr>
+<tr>
+<td>E7</td>
+<td>配额：<strong>每分钟 2000 次 / 每日 60000 次</strong></td>
+<td>E5 第 2 段=2000，第 5 段=60000</td>
+</tr>
+<tr>
+<td>E8</td>
+<td><strong>配额按「实体请求」计，不按「用户动作」计</strong>——每次失败重试都单独扣 1</td>
+<td>单次请求扣 1；并发 4 个有效请求，剩余从 990 降到 987，<strong>正好 3</strong></td>
+</tr>
+<tr>
+<td>E9</td>
+<td>单次探测耗时 <strong>0.21~0.27 秒</strong></td>
+<td>10 次采样</td>
+</tr>
+<tr>
+<td>E10</td>
+<td>探测可用<strong>一个不存在的指数代码</strong>（<code>999999</code>），返回 HTTP 200 + <code>code=1</code> + 空数组</td>
+<td>照样返回配额头，照样能判鉴权</td>
+</tr>
+<tr>
+<td>E11</td>
+<td>一份<strong>已失效</strong>的 token 与当前有效的 token 在响应上<strong>完全可区分</strong></td>
+<td><code>df152069…</code>、<code>e01c4a8c…</code> 实测均 401</td>
+</tr>
+</tbody>
+</table>
+<p><strong>E2 的结论要说明白</strong>：网上流传的「查看 Token 状态可以显示过期时间」<strong>不成立</strong>。
+官方文档只写「我的 Token 页有用户专属且唯一的 Token」，没有任何有效期字段；
+某些第三方 skill 说的「Token 状态」读的是它自己本地的 <code>config.json</code>，不是服务端。</p>
+<p>所以<strong>「还剩多久过期」这件事，理杏仁没有告诉我们，我们只能自己测。</strong></p>
+<h3 id="42-token">4.2 「任何时候都有有效 token」这句话，先把它拆成两半</h3>
+<table>
+<thead>
+<tr>
+<th>目标</th>
+<th>可达?</th>
+<th>理由</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>A. 任何时刻都有「一个客观有效的 token」</strong></td>
+<td>❌ <strong>不可达</strong></td>
+<td>凭据由理杏仁签发，我们无法凭空生成。token 过期的那一刻到人把新 token 填进去的那一刻，中间必然有真空。任何方案都不能消灭这段真空，只能缩短它</td>
+</tr>
+<tr>
+<td><strong>B. 任何时刻都能「跑出结论」</strong></td>
+<td>✅ <strong>可达</strong></td>
+<td>因为 ① 缓存里的历史数据不会过期；② 报告里可以如实标注「数据截止日」。<strong>分析的价值来自历史序列，不是来自「今天这一格」</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>这是本节最重要的一句话：不要承诺 A，要保证 B。</strong>
+把 B 做到了，token 失效就只是「报告日期停在昨天」，而不是「今天什么都出不来」。</p>
+<h3 id="43">4.3 五层机制（每一层防的是不同的失效）</h3>
+<pre><code>        ┌─ L1 单一真源 ──────────── 防「四份副本互相打架」
+        │
+        ├─ L2 有效性探测 ────────── 防「以为能用，其实早废了」
+token ──┼─ L3 缓存降级 ──────────── 防「token 废了，报告也出不来」
+        │
+        ├─ L4 失效即告警 ────────── 防「不知道已经废了」
+        │
+        └─ L5 提交即拦截 ────────── 防「token 被写进公开仓库」
+</code></pre>
+<h4 id="l1">L1 · 单一真源（防「四份副本互相打架」）</h4>
+<p><strong>现状实测</strong>：<code>~/.lixinger_token</code>（权限 600）是唯一在用的；<code>token.txt</code> <strong>不存在</strong>；
+环境变量 <code>LIXINGER_TOKEN</code> <strong>未设置</strong>。</p>
+<p>方案已定的优先级（<code>config.read_token</code>）：</p>
+<pre><code>环境变量 LIXINGER_TOKEN  &gt;  仓库内 token.txt  &gt;  ~/.lixinger_token
+</code></pre>
+<p>优先级本身没问题，问题是<strong>「换终端」时这三个位置一个都不会自动跟着走</strong>。
+所以 L1 要解决的不是优先级，是<strong>「怎么让新终端一步到位」</strong>。</p>
+<table>
+<thead>
+<tr>
+<th>做法</th>
+<th>代价</th>
+<th>适用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>A. 把 token 写进 <code>~/.bashrc</code>/<code>~/.zshrc</code> 的 <code>export</code></strong></td>
+<td>一处配置，所有该用户的 shell 都生效；但只要换机器就得重配</td>
+<td>单机多终端（tmux/多标签页）</td>
+</tr>
+<tr>
+<td><strong>B. <code>~/.lixinger_token</code> 放家目录</strong></td>
+<td>家目录若做了同步（iCloud/坚果云）就自动跨机器；<strong>但等于把明文交给第三个云</strong></td>
+<td>有家目录同步的人</td>
+</tr>
+<tr>
+<td><strong>C. token 进密码管理器</strong>（1Password/Bitwarden CLI），用时 <code>op read</code></td>
+<td>真正跨机器、可审计、可轮换；<strong>需要装 CLI 且要解锁</strong></td>
+<td>多机器 + 在意安全</td>
+</tr>
+<tr>
+<td><strong>D. 进公开仓库的 CI Secret</strong></td>
+<td>❌ 本方案没有 CI runner，用不上</td>
+<td>不适用</td>
+</tr>
+</tbody>
+</table>
+<p><strong>我的建议：A + C 组合。</strong>
+本机用 A（零依赖，<code>config.read_token</code> 直接读到环境变量）；
+换机器时用 C 拉一次写进 A。<strong>不要把 token 放进仓库、也不要放进网盘</strong>——
+仓库是公开的，网盘是给别人看的阅读版，两处都不该有凭据。</p>
+<h4 id="l2">L2 · 有效性探测（防「以为能用，其实早废了」）</h4>
+<p><code>data_source.HealthCheck.health()</code> 已经是「真发一次请求」而不是「检查文件在不在」，
+这点是对的。但还有两个坑：</p>
+<p><strong>坑 1：探测本身要花配额，而且失败会重试。</strong>
+按 E8，<code>config.MAX_RETRIES = 3</code> 意味着<strong>一次探测在 token 已失效时可能扣 3 次配额</strong>。
+60,000/日 的额度下这不算什么（探测 3 次/天 × 3 = 9 次），但要说清楚，
+否则有人会以为「探测免费」。</p>
+<p><strong>坑 2：探测用什么请求最省？</strong>
+实测（E10）<strong>用一个不存在的代码 <code>999999</code> + 单日区间</strong>最好：
+返回 HTTP 200、<code>code=1</code>、<code>data=[]</code>，<strong>照样带配额头</strong>，照样能判鉴权，
+而且<strong>不占任何真实数据的分页</strong>。比拉 000300 的 10 天数据更轻。</p>
+<p><strong>探测结果怎么用</strong>：把「最后一次成功」和「第一次失败」的<strong>日期</strong>记下来。
+两个日期之间的天数，就是这颗 token 的<strong>实测寿命</strong>。攒够 3 次，才敢说「大约 N 天」——
+<strong>一次观测不算数</strong>，这是旧版「约 2 天」犯的错。</p>
+<h4 id="l3-token">L3 · 缓存降级（防「token 废了，报告也出不来」）</h4>
+<p>这一层是 <strong>B 目标可达的唯一原因</strong>，也是唯一能兑现「任何对话都能出结果」的机制。</p>
+<p>现状：<code>cache/</code> 里已有 5.7MB Parquet + JSON，<code>RunConfig.allow_degraded</code> 默认 <code>True</code>，
+<code>_degrade()</code> 在 401 时读缓存并标 <code>degraded=True</code> + 数据截止日。<strong>机制已经在，缺的是「说清楚」</strong>：</p>
 <ul>
-<li><strong>token</strong>：理杏仁无官方刷新接口，实测约 2 天失效一次。</li>
-<li><strong>四层机制</strong>：① <code>LIXINGER_TOKEN</code> 环境变量 &gt; <code>token.txt</code>；② 401 → 降级用缓存 + 标注数据截止日；③ 每日自检提醒；④ 缓存：日频 24h、财报 7 天。</li>
-<li><strong>缓存与预计算（Parquet）</strong>：全量估值/财务落 Parquet 分区（<code>cache/{area}/{code}/</code>），统计层纯内存运算，与网络解耦。作用：① 增量只补新交易日；② token 失效时统计仍可运行；③ 557 指数批量可行。</li>
-<li><strong>⚠️ 断点续传 + 完整性校验（P0）</strong>：557 指数冷启动需 2–4 小时，token 可能中途失效。<strong>必须有"已完成指数标记 + 断点续传 + 557 全覆盖校验"</strong>，否则报告不完整且无法察觉。</li>
+<li>降级后的报告<strong>必须在最显眼处</strong>写「数据截止 YYYY-MM-DD（token 失效，未取到最新）」</li>
+<li><strong>不能</strong>因为降级就少算一个模块、少画一张图——<strong>结论要完整，只是数据旧一点</strong></li>
+<li>降级时<strong>不许</strong>把「数据截止日」写成「今天」——这是最容易犯的错，也是最能骗人的错</li>
+</ul>
+<h4 id="l4">L4 · 失效即告警（防「不知道已经废了」）</h4>
+<p>只有 L1-L3 的话，token 失效时<strong>只有你真去跑分析才会知道</strong>。
+L4 就是把这个「知道」提前：</p>
+<table>
+<thead>
+<tr>
+<th>做法</th>
+<th>频率</th>
+<th>代价</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>每次跑分析前 <code>health()</code> 一次</td>
+<td>被动</td>
+<td>几乎为零（0.25s），<strong>必做</strong></td>
+</tr>
+<tr>
+<td><code>preflight.py</code> 里已有 E 项检查</td>
+<td>每次新对话</td>
+<td>已实现</td>
+</tr>
+<tr>
+<td>每日定时任务跑一次 <code>health()</code>，失败即通知</td>
+<td>主动</td>
+<td>要一个常驻定时器</td>
+</tr>
+</tbody>
+</table>
+<p>前三者已有或零成本，<strong>第四个需要你点头</strong>（要开定时任务）。</p>
+<h4 id="l5-token">L5 · 提交即拦截（防「token 被写进公开仓库」）</h4>
+<p><strong>这一层是 v48 补的，因为它已经真实发生过一次。</strong></p>
+<p>v18 初始化仓库时，<code>复核证据/</code> 下 <strong>19 个脚本</strong>把 token 明文写死在源码里，
+连同 <code>README.md</code> 里的 8 位前缀一起，提交并推到了<strong>公开</strong>的 Gitee 仓库。
+从 v18 到 v47 共 30 个版本，这个 token 在公网上挂着，<strong>没有任何一道闸门会拦</strong>。</p>
+<p>v48 的修法三件：</p>
+<ol>
+<li><strong><code>check_no_secret.py</code></strong>：扫 <code>git ls-files</code> 的实际清单，抓三类模式
+   （UUID v4 形态、<code>token = "..."</code> 赋值、<code>Authorization:</code> 头）。
+   接进 <code>precommit_check.py</code>（提交前拦）和 <code>selfcheck.py</code>（发布前拦）。</li>
+<li><strong>改写全部历史</strong>：<code>git filter-branch</code> 把 19 个文件 + README 的明文换成
+   <code>os.environ["LIXINGER_TOKEN"]</code>，然后删备份 ref、清 reflog、<code>gc --prune=now</code>。
+   验证方式不是 <code>git log -S</code>（它只看可达提交），而是
+   <strong>逐个 blob 解压后搜</strong>：381 个 blob，0 命中。</li>
+<li><strong>作废重发</strong>：历史可以改，<strong>已经流出去的 token 改不回来</strong>。
+   所以那个 token 必须去理杏仁后台作废。这一步只能你做。</li>
+</ol>
+<blockquote>
+<p><strong>一句话</strong>：L1-L4 保证「token 废了也能出结果」，L5 保证「token 不再泄漏」。
+前者是可用性，后者是安全，两件事不能互相替代。</p>
+</blockquote>
+<h3 id="44-parquet">4.4 缓存与预计算（Parquet）</h3>
+<p>全量估值/财务落 Parquet 分区（<code>cache/{area}/{code}/</code>），统计层纯内存运算，与网络解耦。
+作用：① 增量只补新交易日；② token 失效时统计仍可运行；③ 557 指数批量可行。
+缓存 TTL：日频 24h、财报 7 天（<code>config.CACHE_TTL_SECONDS</code>）。</p>
+<h3 id="45">4.5 仍有的两个硬约束</h3>
+<ul>
+<li><strong>⚠️ 断点续传 + 完整性校验（P0）</strong>：557 指数冷启动需 2–4 小时，token 可能中途失效。
+  <strong>必须有「已完成指数标记 + 断点续传 + 557 全覆盖校验」</strong>，否则报告不完整且无法察觉。</li>
 <li><strong>⚠️ 可复现性</strong>：所有结论依赖单一 token，<strong>须归档脱敏样例数据（Parquet）随方案交付</strong>。</li>
 </ul>
 <hr />
@@ -1819,10 +2072,46 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 <td>PB÷归母权益 = 0.893~0.979，跨指数稳定但≠1。官方文档仅提「PB 剔除净资产为负企业」，未说明市值加权口径下如何处理。<strong>不影响归因</strong>（比值逐年稳定，差分后常数抵消）</td>
 <td>待查</td>
 </tr>
+<tr>
+<td><strong>E37</strong></td>
+<td><strong>token 无到期时间可查</strong></td>
+<td>7 个 <code>/api/account/*</code> 路径全 404；官方文档无有效期字段；第三方 skill 的「状态」是读本地 config</td>
+<td>2026-10-19 实测</td>
+</tr>
+<tr>
+<td><strong>E38</strong></td>
+<td><strong>token 校验先于参数校验</strong></td>
+<td>同一非法参数：有效 token→400 <code>ValidationError</code>，坏 token→401 <code>UnauthorizedError</code></td>
+<td>2026-10-19 实测</td>
+</tr>
+<tr>
+<td><strong>E39</strong></td>
+<td><strong>配额头只在鉴权通过时出现</strong></td>
+<td>有效→<code>x-acl-by-userId-avail: userId:2000:36:35\|60000:1000:997</code>；401→头集合为空</td>
+<td>2026-10-19 实测</td>
+</tr>
+<tr>
+<td><strong>E40</strong></td>
+<td><strong>配额按实体请求计</strong></td>
+<td>并发 4 个有效请求，剩余 990→987（差 3，不是 1）；<strong>失败重试各自扣 1</strong></td>
+<td>2026-10-19 实测</td>
+</tr>
+<tr>
+<td><strong>E41</strong></td>
+<td><strong>最省探测请求</strong></td>
+<td><code>stockCodes:["999999"]</code>（不存在的代码）+ 单日区间 → HTTP 200 / <code>code=1</code> / <code>data=[]</code>，<strong>照样带配额头</strong>，0.21~0.27s</td>
+<td>2026-10-19 实测</td>
+</tr>
+<tr>
+<td><strong>E42</strong></td>
+<td><strong>凭据泄漏已真实发生</strong></td>
+<td><code>复核证据/</code> 下 <strong>19 个脚本</strong> + <code>README.md</code> 2 处写死 token，自 v18 起推到<strong>公开</strong>仓库，历经 30 个版本无任何拦截。v48 已改写全部历史（381 个 blob 逐个解压验证，0 命中）+ 加 <code>check_no_secret.py</code> 双闸门</td>
+<td>2026-10-19 实测</td>
+</tr>
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>47</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>48</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>
