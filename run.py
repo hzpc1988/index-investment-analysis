@@ -532,7 +532,21 @@ def run(
     )
 
     outdir = out_dir or config.REPORTS_DIR
-    target = outdir / f"{code.replace('.', '_')}_{'synthetic_' if synthetic else ''}{daily[-1].date:%Y%m%d}.html"
+    # 文件名带指数名，让人一眼认得出（v47）。
+    # 起因：甲方原话「麻痹的，我去143个全部产物里翻吗」——
+    # 旧名 `000300_20261016.html` 只有代码+日期，跑几十只指数后目录里
+    # 全是同样的形状，除了逐个打开没有第二办法。
+    # 指数名可能含 / \ : * ? " < > | 与空格（如「中证 500」「S&P 500」），
+    # 一律换成下划线，否则在 Windows / 某些网盘同步里会写不进去。
+    label = _safe_label(rd.name)
+    code_s = _safe_label(code.replace(".", "_")) or code.replace(".", "_")
+    # 命名规则（甲方 v47 指定）：**指数简称 + 指数代码 + 分析报告 + 日期**
+    #   沪深300_000300_分析报告_20261016.html
+    # 简称放最前，是为了在文件管理器里按名称排序时同一指数的产物挨在一起。
+    target = outdir / (f"{label + '_' if label else ''}"
+                       f"{code_s}"
+                       f"{'_合成数据' if synthetic else ''}"
+                       f"_分析报告_{daily[-1].date:%Y%m%d}.html")
     with _guard(degraded, "HTML 输出"):
         out.html = report_mod.write(target, rd)
     with _guard(degraded, "CSV 附件"):
@@ -542,6 +556,26 @@ def run(
     if not out.ok:
         out.reason = "报告生成失败"
     return out
+
+
+def _safe_label(name: str) -> str:
+    """把指数名变成可安全做文件名的片段（v47）。
+
+    只保留中日韩文字、字母、数字；其余（空格、`/\\:*?"<>|`、`&`、`.` 等）
+    一律并成一个下划线。空名或全是符号 → 返回空串，调用方退化成只有代码。
+    """
+    if not name:
+        return ""
+    out: list[str] = []
+    for ch in name:
+        if ch.isalnum():          # 汉字/字母/数字都算
+            out.append(ch)
+        else:
+            out.append("_")
+    s = "".join(out)
+    while "__" in s:
+        s = s.replace("__", "_")
+    return s.strip("_")[:24]
 
 
 def _forward_fill(vals: Sequence[float | None]) -> list[float] | None:

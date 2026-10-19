@@ -17,9 +17,13 @@ import math
 import os
 import sys
 
-# 允许直接运行本文件（python3 stats/test_stats.py）
-if __name__ == "__main__" and __package__ in (None, ""):
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 仓库根目录必须在 sys.path 里（v47）。
+# 旧写法只在 `python3 stats/test_stats.py` 时插入，于是 `python3 -m stats.test_stats`
+# 下 `import run` / `import report` 找不到模块——v47 新增的两条测试
+# 在 -m 方式下静默失败 6 条。**测试自己负责自己的 import 路径，不依赖调用方。**
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 
 from stats.percentile import (  # noqa: E402
     WINDOW, ZONE_NAMES, _bisect_pseudo_code, avg_rank, buy_window,
@@ -878,6 +882,9 @@ _TEST_NAMES = [
     "test_qoq_bins_exclude_negative_base",
     "test_report_declares_p18_denominator_difference",
     "test_report_warns_on_small_fin_sample",
+    "test_report_filename_is_name_code_report_date",
+    "test_report_has_pb_vs_pe_block_with_denominator_warning",
+    "test_entry_block_is_at_file_end",
 ]
 
 
@@ -1527,10 +1534,6 @@ def test_report_does_not_label_effective_n_as_years_for_quarters():
         "报告仍在把不重叠个数写成「年」")
 
 
-if __name__ == "__main__":
-    p, f = run_all()
-    sys.exit(0 if not f else 1)
-
 
 def test_pct_bins_cover_all_values_without_gap():
     """分位七段必须**不重不漏**，边界归属明确（P18 表1/表3 形式）。
@@ -1652,3 +1655,97 @@ def test_report_warns_on_small_fin_sample():
     d = F.pct_distribution(pts, "ni")
     assert d["n"] == 7, f"分母应等于有效分位期数 7，实得 {d['n']}"
     assert d["n"] < 20, "7 期应触发小样本分支"
+
+
+def test_report_filename_is_name_code_report_date():
+    """报告文件名必须是「指数简称 + 代码 + 分析报告 + 日期」（甲方 v47 指定）。
+
+    旧名 `000300_20261016.html` 只有代码+日期，跑几十只指数后目录里全是同一形状，
+    除了逐个打开没有第二办法（甲方原话：「我去143个全部产物里翻吗」）。
+    """
+    from pathlib import Path as _P
+    root = _P(__file__).resolve().parent.parent
+    run_src = (root / "run.py").read_text(encoding="utf-8")
+    rep_src = (root / "report.py").read_text(encoding="utf-8")
+
+    # 顺序必须是 简称 → 代码 → 分析报告 → 日期
+    assert "_分析报告_{daily[-1].date:%Y%m%d}.html" in run_src, "HTML 名缺「分析报告」+日期"
+    i_label = run_src.find("{label + '_' if label else ''}")
+    i_code = run_src.find("{code_s}")
+    assert 0 <= i_label < i_code, "顺序必须是 简称 在 代码 之前"
+
+    # 简称必须消毒：空格、&、斜杠不能进文件名。
+    # ⚠️ 不能只查 `"def _safe_label" in src`——子串匹配对 `_safe_labelX` 也成立，
+    # 实测把函数改名后测试照样全绿。必须真的 import 并调用。
+    import importlib
+    for modname in ("run", "report"):
+        mod = importlib.import_module(modname)
+        fn = getattr(mod, "_safe_label", None)
+        assert callable(fn), f"{modname} 缺 _safe_label（指数名含空格/斜杠会写不进文件）"
+        got = fn("中证 500")
+        assert got == "中证_500", f"{modname}._safe_label 没把空格转下划线：{got!r}"
+        assert "/" not in fn("S&P/500") and "&" not in fn("S&P/500"), \
+            f"{modname}._safe_label 没清掉 & 或 /：{fn('S&P/500')!r}"
+        assert fn("") == "", f"{modname}._safe_label 空名应返回空串"
+
+    # CSV 与 HTML 同序，按名称排序时挨在一起
+    assert "_汇总{day}.csv" in rep_src, "CSV 名没跟新规则"
+
+
+def test_report_has_pb_vs_pe_block_with_denominator_warning():
+    """相关性章节必须有「PB vs PE」对照，且**必须写明与 P17 分母不同**。
+
+    P17 的结论（92.1% vs 78.3%、PB 领先 +13.8、415/512 只）是 **512 只指数的横截面中位数**；
+    单指数报告每个频率只有一对数。不写这句，读者会拿单指数的 95.2% 去对 P17 的 92.1%，
+    得出「我这只比全市场更同步」这种没有依据的结论。
+    """
+    from pathlib import Path as _P
+    root = _P(__file__).resolve().parent.parent
+    src = (root / "report.py").read_text(encoding="utf-8")
+    assert "PB 与 PE 的相关性对照" in src, "缺 PB vs PE 对照小节"
+    assert "512 只指数" in src and "横截面中位数" in src, "没写 P17 的分母"
+    assert "这一只指数自己的时序" in src, "没写本节分母"
+    assert "不能拿去和 P17 的中位数比大小" in src, "没写明不可与 P17 比大小"
+    # 逐格差值是百分点，不是倍数
+    assert "PB−PE（百分点）" in src, "差值单位应为百分点"
+
+
+
+def test_entry_block_is_at_file_end():
+    """`if __name__ == "__main__"` 必须是文件**最后**一段（v47 踩过的坑）。
+
+    实测：v45/v46 用 `cat >>` 往文件尾部追加测试函数，而入口块当时夹在文件中间
+    （第 1536 行，后面还有 6 个测试函数）。于是：
+
+      · `python3 stats/test_stats.py` 跑到入口块就 sys.exit，**后面 6 条一条没跑**
+      · `python3 -m stats.test_stats` 会报「未定义」6 条（当时被我误读成 import 失败）
+
+    更坏的是：`run_all()` 的白名单里有这 6 条，直接 `import test_stats; run_all()`
+    却能全绿。**三种跑法三种结果**，而最常用的脚本跑法会静默少跑。
+
+    本测试锁死：入口块之后不允许再有 `def test_`。
+    """
+    import re as _re
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, "test_stats.py"), encoding="utf-8") as f:
+        lines = f.read().splitlines()
+
+    idx = None
+    for i, L in enumerate(lines):
+        if L.startswith('if __name__ == "__main__":'):
+            idx = i
+            break
+    assert idx is not None, "找不到入口块"
+    tail = lines[idx:]
+    late = [L for L in tail if _re.match(r"^def test_", L)]
+    assert not late, f"入口块之后还有测试函数，脚本跑法会跳过它们：{late}"
+
+    # 白名单里的每个名字都必须真的存在（防止拼错后静默漏跑）
+    missing = [n for n in _TEST_NAMES if n not in globals()]
+    assert not missing, f"白名单里有但未定义（会被静默漏跑）：{missing}"
+    assert len(_TEST_NAMES) == len(set(_TEST_NAMES)), "白名单有重复项"
+
+
+if __name__ == "__main__":
+    p, f = run_all()
+    sys.exit(0 if not f else 1)

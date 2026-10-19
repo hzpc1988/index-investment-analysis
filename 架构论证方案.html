@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v46</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v47</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -86,7 +86,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 46</strong>（2026-10-19）</p>
+<p><strong>版本 47</strong>（2026-10-19）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -767,8 +767,38 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 <ul>
 <li><strong>水平值只有 0.1~0.4</strong>：指数点位这二十年整体是往上走的（有趋势），估值 PE 却大致在 10~20 之间来回。两条线各走各的长趋势，所以"点位高的年份"不一定是"估值高的年份"。<strong>这个数小，不代表点位和估值没关系</strong>，只代表两个绝对水平不同步。</li>
 <li><strong>变化率有 0.87~0.96</strong>：把两条线的走势分别取掉，只看"今天比昨天变了多少"，涨跌几乎完全同步。<strong>这才是"点位涨是不是因为估值涨"要看的数</strong>。</li>
-<li><strong>所以两列都要给</strong>。只报水平值 0.19，读者会得到"点位与估值基本无关"的结论——而这是错的。</li>
 </ul>
+<p><strong>P17 的「PB 相关性高于 PE」在单指数上是分口径的（v47 实测）</strong>：</p>
+<p>《投资历程回顾及经验分享》P17 的结论是点位与 PB 的相关性显著高于与 PE（日频 Δln 中位 92.1% vs 78.3%，PB 领先 +13.8，512 只里 415 只即 81.1% 成立）。那是<strong>横截面</strong>。落到沪深300 单指数上（同一张表按 PB−PE 求差）：</p>
+<table>
+<thead>
+<tr>
+<th>口径</th>
+<th>4 个频率里 PB 更高的格数</th>
+<th>差值范围</th>
+<th>方向</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>水平值</td>
+<td><strong>0 / 4</strong></td>
+<td>−5.4 ~ −6.0 百分点</td>
+<td>PB <strong>全部更低</strong></td>
+</tr>
+<tr>
+<td>变化率</td>
+<td><strong>4 / 4</strong></td>
+<td>+0.5 ~ +4.6 百分点</td>
+<td>PB <strong>全部更高</strong></td>
+</tr>
+</tbody>
+</table>
+<p>即：<strong>变化率口径复现了 P17 的方向（PB 更高），水平值口径完全相反。</strong> 这不是矛盾——PB 的绝对水平比 PE 更贴点位（分母净资产比净利润稳），但 PB 的日间变动幅度也被净资产平滑掉一部分；PE 因分母是波动大的净利润，变动更剧烈，变化率相关性反而被放大。<strong>报告必须分口径呈现</strong>，合起来算一个百分比会得到 4/8 = 50% 的"没有方向"，把这条有结构的信息抹平。</p>
+<blockquote>
+<p>⚠️ <strong>不可与 P17 的中位数比大小</strong>：P17 每个频率是 512 只的中位数，单指数每个频率只有一对数。本节只能回答"这一只是不是也 PB 更高"，不能回答"全市场如何"。
+- <strong>所以两列都要给</strong>。只报水平值 0.19，读者会得到"点位与估值基本无关"的结论——而这是错的。</p>
+</blockquote>
 <p><strong>显著性怎么做</strong>：</p>
 <table>
 <thead>
@@ -1792,7 +1822,7 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>46</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>47</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

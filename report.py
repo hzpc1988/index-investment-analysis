@@ -968,6 +968,66 @@ def render_correlation(d: ReportData) -> str:
                 '<th>样本</th><th>NW滞后</th><th>95%CI</th><th>跨0</th></tr>'
                 f'{rows}</table></div>')
 
+    def pb_vs_pe() -> str:
+        """P17 形式：同频率下 PB 相关性 vs PE 相关性，逐格比大小。
+
+        《投资历程回顾及经验分享》P17 的结论是：点位与 PB 的相关性显著高于与 PE
+        （日频 Δln 中位 92.1% vs 78.3%，PB 领先 +13.8），并在 512 只里 415 只
+        （81.1%）成立。P17 用的是 512 只指数的**横截面**；本节是**这一只**的时序。
+        分母不同，**不可拿单指数的数去对 P17 的中位数**——但「PB 是否也高于 PE」
+        这个方向性判断在单指数上依然可读，所以照 P17 的形式给出逐格差值。
+        """
+        rows = ""
+        by_measure: dict[str, list[int]] = {"水平值": [0, 0], "变化率": [0, 0]}
+        for measure in ("水平值", "变化率"):
+            for freq in ("日", "周", "月", "季"):
+                cells = {c.multiple: c for c in d.corr_cells
+                         if c.freq == freq and c.measure == measure}
+                pe, pb = cells.get("PE"), cells.get("PB")
+                if not pe or not pb or pe.r is None or pb.r is None:
+                    continue
+                diff = pb.r - pe.r
+                by_measure[measure][1] += 1
+                if diff > 0:
+                    by_measure[measure][0] += 1
+                mark = "✓" if diff > 0 else ""
+                rows += (f"<tr><td>{measure}</td><td>{freq}</td>"
+                         f"<td>{ratio(pb.r)}</td><td>{ratio(pe.r)}</td>"
+                         f"<td>{diff * 100:+.1f}</td><td>{mark}</td></tr>")
+        if not rows:
+            return ""
+        # ⚠️ 不能把两个口径的格子合起来算一个百分比。实测沪深300：
+        # 水平值 4 格全是 PB 低（−5.4~−6.0），变化率 4 格全是 PB 高（+0.5~+4.6）。
+        # 合起来正好 4/8 = 50%，会被读成「没有方向」——而真实结构是
+        # 「水平值 PB 低、变化率 PB 高」，两个口径方向相反，这个信息量比 50% 大得多。
+        parts = []
+        for m, (w, t) in by_measure.items():
+            if not t:
+                continue
+            if w == t:
+                v = "PB 全部更高"
+            elif w == 0:
+                v = "PB 全部更低"
+            elif w * 2 > t:
+                v = "PB 多数更高"
+            elif w * 2 < t:
+                v = "PB 多数更低"
+            else:
+                v = "高低各半"
+            parts.append(f"<li><b>{m}</b>：{t} 格中 {w} 格 PB 更高（{v}）</li>")
+        concl = ('<p class="sub"><b>分口径看</b>（两个口径方向可以相反，合起来算百分比会抹掉这个信息）：</p>'
+                 f'<ul class="sub">{"".join(parts)}</ul>')
+        return ('<h3>PB 与 PE 的相关性对照（P17 形式）</h3>'
+                '<div class="scroll"><table><tr><th>口径</th><th>频率</th>'
+                '<th>cp~PB</th><th>cp~PE</th><th>PB−PE（百分点）</th><th>PB 更高</th></tr>'
+                f'{rows}</table></div>' + concl +
+                '<div class="banner warn" style="margin-top:10px">'
+                '<strong>与 P17 的分母不同（必读）</strong>：P17 的「日频 Δln 中位 92.1% vs 78.3%、'
+                'PB 领先 +13.8、512 只里 415 只成立」是 <b>512 只指数的横截面中位数</b>；'
+                '上表是<b>这一只指数自己的时序</b>（每个频率只有一对数）。'
+                '所以上表的差值只能回答「<b>这一只</b>是否也是 PB 更高」，'
+                '<b>不能拿去和 P17 的中位数比大小，也不能据此说全市场如何</b>。</div>')
+
     explain = ('<div class="banner info" style="margin-top:12px">'
                '<strong>两列都要看，缺一个就会读错</strong><ul>'
                '<li><b>水平值只有 0.1~0.4</b>：点位这二十年整体往上走（有趋势），'
@@ -984,7 +1044,7 @@ def render_correlation(d: ReportData) -> str:
                '的相关，§3.10 是「持有期收益样本彼此之间」的自相关，<b>结论不可互引</b>。</li>'
                '</ul></div>')
 
-    return grid("水平值") + grid("变化率") + sig_table() + explain
+    return grid("水平值") + grid("变化率") + sig_table() + pb_vs_pe() + explain
 
 
 def render_fundamentals(d: ReportData) -> str:
@@ -1224,13 +1284,35 @@ def write_csv_attachments(out_dir: Path, d: ReportData) -> list[Path]:
         # 同一报告目录里跑第二个指数就把第一个覆盖掉——
         # 实测跑完恒生再跑标普，恒生的附件已经没了。
         # 同名覆盖是静默的，用户只会发现"少了一个文件"，不会想到是被覆盖。
-        stem = (d.code or "index").replace(".", "_")
-        suffix = "_synthetic" if d.synthetic else ""
-        p = out_dir / f"{stem}{suffix}_汇总.csv"
+        code_s = _safe_label((d.code or "index").replace(".", "_")) or "index"
+        label = _safe_label(d.name)
+        # v47 命名：简称 + 代码 + 汇总 + 日期，与 HTML 主报告（简称_代码_分析报告_日期）同序，
+        # 这样按名称排序时同一指数的 HTML 与 CSV 是相邻的两行。
+        day = f"_{d.data_through:%Y%m%d}" if d.data_through else ""
+        p = out_dir / (f"{label + '_' if label else ''}"
+                       f"{code_s}"
+                       f"{'_合成数据' if d.synthetic else ''}"
+                       f"_汇总{day}.csv")
         p.write_text("\n".join(lines), encoding="utf-8-sig")
         written.append(p)
 
     return written
+
+
+def _safe_label(name: str) -> str:
+    """把指数名变成可安全做文件名的片段（v47）。与 run.py 同名函数同义。
+
+    只保留汉字/字母/数字；其余（空格、`/\\:*?"<>|`、`&`、`.`）并成一个下划线。
+    """
+    if not name:
+        return ""
+    out: list[str] = []
+    for ch in name:
+        out.append(ch if ch.isalnum() else "_")
+    s = "".join(out)
+    while "__" in s:
+        s = s.replace("__", "_")
+    return s.strip("_")[:24]
 
 
 def _num(x: Any) -> str:

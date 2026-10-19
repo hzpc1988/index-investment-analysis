@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v46</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v47</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -81,7 +81,7 @@ li{margin:5px 0}
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 46</strong>（2026-10-19）</p>
+<strong>版本 47</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -527,6 +527,12 @@ li{margin:5px 0}
 <td>v45 的分段分布没管小样本：CS创新药 净利润分位仅 7 期仍静默出「[40,60%) 占 71.4%」。加 &lt;20 期降级告警 + 方案补 §3.8a</td>
 <td></td>
 </tr>
+<tr>
+<td><strong>47</strong></td>
+<td>—</td>
+<td>报告文件名改成「简称_代码_分析报告_日期」（旧名只有代码+日期，几十只指数后无法辨认）；相关性章节补 P17 的 PB vs PE 对照，分口径呈现</td>
+<td></td>
+</tr>
 </tbody>
 </table>
 <hr />
@@ -737,6 +743,99 @@ v38 记的是下一步：<strong>闸门说了为什么，但如果那个「为�
 <p><strong>另一条</strong>：v45 的 banner 已经写了「分母不同不可互比」，v46 的 bug 正好是
 这句话没管到自己身上。<strong>写了警告不等于执行了警告</strong>——
 警告要能变成代码里的分支，否则只是装饰。</p>
+</blockquote>
+<h4 id="v47">八、v47：文件名和「搬结论」两件事</h4>
+<p><strong>（1）文件名。</strong> 甲方原话：「麻痹的，我去143个全部产物里翻吗」「你的产物展示150个，删不掉，很难找」。
+旧名 <code>000300_20261016.html</code> 只有代码+日期。跑十只指数后目录里就有十行同形状的字符，
+除了逐个打开没有第二办法。新规则（甲方指定）：</p>
+<pre><code>沪深300_000300_分析报告_20261016.html
+沪深300_000300_汇总_20261016.csv
+</code></pre>
+<p>简称放最前，是为了按名称排序时同一指数的 HTML 与 CSV 挨在一起。
+简称里可能含空格（「中证 500」）、<code>&amp;</code>（「S&amp;P 500」）、斜杠，一律消毒成下划线——
+否则在 Windows 或某些网盘同步里根本写不进去。</p>
+<p><strong>（2）搬 P17 的结论，又差点犯 v46 同样的错。</strong>
+P17 说「点位与 PB 的相关性高于与 PE」（92.1% vs 78.3%，512 只里 415 只成立）。
+我按同样形式在单指数上加了这个对照，第一版把 8 个格子<strong>合起来算</strong>：
+水平值 4 格 PB 低 + 变化率 4 格 PB 高 = 4/8 = 50%，结论写成「高低互见，没有稳定方向」。</p>
+<p><strong>这个 50% 是假的。</strong> 真实结构是：</p>
+<table>
+<thead>
+<tr>
+<th>口径</th>
+<th>PB 更高的格数</th>
+<th>方向</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>水平值</td>
+<td>0 / 4</td>
+<td>PB <strong>全部更低</strong></td>
+</tr>
+<tr>
+<td>变化率</td>
+<td>4 / 4</td>
+<td>PB <strong>全部更高</strong></td>
+</tr>
+</tbody>
+</table>
+<p>两个口径方向<strong>完全相反且都非常整齐</strong>。「各占一半 ⇒ 没有规律」是把
+两个不同总体的样本硬拼成一个比例——和「男女平均身高」一样，
+平均出来的数不代表任何一个人。改成按口径分别报告后，这条信息才显出来：
+PB 的绝对水平更贴点位（净资产比重利润稳），但 PB 的日间变动被净资产平滑掉，
+变化率相关性反而被 PE 追平并超过。</p>
+<p><strong>这正是 v46 同一条教训的第二次出现</strong>：P17 的分母是 512 只横截面，
+我这边是一只指数。v46 是「期数不够」，v47 是「格子不是同一个总体」。
+两次都是<strong>形式搬对了，分母没对齐</strong>。</p>
+<p>负向验证：把 <code>_safe_label</code> 删掉、把 P17 分母警告删掉，两条测试分别精确报红；还原后 59/59。</p>
+<blockquote>
+<p><strong>可复用的模式</strong>：合并比例之前先问「这些格子来自同一个总体吗」。
+来自两个方向可能相反的子总体，合起来的百分比不回答任何问题。
+<strong>正确的做法是先分组，再各自给结论</strong>，哪怕答案会变成两句话。</p>
+</blockquote>
+<p><strong>（3）最狠的一个：三种跑法，三种结果。</strong></p>
+<p>v45/v46 我用 <code>cat &gt;&gt;</code> 往 <code>test_stats.py</code> 尾部追加测试，而 <code>if __name__ == "__main__":</code>
+那一块当时夹在文件<strong>中间</strong>（第 1536 行），后面还压着 6 个测试函数。结果：</p>
+<table>
+<thead>
+<tr>
+<th>跑法</th>
+<th>结果</th>
+<th>真相</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>python3 stats/test_stats.py</code></td>
+<td>「通过 53 / 失败 6」</td>
+<td>跑到入口块就 <code>sys.exit</code>，<strong>后 6 条一条没跑</strong></td>
+</tr>
+<tr>
+<td><code>python3 -m stats.test_stats</code></td>
+<td>同样 53/6</td>
+<td>6 条报「未定义」——被我误读成 import 路径问题</td>
+</tr>
+<tr>
+<td><code>import test_stats; run_all()</code></td>
+<td><strong>59 / 0 全绿</strong></td>
+<td>白名单里的名字在调用时都已定义</td>
+</tr>
+</tbody>
+</table>
+<p>也就是说：<strong>我一直用第三种跑法验收，而项目声明的标准跑法是前两种。</strong>
+前两种各自少跑 6 条，其中就包括 v45/v46 那两条我「确认过」的测试。</p>
+<p>v47 的修法有三层：
+1. <code>sys.path.insert</code> 从「仅 <code>__main__</code> 时」改成<strong>无条件</strong>——测试自己负责自己的 import 路径；
+2. 入口块移到文件<strong>最末尾</strong>；
+3. 加 <code>test_entry_block_is_at_file_end</code> 锁死：入口块之后不许再有 <code>def test_</code>，
+   且白名单里的每个名字都必须真的在 <code>globals()</code> 里。</p>
+<p>这条测试加上后又立刻抓到我自己一次——我又用 <code>cat &gt;&gt;</code> 追加，又把它放到了入口块后面，
+它当场报红。<strong>工具能自己抓到自己需要的那种错误，才算装上了。</strong></p>
+<blockquote>
+<p><strong>可复用的模式</strong>：测试通过数不是「跑了几条」的证据，除非你知道<strong>声明了几条</strong>。
+三种跑法给出三个数字时，要去查「为什么不是同一个数」，而不是挑一个好看的信。
+更根本的一条：<strong>验收必须用项目声明的标准命令</strong>，不能用自己顺手的那个。</p>
 </blockquote>
 <hr />
 <h3 id="v29-v29">⭐ v2.9 真实数据首跑（v29）实测证据</h3>

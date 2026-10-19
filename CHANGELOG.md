@@ -1,5 +1,48 @@
 ## v38 —— 财务报表类型按「指数」取，不再按「市场」一刀切
 
+## v47 · 2026-10-19
+
+文件名改为简称_代码_分析报告_日期；相关性补 P17 的 PB vs PE 对照并分口径呈现；修测试入口块位置导致的静默漏跑
+
+改动文件：
+- `CHANGELOG.md`
+- `VERSION`
+- `cache/fs/cn/000300.json`
+- `cache/fs/cn/931152.json`
+- `cache/fundamental/cn/000300.json`
+- `cache/fundamental/cn/931152.json`
+- `cache/index/cn/000300.json`
+- `cache/index/cn/931152.json`
+- `manifest.json`
+- `report.py`
+- `run.py`
+- `stats/test_stats.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
+## v47 · 2026-10-19
+
+文件名改为简称_代码_分析报告_日期；相关性补 P17 的 PB vs PE 对照并分口径呈现；修测试入口块位置导致的静默漏跑
+
+改动文件：
+- `VERSION`
+- `cache/fs/cn/000300.json`
+- `cache/fs/cn/931152.json`
+- `cache/fundamental/cn/000300.json`
+- `cache/fundamental/cn/931152.json`
+- `cache/index/cn/000300.json`
+- `cache/index/cn/931152.json`
+- `manifest.json`
+- `report.py`
+- `run.py`
+- `stats/test_stats.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v46 · 2026-10-19
 
 P18 分段分布加小样本降级（<20 期标注不可作结论），方案补 §3.8a
