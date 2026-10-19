@@ -1,16 +1,13 @@
 ## v38 —— 财务报表类型按「指数」取，不再按「市场」一刀切
 
-## v53 · 2026-10-19
+## v54 · 2026-10-19
 
-token 失效时给出可照做的换新步骤（§4.3 L8a）
+L8a 补一句：提醒已落成检查表，不是口头承诺
 
 改动文件：
 - `CHANGELOG.md`
 - `VERSION`
 - `manifest.json`
-- `preflight.py`
-- `stats/test_stats.py`
-- `token_probe.py`
 - `架构论证方案.html`
 - `架构论证方案.md`
 - `论证过程记录.html`
@@ -21,6 +18,7 @@ token 失效时给出可照做的换新步骤（§4.3 L8a）
 token 失效时给出可照做的换新步骤（§4.3 L8a）
 
 改动文件：
+- `CHANGELOG.md`
 - `VERSION`
 - `manifest.json`
 - `preflight.py`
