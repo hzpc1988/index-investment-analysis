@@ -276,6 +276,18 @@ def check_register():
       · 注册目录不存在 → 提示（不是错误）：这是「还没装」，不是「装错了」。
       · 存在但 `.points_to` 不指向本仓库 → **错误**：技能读的不是这份代码。
       · 存在且指向本仓库，但 version 不是当前 VERSION → **错误**：路标说错了版本。
+
+    v60 修正一处误判：**「本仓库」不是「必须等于 BASE」**。
+      原来判 `str(BASE) not in text`，于是从 /tmp 下的另一份克隆里跑自检时，
+      它报「注册副本没有指向 /tmp/_xxx —— 技能读的不是这份代码」。
+      这句话是错的：注册副本指向 /workspace 那份，而 /workspace 和 /tmp/_xxx
+      **是同一个 git 仓库的不同克隆**，谁指着谁都不是 L10a。
+      L10a 的实质是「两份**不同**的代码」；同一仓库的两个克隆不是两份代码。
+
+      改判据为：注册副本指向的那个目录，`.git` 的 origin 必须是同一个远端。
+      这样：
+        · 在任意克隆里跑自检都通过（只要它们同源）；
+        · 指向一个**别的项目 / 已分叉的副本** 仍然报错（真正该拦的）。
     """
     home = pathlib.Path.home() / ".codebuddy" / "skills" / "index-investment-analysis"
     md = home / "SKILL.md"
@@ -295,12 +307,81 @@ def check_register():
             f"跑一次 python3 install.py 即可同步")
         return
 
-    # 它真的指向这
-    if str(BASE) not in text:
-        err(f"注册副本没有指向 {BASE}——技能读的不是这份代码（L10a 的形状）")
+    # 它真的指向同源仓库
+    if str(BASE) in text:
+        ok(f"注册副本 v{said} 指向本仓库")
         return
 
-    ok(f"注册副本 v{said} 指向本仓库")
+    # 不是本目录：看它指向的那个目录是不是**同一个仓库的另一份克隆**
+    target = _register_target(text)
+    if target is None:
+        err("注册副本里找不到它指向的仓库路径（SKILL.md 说指向哪，读不出来）")
+        return
+    if not (target / ".git").exists():
+        err(f"注册副本指向 {target}，但那里没有 .git——不是一份仓库")
+        return
+    mine, theirs = _origin_of(BASE), _origin_of(target)
+    if not mine or not theirs:
+        err(f"无法比较远端：本仓库 origin={mine!r}，注册副本 origin={theirs!r}")
+        return
+
+    def _norm(u: str) -> str:
+        u = u.strip().rstrip("/")
+        if u.endswith(".git"):
+            u = u[:-4]
+        # git@host:a/b 与 https://host/a/b 视作同一个仓库
+        return re.sub(r"^git@([^:]+):", r"https://\1/", u).lower()
+
+    if _norm(mine) == _norm(theirs):
+        ok(f"注册副本 v{said} 指向同源仓库的另一份克隆（{target}）")
+    else:
+        err(f"注册副本指向 {target}，其远端是 {theirs}——与本仓库 {mine} 不是同一个项目（L10a 的形状）")
+    return
+
+
+def _register_target(text: str) -> pathlib.Path | None:
+    """从 SKILL.md 正文里读出它声明的仓库路径。
+
+    ⚠️ 第一版用 `(/[^\\s`）)]+)` 抓第一个斜杠开头的串，结果抓到的是
+    `~/.codebuddy` 里的 `/code`（半截路径），后续判「那里没有 .git」——
+    **报了一个完全不相干的错**。抓路径必须**先确认它是个路径**：
+
+      ① 只认反引号里的内容（SKILL.md 的路径都写在反引号里）；
+      ② 必须是 `/workspace`、`/root`、`/home`、`/tmp`、`/opt`、`/srv` 开头
+         （真实仓库只会落在这几处；URL 里的 `/code` 不在此列）；
+      ③ 取**出现次数最多**的那个（正文里反复引用的就是真源）。
+
+    一个都找不到就返回 None，让调用方报「读不出来」，**不猜**。
+    """
+    import collections
+    import re
+
+    cand = collections.Counter()
+    for m in re.finditer(r"`([^`\n]+)`", text):
+        s = m.group(1).strip()
+        # 只保留「看起来是绝对路径」的：以上述根开头，且不含空格
+        mm = re.match(r"^(/(?:workspace|root|home|tmp|opt|srv)/[^\s]*)", s)
+        if mm:
+            cand[mm.group(1).rstrip("/")] += 1
+    if not cand:
+        return None
+    # 取前两段作为仓库目录（`/workspace/指数投资分析技能/reports/` → `/workspace/指数投资分析技能`）
+    best = cand.most_common(1)[0][0]
+    parts = pathlib.Path(best).parts
+    if len(parts) >= 3:
+        best = str(pathlib.Path(*parts[:3]))
+    return pathlib.Path(best)
+
+
+def _origin_of(repo: pathlib.Path) -> str | None:
+    """取某个 git 仓库的 origin URL；读不到返回 None（不猜）。"""
+    import subprocess
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "config", "--get", "remote.origin.url"],
+                           capture_output=True, text=True, timeout=15)
+        return r.stdout.strip() or None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def main():

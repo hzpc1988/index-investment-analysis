@@ -560,6 +560,40 @@ def test_duplicate_remote_name_is_a_failure_not_a_detail():
     assert ok2, "无副本的干净目录被判成失败——检查器本身坏了"
 
 
+def test_register_check_compares_origin_not_path():
+    """注册副本的判据是「同源」，不是「同一个路径」（v60）。
+
+    起因：在 /tmp 下的另一份克隆里跑 selfcheck，报
+    「注册副本没有指向 /tmp/_verify60——技能读的不是这份代码」。
+    **这句话是错的**：注册副本指向 /workspace 那份，两者是同一仓库的不同克隆，
+    谁指着谁都不是 L10a。L10a 的实质是「两份**不同**的代码」。
+
+    这条测试钉三件事：
+      ① 判据里有 origin 比较（不是只比路径字符串）；
+      ② 路径解析只认真实根（/workspace /root /home /tmp /opt /srv），
+         不许把 URL 里的 `/code` 抓成路径——那会报一个完全不相干的错；
+      ③ 解析不出来时返回 None（不猜）。
+    """
+    import importlib.util
+
+    root = pathlib.Path(__file__).resolve().parent.parent
+    src = (root / "selfcheck.py").read_text(encoding="utf-8")
+    assert "remote.origin.url" in src, "注册副本判据没有比较 origin，只比了路径"
+    assert "同源仓库的另一份克隆" in src, "缺少「同源克隆」这一合法情形的措辞"
+
+    spec = importlib.util.spec_from_file_location("sc_t", root / "selfcheck.py")
+    sc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sc)
+
+    # ② 真实根才算路径；URL 里片段不算
+    got = sc._register_target("见 https://x.com/code 与 `/workspace/指数投资分析技能/reports/`")
+    assert got == pathlib.Path("/workspace/指数投资分析技能"), f"路径解析错：{got}"
+
+    # ③ 解析不出来 → None，不许瞎猜一个
+    assert sc._register_target("没有任何反引号路径") is None
+    assert sc._register_target("`/code`") is None, "半截路径 /code 不该被当成仓库目录"
+
+
 # ---------------------------------------------------------------- runner
 
 #: 显式白名单。**不要改成 `globals()` 扫描**——`test_stats.py` 的注释里
@@ -583,6 +617,7 @@ _TEST_NAMES = (
     "test_sync_never_claims_latest_when_unverified",
     "test_task_state_invalid_is_explained_not_misread",
     "test_duplicate_remote_name_is_a_failure_not_a_detail",
+    "test_register_check_compares_origin_not_path",
 )
 
 
