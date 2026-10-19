@@ -1,5 +1,21 @@
 ## v38 —— 财务报表类型按「指数」取，不再按「市场」一刀切
 
+## v58 · 2026-10-19
+
+v58 自检闸门扩到两套测试、回测SVG按像素抽样、install.py 按 remote 认仓库
+
+改动文件：
+- `VERSION`
+- `install.py`
+- `manifest.json`
+- `report_backtest.py`
+- `selfcheck.py`
+- `stats/test_backtest.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v55 · 2026-10-19
 
 补 L9：新终端一条命令就绪（setup.sh），修掉「任何终端」那句假话

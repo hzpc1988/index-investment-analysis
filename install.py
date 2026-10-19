@@ -64,7 +64,76 @@ def run(cmd: list[str], cwd: pathlib.Path | None = None, timeout: int = 600):
 
 
 # ---------------------------------------------------------------- ① 仓库
+def _ver(p: pathlib.Path) -> int:
+    """读某个仓库副本的 VERSION。读不到当作 0（比任何真版本都旧）。"""
+    try:
+        return int((p / "VERSION").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def _find_local_copy() -> pathlib.Path | None:
+    """在本机找有没有**已经存在**的同一仓库，且比默认位置新。
+
+    为什么需要这一步（v56 补，踩过）：
+    我在这台机器上改代码、跑测试、出报告，全都在 `/workspace/指数投资分析技能`；
+    而 `install.py` 一声不响地克隆到了 `~/index-investment-analysis`（**远端 v55**），
+    再把注册副本指过去。结果就是——**我改的那份，永远不是技能读的那份**。
+
+    这和用户 2026-10-19 撞上的事故是同一个形状：改的是 A，读的是 B，没人报错。
+    当时是「旧技能自带 token.txt」；这次是我自己的安装脚本。
+    所以必须让它先认本机的副本，而不是闭着眼往远端克隆一份更旧的。
+
+    只认「有 .git 且 VERSION 更高」的目录；同名但不是 git 仓库的不管，
+    免得把人家的普通文件夹当成仓库。
+    """
+    def is_this_repo(p: pathlib.Path) -> bool:
+        """判断一个目录是不是**本仓库**。
+
+        不能只看目录名——我这台机器上的副本叫「指数投资分析技能」（中文名），
+        与仓库名 `index-investment-analysis` 完全不同。
+        第一版按名字找，结果在 /workspace 里一个都没命中，
+        于是又去克隆了一份 v55 并注册了它。**按名字认人，是这次错的第二遍。**
+        可靠的判据只有 remote 指向哪里。
+        """
+        if not (p / ".git").is_dir():
+            return False
+        rc, out = run(["git", "-C", str(p), "remote", "-v"], timeout=30)
+        return rc == 0 and REPO in out
+
+    cands: list[pathlib.Path] = []
+    if _ver(DEST) > 0 and (DEST / ".git").is_dir():
+        # 默认位置已有副本——但**不盲信它**。它可能正是上次安装时克隆的旧版本，
+        # 而本机别处有一份更新的（就是这种情况：/root 是 v55，/workspace 是 v57）。
+        # 判据只有一条：谁的 VERSION 大用谁。版本相同则用默认位置（稳定优先）。
+        cands.append(DEST)
+    for base in (pathlib.Path("/workspace"), pathlib.Path.cwd().parent,
+                 pathlib.Path.home()):
+        try:
+            for p in base.iterdir():
+                if p.is_dir() and is_this_repo(p):
+                    cands.append(p)
+        except OSError:
+            continue
+    if not cands:
+        return None
+    best = max(cands, key=_ver)
+    if _ver(best) <= 0:
+        return None
+    if best != DEST:
+        return best
+    return None                        # 默认位置就是最新，走正常 pull 逻辑
+
+
 def step_repo() -> pathlib.Path:
+    local = _find_local_copy()
+    if local is not None:
+        # 不复制、不搬动——直接就用它。复制一份出来就是制造第二个真源。
+        globals()["DEST"] = local
+        say(f"① 仓库  {local}")
+        say(f"  ✓ 复用本机已有的副本（v{_ver(local)}），没有另克隆一份")
+        say("     为什么：另克隆一份就等于有两个真源，改 A 读 B 谁也不会报错")
+        return local
     say(f"① 仓库  {DEST}")
     if (DEST / ".git").is_dir():
         rc, out = run(["git", "-C", str(DEST), "pull", "--rebase", "--autostash"], timeout=300)

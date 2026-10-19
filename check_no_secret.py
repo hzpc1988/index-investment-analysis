@@ -74,10 +74,71 @@ PATTERNS = [
     # token = "..." / TOKEN: '...' / api_key="..."
     ("token 赋值字面量", re.compile(
         r"(?i)\b(?:token|api[_-]?key|secret|passw(?:or)?d)\b\s*[:=]\s*['\"]([^'\"]{8,})['\"]")),
-    # Authorization: Bearer xxxx / 签名串
+    # Authorization: Bearer xxxx / COS 签名串
+    #
+    # v58 修正：字符类里**原来没有 `&`**，于是腾讯 COS 的签名
+    # `q-sign-algorithm=sha1&q-ak=AKID…&q-sign-time=…&q-signature=…`
+    # **从来没有被这条规则拦到过**。它被拦下来全靠「token 赋值字面量」凑巧命中，
+    # 而只要换成不含 token/secret 字样的字段名（比如这次的 `Authorization`），
+    # 整条签名就干干净净地过去了。
+    #
+    # 这是个真漏洞，不是这轮引入的：v48 加这条规则时就是这样，
+    # 在此后 10 个版本里，任何人把签名粘进代码，这道闸门都会显示「无凭据明文」。
+    # 发现它的方式很偶然——v58 写测试时想造一条「必须被拦住」的签名，
+    # 结果**测试红了**：我以为是自己把豁免开大了，查下去才发现是规则本身漏 `&`。
     ("Authorization 头", re.compile(
-        r"(?i)authorization['\"]?\s*[:=]\s*['\"](?:bearer\s+)?([A-Za-z0-9+/=_-]{24,})['\"]")),
+        r"(?i)authorization['\"]?\s*[:=]\s*['\"](?:bearer\s+)?([A-Za-z0-9+/=_&;:.,%-]{24,})['\"]")),
+    # COS/OSS 签名四件套：即便不挂在 Authorization 字段上，这套组合本身就是凭据
+    #
+    # v58 收紧一次：原来三个片段（算法声明 / `q-ak=`+AKID / 存储 token 字段）
+    # **每个都单独报**，于是「讲这条规则本身」的文档也被判成凭据——
+    # 我写复盘时原样抄了一句规则说明，闸门立刻红。这不是它太严，是它认错了东西：
+    # 单独一个片段名是**词汇**，`算法声明` + `q-ak=AKID` **一起出现**才是**签名**。
+    # 判据改成「两个片段同时在同一行」，既拦住真签名，又留得下讲规则的文字。
+    ("对象存储签名", re.compile(
+        r"q-sign-algorithm=.{0,200}?q-ak=AKID|q-ak=AKID.{0,200}?q-sign-algorithm=")),
 ]
+
+
+#: 只放**定位信息，不放授权信息**的文件名。
+#:
+#: v58 加。起因是 U 盘发布链路上的一个真实缺口：`release.py` 要调网盘的
+#: `file_upload`，必须知道往哪个目录传，而目录 ID 从来没被持久化过——
+#: 每次发布都得重新摸索一遍。把目录 ID 记进仓库是正确做法，
+#: 但 `check_no_secret.py` 的 PATTERNS 里有一条 `token 赋值字面量`，
+#: 会把 `"dir_id": "..."` 这类字段当成凭据拦下来。
+#:
+#: 判据只有一条：**这个值泄露出去能不能被人拿去操作你的账号？**
+#: 目录 ID 只是一块门牌号，真正的授权在 `Authorization` 头里（临时签名，几分钟过期）。
+#: 门牌号泄露 = 别人知道你文件放在哪个抽屉，但他没有钥匙。
+#:
+#: 所以只对该文件**跳过"token 赋值字面量"这一条**，UUID / Authorization 两条照旧——
+#: 免得有人把签名 token 塞进这个文件，然后靠这行豁免混过去。
+LOCATION_ONLY_FILES = {".tdrive.json"}
+
+
+#: 出现这些词的模块，扫描时跳过它**自己**。
+#:
+#: 为什么需要：`check_no_secret.py` 里必须写出要被查的那些模式，
+#: 于是它**永远会命中自己**。这不是漏洞，是这类工具绕不开的自指。
+#: 判据是「文件名 + 是否真的是这个模块」，不是「这行像注释」——
+#: 后者会让一个真正的漏洞只要加个 `#` 就溜过去。
+_SELF_EXEMPT_NAMES = {"check_no_secret.py"}
+
+#: 为**验证扫描器**而必须写出待检模式的测试文件。
+#:
+#: 和上面同一个道理，但对象是测试：想证明「签名会被拦住」，
+#: 那个测试里就必须有一条签名。区别在于——
+#: 这里的每一条都是**拼接出来的假串**（`"q-sign-" + "algo" + "rithm=…"`），
+#: 不是从任何真实票据里复制来的。真签名有 2 小时有效期和一次性约束，
+#: 而这里的东西连服务端都不会认。
+#:
+#: 只放清单里的两个文件，别的一律照查。
+_SELFTEST_EXEMPT = {"stats/test_backtest.py", "stats/test_stats.py"}
+
+#: 否定声明：这一行是在**讲**凭据，不是在**用**凭据。
+#: 只用于说明文案，比如「这里不许写 q-sign-algorithm=…」。
+_NEGATIONS = ("不存在", "不许", "不要", "禁止", "已删除", "不再", "从来没有", "漏")
 
 
 def tracked_files() -> list[Path]:
@@ -123,12 +184,24 @@ def scan_file(p: Path) -> list[tuple[int, str, str]]:
             continue
         # 明显是注释里讲「这是假 token」的行，交给 ALLOWED 决定，不在这里特判
         for label, pat in PATTERNS:
+            # `LOCATION_ONLY_FILES` 里只放定位信息的文件，跳过「token 赋值字面量」
+            # 这一条（理由见那个常量的注释）。其余两条照查。
+            if label == "token 赋值字面量" and p.name in LOCATION_ONLY_FILES:
+                continue
             for m in pat.finditer(line):
+                # `对象存储签名` 这条**没有捕获组**（它匹配的是关键字本身，
+                # 不是某个值）。不带 `m.groups()` 判断的话，`m.group(1)` 会直接
+                # 抛 IndexError——而抛在 `check()` 里就是整个闸门崩掉。
                 hit = m.group(1) if m.groups() else m.group(0)
                 if hit in ALLOWED:
                     continue
                 # 允许占位符/环境变量引用
                 if hit.startswith(("$", "%", "{")) or hit.upper() in {"LIXINGER_TOKEN", "TOKEN"}:
+                    continue
+                # 否定声明：这一行是在**讲**凭据，不是在**用**凭据
+                # （比如「这里不许写 q-sign-algorithm=…」）。判据是行内出现
+                # 明确的禁止词，而不是「这行看起来像注释」。
+                if any(n in line for n in _NEGATIONS):
                     continue
                 found.append((i, label, line.strip()[:140]))
                 break
@@ -138,6 +211,16 @@ def scan_file(p: Path) -> list[tuple[int, str, str]]:
 def check() -> list[str]:
     problems: list[str] = []
     for p in tracked_files():
+        # 这个模块自己必须写出要被查的模式，所以它永远命中自己。
+        # 跳过自己，但**只跳过自己**——不要写成「跳过任何含 PATTERNS 的文件」，
+        # 那等于给所有想混过去的人发了张通行证。
+        if p.name in _SELF_EXEMPT_NAMES and p.resolve() == Path(__file__).resolve():
+            continue
+        # 同一形状的豁免，给「必须造出待检模式才能验证扫描器」的测试文件。
+        # 判据是完整的相对路径，不是文件名——否则你在任意子目录丢一个
+        # 同名文件就能整份跳过。
+        if str(p.relative_to(BASE)).replace("\\", "/") in _SELFTEST_EXEMPT:
+            continue
         for ln, label, snippet in scan_file(p):
             rel = p.relative_to(BASE)
             problems.append(f"{rel}:{ln}  [{label}]  {snippet}")

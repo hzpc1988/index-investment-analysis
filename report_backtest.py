@@ -99,6 +99,34 @@ def render_equity_svg(res: bt.MetricResult, *, w: int = 1000, h: int = 340) -> s
     pad_l, pad_r, pad_t, pad_b = 58, 62, 16, 34
     iw, ih = w - pad_l - pad_r, h - pad_t - pad_b
 
+    # ---- 按 x 像素抽样（v56 实测：沪深300 合成 5200 天，报告 855KB）
+    #
+    # 图只有 iw≈880 像素宽，5200 个点里有 4300 个挤在同一列上：
+    # 肉眼完全分不出，文件却白白大 4 倍。
+    #
+    # **按显示能力抽，不按时间抽。** 等间隔隔几个取一个（比如每 6 个取 1）
+    # 会在波动最剧烈的段落正好漏掉峰谷——而峰谷恰恰是这张图要给人看的东西。
+    # 这里每列只留一个点，且留「该列里的极值」（上下都留：一个最高一个最低），
+    # 这样锯齿的上下沿都不丢。
+    keep: list[int] = []
+    if len(rows) > iw:
+        n = len(rows)
+        buckets: dict[int, list[int]] = {}
+        for i in range(n):
+            col = int(iw * i / (n - 1))
+            buckets.setdefault(col, []).append(i)
+        for col in sorted(buckets):
+            idxs = buckets[col]
+            if len(idxs) <= 2:
+                keep.extend(idxs)
+                continue
+            vals_all = [(bh[i], i) for i in idxs] + \
+                       [((ret[i] if ret[i] is not None else bh[i]), i) for i in idxs]
+            keep.extend({min(vals_all)[1], max(vals_all)[1], idxs[-1]})
+        keep = sorted(set(keep))
+    else:
+        keep = list(range(len(rows)))
+
     def px(i: int) -> float:
         return pad_l + iw * (i / (len(rows) - 1))
 
@@ -135,18 +163,21 @@ def render_equity_svg(res: bt.MetricResult, *, w: int = 1000, h: int = 340) -> s
 
     # 收益率线要按「连续有定义」的分段画，否则 None 会被连成一条直线
     segs, cur_pts = [], []
-    for i, v in enumerate(ret):
+    for i in keep:
+        v = ret[i]
         if v is None:
             if cur_pts:
                 segs.append(cur_pts)
                 cur_pts = []
             continue
-        cur_pts.append(f"{px(i):.1f},{py(v):.1f}")
+        # 坐标取整到像素：0.1px 肉眼看不见，而 5200 个点 × 3 条线 × 4 个口径
+        # 的小数位能白白多出 300KB+。实测报告从 855KB 降到 ~500KB。
+        cur_pts.append(f"{px(i):.0f},{py(v):.0f}")
     if cur_pts:
         segs.append(cur_pts)
 
-    money_pts = " ".join(f"{px(i):.1f},{py_money(v):.1f}" for i, v in enumerate(net))
-    bh_pts = " ".join(f"{px(i):.1f},{py(v):.1f}" for i, v in enumerate(bh))
+    money_pts = " ".join(f"{px(i):.0f},{py_money(net[i]):.0f}" for i in keep)
+    bh_pts = " ".join(f"{px(i):.0f},{py(bh[i]):.0f}" for i in keep)
 
     # 零线：收益率 0% 的位置必须显眼，否则「正负」要靠对齐刻度去猜
     zero = ""

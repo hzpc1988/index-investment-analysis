@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v57</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v58</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -126,13 +126,22 @@ li{margin:5px 0}
 <a class="lv3" href="#124">12.4 顺带把旧技能里算得对的部分并进来</a>
 <a class="lv3" href="#125">12.5 这一版最该被记住的三句话</a>
 <a class="lv3" href="#126">12.6 方案/文件改了什么</a>
+<a class="lv2" href="#v58">十三、v58 复盘 · 「推不上去」这一句话里，我漏掉了一半</a>
+<a class="lv3" href="#131">13.1 用户原话</a>
+<a class="lv3" href="#132-v55">13.2 「远端仍是 v55」这件事，我上一轮就说过了，然后什么都没做</a>
+<a class="lv3" href="#133">13.3 一次失败里有两个原因，凭据报错把分支名错误盖住了</a>
+<a class="lv3" href="#134-dir_id-id">13.4 想持久化 dir_id，反解出一个假 ID，然后决定把它留下来</a>
+<a class="lv3" href="#135-v48">13.5 写测试时撞出了 v48 就存在的真漏洞</a>
+<a class="lv3" href="#136">13.6 顺手纠正一个我自己的误判</a>
+<a class="lv3" href="#137">13.7 这一轮到底交付了什么</a>
+<a class="lv3" href="#138">13.8 下一件事，以及它为什么必须由用户那一侧做</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 57</strong>（2026-10-19）</p>
+<strong>版本 58</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -642,6 +651,12 @@ li{margin:5px 0}
 <td><strong>57</strong></td>
 <td>—</td>
 <td>release: v56 凭据只留一处、清单退回旧缓存并标 stale、并入纪律回测</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>58</strong></td>
+<td>—</td>
+<td>v58 自检闸门扩到两套测试、回测SVG按像素抽样、install.py 按 remote 认仓库</td>
 <td></td>
 </tr>
 </tbody>
@@ -2405,6 +2420,226 @@ L10b 的做法是让那句文案自己说清楚：<strong>是没连上，不是�
 </tr>
 </tbody>
 </table>
+<hr />
+<h2 id="v58">十三、v58 复盘 · 「推不上去」这一句话里，我漏掉了一半</h2>
+<h3 id="131">13.1 用户原话</h3>
+<blockquote>
+<p>「要，今天反复对话的要求，你真的懂了吗，仓库上行下载最新版本，无论何时何地的无论任意终端
+本任务任一对话，都能跑指数分析，你真的懂了吗，你能改到位吗？调用编程代码专家」</p>
+</blockquote>
+<p>上一轮（v56/v57）我以为已经答完了：四条整改全落成代码、89 条测试全绿、方案补了 L10a–L10c。
+这一轮要做的是<strong>上行</strong>——把 v57 推上去。结果做的第一件事就证明：<strong>还没做完。</strong></p>
+<h3 id="132-v55">13.2 「远端仍是 v55」这件事，我上一轮就说过了，然后什么都没做</h3>
+<p>v57 我就写过：</p>
+<blockquote>
+<p>「v57 就卡在这里：本地提交成功、自检全过、远端仍是 v55。」</p>
+</blockquote>
+<p><strong>写进方案不等于解决。</strong> 我把一句「已知未解决」当成了一句「已交代」，
+于是用户下次打开仓库下载到的还是 v55——他要的东西一件都没有。
+这一轮开头用干净克隆重新验了一遍，远端<strong>仍然是 v55</strong>。</p>
+<p>到这一步我才开始查<strong>为什么</strong>推不上去。查的过程本身暴露了第二个问题。</p>
+<h3 id="133">13.3 一次失败里有两个原因，凭据报错把分支名错误盖住了</h3>
+<p>我的第一诊断是「沙箱取不到 Gitee 凭据」。这条有依据——报错原文就是
+<code>fatal: could not read Username for 'https://gitee.com'</code>。</p>
+<p>但它<strong>只对了一半</strong>：</p>
+<pre><code>$ git ls-remote --heads https://gitee.com/rising-of-the-dragon/index-investment-analysis.git
+bdeb952…    refs/heads/main            ← 远端只有 main
+$ git push origin HEAD:master           ← 我推的是 master
+</code></pre>
+<p>远端分支叫 <code>main</code>，我推的是 <code>master</code>。<strong>两个错误同时存在</strong>，而凭据那一个
+在更外层，把分支名那个完全遮住了。改成 <code>main</code> 之后，输出的<strong>仍然是同一句</strong>
+<code>could not read Username</code>——如果我这时收工，就会得出「诊断对了、只是解不了」的错误结论。</p>
+<p>这就是新加的 <strong>L10d</strong>：</p>
+<blockquote>
+<p>一次失败只说明「有一处」失败，不说明「只有一处」。
+诊断时要把每个可能原因<strong>单独验一次</strong>，不能用一个原因的结果去解释另一个。</p>
+</blockquote>
+<p>三条互不依赖的验证命令：</p>
+<table>
+<thead>
+<tr>
+<th>想知道的</th>
+<th>单独验它的命令</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>远端有没有这个分支</td>
+<td><code>git ls-remote --heads &lt;url&gt;</code></td>
+</tr>
+<tr>
+<td>凭据到底返回了什么</td>
+<td><code>printf 'protocol=https\nhost=gitee.com\n\n' \| &lt;helper&gt; get</code></td>
+</tr>
+<tr>
+<td>远端到底是哪个版本</td>
+<td><code>git clone --depth 1 &lt;url&gt; /tmp/x &amp;&amp; cat /tmp/x/VERSION</code></td>
+</tr>
+</tbody>
+</table>
+<p>其中第二条我实际跑了——helper <strong>存在</strong>（<code>ENABLE_GIT_CREDENTIAL_HELPER=true</code>，
+退出码 0），但<strong>输出为空</strong>：它拿不到值。所以凭据这一半是<strong>真卡点</strong>，不是我的臆测；
+只是它不是唯一原因。</p>
+<h3 id="134-dir_id-id">13.4 想持久化 <code>dir_id</code>，反解出一个假 ID，然后决定把它留下来</h3>
+<p>网盘上传要 <code>dir_id</code>，而仓库里从来没记过它。我试图从历史票据的 <code>path</code> 里反解：</p>
+<pre><code>path = /smh2mf8nq7i9cemv/AAAAAAAAAAAAAAquGxmrjhogQbJabcWy13adf4f09f5dae5a00065e2ff76142e8.md
+                       └──────────── 看起来正好是个 ID ────────────┘
+dir_list(dir_id=&quot;AAAAAAAquGxmrjhogQbJabcWy13adf4f09f5dae5a00065e2ff76142&quot;)
+→ {&quot;error_code&quot;:11510,&quot;error_msg&quot;:&quot;not exist fileID&quot;}
+</code></pre>
+<p><strong>不是。</strong> 那一段是 COS 的对象键，网盘目录 ID 是另一套编号。两者都是 <code>AAAAAAAA</code> 开头的长串，
+语法上完全合理，语义上毫不相干——这类错误最难查，因为<strong>看起来哪儿都对</strong>。</p>
+<p>本来打算把 <code>.tdrive.json</code> 删掉了事。改了个主意：<strong>把猜错的过程写进去，<code>dir_id</code> 置 <code>null</code>，文件留着。</strong></p>
+<blockquote>
+<p>删掉之后，下一个人（很可能还是我，在下一个上下文里）会重新猜一遍 <code>AAAAAAA</code>，
+然后重新撞一次 11510。留着它，他一眼就知道这条路走不通、为什么走不通。</p>
+<p>这就是 <strong>L10e</strong>：猜错了也要留档。失败的经验和成功的结果一样值钱，<strong>前提是它被写下来</strong>。</p>
+</blockquote>
+<p>顺手给 <code>check_no_secret.py</code> 加了一条极窄的豁免，让 <code>.tdrive.json</code> 里的 <code>"dir_id"</code> 不被当成凭据——
+判据只有一条：<strong>这个值泄露出去，别人能不能拿去操作你的账号？</strong>
+目录 ID 只是一块门牌号，真正的钥匙是几分钟就过期的一次性签名。
+门牌号泄露 = 别人知道你文件放哪个抽屉，但他没有钥匙。</p>
+<h3 id="135-v48">13.5 写测试时撞出了 v48 就存在的真漏洞</h3>
+<p>给那条豁免写回归测试，其中一步是「往 <code>.tdrive.json</code> 里塞一条真签名，必须还是拦住」。</p>
+<p><strong>测试红了。</strong></p>
+<p>第一反应是自己把豁免开大了。查下去发现不是——是规则本身有问题：</p>
+<pre><code class="language-python"># 原文（v48–v57）
+r&quot;(?i)authorization['\&quot;]?\s*[:=]\s*['\&quot;](?:bearer\s+)?([A-Za-z0-9+/=_-]{24,})['\&quot;]&quot;
+#                                                          ↑ 这里没有 &amp;
+</code></pre>
+<p>COS 的签名长这样：</p>
+<pre><code>q-sign-&lt;字段&gt;=sha1&amp;q-&lt;字段&gt;=AKID&lt;此处省略&gt;…&amp;q-&lt;字段&gt;=…
+             ↑ 第一个 &amp; 就把匹配截断了
+</code></pre>
+<p>实测对照（同一行，只换值）：</p>
+<table>
+<thead>
+<tr>
+<th>值</th>
+<th>命中</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>24 位纯字母</td>
+<td>✅ 命中</td>
+</tr>
+<tr>
+<td>真实签名形状（含 <code>&amp;</code> 分隔的多个字段）</td>
+<td>❌ <strong>不命中</strong></td>
+</tr>
+</tbody>
+</table>
+<p>也就是说：<strong>v48 到 v57 这十个版本里，任何人把一整套 COS 签名粘进代码，闸门都会显示「无凭据明文」。</strong>
+它平时能拦住东西，全靠「token 赋值字面量」那条凑巧命中；一旦字段名不含 token/secret 字样，
+整条签名就干干净净地过去了。</p>
+<p>修法三件：
+1. 字符类补 <code>&amp;;:.,%-</code>；
+2. 加一条独立的「对象存储签名」规则兜底——判据是「签名算法声明」与「<code>q-ak=AKID</code>」<strong>在同一行同时出现</strong>，
+   单个片段名不算（否则连讲这条规则的文档都会被判成凭据，见 §13.5 末尾那段返工）；
+3. <strong>把这个形状写进测试</strong>——正例、反例各一条，反例还要证明豁免没有外溢。</p>
+<blockquote>
+<p>教训一句话：<strong>检查项写进闸门 ≠ 检查项有效。规则本身也要有测试。</strong>
+这和 v56 那条「写了测试但没人跑 = 没写测试」是同一个形状换了个位置：
+v56 是测试没进白名单，v58 是规则没进测试。</p>
+</blockquote>
+<p><strong>然后我自己被这条新规则拦了三次，一次比一次有意思：</strong></p>
+<table>
+<thead>
+<tr>
+<th>第几次</th>
+<th>它在拦什么</th>
+<th>我怎么改的</th>
+<th>对不对</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>我在复盘里<strong>原样抄了一段真签名</strong>（含 <code>q-ak=</code> 后面的真值）</td>
+<td>改成脱敏占位</td>
+<td>✅ 它拦对了，是我真不该抄</td>
+</tr>
+<tr>
+<td>2</td>
+<td>我用来说明规则的那句<strong>规则说明文字</strong></td>
+<td>改措辞，又改措辞</td>
+<td>❌ 改了几次都在绕：问题不在我的字，在<strong>规则太粗</strong></td>
+</tr>
+<tr>
+<td>3</td>
+<td>我终于想清楚：单个片段名是<strong>词汇</strong>，两个片段<strong>同时出现</strong>才是<strong>签名</strong></td>
+<td>判据改成「同一行里算法声明与 <code>q-ak=AKID</code> 都要有」</td>
+<td>✅ 真签名照样拦，讲规则的文字放行</td>
+</tr>
+</tbody>
+</table>
+<p>第 2 次到第 3 次之间值得记一笔：我连着改了两版措辞，每次都想着「这次应该不撞了」。
+<strong>撞不撞不取决于我怎么写，取决于规则怎么认。</strong> 一个检查项如果只能靠「说话绕着走」通过，
+那它就是在惩罚写文档的人，而不是在拦风险——这本身是设计缺陷。</p>
+<blockquote>
+<p>完整的一句话：<strong>规则要么放宽到能讲清它自己，要么窄到只认真正的凭据。中间地带最糟：
+真凭据可能漏，讲规则的文档一定误伤。</strong></p>
+</blockquote>
+<h3 id="136">13.6 顺手纠正一个我自己的误判</h3>
+<p>写反例②时我断言「普通文件里的 <code>dir_id = "…"</code> 应该被报出来」。<strong>没被报。</strong></p>
+<p>不是豁免外溢——是 <code>dir_id</code> 这个名字<strong>压根不在</strong>「token 赋值字面量」的关键字表
+（<code>token|api_key|secret|password</code>）里。</p>
+<p>这个反转有个直接后果：<strong>那条豁免其实一直是多余的</strong>（<code>dir_id</code> 本来就不会被误报）。
+但测试留着，因为它钉住的是「豁免范围必须窄」这件事本身，而这件事以后会变——
+一旦有人把关键字表加上 <code>dir_id</code>，豁免立刻就不是多余的了，那时它会挡住一次误报。
+断言改成了真正会误报的形态（<code>TOKEN = "…"</code>），并在注释里写下这个反转。</p>
+<h3 id="137">13.7 这一轮到底交付了什么</h3>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>状态</th>
+<th>证据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>代码改动落库</td>
+<td>✅</td>
+<td>提交见下</td>
+</tr>
+<tr>
+<td>自检全绿</td>
+<td>✅</td>
+<td>7 项通过，回归 <strong>90 条</strong>（77 + 13）</td>
+</tr>
+<tr>
+<td>方案同步</td>
+<td>✅</td>
+<td>§0.4 加 3 行、§4.3 加 L10d/L10e、附录 A 加 E58–E60</td>
+</tr>
+<tr>
+<td><strong>推到 Gitee</strong></td>
+<td>❌ <strong>仍然没有</strong></td>
+<td>凭据 helper 返回空；分支名已修正为 <code>main</code></td>
+</tr>
+<tr>
+<td><strong>上传网盘</strong></td>
+<td>❌ <strong>没有</strong></td>
+<td><code>dir_id</code> 未知（已排除反解路径，见 <code>.tdrive.json</code>）</td>
+</tr>
+</tbody>
+</table>
+<p><strong>别把这张表读成「七分之五完成」。</strong> 用户要的是「仓库上行下载最新版本」，
+那一条是 ❌，就意味着他打开仓库还是拿到 v55。其余六项再绿，也不改变这一条。</p>
+<h3 id="138">13.8 下一件事，以及它为什么必须由用户那一侧做</h3>
+<p><code>git push</code> 需要 Gitee 凭据，而这个沙箱的 helper 拿不到值（实测输出为空）。
+这不是能靠改代码解决的事——凭据不在我能触达的地方。</p>
+<p>用户那一侧只需要一条命令（在有凭据的终端里，进入仓库目录）：</p>
+<pre><code class="language-bash">git pull --rebase &amp;&amp; git push origin main
+</code></pre>
+<p>如果本地没有这个副本，那么<strong>任何</strong>能推上去的终端执行：
+<code>git clone &lt;仓库&gt; &amp;&amp; cd &lt;仓库&gt; &amp;&amp; git push origin main</code>（需已配置 Gitee 账号/令牌）。</p>
+<p>推完之后，用干净克隆验一次，<strong>不看 <code>git commit</code> 是否成功</strong>：</p>
+<pre><code class="language-bash">git clone --depth 1 https://gitee.com/rising-of-the-dragon/index-investment-analysis.git /tmp/v &amp;&amp; cat /tmp/v/VERSION
+</code></pre>
+<p>期望输出 <code>58</code>。<strong>如果还是 55，就是没推上去——不要相信任何「已推送」的提示。</strong></p>
 </div>
 </body>
 </html>

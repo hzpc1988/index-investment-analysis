@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v57</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v58</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -91,7 +91,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 57</strong>（2026-10-19）</p>
+<p><strong>版本 58</strong>（2026-10-19）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -280,6 +280,10 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 <td>✅ <strong>真</strong>（v48 起）：<code>check_no_secret.py</code> 接进 commit 与 release 两道闸门。<strong>v18–v47 期间是假</strong>——那时已经漏了 30 个版本</td>
 </tr>
 <tr>
+<td><strong>"凭据扫描的规则本身是对的"</strong></td>
+<td>❌ <strong>v58 之前是假</strong>：「Authorization 头」那条正则的字符类漏了 <code>&amp;</code>，因此<strong>整套 COS 签名从来没被它拦住过</strong>，全靠另一条凑巧命中。v58 补字符 + 加独立「对象存储签名」规则 + 拿真签名形状写测试（§4.3 E60）。<strong>教训：检查项写进闸门 ≠ 检查项有效；规则本身也要有测试</strong></td>
+</tr>
+<tr>
 <td><strong>"发出去的文档就是本地的这一份"</strong></td>
 <td>✅ <strong>真</strong>（v50 起）：<code>verify_remote.py</code> 以 <code>dir_list</code> 为准逐条比字节数。<strong>v49 期间是假</strong>——网盘留着 76447 字节的旧对象，而终端全程显示成功（§4.3 L6）</td>
 </tr>
@@ -326,6 +330,14 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 <tr>
 <td><strong>"代码改完就自动进了公开仓库"</strong></td>
 <td>❌ <strong>假</strong>：<code>git push</code> 依赖 Gitee 凭据，<strong>沙箱/无人值守环境里取不到凭据就推不上去</strong>（实测 <code>could not read Username for 'https://gitee.com'</code>）。v57 就卡在这里：本地提交成功、自检全过、远端仍是 v55。<strong>这一条必须每次用干净克隆验回来</strong>（<code>git clone</code> 后看 <code>VERSION</code>），不能看 <code>git commit</code> 有没有成功</td>
+</tr>
+<tr>
+<td><strong>"推不上去一定是因为没凭据"</strong></td>
+<td>❌ <strong>假</strong>：v57 我第一次诊断就归因错了——推的是 <code>HEAD:master</code>，而远端分支叫 <code>main</code>。凭据报错把分支名错误<strong>盖住了</strong>，两个原因叠成一条 <code>could not read Username</code>。教训：<strong>一次失败只说明有一处失败，不说明只有一处</strong>。分开验：先 <code>git ls-remote --heads</code> 看分支名，再看路径；凭据问题最后处理（§4.3 L10d）</td>
+</tr>
+<tr>
+<td><strong>"目录 ID 记进仓库就等于能自动上传"</strong></td>
+<td>❌ <strong>假</strong>：v58 实测，从历史 <code>file_upload</code> 返回的 COS <code>path</code> 里反解出的 <code>AAAAAAA…</code> <strong>不是</strong>网盘目录 ID（<code>dir_list</code> 返回 11510 <code>not exist fileID</code>）。两者长得像、实则不同：一个是对象存储的键，一个是网盘的门牌号。已把反解结论写进 <code>.tdrive.json</code> 并置 <code>dir_id: null</code>——<strong>留一个"猜错了"的记录，比删掉它让下一个人重猜一遍有用</strong>（§4.3 L10e）</td>
 </tr>
 </tbody>
 </table>
@@ -1450,12 +1462,16 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
         │
         ├─ L10b 缓存兜底 ────────── 防「没连上被读成『没这个东西』」
         │
-        └─ L10c 回测口径随数走 ──── 防「模拟收益被当成实盘收益」
+        ├─ L10c 回测口径随数走 ──── 防「模拟收益被当成实盘收益」
+        │
+        ├─ L10d 一次失败不说明一处 ─ 防「凭据报错盖住分支名错误」
+        │
+        └─ L10e 猜错也要留档 ────── 防「同一个人把同一个错猜第二遍」
 </code></pre>
 <blockquote>
 <p>L1–L4 管<strong>可用性</strong>（token 废了也有结果），L5–L6 管<strong>可信性</strong>（发出去的东西真是那一份），
-L7–L8 管<strong>连续性</strong>（废了不用你动手，接着跑），L10a–L10c 管<strong>一致性</strong>（改的地方就是生效的地方，
-空缺的地方会被解释，口径差跟着数字走）。四者不能互相替代。</p>
+L7–L8 管<strong>连续性</strong>（废了不用你动手，接着跑），L10a–L10e 管<strong>一致性</strong>（改的地方就是生效的地方，
+空缺的地方会被解释，口径差跟着数字走，失败原因不被别的失败盖住）。四者不能互相替代。</p>
 </blockquote>
 <h4 id="l0-v52">L0 · 先划清「可达」与「不可达」（v52 新增，这是全节的前提）</h4>
 <p>用户的要求原话是：</p>
@@ -2001,6 +2017,80 @@ test_entry_has_no_second_credential_source</code>）：用 AST 扫「技能会�
 </ul>
 <blockquote>
 <p>一句话：<strong>口径差不是脚注，是数字的一部分。</strong></p>
+</blockquote>
+<h4 id="l10d-v58">L10d · 一次失败只说明"有一处"失败，不说明"只有一处"（v58 补）</h4>
+<p>v57 我说「推不上去是因为沙箱取不到 Gitee 凭据」。这句话<strong>有一半是错的</strong>：</p>
+<pre><code>$ git push origin HEAD:master
+fatal: could not read Username for 'https://gitee.com'
+</code></pre>
+<p>真实情况是<strong>两个</strong>错误叠在一起：</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>错在哪</th>
+<th>怎么发现的</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>推的是 <code>HEAD:master</code>，而远端分支叫 <strong><code>main</code></strong></td>
+<td><code>git ls-remote --heads</code> 一条命令就看出来了</td>
+</tr>
+<tr>
+<td>2</td>
+<td>沙箱里 <code>git-credential-helper</code> 返回空</td>
+<td>手工 <code>printf ... \| git-credential-helper get</code> 得到空输出</td>
+</tr>
+</tbody>
+</table>
+<p>第 1 个错误<strong>被第 2 个错误盖住了</strong>。修掉分支名之后仍然报同一句 <code>could not read Username</code>——
+如果我只看那一刻的报错，会以为自己「诊断对了、只是解不了」。</p>
+<p><strong>这是 L10a 的一个变种</strong>：L10a 说的是「同一件事有两个来源」，
+L10d 说的是「同一个失败有两个原因，报错只显示最外面那个」。</p>
+<p>守它的做法只有一条，但要写死：<strong>诊断一次失败时，逐个原因单独验一次</strong>，不许一次验完就收工。</p>
+<table>
+<thead>
+<tr>
+<th>想知道的</th>
+<th>单独验它的命令</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>远端有没有这个分支</td>
+<td><code>git ls-remote --heads &lt;url&gt;</code></td>
+</tr>
+<tr>
+<td>凭据到底返回了什么</td>
+<td><code>printf 'protocol=https\nhost=gitee.com\n\n' \| &lt;helper&gt; get</code></td>
+</tr>
+<tr>
+<td>远端到底是哪个版本</td>
+<td><code>git clone --depth 1 &lt;url&gt; /tmp/x &amp;&amp; cat /tmp/x/VERSION</code></td>
+</tr>
+</tbody>
+</table>
+<p>三条命令互不依赖，任何一条的结果都不能用来推断另外两条。</p>
+<h4 id="l10e-v58">L10e · 猜错了也要留档（v58 补）</h4>
+<p>网盘上传一直缺一个 <code>dir_id</code>。v58 我试图「从历史 <code>file_upload</code> 返回的 COS <code>path</code> 里反解」：</p>
+<pre><code>path = /smh2mf8nq7i9cemv/AAAAAAAAAAAAAAquGxmrjhogQbJabcWy13adf4f09f5dae5a00065e2ff76142e8.md
+                       └──────────────── 看起来像个 ID ────────────────┘
+$ dir_list(dir_id=&quot;AAAAAAAquGxmrjhogQbJabcWy13adf4f09f5dae5a00065e2ff76142&quot;)
+{&quot;error_code&quot;:11510,&quot;error_msg&quot;:&quot;not exist fileID&quot;}
+</code></pre>
+<p><strong>反解出来的不是目录 ID。</strong> COS 的 <code>path</code> 里那一段是<strong>对象存储的键</strong>，网盘目录 ID 是<strong>另一套编号</strong>。
+两者都是 <code>AAAAAAAA</code> 开头的长串——像，但不相等。这类错误最难查，因为<strong>语法上完全合理</strong>。</p>
+<p>处置方式不是删掉重来，而是<strong>把猜错的过程写进 <code>.tdrive.json</code> 并留一个 <code>dir_id: null</code></strong>：</p>
+<pre><code class="language-json">&quot;dir_id&quot;: null,
+&quot;_dir_id 为什么是 null&quot;: &quot;反解出的 AAAAAAA… 经 dir_list 核对返回 11510 not exist fileID。……不要再拿 path 反解。&quot;,
+&quot;_为什么不干脆删掉这个文件&quot;: &quot;留着它，是为了让下一个接手的人看到「这里曾经有人猜过、猜错了、猜错的方式是什么」。删掉之后，下一个人会重新猜一遍 AAAAAAA，然后重新撞一次 11510。&quot;
+</code></pre>
+<blockquote>
+<p>一句话：<strong>失败的经验和成功的结果一样值钱，前提是它被写下来。</strong>
+只写「dir_id 未知」，下一个人会从同一个地方再猜一遍；
+写上「从 path 反解不行，会撞 11510」，他就不会。</p>
 </blockquote>
 <h3 id="44-parquet">4.4 缓存与预计算（Parquet）</h3>
 <p>全量估值/财务落 Parquet 分区（<code>cache/{area}/{code}/</code>），统计层纯内存运算，与网络解耦。
@@ -2714,10 +2804,28 @@ test_entry_has_no_second_credential_source</code>）：用 AST 扫「技能会�
 <td>CS创新药 931152 全区间 1816 交易日：PE/PB/PS/DYR 四套全部「轮次 1、已平轮 0」——7 年里一次都没卖光（要分位升过 65 且卖够份额才平轮）。表格里胜率一列全空，读者会当缺数据。<strong>结论：报告必须自解释</strong>，v56 加「为什么『胜率』是『—』」块 + <code>test_unfinished_round_is_explained_not_left_blank</code></td>
 <td>2026-10-19 实测</td>
 </tr>
+<tr>
+<td><strong>E58</strong></td>
+<td><strong>同一个 push 失败里藏着两个错误，凭据报错把分支名错误盖住了</strong></td>
+<td><code>git ls-remote --heads</code> 显示远端只有 <code>refs/heads/main</code>；我第一次推的是 <code>HEAD:master</code>。改成 <code>main</code> 后仍报同一句 <code>could not read Username</code>——因为凭据确实也取不到。<code>printf 'protocol=https\nhost=gitee.com\n\n' \| git-credential-helper get</code> 返回<strong>空</strong>（退出码 0，无任何字段），说明 helper 存在但拿不到值。<strong>两个错误必须分开验，不能用一个的结果推断另一个</strong>。<strong>结论：L10d</strong></td>
+<td>2026-10-19 实测</td>
+</tr>
+<tr>
+<td><strong>E59</strong></td>
+<td><strong>从 COS <code>path</code> 反解出来的不是网盘目录 ID</strong></td>
+<td>历史票据 <code>path=/smh2mf8nq7i9cemv/AAAAAAAAAAAAAAquGxmrjhogQbJabcWy13adf4f09f5dae5a00065e2ff76142e8.md</code>，把中间那段当 <code>dir_id</code> 传 <code>dir_list</code> → <code>{"error_code":11510,"msg":"not exist fileID"}</code>。<strong>语法上像、语义上不同</strong>：一个是对象存储键，一个是网盘编号。<strong>结论：L10e</strong>，并把结论写进 <code>.tdrive.json</code>（<code>dir_id: null</code> + 说明），不删</td>
+<td>2026-10-19 实测</td>
+</tr>
+<tr>
+<td><strong>E60</strong></td>
+<td><strong><code>check_no_secret.py</code> 的「Authorization 头」规则从不命中 COS 签名——漏了这个 <code>&amp;</code></strong></td>
+<td>正则字符类 <code>[A-Za-z0-9+/=_-]</code> 里<strong>没有 <code>&amp;</code></strong>，而 COS 签名形如 <code>q-sign-algorithm=sha1&amp;q-ak=AKID…&amp;q-sign-time=…&amp;q-signature=…</code>，第一个 <code>&amp;</code> 就把匹配截断。实测：<code>Authorization: "</code> + 24 位纯字母 → 命中；换成真实签名形状 → <strong>不命中</strong>。后果：v48 起共 10 个版本，任何人把一整套 COS 签名粘进代码，闸门都显示「无凭据明文」。<strong>是写测试时撞出来的</strong>——想造一条「必须被拦」的签名，测试红了，查下去发现是规则本身漏字符，不是我的豁免开大了。修法：字符类补 <code>&amp;;:.,%-</code>，并加一条独立的「对象存储签名」规则兜底（<code>q-sign-algorithm=</code> / <code>q-ak=AKID</code> / <code>x-cos-security-token</code> 任一出现即报）。<strong>结论：L5 的检查不等于写了就算，规则本身也要有测试</strong></td>
+<td>2026-10-19 实测</td>
+</tr>
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>57</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>58</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

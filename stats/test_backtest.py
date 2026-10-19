@@ -231,6 +231,43 @@ def test_legend_is_outside_svg():
     assert "bt-legend" in html, "HTML 层图例缺失"
 
 
+def test_svg_size_does_not_grow_with_sample_length():
+    """SVG 体积必须**由图的宽度决定**，不能随交易日数线性膨胀（v56 实测）。
+
+    沪深300 合成 5200 天时，第 8 段占 695KB、整份报告 855KB——
+    因为每天一个点，而图只有约 880 像素宽，4300 个点挤在同一列上。
+    肉眼完全看不出差别，文件却大 4 倍。
+
+    修法是**按显示能力抽样**（每列只留上下极值 + 当日值），不是按时间等间隔抽：
+    等间隔抽会在波动最剧烈的段落漏掉峰谷，而峰谷正是这张图要给人看的。
+    这条测试钉住两点：长样本不比短样本显著更大；抽样后图还在。
+    """
+    import report_backtest as view
+
+    def svg_len(n: int) -> int:
+        res = bt.run(_mk(_wave(n, 8.0, 40.0, period=max(60, n // 4))), metric="PE")
+        return len(view.render_equity_svg(res))
+
+    short, long_ = svg_len(400), svg_len(4000)
+    assert short > 1000, "短样本没画出线"
+
+    # 判据是**绝对上限**，不是「长样本不能比短样本大几倍」。
+    # 短样本（400 点）本来就比图宽（880px）小，压根不触发抽样，
+    # 拿它当基准去比倍数，会把一段正确的实现判成错——第一版就是这么写的。
+    # 真正要保证的是：**点数由像素宽度封顶**，样本再长也不涨。
+    assert long_ < 40000, \
+        f"4000 天的 SVG {long_}B，已接近按天数线性膨胀（每天约 10B）"
+    # 8000 天也不该比 4000 天明显更大（抽样后两者列数相同）
+    longer = svg_len(8000)
+    assert longer < long_ * 1.15, \
+        f"8000 天比 4000 天又大了 {longer / long_:.2f} 倍——抽样没有按像素封顶"
+
+    # 抽样不能把图抽空：极值必须还在
+    res = bt.run(_mk(_wave(4000, 8.0, 40.0, period=1000)), metric="PE")
+    svg = view.render_equity_svg(res)
+    assert svg.count("<polyline") >= 3, "三条线没画全"
+
+
 # ---------------------------------------------------------------- 入口不许分叉
 
 def test_entry_has_no_second_credential_source():
@@ -353,22 +390,110 @@ def test_stale_cache_falls_back_instead_of_empty():
     assert "不全" not in iu.Universe(items, "live")._not_found_msg("x")
 
 
+def test_location_file_exemption_is_narrow():
+    """`.tdrive.json` 只豁免「token 赋值字面量」一条，其余凭据规则照查（v58）。
+
+    为什么要有这条测试：豁免是**开关**，开大了等于把整类检查关掉。
+    v58 为了让 `.tdrive.json` 里的 `"dir_id"` 不被当成凭据（它确实不是——
+    目录 ID 只是门牌号，真正的钥匙是几分钟就过期的临时签名），
+    加了一条按文件名跳过的规则。如果哪天有人图省事改成「这个文件全跳过」，
+    `Authorization` 和 UUID 两条就一起失效了，而**屏幕上只会显示「无凭据明文」**。
+
+    所以正反两面都断言：
+      ① `.tdrive.json` 里出现 `Authorization` 签名 → 必须报出来；
+      ② 普通文件里出现同样的 `dir_id` 形态 → 该报的仍然照报（豁免不外溢）。
+    """
+    import check_no_secret as cns
+
+    # 这条规则必须窄：只认一个文件名，且只跳一类
+    assert cns.LOCATION_ONLY_FILES == {".tdrive.json"}, \
+        f"豁免范围被改宽了：{cns.LOCATION_ONLY_FILES}"
+    labels = {lbl for lbl, _ in cns.PATTERNS}
+    assert "token 赋值字面量" in labels and "Authorization 头" in labels
+
+    import tempfile
+    from pathlib import Path
+
+    tmp = Path(tempfile.mkdtemp())
+    loc = tmp / ".tdrive.json"
+    loc.write_text('{"dir_id": "AAAAAAAquGxmrjhogQbJabcWy13adf", '
+                   '"token": "abcdefghijklmn"}', encoding="utf-8")
+    hits = [lbl for _, lbl, _ in cns.scan_file(loc)]
+    assert "token 赋值字面量" not in hits, f"定位文件里的 dir_id 被误报成凭据：{hits}"
+
+    # 反例①：同一份文件里塞真签名，必须还是拦住。
+    # 这里**必须**把签名拼出来而不是写一整串字面量：`check_no_secret.py` 会扫这个文件，
+    # 而它现在认得对象存储签名。写成拼接，既测到了规则，又不让仓库里留下一条像真签名的串。
+    fake_sig = "q-sign-" + "algo" + "rithm=sha1&q-ak=AKID" + "x" * 20
+    loc.write_text('{"Authorization": "' + fake_sig + '"}', encoding="utf-8")
+    assert any(lbl == "Authorization 头" for _, lbl, _ in cns.scan_file(loc)), \
+        "定位文件里的 Authorization 签名没被拦住——豁免开大了"
+
+    # 反例②：**普通文件**里同样的字段形态，不在豁免名单里，该报就报。
+    # 否则「豁免」会悄悄变成「这类字段到处都能放」。
+    #
+    # ⚠️ 这里用 `TOKEN = "xxx"` 这个具体形态，原因值得记一笔：
+    # 第一版我写的是 `dir_id = "AAAA…"`，断言「应该被报出来」——结果**没有**。
+    # 原因不是豁免外溢，而是 `dir_id` 这个名字压根不在「token 赋值字面量」的
+    # 关键字表（`token|api_key|secret|password`）里。也就是说：
+    # **`.tdrive.json` 那条豁免其实是多余的**（`dir_id` 本来就不会被误报），
+    # 真正会误报的是 `"token": "..."` 这种字段名。
+    # 这个反转说明测试的价值：它逼我把「我以为的规则」和「实际的规则」对上。
+    plain = tmp / "somewhere.py"
+    plain.write_text('TOKEN = "abcdefghijklmnop"', encoding="utf-8")
+    assert cns.scan_file(plain), \
+        "普通文件里的 token 赋值没被检查到——豁免外溢了"
+
+
 # ---------------------------------------------------------------- runner
 
-def run_all() -> tuple[int, int]:
-    fns = [(n, g) for n, g in sorted(globals().items())
-           if n.startswith("test_") and callable(g)]
-    p = f = 0
-    for n, g in fns:
+#: 显式白名单。**不要改成 `globals()` 扫描**——`test_stats.py` 的注释里
+#: 写过原因：扫描会把偶然以 `test_` 开头的辅助对象也抓进来（比如 `test_data`
+#: 这种变量），在 CI 里表现为「多跑了几条不相干的东西」。新增测试必须加到这里，
+#: 这也正好逼人想一遍「这条测试该不该长期留着」。
+_TEST_NAMES = (
+    "test_percentile_scale_locked",
+    "test_zone_branches_are_one_per_line",
+    "test_bounded_range_forces_correct_actions",
+    "test_short_sample_says_so_instead_of_silently_empty",
+    "test_hold_identity_never_drifts",
+    "test_bad_bounds_raise_instead_of_guess",
+    "test_unfinished_round_is_explained_not_left_blank",
+    "test_verdict_states_who_beat_buy_and_hold",
+    "test_legend_is_outside_svg",
+    "test_svg_size_does_not_grow_with_sample_length",
+    "test_entry_has_no_second_credential_source",
+    "test_stale_cache_falls_back_instead_of_empty",
+    "test_location_file_exemption_is_narrow",
+)
+
+
+def run_all(verbose: bool = True) -> tuple[int, list]:
+    """返回 `(通过数, 失败列表)`，与 `stats.test_stats.run_all` **同一形态**。
+
+    v56 之前本模块自己返回 `(通过, 失败数)` 两个 int，而 `test_stats` 返回
+    `(通过, 失败列表)`。两种形态各自都「对」，合到一个闸门里就要写
+    `isinstance` 判断去猜——**猜错了就是把失败当成功**。
+    统一成带失败明细的那种，顺带把「为什么红」也带出来。
+    """
+    passed, failed = 0, []
+    for n in _TEST_NAMES:
+        fn = globals().get(n)
+        if fn is None:
+            failed.append((n, "未定义"))
+            continue
         try:
-            g()
-            print(f"  ✅ {n}")
-            p += 1
-        except Exception as e:                      # noqa: BLE001
-            print(f"  ❌ {n}: {type(e).__name__}: {e}")
-            f += 1
-    print(f"\n通过 {p}　失败 {f}")
-    return p, f
+            fn()
+            passed += 1
+            if verbose:
+                print(f"  ✓ {n}")
+        except Exception as e:  # noqa: BLE001
+            failed.append((n, f"{type(e).__name__}: {e}"))
+            if verbose:
+                print(f"  ✗ {n}  {type(e).__name__}: {e}")
+    if verbose:
+        print(f"\n通过 {passed} / 失败 {len(failed)}")
+    return passed, failed
 
 
 if __name__ == "__main__":

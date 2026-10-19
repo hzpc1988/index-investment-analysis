@@ -106,17 +106,35 @@ def check_manifest():
 
 
 # ---------- 2. 统计层回归 ----------
+#: 所有测试模块。**新增一个测试文件就必须加到这里**——
+#: v56 之前只有 `test_stats`，于是新写的 `test_backtest` 12 条测试
+#: 在闸门里一条都没跑，`selfcheck` 还显示「全绿」。
+#: 「写了测试但没人跑」和「没写测试」在效果上是一样的，区别只是后者不骗人。
+TEST_MODULES = ("stats.test_stats", "stats.test_backtest")
+
+
 def check_stats():
-    try:
-        from stats.test_stats import run_all
-    except Exception as e:  # noqa: BLE001
-        err(f"stats 无法导入：{type(e).__name__} {e}")
-        return
-    passed, failed = run_all()
-    for f in failed:
-        err(f"回归失败 {f}")
-    if not failed:
-        ok(f"stats 回归 {passed}/{passed} 通过")
+    total_p = total_f = 0
+    for mod in TEST_MODULES:
+        try:
+            m = __import__(mod, fromlist=["run_all"])
+        except Exception as e:  # noqa: BLE001
+            err(f"{mod} 无法导入：{type(e).__name__} {e}")
+            continue
+        passed, failed = m.run_all()
+        total_p += passed
+        # run_all() 返回失败**条数**（int），不是列表——两种形态都接住，
+        # 免得以后有人改签名而这里静默漏掉失败。
+        n_fail = len(failed) if isinstance(failed, list) else int(failed)
+        total_f += n_fail
+        for f in (failed if isinstance(failed, list) else []):
+            err(f"{mod} 回归失败 {f}")
+        if not n_fail:
+            ok(f"{mod} {passed} 条通过")
+        else:
+            err(f"{mod} 有 {n_fail} 条失败")
+    if total_f == 0 and total_p:
+        ok(f"回归合计 {total_p} 条全部通过")
 
 
 # ---------- 3. 文档结构 ----------
