@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v50</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v51</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -84,13 +84,22 @@ li{margin:5px 0}
 <a class="lv3" href="#76">7.6 修法：三道，缺一不可</a>
 <a class="lv3" href="#77">7.7 这一节最值得复用的四条</a>
 <a class="lv3" href="#78">7.8 方案改了什么</a>
+<a class="lv2" href="#v50">八、v50 复盘 · 发布链路（一次「每一步都成功，结果却错了」）</a>
+<a class="lv3" href="#81-201">8.1 起因：201 个字节</a>
+<a class="lv3" href="#82">8.2 关键一步：做对照实验</a>
+<a class="lv3" href="#83-file_upload_complete-file_id">8.3 真正的机制：file_upload_complete 复用旧 file_id</a>
+<a class="lv3" href="#84">8.4 修法：把「一句建议」变成「一道闸门」</a>
+<a class="lv3" href="#85">8.5 写这道闸门时，我自己又踩了一次</a>
+<a class="lv3" href="#86">8.6 这道闸门当天就抓到了两次真问题</a>
+<a class="lv3" href="#87">8.7 这一节的四条可复用教训</a>
+<a class="lv3" href="#88">8.8 方案改了什么</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 50</strong>（2026-10-19）</p>
+<strong>版本 51</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -558,6 +567,12 @@ li{margin:5px 0}
 <td><strong>50</strong></td>
 <td>—</td>
 <td>新增 L6 落库核对：verify_remote 以 dir_list 为准逐字节核对，堵住「PUT 200 但网盘留旧对象」；补 E43-E45</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>51</strong></td>
+<td>—</td>
+<td>v51：记录补第八节复盘（201 字节事故、票据一次性、overwrite 复发旧 file_id、解析器假阴性）</td>
 <td></td>
 </tr>
 </tbody>
@@ -1397,6 +1412,226 @@ Gitee 的服务端缓存、任何抓过这个页面的人，都还留着。
 <tr>
 <td>新增测试</td>
 <td><code>test_no_secret_check_catches_real_token</code>、<code>test_no_secret_check_has_no_self_noise</code>（60 → 62）</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="v50">八、v50 复盘 · 发布链路（一次「每一步都成功，结果却错了」）</h2>
+<p>这一节和第七节是<strong>同一族问题</strong>的两个方向：</p>
+<ul>
+<li>第七节：<strong>不该发出去的发出去</strong>了（token 进了公开仓库）。</li>
+<li>第八节：<strong>该发出去的没发出去</strong>（网盘上留着旧对象，而终端全绿）。</li>
+</ul>
+<p>两者的共同点是<strong>「看起来成功了」</strong>。所以这一节的价值不在「修了一个 bug」，
+而在<strong>找出为什么五道检查都没有拦住它</strong>。</p>
+<h3 id="81-201">8.1 起因：201 个字节</h3>
+<p>v49 发布完成后，网盘 <code>dir_list</code> 显示：</p>
+<table>
+<thead>
+<tr>
+<th>文件</th>
+<th>本地</th>
+<th>网盘</th>
+<th>差</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>架构论证方案.md</td>
+<td>62257</td>
+<td>62257</td>
+<td>✓</td>
+</tr>
+<tr>
+<td>架构论证方案.html</td>
+<td>90158</td>
+<td>90158</td>
+<td>✓</td>
+</tr>
+<tr>
+<td>论证过程记录.md</td>
+<td>56427</td>
+<td>56427</td>
+<td>✓</td>
+</tr>
+<tr>
+<td><strong>论证过程记录.html</strong></td>
+<td><strong>76648</strong></td>
+<td><strong>76447</strong></td>
+<td><strong>−201</strong></td>
+</tr>
+</tbody>
+</table>
+<p>而 <code>release.py</code> 明明打印了「✓ HTTP 200，76648 字节」。</p>
+<p>一开始我按「网盘偶发不一致」处理：换 path、换 AK、换 <code>conflict_strategy</code>、
+换 <code>Content-Type</code>、重取全新票据——<strong>全部 403 <code>AccessDenied</code></strong>。</p>
+<h3 id="82">8.2 关键一步：做对照实验</h3>
+<p>在反复试「坏的那一份」之后，我换了个思路：拿一张<strong>早已成功过</strong>的票据
+（方案 md 那张，v49 已经传成功了）去重传同样内容。</p>
+<p><strong>结果同样 403。</strong></p>
+<p>这一步是整个排查的转折。它的意义不是「又多了一个 403」，
+而是<strong>排除了「工具链坏了」这个假设</strong>——如果工具链坏了，
+那张成功过的票据也该成功。它现在失败，说明<strong>失败的原因不在工具链，在「票据」本身</strong>。</p>
+<p>于是得到 E43：<strong>每张 COS 上传票据只能 PUT 一次</strong>，用完即废。
+签名 <code>q-key-time</code> 写着约 2 小时，但那个窗口是「最晚什么时候必须用完」，
+<strong>不是「这个窗口内可以反复用」</strong>。真正的约束是「一次性」。</p>
+<h3 id="83-file_upload_complete-file_id">8.3 真正的机制：<code>file_upload_complete</code> 复用旧 <code>file_id</code></h3>
+<p>票据只能用一次，解释了 403。但<strong>为什么第一次 PUT 成功了，网盘上却是旧内容？</strong></p>
+<p>原因是时间顺序：这个 HTML 第一次其实<strong>已经传上去了</strong>。
+我以为是失败，又补了一次 PUT（403），
+然后调 <code>file_upload_complete</code>——它遇到同名文件，<strong>复用了旧的 <code>file_id</code></strong>，
+于是落库的 <code>size</code> 停在旧对象的值（76447）。<strong>新的那份对象被覆盖了引用，但没被采用。</strong></p>
+<p>v50 过程中又干净地复现了一次：</p>
+<pre><code>conflict_strategy=overwrite，新内容 97289 字节
+→ file_upload_complete 返回 file_id = QdxxbHwPivlo（旧的，和上一版同一个）
+→ dir_list 的 size 仍是 95530
+</code></pre>
+<p>补齐成 E44 的完整版：</p>
+<table>
+<thead>
+<tr>
+<th>策略</th>
+<th>行为</th>
+<th>后果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rename</code></td>
+<td>造出 <code>_v50b</code> 新名、新 <code>file_id</code></td>
+<td>名字不对，核对判失败</td>
+</tr>
+<tr>
+<td><code>overwrite</code></td>
+<td><strong>复用旧 <code>file_id</code></strong></td>
+<td>名字对，但 <code>size</code> 是旧值——<strong>更难发现</strong></td>
+</tr>
+</tbody>
+</table>
+<p><code>overwrite</code> 比 <code>rename</code> 阴险：它返回的文件名完全正确，
+只有一个数字不对。如果核对维度只看「文件在不在」，就会放过。</p>
+<h3 id="84">8.4 修法：把「一句建议」变成「一道闸门」</h3>
+<p>v49 的 <code>sync.py</code> 末尾写的是：</p>
+<blockquote>
+<p>confirm 后用 dir_list 核对 size 与本地一致，再清 pending_confirm。</p>
+</blockquote>
+<p><strong>这是一句建议，没有任何东西会因此报错。</strong></p>
+<p>v50 改成真做：新增 <code>verify_remote.py</code>，接进 <code>sync.py</code> 作第 5 步，并新增退出码 4。</p>
+<p>四条设计：</p>
+<ol>
+<li>核对<strong>只认 <code>dir_list</code> 的返回</strong>，不看 PUT 的返回值（E45）</li>
+<li>名字必须是 <code>&lt;文档名&gt;_v{当前版本}.&lt;扩展名&gt;</code>——<strong>版本号对不上也算失败</strong></li>
+<li>按<strong>文件名</strong>匹配，不按顺序对位（网盘多一个文件就整体错位，错位比错值更难发现）</li>
+<li>没有 <code>dir_list</code> 结果时<strong>返回 4 报「无法核对」</strong>，绝不默认通过</li>
+</ol>
+<h3 id="85">8.5 写这道闸门时，我自己又踩了一次</h3>
+<p>第一版解析器只认 <code>file_name</code> 字段。而 <code>dir_list</code> 的<strong>真实</strong>返回是：</p>
+<pre><code class="language-json">{&quot;name&quot;: &quot;论证过程记录_v50&quot;, &quot;ext&quot;: &quot;html&quot;, &quot;size&quot;: &quot;76648&quot;}
+</code></pre>
+<p><code>name</code> <strong>不含扩展名</strong>，<code>ext</code> 是单独一列。拿真实结果一跑，四条全判「网盘没有」。</p>
+<p><strong>看着像核对失败，其实是解析器一个字都没读到。</strong></p>
+<p>这与 §7.7 那条「检查器通过 ≠ 检查器在工作」是同族缺陷，但方向相反：</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>第七节（<code>check_no_secret</code>）</th>
+<th>第八节（<code>verify_remote</code>）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>缺陷类型</td>
+<td><strong>误报</strong>：白名单自噪声盖住真泄漏点</td>
+<td><strong>假阴性</strong>：解析器返回空集</td>
+</tr>
+<tr>
+<td>表现</td>
+<td>屏幕上红字一堆，全是假的</td>
+<td>屏幕上红字一堆，全是假的</td>
+</tr>
+<tr>
+<td>危险度</td>
+<td>高（会掩盖真问题）</td>
+<td><strong>更高</strong>：不做任何事也永远不会误报通过</td>
+</tr>
+</tbody>
+</table>
+<p>假阴性更危险：它不会给出「虚假的安全感」，但它给出「虚假的失败感」——
+人看到四条红字，第一反应是「网盘有问题」，而不是「检查器有问题」。
+<strong>如果一个检查器从来没通过过，人的反应会是关掉它，而不是修它。</strong></p>
+<p>修法：三形状全认（<code>file_name</code> / <code>name.ext</code> / <code>name</code>+<code>ext</code>），
+并把<strong>真实的 dir_list 返回</strong>原样做成 fixture 写进测试
+<code>test_verify_remote_parses_real_dir_list_shape</code>。协议变了这条测试就会红，不会再静默哑掉。</p>
+<h3 id="86">8.6 这道闸门当天就抓到了两次真问题</h3>
+<p>装好之后，第一次跑 <code>release.py --ver 50</code> 就停在 4：</p>
+<pre><code>✗ 架构论证方案.md    本地 67684 / 网盘 66360
+✗ 架构论证方案.html  本地 97289 / 网盘 95530
+✗ 论证过程记录.html  本地 76852 / 网盘 76648
+</code></pre>
+<p><strong>我改完方案正文后忘了重传。</strong> 这正是 v49 那个 bug 的复刻——
+如果闸门没装，这次会以完全相同的方式漏过去，而且日志依然全绿。</p>
+<p>第二次它抓到的是「方案 HTML 重建后从 97925 变成 97642」——
+因为改的正是 E44 那段，正文变短了。<strong>每次改文档，全部四个文件的字节数都会变</strong>，
+这是全套发布模式的必然结果，不是异常。</p>
+<h3 id="87">8.7 这一节的四条可复用教训</h3>
+<p><strong>（1）排查卡住时，做对照实验，而且要用「好的那份」。</strong>
+拿坏的那份反复试，只会得到同一个错误。拿一份已知成功的去试，
+才能把「工具坏了」和「输入坏了」分开。本次的 403 之谜就是这么破的。</p>
+<p><strong>（2）「一次性票据」和「有时效票据」是两种东西。</strong>
+看到 <code>q-key-time=1792392446;1792399646</code>（2 小时），自然反应是「2 小时内可重试」。
+事实是<strong>2 小时内只能用一次</strong>。协议里写着有效期，不等于写着使用次数。</p>
+<p><strong>（3）<code>overwrite</code> 比 <code>rename</code> 危险。</strong>
+<code>rename</code> 会给你一个明显的错（名字变了），<code>overwrite</code> 只给你一个数字的错（size 没变）。
+<strong>能被一眼看出的错误是安全的错误。</strong></p>
+<p><strong>（4）把「建议」写成代码，否则等于没写。</strong>
+「confirm 后请核对」这句话放在文档里、打印在终端上，都不算检查。
+它只在你记得的时候生效，而人会累、会赶时间、会复制粘贴。
+<strong>只有会返回非零退出码的东西才是闸门。</strong></p>
+<h3 id="88">8.8 方案改了什么</h3>
+<table>
+<thead>
+<tr>
+<th>位置</th>
+<th>改动</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>§0.3 发布流程表</td>
+<td>④ 改为「检查 → 构建 → 上传网盘 → confirm → <strong>落库核对</strong>」</td>
+</tr>
+<tr>
+<td>§0.4 能力边界</td>
+<td>新增「发出去的文档就是本地的这一份」✅（v50 起），并注明 <strong>v49 期间是假</strong></td>
+</tr>
+<tr>
+<td>§4.3</td>
+<td>标题从「五层机制」改为「<strong>六层</strong>机制」；新增 <strong>L6 落库即核对</strong>（含事故三假设表、修法四条、解析器假阴性）</td>
+</tr>
+<tr>
+<td>附录 A</td>
+<td>新增 <strong>E43</strong>（票据一次性）、<strong>E44</strong>（复用旧 file_id，含 overwrite 复现）、<strong>E45</strong>（PUT 200 ≠ 落库成功）、<strong>E46</strong>（<code>dir_list</code> 的 <code>name</code> 不含扩展名）</td>
+</tr>
+<tr>
+<td>新增文件</td>
+<td><code>verify_remote.py</code></td>
+</tr>
+<tr>
+<td><code>sync.py</code></td>
+<td>新增第 5 步「落库核对」；新增退出码 4；4/4 改为 4/5 + 5/5</td>
+</tr>
+<tr>
+<td><code>release.py</code></td>
+<td>退出码 4 给出专门提示（重取票据 → 重传 → verify_remote）</td>
+</tr>
+<tr>
+<td><code>README.md</code></td>
+<td>目录结构补两个新脚本；能力边界补两行；「复核证据 E1–E36」改为 E1–E46</td>
+</tr>
+<tr>
+<td>新增测试</td>
+<td><code>test_verify_remote_matches_by_name_not_order</code>、<code>test_verify_remote_refuses_to_pass_without_listing</code>、<code>test_verify_remote_parses_real_dir_list_shape</code>（62 → 65）</td>
 </tr>
 </tbody>
 </table>
