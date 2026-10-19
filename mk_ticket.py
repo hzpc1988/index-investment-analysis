@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""从 `file_upload` 的返回生成票据文件，供 `sync.py` 直接 PUT（v59）。
+
+用法（把网盘工具返回的原始 JSON 从 stdin 喂进来）：
+
+    echo '<json>' | python3 mk_ticket.py <文档> <扩展名>
+
+或者一次给四份（每份一行 JSON，按 方案md / 方案html / 记录md / 记录html 顺序）：
+
+    python3 mk_ticket.py --batch < payloads.txt
+
+**它解决的到底是什么问题**：v59 之前，发布链路里有一环必须靠人手工完成——
+在网盘工具里逐个调 `file_upload`，把返回的 JSON 抄出来，再用
+`_ticket_save.py` 落盘。这一环断在任何一次「忘了抄」「抄错大小」上，
+而 `release.py` 自己起不来（它只会检查票据在不在，不会自己申请）。
+
+`file_upload` 是非签名接口，返回里含 **临时上传 URL 的签名**（一次性、约 2 小时）。
+那份签名在 `path`/`headers` 里，**必须原样落进票据**，少一个头就是
+`SignatureDoesNotMatch`。
+
+目录 ID 从 `.tdrive.json` 读——这是唯一真源（v58 那次从 COS path 反解，
+拿到的是对象存储键，dir_list 直接回 11510 not exist fileID）。
+"""
+from __future__ import annotations
+
+import json
+import pathlib
+import sys
+
+BASE = pathlib.Path(__file__).resolve().parent
+TICKET_DIR = pathlib.Path("/tmp")
+
+#: 文档名 → 本地文件名（与 sync.py 的 DOCS 一致）
+DOCS = {
+    "架构论证方案": {"md": "架构论证方案.md", "html": "架构论证方案.html"},
+    "论证过程记录": {"md": "论证过程记录.md", "html": "论证过程记录.html"},
+}
+
+
+def read_dir_id() -> str:
+    """从 `.tdrive.json` 取目录 ID。取不到就明确报错，不猜。"""
+    p = BASE / ".tdrive.json"
+    if not p.is_file():
+        raise SystemExit(
+            "❌ 缺 .tdrive.json。目录 ID 无处可查时**不要猜**——\n"
+            "   v58 那次从 COS path 反解出的 AAAAAAA… 是对象存储键，不是目录 ID。\n"
+            "   正确做法：dir_list(父目录) 找到目标文件夹的 file_id，写进 .tdrive.json。")
+    d = json.loads(p.read_text(encoding="utf-8"))
+    did = d.get("dir_id")
+    if not did:
+        raise SystemExit("❌ .tdrive.json 里 dir_id 为空。先按其中的说明补齐，再来。")
+    return did
+
+
+def _extract(raw: str) -> dict:
+    """从工具返回里抠出那个带 path/headers/confirm_key/task_id 的 JSON。
+
+    容忍三种形状：裸对象、`{"result": {...}}` 包一层、前后有日志行。
+    判据是「有没有 path 与 headers」，而不是「像不像 JSON」——
+    形似而内容不对的 JSON 比没有更麻烦。
+    """
+    start = raw.find("{")
+    while start >= 0:
+        end = raw.rfind("}")
+        while end > start:
+            try:
+                obj = json.loads(raw[start:end + 1])
+            except json.JSONDecodeError:
+                end = raw.rfind("}", start, end)
+                continue
+            if isinstance(obj, dict):
+                if "path" in obj and "headers" in obj:
+                    return obj
+                for v in obj.values():
+                    if isinstance(v, dict) and "path" in v and "headers" in v:
+                        return v
+            break
+        nxt = raw.find("{", start + 1)
+        start = nxt
+    raise SystemExit("❌ 给的 JSON 里没有 path + headers，不是 file_upload 的返回。")
+
+
+def _missing(obj: dict) -> list[str]:
+    need = ("domain", "path", "headers", "confirm_key", "task_id")
+    return [k for k in need if k not in obj]
+
+
+def write_ticket(doc: str, ext: str, payload: dict) -> pathlib.Path:
+    """把一份 file_upload 返回落成 sync.py 能吃的票据。"""
+    local = BASE / DOCS[doc][ext]
+    if not local.is_file():
+        raise SystemExit(f"❌ 本地文件不存在：{local}（先 build_html.py）")
+    miss = _missing(payload)
+    if miss:
+        raise SystemExit(f"❌ {doc}.{ext} 的返回缺字段 {miss}，不能生成票据")
+
+    ver = (BASE / "VERSION").read_text(encoding="utf-8").strip()
+    size = local.stat().st_size
+    ticket = {
+        "domain": payload["domain"],
+        "path": payload["path"],
+        "headers": payload["headers"],
+        # ⚠️ 用**本地真实字节数**，不用返回里可能的旧值：
+        #    票据声明的大小与本地不符时，sync.py 会判「大小不符」并拒绝——
+        #    那道检查是对的，所以这里必须先对。
+        "expected_size": size,
+        "file_name": f"{doc}_v{ver}.{ext}",
+        "confirm_key": payload["confirm_key"],
+        "task_id": payload["task_id"],
+    }
+    out = TICKET_DIR / f"_tdrive_{doc}_{ext}.json"
+    out.write_text(json.dumps(ticket, ensure_ascii=False), encoding="utf-8")
+    print(f"  ✓ {out.name}  {ticket['file_name']}  {size} 字节")
+    return out
+
+
+def main(argv: list[str]) -> int:
+    did = read_dir_id()
+    print(f"目录 ID：{did}（来自 .tdrive.json）")
+
+    if argv[1:2] == ["--batch"]:
+        lines = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+        order = [(d, e) for d in DOCS for e in ("md", "html")]
+        if len(lines) != len(order):
+            raise SystemExit(
+                f"❌ --batch 需要 {len(order)} 行（每行一份 file_upload 返回），"
+                f"实际 {len(lines)} 行。顺序：{order}")
+        for (doc, ext), line in zip(order, lines):
+            write_ticket(doc, ext, _extract(line))
+        print("四份票据就绪。下一步：python3 sync.py --already-uploaded 之后核对。")
+        return 0
+
+    if len(argv) != 3:
+        print(__doc__)
+        return 1
+    doc, ext = argv[1], argv[2]
+    if doc not in DOCS or ext not in ("md", "html"):
+        raise SystemExit(f"❌ 不认识的文档/扩展名：{doc} / {ext}")
+    write_ticket(doc, ext, _extract(sys.stdin.read()))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

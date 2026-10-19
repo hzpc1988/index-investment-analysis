@@ -494,6 +494,72 @@ def test_sync_never_claims_latest_when_unverified():
     assert ".git" in zhisu, "zhisu --sync 没有先确认当前目录是仓库"
 
 
+def test_task_state_invalid_is_explained_not_misread():
+    """`11607 任务状态不合法` 必须在脚本里被解释成「已落库」，不能留白（v60）。
+
+    这是 v59 收尾时的真实一幕：四份文档其实都已在网盘上（字节数全对），
+    我按字面把 confirm 的这个回执读成失败，差一点把四份**全部重传一遍**。
+    重传的代价不是时间——`conflict_strategy=rename` 会造出
+    `论证过程记录_v59 (1).md` 这种重名文件，网盘上于是同时躺着两份同名文档，
+    之后「网盘上是不是这一份」这句话就再也说不清了。
+
+    这条测试钉的是：sync.py 必须**在输出里把这个回执翻译成人话**。
+    只要求存在这段说明，不要求它出现在哪一行——说明文字的位置可以改，
+    「有没有说」不能改。
+    """
+    src = (pathlib.Path(__file__).resolve().parent.parent / "sync.py").read_text(
+        encoding="utf-8")
+    assert "11607" in src, \
+        "sync.py 没有提到 11607——收到它的人会照字面判成失败并重传"
+    assert "任务状态不合法" in src, "11607 要连原文一起给出，否则没人能对上号"
+    assert "已经落过库" in src or "已落库" in src, \
+        "只写了 11607 的编号不够，必须说明它的真实含义是「这一份已经落库了」"
+
+
+def test_duplicate_remote_name_is_a_failure_not_a_detail():
+    """网盘上同一文档存在重名副本时，核对必须说不一致（v60）。
+
+    起因：上一条测试里那次险些发生的重传，在更早一轮**真的发生过**——
+    `rename` 策略把新版本落成了 `论证过程记录_v59 (1).md`，
+    而当时的核对按 `_v59.md` 精确匹配，读到旧那份 111141 字节，
+    于是打印「尺寸不符」——**结论碰巧是对的，理由却是错的**：
+    真正的问题是网盘上多了一份，不是那份内容旧。
+
+    这里用 `verify_remote` 的真实函数跑一遍，钉住行为：
+    目录里同时有 `_v59.md`（旧尺寸）和 `_v59 (1).md`（新尺寸）时，
+    核对结果必须是**不一致**，不许因为「能找到一份尺寸对的」就放行。
+    """
+    import importlib.util
+
+    root = pathlib.Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location("verify_remote_t", root / "verify_remote.py")
+    vr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vr)
+
+    # ① 带 (1) 的副本必须能被解析出来，否则「多了一份」这件事根本看不见
+    listing = {"entries": [
+        {"name": "论证过程记录_v59", "ext": "md", "size": "111141", "file_id": "A"},
+        {"name": "论证过程记录_v59 (1)", "ext": "md", "size": "117107", "file_id": "B"},
+    ]}
+    remote = vr.remote_sizes(listing)
+    assert "论证过程记录_v59 (1).md" in remote, \
+        f"解析器没认出带 (1) 的副本，重名会被静默忽略：{sorted(remote)}"
+
+    # ② 有重名副本时，即使正规名下那份尺寸**碰巧正确**，也必须判失败。
+    #    这是本条测试真正钉住的东西：v59 的 compare() 只看正规名的尺寸，
+    #    旧那份尺寸不对时它报红（理由错但结论对）；
+    #    旧那份尺寸恰好对时它会直接放行 —— 那才是真正危险的分支。
+    local = {"论证过程记录.md": 111141}
+    ok, rows = vr.compare(remote, local, 59)
+    assert not ok, "网盘上同时存在 _v59.md 与 _v59 (1).md，核对却放行了"
+    assert "重名" in rows[0][1], f"失败理由没指出重名，而是：{rows[0][1]}"
+
+    # ③ 没有副本时必须正常通过，避免把这条检查做成「永远红」
+    clean = {"论证过程记录_v59.md": 111141}
+    ok2, _ = vr.compare(clean, local, 59)
+    assert ok2, "无副本的干净目录被判成失败——检查器本身坏了"
+
+
 # ---------------------------------------------------------------- runner
 
 #: 显式白名单。**不要改成 `globals()` 扫描**——`test_stats.py` 的注释里
@@ -515,6 +581,8 @@ _TEST_NAMES = (
     "test_stale_cache_falls_back_instead_of_empty",
     "test_location_file_exemption_is_narrow",
     "test_sync_never_claims_latest_when_unverified",
+    "test_task_state_invalid_is_explained_not_misread",
+    "test_duplicate_remote_name_is_a_failure_not_a_detail",
 )
 
 

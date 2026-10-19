@@ -77,9 +77,44 @@ def remote_sizes(listing):
     return got
 
 
+def find_duplicates(remote, ver):
+    """找出同一文档在同一版本上的**重名副本**，返回 {正规名: [副本名, ...]}。
+
+    v60 新增。起因是 v59 收尾时网盘上真的出现了
+    `论证过程记录_v59.md` 与 `论证过程记录_v59 (1).md` 并存——
+    `conflict_strategy=rename` 把第二次上传落了成 `(1)`。
+
+    当时的 `compare()` 按 `_v59.md` 精确匹配，读到的是**旧那份** 111141，
+    打印「尺寸不符」。结论碰巧是对的，理由却是错的：真正的问题是
+    「网盘上多了一份」，不是「那份内容旧」。而如果旧那份恰好尺寸相同，
+    这条检查会**直接放行**，网盘上两副本的事一个字都不会说。
+
+    所以重名不能算「核对细节」，它是一个独立的失败条件。
+    """
+    dups = {}
+    for name in remote:
+        stem, _, ext = name.rpartition(".")
+        # ⚠️ 判据是「主干里**含有** `_v59`」而不是「以它结尾」。
+        #    第一版写成 `stem.endswith("_v59")`，而副本的主干是
+        #    `论证过程记录_v59 (1)` —— 以 `(1)` 结尾，于是被整条漏掉，
+        #    函数返回空字典，检查看着装了、其实从不触发。
+        #    这与「检查项写进闸门 ≠ 检查项有效」是同一条教训的第 N 次复现。
+        if f"_v{ver}" not in stem:
+            continue
+        head, _, tail = stem.partition(f"_v{ver}")
+        if tail and not tail.strip().startswith("("):
+            # `_v59` 后面还跟着别的字（不是本版本的副本命名），跳过
+            continue
+        base = f"{head}_v{ver}.{ext}"
+        if name != base and base in remote:
+            dups.setdefault(base, []).append(name)
+    return dups
+
+
 def compare(remote, local, ver):
     """返回 (ok, 明细行列表)。每条明细都写明「本地 / 网盘 / 差多少」。"""
     rows, ok = [], True
+    dups = find_duplicates(remote, ver)
     for key, lsz in local.items():
         stem, ext = key.rsplit(".", 1)
         want = f"{stem}_v{ver}.{ext}"
@@ -89,6 +124,10 @@ def compare(remote, local, ver):
             ok = False
         elif rsz is None:
             rows.append((key, f"网盘没有 {want}", lsz, rsz, False))
+            ok = False
+        elif want in dups:
+            # 尺寸可能碰巧是对的，但只要存在重名副本，「网盘上是这一份」就说不清
+            rows.append((key, f"网盘存在重名副本 {dups[want]}，需先清理", lsz, rsz, False))
             ok = False
         elif rsz != lsz:
             rows.append((key, "尺寸不符（落库的是旧对象或半截内容）", lsz, rsz, False))

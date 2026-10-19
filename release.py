@@ -237,7 +237,21 @@ def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
     """
     print("── ① 自检 ──")
     if not allow_version_drift:
-        r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")], cwd=BASE)
+        # v60：不再把子进程的 stdout 直接漏给终端然后只回一个 False。
+        # v60 第一次发布时终端上是「同步后自检未通过，已回滚版本号。」——
+        # **具体哪一项没过，一个字都没留下**，只能手工再跑一次 selfcheck.py 才知道。
+        # 捕获之后把 ✗ 行原样打出来：失败必须自带理由，否则等于没报。
+        r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
+                           cwd=BASE, capture_output=True, text=True)
+        out = (r.stdout or "") + (r.stderr or "")
+        for ln in out.splitlines():
+            if ln.strip().startswith("✗"):
+                print(ln)
+        if r.returncode != 0:
+            fails = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("✗")]
+            if not fails:
+                print("  ✗ selfcheck 整体失败，但没有输出 ✗ 行——请直接跑 python3 selfcheck.py 查看")
+            print(f"  ✗ 自检未通过（{len(fails)} 项失败，见上）")
         return r.returncode == 0
     r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
                        cwd=BASE, capture_output=True, text=True)
@@ -252,6 +266,29 @@ def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
         print("  ✗ 存在非版本类失败，见上")
         return False
     return True
+
+
+def _print_dir_hint() -> None:
+    """把网盘目录 ID 打出来——人申请票据时第一个要填的就是它。
+
+    v59 加。在此之前，`dir_id` 从来没被持久化过，于是每次发布都要
+    「猜一次 → 撞 11510 → 再猜」；而 `release.py` 自己也只能说
+    「需重新 file_upload 拿票据」，说不出往哪个目录传。
+    """
+    p = BASE / ".tdrive.json"
+    if not p.is_file():
+        print("  网盘目录：.tdrive.json 不存在，dir_id 无从得知（**不要猜**，见方案 L10e）")
+        return
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except Exception as e:                                   # noqa: BLE001
+        print(f"  网盘目录：.tdrive.json 读不出来（{type(e).__name__}）")
+        return
+    did = d.get("dir_id")
+    if did:
+        print(f"  网盘目录 dir_id = {did}（来自 .tdrive.json，已由 dir_list 确认）")
+    else:
+        print("  网盘目录 dir_id 为空——按 .tdrive.json 里的说明补齐，不要反解 COS path")
 
 
 def gate_docs(publish: bool, dry_run: bool = False,
@@ -408,6 +445,28 @@ def main():
             return 1
         print(f"  ✓ VERSION / manifest / 方案 / 记录 已同步到 v{new}（含日期）")
 
+    # ④b 同步技能注册副本（v60 补）
+    #
+    # ⚠️ 这一步**必须在 ⑤ 自检之前**，否则每次发布都必然失败：
+    #    `check_register()` 要求「注册副本 version == VERSION」，
+    #    而刚把 VERSION 改成 new 时，注册副本里还写着 old —— 必然红。
+    #    v60 第一次跑就是这么卡住的：升到 v60 → 立刻自检 → 报注册副本 v59 →
+    #    回滚。报错信息还建议「跑一次 python3 install.py」，
+    #    而 problem 恰恰是**发布流程本身没做这件事**，不是人忘了做。
+    #
+    #    这与 v58 那次「检查项写进闸门 ≠ 检查项有效」是同一类：检查是对的，
+    #    修的是流程顺序。注册副本是**第五处版本载体**，`sync_version()`
+    #    只管前四处（VERSION/manifest/方案/记录），第五处由这里负责。
+    if new != old:
+        try:
+            import install as _install  # noqa: PLC0415
+            _install.step_register(BASE)
+            print(f"  ✓ 技能注册副本已同步到 v{new}")
+        except Exception as e:  # noqa: BLE001
+            _restore(backup)
+            print(f"  ✗ 注册副本同步失败已回滚：{type(e).__name__}: {e}")
+            return 1
+
     # ⑤ 同步后再自检一次，抓版本漂移
     #    （new == old 分支没有 backup，也就无所谓回滚——它本来就没改身份）
     if not gate_selfcheck():
@@ -433,10 +492,16 @@ def main():
             print("\n── ⑥a 票据与本次定稿不符，上传前停下（网盘未被污染）──")
             for s in stale:
                 print(f"  ✗ {s}")
-            print("\n  重取上面这几个文件的票据，然后**带 --ver 原样重跑**：")
+            print("\n  重新取票据（**一步到位**，v59 起不再需要手工拼 JSON）：")
+            print("    python3 mk_ticket.py --batch <<'EOF'")
+            print("    <file_upload 返回的 JSON，一行一份，顺序：方案md 方案html 记录md 记录html>")
+            print("    EOF")
+            print("  再带 --ver 原样重跑：")
             print(f"    python3 release.py {args.note!r} --ver {new}")
             print("  ⛔ 必须带 --ver：不带会再 +1，文档再变，刚取的票据又作废。")
-            print(f"  票据 file_name 需为 <文档名>_v{new}.<扩展名>，expected_size 用本地当前字节数。")
+            print(f"  票据 file_name 需为 <文档名>_v{new}.<扩展名>，expected_size 用本地当前字节数"
+                  f"（mk_ticket.py 会自己按本地实际字节数写，不用手填）。")
+            _print_dir_hint()
             return 3
     if not gate_docs(publish=not args.no_publish,
                      already_uploaded=args.already_uploaded):

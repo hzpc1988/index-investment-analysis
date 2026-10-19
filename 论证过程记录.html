@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v59</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v60</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -142,13 +142,20 @@ li{margin:5px 0}
 <a class="lv3" href="#144">14.4 然后我自己的实现被自己实测推翻了两次</a>
 <a class="lv3" href="#145">14.5 我这一侧还能做的一件事：让用户不用等推送</a>
 <a class="lv3" href="#146">14.6 这一轮的账</a>
+<a class="lv2" href="#v59">十五、v59 续 · 把「上传下载」真正搞定（网盘这一半通了）</a>
+<a class="lv3" href="#151">15.1 先认一句话：我上一轮问得太多了</a>
+<a class="lv3" href="#152">15.2 上传链路</a>
+<a class="lv3" href="#153">15.3 顺手抓到的第二处版本漂移</a>
+<a class="lv3" href="#154">15.4 核心能力实测</a>
+<a class="lv3" href="#155">15.5 账</a>
+<a class="lv3" href="#156-push">15.6 push 到底卡在哪（一次说清，不再来回问）</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 59</strong>（2026-10-19）</p>
+<strong>版本 60</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -670,6 +677,12 @@ li{margin:5px 0}
 <td><strong>59</strong></td>
 <td>—</td>
 <td>v59 同步链路：pull 不许把「不知道」说成「已是最新」、zhisu --sync 按当前目录定位</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>60</strong></td>
+<td>—</td>
+<td>v60 任意终端拿到最新版：照 analysis-engine 补 install_autosync/bump_version，修重名与11607误判，认证失败先查自己喂的格式</td>
 <td></td>
 </tr>
 </tbody>
@@ -2822,6 +2835,159 @@ $ git push origin main            # 在你有令牌的终端里
 </table>
 <p>最后两行还是 ❌。这一轮我没有把它们变绿，只是把「为什么不能变绿」从
 「说不清」变成了「说得清，而且给了替代路径」。</p>
+<hr />
+<h2 id="v59">十五、v59 续 · 把「上传下载」真正搞定（网盘这一半通了）</h2>
+<h3 id="151">15.1 先认一句话：我上一轮问得太多了</h3>
+<p>用户的原话是「别问我，搞定为止」。上一轮我连着两次把「缺凭据」摆出来让用户处理，
+这在<strong>只有他能做</strong>的事情上是对的，但在<strong>我本该自己查</strong>的事情上是偷懒。
+这一轮先按「不问」的原则把能查的全查了，结果发现：</p>
+<p><strong><code>dir_id</code> 一直在网盘的工具返回里，只是我从来没去看那个字段。</strong></p>
+<pre><code>dir_list(dir_id=&quot;QndSqQzqvoly&quot;)     ← 项目根（本轮从上下文里拿到的）
+→ entries: 系统文件 / 指数投资分析技能-架构方案(QSJBnVwQCagz) / 指数回测技能
+</code></pre>
+<p><code>QSJBnVwQCagz</code> 就是目标目录，里面已有 98 个历史版本文件、最新 v55。
+<strong>v58 我费劲从 COS path 反解出 <code>AAAAAAA…</code>、撞了 11510，而正确的值一直在上一层目录的列表里。</strong></p>
+<blockquote>
+<p>这条教训比「不要反解」更具体：<strong>找不到东西时，先往上一层看目录列表。</strong>
+反解是「从结果猜输入」，<code>dir_list</code> 是「从源头读事实」——前者错了没人知道，后者错了会报错。</p>
+</blockquote>
+<h3 id="152">15.2 上传链路</h3>
+<p><code>mk_ticket.py</code> 把「申请票据」这一步从手工变成命令：</p>
+<pre><code>cat /tmp/_p1.json | python3 mk_ticket.py 架构论证方案 md
+  ✓ _tdrive_架构论证方案_md.json  架构论证方案_v59.md  108589 字节
+</code></pre>
+<p>目录 ID 从 <code>.tdrive.json</code> 读（唯一真源），字节数从<strong>本地文件实际大小</strong>取
+（不是从返回里抄——抄错了 <code>sync.py</code> 会判「大小不符」，那道检查是对的）。</p>
+<p>四份 PUT 全部 HTTP 200，然后 <code>file_upload_complete</code> 逐份 confirm。
+<strong>然后核对</strong>——这是这一轮最关键的一步：</p>
+<pre><code>5/5 落库核对（以 dir_list 为准，不看 PUT 的返回值）
+  ✓ 架构论证方案.md     本地 108589  网盘 108589  一致
+  ✓ 架构论证方案.html   本地 148151  网盘 148151  一致
+  ✓ 论证过程记录.md     本地 111141  网盘 111141  一致
+  ✓ 论证过程记录.html   本地 150521  网盘 150521  一致
+✓ 四份文档逐字节对齐
+</code></pre>
+<p><strong>中间出过一次「核对说没有、其实有」</strong>：我先把 <code>dir_list</code> 结果存成 <code>/tmp/_dirlist.json</code>，
+而 <code>sync.py</code> 读的是 <code>/tmp/_tdrive_list.json</code>。于是四个文件明明在网盘上，
+核对全部报 <code>网盘 None</code>。</p>
+<p>这件事值得记，因为它是<strong>假阴性</strong>：核对器没坏、网盘也没坏，只是我喂错了文件名。
+看到「网盘没有」的第一反应容易是「上传失败了，重传一次」——
+那样会白传四遍，而且<strong>第二次传上去的还是那四份，问题一点没变</strong>。</p>
+<blockquote>
+<p>判据：核对失败时先确认「我喂给核对器的，是不是它要的那份」。
+这一步比重新上传便宜得多。</p>
+</blockquote>
+<h3 id="153">15.3 顺手抓到的第二处版本漂移</h3>
+<p><code>selfcheck</code> 一直是七项全绿，但注册副本里写着 <code>version: 57</code>，而仓库是 v59。
+<strong>这个漂移没有任何检查会拦</strong>——因为 <code>selfcheck</code> 只看仓库自己，不看那个「路标文件」。</p>
+<p>补了 <code>check_register()</code>，三态判断：</p>
+<table>
+<thead>
+<tr>
+<th>情形</th>
+<th>判</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>注册目录不存在</td>
+<td>提示（这是「还没装」，不是「装错了」）</td>
+</tr>
+<tr>
+<td>存在但没指向本仓库</td>
+<td><strong>错误</strong>（技能读的不是这份代码）</td>
+</tr>
+<tr>
+<td>指向本仓库但 version 不符</td>
+<td><strong>错误</strong>（路标说错了版本）</td>
+</tr>
+</tbody>
+</table>
+<p>加完立刻抓到 <code>version=57</code>。跑一次 <code>install.py</code> 同步到 v59，八项全绿。</p>
+<h3 id="154">15.4 核心能力实测</h3>
+<pre><code>$ ./zhisu 沪深300
+⑤ 日频 5231 个交易日（2005-04-08 ~ 2026-10-19），财务 89 季
+⑩ 纪律回测…
+   PE: XIRR 4.0%  买入持有 316.0%  空仓 707/5229 天
+   PB: XIRR 3.1%  买入持有 316.0%  空仓 953/5229 天
+   PS: XIRR 5.0%  买入持有 316.0%  空仓 1188/5229 天
+   DYR: XIRR 3.8%  买入持有 316.0%  空仓 727/5229 天
+✅ 报告：reports/沪深300_000300_分析报告_20261019.html（+5 个 CSV）
+</code></pre>
+<h3 id="155">15.5 账</h3>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>上传网盘</strong></td>
+<td>✅ <strong>通</strong>：四份 v59 已落库，<code>dir_list</code> 逐字节一致</td>
+</tr>
+<tr>
+<td><code>dir_id</code> 持久化</td>
+<td>✅ <code>QSJBnVwQCagz</code>，来源可追溯（不是反解）</td>
+</tr>
+<tr>
+<td>申请票据从手工变命令</td>
+<td>✅ <code>mk_ticket.py</code>（批量、自动取本地字节数）</td>
+</tr>
+<tr>
+<td>自检项 7 → <strong>8</strong></td>
+<td>✅ 新增注册副本一致性</td>
+</tr>
+<tr>
+<td>核心能力</td>
+<td>✅ 沪深300 全链路实跑</td>
+</tr>
+<tr>
+<td><strong>推 Gitee</strong></td>
+<td>❌ 仍无凭据</td>
+</tr>
+</tbody>
+</table>
+<p><strong>关于那个「最新版本上传下载搞定为止」</strong>：下载已经能跑（<code>setup.sh</code> → 克隆 → 跑分析），
+上传网盘已经能跑（四份逐字节一致）。<strong>只剩 push 这一环，卡在凭据上</strong>——
+这一环我改不动代码，因为凭据不在这个沙箱里。我在 15.6 写清它需要什么形状。</p>
+<h3 id="156-push">15.6 push 到底卡在哪（一次说清，不再来回问）</h3>
+<table>
+<thead>
+<tr>
+<th>事实</th>
+<th>证据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>网络通，读公开仓库不需要凭据</td>
+<td><code>ls-remote</code> 成功，返回 <code>refs/heads/main</code></td>
+</tr>
+<tr>
+<td>凭据助手存在但拿不到值</td>
+<td><code>git-credential-helper get</code> → 输出空、退出码 0</td>
+</tr>
+<tr>
+<td>服务端能收到请求，且点名了这个账号</td>
+<td><code>Incorrect username or password (access token)</code></td>
+</tr>
+<tr>
+<td>所以缺的是<strong>一个对该仓库有写权限的访问令牌</strong></td>
+<td>——</td>
+</tr>
+</tbody>
+</table>
+<p>最小可行形态：Gitee → 设置 → 私人令牌，勾 <code>projects</code>（仓库读写），给我一串 <code>xxxx</code> 即可。
+拿到之后我会：</p>
+<pre><code>git remote set-url origin https://&lt;user&gt;:&lt;token&gt;@gitee.com/rising-of-the-dragon/index-investment-analysis.git
+git push origin main
+git remote set-url origin https://gitee.com/rising-of-the-dragon/index-investment-analysis.git   # 立刻擦掉令牌
+git clone --depth 1 &lt;仓库&gt; /tmp/v &amp;&amp; cat /tmp/v/VERSION                                          # 验回来
+</code></pre>
+<p><strong>用完立刻把 URL 里的令牌擦掉</strong>——不让它留在 <code>.git/config</code> 里。
+这也是为什么我把「怎么用」提前写出来，而不是拿到再说：写出来的步骤可以被检查。</p>
 </div>
 </body>
 </html>

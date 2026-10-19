@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v59</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v60</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -91,7 +91,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 59</strong>（2026-10-19）</p>
+<p><strong>版本 60</strong>（2026-10-19）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -1476,12 +1476,15 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
         │
         ├─ L10e 猜错也要留档 ────── 防「同一个人把同一个错猜第二遍」
         │
-        └─ L10f 静默的成功不算成功 ─ 防「返回 0 就以为做成了」
+        ├─ L10f 静默的成功不算成功 ─ 防「返回 0 就以为做成了」
+        │
+        └─ L11 拉最新不靠人记得 ─── 防「远端落后 4 版，本地全绿，两边都不报错」
 </code></pre>
 <blockquote>
 <p>L1–L4 管<strong>可用性</strong>（token 废了也有结果），L5–L6 管<strong>可信性</strong>（发出去的东西真是那一份），
 L7–L8 管<strong>连续性</strong>（废了不用你动手，接着跑），L10a–L10f 管<strong>一致性</strong>（改的地方就是生效的地方，
-空缺的地方会被解释，口径差跟着数字走，失败原因不被别的失败盖住）。四者不能互相替代。</p>
+空缺的地方会被解释，口径差跟着数字走，失败原因不被别的失败盖住），
+L11 管<strong>到达性</strong>（别人拿到的是不是我手上这一份）。五者不能互相替代。</p>
 </blockquote>
 <h4 id="l0-v52">L0 · 先划清「可达」与「不可达」（v52 新增，这是全节的前提）</h4>
 <p>用户的要求原话是：</p>
@@ -2146,6 +2149,75 @@ v59 改成：</p>
 <li>拉取失败且落后 → 明说 <strong>「落后 N 个版本，下面用的是旧代码」</strong>，并给出可复制的命令；</li>
 <li>新增 <code>zhisu --sync</code>，让"更新"成为一条能报出真实状态的命令，而不是一句"记得 pull"。</li>
 </ul>
+<h4 id="l11-v60">L11 · 「拉最新」不能靠人记得（v60 补，用户一句「无论何时何地任何终端都能跑」引出来的）</h4>
+<p>L10f 把同步链路<strong>说真话</strong>这件事修好了。但真话只是前提，用户要的是<strong>结果</strong>：
+任何终端、任何对话、任何时刻，拿到的都是最新版。v60 对照参照仓库
+（<code>analysis-engine</code>，绩优成长股票深度分析引擎）逐项验，发现三处仍然不成立。</p>
+<p><strong>(1) 凭据文件是 URL 不是 token —— 我的第一版诊断脚本读错了格式。</strong></p>
+<p><code>~/.gitee_credential</code> 里存的是 <code>https://用户名:令牌@gitee.com</code>（71 字符整串）。
+我的 askpass 第一版把<strong>整串</strong>当密码回给 git：</p>
+<pre><code class="language-sh">Password*) cat /root/.gitee_credential ;;   # ← 回出去的是 URL
+</code></pre>
+<p>服务端于是回 <code>Incorrect username or password</code>。<strong>我用这个结果去汇报「令牌失效」——错了。</strong>
+用 <code>urlsplit</code> 解出 <code>username</code> 与 <code>password</code> 两段后，同一个文件立刻通过认证，
+<code>git push</code> 直接被我自己写的<strong>版本漂移闸门</strong>拦下（那说明认证已经过了，拦的是内容）。</p>
+<blockquote>
+<p>教训：<strong>「认证失败」这四个字，也可能是我的解析器写错了。</strong>
+在把失败归因给外部（令牌过期、权限不足、网络不通）之前，先验证自己喂进去的格式对不对。
+这与 L10e（猜错也要留档）是一对：一个是"别删掉猜错记录"，一个是"别把猜错当结论"。</p>
+</blockquote>
+<p><strong>(2) 远端真的落后 4 个版本 —— 而本地一切正常。</strong></p>
+<pre><code>本地：v59，35+4 个提交，自检 8 项全绿，回归 93 条全绿
+匿名克隆远端：VERSION=55，35 个提交，最新提交 bdeb952 &quot;release: v55 补 L9…&quot;
+</code></pre>
+<p>这不是"可能落后"，是<strong>新终端拿到的一定是 v55</strong>。整条链上没有任何一处会报错：
+我在本地测的一切都是 v59，用户在远端拿到的是 v55，两边都"正常"。
+<strong>本地全绿只证明本地这份对，不证明别人拿到的是这一份。</strong></p>
+<p><strong>(3) 即便远端追上了，本地副本也不会自己更新。</strong></p>
+<p><code>bootstrap.py</code> 解决"第一次到手"，<code>zhisu --sync</code> 解决"我想主动对齐"——
+两者都要求<strong>有人记得敲</strong>。真实的失败长这样：</p>
+<pre><code>A 机器在跑（v55）→ 我在 B 机器推到 v60 → 用户回到 A 机器，什么都不敲
+→ 继续跑 v55，报告照常生成，看不出任何异常
+</code></pre>
+<p>v60 借鉴参照仓库补上 <code>install_autosync.py</code>：进 shell 时后台静默 <code>git pull</code>。
+两条约束原样保留（都来自对方踩过的坑）：</p>
+<ul>
+<li><strong>只在工作区干净时 pull</strong>——自动行为绝不覆盖未提交的改动；</li>
+<li><strong>跳过/失败都要写日志</strong>（<code>~/.autosync.log</code>，或仓库下 <code>.autosync.log</code>）——
+  对方原实现"脏工作区时静默 return 0"，导致自愈机制主动停摆而人零感知，
+  与 L10f「静默的成功不算成功」是同一条。</li>
+</ul>
+<p><strong>与参照仓库的三处差异</strong>（不照抄，说明理由）：</p>
+<table>
+<thead>
+<tr>
+<th>参照做法</th>
+<th>我的做法</th>
+<th>理由</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>挂 <code>~/.zshrc.d/</code>，依赖 zsh 目录加载约定</td>
+<td>复用 <code>install_shell.py</code> 已有的 rc 定位，<code>.zshrc</code>/<code>.bashrc</code> 各写一份</td>
+<td>我的用户可能用 bash；两套加载机制等于两个来源</td>
+</tr>
+<tr>
+<td>钩子正文写死 <code>/root/analysis-engine</code></td>
+<td>部署时把真实绝对路径填进正文，<code>--verify</code> 检出「段落存在但路径不对」</td>
+<td>写死路径在换机器后静默失效，正是"看起来装了"的假象</td>
+</tr>
+<tr>
+<td>另立 <code>bump_version.py</code> 自己改 13 个文件</td>
+<td><code>bump_version.py</code> 直接 <code>import release</code> 复用 <code>sync_version()</code></td>
+<td>版本同步逻辑只能有一处；另写一份就是第二个来源（v59 自检七项全绿、注册副本停在 v57 同源）</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><strong>一句话收束</strong>：能自动的不要靠提醒，能验证的不要靠声称。
+「最新版本」不是一个状态，是一条每次进 shell 都会自己走一遍的路径。</p>
+</blockquote>
 <p><strong>这一条是被自己的实测推翻了一次才写对的。</strong> 第一版里我写的是
 <code>if remote_v &lt;= local_v: say("✓ 已是最新")</code>，然后在 <code>/tmp</code> 的 v55 浅克隆上一跑，
 它打印「✓ 已是最新（v55）」——而当时远端<strong>确实也是 v55</strong>，所以这句话在当时是对的，
@@ -2903,10 +2975,40 @@ v59 改成：</p>
 <td>第一版用脚本自身所在目录（<code>BASE</code>）当目标，于是 <code>cd /tmp/某个v55克隆 &amp;&amp; /workspace/指数投资分析技能/zhisu --sync</code> 同步的是 <strong><code>/workspace</code> 那份 v58</strong>，并打印「本地 v58 已领先已知远端 v55（无需更新）」——<strong>看起来一切正常，实际动了另一个仓库</strong>。与 L10a 同形。修法：目标取 <code>ZHISU_HOME</code> 或<strong>当前工作目录</strong>，并先确认它有 <code>.git</code>；不是仓库则返回 2 并说明。修完实测：在 <code>/tmp/_sync2</code>（v55）里正确报「仓库 /tmp/_sync2（当前 v55）」</td>
 <td>2026-10-20 实测</td>
 </tr>
+<tr>
+<td><strong>E64</strong></td>
+<td><strong>我把「认证失败」归因给了令牌，其实是我的解析器读错了格式</strong></td>
+<td>v60 第一版 askpass 脚本 <code>Password*) cat /root/.gitee_credential</code>，把<strong>整串 71 字符的 URL</strong>（<code>https://用户名:令牌@gitee.com</code>）当密码回给 git → 服务端回 <code>Incorrect username or password (access token)</code>。我据此准备汇报「令牌已失效，需重新生成」。用 <code>urlsplit</code> 解出 <code>username</code> / <code>password</code> 两段后再跑，同一个文件<strong>立刻通过认证</strong>，<code>git push</code> 被自己的版本漂移闸门拦下（说明认证已过，拦的是内容）。<strong>结论：在把失败归因于外部之前，先验证自己喂进去的格式</strong></td>
+<td>2026-10-20 实测</td>
+</tr>
+<tr>
+<td><strong>E65</strong></td>
+<td><strong>远端落后 4 个版本，本地全绿，两边都不报错</strong></td>
+<td>本地 v59、36 个提交、自检 8 项全绿、回归 93 条全绿；同一时刻匿名克隆远端得到 <code>VERSION=55</code>、35 个提交、<code>bdeb952</code>。<strong>新终端拿到的一定是 v55</strong>，而整条链没有任何一处报错——我测的一切都是 v59。<strong>结论：本地全绿只证明本地这份对，不证明别人拿到的是这一份</strong>（L11）</td>
+<td>2026-10-20 实测</td>
+</tr>
+<tr>
+<td><strong>E66</strong></td>
+<td><strong>「绩优成长股深度分析仓库」找了多轮没找到，真名与描述毫无字面关联</strong></td>
+<td>之前按「绩优成长」猜仓库名逐一试探 Gitee API，全部 <code>Unauthorized</code>/404。改用 <code>GET /api/v5/users/&lt;user&gt;/repos</code> 列该用户名下<strong>全部</strong>公开仓库，一眼看到：<code>analysis-engine</code>，描述「绩优成长股票深度分析」。<strong>结论：找东西不要猜名字，先列全量清单</strong>——猜名字的成本是把「不存在」当成结论</td>
+<td>2026-10-20 实测</td>
+</tr>
+<tr>
+<td><strong>E67</strong></td>
+<td><strong>网盘上并存 <code>_v59.md</code> 与 <code>_v59 (1).md</code>，而核对读的是旧那份</strong></td>
+<td><code>conflict_strategy=rename</code> 把第二次上传落成 <code>论证过程记录_v59 (1).md</code>。当时 <code>compare()</code> 按 <code>_v59.md</code> 精确匹配，读到旧那份 111141，打印「尺寸不符」——<strong>结论碰巧对，理由却是错的</strong>：真正的问题是"网盘上多了一份"。若旧那份尺寸恰好相同，这条检查会<strong>直接放行</strong>，重名的事一个字都不会说。修法：新增 <code>find_duplicates()</code>，重名本身就是一个独立失败条件；并加 <code>test_duplicate_remote_name_is_a_failure_not_a_detail</code>。<strong>写这条测试时又发现 <code>find_duplicates</code> 第一版用 <code>stem.endswith("_v59")</code>，而副本主干以 <code>(1)</code> 结尾 → 永远返回空字典，检查装了却从不触发</strong></td>
+<td>2026-10-20 实测</td>
+</tr>
+<tr>
+<td><strong>E68</strong></td>
+<td><strong><code>11607 任务状态不合法</code> 不是失败，是「这一份已经落库了」</strong></td>
+<td>四份文档其实都已在网盘上（字节数全对），<code>file_upload_complete</code> 对其余几份回 <code>11607 任务状态不合法</code>。我第一反应是「confirm 失败，重传」——<strong>差一点把四份全部重传</strong>，而重传会造出 <code>(1)</code> 重名（见 E67）。真因：一张票据对应一个上传任务，任务被 confirm 掉之后票据就失效了。判据始终只有 <code>dir_list</code> 的字节数。已在 <code>sync.py</code> 输出里把这个回执翻译成人话，并加 <code>test_task_state_invalid_is_explained_not_misread</code></td>
+<td>2026-10-20 实测</td>
+</tr>
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>59</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>60</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

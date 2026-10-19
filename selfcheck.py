@@ -261,6 +261,48 @@ def check_secrets():
         ok("无凭据明文")
 
 
+def check_register():
+    """注册副本必须指向**本仓库**，且版本与 VERSION 一致。
+
+    v59 补。起因：v59 发布时发现注册副本里还写着 `version: 57`，而仓库已经是 v59——
+    **而当时 selfcheck 七项全绿**。也就是说这个漂移没有任何检查会拦。
+
+    这不是小事：注册副本是「技能被平台读到的那个入口」。它写着 v57、指向的代码却是
+    v59 时，它说的那句话（"我指向单一真源"）就是假的；更糟的情形是它指向**别的目录**
+    （v56 那次就是这样：注册副本指到 /root 下的一份 v55）。两种情形下
+    `selfcheck` 都显示通过，因为 `selfcheck` 只看仓库自己。
+
+    这里按三态判：
+      · 注册目录不存在 → 提示（不是错误）：这是「还没装」，不是「装错了」。
+      · 存在但 `.points_to` 不指向本仓库 → **错误**：技能读的不是这份代码。
+      · 存在且指向本仓库，但 version 不是当前 VERSION → **错误**：路标说错了版本。
+    """
+    home = pathlib.Path.home() / ".codebuddy" / "skills" / "index-investment-analysis"
+    md = home / "SKILL.md"
+    if not md.is_file():
+        warn(f"注册副本不存在（{home}）——还没装过。装了才会被平台自动认出")
+        return
+
+    text = md.read_text(encoding="utf-8", errors="replace")
+    cur = (BASE / "VERSION").read_text(encoding="utf-8").strip()
+
+    # 它说它指向哪
+    import re
+    m = re.search(r"^version:\s*(\d+)\s*$", text, re.MULTILINE)
+    said = m.group(1) if m else None
+    if said != cur:
+        err(f"注册副本 version={said}，而仓库是 v{cur}——路标说错了版本，"
+            f"跑一次 python3 install.py 即可同步")
+        return
+
+    # 它真的指向这
+    if str(BASE) not in text:
+        err(f"注册副本没有指向 {BASE}——技能读的不是这份代码（L10a 的形状）")
+        return
+
+    ok(f"注册副本 v{said} 指向本仓库")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -271,6 +313,7 @@ def main():
     check_docs()
     check_architecture()
     check_secrets()
+    check_register()
 
     for x in oks:
         print(f"  ✓ {x}")
