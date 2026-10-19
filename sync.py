@@ -13,7 +13,8 @@
   0  全部通过
   1  检查未通过（不构建、不上传）
   2  构建失败
-  3  上传或远程核对失败（网盘保持原样，不会被污染）
+  3  上传失败（网盘保持原样，不会被污染）
+  4  **落库核对不一致**（PUT 成功但网盘上的字节数对不上，见 verify_remote.py）
 
 上传凭证：脚本本身不含任何票据。
 调用方先调 tdrive.file_upload 拿票据，存成 /tmp/_tdrive_<name>.json，
@@ -377,14 +378,46 @@ def main():
         return 3
 
     print("\n" + "=" * 60)
-    print("4/4 完成")
+    print("4/5 待确认（file_upload_complete）")
     print("=" * 60)
-    print("  调用方需对每个文件调 tdrive.file_upload_complete：")
     st = load_state().get("pending_confirm", {})
     for name, info in st.items():
         print(f"  - {info['file_name']}  confirm_key={info['confirm_key']}")
-    print("  confirm 后用 dir_list 核对 size 与本地一致，再清 pending_confirm。")
-    return 0
+    print("  ⚠️ confirm 用了旧 file_id 会复用旧对象，落库尺寸不更新（v49 踩过）。")
+
+    # ---------------------------------------------------------------
+    # 5/5 落库核对
+    #
+    # v49 之前这里只有一句「confirm 后用 dir_list 核对」——**一句建议**。
+    # 结果就是：PUT 全部 200、终端全是 ✓、网盘上却留着一个旧对象，
+    # 谁也没去核对，因为没有任何东西会因此报错。
+    # 现在改成真做：只要拿到一份 dir_list 结果就逐条比字节数，
+    # 不一致直接返回非零，整条发布链停下来。
+    #
+    # dir_list 由调用方（人或 release.py）落到 /tmp/_tdrive_list.json 再进来；
+    # 没有这份文件就明确报「未核对」，**不许默认通过**。
+    # ---------------------------------------------------------------
+    listing = TICKET_DIR / "_tdrive_list.json"
+    if not listing.exists():
+        print("\n" + "=" * 60)
+        print("5/5 落库核对：跳过（没有 dir_list 结果）")
+        print("=" * 60)
+        print(f"  ⋯ 未找到 {listing}")
+        print("  ⚠️ 这不是「通过」，是「没核对」。传完必须拿 dir_list 结果再跑一次：")
+        print("     python3 verify_remote.py --listing /tmp/_tdrive_list.json")
+        return 0
+
+    print("\n" + "=" * 60)
+    print("5/5 落库核对（以 dir_list 为准，不看 PUT 的返回值）")
+    print("=" * 60)
+    r = subprocess.run(
+        [sys.executable, str(BASE / "verify_remote.py"), "--listing", str(listing)],
+        cwd=BASE, capture_output=True, text=True,
+    )
+    out = (r.stdout or "") + (r.stderr or "")
+    if out:
+        print(out, end="" if out.endswith("\n") else "\n")
+    return 0 if r.returncode == 0 else 4
 
 
 if __name__ == "__main__":

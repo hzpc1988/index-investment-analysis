@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v49</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v50</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -79,7 +79,7 @@ li{margin:5px 0}
 <a class="lv2" href="#_6">四、鉴权、缓存与降级</a>
 <a class="lv3" href="#41">4.1 已核实的事实（不是推测）</a>
 <a class="lv3" href="#42-token">4.2 「任何时候都有有效 token」这句话，先把它拆成两半</a>
-<a class="lv3" href="#43">4.3 五层机制（每一层防的是不同的失效）</a>
+<a class="lv3" href="#43">4.3 六层机制（每一层防的是不同的失效）</a>
 <a class="lv3" href="#44-parquet">4.4 缓存与预计算（Parquet）</a>
 <a class="lv3" href="#45">4.5 仍有的两个硬约束</a>
 <a class="lv2" href="#6">五、目录结构（6 层架构）</a>
@@ -91,7 +91,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 49</strong>（2026-10-19）</p>
+<p><strong>版本 50</strong>（2026-10-19）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -212,7 +212,7 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 </tr>
 <tr>
 <td>④</td>
-<td><code>sync.py</code>（检查 → 构建 → 上传网盘 → 核对 size）</td>
+<td><code>sync.py</code>（检查 → 构建 → 上传网盘 → confirm → <strong>落库核对</strong>）</td>
 <td><strong>不提交</strong></td>
 </tr>
 <tr>
@@ -279,11 +279,17 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 <td><strong>"token 明文进不了仓库"</strong></td>
 <td>✅ <strong>真</strong>（v48 起）：<code>check_no_secret.py</code> 接进 commit 与 release 两道闸门。<strong>v18–v47 期间是假</strong>——那时已经漏了 30 个版本</td>
 </tr>
+<tr>
+<td><strong>"发出去的文档就是本地的这一份"</strong></td>
+<td>✅ <strong>真</strong>（v50 起）：<code>verify_remote.py</code> 以 <code>dir_list</code> 为准逐条比字节数。<strong>v49 期间是假</strong>——网盘留着 76447 字节的旧对象，而终端全程显示成功（§4.3 L6）</td>
+</tr>
 </tbody>
 </table>
 <blockquote>
 <p>一句话：<strong>能保证的是"坏东西进不了仓库/网盘"，不能保证的是"无人值守自动发生"。</strong>
-另加一句：<strong>能保证的是"token 废了还有报告"，不能保证的是"token 永远不会废"。</strong></p>
+另加一句：<strong>能保证的是"token 废了还有报告"，不能保证的是"token 永远不会废"。</strong>
+再加一句：<strong>能保证的是"网盘上的字节数等于本地"，不能保证的是"上传时每一步都真的成功了"</strong>——
+后者靠的是核对，不是靠相信返回值（§4.3 L6）。</p>
 </blockquote>
 <h3 id="05">0.5 版本号唯一真源</h3>
 <p><code>VERSION</code>（根目录，纯整数一行）。<code>manifest.json</code>、方案第 3 行、尾注、记录版本行全部由 <code>release.py</code> 从它同步；<code>selfcheck.py</code> 检查四方一致，不一致即失败。</p>
@@ -1367,7 +1373,7 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 </table>
 <p><strong>这是本节最重要的一句话：不要承诺 A，要保证 B。</strong>
 把 B 做到了，token 失效就只是「报告日期停在昨天」，而不是「今天什么都出不来」。</p>
-<h3 id="43">4.3 五层机制（每一层防的是不同的失效）</h3>
+<h3 id="43">4.3 六层机制（每一层防的是不同的失效）</h3>
 <pre><code>        ┌─ L1 单一真源 ──────────── 防「四份副本互相打架」
         │
         ├─ L2 有效性探测 ────────── 防「以为能用，其实早废了」
@@ -1375,8 +1381,14 @@ token ──┼─ L3 缓存降级 ──────────── 防「to
         │
         ├─ L4 失效即告警 ────────── 防「不知道已经废了」
         │
-        └─ L5 提交即拦截 ────────── 防「token 被写进公开仓库」
+        ├─ L5 提交即拦截 ────────── 防「token 被写进公开仓库」
+        │
+        └─ L6 落库即核对 ────────── 防「以为发出去了，其实发的是旧的」
 </code></pre>
+<blockquote>
+<p>L1–L4 管<strong>可用性</strong>（token 废了也有结果），L5–L6 管<strong>可信性</strong>（发出去的东西真是那一份）。
+前四层只有 L4 的「每日定时」需要你点头，其余已实现；后两层已全部落实。</p>
+</blockquote>
 <h4 id="l1">L1 · 单一真源（防「四份副本互相打架」）</h4>
 <p><strong>现状实测</strong>：<code>~/.lixinger_token</code>（权限 600）是唯一在用的；<code>token.txt</code> <strong>不存在</strong>；
 环境变量 <code>LIXINGER_TOKEN</code> <strong>未设置</strong>。</p>
@@ -1493,6 +1505,68 @@ L4 就是把这个「知道」提前：</p>
 <blockquote>
 <p><strong>一句话</strong>：L1-L4 保证「token 废了也能出结果」，L5 保证「token 不再泄漏」。
 前者是可用性，后者是安全，两件事不能互相替代。</p>
+</blockquote>
+<h4 id="l6">L6 · 落库即核对（防「以为发出去了，其实发的是旧的」）</h4>
+<p><strong>这一层是 v50 补的，因为 v49 刚踩过一次</strong>，而且踩法与凭据泄漏同类：
+<strong>每一步都显示成功，结果却是错的。</strong></p>
+<p>事故经过：v49 发 <code>论证过程记录.html</code>，PUT 返回 <strong>HTTP 200</strong>，本地 76648 字节，
+<code>release.py</code> 打印「✓ 76648 字节」，终端一片绿。可网盘 <code>dir_list</code> 里那一格是
+<strong>76447</strong> —— 上一次遗留的旧对象，差 201 字节（全部是三处脱敏替换的长度差）。</p>
+<p>真正的原因不是这次，而是<strong>三个错误假设叠在一起</strong>：</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>当时的假设</th>
+<th>实测事实</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>一张上传票据可以重传</td>
+<td>❌ <strong>每张 COS 票据只能 PUT 一次</strong>，用完即废，重传必 403 <code>AccessDenied</code>。签名 <code>q-key-time</code> 约 2 小时，但「一次性」才是真约束</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>file_upload_complete</code> 会以本次 PUT 为准</td>
+<td>❌ 同名冲突时<strong>复用旧 <code>file_id</code></strong>，落库尺寸<strong>不更新</strong></td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>release.py</code> 打印的字节数 = 网盘上的字节数</td>
+<td>❌ 那是 <strong>PUT 成功</strong>的字节数，不是<strong>落库成功</strong>的字节数</td>
+</tr>
+</tbody>
+</table>
+<p>判据（这是本次最有价值的一条）：用一张<strong>早已成功过</strong>的票据重传，同样 403 ——
+说明工具链没坏，坏的是「一票多用」这个假设。<strong>做对照实验时别拿坏的那份试，拿好的那份试。</strong></p>
+<p><strong>v50 的修法</strong>：新增 <code>verify_remote.py</code>，接进 <code>sync.py</code> 作第 5 步。</p>
+<ul>
+<li>核对<strong>只认 <code>dir_list</code> 的返回</strong>，按<strong>文件名</strong>逐条比字节数（不按顺序对位——
+  网盘多一个文件就整体错位，错位比错值更难发现）</li>
+<li>名字必须是 <code>&lt;文档名&gt;_v{当前版本}.&lt;扩展名&gt;</code>：<strong>版本号对不上也算失败</strong>，
+  否则会把「网盘还是 v48」当成「v50 已发布」</li>
+<li>没有 <code>dir_list</code> 结果时<strong>返回 4 报「无法核对」</strong>，绝不默认通过</li>
+<li><code>sync.py</code> 因此新增退出码 <code>4</code>；<code>release.py</code> 对 4 给了专门提示</li>
+</ul>
+<p>三条测试 + 三组负向验证（A 全一致 → 0；B 复现那 201 字节 → 3；
+C 整批旧版本号 → 3），见 <code>stats/test_stats.py</code> 的
+<code>test_verify_remote_matches_by_name_not_order</code> 与 <code>test_verify_remote_refuses_to_pass_without_listing</code>。</p>
+<p><strong>写这一层时又踩了一次同类错，值得记下来。</strong> 第一版解析器只认 <code>file_name</code>，
+而 <code>dir_list</code> 的<strong>真实</strong>返回是 <strong><code>name</code> 不含扩展名 + <code>ext</code> 单列</strong>：</p>
+<pre><code class="language-json">{&quot;name&quot;: &quot;论证过程记录_v50&quot;, &quot;ext&quot;: &quot;html&quot;, &quot;size&quot;: &quot;76648&quot;}
+</code></pre>
+<p>拿真实结果一跑，四条全判「网盘没有」。<strong>看着像核对失败，其实是解析器一个字都没读到。</strong>
+它与 L5 那个「检查器扫到自己」是同族缺陷，方向相反：那边是误报（自噪声盖住真泄漏），
+这边是<strong>假阴性</strong>（解析器返回空集，永远不会误报通过，但也永远核不出东西）。
+假阴性更危险——屏幕上不会再出现任何红字，人会以为检查在工作。</p>
+<p>修法：三种形状全认（<code>file_name</code> / <code>name.ext</code> / <code>name</code>+<code>ext</code>），并把<strong>真实的 dir_list 返回</strong>
+原样做成 fixture 写进 <code>test_verify_remote_parses_real_dir_list_shape</code>。
+<strong>协议变了这条测试就会红</strong>，不会再静默哑掉。</p>
+<blockquote>
+<p><strong>一句话</strong>：L5 拦的是「不该发出去的发出去」，L6 拦的是「该发出去的没发出去」。
+两者共同的敌人是<strong>「看起来成功了」</strong>；而检查器本身的敌人是<strong>「看起来在检查」</strong>。</p>
 </blockquote>
 <h3 id="44-parquet">4.4 缓存与预计算（Parquet）</h3>
 <p>全量估值/财务落 Parquet 分区（<code>cache/{area}/{code}/</code>），统计层纯内存运算，与网络解耦。
@@ -2108,10 +2182,34 @@ L4 就是把这个「知道」提前：</p>
 <td><code>复核证据/</code> 下 <strong>19 个脚本</strong> + <code>README.md</code> 2 处写死 token，自 v18 起推到<strong>公开</strong>仓库，历经 30 个版本无任何拦截。v48 已改写全部历史（381 个 blob 逐个解压验证，0 命中）+ 加 <code>check_no_secret.py</code> 双闸门</td>
 <td>2026-10-19 实测</td>
 </tr>
+<tr>
+<td><strong>E43</strong></td>
+<td><strong>每张上传票据只能 PUT 一次</strong></td>
+<td>重传同一票据必 <strong>403 <code>AccessDenied</code></strong>。判据是对照实验：拿一张<strong>早已成功过</strong>的票据重传，同样 403 → 工具链没坏，「一票多用」这个假设错了。签名 <code>q-key-time</code> 约 2 小时有效，但<strong>一次性</strong>才是真约束</td>
+<td>2026-10-19 实测</td>
+</tr>
+<tr>
+<td><strong>E44</strong></td>
+<td><strong><code>file_upload_complete</code> 同名冲突会复用旧 <code>file_id</code>，落库尺寸不更新</strong></td>
+<td>v49 的 <code>论证过程记录.html</code> 落库 <strong>76447</strong> / 本地 <strong>76648</strong>（差 201 字节，全是三处脱敏替换的长度差）。v50 复现得更干净：<code>conflict_strategy=overwrite</code> + 新内容 97289 字节 → 返回的 <code>file_id</code> 仍是旧的 <code>QdxxbHwPivlo</code>，<code>dir_list</code> 的 <code>size</code> 仍是 <strong>95530</strong>。<strong>两种策略都不更新尺寸</strong>：<code>rename</code> 造出 <code>_v50b</code> 新名，<code>overwrite</code> 复用旧 <code>file_id</code></td>
+<td>2026-10-19 实测</td>
+</tr>
+<tr>
+<td><strong>E45</strong></td>
+<td><strong>PUT 返回 200 ≠ 网盘上是这一份</strong></td>
+<td><code>release.py</code> 打印的「✓ 76648 字节」是 <strong>PUT 成功</strong>的字节数，不是<strong>落库成功</strong>的字节数。唯一可信的核对源是 <code>dir_list</code></td>
+<td>2026-10-19 实测</td>
+</tr>
+<tr>
+<td><strong>E46</strong></td>
+<td><strong><code>dir_list</code> 返回 <code>name</code> 不含扩展名</strong></td>
+<td>真实形状 <code>{"name":"论证过程记录_v50","ext":"html","size":"76648"}</code>。只认 <code>file_name</code> 的解析器会<strong>静默读出空集</strong>——不误报通过，也永远核不出东西（假阴性）</td>
+<td>2026-10-19 实测</td>
+</tr>
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>49</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>50</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

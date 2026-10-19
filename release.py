@@ -289,6 +289,8 @@ def gate_docs(publish: bool, dry_run: bool = False) -> bool:
             1: "检查未通过：看上面 ❌ 那几行，通常是版本漂移或文档与代码不符。",
             2: "构建失败：HTML 没生成出来，看 build 报错。",
             3: "上传未成功：多数是票据缺失或过期，需重新 file_upload 拿票据。",
+            4: "落库核对不一致：PUT 成功 ≠ 网盘上是这一份。重取票据（一票只能 PUT 一次）再传，"
+               "然后用 dir_list 结果跑 verify_remote.py。",
         }.get(r.returncode)
         if hint:
             print("  → " + hint)

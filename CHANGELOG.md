@@ -1,5 +1,22 @@
 ## v38 —— 财务报表类型按「指数」取，不再按「市场」一刀切
 
+## v50 · 2026-10-19
+
+新增 L6 落库核对：verify_remote 以 dir_list 为准逐字节核对，堵住「PUT 200 但网盘留旧对象」；补 E43-E46
+
+改动文件：
+- `README.md`
+- `VERSION`
+- `manifest.json`
+- `release.py`
+- `stats/test_stats.py`
+- `sync.py`
+- `verify_remote.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v49 · 2026-10-19
 
 记录文档与方案中仍在用的 token 前缀一并隐去；check_no_secret 增加「前缀也不许」的禁用片段规则

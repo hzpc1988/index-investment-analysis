@@ -34,9 +34,11 @@ index-investment-analysis/
 ├── bootstrap.py             # 新终端一键初始化（零凭证）
 ├── preflight.py             # 任务启动自检（A–F 六项三态）
 ├── selfcheck.py             # 代码自检（无网络无票据）
-├── sync.py                  # 方案文档发布闸门（上传网盘 + 核对 size）
+├── sync.py                  # 方案文档发布闸门（上传网盘 + confirm + 落库核对）
+├── verify_remote.py         # 落库核对：以 dir_list 为准比字节数（PUT 200 ≠ 发对了）
+├── check_no_secret.py       # 凭据明文扫描（UUID / token= / Authorization 三类）
 ├── gsync.py                 # 轻量 git 助手（status/handoff/pull）
-└── 复核证据/                 # 口径实测脚本（E1–E36 的来源）
+└── 复核证据/                 # 口径实测脚本（E1–E45 的来源）
 ```
 
 ## 三道拦截，堵死"改了 A 漏了 B"
@@ -58,8 +60,11 @@ index-investment-analysis/
 | 改了文件就自动飘到远端 | ❌ 假：**无文件监听、无 CI runner**，必须敲 `release.py` |
 | Gitee 变更能反向驱动本环境 | ❌ 假：只能 `bootstrap.py --pull-only` 主动拉 |
 | 现在输入指数名就能出报告 | ❌ 假：`analyze.py` 是占位，`preflight.py` 会报 ❌ |
+| 上传返回 200 就等于网盘上是这一份 | ❌ 假：v49 就出过网盘留旧对象、终端全绿的事（§4.3 L6）。**唯一可信源是 `dir_list`** |
+| token 明文进不了仓库 | ✅ 真（v48 起，`check_no_secret.py` 双闸门拦） |
 
 > 能保证的是「坏东西进不了仓库/网盘」，不能保证「无人值守自动发生」。
+> 另一句：**「看起来成功了」是最贵的失败**——PUT 200、终端全勾、日志无错，都可能不对。
 
 ## 口径纪律
 

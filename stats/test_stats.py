@@ -886,6 +886,9 @@ _TEST_NAMES = [
     "test_report_has_pb_vs_pe_block_with_denominator_warning",
     "test_no_secret_check_catches_real_token",
     "test_no_secret_check_has_no_self_noise",
+    "test_verify_remote_matches_by_name_not_order",
+    "test_verify_remote_refuses_to_pass_without_listing",
+    "test_verify_remote_parses_real_dir_list_shape",
     "test_entry_block_is_at_file_end",
 ]
 
@@ -1808,6 +1811,94 @@ def test_no_secret_check_has_no_self_noise():
     finally:
         cs.ALLOWED.clear()
         cs.ALLOWED.update(saved)
+
+
+def test_verify_remote_matches_by_name_not_order():
+    """落库核对必须**按文件名匹配**，不能按顺序（v50）。
+
+    这条测试的来源是一次真实事故：v49 的 `论证过程记录.html` PUT 返回
+    HTTP 200、本地 76648 字节，`release.py` 打印「✓ 76648 字节」，
+    可网盘 `dir_list` 里那一格是 **76447**（上一次遗留的旧对象）。
+
+    三种错法都会让这种事故溜过去：
+      ① 只看 PUT 的返回值（HTTP 200 只说明对象写进去了，不说明是最新的那份）；
+      ② 按 dir_list 返回顺序对位（网盘多一个文件就整体错位）；
+      ③ 核对不上时报「跳过」而不是报错。
+
+    这里把 ①③ 用「函数没有『跳过』这个返回值」间接卡住，重点测 ②。
+    """
+    import verify_remote as V
+
+    local = {"架构论证方案.md": 100, "论证过程记录.html": 200}
+    # 故意打乱顺序，并插一个无关文件
+    listing = [
+        {"file_name": "说明.txt", "file_size": 9},
+        {"file_name": "论证过程记录_v50.html", "file_size": 200},
+        {"file_name": "架构论证方案_v50.md", "file_size": 100},
+    ]
+    ok, rows = V.compare(V.remote_sizes(listing), local, 50)
+    assert ok, f"按名匹配应当通过，实际判失败：{rows}"
+
+    # 负向：尺寸差 1 字节也必须判失败（不是「大致相等」）
+    listing[2]["file_size"] = 99
+    ok, rows = V.compare(V.remote_sizes(listing), local, 50)
+    assert not ok, "尺寸差 1 字节却判通过 —— 核对形同虚设"
+    bad = [r for r in rows if not r[4]]
+    assert len(bad) == 1 and bad[0][0] == "架构论证方案.md", bad
+
+    # 负向：版本号对不上（网盘还是旧版）必须判失败
+    ok, _ = V.compare(V.remote_sizes(listing), local, 51)
+    assert not ok, "v51 却拿 v50 的文件算通过 —— 会把旧版本当成已发布"
+
+
+def test_verify_remote_refuses_to_pass_without_listing():
+    """没有 dir_list 结果时必须报「无法核对」，不能默认通过（v50）。
+
+    v49 的病根正是这句：`sync.py` 末尾只印一行「confirm 后用 dir_list 核对」，
+    **那是一句建议**，没有任何东西会因此报错。于是 PUT 全 200、终端全 ✓、
+    网盘上留着一个旧对象，谁也没发现。
+    """
+    import subprocess
+
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    r = subprocess.run(
+        [sys.executable, os.path.join(here, "verify_remote.py")],
+        cwd=here, capture_output=True, text=True,
+    )
+    assert r.returncode == 4, f"无 listing 时应返回 4（无法核对），实际 {r.returncode}"
+    assert "无法核对" in (r.stdout + r.stderr), r.stdout + r.stderr
+
+
+def test_verify_remote_parses_real_dir_list_shape():
+    """必须认得 `dir_list` 的**真实**返回形状：`name` 无扩展名 + `ext` 单列（v50）。
+
+    第一版只认 `file_name`，拿真实 dir_list 一跑，四条全判「网盘没有」
+    —— 看着像核对失败，其实是解析器一个字都没读到。
+    空集永远不会误报通过，但也永远核不出东西；**这种「假阴性」比误报更危险**，
+    因为它会让人以为检查在工作。
+
+    下面这条 fixture 是 `tdrive.dir_list` 原样返回（只删了无关字段），
+    改动它等于改协议，必须同步改 `verify_remote.remote_sizes`。
+    """
+    import verify_remote as V
+
+    real = {"entries": [
+        {"name": "论证过程记录_v50", "ext": "html", "size": "76648"},
+        {"name": "论证过程记录_v50", "ext": "md", "size": "56578"},
+        {"name": "架构论证方案_v50", "ext": "html", "size": "95530"},
+        {"name": "架构论证方案_v50", "ext": "md", "size": "66360"},
+    ]}
+    got = V.remote_sizes(real)
+    assert got == {
+        "论证过程记录_v50.html": 76648,
+        "论证过程记录_v50.md": 56578,
+        "架构论证方案_v50.html": 95530,
+        "架构论证方案_v50.md": 66360,
+    }, f"解析真实 dir_list 形状失败：{got}"
+
+    # 另外两种常见形状也要兜住，否则换个调用方就哑了
+    assert V.remote_sizes([{"file_name": "a_v1.md", "file_size": 7}]) == {"a_v1.md": 7}
+    assert V.remote_sizes([{"name": "a_v1.md", "size": 8}]) == {"a_v1.md": 8}
 
 
 if __name__ == "__main__":
