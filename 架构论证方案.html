@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v45</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v46</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -69,6 +69,7 @@ li{margin:5px 0}
 <a class="lv3" href="#36">3.6 三个财务指标与环比</a>
 <a class="lv3" href="#37">3.7 防未来函数</a>
 <a class="lv3" href="#38">3.8 财务分位（季度频率）</a>
+<a class="lv3" href="#38a">3.8a 财务分段分布（分位七段 + 环比六段）</a>
 <a class="lv3" href="#39-vs-3-5">3.9 点位 vs 估值的相关性与显著性（模块 3-5）</a>
 <a class="lv3" href="#310">3.10 持有期收益的样本重叠（为什么要报"有效样本"）</a>
 <a class="lv3" href="#311">3.11 重叠样本落到各功能的口径</a>
@@ -85,7 +86,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 45</strong>（2026-10-19）</p>
+<p><strong>版本 46</strong>（2026-10-19）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -645,6 +646,43 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 <li>公式与估值一致：<code>(rank−1)/(n−1)</code>，最低 0%、最高 100%。</li>
 <li>标注："季频分位样本少，端点含义弱于日频"。</li>
 </ul>
+<h3 id="38a">3.8a 财务分段分布（分位七段 + 环比六段）</h3>
+<p><strong>形式来源</strong>：《投资历程回顾及经验分享》P18 的四张表。本节只搬<strong>统计形式</strong>，不搬它的横截面口径。</p>
+<table>
+<thead>
+<tr>
+<th>表</th>
+<th>分母</th>
+<th>输出</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>表1/表3（分位）</td>
+<td>本指数<strong>有效分位期数</strong>（暖机后）</td>
+<td>七段 <code>[0,20)[20,40)[40,60)[60,80)[80,95)[95,99)[99,100]</code> 占比 + <code>&lt;50%</code> / <code>≥95%</code> / <code>≥99%</code> 三阈值 + 均值/中位</td>
+</tr>
+<tr>
+<td>表2/表4（环比）</td>
+<td>本指数<strong>正基数季数</strong></td>
+<td>六段 <code>&lt;0%[0,1)[1,2)[2,4)[4,8)&gt;8%</code> 占比 + 上涨占比 + 中位/均值 + p10/p90</td>
+</tr>
+</tbody>
+</table>
+<p><strong>分母必须写明，且与 P18 不同（这是本节最容易出错的地方）</strong>：</p>
+<blockquote>
+<p>P18 的分母是 <strong>326 只指数 / 776,054 个观测</strong>（横截面）；
+本报告的分母是<strong>这一只指数自己的季数</strong>（时序）。
+同样写「≥95% 占比 47.1%」：P18 指全市场 47.1% 的观测处于极高分位，
+本节指这只指数自己 47.1% 的季度处于极高分位。<strong>两者不可互相比对</strong>，
+也不能拿来判断"市场贵不贵"。</p>
+</blockquote>
+<p><strong>负基数不进增速分箱</strong>（Q29 延续）：上期 &lt; 0 时 <code>g=(本−上)/|上|</code> 是"变化倍数"不是收益率，放进增速分箱会误导；本函数<strong>排除负基数样本</strong>，排除数写进 note。</p>
+<p><strong>小样本必须显式降级（v46）</strong>：期数 &lt; 20 时，七段里平均每段不足 3 期，<strong>分段占比不可作结论</strong>，报告须直接标出，不得静默呈现。阈值 20 与"暖机 20 季"同源，不是随手定的。</p>
+<blockquote>
+<p>实例：CS创新药 净利润分位仅 7 期，其中 <code>[40,60%)</code> 占 71.4%——这个数字只说明"7 个季度里 5 个落在中段"，连一段边界都没站稳。</p>
+</blockquote>
+<p><strong>净资产分位天然偏高，不是"贵"</strong>：净资产是资产负债表科目，长期单边上滚，分位上必然贴顶（沪深300 中位 100.0%、<code>&lt;50%</code> 占 0.0%）。报告须判定并写明"结构性偏高"，避免被读成估值信号。</p>
 <h3 id="39-vs-3-5">3.9 点位 vs 估值的相关性与显著性（模块 3-5）</h3>
 <p><strong>对象</strong>：<code>cp</code>（点位）与 <code>pe_ttm.mcw</code> / <code>pb.mcw</code> / <code>ps_ttm.mcw</code>，三对 × 日/周/月/季四频率。</p>
 <table>
@@ -1754,7 +1792,7 @@ zone = bisect_right(bins, pct)   # 1~5；pct=0 → 1，pct=100 → 5
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>45</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>46</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

@@ -1081,14 +1081,22 @@ def render_fin_distribution(d: ReportData) -> str:
                 f'<table><tr><th>区间</th>{bin_head}</tr>'
                 f'<tr><td>占比</td>{bin_cell}</tr></table>'
             )
+            # 小样本告警：期数太少时分段占比没有统计意义（v45 新增）。
+            # 阈值 20 与「暖机 20 季」同源——一只指数至少要活过 20 个有效分位季，
+            # 七段分布才有每段约 3 个样本的底子。低于此值必须显式说不能作结论，
+            # 否则「[40,60%) 占 71.4%」这种数字会被当成结论读。
             note = ""
+            if pdist["n"] < 20:
+                note += (f'<p class="sub" style="color:#b45309">⚠️ 样本仅 {pdist["n"]} 期，'
+                         f'七段里平均每段不足 3 期，<b>分段占比不可作结论</b>，'
+                         f'只说明这一段历史落在哪些位置。</p>')
             if fld == "equity":
                 diag = fund_mod.flat_asset_pct_distribution(d.fin_points)
                 if diag["flag"]:
-                    note = (f'<p class="sub">解读：分位分布<b>结构性偏高</b>'
-                            f'（中位 {diag["median"] * 100:.1f}%，&lt;50% 仅占 '
-                            f'{diag["lt50"] * 100:.1f}%），根因为净资产长期单边上滚——'
-                            f'这是资产负债表科目的常态，不代表「贵」。</p>')
+                    note += (f'<p class="sub">解读：分位分布<b>结构性偏高</b>'
+                             f'（中位 {diag["median"] * 100:.1f}%，&lt;50% 仅占 '
+                             f'{diag["lt50"] * 100:.1f}%），根因为净资产长期单边上滚——'
+                             f'这是资产负债表科目的常态，不代表「贵」。</p>')
             pct_tbl += note
         else:
             pct_tbl = (f'<p class="sub">表{tno}　{esc(label)} · 分位分布：'
@@ -1108,6 +1116,9 @@ def render_fin_distribution(d: ReportData) -> str:
                 f'<table><tr><th>区间</th>{q_head}</tr>'
                 f'<tr><td>占比</td>{q_cell}</tr></table>'
             )
+            if qdist["n"] < 20:
+                qoq_tbl += (f'<p class="sub" style="color:#b45309">⚠️ 样本仅 {qdist["n"]} 期，'
+                            f'六段占比不可作结论。</p>')
             if qdist["note"]:
                 qoq_tbl += f'<p class="sub">{esc(qdist["note"])}</p>'
         else:

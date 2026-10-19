@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v45</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v46</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -81,7 +81,7 @@ li{margin:5px 0}
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 45</strong>（2026-10-19）</p>
+<strong>版本 46</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -521,6 +521,12 @@ li{margin:5px 0}
 <td>财务段按 P18 形式出分段分布（分位七段 + 环比六段），并写明分母与 P18 不同</td>
 <td></td>
 </tr>
+<tr>
+<td><strong>46</strong></td>
+<td>—</td>
+<td>v45 的分段分布没管小样本：CS创新药 净利润分位仅 7 期仍静默出「[40,60%) 占 71.4%」。加 &lt;20 期降级告警 + 方案补 §3.8a</td>
+<td></td>
+</tr>
 </tbody>
 </table>
 <hr />
@@ -685,6 +691,52 @@ v38 记的是下一步：<strong>闸门说了为什么，但如果那个「为�
 <p><strong>更值得记的一条</strong>：这个错误的价值是<strong>它不影响胜率、收益率、盈亏比任何一个数</strong>。
 它只影响「样本够不够」这个判断，进而影响「要不要报 CI」。
 所以它一路绿灯过了所有回归测试——因为测试检查的是数字，不是<strong>数字旁边那句限定语</strong>。</p>
+</blockquote>
+<h4 id="v46v45-p18">七、v46：v45 搬了 P18 的形式，却没管样本量</h4>
+<p>v45 把 P18 的四张表（分位七段 + 环比六段）落到单指数上，形式对了，
+<strong>但把一个横截面的表直接套到时序小样本上，忘了问一句「这几期够不够分七段」</strong>。</p>
+<p>露馅在两份报告的对照上：</p>
+<table>
+<thead>
+<tr>
+<th>指数</th>
+<th>净利润分位期数</th>
+<th><code>[40,60%)</code> 占比</th>
+<th>读者会读到什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>沪深300</td>
+<td>63</td>
+<td>0.0%</td>
+<td>合理</td>
+</tr>
+<tr>
+<td>CS创新药</td>
+<td><strong>7</strong></td>
+<td><strong>71.4%</strong></td>
+<td>「净利润分位常年在中段」</td>
+</tr>
+</tbody>
+</table>
+<p>7 期分七段，平均每段 1 期。<code>71.4%</code> 这个数只说明「7 个季度里 5 个落在中段」，
+<strong>连一段边界都没站稳</strong>，却和沪深300 那个 63 期的表长得一模一样并排印着。
+这正是 v45 自己写在 banner 里警告的那类错误——<strong>分母不同，百分比不可互比</strong>——
+只不过这次分母不是「横截面 vs 时序」，而是「够 vs 不够」。</p>
+<p><strong>修法</strong>：<code>n &lt; 20</code> 时直接在表下打橙字「样本仅 N 期，分段占比不可作结论」，
+环比表同理。阈值 20 不是我随手定的，与「暖机 20 季」（§3.8）同源：
+一只指数至少要活过 20 个有效分位季，七段才有每段约 3 期的底子。</p>
+<p><strong>同时补了方案 §3.8a</strong>——这是 v45 真正的疏漏：改了代码没改方案。
+方案是唯一口径依据，代码先跑了、文档后补，等于这一版的口径没有依据。</p>
+<p>负向验证 1 次（阈值改成 <code>&lt; 0</code>），精确报红「报告没有按月样本阈值分支」；还原后 57/57。</p>
+<blockquote>
+<p><strong>可复用的模式</strong>：把横截面的统计形式搬到时序上，<strong>分母的量级会掉两三个数量级</strong>
+（776,054 → 7）。百分比形式不变，但可解释性完全变了。
+凡是搬别人的表，先算一下「我这边的分母是他那边的几分之一」。</p>
+<p><strong>另一条</strong>：v45 的 banner 已经写了「分母不同不可互比」，v46 的 bug 正好是
+这句话没管到自己身上。<strong>写了警告不等于执行了警告</strong>——
+警告要能变成代码里的分支，否则只是装饰。</p>
 </blockquote>
 <hr />
 <h3 id="v29-v29">⭐ v2.9 真实数据首跑（v29）实测证据</h3>

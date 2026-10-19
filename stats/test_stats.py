@@ -877,6 +877,7 @@ _TEST_NAMES = [
     "test_pct_bins_cover_all_values_without_gap",
     "test_qoq_bins_exclude_negative_base",
     "test_report_declares_p18_denominator_difference",
+    "test_report_warns_on_small_fin_sample",
 ]
 
 
@@ -1623,3 +1624,31 @@ def test_report_declares_p18_denominator_difference():
         "报告没写本报告的分母")
     assert "两者不可互相比对" in src, (
         "报告没明确警告两者不可互相比对")
+
+
+def test_report_warns_on_small_fin_sample():
+    """期数 < 20 时报告必须明说「分段占比不可作结论」。
+
+    CS创新药 的净利润分位只有 7 期，七段里五段是 0、一段 71.4%。
+    没有这句告警，「[40,60%) 占 71.4%」会被当成结论读走——
+    实际它只是「7 个季度里 5 个落在中段」，连一段边界都没站稳。
+    阈值 20 与「暖机 20 季」同源，不是我随手定的。
+    """
+    from pathlib import Path as _P
+    root = _P(__file__).resolve().parent.parent
+    src = (root / "report.py").read_text(encoding="utf-8")
+    assert '"n"] < 20' in src or "['n'] < 20" in src, "报告没有按月样本阈值分支"
+    assert "分段占比不可作结论" in src, "小样本分支没写「不可作结论」"
+    assert "六段占比不可作结论" in src, "环比小样本分支没写告警"
+
+    # 行为侧：构造 7 期，确认函数层面确实只有 7 个分母（不是被暖机稀释成别的数）
+    import datetime as _dt
+    import stats.fundamentals as F
+    pts = []
+    for k, pct in enumerate([0.42, 0.48, 0.51, 0.55, 0.58, 0.61, 0.62]):
+        d0 = _dt.date(2024, (k % 4) * 3 + 3, 28)
+        pts.append(F.QuarterPoint(period=d0, visible_from=d0,
+                                  percentile={"ni": pct}))
+    d = F.pct_distribution(pts, "ni")
+    assert d["n"] == 7, f"分母应等于有效分位期数 7，实得 {d['n']}"
+    assert d["n"] < 20, "7 期应触发小样本分支"
