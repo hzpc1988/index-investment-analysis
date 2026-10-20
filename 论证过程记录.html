@@ -163,6 +163,7 @@ li{margin:5px 0}
 <a class="lv3" href="#172-publishpy">17.2 publish.py：把症状翻译成原因</a>
 <a class="lv3" href="#173">17.3 写这个脚本时踩的两个坑</a>
 <a class="lv3" href="#174">17.4 结果</a>
+<a class="lv3" href="#175-curl-403e76">17.5 上传时又踩一脚：手搓 curl 必吃 403（E76）</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
@@ -3202,6 +3203,25 @@ CSV 加列数断言（32 列，少一列就炸）、<code>ci_disclosable()</code
 <p><strong>仍然需要用户做的一件事</strong>：给一次令牌。令牌是账户密钥，物理上无法由我生成。
 但这之后——验证、推送、回读确认、落库核对<strong>全自动</strong>，且下次缺凭证时
 它会直接说「缺凭证，这样给」，而不是丢一句 <code>could not read Username</code> 让人去猜。</p>
+<h3 id="175-curl-403e76">17.5 上传时又踩一脚：手搓 curl 必吃 403（E76）</h3>
+<p>四份文档要传网盘。我为图省事，照着 <code>upload_one</code> 手写 curl，连续两次 403：</p>
+<pre><code>&lt;Code&gt;SignatureDoesNotMatch&lt;/Code&gt;
+&lt;Message&gt;The Signature you specified is invalid.&lt;/Message&gt;
+</code></pre>
+<p>凭据是刚取的，本地尺寸也核对过 121892。所以第一反应是「凭据坏了」——
+换了三张新凭据，<strong>照样 403</strong>。</p>
+<p>真因在签名范围。凭据里写着</p>
+<pre><code>q-header-list=host;x-cos-acl;x-cos-storage-class
+</code></pre>
+<p>这是<strong>声明哪些头参与签名</strong>。<code>upload_one</code> 的做法是：先按声明顺序把这些头发出去，
+再发其余的。我手写时把顺序打乱，还漏了 <code>x-cos-security-token</code>——签名自然对不上。</p>
+<p>改成 <code>from sync import upload_one</code> 后<strong>一次通过</strong>。</p>
+<p>两个教训：
+- <strong>签名参数不要手工复刻。</strong> 仓库里已经有正确实现，它是唯一正确的那个。
+- 又一次「症状盖住原因」：<code>SignatureDoesNotMatch</code> 看着像凭据过期，
+  实际是请求构造错。这跟 E45（PUT 200 ≠ 落库成功）、E74（ls-remote 成功 ≠ 认证成功）
+  是同一个形状——<strong>报错文本描述的是服务端看到了什么，不是你做错了什么。</strong></p>
+<p>四份 v63 文档现已全部落库并逐字节核对通过（121892 / 164801 / 129199 / 174074）。</p>
 </div>
 </body>
 </html>

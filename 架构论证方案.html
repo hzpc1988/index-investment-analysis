@@ -3080,6 +3080,12 @@ v59 改成：</p>
 <td>给 <code>publish.py</code> 写「不许出现 <code>remote set-url</code>」的守卫时，按纯文本判 <code>set-url not in src</code> 连续红两次：第一次命中<strong>注释</strong>，第二次命中<strong>模块 docstring</strong>——而这两处写的恰恰是「绝不用 remote set-url」。纪律写在那儿反倒成了违规证据。修法：不查文本，用 AST 找<strong>真的调用</strong>。<strong>判据要落在行为上，不能落在字面上</strong></td>
 <td>2026-10-20 实测</td>
 </tr>
+<tr>
+<td><strong>E76</strong></td>
+<td><strong>手搓 curl 上传必吃 403 <code>SignatureDoesNotMatch</code>，而它看起来像凭据过期</strong></td>
+<td>本篇上传四份文档时，我用手写 curl 复刻 <code>upload_one</code>，连续两次 403。凭据是刚取的、尺寸也核对过，于是第一反应是「凭据坏了」——换了三张新凭据，<strong>照样 403</strong>。真因是签名范围：<code>q-header-list=host;x-cos-acl;x-cos-storage-class</code> 声明了哪些头参与签名，而 <code>upload_one</code> 的做法是「先按声明顺序发，再发其余」；我手写时打乱了顺序、还漏了 <code>x-cos-security-token</code>。改用 <code>from sync import upload_one</code> 后<strong>一次通过</strong>。<strong>结论：签名参数不要手工复刻，已有函数就是唯一正确实现</strong>；以及又一次印证「症状盖住原因」——403 不等于凭据过期</td>
+<td>2026-10-20 实测</td>
+</tr>
 </tbody>
 </table>
 <hr />
