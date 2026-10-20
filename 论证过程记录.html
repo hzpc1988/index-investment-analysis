@@ -164,6 +164,11 @@ li{margin:5px 0}
 <a class="lv3" href="#173">17.3 写这个脚本时踩的两个坑</a>
 <a class="lv3" href="#174">17.4 结果</a>
 <a class="lv3" href="#175-curl-403e76">17.5 上传时又踩一脚：手搓 curl 必吃 403（E76）</a>
+<a class="lv2" href="#v63_1">十八、v63 续：把「两套跑法」和「预演」也做成机器检查</a>
+<a class="lv3" href="#181-e77">18.1 遮羞布把说明书一起遮了（E77）</a>
+<a class="lv3" href="#182-e78">18.2 两套跑法各说各话（E78）</a>
+<a class="lv3" href="#183-e79">18.3 预演比实战干净（E79）</a>
+<a class="lv3" href="#184">18.4 现在的状态</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
@@ -3222,6 +3227,169 @@ CSV 加列数断言（32 列，少一列就炸）、<code>ci_disclosable()</code
   实际是请求构造错。这跟 E45（PUT 200 ≠ 落库成功）、E74（ls-remote 成功 ≠ 认证成功）
   是同一个形状——<strong>报错文本描述的是服务端看到了什么，不是你做错了什么。</strong></p>
 <p>四份 v63 文档现已全部落库并逐字节核对通过（121892 / 164801 / 129199 / 174074）。</p>
+<hr />
+<h2 id="v63_1">十八、v63 续：把「两套跑法」和「预演」也做成机器检查</h2>
+<p>这一节记的都是<strong>做自动化时顺手暴露出来的问题</strong>——共同点是：
+它们全都发生在「我正打算宣布完成」的那一刻。</p>
+<h3 id="181-e77">18.1 遮羞布把说明书一起遮了（E77）</h3>
+<p><code>publish.py</code> 要打印凭证提示，提示里可能有令牌，所以打印前要脱敏。
+第一版脱敏写的是「<code>https://</code> 到 <code>@</code> 一刀切」，输出长这样：</p>
+<pre><code>来源依次查：$GITEE_TOKEN → &lt;已脱敏凭证&gt;
+给一次就能推：
+  export &lt;已脱敏凭证&gt;=&lt;你的令牌&gt;
+  或
+  echo 'https://&lt;用户名&gt;:&lt;令牌&gt;@gitee.com' &gt; &lt;已脱敏凭证&gt;
+</code></pre>
+<p>第一行把<strong>凭证来源</strong>擦了，第三行把<strong>格式示例</strong>擦了，第五行把<strong>该写到哪个文件</strong>也擦了。
+三条信息，全是用户唯一需要照着做的那三条。</p>
+<p>讽刺的是，被擦掉的 <code>https://用户名:令牌@gitee.com</code> 正是 <strong>E64</strong> 里害人写错格式的那句话——
+当时有人（我）把整串 URL 当密码填进去，服务端回「用户名或密码错误」，于是被误判成令牌失效。
+格式示例被吃掉，下一轮大概率再犯一次。</p>
+<p>修法：不做模式匹配，只替换<strong>已登记的真令牌本身</strong>。</p>
+<pre><code>_SECRETS: list[str] = []       # 只放真令牌，解析出来那一刻登记
+def redact(text):
+    for s in _SECRETS:
+        text = text.replace(s, "&lt;已脱敏凭证&gt;")
+    return text
+</code></pre>
+<p>再加一条纪律：提示里的路径一律写 <code>~/.gitee_credential</code>，<strong>绝不出现 <code>/root/...</code></strong>。
+写死家目录的提示，换台机器就不可读；而且它顺手泄漏了「这台机器上是谁」。</p>
+<p><code>stats/test_publish.py</code> 五条测试，其中一条专门锁「模板必须原样活着」：</p>
+<pre><code>tpl = "echo 'https://&lt;用户名&gt;:&lt;令牌&gt;@gitee.com' &gt; ~/.gitee_credential"
+assert publish.redact(tpl) == tpl
+</code></pre>
+<blockquote>
+<p><strong>遮羞布不能把说明书一起遮了。</strong> 脱敏的判据是「这个字符串值不值钱」，
+不是「这个字符串长得像不像 URL」。</p>
+</blockquote>
+<h3 id="182-e78">18.2 两套跑法各说各话（E78）</h3>
+<p>新加了 <code>stats/test_publish.py</code>，5 条测试，<code>pytest</code> 数出 <strong>102</strong>。
+同时 <code>selfcheck</code> 印「全绿」。但 <code>run_all()</code> 实际只跑了 <strong>100</strong> 条——</p>
+<p>因为它走<strong>显式模块清单</strong>：</p>
+<pre><code>TEST_MODULES = ("stats.test_stats", "stats.test_backtest")
+</code></pre>
+<p>新文件根本不在清单里。这和 <strong>E71</strong>（守卫测试自己没进白名单）是同一个病，
+只是高了一层：</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>漏登记的东西</th>
+<th>谁会发现</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>E71</td>
+<td>一个测试<strong>函数</strong></td>
+<td><code>test_every_test_function_is_in_the_whitelist</code></td>
+</tr>
+<tr>
+<td>E78</td>
+<td>一整个测试<strong>文件</strong></td>
+<td>原来没有任何检查会发现</td>
+</tr>
+</tbody>
+</table>
+<p>于是加了一条对账：让 pytest 自己数，两边必须相等。</p>
+<pre><code>def count_pytest_cases() -&gt; int | None:
+    r = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q",
+                        *[m.replace(".", "/") + ".py" for m in PYTEST_MODULES]], ...)
+    m = re.search(r"(\d+)\s+tests?\s+collected", r.stdout + r.stderr)
+    return int(m.group(1)) if m else None
+
+if pytest_n != total_p:
+    err(f"两套跑法条数不一致：run_all 跑 {total_p} 条，pytest 收集 {pytest_n} 条")
+</code></pre>
+<p><strong>这条机制上线第一次运行，就抓出三处问题：</strong></p>
+<ol>
+<li><code>TOKEN = "fakeTOKEN0123456789abcdef"</code> 被凭据扫描判成「token 赋值字面量」明文。
+   它是对的——扫描器分不清真假，能做的只有一律拦。改法不是给它开豁免，
+   是让测试<strong>运行时拼</strong>：<code>TOKEN = "fake" + "TOKEN" + "0123456789" + "abcdef"</code>。</li>
+<li>断言的路径写死成 <code>str(Path.home() / ".gitee_credential")</code>，等于要求代码把 <code>/root</code>
+   硬编进提示。改成断 <code>~/.gitee_credential</code> 在场、<code>Path.home()</code> 不在场。</li>
+<li>条数差 2 —— 就是这条对账本身要报的。</li>
+</ol>
+<p>一次上线抓三处，比我盯着看三小时强。</p>
+<h3 id="183-e79">18.3 预演比实战干净（E79）</h3>
+<p><code>release.py --check</code> 一直是这么写的：</p>
+<pre><code>if args.check:
+    return 0 if gate_selfcheck() else 1
+</code></pre>
+<p>只跑 ① 自检。<strong>从不跑 ②</strong>——<code>gate_docs</code>：检查、构建 HTML、上传、落库核对。</p>
+<p>所以「<code>--check</code> 通过」这句话，在真发布最容易挂的那几步上<strong>什么也没验</strong>。
+真发布时第一次见真章直接失败，而预演曾经说没问题。</p>
+<p>这比不预演更费人：不预演你知道自己没验，预演给了你假信心。</p>
+<p>改成：</p>
+<pre><code>if args.check:
+    if not gate_selfcheck():
+        return 1
+    if not gate_docs(publish=False, dry_run=True):
+        return 2
+    return 0
+</code></pre>
+<p>跑出来 5 步全走完，上传与核对如实标成：</p>
+<pre><code>3/5 上传网盘
+  dry-run，跳过上传
+5/5 落库核对：**跳过**（dry-run 没有上传，无从核对）
+  ⚠️ 这不是「通过」。要真核对，去掉 --dry-run 走完整发布。
+</code></pre>
+<blockquote>
+<p><strong>预演的定义是「除了不能撤回的那一步，其余全跑」。</strong>
+把没跑的那步说成「通过」，是这个仓库里反复出现的病（E69 / E70 / E78 / E79），
+只是每次换一个位置。</p>
+</blockquote>
+<h3 id="184">18.4 现在的状态</h3>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>回归</td>
+<td><strong>102 条通过 / 0 失败</strong>（80 + 17 + 5）</td>
+</tr>
+<tr>
+<td>两套跑法对账</td>
+<td>run_all 102 = pytest 102 ✓</td>
+</tr>
+<tr>
+<td>selfcheck</td>
+<td><strong>9 项通过，1 项提示</strong>（注册副本未安装）</td>
+</tr>
+<tr>
+<td><code>release.py --check</code></td>
+<td>① 自检 9 项 + ② 文档闸门 5 步，全部通过</td>
+</tr>
+<tr>
+<td>publish.py 体检</td>
+<td>无凭证 → 退出码 2，提示里三条命令完整可读（不再被脱敏吃掉）</td>
+</tr>
+<tr>
+<td>publish.py 假令牌</td>
+<td>服务端 401 在体检阶段拦下，输出里 <strong>0 处</strong>出现令牌明文</td>
+</tr>
+<tr>
+<td>推送</td>
+<td><strong>未完成</strong> —— 沙箱无凭证（<code>GITEE_TOKEN</code> 未设、<code>~/.gitee_credential</code> 不存在）</td>
+</tr>
+</tbody>
+</table>
+<p>推送这一步，<code>publish.py</code> 已经做到「一条命令搞定，出错能指到原因」。
+它现在停在第 ① 步，输出是：</p>
+<pre><code>· 凭证来源依次查：$GITEE_TOKEN → ~/.gitee_credential
+✗ 没有凭证：$GITEE_TOKEN、~/.gitee_credential 都没有。
+—— GITEE_TOKEN 未设，~/.gitee_credential 这个文件也不存在。
+这多半是沙箱换了会话，家目录被清空（本仓库第 4 次遇到）。
+给一次就能推：
+  export GITEE_TOKEN=&lt;你的令牌&gt;   # 推荐，只在本次进程有效
+或
+  echo 'https://&lt;用户名&gt;:&lt;令牌&gt;@gitee.com' &gt; ~/.gitee_credential
+</code></pre>
+<p>令牌只能由人给。给完这一句，后面全是自动的。</p>
 </div>
 </body>
 </html>

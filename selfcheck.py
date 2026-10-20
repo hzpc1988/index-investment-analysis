@@ -19,6 +19,7 @@ import argparse
 import json
 import pathlib
 import re
+import subprocess
 import sys
 
 BASE = pathlib.Path(__file__).resolve().parent
@@ -110,7 +111,31 @@ def check_manifest():
 #: v56 之前只有 `test_stats`，于是新写的 `test_backtest` 12 条测试
 #: 在闸门里一条都没跑，`selfcheck` 还显示「全绿」。
 #: 「写了测试但没人跑」和「没写测试」在效果上是一样的，区别只是后者不骗人。
-TEST_MODULES = ("stats.test_stats", "stats.test_backtest")
+TEST_MODULES = ("stats.test_stats", "stats.test_backtest", "stats.test_publish")
+
+#: 每个测试模块声明的 `run_all()` 条数必须等于 pytest 实际收集到的条数（E78）。
+#: v63 加了 `stats/test_publish.py` 却忘了写 `run_all`——selfcheck 照旧「全绿」，
+#: 而 `python3 -m pytest` 报 collected 102。两套跑法各说各话，等于没有闸门。
+PYTEST_MODULES = TEST_MODULES  # 收集口径必须与上面完全一致，多一个少一个都算漏跑
+
+
+def count_pytest_cases() -> int | None:
+    """让 pytest 自己数一遍，拿到跨模块的真实条数。
+
+    用 `--collect-only -q` 的最后一行（`N tests collected`）而不是自己解析
+    源文件——自己数会把 parametrize、fixture 生成、skip 全算错。
+    """
+    try:
+        r = subprocess.run(
+            [sys.executable, "-m", "pytest", "--collect-only", "-q",
+             *[m.replace(".", "/") + ".py" for m in PYTEST_MODULES]],
+            cwd=BASE, capture_output=True, text=True, timeout=300)
+    except Exception:                                        # noqa: BLE001
+        return None
+    m = re.search(r"(\d+)\s+tests?\s+collected", (r.stdout or "") + (r.stderr or ""))
+    if not m:
+        m = re.search(r"collected (\d+) items?", (r.stdout or "") + (r.stderr or ""))
+    return int(m.group(1)) if m else None
 
 
 def check_stats():
@@ -135,6 +160,16 @@ def check_stats():
             err(f"{mod} 有 {n_fail} 条失败")
     if total_f == 0 and total_p:
         ok(f"回归合计 {total_p} 条全部通过")
+
+    # 两套跑法对账：run_all 报的条数 vs pytest 收集的条数
+    pytest_n = count_pytest_cases()
+    if pytest_n is None:
+        warn("pytest 未安装或收集失败，跳过条数对账")
+    elif pytest_n != total_p:
+        err(f"两套跑法条数不一致：run_all 跑 {total_p} 条，pytest 收集 {pytest_n} 条"
+            f"（差 {pytest_n - total_p} 条 ——— 多半是新测试没挂进 run_all）")
+    else:
+        ok(f"两套跑法条数一致：{total_p} 条")
 
 
 # ---------- 3. 文档结构 ----------

@@ -47,11 +47,39 @@ BASE = pathlib.Path(__file__).resolve().parent
 CRED = pathlib.Path.home() / ".gitee_credential"
 LISTING = pathlib.Path("/tmp/_tdrive_list.json")
 
+# 建仓以来的凭证来源，全部为相对路径（不泄漏任何人的家目录）
+CHECKED_SOURCES = ["$GITEE_TOKEN", "~/.gitee_credential"]
+# 凭证只在内存里活一次；一旦解析出完整 URL 就登记签名，打印时统一抹掉。
+# （E77：来源清单一度把 `~/.gitee_credential` 这七个字擦成 `<已脱敏凭证>`，
+#   README 自己教人往哪写令牌，输出里却把路径抹了，等于把说明书吃掉。）
+_SECRETS: list[str] = []
+
 OK, BAD, WARN, INFO = "✓", "✗", "⚠️ ", "·"
 
 
 def say(mark, msg):
     print(f"  {mark} {msg}")
+
+
+def redact(text: str) -> str:
+    """把真令牌换成 `<已脱敏凭证>`，只认已登记的秘密本身。
+
+    ⚠️ 不能退回到「`https://` 后面到 `@` 全抹掉」这种粗正则规则（E77）：
+       它会把 explain 里的 `https://<用户名>:<令牌>@gitee.com` 示例吃掉，
+       用户照着看不到「冒号分隔」这个关键格式，于是又把整串 URL 当密码
+       写进文件——正好复现 E64。**遮羞布不能把说明书一起遮了。**
+       （这里故意不写出那条正则的字面量：带反斜杠的写法会骗过任何按文本
+        搜 `https://` 的守卫测试，E75 已经在这上面栽过一次。）
+    """
+    out = text
+    for s in _SECRETS:
+        if s:
+            out = out.replace(s, "<已脱敏凭证>")
+    return out
+
+
+def emit(text: str):
+    print(redact(text))
 
 
 # ---------------------------------------------------------------- ① 体检
@@ -70,18 +98,24 @@ def credential() -> tuple[str | None, str]:
     tok = os.environ.get("GITEE_TOKEN", "").strip()
     if tok:
         user = os.environ.get("GITEE_USER", "rising-of-the-dragon").strip()
+        _SECRETS.append(tok)
+        # 只把令牌塞进 URL：用户名里若含 `:` 会破坏 userinfo 解析，先校验
+        if ":" in user or "@" in user:
+            return None, (f"GITEE_USER 里含 `:` 或 `@`（{user!r}），拼进 URL 会解析错。\n"
+                          "     改成纯用户名，例如 GITEE_USER=rising-of-the-dragon")
         return (f"https://{user}:{tok}@gitee.com/rising-of-the-dragon/"
                 f"index-investment-analysis.git",
                 "来源：环境变量 GITEE_TOKEN（不落盘）")
 
     if not CRED.exists():
         return None, (
-            "没有凭证：~/.gitee_credential 不存在，GITEE_TOKEN 也没设。\n"
+            "没有凭证：" + "、".join(CHECKED_SOURCES) + " 都没有。\n"
+            "     —— GITEE_TOKEN 未设，~/.gitee_credential 这个文件也不存在。\n"
             "     这多半是沙箱换了会话，家目录被清空（本仓库第 4 次遇到）。\n"
             "     给一次就能推：\n"
             "       export GITEE_TOKEN=<你的令牌>   # 推荐，只在本次进程有效\n"
             "     或\n"
-            f"       echo 'https://<用户名>:<令牌>@gitee.com' > {CRED}"
+            "       echo 'https://<用户名>:<令牌>@gitee.com' > ~/.gitee_credential"
         )
 
     raw = CRED.read_text(encoding="utf-8").strip()
@@ -89,13 +123,14 @@ def credential() -> tuple[str | None, str]:
     u = urlsplit(raw if "://" in raw else f"https://{raw}")
     if not (u.username and u.password):
         return None, (
-            f"凭证文件格式不对：{CRED}\n"
+            "凭证文件格式不对：~/.gitee_credential\n"
             "     应为 https://用户名:令牌@gitee.com（用户名与令牌之间必须有冒号）。\n"
             "     ⚠️ 别把用户名和令牌写反，也别只写令牌。")
 
+    _SECRETS.append(u.password)
     url = (f"https://{u.username}:{u.password}@gitee.com/"
            f"rising-of-the-dragon/index-investment-analysis.git")
-    return url, f"来源：{CRED}（已解析出用户名与令牌两段）"
+    return url, "来源：~/.gitee_credential（已解析出用户名与令牌两段）"
 
 
 def check_auth(url: str | None) -> tuple[bool, str]:
@@ -196,14 +231,18 @@ def step_check() -> tuple[bool, str | None]:
         return True, "nothing-to-push"
 
     say(INFO, f"本地领先远端 {st['ahead']} 个提交，待推")
+    say(INFO, "凭证来源依次查：" + " → ".join(CHECKED_SOURCES))
 
     url, why = credential()
-    say(OK if url else BAD, why)
+    lines = redact(why).splitlines()
+    say(OK if url else BAD, lines[0].strip())
+    for ln in lines[1:]:
+        print("  " + ln.strip())
     if not url:
         return False, None
 
     auth_ok, auth_why = check_auth(url)
-    say(OK if auth_ok else BAD, auth_why)
+    say(OK if auth_ok else BAD, redact(auth_why))
     if not auth_ok:
         return False, None
 
@@ -240,8 +279,8 @@ def step_push(url: str, st: dict) -> bool:
                        capture_output=True, text=True, timeout=300,
                        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
     out = ((r.stdout or "") + (r.stderr or ""))
-    # 输出里可能带 token（URL 回显），打印前抹掉
-    out = re.sub(r"https://[^@\s]+@", "https://<已脱敏>@", out)
+    # 输出里可能带 token（URL 回显），打印前抹掉 —— 只抹真令牌，不碰说明文字
+    out = redact(out)
     if r.returncode != 0:
         for ln in out.strip().splitlines()[-6:]:
             print("    " + ln)

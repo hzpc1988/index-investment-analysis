@@ -410,7 +410,18 @@ def main():
     args = ap.parse_args()
 
     if args.check:
-        return 0 if gate_selfcheck() else 1
+        # ⚠️ --check 是「发布前预演」，必须**比真发布多管一步**，不是少管一步。
+        #    v63 之前这里只跑 ① 自检：文档闸门（②：检查 → 构建 → 上传 → 核对）
+        #    一次都没跑过，于是 `--check` 全绿、真发布挂在第 ②步 —— 预演比实战干净，
+        #    这种预演比没有预演更费人（E79）。
+        #    现在 ① ② 都跑，且 ② 用 dry_run（只检查与构建，不上传）。
+        if not gate_selfcheck():
+            return 1
+        print()
+        if not gate_docs(publish=False, dry_run=True):
+            print("\n文档闸门预检未通过。")
+            return 2
+        return 0
 
     files0 = changed_files()
     if not files0:

@@ -3086,6 +3086,24 @@ v59 改成：</p>
 <td>本篇上传四份文档时，我用手写 curl 复刻 <code>upload_one</code>，连续两次 403。凭据是刚取的、尺寸也核对过，于是第一反应是「凭据坏了」——换了三张新凭据，<strong>照样 403</strong>。真因是签名范围：<code>q-header-list=host;x-cos-acl;x-cos-storage-class</code> 声明了哪些头参与签名，而 <code>upload_one</code> 的做法是「先按声明顺序发，再发其余」；我手写时打乱了顺序、还漏了 <code>x-cos-security-token</code>。改用 <code>from sync import upload_one</code> 后<strong>一次通过</strong>。<strong>结论：签名参数不要手工复刻，已有函数就是唯一正确实现</strong>；以及又一次印证「症状盖住原因」——403 不等于凭据过期</td>
 <td>2026-10-20 实测</td>
 </tr>
+<tr>
+<td><strong>E77</strong></td>
+<td><strong>遮羞布把说明书一起遮了</strong></td>
+<td><code>publish.py</code> 打印凭证提示前要抹掉令牌，第一版用「<code>https://</code> 到 <code>@</code> 一刀切」的正则，结果把 explain 里的示例 <code>https://&lt;用户名&gt;:&lt;令牌&gt;@gitee.com</code> 和来源清单 <code>~/.gitee_credential</code> 一起擦成 <code>&lt;已脱敏凭证&gt;</code>。<strong>用户看到「已脱敏」，却看不到该往哪写令牌</strong>——而那正是 E64 里害人写错格式的那句话。修法：只替换<strong>已登记的真令牌本身</strong>（<code>_SECRETS</code> 表），不碰任何模板文字；路径一律写成 <code>~/.gitee_credential</code>，绝不出现 <code>/root/...</code>（换机器就不可读）。加 <code>stats/test_publish.py</code> 五条测试，其中一条专门锁「模板必须原样活着」</td>
+<td>2026-10-20 实测</td>
+</tr>
+<tr>
+<td><strong>E78</strong></td>
+<td><strong>两套跑法各说各话，等于没有闸门</strong></td>
+<td>新增 <code>stats/test_publish.py</code> 后，<code>pytest</code> 收集 <strong>102</strong> 条，<code>selfcheck</code> 通过 <code>run_all()</code> 只跑 <strong>100</strong> 条——因为它走显式模块清单，新文件不在清单里。selfcheck 照旧印「全绿」。这与 E71（守卫没进白名单）<strong>同一个病，只是高了一层</strong>：E71 是测试函数漏登记，E78 是整个<strong>测试文件</strong>漏登记，而后者没有任何检查会报警。修法：<code>TEST_MODULES</code> 加进新模块，并在 selfcheck 里加<strong>两套跑法条数对账</strong>（<code>pytest --collect-only</code> 数出来的条数必须等于 <code>run_all</code> 实际跑过的条数，不等就红）。<strong>这条对账机制上线第一次运行就抓出三处问题</strong>（假令牌字面量被凭据扫描拦、路径断言写死家目录、条数差 2），说明它有用</td>
+<td>2026-10-20 实测</td>
+</tr>
+<tr>
+<td><strong>E79</strong></td>
+<td><strong>预演比实战干净：<code>--check</code> 全绿，真发布挂在第 ② 步</strong></td>
+<td><code>release.py --check</code> 只跑 ① 自检，<strong>从不跑</strong> ② 文档闸门（检查 → 构建 HTML → 上传 → 落库核对）。于是「预演通过」这句话在最关键的几步上<strong>什么也没验</strong>；真发布时第一次见真章直接失败，而预演曾经说没问题——比不预演更费人，因为它给了假信心。修法：<code>--check</code> 改为 ①+② 都跑，② 用 <code>--dry-run</code>（构建但不传），并把上传与核对如实标成「跳过，这不是通过」。<strong>预演的定义是「除了不能撤回的那一步，其余全跑」</strong></td>
+<td>2026-10-20 实测</td>
+</tr>
 </tbody>
 </table>
 <hr />

@@ -961,7 +961,12 @@ def test_publish_never_reports_success_without_a_credential():
     if "没有凭证" in out:
         assert r.returncode == 2, f"没凭证必须非零退出，实际 {r.returncode}"
         assert "给一次就能推" in out, "必须告诉人怎么给凭证"
-        assert str(_pl.Path.home() / ".gitee_credential") in out, "提示里要带真实路径"
+        # 路径必须**点得到**，而且不能写成某个人的家目录绝对路径。
+        # v63 之前这里断言的是 `str(Path.home() / ".gitee_credential")`，
+        # 等于要求代码把 /root 硬编进提示——换台机器就不对（E77 连带发现）。
+        assert "~/.gitee_credential" in out, "提示里要带凭证文件路径"
+        assert str(_pl.Path.home()) not in out, \
+            "提示里不许出现具体家目录（换机器/换用户就该照旧可读）"
         assert "第 4 次" in out or "复发" in out or "会话" in out, \
             "要说明这是复发问题，否则人会以为是偶发"
 
