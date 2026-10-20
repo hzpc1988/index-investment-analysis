@@ -372,6 +372,31 @@ def step_creds() -> None:
     say("  注：池里已有的失效 token 不必手动删，它会被排到最后再试一次。")
 
 
+def step_git_credential(root: pathlib.Path) -> None:
+    """装完顺手把 git 写凭证装上（v64）。
+
+    为什么放在 install 里：凭证的唯一权威来源是**项目网盘**（跨终端/跨平台/
+    跨对话持久），而"去网盘取一下"这件事只能由助手做。放进安装流程后，
+    「换了终端」和「换了对话」两种情况都会自动走到这一步，用户不用记。
+
+    失败**不阻断安装**：没有写凭证也能跑分析（匿名可读公开仓库），
+    只是推不上去。所以这里只提示，不 return 非零。
+    """
+    say("\n⑥ git 写凭证（跨终端/跨对话自动取）")
+    p = root / "git_credential.py"
+    if not p.exists():
+        say("  ⚠️  git_credential.py 不存在，跳过")
+        return
+    rc, out = run([sys.executable, str(p), "--install"], cwd=root, timeout=120)
+    for ln in (out or "").strip().splitlines():
+        if ln.strip():
+            say("  " + ln.strip())
+    if rc == 0:
+        say("  ✓ 写凭证已就绪，改完代码可直接 python3 publish.py 推送")
+    else:
+        say("  ⚠️  没有写凭证：能跑分析、能拉最新，但推不上去（不影响安装成功）")
+
+
 def root_of_repo() -> pathlib.Path:
     return DEST
 
@@ -386,6 +411,7 @@ def main() -> int:
     step_hooks(root)
     ok = step_selfprove(root)
     step_creds()
+    step_git_credential(root)
     say("\n" + "=" * 62)
     if ok:
         say("就绪。新对话里直接报指数名即可（技能已注册）：")

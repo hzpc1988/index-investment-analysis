@@ -83,6 +83,20 @@ def emit(text: str):
 
 
 # ---------------------------------------------------------------- ① 体检
+def _auto_fetch_from_drive() -> bool:
+    """没有凭证时，先让 git_credential.py 从项目网盘取一份。
+
+    返回 True 表示「已经装好，可以重试」。任何失败都只是 False ——
+    这一步是**机会主义的**，取不到不该改变后续提示的语气。
+    """
+    try:
+        r = subprocess.run([sys.executable, str(BASE / "git_credential.py"), "--install"],
+                           cwd=BASE, capture_output=True, text=True, timeout=120)
+    except Exception:                                        # noqa: BLE001
+        return False
+    return r.returncode == 0 and CRED.exists()
+
+
 def credential() -> tuple[str | None, str]:
     """返回 (一次性推送 URL | None, 人话说明)。
 
@@ -108,6 +122,12 @@ def credential() -> tuple[str | None, str]:
                 "来源：环境变量 GITEE_TOKEN（不落盘）")
 
     if not CRED.exists():
+        # v64：先试一次「从项目网盘自动取」，取到就继续，不问人。
+        #     顺序很重要：**先自己想办法，再要人**。以前反过来，把人当第一来源。
+        auto = _auto_fetch_from_drive()
+        if auto:
+            return credential()          # 装好了，重走一遍就能读到
+
         return None, (
             "没有凭证：" + "、".join(CHECKED_SOURCES) + " 都没有。\n"
             "     —— GITEE_TOKEN 未设，~/.gitee_credential 这个文件也不存在。\n"
