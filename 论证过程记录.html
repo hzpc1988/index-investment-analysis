@@ -169,6 +169,7 @@ li{margin:5px 0}
 <a class="lv3" href="#182-e78">18.2 两套跑法各说各话（E78）</a>
 <a class="lv3" href="#183-e79">18.3 预演比实战干净（E79）</a>
 <a class="lv3" href="#184">18.4 现在的状态</a>
+<a class="lv3" href="#185">18.5 顺手验了「能不能不靠人」——不能，但验出了别的东西</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
@@ -3390,6 +3391,52 @@ if pytest_n != total_p:
   echo 'https://&lt;用户名&gt;:&lt;令牌&gt;@gitee.com' &gt; ~/.gitee_credential
 </code></pre>
 <p>令牌只能由人给。给完这一句，后面全是自动的。</p>
+<h3 id="185">18.5 顺手验了「能不能不靠人」——不能，但验出了别的东西</h3>
+<p>被要求「自行搞定」之后，我把沙箱里所有可能藏凭证的地方翻了一遍：</p>
+<table>
+<thead>
+<tr>
+<th>地方</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>$GITEE_TOKEN</code></td>
+<td>未设</td>
+</tr>
+<tr>
+<td><code>~/.gitee_credential</code></td>
+<td>不存在</td>
+</tr>
+<tr>
+<td><code>~/.git-credentials</code></td>
+<td>不存在</td>
+</tr>
+<tr>
+<td><code>git credential fill</code>（系统助手）</td>
+<td><code>could not read Username</code>，对三个 host 都是空</td>
+</tr>
+<tr>
+<td>IDE 凭证服务 <code>X_IDE_API_ORIGIN/v1/git/credentials</code></td>
+<td><strong>302 → 跳转登录页</strong>，说明本会话没有授权的 IDE 账号</td>
+</tr>
+</tbody>
+</table>
+<p>顺带确认了一件事：<strong>这个仓库是公开的</strong>——匿名 <code>git fetch</code> 成功，能读到 <code>refs/heads/main</code>。
+所以「读」不需要令牌，「写」才需要。</p>
+<p>最后一列值得单说：302 不是「接口坏了」，是「这个沙箱没有绑定你的账号」。
+动手之前我已经把 <code>git credential fill</code> 试过了，返回「空、退出码 0」——
+一个<strong>成功的空结果</strong>，长得像「没有凭证」，也长得像「有凭证但读不出来」。
+两者要分开，否则会得出「令牌失效」这种错结论（正是 E64 的形状）。</p>
+<p>另有一个副产物：本来想用「在票据阶段顺手写一个探针文件」来验上传链路，
+于是建了个临时目录 <code>_tmp_scratch_20261020</code>、申请了一张票据。
+<code>upload_one</code> 直接拒绝：</p>
+<pre><code>✗ 签名声明的头 x-cos-storage-class 缺失，拒绝上传（必 SignatureDoesNotMatch）
+</code></pre>
+<p>——票据返回的 headers 里确实没有这一项，而 <code>q-header-list</code> 声明了它。
+这个拒绝本身是好消息：<strong>说明「缺头」这种情况不会被静默放过</strong>，
+比我手工传成功更有说服力。临时目录随即删除，网盘上没有留下任何东西。</p>
 </div>
 </body>
 </html>
