@@ -953,9 +953,20 @@ def test_publish_never_reports_success_without_a_credential():
     import subprocess as _sp
     import sys as _sys
     here = _pl.Path(__file__).resolve().parent.parent
+
+    # ⚠️ 这条测试要的是「**假装**没有凭证」，不是「本机碰巧没有凭证」。
+    #    v63 实测踩到：凭证装上之后，`--check-only` 走进真实体检（认证探测 + ls-remote），
+    #    在慢网络下超时 300 秒 → 这条测试红 → 整条发布链被自己拦住。
+    #    测试依赖运行环境的状态，就不是测试，是骰子。
+    #
+    #    所以用 HOME 指到一个空临时目录，「~/.gitee_credential 不存在」就成了**构造出来的事实**，
+    #    与本机有没有装凭证无关。
+    import tempfile as _tf
     env = {k: v for k, v in _os.environ.items() if k != "GITEE_TOKEN"}
-    r = _sp.run([_sys.executable, str(here / "publish.py"), "--check-only"],
-                cwd=here, capture_output=True, text=True, timeout=300, env=env)
+    with _tf.TemporaryDirectory() as _empty_home:
+        env["HOME"] = _empty_home
+        r = _sp.run([_sys.executable, str(here / "publish.py"), "--check-only"],
+                    cwd=here, capture_output=True, text=True, timeout=120, env=env)
     out = (r.stdout or "") + (r.stderr or "")
     # 有凭证的机器上会走别的分支，此时不强制退出码，但仍要检查「不许静默成功」
     if "没有凭证" in out:
@@ -965,7 +976,7 @@ def test_publish_never_reports_success_without_a_credential():
         # v63 之前这里断言的是 `str(Path.home() / ".gitee_credential")`，
         # 等于要求代码把 /root 硬编进提示——换台机器就不对（E77 连带发现）。
         assert "~/.gitee_credential" in out, "提示里要带凭证文件路径"
-        assert str(_pl.Path.home()) not in out, \
+        assert _empty_home not in out, \
             "提示里不许出现具体家目录（换机器/换用户就该照旧可读）"
         assert "第 4 次" in out or "复发" in out or "会话" in out, \
             "要说明这是复发问题，否则人会以为是偶发"
