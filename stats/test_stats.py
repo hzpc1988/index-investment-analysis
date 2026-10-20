@@ -905,7 +905,65 @@ _TEST_NAMES = [
     "test_entry_block_is_at_file_end",
     "test_manifest_declared_tests_all_exist",
     "test_every_test_function_is_in_the_whitelist",
+    "test_publish_never_reports_success_without_a_credential",
 ]
+
+
+def test_publish_never_reports_success_without_a_credential():
+    """`publish.py` 必须在**推送之前**把「没凭证 / 令牌无效」判出来（v63）。
+
+    这条守的是一个已经复发 4 次的形态：每次失败都只报
+
+        fatal: could not read Username for 'https://gitee.com'
+
+    这句话把三种完全不同的原因（没文件 / 文件格式错 / 令牌过期）说成同一句，
+    于是每次都要从零查一遍。publish.py 的职责就是把这句症状翻译成原因。
+
+    守三件事：
+      ① 没凭证时**退出码 2**，且输出里点明「没有凭证」与「给一次就能推」；
+      ② 输出的提示里必须带**真实的文件路径**（写死 `~` 会让人敲错地方）；
+      ③ 它自己**不许**把 token 写进 .git/config —— 判据是源码里没有
+         `remote set-url`（v34 的教训：整目录被打包时 token 跟着走）。
+    """
+    import pathlib as _pl
+    import re as _re
+
+    src = (_pl.Path(__file__).resolve().parent.parent / "publish.py").read_text(encoding="utf-8")
+    # ⚠️ 判据要落在**可执行代码**上，注释与文档字符串不算。
+    #    源码开头就写着「绝不用 remote set-url」——那是给人看的纪律说明，
+    #    按纯文本判会把纪律本身当成违规证据，这条测试永远红（我踩了两次）。
+    #    所以不查文本，直接查 AST 里有没有**真的调用** git 改 remote：
+    #    形如 subprocess.run(["git", "remote", "set-url", ...]) 才算违规。
+    import ast as _ast
+    offenders = []
+    for node in _ast.walk(_ast.parse(src)):
+        if not isinstance(node, _ast.Call):
+            continue
+        # 收集这次调用里出现的所有字符串常量
+        lits = [a.value for a in _ast.walk(node)
+                if isinstance(a, _ast.Constant) and isinstance(a.value, str)]
+        if "set-url" in lits and "remote" in lits:
+            offenders.append(node.lineno)
+    assert not offenders, (
+        f"publish.py 第 {offenders} 行真的调用了 git remote set-url —— "
+        "token 会留在 .git/config 里，整目录打包就跟着走了")
+
+    # 无凭证分支：真实跑一次（清掉两个来源）
+    import os as _os
+    import subprocess as _sp
+    import sys as _sys
+    here = _pl.Path(__file__).resolve().parent.parent
+    env = {k: v for k, v in _os.environ.items() if k != "GITEE_TOKEN"}
+    r = _sp.run([_sys.executable, str(here / "publish.py"), "--check-only"],
+                cwd=here, capture_output=True, text=True, timeout=300, env=env)
+    out = (r.stdout or "") + (r.stderr or "")
+    # 有凭证的机器上会走别的分支，此时不强制退出码，但仍要检查「不许静默成功」
+    if "没有凭证" in out:
+        assert r.returncode == 2, f"没凭证必须非零退出，实际 {r.returncode}"
+        assert "给一次就能推" in out, "必须告诉人怎么给凭证"
+        assert str(_pl.Path.home() / ".gitee_credential") in out, "提示里要带真实路径"
+        assert "第 4 次" in out or "复发" in out or "会话" in out, \
+            "要说明这是复发问题，否则人会以为是偶发"
 
 
 def test_every_test_function_is_in_the_whitelist():

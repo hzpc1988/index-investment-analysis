@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v62</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v63</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -91,7 +91,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 62</strong>（2026-10-19）</p>
+<p><strong>版本 63</strong>（2026-10-19）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -3062,10 +3062,28 @@ v59 改成：</p>
 <td><code>I17</code>/<code>I18</code> 的 <code>test</code> 指向 <code>test_book_growth_reason_codes_distinguished</code> / <code>..._fallback_never_looks_ahead</code>，而 <code>book_growth_detail</code> 在 <strong>v33 就删了</strong>，这两个测试从那时起不存在。规则本身（原因码、防前视）仍然有效且仍被 <code>test_no_lookahead_financial_visibility</code> 覆盖——<strong>死的是引用，不是规则</strong>。是 <code>test_manifest_declared_tests_all_exist</code> 抓出来的。修法：改指向真实存在的测试并注明沿革</td>
 <td>2026-10-20 实测</td>
 </tr>
+<tr>
+<td><strong>E73</strong></td>
+<td><strong>同一条 push 报错，根因有四种，而报错只有一句</strong></td>
+<td><code>fatal: could not read Username for 'https://gitee.com'</code> 这一个症状，对应至少四种原因：① 沙箱换会话，<code>~/.gitee_credential</code> 被清（<strong>本仓库第 4 次</strong>）；② 文件在但装的是整串 URL，被当密码回出去（E64）；③ 文件与格式都对，令牌本身过期（服务端 401）；④ 凭证助手在线但拿不到值（E61）。<strong>四种都报同一句</strong>，于是每次都从零查。v63 新增 <code>publish.py</code> 把症状翻译成原因</td>
+<td>2026-10-20 实测</td>
+</tr>
+<tr>
+<td><strong>E74</strong></td>
+<td><strong><code>ls-remote</code> 对公开仓库不认证也能成功，所以它证明不了令牌有效</strong></td>
+<td><code>publish.py</code> 第一版拿 <code>git ls-remote &lt;带凭证URL&gt;</code> 当认证探测。实测 <code>GITEE_TOKEN=fake_bad_token_12345</code> 时这一关<strong>畅通无阻</strong>（git 静默忽略 URL 里的用户名密码，匿名读到 refs 就返回 0），一直走到 push 才报 <code>Incorrect username or password</code>。修法：先打 Gitee 私有接口 <code>/api/v5/user</code>（匿名必 401）做<strong>显式</strong>认证探测，401 就在体检阶段停下</td>
+<td>2026-10-20 实测</td>
+</tr>
+<tr>
+<td><strong>E75</strong></td>
+<td><strong>「不许用 X」这条纪律，会被纯文本检查当成「用了 X」</strong></td>
+<td>给 <code>publish.py</code> 写「不许出现 <code>remote set-url</code>」的守卫时，按纯文本判 <code>set-url not in src</code> 连续红两次：第一次命中<strong>注释</strong>，第二次命中<strong>模块 docstring</strong>——而这两处写的恰恰是「绝不用 remote set-url」。纪律写在那儿反倒成了违规证据。修法：不查文本，用 AST 找<strong>真的调用</strong>。<strong>判据要落在行为上，不能落在字面上</strong></td>
+<td>2026-10-20 实测</td>
+</tr>
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>62</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>63</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

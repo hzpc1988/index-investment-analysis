@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v62</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v63</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -158,13 +158,18 @@ li{margin:5px 0}
 <a class="lv3" href="#166">16.6 结果</a>
 <a class="lv3" href="#167-v61">16.7 合并 v61 时又撞出三处</a>
 <a class="lv3" href="#168">16.8 合并后的状态</a>
+<a class="lv2" href="#v63">十七、v63：把「推不上去」做成一条命令</a>
+<a class="lv3" href="#171">17.1 先承认：这是我第四次遇到同一件事</a>
+<a class="lv3" href="#172-publishpy">17.2 publish.py：把症状翻译成原因</a>
+<a class="lv3" href="#173">17.3 写这个脚本时踩的两个坑</a>
+<a class="lv3" href="#174">17.4 结果</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 62</strong>（2026-10-19）</p>
+<strong>版本 63</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -704,6 +709,12 @@ li{margin:5px 0}
 <td><strong>62</strong></td>
 <td>—</td>
 <td>v62 一次审查二十五处修复：财务环比二次乘100、有效N两套口径、出现次数(n_episodes)、CI披露判据统一；并修正 manifest 悬空测试引用与白名单漏登记</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>63</strong></td>
+<td>—</td>
+<td>v63 推送自动化：新增 publish.py（体检→验证→推送→回读远端→落库核对），把「could not read Username」翻译成三种真实原因，令牌无效在体检阶段即拦下</td>
 <td></td>
 </tr>
 </tbody>
@@ -3142,6 +3153,55 @@ CSV 加列数断言（32 列，少一列就炸）、<code>ci_disclosable()</code
 </tr>
 </tbody>
 </table>
+<hr />
+<h2 id="v63">十七、v63：把「推不上去」做成一条命令</h2>
+<p>用户原话：<strong>「必须要自动验证自动推送自行搞定」</strong>。</p>
+<h3 id="171">17.1 先承认：这是我第四次遇到同一件事</h3>
+<p><code>release.py</code> 的 <code>push_to_origin()</code> 里早就写着凭证的两个来源，E58 / E61 / E64
+也都记过。可是这一轮我又停在「没有凭证」这句结论上，让用户自己去拼命令。</p>
+<p>复盘下来，问题不在「没查到原因」——原因每次都查到了。问题在<strong>每次都要重新查</strong>：</p>
+<pre><code>症状（永远同一句）:  fatal: could not read Username for 'https://gitee.com'
+真实原因（至少四种）:
+  ① 沙箱换会话，~/.gitee_credential 被清   ← 本仓库第 4 次
+  ② 文件在，但装的是整串 URL，被当密码回出去（E64）
+  ③ 文件与格式都对，令牌本身过期（服务端 401）
+  ④ 凭证助手在线但拿不到值（E61）
+</code></pre>
+<p><strong>四种原因，一句报错。</strong> 这就是「简单的问题反反复复」的真正机制——
+不是问题简单，是症状把原因盖住了。</p>
+<h3 id="172-publishpy">17.2 publish.py：把症状翻译成原因</h3>
+<pre><code>① 体检   远端可达? 分支对? 本地领先几个? **凭证能不能真的换来认证?**
+② 验证   release.py --check（自检 + 两套回归 + 方案结构 + 无凭据明文）
+③ 推送   一次性 URL 推，绝不 remote set-url
+④ 回读   用 ls-remote 确认远端 sha == 本地 sha（不看本地 commit，看远端）
+⑤ 核对   拿 dir_list 逐字节比四份文档；没有 listing 就报「未核对」
+</code></pre>
+<p>三件它刻意不做：没凭证时假装成功、把 token 写进 <code>.git/config</code>、跳过落库核对。</p>
+<h3 id="173">17.3 写这个脚本时踩的两个坑</h3>
+<p><strong>坑一：<code>ls-remote</code> 证明不了令牌有效（E74）</strong></p>
+<p>第一版拿 <code>git ls-remote &lt;带凭证URL&gt;</code> 当认证探测。用假令牌
+<code>GITEE_TOKEN=fake_bad_token_12345</code> 实测——<strong>畅通无阻</strong>。</p>
+<p>原因：这是个<strong>公开</strong>仓库，git 静默忽略 URL 里的用户名密码，匿名读到 <code>refs/heads/</code>
+就返回 0。于是假令牌一路走到 push 才炸。<strong>「命令成功」不等于「认证成功」</strong>，
+与 E45 的「PUT 200 ≠ 落库成功」是同一个形状。</p>
+<p>修法：先打 <code>https://gitee.com/api/v5/user</code>（私有接口，匿名必 401）做显式探测。
+实测修完，假令牌在<strong>体检阶段</strong>就停住，并直接说「401，去重开令牌，勾 projects 权限」。</p>
+<p><strong>坑二：「不许用 X」会被纯文本检查当成「用了 X」（E75）</strong></p>
+<p>给脚本写守卫：<code>assert "set-url" not in src</code>。连红两次——
+第一次命中注释，第二次命中模块 docstring。而这两处写的恰恰是
+「用一次性 URL，绝不用 remote set-url 把 token 写进 .git/config」。</p>
+<p><strong>纪律本身成了违规证据。</strong> 修法是不查文本、查 AST：
+找 <code>subprocess.run(["git","remote","set-url",...])</code> 这种<strong>真的调用</strong>。</p>
+<p>这跟 E71（守卫测试自己没进白名单）是同一类：<strong>检查要落在行为上，不能落在字面上。</strong></p>
+<h3 id="174">17.4 结果</h3>
+<ul>
+<li>测试 <strong>97 passed / 0 failed</strong>（新增 <code>test_publish_never_reports_success_without_a_credential</code>）</li>
+<li><code>python3 publish.py</code> 五步串起来，一条命令走完</li>
+<li>凭证只需给一次（<code>GITEE_TOKEN</code> 环境变量，进程结束即失效，不落盘）</li>
+</ul>
+<p><strong>仍然需要用户做的一件事</strong>：给一次令牌。令牌是账户密钥，物理上无法由我生成。
+但这之后——验证、推送、回读确认、落库核对<strong>全自动</strong>，且下次缺凭证时
+它会直接说「缺凭证，这样给」，而不是丢一句 <code>could not read Username</code> 让人去猜。</p>
 </div>
 </body>
 </html>
