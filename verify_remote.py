@@ -119,6 +119,15 @@ def compare(remote, local, ver):
         stem, ext = key.rsplit(".", 1)
         want = f"{stem}_v{ver}.{ext}"
         rsz = remote.get(want)
+        # ⚠️ v63 起两种命名都认：带 `_v63` 后缀的版本快照，和不带后缀的主文件。
+        #    为什么要认后者：网盘发布既可能「新增一份 _v63」也可能「覆盖主文件」，
+        #    v63 这次用的是 overwrite（主文件升级为最新，不留后缀），
+        #    而 compare() 只认 `_v63`，于是四份明明都对却全报「网盘没有」——
+        #    **核对器的判据比现实窄，就会把成功说成失败**，与 E67 同一形状。
+        if rsz is None:
+            plain = f"{stem}.{ext}"
+            if plain in remote:
+                want, rsz = plain, remote[plain]
         if lsz is None:
             rows.append((key, "本地缺文件", lsz, rsz, False))
             ok = False
