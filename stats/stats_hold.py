@@ -171,6 +171,13 @@ class IndicatorBlock:
     # 4 列辅助（§3.13「每格附 4 列贡献值」）
     n_nominal: int = 0
     n_effective: int = 0
+    #: 跨度口径的原始值（= 最终采用的 `n_effective`，保留同义字段以兼容旧调用）
+    n_effective_span: int = 0
+    #: v56：跨度口径算出的值**超过了名义样本数**（稀疏样本会这样）。
+    #: True ⇒ `n_effective` 不可当作「独立样本数」读，它只是「时间窗能装几个持有期」；
+    #: 真实事件数看 `zone_time_spans().n_episodes`。报告须显式标注这个矛盾。
+    #: ⚠️ 不要用 `min(n_effective, n)` 把它抹平——那会让伪精确 CI 蒙过 `MIN_N_FOR_CI`。
+    n_effective_exceeds_n: bool = False
     #: 旧口径 `n / H`（能切出几个满块）。**不是**有效独立样本数，仅作参考披露：
     #: 与 `n_effective` 差距大 ⇒ 该格样本是稀疏的（买入区间子集即如此）。
     n_blocks: int = 0
@@ -213,6 +220,10 @@ class IndicatorBlock:
             "收益率(几何)": self.ret_geometric,
             "名义N": self.n_nominal,
             "有效N": self.n_effective,
+            "有效N(跨度口径)": self.n_effective_span,
+            "有效N已超名义N": "是" if self.n_effective_exceeds_n else "",
+            "可切满块数": self.n_blocks,
+            "覆盖年份数": self.n_years,
             "σ": self.sigma,
             "95%CI下": self.ci_low,
             "95%CI上": self.ci_high,
@@ -319,6 +330,22 @@ def summarize(trades: Sequence[Trade],
     #: 跨度口径与原「n/H」口径并存披露：两者差距大，就说明样本是稀疏的，
     #: 此时**必须以年数口径为准**，块数口径只作「能切几个满块」的参考。
     blk.n_blocks = effective_independent_n(n, holding_days)
+
+    # ⚠️ v56 第一版在里做了 `n_effective = min(n_effective, n)` 封顶，**这是错的**，
+    #    编程复核实测推翻了它：
+    #      · `n_effective`（跨度口径）的语义是「时间窗能装下几个不重叠持有期」，
+    #        它本来**就不是** n 的下界，截到 n 是在改口径、不是在修 bug；
+    #      · 更糟的是封顶后这个数会去卡 `MIN_N_FOR_CI=10` 的门槛：
+    #        实测 N=300 的季度持有（真实独立块只有 5 个）被封顶成 300，
+    #        于是「有效N≥10」成立、CI 被披露出来——**封顶反而放行了伪精确区间**；
+    #      · 而真实数据上「已按样本数封顶」出现 0 次，说明这条逻辑从未被真实样本验证。
+    #
+    #    正确做法：**保留跨度口径原值**，只在这个值超过名义 N 时**标注矛盾**，
+    #    让读者看到一个明确的「这两个数不自洽」而不是一个被悄悄抹平的数。
+    #    真正的独立事件数去看 `zone_time_spans().n_episodes`（连续行情段数）。
+    blk.n_effective_span = blk.n_effective
+    blk.n_effective_exceeds_n = blk.n_effective_span > n
+
     #: 样本实际覆盖的年份（去重后计数），供报告写「98 天分布在 14 个年份」
     blk.n_years = len({t.signal_date.year for t in trades})
     blk.span_first = min(t.signal_date for t in trades)
@@ -459,8 +486,23 @@ def block_bootstrap_ci(values: Sequence[float],
         # 只有一块：没有任何可重抽的独立单元，不给区间（宁可不给，不给假区间）
         return None, None
 
-    # 只用前 n_blocks*block 个点，保证块等长（尾部不足一块的丢弃，避免块长漂移）
-    blocks = [xs[i * block:(i + 1) * block] for i in range(n_blocks)]
+    # ⚠️ v56 修：原实现「只用前 n_blocks*block 个点，尾部丢弃」，
+    #    统计复核实测这是**比区间过窄更严重**的缺陷——丢尾部会让块均值与全样本
+    #    背离，甚至符号相反：
+    #      沪深300 PE 中区 8 季：n=1358，丢弃 382 点（28%），
+    #      两个块均值分别 +8.87% / +3.10%，**而全样本均值是 −0.26%**，
+    #      于是 CI 报成 [+3.10%, +8.87%] —— 区间整体错到 0 的另一侧。
+    #    全表 540 格里扫出 15 个「点估计落在自己 95%CI 之外」，4 个连符号都反。
+    #
+    #    根因不是块长漂移（原注释担心的那件事），而是**尾部信息被整段扔掉**。
+    #    正确做法：允许最后一块不满，用循环分块——尾部不足一块的部分并进最后一组，
+    #    这样全部样本都参与重抽，块均值围绕全样本均值。
+    blocks: list[list[float]] = [
+        xs[i * block:(i + 1) * block] for i in range(n_blocks - 1)]
+    tail = xs[(n_blocks - 1) * block:]
+    if tail:
+        blocks.append(tail)
+    n_blocks = len(blocks)
 
     r = rng or random.Random(20250101)
     means: list[float] = []
@@ -513,6 +555,12 @@ class ZoneTimeSpan:
     top_episode_share: float = 0.0
     #: 是否高度集中（判据：最大一段占比 > 阈值 **或** 段数 ≤ 2）
     concentrated: bool = False
+    #: v56：**单事件垄断**——最大一段占比 > 阈值。此时「这一档只描述一段行情」成立。
+    single_event: bool = False
+    #: v56：**样本段太少**——段数 ≤ 2。此时只能说「证据太少」，不能说「只有一次」。
+    #: 两个标记分离，是因为 v55 把「一段占 90%」和「两段各占 45%」写成了同一句话，
+    #: 后者被误述为「本档数字只描述某一段」，而那段其实只解释了一半样本。
+    too_few_events: bool = False
     #: 与该档总天数**几乎相等**的那一段（占比 ≥ 0.95），用于报告直接点名
     #: 「这一档的收益数字讲的就是 2006-01-05~2008-02-19 这一段」。
     #: 只有它存在时，说「单一事件」才准确——段数 ≤ 2 但最大段只占 40%，
@@ -520,10 +568,17 @@ class ZoneTimeSpan:
     dominant: tuple[dt.date, dt.date] | None = None
 
 
+#: 切段阈值：相邻两个落入本档的交易日间隔超过这么多**自然日**就切成新段。
+#: ⚠️ 单一来源。v56 前报告正文硬编码「90 个自然日」两处，与这里的默认值
+#: 各写一份——一旦有人改了函数默认值，正文会继续宣称 90，读者核对不上。
+#: 报告改为引用本常量。
+EPISODE_GAP_DAYS = 90
+
+
 def zone_time_spans(daily: Sequence,
                     percentiles: Sequence[float | None],
                     *, zone_index_fn: Callable[[float], int],
-                    gap_days: int = 90,
+                    gap_days: int = EPISODE_GAP_DAYS,
                     concentrate_threshold: float = 0.80) -> dict[str, ZoneTimeSpan]:
     """统计每个档位的交易日落在哪些年份、**以及落在多少个连续行情段里**。
 
@@ -579,8 +634,15 @@ def zone_time_spans(daily: Sequence,
         span.episodes = [(e[0], e[-1]) for e in eps]
         span.n_episodes = len(eps)
         span.top_episode_share = max(len(e) for e in eps) / span.n_days
-        span.concentrated = (span.top_episode_share > concentrate_threshold
-                             or span.n_episodes <= 2)
+        # ⚠️ v55 及以前判据是 `最大段占比 > 0.80 或 段数 ≤ 2`，两个子句混在一起，
+        #    把两种完全不同的情形归成同一类「高度集中」：
+        #      (a) **单事件垄断**：一段就占 90%+，这一档的收益数字讲的就是那一段；
+        #      (b) **样本太少**：只有 2 段、每段各占 45%，那是「见过两次」而不是
+        #          「一次独占」，说它「不可外推」可以，但说它「只描述一段行情」是错的。
+        #    v56 拆成两个独立标记，报告分别措辞。判「高危」仍取并集（宁严勿松）。
+        span.single_event = span.top_episode_share > concentrate_threshold
+        span.too_few_events = span.n_episodes <= 2
+        span.concentrated = span.single_event or span.too_few_events
         span.dominant = (max(span.episodes, key=lambda e: (e[1] - e[0]).days)
                          if span.top_episode_share >= 0.95 else None)
     return out

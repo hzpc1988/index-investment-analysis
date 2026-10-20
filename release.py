@@ -236,6 +236,11 @@ def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
       其余所有检查（回归、方案结构、架构完整性）一条都不放过。
     """
     print("── ① 自检 ──")
+    # v62：**通过也要说话**。
+    # v60 修「失败不说理由」时把输出整段吞了，只留失败时的 ✗ 行——于是成功时
+    # 终端上只有光秃秃一行「── ① 自检 ──」，什么都不印，退出码 0。
+    # 人在那一刻无法区分「7 项全过」和「selfcheck 根本没跑起来」。
+    # 这与「跳过 ≠ 通过」是同一条纪律的反面：**不打印，就等于没说**。
     if not allow_version_drift:
         # v60：不再把子进程的 stdout 直接漏给终端然后只回一个 False。
         # v60 第一次发布时终端上是「同步后自检未通过，已回滚版本号。」——
@@ -244,14 +249,24 @@ def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
         r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
                            cwd=BASE, capture_output=True, text=True)
         out = (r.stdout or "") + (r.stderr or "")
-        for ln in out.splitlines():
-            if ln.strip().startswith("✗"):
-                print(ln)
+        fails = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("✗")]
+        for ln in fails:
+            print("  " + ln)
         if r.returncode != 0:
-            fails = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("✗")]
             if not fails:
                 print("  ✗ selfcheck 整体失败，但没有输出 ✗ 行——请直接跑 python3 selfcheck.py 查看")
             print(f"  ✗ 自检未通过（{len(fails)} 项失败，见上）")
+        else:
+            # 成功时把**末尾的汇总段**印出来（`通过 N / 失败 0` 与 5 项 ✓），
+            # 让人一眼看到「跑了、过了、过的是哪几项」。
+            # 只取最后一个「通过 N / 失败 0」之后的部分：那之前的是各测试文件的
+            # 分项计数，对发布决策没有信息量，全打出来反而淹掉重点。
+            lines = [l.strip() for l in out.splitlines()]
+            cut = max((i for i, l in enumerate(lines) if l.startswith("通过")), default=-1)
+            for s in lines[cut:]:
+                if s.startswith(("通过", "✓")):
+                    print("  " + s)
+            print("  ✓ 自检通过（退出码 0）")
         return r.returncode == 0
     r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
                        cwd=BASE, capture_output=True, text=True)
@@ -334,6 +349,8 @@ def gate_docs(publish: bool, dry_run: bool = False,
             3: "上传未成功：多数是票据缺失或过期，需重新 file_upload 拿票据。",
             4: "落库核对不一致：PUT 成功 ≠ 网盘上是这一份。重取票据（一票只能 PUT 一次）再传，"
                "然后用 dir_list 结果跑 verify_remote.py。",
+            5: "核对环节没跑：已经上传（或声明已上传）却拿不到 dir_list。带上 "
+               "--already-uploaded 重跑，并先用 dir_list 结果落到 /tmp/_tdrive_list.json。",
         }.get(r.returncode)
         if hint:
             print("  → " + hint)

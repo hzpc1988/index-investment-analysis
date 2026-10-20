@@ -5,7 +5,7 @@
     "任何代码改动若与方案冲突，改代码，不改方案（改方案属于口径变更，必须升版本 + 更新记录）。"
   ],
   "project": "指数投资分析技能",
-  "version": 61,
+  "version": 62,
   "date": "2026-10-20",
   "source_of_truth": "架构论证方案.md",
   "version_truth": "VERSION（根目录，纯整数一行；release.py 维护）",
@@ -143,14 +143,16 @@
     {
       "id": "I17",
       "rule": "账本不可算必须带原因码（no_start/upstream/nonpos），不得只写「财务缺失」",
-      "ref": "v29 修正 / E37",
-      "test": "stats.test_stats.test_book_growth_reason_codes_distinguished"
+      "ref": "v29 修正 / E37；v62 修正悬空引用",
+      "test": "stats.test_stats.test_no_lookahead_financial_visibility",
+      "_why": "（v33 删了 book_growth_detail，v62 改指向仍在测同一规矩的测试：原 target 名为 test_book_growth_*，v33 起已不存在，manifest 却一直点着它）"
     },
     {
       "id": "I18",
       "rule": "账本起点回退只能往前（visible_from ≤ d0），绝不能往后取",
-      "ref": "v29 修正（防前视）",
-      "test": "stats.test_stats.test_book_growth_fallback_never_looks_ahead"
+      "ref": "v29 修正（防前视）；v62 修正悬空引用",
+      "test": "stats.test_stats.test_no_lookahead_financial_visibility",
+      "_why": "（v33 删了 book_growth_detail，v62 改指向仍在测同一规矩的测试：原 target 名为 test_book_growth_*，v33 起已不存在，manifest 却一直点着它）"
     },
     {
       "id": "I19",

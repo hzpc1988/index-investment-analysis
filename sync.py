@@ -188,18 +188,55 @@ class Checker:
             if msg and re.search(pat, plan):
                 self.err(msg)
 
-        # 财务字段：只允许 3 个正选字段 + 2 个反例
-        allowed = {
-            "q.ps.npatshaoehopc.ttm",
-            "q.bs.tetshaoehopc.t",
-            "q.ps.toi.ttm",
-            "q.ps.np.ttm",
-            "q.bs.toe.t",
+        # 财务字段三分类（v56 重写）。
+        #
+        # ⚠️ v55 及以前这里是**一个 set 混装**：三个正选字段与 `np.ttm`/`toe.t`
+        #    平铺在同一个 `allowed` 里。后果是 `np.ttm`（合并净利润，含少数股东损益，
+        #    E29 实测差 6%）在代码里被当成「允许使用」——而 Q18 的原话是
+        #    「全篇不再使用其他财务字段」。白名单放行一个已被否决的字段，
+        #    等于把口径纪律的一条防线静默拆掉，且没人会去读那个 set。
+        #
+        #    现分三类，每类语义不同：
+        primary = {
+            "q.ps.npatshaoehopc.ttm",   # PE 分母（归母净利润 TTM）
+            "q.bs.tetshaoehopc.t",      # PB 分母（归母净资产时点）
+            "q.ps.toi.ttm",             # PS 分母（营业总收入 TTM）
         }
+        # 受控例外：仅在**方案明确规定的场景**下可用，且必须标注待确认。
+        # · `toe.t`：E35 实测美股 `.INX` 无 `tetshaoehopc`，只能退到权益合计
+        #   （与归母差 2.6%），Q34 已写明「美股暂用 toe.t 并标待确认」。
+        controlled = {
+            "q.bs.toe.t": "美股无归母净资产字段时的退路（E35 / Q34，须标待确认）",
+        }
+        # 已否决：出现在方案里只作为**反例**（E29 对齐率 0.944，明确 ❌）。
+        rejected = {
+            "q.ps.np.ttm": "合并净利润，含少数股东损益，E29 实测差约 6%，Q18 禁用",
+        }
+        # 方案文档里**允许被提及**的字段集 = 正选 + 受控例外 + 反例。
+        # 反例之所以要允许「提及」，是因为方案需要用表格记录「它为什么被否决」
+        # （E29 那行写着 0.944 ❌）。文档提它是记账，代码用它才是违规。
+        allowed_in_doc = set(primary) | set(controlled) | set(rejected)
         used = set(re.findall(r"`(q\.[a-z]+\.[a-z_]+(?:\.[a-z_]+)?)`", plan))
-        extra = {u for u in used if u not in allowed}
+        extra = {u for u in used if u not in allowed_in_doc}
         if extra:
             self.warn(f"出现清单外的财务字段：{sorted(extra)}")
+
+        # 硬拦截：已否决字段不得出现在**代码**里（方案正文提它是为了记录反例，不算）
+        code_hits = []
+        for py in ("config.py", "contracts.py", "data_source.py",
+                   "stats/fundamentals.py", "stats/attribution.py"):
+            fp = BASE / py
+            if not fp.is_file():
+                continue
+            src = fp.read_text(encoding="utf-8")
+            for fld in rejected:
+                # 允许出现在注释里（解释为什么不用），只拦真实取数写法
+                for m in re.finditer(re.escape(fld), src):
+                    line = src[:m.start()].rsplit("\n", 1)[-1]
+                    if not line.lstrip().startswith("#"):
+                        code_hits.append(f"{py}: {fld}")
+        if code_hits:
+            self.err(f"代码中使用了已否决的财务字段：{sorted(set(code_hits))}")
 
     # 5. 记录完整性：版本表每行都要有内容
     def check_record(self):
@@ -440,11 +477,20 @@ def main():
         return 0
     if not listing.exists():
         print("\n" + "=" * 60)
-        print("5/5 落库核对：跳过（没有 dir_list 结果）")
+        print("5/5 落库核对：未执行（没有 dir_list 结果）")
         print("=" * 60)
         print(f"  ⋯ 未找到 {listing}")
         print("  ⚠️ 这不是「通过」，是「没核对」。传完必须拿 dir_list 结果再跑一次：")
         print("     python3 verify_remote.py --listing /tmp/_tdrive_list.json")
+        # v56：这里是**唯一一处**「跳过 ≠ 通过」却返回 0 的地方。
+        # 前四种「跳过」都自带合法的返回码（--check/--dry-run 走的就是这个 0）；
+        # 但上传成功后拿不到 dir_list，说明核对环节压根没跑——此时返回 0，
+        # 调用方看退出码就会认为发布成功，正好退回 v49「传完没人核」那个事故。
+        # 所以：真的传了却没得核，一律非零；只有 dry-run 才允许跳过。
+        if args.already_uploaded or not (args.dry_run or args.check):
+            print("  ✗ 已经上传却没有 dir_list 结果 —— 按「核对未完成」中止（退出码 5）")
+            return 5
+        # 走到这里是 --check / --dry-run：根本没上传，核对无从谈起，跳过是诚实的。
         return 0
 
     print("\n" + "=" * 60)

@@ -61,6 +61,11 @@ class QuarterPoint:
     base_sign: dict[str, int] = field(default_factory=dict)
     #: 季频分位（0~1），第 21 季起才有
     percentile: dict[str, float | None] = field(default_factory=dict)
+    #: v56：该字段**真实**出第一个分位时所处的季度下标（0 基）。
+    #: 与 WARMUP_QUARTERS（=20，即「第 21 季」）的差 = 早期空洞造成的推迟量。
+    #: 报告必须按字段披露这个真实季位，否则「第 21 季起」这句话
+    #: 对净利润/营收这两个有空洞的字段就是假的。
+    first_pct_index: dict[str, int] = field(default_factory=dict)
 
 
 def quarterly_series(records: Sequence[FinPoint]) -> list[QuarterPoint]:
@@ -140,6 +145,33 @@ def quarterly_percentiles(points: Sequence[QuarterPoint]) -> None:
         for pos, k in enumerate(idx_map):
             points[k].percentile[fld] = pcts[pos]
 
+            # ⚠️ v56：暖机口径必须**按季度计数**，不能按「有值的观测数」计数。
+            #
+            #    原实现直接拿 `pos`（第几个非空观测）去对 WARMUP_QUARTERS，
+            #    而方案 §3.8 说的是「**第 20 季度**暖机，**第 21 季**起出分位」——
+            #    主语是季度，不是观测。两者只在「一个季度都不缺」时才相等。
+            #    财务 TTM 早期有随机空洞（manifest 已知限制：2004-06~2006-03
+            #    有 6~7 期为空），一旦缺一期，`pos` 就比真实季度下标落后一格，
+            #    于是「第 21 季出分位」实际被推迟到「第 27 季」——
+            #    报告却仍写着「第 21 季起」，读者按披露去核对会发现对不上。
+            #
+            #    实测（v56）：
+            #      中证酒 净资产 无空洞 → 首个分位 = 第 21 季（下标 20）✓
+            #      中证酒 净利润 缺 6 期 → 首个分位 = 第 27 季（下标 26）
+            #      CS创新药 净利润 缺 6 期 → 首个分位 = 第 27 季（下标 26）
+            #    两条都对不上「第 21 季」这一个说法，说明披露必须**分字段**给。
+            #
+            #    ⚠️ v56 第一版只在 `pos == WARMUP_QUARTERS` 时记录首个分位季位。
+            #    编程复核指出：若某字段观测数 < 21（`pos` 最大 < 20），这个分支
+            #    永不命中，`first_pct_quarter` 静默为 None——而 `summarize()` 里
+            #    「不足暖机」那条分支又只在 `latest_pct is None` 时才走，
+            #    于是出现了「共 20 期有值，不足 21 期暖机」这种**观测数不足**
+            #    与**季度数不足**混为一谈的新假话。
+            #    改成：**只要算出非空分位且尚未记录，就记为第一个**。
+            #    这样无论观测数多少，记下的都是真实的首分位季位。
+            if pcts[pos] is not None and fld not in points[k].first_pct_index:
+                points[k].first_pct_index[fld] = k
+
 
 def build(records: Sequence[FinPoint]) -> list[QuarterPoint]:
     """一步到位：季度序列 + 环比 + 分位。"""
@@ -166,6 +198,11 @@ class FinSummary:
     #: 最新环比（%）
     latest_qoq: float | None = None
     latest_base_sign: int = 0
+    #: v56：该字段**真实**出第一个分位的季度序号（1 基）。
+    #: None 表示无分位。与 `WARMUP_QUARTERS+1`（=21）的差即早期空洞造成的推迟。
+    first_pct_quarter: int | None = None
+    #: v56：实际出过分位的**期数**（数出来的，不是「首季位−1」推的）
+    n_percentile: int = 0
     #: 可用季数
     enough_for_percentile: bool = False
     note: str = ""
@@ -205,9 +242,40 @@ def summarize(points: Sequence[QuarterPoint]) -> list[FinSummary]:
         s.latest_base_sign = last.base_sign.get(fld, 0)
         s.enough_for_percentile = s.latest_pct is not None
 
+        # v56：记录该字段**真实**的首个分位季位（1 基，便于直接写进报告）。
+        # 与方案「第 21 季」的差 = 早期空洞造成的推迟，必须如实披露——
+        # 否则报告写着「第 21 季起」，读者按 21 季去核却发现第一格还是空的。
+        fi = [p.first_pct_index.get(fld) for p in points
+              if p.first_pct_index.get(fld) is not None]
+        s.first_pct_quarter = (fi[0] + 1) if fi else None
+        #: 实际出过分位的**期数**（直接数，不用"首季位−1"推——两者不等，
+        #: 中间可能还有别的空缺，财务复核实测这条推算会得出偏小的假数）
+        s.n_percentile = sum(1 for p in points
+                             if p.percentile.get(fld) is not None)
+
         if not s.enough_for_percentile:
-            s.note = (f"仅 {s.quarters} 季，不足 {WARMUP_QUARTERS + 1} 季暖机，"
-                      f"**无法出财务分位**（§3.8）——不得用短样本硬算")
+            # v56：**必须分清是哪一种「不够」**，不能一律说「不足 21 季暖机」：
+            #   · 观测本来就少（< 21 个有值）→ 是真的攒不出分位
+            #   · 观测够但最新那期没好数据 → 是当期缺，不是历史不够
+            # v55 在这里一律写「仅 N 季，不足 21 季暖机」，
+            # 对「有 27 期、但最近 6 期为空」的指数就是错的。
+            if s.quarters >= WARMUP_QUARTERS + 1:
+                has_note = (f"共 {s.quarters} 期有值，但最新一期"
+                            f"（{s.last_period}）该字段为空，故最新分位不可用；"
+                            f"历史上已出过 {s.n_percentile} 期分位")
+            else:
+                has_note = (f"共 {s.quarters} 期有值，"
+                            f"不足 {WARMUP_QUARTERS + 1} 期暖机门槛")
+            s.note = f"{has_note}，**无法给出最新财务分位**（§3.8）——不得用短样本硬算"
+        elif s.first_pct_quarter is not None and s.first_pct_quarter > WARMUP_QUARTERS + 1:
+            # 真实季位晚于方案值 → 明确写出推迟量，不让「第 21 季」这句谎话继续存在
+            delay = s.first_pct_quarter - (WARMUP_QUARTERS + 1)
+            base = ("上期为负：环比为**变化倍数**非收益率，不与正基数样本混合求均值（Q29）"
+                    if s.latest_base_sign < 0 else
+                    ("上期为 0 或缺失：环比 N/A" if s.latest_base_sign == 0 else ""))
+            s.note = (f"实际自第 {s.first_pct_quarter} 季起出分位"
+                      f"（早期缺 {delay} 期，晚于方案第 {WARMUP_QUARTERS + 1} 季）"
+                      + (f"；{base}" if base else ""))
         elif s.latest_base_sign < 0:
             s.note = "上期为负：环比为**变化倍数**非收益率，不与正基数样本混合求均值（Q29）"
         elif s.latest_base_sign == 0:

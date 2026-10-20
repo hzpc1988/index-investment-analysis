@@ -98,8 +98,15 @@ TOTAL_RETURN_METRICS = ("r_cp",)
 #: 股息率（Q18：字段真名 dyr.mcw，不是 dyr）
 DIVIDEND_METRICS = ("dyr.mcw",)
 
+#: §3.5.3 / Q27：总市值**只作除数项**的输入（Δln(cp) − Δln(mc)）。
+#: 不进任何收益展示（Q28），不作归因左端（Q26）。
+#: 没有它除数项整列是空的 —— 方案要求「每套 Δln(除数项) 单列披露」，
+#: 取数列里少一个 mc，报告就只能在那一列写「—」，等于漏了一个必披露项。
+MARKET_CAP_METRICS = ("mc",)
+
 #: 日频取数默认字段集
-DAILY_METRICS = (*PRICE_METRICS, *TOTAL_RETURN_METRICS, *VALUATION_METRICS, *DIVIDEND_METRICS)
+DAILY_METRICS = (*PRICE_METRICS, *TOTAL_RETURN_METRICS, *VALUATION_METRICS,
+                 *DIVIDEND_METRICS, *MARKET_CAP_METRICS)
 
 #: §3.6 / Q9 / Q34：全篇唯一财务取数，三个字段，不得替换
 FIN_METRICS = (

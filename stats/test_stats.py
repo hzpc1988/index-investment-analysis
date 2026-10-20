@@ -903,7 +903,34 @@ _TEST_NAMES = [
     "test_data_source_rotates_on_401",
     "test_data_source_all_dead_still_degrades",
     "test_entry_block_is_at_file_end",
+    "test_manifest_declared_tests_all_exist",
+    "test_every_test_function_is_in_the_whitelist",
 ]
+
+
+def test_every_test_function_is_in_the_whitelist():
+    """本文件里每个 `test_*` 函数都必须进 `_TEST_NAMES`（v62）。
+
+    为什么要有这条：`run_all()` 走的是**显式白名单**（刻意不 globals() 扫描，
+    免得把偶然叫 test_ 的对象抓进来）。代价是——**新写的测试只要忘了登记，
+    就等于没写**：`run_all` 数出来 77，pytest 收集到 78，selfcheck 照样印
+    「77 条通过」全绿。v62 加上 `test_manifest_declared_tests_all_exist`
+    之后自己就踩了这个坑：守卫测试本身没进白名单，于是它从没在闸门里跑过。
+
+    这条测试拿「模块里真实存在的 test_ 函数集合」去比对白名单，两个方向都查：
+    漏登记（写了不跑）与登记了但不存在（白名单悬空）。
+    它自己也在白名单里——所以它同样跑得到，不是又一个看门人站在门外。
+    """
+    mine = {n for n, o in vars(sys.modules[__name__]).items()
+            if n.startswith("test_") and callable(o)
+            and getattr(o, "__module__", "") == __name__}
+    white = set(_TEST_NAMES)
+    missing = sorted(mine - white)
+    dangling = sorted(white - mine)
+    assert not missing, (
+        f"这些测试写好了但没登记进 _TEST_NAMES，等于从没跑过：{missing}")
+    assert not dangling, f"_TEST_NAMES 里这些名字没有对应函数：{dangling}"
+    assert len(_TEST_NAMES) == len(white), "_TEST_NAMES 有重复项"
 
 
 def test_version_anchor_preserves_bold_markers():
@@ -1948,7 +1975,13 @@ def test_sync_already_uploaded_still_verifies():
       · `--already-uploaded`：不传，**但核对**（dir_list 说了算）
       · `--no-publish`：不传，不核（明确说「只做了构建验证」）
     这条测试查的就是：带 `--already-uploaded` 时，输出里必须出现核对段，
-    **不许**出现「跳过」。
+    **不许**出现「跳过」，而且**没有 dir_list 就必须失败**（v56 补）。
+
+    v55 之前这条测试写的是 `"5/5 落库核对" in out`，在没有任何 dir_list 的
+    机器上必然红——它测的其实是「这台机器刚发布过」，而不是「代码对不对」。
+    v56 把断言改成守**行为**：有素材要核、没素材要非零退出。判据仍是
+    「跳过 ≠ 通过」，只是这回连退出码一起守住：没有 dir_list 还返回 0，
+    调用方看退出码就会当成发布成功，正好退回 v49 那个「传完没人核」的事故。
     """
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     r = subprocess.run(
@@ -1957,11 +1990,18 @@ def test_sync_already_uploaded_still_verifies():
     )
     out = r.stdout + r.stderr
     assert "already-uploaded" in out, f"应打印跳过上传的说明：{out[-300:]}"
-    assert "5/5 落库核对" in out, f"必须仍然执行核对：{out[-400:]}"
     assert "落库核对：跳过" not in out, "already-uploaded 不许跳过核对"
-    # 核对结果非 0 就要如实失败——不许因为「已经传过了」就默认通过
-    if r.returncode == 4:
-        assert "不一致" in out
+    if "落库核对（以 dir_list 为准" in out:
+        # 有 dir_list：真核了，结论只能由核对结果决定
+        assert r.returncode in (0, 4), f"核对过了却给出别的退出码 {r.returncode}"
+        if r.returncode == 4:
+            assert "不一致" in out
+    else:
+        # 没有 dir_list：必须明确说「没核对」并**非零退出**，不许静默通过
+        assert "未执行" in out or "跳过" in out, f"没核对却不说：{out[-400:]}"
+        assert "这不是「通过」" in out, "没核对时必须写明不是通过"
+        assert r.returncode == 5, (
+            f"没有 dir_list 还返回 {r.returncode}：调用方会当成发布成功（v49 事故）")
 
 
 def test_probe_tells_you_what_to_do_when_token_dies():
@@ -2211,6 +2251,39 @@ def test_data_source_all_dead_still_degrades():
     # 2 颗 token，各试一次；换满上限或池空即停，绝不无限重试
     assert n[0] <= 4, f"重试次数失控：{n[0]}"
 
+def test_manifest_declared_tests_all_exist():
+    """manifest.json 里声明的每个 `test` 必须**真实存在**（v56 新增）。
+
+    为什么需要这条：v56 复核发现 `I17` / `I18` 声明的
+    `test_book_growth_reason_codes_distinguished` /
+    `test_book_growth_fallback_never_looks_ahead` 根本不存在——
+    对应功能在 v33 就已删除，manifest 却一直宣称「有测试守着」。
+
+    这类脱节最危险的地方在于：**没人会去核对**。读者看到清单里写着测试名，
+    就默认这条不变量有人看着，实际上它已经裸奔了两个版本。
+    所以把核对本身变成测试，让它以后不可能再静默退化。
+    """
+    import json
+    import pathlib
+    import re as _re
+
+    root = pathlib.Path(__file__).resolve().parent.parent
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    names: set[str] = set()
+    for f in pathlib.Path(__file__).resolve().parent.glob("test_*.py"):
+        names |= set(_re.findall(r"^def (test_\w+)",
+                                 f.read_text(encoding="utf-8"), _re.M))
+    missing = []
+    for it in manifest.get("invariants", []):
+        t = it.get("test")
+        if not t:
+            continue
+        fn = t.split(".")[-1]
+        if fn not in names:
+            missing.append(f"{it.get('id')} → {fn}")
+    assert not missing, (
+        "manifest 声明了不存在的测试，等于这条不变量无人看守：\n  "
+        + "\n  ".join(missing))
 
 if __name__ == "__main__":
     p, f = run_all()

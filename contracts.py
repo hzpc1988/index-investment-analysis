@@ -39,7 +39,9 @@ class FutureDataError(ContractError):
 ALLOWED_VALUATION = frozenset({"pe_ttm.mcw", "pb.mcw", "ps_ttm.mcw"})
 ALLOWED_PRICE = frozenset({"cp"})
 ALLOWED_TOTAL_RETURN = frozenset({"r_cp"})
-ALLOWED_OTHER = frozenset({"dyr.mcw"})
+#: §3.5.3 / Q27：`mc` **只用于算除数项**（Δln(cp) − Δln(mc)），
+#: 不作收益参考指标（Q28），不作归因左端（Q26）。
+ALLOWED_OTHER = frozenset({"dyr.mcw", "mc"})
 
 ALLOWED_DAILY = ALLOWED_VALUATION | ALLOWED_PRICE | ALLOWED_TOTAL_RETURN | ALLOWED_OTHER
 
@@ -89,6 +91,9 @@ class DailyPoint:
     pb: float | None = None      # pb.mcw
     ps: float | None = None      # ps_ttm.mcw
     dyr: float | None = None     # dyr.mcw
+    #: 总市值。**只用于 §3.5.3 除数项**（cp 与 mc 脱钩的差额）；
+    #: 不得作归因左端（Q26），不得作收益参考指标（Q28）。
+    mc: float | None = None
 
     def value(self, key: str) -> float | None:
         return getattr(self, key, None)
@@ -142,6 +147,7 @@ def normalize_daily(rows: Iterable[Mapping[str, Any]], *, code: str = "") -> lis
             pb=num("pb.mcw"),
             ps=num("ps_ttm.mcw"),
             dyr=num("dyr.mcw"),
+            mc=num("mc"),
         )
 
     if unknown:

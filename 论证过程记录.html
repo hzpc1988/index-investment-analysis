@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v61</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v62</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -149,13 +149,22 @@ li{margin:5px 0}
 <a class="lv3" href="#154">15.4 核心能力实测</a>
 <a class="lv3" href="#155">15.5 账</a>
 <a class="lv3" href="#156-push">15.6 push 到底卡在哪（一次说清，不再来回问）</a>
+<a class="lv2" href="#v62">十六、v62：一次审查，二十五处修复</a>
+<a class="lv3" href="#161-403">16.1 财务环比曾显示 −403%</a>
+<a class="lv3" href="#162-n">16.2 「有效 N」两套口径打架</a>
+<a class="lv3" href="#163">16.3 「历史上出现过几次」——原来一个字段都没算</a>
+<a class="lv3" href="#164">16.4 「跳过 ≠ 通过」守住了嘴，没守住退出码</a>
+<a class="lv3" href="#165">16.5 这几处错同一个形状</a>
+<a class="lv3" href="#166">16.6 结果</a>
+<a class="lv3" href="#167-v61">16.7 合并 v61 时又撞出三处</a>
+<a class="lv3" href="#168">16.8 合并后的状态</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 61</strong>（2026-10-19）</p>
+<strong>版本 62</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -689,6 +698,12 @@ li{margin:5px 0}
 <td><strong>61</strong></td>
 <td>—</td>
 <td>v61 注册副本判据改为同源比较：另一份克隆不再被误报为「读的不是这份代码」</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>62</strong></td>
+<td>—</td>
+<td>v62 一次审查二十五处修复：财务环比二次乘100、有效N两套口径、出现次数(n_episodes)、CI披露判据统一；并修正 manifest 悬空测试引用与白名单漏登记</td>
 <td></td>
 </tr>
 </tbody>
@@ -2994,6 +3009,139 @@ git clone --depth 1 &lt;仓库&gt; /tmp/v &amp;&amp; cat /tmp/v/VERSION         
 </code></pre>
 <p><strong>用完立刻把 URL 里的令牌擦掉</strong>——不让它留在 <code>.git/config</code> 里。
 这也是为什么我把「怎么用」提前写出来，而不是拿到再说：写出来的步骤可以被检查。</p>
+<hr />
+<h2 id="v62">十六、v62：一次审查，二十五处修复</h2>
+<p>这一版没有新功能。起因是用户看完报告说了一句：<strong>「几个数字，历史上出现过多少次？」</strong>
+——报告答不上来。顺着这条线请架构 / 编程 / 数据统计 / 财务四个角色分别审查，
+共找出 25 处问题，本文只记<strong>错得最狠的几处</strong>，以及它们共同的形状。</p>
+<h3 id="161-403">16.1 财务环比曾显示 −403%</h3>
+<p>中证酒 <code>/tmp/iia/reports/399987_*.html</code> 里三个环比数曾写着 <strong>−403.08% / −707.73% / −319.32%</strong>。
+真实值是 <strong>−4.03% / −7.08% / −3.19%</strong>。</p>
+<p>真因一行：<code>report.py</code> 里 <code>pct()</code> 默认把入参当小数乘 100，而归因表传进去的<strong>已经是百分数</strong>，
+于是二次乘了 100。<strong>错在单位，不在算法。</strong></p>
+<p>这类错的可怕之处是「看着不像错」：−403% 在财务语境里不是不可能（亏损翻几倍就是这样），
+所以没人会一眼判死。判据只能是<strong>对数量级</strong>：归母净利润单季环比很少超过 ±100%。</p>
+<p>同批还有两处同源：归因表头写 <code>Δln(PE)×100</code>、单元格却渲染成 <code>+3.71%</code>（三处互相矛盾）；
+<code>_big_money(-99999999)</code> 输出 <code>-10,000 万</code>（10000 万 = 1 亿，自相矛盾）。
+统一修法：<code>pct(x, already=True)</code>、<code>_ln100()</code> 只出数字串不带百分号、<code>round(a/1e8)&gt;=1</code> 才用亿。</p>
+<h3 id="162-n">16.2 「有效 N」两套口径打架</h3>
+<p>报告正文写「有效 N = n / 块长」，代码算的是「跨度 ÷ 持有期」。<strong>两者结论差一个数量级。</strong></p>
+<p>v44 已定跨度口径为主口径、块数口径废弃，但<strong>正文没跟着改</strong>。
+于是报告在一处用旧口径解释、另一处用新口径出数，读者无从判断该信哪个。</p>
+<p>同一批里还有两个真 bug：</p>
+<ul>
+<li><strong>bootstrap 丢尾部</strong>：只取前 <code>n_blocks × block</code> 个点，余数直接扔掉。实测丢 28% 样本，
+  导致全表 15 个格子的点估计<strong>落在自己 CI 之外</strong>——这不是「保守」，这是算错了。</li>
+<li><strong>给 <code>n_effective</code> 封顶</strong>：我一度加 <code>min(n_effective, n)</code>，被编程监工实测推翻——
+  N=300 的格被封顶成 300 后，恰好越过「≥10 就披露 CI」的门槛，<strong>伪精确的 CI 反而被放了出去</strong>。
+  改为只标注 <code>n_effective_exceeds_n</code>，不封顶、不抹平。</li>
+</ul>
+<h3 id="163">16.3 「历史上出现过几次」——原来一个字段都没算</h3>
+<p>用户问的那句话，代码里根本没有对应的量。于是新增 <code>n_episodes</code>：
+按 <strong>gap &gt; 90 自然日切段</strong>，逐档列出段数与各段起止日期。</p>
+<p>实测：中证酒低估区 <strong>3 段</strong>、高估区 2 段；CS创新药 3 段 / 2 段；沪深300 低估区 <strong>10 段</strong> / 高估区 2 段。</p>
+<p>这个数一出来，很多「结论」立刻降级：<strong>低估区 3 段意味着「历史上低估后 1 年正收益」
+这句话的样本量是 3，不是 3000 个交易日。</strong> 报告现在把这句话印在表格正上方。</p>
+<h3 id="164">16.4 「跳过 ≠ 通过」守住了嘴，没守住退出码</h3>
+<p><code>sync.py --already-uploaded</code> 在没有 <code>dir_list</code> 时会印「这不是『通过』，是『没核对』」，
+<strong>然后 <code>return 0</code></strong>。调用方看退出码，照样当成发布成功。</p>
+<p>v49 的事故是「传完没人核」，v56 这个洞是「核了但报成功」——<strong>同一个洞，换了层皮</strong>。</p>
+<p>修法只有一句判据：<strong>只有「压根没上传」才允许跳过并返回 0。</strong> 已上传却拿不到 <code>dir_list</code> → 退出码 5。
+三向实跑：全一致 → 0；差 201 字节 → 4 且点名「尺寸不符（落库的是旧对象或半截内容）」；删掉 listing → 5。</p>
+<p>顺带发现卡住发布的那条测试 <code>test_sync_already_uploaded_still_verifies</code> 断言的是
+<code>"5/5 落库核对" in out</code>——它测的其实是「<strong>这台机器刚发布过</strong>」，不是「代码对不对」。
+所以它在任何干净环境里必然红。已改成守行为：有素材必须真核，没素材必须非零退出。</p>
+<h3 id="165">16.5 这几处错同一个形状</h3>
+<p>回头看，25 处里绝大多数不是「算法写错」，而是：</p>
+<table>
+<thead>
+<tr>
+<th>形状</th>
+<th>例子</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>单位/量纲</strong>没对齐</td>
+<td><code>pct()</code> 二次乘 100、Q34 分母写成 <code>倍数÷财务</code>（量纲 1/元，数值 1e-10）</td>
+</tr>
+<tr>
+<td><strong>两套口径并存</strong>，只改了一处</td>
+<td>有效 N 的跨度口径 vs 块数口径</td>
+</tr>
+<tr>
+<td><strong>说了但没做</strong></td>
+<td>印「这不是通过」却 return 0；方案 Q27 要求单列除数项，代码整列 <code>—</code></td>
+</tr>
+<tr>
+<td><strong>测试测的是环境，不是逻辑</strong></td>
+<td>断言 <code>"5/5 落库核对" in out</code></td>
+</tr>
+</tbody>
+</table>
+<p>所以这一版的修复重点不在「改对某个数」，而在<strong>给每类形状装一个判据</strong>：
+CSV 加列数断言（32 列，少一列就炸）、<code>ci_disclosable()</code> 抽成公共判据供 HTML 与 CSV 共用、
+<code>test_manifest_declared_tests_all_exist()</code> 保证 manifest 里 24 条不变量点名的测试<strong>真的存在</strong>。</p>
+<h3 id="166">16.6 结果</h3>
+<ul>
+<li><code>stats/test_stats.py</code>：<strong>78 passed / 0 failed</strong>（此前长期 77/1，那 1 条是环境依赖）</li>
+<li><code>release.py --check</code>：<strong>自检 5 项全通过，0 项提示</strong></li>
+<li>三指数报告（399987 / 931152 / 000300）全部重跑，财务环比回落正常量级、出现次数逐段列出、
+  CI 口径一致（180 格中违规披露 CI 数为 <strong>0</strong>）</li>
+</ul>
+<p>仍然没解决的问题，照实写在这里：</p>
+<ul>
+<li>CSP 之外的分位分母披露不全（中证酒 25/31、CS创新药 7/13、沪深300 63/69），
+  原因是 <code>reportDate</code> 可见性防未来函数——<strong>这是刻意的，不是缺陷</strong>，但报告里得说清楚。</li>
+<li>Q34 的 PB 复核值 0.9008 与方案原记 0.935 差 3.4pct，归因为数据源回溯修订，未强行凑数。</li>
+</ul>
+<h3 id="167-v61">16.7 合并 v61 时又撞出三处</h3>
+<p>这一节的起点是合并：远端 v56–v61 是另一条并行线做的，走的也是同一轮审查，
+但它补的是回测模块，我补的是统计层与排版层。两边在 <code>sync.py</code> 的 5/5 分支上
+<strong>结论一致、动作重合</strong>（都发现了「说了不是通过、却 return 0」），我这条顺延成 E69。</p>
+<p>合完再跑一遍测试，冒出来三处<strong>新</strong>的，全部是「检查在，但没在工作」：</p>
+<ul>
+<li><strong><code>release.py --check</code> 通过时一个字都不印</strong>（E70）。v60 为了修「失败不说理由」
+  把 selfcheck 输出整段吞掉，只在失败时打 ✗ 行。于是成功时终端上只剩
+  <code>── ① 自检 ──</code> 一行，退出码 0。我第一反应是「自检好像没跑」——
+  而它其实跑了 7 项全过。<strong>不打印就等于没说</strong>，这是「跳过 ≠ 通过」的反面。</li>
+<li><strong>守卫测试自己没进白名单</strong>（E71）。<code>run_all()</code> 走显式白名单，我新加的
+  <code>test_manifest_declared_tests_all_exist</code> 忘了登记，于是它从没在闸门里跑过：
+  <code>run_all</code> 数出 77、pytest 收集 78，selfcheck 照样全绿。修法不是「补一行名字」，
+  而是再加一条 <code>test_every_test_function_is_in_the_whitelist</code> 做双向比对，
+  并且<strong>它自己也在白名单里</strong>——否则又是「看门人站在门外」。</li>
+<li><strong>manifest 点着 v33 就删掉的函数</strong>（E72）。<code>I17</code>/<code>I18</code> 指向 <code>test_book_growth_*</code>，
+  而 <code>book_growth_detail</code> 在 v33 已删。规则本身没错，错的是引用。是 E71 那条修好后
+  第一次真正跑起来、抓出来的。</li>
+</ul>
+<p>三处的共同点还是那一条：<strong>「有这个东西」和「这个东西在工作」，是两件事。</strong></p>
+<h3 id="168">16.8 合并后的状态</h3>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>测试</td>
+<td><code>stats.test_stats</code> <strong>79</strong> + <code>stats.test_backtest</code> <strong>17</strong> = <strong>96 passed / 0 failed</strong></td>
+</tr>
+<tr>
+<td><code>run_all</code> 与 pytest 计数</td>
+<td>一致（79 / 79），不再有「写了没跑」</td>
+</tr>
+<tr>
+<td><code>release.py --check</code></td>
+<td>7 项全过（版本三方一致、两套回归、方案结构、§五 架构、无凭据明文），并<strong>打印</strong>出来了</td>
+</tr>
+<tr>
+<td>manifest</td>
+<td>24 条不变量 / 19 条带 test，点名的测试<strong>全部真实存在</strong></td>
+</tr>
+</tbody>
+</table>
 </div>
 </body>
 </html>

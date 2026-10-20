@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v61</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v62</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -91,7 +91,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 61</strong>（2026-10-19）</p>
+<p><strong>版本 62</strong>（2026-10-19）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -1723,6 +1723,39 @@ L4 就是把这个「知道」提前：</p>
 <li>没有 <code>dir_list</code> 结果时<strong>返回 4 报「无法核对」</strong>，绝不默认通过</li>
 <li><code>sync.py</code> 因此新增退出码 <code>4</code>；<code>release.py</code> 对 4 给了专门提示</li>
 </ul>
+<p><strong>v56 补一处漏网</strong>：<code>sync.py</code> 在<strong>已上传却没有 <code>dir_list</code></strong> 时，虽然印了
+「这不是通过，是没核对」，<strong>退出码却仍是 0</strong>。调用方看退出码就会当成发布成功——
+与 v49 的「传完没人核」是同一个洞，只是从「没人核」变成「核了但报成功」。
+现在分三类处理，判据一句话：<strong>只有「压根没上传」才允许跳过。</strong></p>
+<table>
+<thead>
+<tr>
+<th>处境</th>
+<th>输出</th>
+<th>退出码</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--check</code> / <code>--dry-run</code>（没上传）</td>
+<td><code>5/5 落库核对：**跳过**（dry-run 没有上传，无从核对）</code></td>
+<td><code>0</code></td>
+</tr>
+<tr>
+<td>已上传 / <code>--already-uploaded</code>，有 <code>dir_list</code></td>
+<td>逐条比字节数</td>
+<td><code>0</code> 一致 / <code>4</code> 不一致</td>
+</tr>
+<tr>
+<td>已上传 / <code>--already-uploaded</code>，<strong>没有</strong> <code>dir_list</code></td>
+<td><code>5/5 落库核对：未执行（没有 dir_list 结果）</code> + <code>✗ 已上传却没有 dir_list —— 按「核对未完成」中止</code></td>
+<td><strong><code>5</code></strong></td>
+</tr>
+</tbody>
+</table>
+<p>对应的 <code>test_sync_already_uploaded_still_verifies</code> 也从「查字符串 <code>5/5 落库核对</code> 在不在」
+改成<strong>守行为</strong>：有素材必须真核、没素材必须非零退出。旧写法在任何一台没刚发布过的
+机器上必然红——它测的是「这台机器发布过」，不是「代码对不对」。（E55）</p>
 <p>三条测试 + 三组负向验证（A 全一致 → 0；B 复现那 201 字节 → 3；
 C 整批旧版本号 → 3），见 <code>stats/test_stats.py</code> 的
 <code>test_verify_remote_matches_by_name_not_order</code> 与 <code>test_verify_remote_refuses_to_pass_without_listing</code>。</p>
@@ -2560,7 +2593,7 @@ v59 改成：</p>
 <tr>
 <td><strong>Q34</strong></td>
 <td><strong>分母口径对齐</strong></td>
-<td>PE←<code>npatshaoehopc.ttm</code>（实测 1.005）、PB←<code>tetshaoehopc.t</code>（实测 0.935；美股无此字段，暂用 <code>toe.t</code> 并标待确认）、PS←<code>toi.ttm</code>（实测 0.989）。<strong>这三个字段是全篇唯一财务取数</strong>，归因与财务分位共用，原因见 §3.5.2 / E29 / E35</td>
+<td>PE←<code>npatshaoehopc.ttm</code>（实测 1.005）、PB←<code>tetshaoehopc.t</code>（实测 0.935；美股无此字段，暂用 <code>toe.t</code> 并标待确认）、PS←<code>toi.ttm</code>（实测 0.989）。<strong>这三个字段是全篇唯一财务取数</strong>，归因与财务分位共用，原因见 §3.5.2 / E29 / E35。<strong>（v56 补注：本节「实测 1.005 / 0.935 / 0.989」是</strong>沪深300 单年、2025 四季度<strong>的短窗口值，不是全期值。口径为 <code>mc ÷ (倍数 × 财务)</code>，比值落 1 即分母对齐（</strong>不要写成 <code>倍数 ÷ 财务</code><strong>，后者量纲是 1/元，数值在 1e-10 量级）。v56 复算沪深300 2025 四季度：PE </strong>1.0002<strong> / PB </strong>0.9008<strong> / PS </strong>0.9993<strong>——PE、PS 与本节一致，</strong>PB 差 3.4pct<strong>，说明 E29 记录的 0.935 与现在的缓存数据已不完全可比（数据源有回溯修订）。全期（50+ 期）中位：沪深300 PE 0.979 / PB 0.938 / PS 0.984，中证酒 0.972 / 0.951 / 0.985，CS创新药 0.993 / 0.969 / 1.002。</strong>PB 系统性低于 1 在半数指数上成立，但「跨指数稳定差 6%」只在部分指数上成立<strong>（见 E36「未解」）；该偏差对归因的影响是</strong>差分后部分抵消、长窗口不抵消<strong>，量化见 E36 补充。）</strong></td>
 </tr>
 <tr>
 <td><strong>Q35</strong></td>
@@ -3005,10 +3038,34 @@ v59 改成：</p>
 <td>四份文档其实都已在网盘上（字节数全对），<code>file_upload_complete</code> 对其余几份回 <code>11607 任务状态不合法</code>。我第一反应是「confirm 失败，重传」——<strong>差一点把四份全部重传</strong>，而重传会造出 <code>(1)</code> 重名（见 E67）。真因：一张票据对应一个上传任务，任务被 confirm 掉之后票据就失效了。判据始终只有 <code>dir_list</code> 的字节数。已在 <code>sync.py</code> 输出里把这个回执翻译成人话，并加 <code>test_task_state_invalid_is_explained_not_misread</code></td>
 <td>2026-10-20 实测</td>
 </tr>
+<tr>
+<td><strong>E69</strong></td>
+<td><strong>「跳过 ≠ 通过」守住了嘴，没守住退出码</strong></td>
+<td><code>sync.py --already-uploaded</code> 在没有 <code>dir_list</code> 时印「这不是通过，是没核对」，<strong>却 <code>return 0</code></strong>。同一份代码里 <code>--dry-run</code> 也从这条分支返回 0（合法），于是两种处境共用了一个返回码。修法：只有 <code>--check</code> / <code>--dry-run</code> 允许 0，已上传的一律 <code>5</code>。三向实跑：合成 listing 全一致 → <code>0</code>；差 201 字节（复现 v49）→ <code>4</code> 且点名「尺寸不符（落库的是旧对象或半截内容）」；删掉 listing → <code>5</code></td>
+<td>2026-10-20 实测</td>
+</tr>
+<tr>
+<td><strong>E70</strong></td>
+<td><strong><code>release.py --check</code> 通过时一个字都不印</strong></td>
+<td>v60 修「失败不说理由」时把 selfcheck 的 stdout 整段吞了，只在失败时打 ✗ 行。于是<strong>成功时终端上只有光秃秃一行 <code>── ① 自检 ──</code>，退出码 0</strong>——人在那一刻无法区分「7 项全过」和「selfcheck 根本没跑起来」。v62 补：成功时印末尾汇总段（<code>通过 N / 失败 0</code> + 5 项 ✓ + <code>✓ 自检通过（退出码 0）</code>）。<strong>不打印就等于没说</strong>，与「跳过 ≠ 通过」是同一条纪律的反面</td>
+<td>2026-10-20 实测</td>
+</tr>
+<tr>
+<td><strong>E71</strong></td>
+<td><strong>守卫测试自己没进白名单，于是它从没跑过</strong></td>
+<td><code>run_all()</code> 走显式白名单（刻意不 <code>globals()</code> 扫描）。v62 新增 <code>test_manifest_declared_tests_all_exist</code> 后，<code>run_all</code> 数出 <strong>77</strong>、pytest 收集 <strong>78</strong>——差的那条正是<strong>守卫自己</strong>。selfcheck 照样印「77 条通过」全绿。修法：把守卫登记进白名单，并再加一条 <code>test_every_test_function_is_in_the_whitelist</code> 双向比对（漏登记 / 悬空 / 重复），<strong>它自己也在白名单里</strong>。修前修后：77 → 79（pytest 96 = 79 + 17 回测），两边一致</td>
+<td>2026-10-20 实测</td>
+</tr>
+<tr>
+<td><strong>E72</strong></td>
+<td><strong>manifest 点着 v33 就已删除的函数</strong></td>
+<td><code>I17</code>/<code>I18</code> 的 <code>test</code> 指向 <code>test_book_growth_reason_codes_distinguished</code> / <code>..._fallback_never_looks_ahead</code>，而 <code>book_growth_detail</code> 在 <strong>v33 就删了</strong>，这两个测试从那时起不存在。规则本身（原因码、防前视）仍然有效且仍被 <code>test_no_lookahead_financial_visibility</code> 覆盖——<strong>死的是引用，不是规则</strong>。是 <code>test_manifest_declared_tests_all_exist</code> 抓出来的。修法：改指向真实存在的测试并注明沿革</td>
+<td>2026-10-20 实测</td>
+</tr>
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>61</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>62</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>
