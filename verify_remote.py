@@ -39,6 +39,10 @@ LISTING_PATH = "/tmp/_tdrive_list.json"
 #: 目标目录名，仅在清单里做「这条是不是本目录的」提示时用到。
 DEFAULT_DIR_ID = "QSJBnVwQCagz"
 
+#: 网盘原文的落地目录。`file_download` 必须由调用方（人或 agent）执行并把文件
+#: 原样放进这里，脚本只负责「把放好的原文读出来比」。见 `load_bodies()`。
+BODY_DIR = pathlib.Path("/tmp/_tdrive_bodies")
+
 
 def local_sizes():
     out = {}
@@ -199,15 +203,52 @@ def md_body_differs(local_text: str, remote_text: str) -> str | None:
     return f"正文不同：本地 {ln} 行 / 网盘 {rn} 行，逐行相同处 {same} 行"
 
 
-def compare(remote, local, ver, bodies=None):
+def load_bodies(body_dir=None):
+    """读 `body_dir` 里由 `file_download` 下回来的网盘原文，返回 `{文件名: 正文}`。
+
+    v66 起 md 与 html 都比。原以为 html 逐字节相同几乎不可能 —— 实测四份
+    **全部逐字节相同**，因为它就是本地那份原样 PUT 上去的，没有二次渲染。
+    既然能比，就没有理由只比尺寸：`dir_list` 的 `size` 在这台网盘上会长期滞后
+    （E81），只靠它等于长期靠一个已知会撒谎的数字。
+
+    为什么读不出来的文件要**主动记下来**而不是静默跳过（E83）：
+    静默跳过等于让「下载失败」伪装成「没下载」，而「没下载」在 `compare()` 里
+    会退回按尺寸判断 —— 于是一次下载失败会悄悄降级成一次较弱的核对，
+    报告上却看不出区别。宁可留个洞，也不要一个看起来没事的洞。
+    返回 `(bodies, bad)`，`bad` 是 `{文件名: 原因}`。
+    """
+    root = pathlib.Path(body_dir or BODY_DIR)
+    bodies, bad = {}, {}
+    for name in (f"{d}.{e}" for d in DOCS for e in EXTS):
+        p = root / name
+        if not p.exists():
+            continue
+        try:
+            bodies[name] = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            bad[name] = f"下载的网盘原文读不出来（{type(exc).__name__}）：{exc}"
+    return bodies, bad
+
+
+def compare(remote, local, ver, bodies=None, bad_bodies=None, base=None):
     """返回 (ok, 明细行列表)。每条明细都写明「本地 / 网盘 / 差多少」。
 
     `bodies` 可选：`{文件名: 网盘正文}`。给了就对 md 做逐字节正文比对，
     尺寸相同也不算完 —— 只凭尺寸放行，等于假设「同尺寸必同内容」。
+
+    `base` 可选：本地文件所在目录（默认本文件同目录）。给它是为了能拿临时目录做测试，
+    **不是为了放宽判据** —— 判据只有「内容」和「尺寸」两条。
+
+    ⚠️ `bodies` 是**覆盖**而非补充：一旦调用方声明「我下载了原文」，
+    那么每份文件都必须在 `bodies` 里出现。缺了就是错，不许退回按尺寸判断。
+    这是 E83 的形状 —— 核对器的证据来源塌了一半，而它自己不作声，
+    报告仍然打印「✓ 一致（仅尺寸）」，与它没塌时长得一模一样。
     """
     rows, ok = [], True
+    root = pathlib.Path(base) if base else BASE
     dups = find_duplicates(remote, ver)
     bodies = bodies or {}
+    bad_bodies = bad_bodies or {}
     for key, lsz in local.items():
         stem, ext = key.rsplit(".", 1)
         want = f"{stem}_v{ver}.{ext}"
@@ -231,20 +272,27 @@ def compare(remote, local, ver, bodies=None):
             # 尺寸可能碰巧是对的，但只要存在重名副本，「网盘上是这一份」就说不清
             rows.append((key, f"网盘存在重名副本 {dups[want]}，需先清理", lsz, rsz, False))
             ok = False
-        elif rsz != lsz and want not in bodies:
-            # 没有正文可比时，尺寸是唯一证据 —— 对不上就是错。
-            rows.append((key, "尺寸不符（落库的是旧对象或半截内容）", lsz, rsz, False))
+        elif want in bad_bodies:
+            rows.append((key, bad_bodies[want], lsz, rsz, False))
             ok = False
         elif want in bodies:
             why = md_body_differs(
-                (BASE / key).read_text(encoding="utf-8"), bodies[want])
+                (root / key).read_text(encoding="utf-8"), bodies[want])
             if why:
                 rows.append((key, why, lsz, rsz, False))
                 ok = False
             else:
-                note = "一致（尺寸 + 正文）" if rsz == lsz else \
-                    "一致（正文相同；dir_list 的 size 滞后未刷新，以正文为准）"
+                note = "一致（尺寸 + 正文，逐字节）" if rsz == lsz else \
+                    "一致（正文逐字节相同；dir_list 的 size 滞后未刷新，以正文为准）"
                 rows.append((key, note, lsz, rsz, True))
+        elif bodies:
+            # 声明过「我下载了原文」，却拿不出这一份 —— 不许退回按尺寸放行。
+            rows.append((key, f"缺 {BODY_DIR / want}（下载丢了），无法以正文为准", lsz, rsz, False))
+            ok = False
+        elif rsz != lsz:
+            # 没有正文可比时，尺寸是唯一证据 —— 对不上就是错。
+            rows.append((key, "尺寸不符（落库的是旧对象或半截内容）", lsz, rsz, False))
+            ok = False
         else:
             rows.append((key, "一致（仅尺寸）", lsz, rsz, True))
     return ok, rows
@@ -254,7 +302,12 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true", help="输出 JSON 供程序消费")
     ap.add_argument("--listing", help="dir_list 返回的 JSON 文件（离线核对用）")
+    ap.add_argument("--bodies", nargs="?", const=str(BODY_DIR), default=str(BODY_DIR),
+                    help=f"file_download 下回来的网盘原文目录（默认 {BODY_DIR}）")
+    ap.add_argument("--no-bodies", action="store_true",
+                    help="不读下载目录，只按 dir_list 的 size 核对（较弱，会明说）")
     args = ap.parse_args()
+    bodies_dir = None if args.no_bodies else args.bodies
 
     ver = int((BASE / "VERSION").read_text(encoding="utf-8").strip())
     local = local_sizes()
@@ -276,9 +329,16 @@ def main() -> int:
         print("✗ 未提供 dir_list 结果，无法核对（不要把它当成通过）")
         return 4
 
-    ok, rows = compare(remote, local, ver)
+    bodies, bad = ({}, {}) if bodies_dir is None else load_bodies(bodies_dir)
+    if bodies_dir is not None and (bodies or bad):
+        print(f"以正文为准：读到 {len(bodies)} 份下载原文（{bodies_dir}）")
+    elif bodies_dir is None:
+        print("⚠️ 未读下载原文：本次只按 dir_list 的 size 核对（较弱）")
+
+    ok, rows = compare(remote, local, ver, bodies=bodies, bad_bodies=bad)
     if args.json:
-        print(json.dumps({"ok": ok, "version": ver, "rows": [
+        print(json.dumps({"ok": ok, "version": ver,
+                          "by_body": sorted(bodies), "rows": [
             {"file": k, "verdict": v, "local": l, "remote": r, "pass": p} for k, v, l, r, p in rows
         ]}, ensure_ascii=False))
         return 0 if ok else 3
@@ -290,7 +350,11 @@ def main() -> int:
     if not ok:
         print("\n✗ 网盘与本地不一致。PUT 返回 200 不代表落库成功 —— 见本文件头注释。")
         return 3
-    print("\n✓ 四份文档逐字节对齐")
+    if bodies:
+        print("\n✓ 四份文档逐字节对齐（比对的是网盘原文，不是 dir_list 的 size）")
+    else:
+        print("\n✓ 四份文档尺寸对齐（未比正文 —— 想更强就下载原文放进 "
+              f"{BODY_DIR} 再跑一次）")
     return 0
 
 

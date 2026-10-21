@@ -324,12 +324,15 @@ def step_push(url: str, st: dict) -> bool:
 # ---------------------------------------------------------------- ④ 核对
 def step_verify_remote() -> bool:
     print("\n" + "=" * 64)
-    print("④ 落库核对（以 dir_list 为准）")
+    print("④ 落库核对（dir_list 定清单 + 下载原文比正文）")
     print("=" * 64)
     if not LISTING.exists():
         say(WARN, f"没有 {LISTING} —— 未核对（这不是「通过」）")
         say(INFO, "取一份 dir_list 结果落成该文件后重跑本步，或让 release.py 做完整发布")
         return True
+    bodies = pathlib.Path("/tmp/_tdrive_bodies")
+    if not bodies.is_dir():
+        say(WARN, f"没有 {bodies} —— 只能按 size 核对，md 正文没比（较弱，但不是失败）")
     r = subprocess.run([sys.executable, str(BASE / "verify_remote.py"),
                         "--listing", str(LISTING)],
                        cwd=BASE, capture_output=True, text=True)

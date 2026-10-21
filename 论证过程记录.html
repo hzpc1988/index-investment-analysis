@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v65</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v66</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -177,13 +177,19 @@ li{margin:5px 0}
 <a class="lv3" href="#194">19.4 找出真目录</a>
 <a class="lv3" href="#195-size">19.5 第二个坑：size 会滞后于对象本体</a>
 <a class="lv3" href="#196">19.6 三条纪律</a>
+<a class="lv2" href="#v66">二十、v66：把「以正文为准」这句话真的落实到四份文件</a>
+<a class="lv3" href="#201">20.1 先把事实拿全，再改判据</a>
+<a class="lv3" href="#202">20.2 三处改动</a>
+<a class="lv3" href="#203-base">20.3 加 base 参数，是为了能测，不是为了放宽</a>
+<a class="lv3" href="#204">20.4 四条新测试，对应四个真实状态</a>
+<a class="lv3" href="#205-v65">20.5 三条纪律（补在 v65 那三条后面）</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 65</strong>（2026-10-19）</p>
+<strong>版本 66</strong>（2026-10-21）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -741,6 +747,12 @@ li{margin:5px 0}
 <td><strong>65</strong></td>
 <td>—</td>
 <td>v65 核对器自证清单完整性（E80）与尺寸滞后（E81）：新增 listing_is_complete 三字段判据、sync.DRIVE_DIR_ID、release.py --listing；核对改以正文为准</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>66</strong></td>
+<td>—</td>
+<td>v66 核对以正文为唯一判据：md 与 html 四份全部逐字节比网盘原文，"声明了下载就不得缺项"（E83）</td>
 <td></td>
 </tr>
 </tbody>
@@ -3560,13 +3572,12 @@ if pytest_n != total_p:
 <h3 id="195-size">19.5 第二个坑：<code>size</code> 会滞后于对象本体</h3>
 <p>四份文档都对齐之后，<code>release.py</code> 里那步核对仍报尺寸不符。
 用 <code>file_download</code> 把两份拉下来逐字节比对：</p>
-<pre><code>-rw-r--r--  138952  论证过程记录.md      ← 网盘
+<pre><code>-rw-r--r--  138952  论证过程记录.md      ← 网盘（dir_list 报的 size）
 -rw-r--r--  138952  论证过程记录.md      ← 本地
-&gt; **版本 64**（2026-10-19）              ← 第 5 行已是新版
-| **64** | — | v64 凭证跨终端… |          ← 版本表第 64 行已在
-| **66** | — | sync_version |
+cmp -s → 逐字节相同
 
 -rw-r--r--  186514  论证过程记录.html
+-rw-r--r--  186514  论证过程记录.html    ← 本地
 cmp -s → 逐字节相同
 </code></pre>
 <p><strong>内容早就更新了，<code>dir_list</code> 的 <code>size</code> 还停在旧值。</strong>
@@ -3585,6 +3596,110 @@ cmp -s → 逐字节相同
 <li><strong>能追到事实的那个判据才算判据。</strong> 尺寸是元数据，会滞后；正文是本体。
    哪个读起来顺手就用哪个，迟早会把成功说成失败、或把失败说成成功。</li>
 </ol>
+<h2 id="v66">二十、v66：把「以正文为准」这句话真的落实到四份文件</h2>
+<p>v65 的结尾写着一句很漂亮的话：「判据要选那个能追到事实的，不是那个读起来顺手的。」
+但那时候只有 <strong>md</strong> 真的按这句话做了，<strong>html 还在看尺寸</strong>——
+而尺寸在这台网盘上已知会滞后（E81）。于是同一次核对里出现了荒诞的一幕：</p>
+<pre><code>  ✓ 架构论证方案.md    本地 127163  网盘 124982  一致（正文相同；size 滞后…）
+  ✗ 架构论证方案.html  本地 171394  网盘 168640  尺寸不符（落库的是旧对象或半截内容）
+  ✓ 论证过程记录.md    本地 145563  网盘 138952  一致（正文相同；size 滞后…）
+  ✗ 论证过程记录.html  本地 194987  网盘 186514  尺寸不符（落库的是旧对象或半截内容）
+</code></pre>
+<p>四份其实<strong>全部逐字节相同</strong>，报告在说两张对、两张错。
+<strong>一个任务已经做完了，人却被自己的工具按在椅子上重传。</strong></p>
+<h3 id="201">20.1 先把事实拿全，再改判据</h3>
+<p>这次没有先去改代码，而是把四份全部 <code>file_download</code> 下来 <code>cmp</code>：</p>
+<pre><code>==&gt; 架构论证方案.md   逐字节相同  127163
+==&gt; 架构论证方案.html 逐字节相同  171394
+==&gt; 论证过程记录.md   逐字节相同  145563
+==&gt; 论证过程记录.html 逐字节相同  194987
+</code></pre>
+<p>html 也能逐字节相同，这一点与我原先的预期相反——我以为 170KB 的内联样式
+必然会因渲染差异而不同，实际上它就是本地文件原样 PUT 上去的，没有任何二次加工。
+<strong>预期不该替代实测。</strong></p>
+<h3 id="202">20.2 三处改动</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>改什么</th>
+<th>为什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>load_bodies()</code> 读全部四份，不再只挑 <code>.md</code></td>
+<td>判据覆盖面按<strong>文件类型</strong>分岔，等于给一半文件留了后门</td>
+</tr>
+<tr>
+<td>2</td>
+<td>读不出来的（签名过期的 544 字节 <code>&lt;Error&gt;</code> XML）记进 <code>bad</code> 并判失败</td>
+<td>拿错误页去比正文，会得出「内容坏了」——而坏的是链接</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>bodies</code> 改为<strong>覆盖</strong>语义：声明了下载，每份都得有</td>
+<td>缺项静默退回按 size 判断，是<strong>没人看得见的降级</strong></td>
+</tr>
+</tbody>
+</table>
+<p>第 3 条是这一轮最该记的。老的写法是：</p>
+<pre><code class="language-python">elif rsz != lsz and want not in bodies:   # 没有正文 → 报错
+</code></pre>
+<p>看着合理，问题在「没有正文」这个条件 <strong>既可能是「没下载」也可能是「下载丢了」</strong>。
+前者是合法的弱核对，后者是核对器瞎了一只眼。两者走进同一分支，
+输出还都印成「✓ 一致（仅尺寸）」——<strong>与它没瞎时一模一样</strong>。
+现在改成：只要调用方给了 <code>bodies</code>，每份都必须命中，缺一份直接红。</p>
+<h3 id="203-base">20.3 加 <code>base</code> 参数，是为了能测，不是为了放宽</h3>
+<p><code>compare()</code> 原来固定读 <code>BASE</code>（仓库根目录），于是任何测试都得真造四个大文件。
+加了 <code>base</code> 参数后，测试可以在临时目录里造 50 字节的假文件，
+<strong>判据一个字没动</strong>——仍然只有「内容」和「尺寸」两条。</p>
+<p>这一点值得单独说：为了让代码可测而改签名，和为了让它通过而改判据，
+长得很像，实质相反。区别在于<strong>改完之后，判据是不是还能把错的判成错的</strong>。
+所以四条测试每条都成对写：正例通过、反例必须失败。</p>
+<h3 id="204">20.4 四条新测试，对应四个真实状态</h3>
+<table>
+<thead>
+<tr>
+<th>测试</th>
+<th>锁住的状态</th>
+<th>如果不锁会怎样</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>test_stale_size_with_matching_body_passes</code></td>
+<td>size 旧、正文新 → <strong>通过</strong></td>
+<td>做完了还一直红，人被迫重传</td>
+</tr>
+<tr>
+<td><code>test_declared_body_but_missing_is_not_a_pass</code></td>
+<td>声明下载却缺一份 → <strong>失败</strong></td>
+<td>静默降级成弱核对</td>
+</tr>
+<tr>
+<td><code>test_undownloadable_body_is_not_a_pass</code></td>
+<td>下回来的是错误页 → <strong>失败</strong></td>
+<td>把签名过期报成内容损坏</td>
+</tr>
+<tr>
+<td><code>test_newer_md_body_does_not_excuse_old_html</code></td>
+<td>md 对、html 不对 → <strong>仍失败</strong></td>
+<td>一份的成功掩盖另一份的失败</td>
+</tr>
+</tbody>
+</table>
+<p>第四条是 v66 中途真实出现过的状态：两份 md 已经逐字节相同，两份 html 还差一万多字节。
+当时的诱惑是「md 都对上了，说明地址没问题」。但 html 是<strong>另一份文件、另一次上传</strong>，
+没有任何理由让它的失败被 md 的成功抵消。</p>
+<h3 id="205-v65">20.5 三条纪律（补在 v65 那三条后面）</h3>
+<ol start="4">
+<li><strong>判据的覆盖面不能按文件类型分岔。</strong> 一半严一半松，等于告诉人「松的那半不重要」。</li>
+<li><strong>降级必须可见。</strong> 证据从强变弱，报告要变样；一样了，就等于没降级。</li>
+<li><strong>为了让代码可测而改签名，不算放宽判据</strong> —— 前提是改完还能把错的判成错的。</li>
+</ol>
+<hr />
 </div>
 </body>
 </html>

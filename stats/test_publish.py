@@ -61,6 +61,10 @@ _TEST_NAMES = [
     "test_stray_parent_is_rejected",
     "test_complete_listing_is_accepted",
     "test_handmade_listing_is_rejected",
+    "test_stale_size_with_matching_body_passes",
+    "test_declared_body_but_missing_is_not_a_pass",
+    "test_undownloadable_body_is_not_a_pass",
+    "test_newer_md_body_does_not_excuse_old_html",
 ]
 
 
@@ -207,6 +211,100 @@ def test_handmade_listing_is_rejected():
     # 三字段齐了才算数：补上两个、仍缺 dir_id，也必须拒
     half = {"entries": [], "next_cursor": "", "total_num": 0}
     assert not vr.listing_is_complete(half)[0]
+
+
+# ---------------------------------------------------------------- E81/E83 以正文为准
+_TMPDIRS: list[str] = []
+
+
+def _tmpdir() -> str:
+    """给一组测试用的临时目录（不想为此引入 pytest 的 tmp_path 夹具）。"""
+    import tempfile
+
+    d = tempfile.mkdtemp(prefix="vr_")
+    _TMPDIRS.append(d)
+    return d
+
+
+def test_stale_size_with_matching_body_passes():
+    """尺寸滞后、正文相同 —— 必须判通过，且要说清「为什么尺寸对不上也算对」。
+
+    这是 v65/v66 那一整轮的真实卡点：网盘 `dir_list` 长期返回旧 size
+    （E81），而四份文件其实早已逐字节落库。核对器认死 size，
+    于是**任务已经做完了，报告还红着**，人只能一次次重传。
+    """
+    import verify_remote as vr
+
+    tmp = pathlib.Path(_tmpdir())
+    (tmp / "架构论证方案.md").write_text("正文" * 100, encoding="utf-8")
+    remote = {"架构论证方案_v66.md": 124982}      # 落后的旧值
+    local = {"架构论证方案.md": (tmp / "架构论证方案.md").stat().st_size}
+    body = {"架构论证方案_v66.md": "正文" * 100}
+
+    ok, rows = vr.compare(remote, local, 66, bodies=body, base=tmp)
+    assert ok, f"正文能读到却仍判失败：{rows}"
+    note = rows[0][1]
+    assert "正文" in note and "以正文为准" in note, note
+    assert "滞后" in note, "没说清为什么尺寸对不上，下次还得从头查一遍"
+
+
+def test_declared_body_but_missing_is_not_a_pass():
+    """声明「我下载了原文」，却少了这一份 —— 不许退回按尺寸放行（E83）。
+
+    塌一半的证据来源比完全没有更危险：报告仍然打印「✓ 一致」，
+    与它没塌时长得一模一样。
+    """
+    import verify_remote as vr
+
+    tmp = pathlib.Path(_tmpdir())
+    (tmp / "a.md").write_text("y" * 50, encoding="utf-8")
+    ok, rows = vr.compare({"a_v66.md": 100}, {"a.md": 50}, 66,
+                          bodies={"b_v66.md": "x"}, base=tmp)
+    assert not ok, "下载丢了却按 size 放行"
+    assert "下载丢了" in rows[0][1]
+
+    # 反证：同样场景下真给了正文就通过 —— 否则这条测试只是在奖励「一律失败」
+    ok2, _ = vr.compare({"a_v66.md": 100}, {"a.md": 50}, 66,
+                        bodies={"a_v66.md": "y" * 50}, base=tmp)
+    assert ok2
+
+
+def test_undownloadable_body_is_not_a_pass():
+    """下载下来的是一坨错误 XML（签名过期）—— 必须报错，不能当成正文。
+
+    真实踩过两次：`file_download` 的签名 URL 约 60 分钟过期，
+    再 curl 拿到的是 544 字节的 `<Error><Code>InvalidAccessKeyId</Code>`。
+    若把它当正文读，md 会「正文不同」，html 会「尺寸不同」，
+    两种都在喊「内容坏了」—— 而真正坏的是链接。
+    """
+    import verify_remote as vr
+
+    ok, rows = vr.compare({"a_v66.md": 100}, {"a.md": 100}, 66,
+                          bodies={}, bad_bodies={"a_v66.md": "原文读不出来（签名过期）"},
+                          base=_tmpdir())
+    assert not ok
+    assert "读不出来" in rows[0][1]
+
+
+def test_newer_md_body_does_not_excuse_old_html():
+    """md 正文对了，html 尺寸却对不上 —— 仍是失败。
+
+    v66 中途真出现过这个状态：两份 md 已逐字节相同，两份 html 的 size 还差着
+    一万多字节。当时的诱惑是「md 都对上了，就当地址没问题」。
+    但 html 是**另一份文件、另一次上传**，没有任何理由让它的失败被 md 的成功抵消。
+    一个都不过就一个都不过。
+    """
+    import verify_remote as vr
+
+    tmp = pathlib.Path(_tmpdir())
+    (tmp / "a.md").write_text("x" * 50, encoding="utf-8")
+    remote = {"a_v66.md": 100, "a_v66.html": 168640}
+    local = {"a.md": 50, "a.html": 171394}
+    ok, rows = vr.compare(remote, local, 66, bodies={"a_v66.md": "x" * 50}, base=tmp)
+    assert not ok, "md 通过就把 html 的尺寸差一起免了"
+    verdicts = {r[0]: (r[4], r[1]) for r in rows}
+    assert verdicts["a.md"][0]
+    assert not verdicts["a.html"][0]
 
 
 # ---------------------------------------------------------------- 统一入口
