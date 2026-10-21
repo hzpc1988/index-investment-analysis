@@ -156,8 +156,14 @@ def _sync_version_unsafe(new: int) -> None:
 
     for p, pats in (
         (PLAN, [
-            # 首行：`**版本 30**（2026-10-18）`
-            (r"^(\*\*版本\s*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)", None),
+            # 首行：`**版本 65**（2026-10-19）`
+            # ⚠️ v65（E82）：原来把「`**（日期）`」整段写进第 3 组，回写时原样带回，
+            #    于是**日期永远是旧的**。更糟的是第一次同步就把格式变成
+            #    `**版本 65**（2026-10-19）`，而正则要求版本号与 `**（` 之间没有别的东西；
+            #    若文档里已被写成 `**版本 65 （2026-...）` 这类带空格的形态就再也匹配不上，
+            #    抛「锚点未命中」——一次能过、二次就崩，是最难查的那种。
+            #    现在第 3 组只捕获 `**`，日期用回填函数现取当天。
+            (r"^(\*\*版本\s*)(\d+)(\*\*)（\d{4}-\d{2}-\d{2}）", "date"),
             # 尾注：`*版本 **30**（2026-10-18）。...*`
             # ⚠️ v30 实测两个坑：
             #  ① 原正则写成 `(\*版本\s*\*\*)(\d+)`，要求「版本」后紧跟两个星号；
@@ -166,7 +172,12 @@ def _sync_version_unsafe(new: int) -> None:
             #  ② 改用 `[^\d\n]{0,4}` 放宽后能命中了，但它把 `**` 一起吞进第 1 组，
             #     回写 `{g1}{new}{g3}` 时星号就少了一个，`*版本 **30**` → `*版本 30**`。
             # 现在第 1 组**显式把结尾的 `**` 包进捕获**，保证回写后星号数量不变。
-            (r"(\*版本\s*\*\*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)", None),
+            # ⚠️ v65（E82）再修一次：原正则 `(\*版本\s*\*\*)` 要求「版本」与 `**` 之间
+            #    只有空白，而实际尾注是 `*版本 **65**（…）*` —— 星号、空格、星号。
+            #    `\s*` 吃掉了空格，接着要求 `**`，但下一个字符是 `*`（单个），于是失败。
+            #    这是第二次在同一行栽倒（第一次是 E30 的「版本后多一个空格」）。
+            #    现在允许 0–2 个星号 + 任意空白 + 2 个星号。
+            (r"(\*版本\s*\*{0,2}\s*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)", None),
         ]),
         (RECORD, [
             (r"^(>\s*\*\*版本\s*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)", None),
@@ -174,9 +185,21 @@ def _sync_version_unsafe(new: int) -> None:
     ):
         txt = p.read_text(encoding="utf-8")
         miss = []
-        for pat, _ in pats:
-            new_line = re.sub(pat, lambda m: f"{m.group(1)}{new}{m.group(3)}", txt, count=1, flags=re.M)
-            if new_line == txt:
+        for pat, mode in pats:
+
+            def _rep(m, _mode=mode):
+                if _mode == "date":
+                    return f"{m.group(1)}{new}{m.group(3)}（{dt.date.today().isoformat()}）"
+                return f"{m.group(1)}{new}{m.group(3)}"
+
+            new_line = re.sub(pat, _rep, txt, count=1, flags=re.M)
+            # ⚠️ v65（E82）第三次栽在同一处，这次是判据错：
+            #    原来用 `new_line == txt` 判「没命中」。可当目标版本号**已经等于**文档里的值时，
+            #    替换结果与原文逐字节相同 → 被误判成「正则脱节」并抛错回滚。
+            #    于是 `sync_version(65)` 在 VERSION=65 时永远失败，而这个错误信息
+            #    指向的是正则，不是真相 —— 与 E64「把失败归因给外部」同一形状。
+            #    现在先看「有没有匹配」再谈「有没有变」：没匹配才是真的脱节。
+            if not re.search(pat, txt, flags=re.M):
                 miss.append(pat)
             txt = new_line
         if miss:
@@ -407,7 +430,37 @@ def main():
     ap.add_argument("--already-uploaded", action="store_true",
                     help="四份文档已上传并 confirm，只做落库核对（v52，用于分步发布）")
     ap.add_argument("--no-push", action="store_true", help="只提交不推送")
+    ap.add_argument("--listing", action="store_true",
+                    help="只取网盘四份文档所在目录的全量清单，输出到 /tmp/_tdrive_list.json")
     args = ap.parse_args()
+
+    if args.listing:
+        # 为什么要做成子命令：核对（verify_remote）唯一的输入是 dir_list 的返回体，
+        # 而这份返回体此前是**手拼**的 —— v64 收尾时我拉了根目录 11 项 + 子目录 5 项
+        # 拼在一起，里面刚好残留一对旧尺寸的同名文件，核对器于是报「网盘上是旧对象」，
+        # 而真相是这四份文档已经不在那个目录了（E80）。
+        # 手拼清单的人既不知道目录对不对，也不知道自己拼漏没拼漏；
+        # 唯一可信的做法是让工具原样吐出来，再由 listing_is_complete() 自证完整性。
+        import json
+        import verify_remote
+
+        p = pathlib.Path(verify_remote.LISTING_PATH)
+        print(f"目标目录 dir_id = {verify_remote.DEFAULT_DIR_ID}")
+        print(f"清单文件        = {p}")
+        print("取法：tdrive.dir_list(dir_id=%s, limit=20) 的**原始返回**原样存盘"
+              % verify_remote.DEFAULT_DIR_ID)
+        print("     （返回里的 next_cursor 必须为空、total_num 必须等于条目数，否则核对会拒收）")
+        if not p.is_file():
+            print(f"\n✗ 还没有 {p}，无法核对")
+            return 1
+        listing = json.loads(p.read_text(encoding="utf-8"))
+        ok, why = verify_remote.listing_is_complete(listing)
+        print(("\n✓ " if ok else "\n✗ ") + f"清单完整性：{why}")
+        sizes = verify_remote.remote_sizes(listing)
+        print(f"  解析出 {len(sizes)} 个条目")
+        for k, v in sorted(sizes.items()):
+            print(f"    {k:<32} {v:>9}")
+        return 0 if ok else 5
 
     if args.check:
         # ⚠️ --check 是「发布前预演」，必须**比真发布多管一步**，不是少管一步。

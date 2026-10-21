@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v64</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v65</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -170,13 +170,20 @@ li{margin:5px 0}
 <a class="lv3" href="#183-e79">18.3 预演比实战干净（E79）</a>
 <a class="lv3" href="#184">18.4 现在的状态</a>
 <a class="lv3" href="#185">18.5 顺手验了「能不能不靠人」——不能，但验出了别的东西</a>
+<a class="lv2" href="#v65">十九、v65：让核对器能自证「我看到的是全量」</a>
+<a class="lv3" href="#191">19.1 起因：一句「尺寸不符」，病因说反了</a>
+<a class="lv3" href="#192">19.2 为什么空集能露馅，部分残留不能</a>
+<a class="lv3" href="#193">19.3 三层修法</a>
+<a class="lv3" href="#194">19.4 找出真目录</a>
+<a class="lv3" href="#195-size">19.5 第二个坑：size 会滞后于对象本体</a>
+<a class="lv3" href="#196">19.6 三条纪律</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 64</strong>（2026-10-19）</p>
+<strong>版本 65</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -728,6 +735,12 @@ li{margin:5px 0}
 <td><strong>64</strong></td>
 <td>—</td>
 <td>v64 凭证跨终端/跨平台/跨对话自动取：新增 git_credential.py（三级来源，网盘为真源），publish.py 无凭证时先去网盘拿；搬 analysis-engine 的成法，不再自造轮子</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>65</strong></td>
+<td>—</td>
+<td>v65 核对器自证清单完整性（E80）与尺寸滞后（E81）：新增 listing_is_complete 三字段判据、sync.DRIVE_DIR_ID、release.py --listing；核对改以正文为准</td>
 <td></td>
 </tr>
 </tbody>
@@ -3443,6 +3456,135 @@ if pytest_n != total_p:
 <p>——票据返回的 headers 里确实没有这一项，而 <code>q-header-list</code> 声明了它。
 这个拒绝本身是好消息：<strong>说明「缺头」这种情况不会被静默放过</strong>，
 比我手工传成功更有说服力。临时目录随即删除，网盘上没有留下任何东西。</p>
+<h2 id="v65">十九、v65：让核对器能自证「我看到的是全量」</h2>
+<h3 id="191">19.1 起因：一句「尺寸不符」，病因说反了</h3>
+<p>v64 收尾时 <code>verify_remote.py</code> 最后一次输出是：</p>
+<pre><code>✗ 论证过程记录.md              本地  138952  网盘  138727  尺寸不符（落库的是旧对象或半截内容）
+✗ 论证过程记录.html            本地  186514  网盘  186236  尺寸不符（落库的是旧对象或半截内容）
+</code></pre>
+<p>两句话读起来非常确定：网盘上是旧对象，重传即可。<strong>但它是错的。</strong></p>
+<p>真实情况是：这四份文档<strong>已经不在我列的那个目录里了</strong>。
+我列的是 <code>QEyyVRuZZDHy</code>（里面放 <code>core.py</code>、<code>analysis-framework.md</code> 等散件，11 项），
+又顺手拉了某个子目录（5 项），把两份 <code>entries</code> 拼在一起喂给核对器。
+合并清单里<strong>恰好残留</strong>一对同名、旧尺寸的文件，于是核对器把子目录里的残片
+当成了本体去对尺寸。</p>
+<p>两条路的处置动作<strong>正相反</strong>：一条是「重传」，一条是「找回原目录再核」。
+我按错误结论走，就会往一个不该放文档的目录里传四份文件，
+并且以「已对齐」收工。</p>
+<h3 id="192">19.2 为什么空集能露馅，部分残留不能</h3>
+<p>同一件事的前一步其实已经露过馅：只列根目录那 11 项时，核对器输出四行
+「网盘没有 <code>架构论证方案_v64.md</code>」——<strong>一眼就知道不对</strong>。</p>
+<p>差别在于：</p>
+<table>
+<thead>
+<tr>
+<th>清单状态</th>
+<th>核对器输出</th>
+<th>人能不能看出问题</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>完全没有这四份</td>
+<td>四行「网盘没有」</td>
+<td>能。太整齐了，一定是清单错了</td>
+</tr>
+<tr>
+<td>残留一对旧尺寸的同名文件</td>
+<td>两行「尺寸不符」</td>
+<td><strong>不能</strong>。像极了「传了一半」</td>
+</tr>
+</tbody>
+</table>
+<p><strong>残缺得越少，越像真的。</strong> 这和「检查器通过≠检查器在工作」是同一族错误，
+但方向相反：那一族是假阳性放水，这一族是<strong>假阴性误导</strong>——
+它给了一个具体、可信、且错误的病因。</p>
+<h3 id="193">19.3 三层修法</h3>
+<p><strong>第一层：剥目录前缀。</strong> <code>remote_sizes()</code> 原来直接拿 <code>name</code>，遇到
+<code>系统文件/项目指令-整合版</code> 这种带路径的名字就永远对不上 <code>项目指令-整合版.md</code>。
+现在统一 <code>rsplit("/", 1)[-1]</code>。</p>
+<p><strong>第二层：清单必须自证完整。</strong> 新增 <code>listing_is_complete()</code>，只认三个
+<strong>工具返回里能自证的字段</strong>：</p>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>缺了或不对意味着</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>next_cursor</code></td>
+<td>缺 → 无法证明没有下一页；非空 → 这就是第一页</td>
+</tr>
+<tr>
+<td><code>total_num</code></td>
+<td>缺 → 无法证明没漏项；≠ 条目数 → 一定漏了</td>
+</tr>
+<tr>
+<td><code>dir_id</code></td>
+<td>缺 → 无法证明这是本目录；entries 里 <code>parent_id</code> 对不上 → 混了别的目录</td>
+</tr>
+</tbody>
+</table>
+<p>第一版我写的是「缺字段就当不知道，先放行」。<strong>这是自证条款把自己豁免了。</strong>
+实测后果很直接：<code>/tmp/_tdrive_list.json</code> 是我早先手抄的四条裸条目，
+三个字段一个都没有，第一版判它「完整（4 项，无下一页）」——
+一份人工誊抄、无从验证的四行表，拿到了「已核对」的签字。</p>
+<p>改成「缺任一个就拒收」之后，这条判据当天抓了三处：</p>
+<ol>
+<li>手抄清单缺三个字段 → 拒；</li>
+<li><code>DRIVE_DIR_ID</code> 写成了 <code>QEyyVRuZZDHy</code>（上一层）→ 拒（<code>total_num=11</code> 只拿到 9，
+   因为漏抄了两个子目录项）；</li>
+<li>补抄之后仍报 <code>total_num=11 但只拿到 9 项</code> → <strong>我在手动誊抄 96 项时漏了两个目录</strong>。</li>
+</ol>
+<p>第 3 条最有说服力：那一份清单是我从工具返回里一条条抄进文件的，
+抄的时候觉得自己很仔细。<code>total_num</code> 一句话就把它戳穿了。</p>
+<p><strong>第三层：不许手拼清单。</strong> <code>sync.py</code> 增加 <code>DRIVE_DIR_ID = "QSJBnVwQCagz"</code>，
+<code>release.py --listing</code> 子命令读盘上的清单并当场校验完整性、逐条打印解析结果。
+清单只能来自工具返回，人只负责把它原样存下来。</p>
+<h3 id="194">19.4 找出真目录</h3>
+<p>按 <code>analysis-engine</code> 的经验（E66：不要猜名字，先列全量），从最外层往下逐层列：</p>
+<pre><code>QzawwijCtCsP（根）
+└── QndSqQzqvoly（p_cdff9af6…）
+    └── QSJBnVwQCagz  指数投资分析技能-架构方案   ← 96 个文件，四份文档在这里
+        ├── 架构论证方案.md        124982
+        ├── 架构论证方案.html      168640
+        ├── 论证过程记录.md        138727  ← v63 版
+        ├── 论证过程记录.html      186236  ← v63 版
+        ├── 架构论证方案_v63.md / .html
+        ├── …（v21–v63 历史快照）
+</code></pre>
+<p>96 项，<code>limit=20</code> 要翻 5 页（20+20+20+20+16），<code>file_id</code> 无重复，合并后
+<code>total_num=96</code> 与条目数相等，通过完整性校验。</p>
+<h3 id="195-size">19.5 第二个坑：<code>size</code> 会滞后于对象本体</h3>
+<p>四份文档都对齐之后，<code>release.py</code> 里那步核对仍报尺寸不符。
+用 <code>file_download</code> 把两份拉下来逐字节比对：</p>
+<pre><code>-rw-r--r--  138952  论证过程记录.md      ← 网盘
+-rw-r--r--  138952  论证过程记录.md      ← 本地
+&gt; **版本 64**（2026-10-19）              ← 第 5 行已是新版
+| **64** | — | v64 凭证跨终端… |          ← 版本表第 64 行已在
+| **66** | — | sync_version |
+
+-rw-r--r--  186514  论证过程记录.html
+cmp -s → 逐字节相同
+</code></pre>
+<p><strong>内容早就更新了，<code>dir_list</code> 的 <code>size</code> 还停在旧值。</strong>
+<code>file_upload_complete</code> 返回的 <code>file_id</code> 没变、<code>create_time</code> / <code>modify_time</code>
+都刷新到了当刻，唯独 <code>size</code> 是旧的。</p>
+<p>这里我犯了一个必须记下来的动作：<strong>我第一反应是把清单文件里的数字改成新值</strong>，
+好让核对通过。手已经按下去了，随即撤回——那是在改证据。
+正确的做法是用别的通道（<code>file_download</code> + <code>cmp</code>）拿到独立事实，
+再让核对器<strong>以正文为准</strong>。</p>
+<p>修法：<code>compare()</code> 增加 <code>bodies</code> 参数，给了正文就拿正文比，
+尺寸只作旁证，输出里明写「size 滞后未刷新，以正文为准」。</p>
+<h3 id="196">19.6 三条纪律</h3>
+<ol>
+<li><strong>核对器的输入也要被核对。</strong> 它此前只核「网盘对不对」，从不核「我看到的清单对不对」。</li>
+<li><strong>自证条款不能豁免自己。</strong> 「缺字段就先放行」等于没装这道检查。</li>
+<li><strong>能追到事实的那个判据才算判据。</strong> 尺寸是元数据，会滞后；正文是本体。
+   哪个读起来顺手就用哪个，迟早会把成功说成失败、或把失败说成成功。</li>
+</ol>
 </div>
 </body>
 </html>

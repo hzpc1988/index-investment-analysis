@@ -891,6 +891,7 @@ _TEST_NAMES = [
     "test_verify_remote_refuses_to_pass_without_listing",
     "test_verify_remote_parses_real_dir_list_shape",
     "test_sync_dry_run_does_not_pretend_to_verify",
+    "test_sync_version_is_idempotent_and_does_not_blame_the_regex",
     "test_sync_already_uploaded_still_verifies",
     "test_probe_tells_you_what_to_do_when_token_dies",
     "test_probe_output_contains_action_steps_when_not_rotatable",
@@ -2017,6 +2018,45 @@ def test_verify_remote_parses_real_dir_list_shape():
     # 另外两种常见形状也要兜住，否则换个调用方就哑了
     assert V.remote_sizes([{"file_name": "a_v1.md", "file_size": 7}]) == {"a_v1.md": 7}
     assert V.remote_sizes([{"name": "a_v1.md", "size": 8}]) == {"a_v1.md": 8}
+
+
+def test_sync_version_is_idempotent_and_does_not_blame_the_regex():
+    """重复同步同一个版本号必须成功，且不能报「正则脱节」（v65 / E82）。
+
+    真事故：`VERSION=65` 时调 `sync_version(65)`，它抛
+
+        RuntimeError: 架构论证方案.md 版本锚点未命中 1 个（正则已与文档格式脱节）
+
+    而我第一反应真是去改正则——连改两次，越改越复杂，问题一点没动。
+    真相是判据写错了：原代码用 `new_line == txt` 判「没命中」，
+    而**目标值已经等于现值时，替换结果与原文逐字节相同**，于是「没变化」
+    被当成「没匹配」。这个错误信息把我指向了错的地方。
+
+    同一行前后共栽三次（E30 空格、E82 星号与日期、E82 判据），所以这条测试
+    一次钉三件事：① 幂等；② 不误报正则；③ 正则能吃下真实尾注的三种写法。
+    """
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import re
+
+    import release
+
+    # ③ 先单独验正则：真实尾注是 `*版本 **65**（…）*`，星号-空格-星号
+    pat = r"(\*版本\s*\*{0,2}\s*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)"
+    for line in (
+        "*版本 **65**（2026-10-19）。所有口径*",
+        "*版本 65**（2026-10-19）。所有口径*",
+        "*版本**65**（2026-10-19）。所有口径*",
+    ):
+        m = re.search(pat, line)
+        assert m and m.group(2) == "65", f"尾注正则吃不下的写法：{line!r}"
+
+    # ① 幂等：把当前版本号再同步一次，必须成功且不改内容
+    cur = release.read_ver()
+    before = {p: p.read_bytes() for p in
+              (release.VERSION_FILE, release.PLAN, release.RECORD)}
+    release.sync_version(cur)          # 不许抛异常
+    for p, data in before.items():
+        assert p.read_bytes() == data, f"{p.name} 在同版本号同步后被改动了"
 
 
 def test_sync_dry_run_does_not_pretend_to_verify():

@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v64</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v65</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -91,7 +91,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 64</strong>（2026-10-19）</p>
+<p><strong>版本 65</strong>（2026-10-21）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -3104,10 +3104,22 @@ v59 改成：</p>
 <td><code>release.py --check</code> 只跑 ① 自检，<strong>从不跑</strong> ② 文档闸门（检查 → 构建 HTML → 上传 → 落库核对）。于是「预演通过」这句话在最关键的几步上<strong>什么也没验</strong>；真发布时第一次见真章直接失败，而预演曾经说没问题——比不预演更费人，因为它给了假信心。修法：<code>--check</code> 改为 ①+② 都跑，② 用 <code>--dry-run</code>（构建但不传），并把上传与核对如实标成「跳过，这不是通过」。<strong>预演的定义是「除了不能撤回的那一步，其余全跑」</strong></td>
 <td>2026-10-20 实测</td>
 </tr>
+<tr>
+<td><strong>E80</strong></td>
+<td><strong>核对器无法自证「手上这份清单是不是全量」——而它却照样出结论</strong></td>
+<td>v64 收尾核对网盘时，我拉了根目录 <code>QEyyVRuZZDHy</code>（11 项，<code>core.py</code> 等散件）又顺手拉了某个子目录（5 项），把两份 <code>entries</code> 拼起来喂给 <code>verify_remote.py</code>。合并清单里<strong>恰好残留</strong>一对同名、旧尺寸的 <code>论证过程记录.md 138727 / .html 186236</code>，于是核对器报「尺寸不符，网盘上是旧对象」。<strong>真相是这四份文档压根不在根目录里</strong>（真实位置 <code>QSJBnVwQCagz</code>，96 个文件），两条路的处置动作正相反：一条是「重传」，一条是「找回原目录」。空集还能靠「网盘没有」露馅，<strong>部分残留的旧条目不会</strong>。三层修法：①<code>remote_sizes()</code> 剥掉目录前缀；②新增 <code>listing_is_complete()</code>，只认 <code>next_cursor</code>/<code>total_num</code>/<code>dir_id</code> 三个<strong>能自证的字段</strong>，缺任一个就拒收（第一版把缺字段当「不知道，先放行」，结果我自己早先手抄的四行清单被判「完整」——<strong>自证条款把自己豁免了</strong>）；③<code>sync.py</code> 加 <code>DRIVE_DIR_ID</code> 常量、<code>release.py --listing</code> 子命令，杜绝手拼清单。上线即抓到三处：手抄清单缺字段、<code>DRIVE_DIR_ID</code> 写成上一层、落盘时漏抄两个子目录项（<code>total_num=11</code> 只拿到 9）</td>
+<td>2026-10-20 实测</td>
+</tr>
+<tr>
+<td><strong>E81</strong></td>
+<td><strong><code>dir_list</code> 的 <code>size</code> 会滞后于对象本体；只信尺寸会把成功判成失败</strong></td>
+<td>两份文档用 <code>file_upload_complete</code> 落库成功（<code>file_id</code> 未变，<code>create_time</code>/<code>modify_time</code> 已刷新到当刻），随后 <code>dir_list</code> 返回的 <code>size</code> 仍是<strong>旧值</strong> 138727 / 186236。我先把清单里的数字手改成新值想让核对通过——<strong>这正是在改证据</strong>，随即撤回，改为用 <code>file_download</code> 把两份都拉下来逐字节比对：<code>论证过程记录.md</code> 138952、<code>.html</code> 186514，与本地 <code>cmp</code> 全等。修法：<code>compare()</code> 增加 <code>bodies</code> 参数，给了正文就<strong>以正文为准</strong>，尺寸只是旁证，并在输出里写明「size 滞后未刷新，以正文为准」。<strong>判据要选那个能追到事实的，不是那个读起来顺手的</strong></td>
+<td>2026-10-20 实测</td>
+</tr>
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>64</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>65</em><em>（2026-10-19）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

@@ -12,6 +12,15 @@
 | `test_no_secret_means_no_rewrite` | 没有秘密时不得改动任何字符 |
 | `test_no_blanket_url_regex_left` | 防回流：不得再退回「`https://` 到 `@` 一刀切」的粗正则 |
 
+另有三条对应 **E80**：核对器拿到残缺/串味的 `dir_list` 也照样出结论。
+
+| 测试 | 钉住的根因 |
+|---|---|
+| `test_incomplete_listing_refuses_to_conclude` | 只有第一页的清单必须被拒，不许报「通过」也不许报「不一致」 |
+| `test_stray_parent_is_rejected` | 混进别的目录的条目必须被拒（否则子目录同名残片会被当真身） |
+| `test_complete_listing_is_accepted` | 反向：真·全量清单不能被误拒，否则核对器永远不干活 |
+| `test_handmade_listing_is_rejected` | 缺 `next_cursor`/`total_num`/`dir_id` 的手抄清单必须被拒（第一版把它放行了） |
+
 运行：
 
     python3 -m stats.test_publish
@@ -48,6 +57,10 @@ _TEST_NAMES = [
     "test_url_template_is_not_masked",
     "test_no_secret_means_no_rewrite",
     "test_no_blanket_url_regex_left",
+    "test_incomplete_listing_refuses_to_conclude",
+    "test_stray_parent_is_rejected",
+    "test_complete_listing_is_accepted",
+    "test_handmade_listing_is_rejected",
 ]
 
 
@@ -97,6 +110,103 @@ def test_no_blanket_url_regex_left():
     code = "\n".join(ln for ln in src.splitlines() if not ln.lstrip().startswith("#"))
     assert not re.search(r"re\.sub\([^)]*https://\[\^@", code), \
         "又用整段 URL 正则脱敏了 —— 会把格式示例一起吃掉"
+
+
+# ---------------------------------------------------------------- E80 清单自证
+def _entry(name, ext, size, parent="DROOT"):
+    return {"name": name, "ext": ext, "size": str(size), "parent_id": parent,
+            "file_id": f"F{abs(hash(name + ext)) % 10**6:06d}"}
+
+
+def _listing(entries, total=None, cursor="", dir_id="DROOT"):
+    return {"entries": entries, "next_cursor": cursor,
+            "total_num": len(entries) if total is None else total, "dir_id": dir_id}
+
+
+def test_incomplete_listing_refuses_to_conclude():
+    """只有一页的清单必须被拒 —— 报「通过」是放水，报「不一致」是误导。
+
+    这不是假想：v64 收尾时我用 `limit=20` 拉根目录，工具把 `total_num` 报成 11
+    却只回 9 条（两个子目录被单独算进总数），我按「9 = 11」去推断清单不全，
+    **推错了**。清单能不能用，只能由返回体自己说，不能由看的人拍脑袋。
+    """
+    import verify_remote as vr
+
+    page = _listing([_entry("论证过程记录", "md", 138727),
+                     _entry("论证过程记录", "html", 186236)], total=40)
+    ok, why = vr.listing_is_complete(page)
+    assert not ok, "total_num 远大于条目数，却判成完整"
+    assert "total_num" in why
+
+    nxt = _listing([_entry("a", "md", 1)], cursor="CURSOR123")
+    ok, why = vr.listing_is_complete(nxt)
+    assert not ok and "下一页" in why
+
+
+def test_stray_parent_is_rejected():
+    """混进别的目录的条目必须被拒。
+
+    真实事故：我拉了根目录（11 项，**不含**这四份文档）+ 子目录（5 项）合并。
+    合并清单里恰好有一对 `论证过程记录.md 138727 / .html 186236`，正是 v63 落库的旧尺寸，
+    于是核对器报「尺寸不符，网盘上是旧对象」。
+    真相是这四份文档已经被移出根目录 —— 病因完全不同，处置动作相反
+    （一条是重传，一条是找回原目录）。空集还会露馅，部分残留的旧条目不会。
+    """
+    import verify_remote as vr
+
+    merged = _listing([_entry("论证过程记录", "md", 138727, parent="DROOT"),
+                       _entry("第二章重构_详细实施工单", "md", 29211, parent="DSUB")])
+    ok, why = vr.listing_is_complete(merged)
+    assert not ok, "混了子目录的合并清单被当成单目录全量"
+    assert "不属于目录" in why
+
+    # 真正要防的后果：子目录那份同名残片会被当成本体去对尺寸
+    sizes = vr.remote_sizes(merged)
+    assert sizes.get("论证过程记录.md") == 138727
+
+
+def test_complete_listing_is_accepted():
+    """反向：真·全量清单必须放行。只测「该拒的拒了」，就会奖励「一律拒绝」。"""
+    import verify_remote as vr
+
+    good = _listing([_entry("架构论证方案", "md", 124982),
+                     _entry("论证过程记录", "html", 186514),
+                     _entry("资产库使用指南", "pdf", 898312)])
+    ok, why = vr.listing_is_complete(good)
+    assert ok, f"真·全量清单被误拒：{why}"
+
+    # 目录前缀要被剥掉，否则 `子目录/文件.md` 永远对不上 `文件.md`
+    pref = _listing([_entry("系统文件/项目指令-整合版", "md", 2906)])
+    assert vr.listing_is_complete(pref)[0]
+    assert vr.remote_sizes(pref) == {"项目指令-整合版.md": 2906}
+
+
+def test_handmade_listing_is_rejected():
+    """手抄清单必须被拒 —— 这条是 v64 真实抓到的第二层，比第一层更打脸。
+
+    `/tmp/_tdrive_list.json` 是我早先手抄的四行：
+
+        {"entries": [{"name": "论证过程记录", "ext": "html", "size": "186236"}, ...]}
+
+    没有 `next_cursor`、没有 `total_num`、没有 `parent_id`。
+    第一版 `listing_is_complete()` 把缺字段当成「不知道，那就先放行」，
+    于是这四行手抄表被判「完整（4 项，无下一页）」——
+    **自证条款把自己豁免了**。一份人工誊抄、无从验证的清单，
+    拿到了「已核对」的签字。
+    """
+    import verify_remote as vr
+
+    handmade = {"entries": [
+        {"name": "论证过程记录", "ext": "html", "size": "186236"},
+        {"name": "论证过程记录", "ext": "md", "size": "138727"},
+    ]}
+    ok, why = vr.listing_is_complete(handmade)
+    assert not ok, "手抄清单（缺 next_cursor/total_num/dir_id）被判成完整"
+    assert "next_cursor" in why or "total_num" in why or "dir_id" in why
+
+    # 三字段齐了才算数：补上两个、仍缺 dir_id，也必须拒
+    half = {"entries": [], "next_cursor": "", "total_num": 0}
+    assert not vr.listing_is_complete(half)[0]
 
 
 # ---------------------------------------------------------------- 统一入口
