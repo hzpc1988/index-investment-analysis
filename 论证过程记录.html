@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v63</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v64</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -176,7 +176,7 @@ li{margin:5px 0}
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 63</strong>（2026-10-19）</p>
+<strong>版本 64</strong>（2026-10-19）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -722,6 +722,12 @@ li{margin:5px 0}
 <td><strong>63</strong></td>
 <td>—</td>
 <td>v63 推送自动化：新增 publish.py（体检→验证→推送→回读远端→落库核对），把「could not read Username」翻译成三种真实原因，令牌无效在体检阶段即拦下</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>64</strong></td>
+<td>—</td>
+<td>v64 凭证跨终端/跨平台/跨对话自动取：新增 git_credential.py（三级来源，网盘为真源），publish.py 无凭证时先去网盘拿；搬 analysis-engine 的成法，不再自造轮子</td>
 <td></td>
 </tr>
 </tbody>
