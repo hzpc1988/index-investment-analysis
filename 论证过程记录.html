@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v69</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v71</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -199,13 +199,20 @@ li{margin:5px 0}
 <a class="lv3" href="#224">22.4 修法：把判据前移到签票阶段</a>
 <a class="lv3" href="#225">22.5 这次的收益不是「修好了」</a>
 <a class="lv3" href="#226">22.6 三条纪律</a>
+<a class="lv2" href="#v70">二十三、v70：一条正则的两层坑，与一句指错方向的报错</a>
+<a class="lv3" href="#231-e89">23.1 E89 第一层：两条正则「都命中了」，其实抢的是同一行</a>
+<a class="lv3" href="#232-e89">23.2 E89 第二层：星号落在捕获组外面，替换时被吃掉，且不报错</a>
+<a class="lv3" href="#233-e90">23.3 E90：核对器说「下载丢了」，而文件一直在那儿</a>
+<a class="lv3" href="#234">23.4 这次加的测试，测的不是「读得到文件」</a>
+<a class="lv3" href="#235-v70">23.5 v70 实测</a>
+<a class="lv3" href="#236">23.6 这一版真正学到的</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 69</strong>（2026-10-21）</p>
+<strong>版本 71</strong>（2026-10-21）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -787,6 +794,18 @@ li{margin:5px 0}
 <td><strong>69</strong></td>
 <td>—</td>
 <td>v69 修 E88：上传凭证缺 <code>x-cos-security-token</code> 会伪装成「密钥过期」，mk_ticket 在签票阶段校验并可从头补回，三条回归测试锁死</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>70</strong></td>
+<td>—</td>
+<td>v70：修复版本同步丢星号与抢行（E89 第五轮，含重建断言）</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>71</strong></td>
+<td>—</td>
+<td>v71：修 E89（版本同步抢行/丢星号）与 E90（核对器命名不一致），补 6 条回归</td>
 <td></td>
 </tr>
 </tbody>
@@ -4005,6 +4024,150 @@ cmp -s → 逐字节相同
 <li><strong>检查「服务端需要什么」，不是「签名声明了什么」。</strong> 自洽的判据可以全绿，
    同时完全漏掉必填项。</li>
 <li><strong>报错要指出方向。</strong> 同一个 403，说「密钥过期」是误导，说「头丢了」是修复说明。</li>
+</ol>
+<hr />
+<h2 id="v70">二十三、v70：一条正则的两层坑，与一句指错方向的报错</h2>
+<p>v70 本来只想做一件小事：把 v69 的网盘核对记录提交上去。
+结果连踩两个坑，一个在版本同步里，一个在核对器里。</p>
+<h3 id="231-e89">23.1 E89 第一层：两条正则「都命中了」，其实抢的是同一行</h3>
+<p>版本同步要改两处：</p>
+<pre><code>第 3 行   **版本 70**（2026-10-21）
+尾    注   *版本 **70**（2026-10-21）。所有口径…*
+</code></pre>
+<p>尾注这条正则，历史上被放宽过三次（E30 的「多一个空格」、E82 的「星号与日期」、E82 的判据），
+最后长成 <code>(?&lt;!\*)\*(版本\s*\*{0,2}\s*)(\d+)…</code>，目的是让这些真实写法都能吃下：</p>
+<pre><code>*版本 **65**（2026-10-19）     ← 现在用的
+*版本 65**（2026-10-19）       ← 早期写法
+*版本**65**（2026-10-19）      ← 更早期写法
+</code></pre>
+<p>问题就出在那个 <code>\*{0,2}</code>：它让这条「尾注正则」<strong>也能从第 3 行第二个 <code>*</code> 起匹配</strong>。</p>
+<p>于是 <code>count=1</code> 打在了首行上，真正的尾注一动不动。而 <code>sync_version()</code> 的检查是
+「有没有匹配、换完有没有变」——它两条都满足，于是报告成功：</p>
+<pre><code>VERSION  = 70
+第 3 行  = 70
+尾    注 = 69     ← 没动，但没人看
+</code></pre>
+<p>直到发布闸门报 <code>方案尾注版本 v69 与正文 v70 不符</code> 才暴露。这时它看起来像
+「两条正则各管一行、其中一条脱节了」，实际上它们<strong>抢的是同一行</strong>。</p>
+<p>我第一个修法是加否定前瞻 <code>(?![\s\S]*\*版本…)</code>——不管用，而且理由很干净：
+面对第 3 行时，前瞻要找的「后面的版本行」<strong>就是它自己</strong>，条件永远不成立。</p>
+<p><strong>一条正则同时服务「首行」和「尾注」两个位置，本身就是错的。</strong>
+所以修法不是继续调正则，而是消除抢行：把首版本行<strong>摘出来单独改</strong>，改完再放回。</p>
+<h3 id="232-e89">23.2 E89 第二层：星号落在捕获组外面，替换时被吃掉，且不报错</h3>
+<p>摘出方案落地后，<code>架构论证方案.md</code> 的幂等测试过了，但尾注变成：</p>
+<pre><code>改前  *版本 **69**（2026-10-21）。所有口径…*
+改后   版本 **69**（2026-10-21）。所有口径…*     ← 少一个 *
+</code></pre>
+<p>原因是新正则写成了 <code>(?&lt;!\*)\*(版本…)</code>——那个开头的 <code>\*</code> <strong>落在所有捕获组之外</strong>，
+而回写模板只拼 <code>g1 + g2 + g3</code>。匹配到了，但没被回写，于是被替换掉了。</p>
+<p>它的恶劣之处是<strong>不报错</strong>：替换确实发生了，只是替换掉了一部分不该替换的东西。
+真正把它兜出来的是同一次改动里加的计数断言——「摘掉首版本行后必须恰好剩 1 个尾注」，
+它读到了 0 个。</p>
+<blockquote>
+<p>顺带说一句：这条计数断言当初是为「抢行」加的，结果先抓到的是「丢星号」。
+判据比病因更耐用，这种情况不罕见。</p>
+</blockquote>
+<p>修法两句话：</p>
+<ol>
+<li><code>\*</code> 并进第 1 组。<strong>凡是「匹配到但不回写」的字符，都是下一次丢字符的定时炸弹。</strong></li>
+<li>摘出 / 放回要<strong>形状镜像</strong>：摘时连后随那个空行一起摘，放时连它一起放回，
+   行数天然守恒。我试过用哨兵占位，注定失败——<strong>哨兵不携带原内容</strong>，
+   还原出来只能是空行；也试过全局压空行 <code>\n{3,}</code>，把作者故意留的空行一起吃掉了 1 行。</li>
+</ol>
+<h3 id="233-e90">23.3 E90：核对器说「下载丢了」，而文件一直在那儿</h3>
+<p>版本同步修好后，v70 四份 PUT 全 200、四份 confirm 全拿到新 file_id、
+<code>dir_list</code> 尺寸四份全对。但落库核对四份全红：</p>
+<pre><code>✗ 架构论证方案.md    本地 134243  网盘 134243
+   缺 /tmp/_tdrive_bodies/架构论证方案_v70.md（下载丢了），无法以正文为准
+</code></pre>
+<p>我据此把四份重下了<strong>三遍</strong>，换了<strong>三种命名</strong>（带 <code>_v70</code> / 不带 / 两种都留）。
+每一次都是同一句话。</p>
+<p>真相是核对器里两个函数对「文件名」的理解相反：</p>
+<pre><code class="language-python"># load_bodies()：只登记不带版本号的键
+for name in (f&quot;{d}.{e}&quot; for d in DOCS for e in EXTS):   # → 架构论证方案.md
+    ...
+
+# compare()：查带版本号的键
+want = f&quot;{stem}_v{ver}.{ext}&quot;                            # → 架构论证方案_v70.md
+</code></pre>
+<p>存不带版本号 → <code>compare</code> 说缺；存带版本号 → <code>load_bodies</code> 压根不读它，<code>compare</code> 还是说缺。
+<strong>无论怎么放，都必有一边对不上。</strong></p>
+<p>这个 bug 最值得记的不是代码，是<strong>报错方向</strong>：它说「下载丢了」，于是人去重下。
+文件一直在那儿。这与 v69 的 E88 是同一个形状——<code>InvalidAccessKeyId</code> 读起来像
+「密钥过期」，真相是「一个头没发」。</p>
+<blockquote>
+<p><strong>错误信息的方向，比错误信息本身重要。</strong>
+一条指错方向的报错，会把三分钟的修复变成三小时的重试。</p>
+</blockquote>
+<p>修法：<code>load_bodies()</code> 两种名字都登记（带版本号的用本地 <code>VERSION</code> 现算，不写死）。</p>
+<h3 id="234">23.4 这次加的测试，测的不是「读得到文件」</h3>
+<p>三条里最关键的是 <code>test_body_naming_agrees_between_loader_and_compare</code>，
+它<strong>不测文件能不能读</strong>，测的是<strong>两个函数的命名约定一致</strong>：</p>
+<pre><code class="language-python"># 往目录里只放一份文件，另一个名字故意不放
+(tmp / f&quot;架构论证方案_v{ver}.md&quot;).write_text(&quot;正文&quot;, encoding=&quot;utf-8&quot;)
+bodies, bad = vr.load_bodies(str(tmp))
+want = f&quot;架构论证方案_v{ver}.md&quot;      # compare() 实际会查的名字
+assert want in bodies, &quot;两边命名约定不一致（E90）&quot;
+</code></pre>
+<p>理由是：如果只测「放进去能读出来」，两种命名各测一遍都会绿——
+因为出问题的从来不是读取，是<strong>交接</strong>。接口两端各自正确、拼起来不对，
+只有跨过接口边界的断言才抓得到。</p>
+<h3 id="235-v70">23.5 v70 实测</h3>
+<pre><code>✓ 自检 10 项全过
+✓ stats.test_stats            92 条
+✓ stats.test_backtest         17 条
+✓ stats.test_publish          16 条（新增 3 条 E90）
+✓ 回归合计                    125 条，两套跑法条数一致
+</code></pre>
+<p>网盘侧（四份均为新建对象，未复用 v69）：</p>
+<table>
+<thead>
+<tr>
+<th>文档</th>
+<th>file_id</th>
+<th>字节</th>
+<th>核对</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>架构论证方案.md</td>
+<td><code>QeiPHAWSFlzU</code></td>
+<td>134243</td>
+<td>✓ 逐字节</td>
+</tr>
+<tr>
+<td>架构论证方案.html</td>
+<td><code>QbMIZDBqfVDk</code></td>
+<td>179996</td>
+<td>✓ 逐字节</td>
+</tr>
+<tr>
+<td>论证过程记录.md</td>
+<td><code>QdNluSvfNQbc</code></td>
+<td>163012</td>
+<td>✓ 逐字节</td>
+</tr>
+<tr>
+<td>论证过程记录.html</td>
+<td><code>QEQwviyosZtA</code></td>
+<td>218461</td>
+<td>✓ 逐字节</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>中途还遇到一次 <code>dir_list</code> 的 E80 自证条款：第一页只有 5 项、<code>total_num=97</code>，
+核对器<strong>拒绝下结论</strong>。这次没有绕过它——按名称升序翻完 5 页，实收 101 = <code>total_num</code>，
+再交给核对器。<strong>「这份清单不足以判断」和「网盘与本地不一致」是两件事</strong>，
+混为一谈会把真问题淹掉。</p>
+</blockquote>
+<h3 id="236">23.6 这一版真正学到的</h3>
+<ol>
+<li><strong>判据要落在「必须成立」的量上。</strong> 「换完有没有变」会被「换对了位置但换错内容」骗过；
+   「剩下几个」不会。</li>
+<li><strong>接口两端要一起测。</strong> 两端各自正确、拼起来不对，是测试最容易漏的形状。</li>
+<li><strong>报错要说清方向。</strong> 说「文件丢了」之前，先确认找的是不是那个文件。</li>
 </ol>
 </div>
 </body>

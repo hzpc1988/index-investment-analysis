@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v69</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v71</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -91,7 +91,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 69</strong>（2026-10-21）</p>
+<p><strong>版本 71</strong>（2026-10-21）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -3170,10 +3170,28 @@ v59 改成：</p>
 <td>COS 临时密钥的 PUT 需要五个头，其中 <code>x-cos-security-token</code> <strong>不在</strong> <code>q-header-list</code> 里（它不参与签名），所以「按签名声明的头逐个发」这个看起来完备的做法恰好会漏掉它。漏掉的后果是 <code>403 InvalidAccessKeyId / The Access Key Id you provided does not exist</code>——报文把人指向「AK 过期了/桶配错了」，真相是<strong>一个头都没发</strong>。这次就是这么栽的：四份票据用 heredoc 手抄，四个 <code>"x-cos-security-token":"MRZRUHs7…GdSU6gKW0QIBBfDvXGz63a…"</code> 只留下了公共前缀，尾部全断，四份 PUT 全 403，而我一开始真的先去核了密钥有效期。修法分两层：①<code>mk_ticket.heal_headers()</code> 在<strong>签票阶段</strong>校验这个头，缺了就从原始返回行里捞回来，捞不到就当场报错并写明「这不是密钥过期，是头丢了」；②凭证<strong>不要过人手</strong>——工具返回体直接落盘，<code>--batch</code> 的 heredoc 抄写是错的用法。三条回归测试锁死（缺则炸 / 能从原文补 / 已有的逐字符不变）</td>
 <td>2026-10-21 实测</td>
 </tr>
+<tr>
+<td><strong>E89</strong></td>
+<td><strong>两条正则「都命中了」，其实抢的是同一行；替换还顺手吃掉了行首一个星号</strong></td>
+<td>版本同步要改两处：文档第 3 行 <code>**版本 70**（日期）</code> 与尾注 <code>*版本 **70**（日期）。…*</code>。尾注正则为了让 <code>*版本 65**</code> / <code>*版本**65**</code> 这些历史写法都能匹配，放宽成 <code>\*{0,2}</code>，结果它<strong>也能从第 3 行第二个 <code>*</code> 起匹配</strong>——<code>count=1</code> 打在首行上，真尾注一直不动，而 <code>sync_version()</code> 报「同步成功」（VERSION=70、首行=70、尾注=69），直到发布闸门报「尾注 v69 与正文 v70 不符」才暴露。加否定前瞻 <code>(?![\s\S]*\*版本…)</code> 不管用：面对第 3 行时，前瞻<strong>自己就是</strong>那个「后面的版本」。第二层坑更隐蔽：改成 <code>(?&lt;!\*)\*(版本…)</code> 后，开头那个 <code>\*</code> 落在<strong>所有捕获组之外</strong>，而回写只拼 <code>g1+g2+g3</code>，于是 <code>*版本 **69**（…）*</code> 被改写成 <code>版本 **69**（…）*</code>——少一个 <code>*</code>，<strong>且不报错</strong>。修法：①首版本行<strong>摘出→单独改→镜像放回</strong>（连后随空行一起摘、一起放回，行数天然守恒，不需要补偿逻辑；试过的哨兵占位法注定失败，因为哨兵<strong>不携带原内容</strong>）；②<code>\*</code> 并进第 1 组，凡是「匹配到但不回写」的字符都是下次丢字符的定时炸弹；③判据从「换完有没有变」升级为「摘掉首版本行后，正文里必须<strong>恰好剩 1 个</strong>尾注」——<code>count=1</code> 打在错行上时这个数就是 0。测试同时钉「重建后必须与原文逐字节相同」</td>
+<td>2026-10-21 实测</td>
+</tr>
+<tr>
+<td><strong>E90</strong></td>
+<td><strong>核对器里两个函数对「文件名」的理解相反，于是无论怎么放都报「下载丢了」</strong></td>
+<td>v70 发布时四份 PUT 全 200、四份 confirm 全拿到 file_id、<code>dir_list</code> 尺寸四份全对，但落库核对四份全红：<code>缺 /tmp/_tdrive_bodies/架构论证方案_v70.md（下载丢了），无法以正文为准</code>。我据此把四份重下三遍、换三种命名（带 <code>_v70</code> / 不带 / 两种都留），<strong>每次都是同一句话</strong>——因为文件一直在那儿。真相：<code>load_bodies()</code> 只登记<strong>不带版本号</strong>的键 <code>架构论证方案.md</code>，而 <code>compare()</code> 用 <code>want = f"{stem}_v{ver}.{ext}"</code> 查<strong>带版本号</strong>的键。两边命名约定相反，存哪种名字都必有一边对不上。这个 bug 的恶劣处是<strong>报错方向完全错</strong>：它说「下载丢了」，把人引向重下；与 E88「InvalidAccessKeyId 读起来像密钥过期」同一形状——<strong>错误信息的方向比错误信息本身重要</strong>。修法：<code>load_bodies()</code> 两种名字都登记（带版本号用本地 <code>VERSION</code> 现算，不写死），新增三条测试，其中一条<strong>不测「读得到文件」，测「两个函数的命名约定一致」</strong>（往目录只放一份文件，<code>load_bodies</code> 交出的键里必须有 <code>compare</code> 要查的那个）</td>
+<td>2026-10-21 实测</td>
+</tr>
+<tr>
+<td><strong>E91</strong></td>
+<td><strong>E90 修好之后，报告里的「读到 N 份」变成了「读到 2N 份」</strong></td>
+<td>修完 E90，核对结论全绿，抬头却印「以正文为准：读到 <strong>8</strong> 份下载原文（/tmp/_tdrive_bodies）」，而磁盘上只有 4 个文件。原因就藏在 E90 的修法里：<code>bodies</code> 是<strong>文件名键</strong>的字典，一份文件登两个键（带版本号 / 不带），<code>len(bodies)</code> 自然是文件数的两倍。数字翻倍本身无害，<strong>害在这句话的作用</strong>：它是核对报告里唯一一句「我到底拿到了多少证据」。读到 8 份，人会以为网盘上多出 4 个对象、或有 4 份没被比到——又是一次「结论对、报出来的数错、方向把人带偏」，与 E88/E90 同一形状。<strong>这也是「修一个 bug 顺手种下一个 bug」的标本</strong>：E90 的修法正确，它的<strong>副作用</strong>落在了报告口径上。修法：<code>load_bodies()</code> 另记一份真实路径 <code>_BODY_PATHS</code>（不并进返回值，<code>(bodies, bad)</code> 的二元约定被十几条测试钉着），打印改为「去重后的文件数 + 登记键数」两个数都报。新增 1 条测试 <code>test_body_count_is_files_not_keys</code>：它<strong>不断言文案</strong>，而是真跑一遍 <code>main()</code>、用正则从报告里揪出那个数、跟磁盘文件数比——断言文案的话，下次改措辞就红，人会去改测试而不是查 bug。已注入「退回 <code>len(bodies)</code>」实测能抓到</td>
+<td>2026-10-21 实测</td>
+</tr>
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>69</em><em>（2026-10-21）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>71</em><em>（2026-10-21）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

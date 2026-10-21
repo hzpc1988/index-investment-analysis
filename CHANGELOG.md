@@ -1,5 +1,22 @@
 ## v69（2026-10-21）
 
+## v71 · 2026-10-21
+
+v71：修 E89（版本同步抢行/丢星号）、E90（核对器命名不一致）、E91（核对报告份数翻倍），补 7 条回归
+
+改动文件：
+- `.tdrive.json`
+- `VERSION`
+- `manifest.json`
+- `release.py`
+- `stats/test_publish.py`
+- `stats/test_stats.py`
+- `verify_remote.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 修 E88：上传凭证缺 `x-cos-security-token` 会伪装成「密钥过期」。
 
 ### 症状

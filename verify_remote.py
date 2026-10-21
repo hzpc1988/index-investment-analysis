@@ -43,6 +43,11 @@ DEFAULT_DIR_ID = "QSJBnVwQCagz"
 #: 原样放进这里，脚本只负责「把放好的原文读出来比」。见 `load_bodies()`。
 BODY_DIR = pathlib.Path("/tmp/_tdrive_bodies")
 
+#: `load_bodies()` 上一次真实读进来的文件路径（未去重）。
+#: 存在理由见 E91：`bodies` 是**文件名键**的字典，一份文件可登两个键，
+#: 所以「读到几份」不能拿 `len(bodies)` 数。这里记真实路径，去重后才是份数。
+_BODY_PATHS: list[pathlib.Path] = []
+
 
 def local_sizes():
     out = {}
@@ -216,17 +221,47 @@ def load_bodies(body_dir=None):
     会退回按尺寸判断 —— 于是一次下载失败会悄悄降级成一次较弱的核对，
     报告上却看不出区别。宁可留个洞，也不要一个看起来没事的洞。
     返回 `(bodies, bad)`，`bad` 是 `{文件名: 原因}`。
+
+    ⚠️ v70（E90）：**两种键名都要登记**。
+    这里原来只登记 `架构论证方案.md`（不带版本号），而 `compare()` 查的是
+    `架构论证方案_v70.md`（带版本号，因为 `want = f"{stem}_v{ver}.{ext}"`）。
+    两个函数对「文件名」的理解相反，于是**无论下载时存成哪种名字都必有一边对不上**：
+    存不带版本号 → `compare` 说「缺 …_v70.md（下载丢了）」；
+    存带版本号   → `load_bodies` 压根不读它，`compare` 还是说缺。
+
+    这个 bug 的恶劣之处是**报错方向完全错**：它说「下载丢了」，
+    于是人去重下三遍、换三种命名，文件一直在那儿。
+    与 E88「InvalidAccessKeyId 读起来像密钥过期」同一形状 ——
+    **错误信息的方向比错误信息本身重要**。
+    修法：文件按任一名字存在都读进来，两个键名都放进 `bodies`；
+    带版本号的名字用本地 VERSION 现算，不写死。
     """
     root = pathlib.Path(body_dir or BODY_DIR)
+    try:
+        ver = int((BASE / "VERSION").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        ver = None
     bodies, bad = {}, {}
+    # v71（E91）：真实读进来的**文件路径**（去重后才是「几份」）。
+    # 单独记账，因为 `bodies` 的键数 ≠ 文件数：E90 之后一份文件登两个键。
+    # 不并进返回值 —— `(bodies, bad)` 的二元约定被十几条测试钉着。
+    _BODY_PATHS.clear()
     for name in (f"{d}.{e}" for d in DOCS for e in EXTS):
-        p = root / name
-        if not p.exists():
+        stem, ext = name.rsplit(".", 1)
+        # 带版本号的名字优先（网盘对象就叫这个），退而认不带版本号的
+        cand = [f"{stem}_v{ver}.{ext}", name] if ver is not None else [name]
+        p = next((root / c for c in cand if (root / c).exists()), None)
+        if p is None:
             continue
         try:
-            bodies[name] = p.read_text(encoding="utf-8")
+            text = p.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
-            bad[name] = f"下载的网盘原文读不出来（{type(exc).__name__}）：{exc}"
+            for c in cand:
+                bad[c] = f"下载的网盘原文读不出来（{type(exc).__name__}）：{exc}"
+            continue
+        for c in cand:
+            bodies[c] = text
+        _BODY_PATHS.append(p)
     return bodies, bad
 
 
@@ -331,7 +366,17 @@ def main() -> int:
 
     bodies, bad = ({}, {}) if bodies_dir is None else load_bodies(bodies_dir)
     if bodies_dir is not None and (bodies or bad):
-        print(f"以正文为准：读到 {len(bodies)} 份下载原文（{bodies_dir}）")
+        # ⚠️ v71（E91）：**报「读到的文件数」，不能报 `len(bodies)`**。
+        #    `bodies` 是按文件名登记的字典，E90 之后同一个文件会登两个键
+        #    （带版本号 / 不带版本号），一份算两份 —— 磁盘上明明 4 个文件，
+        #    这里印「读到 8 份」。数字翻倍本身无害，**害在这句话的作用**：
+        #    它是核对报告里唯一一句「我到底拿到了多少证据」，
+        #    读到 8 份会让人以为网盘上有 8 个对象、或有 4 份没被比到。
+        #    与 E88/E90 同一形状：结论没错，报出来的数错了，方向就把人带偏。
+        #    判据用「有几个不同文件真的读进来了」——按真实路径去重再数。
+        _distinct = len({p.resolve() for p in _BODY_PATHS})
+        print(f"以正文为准：读到 {_distinct} 份下载原文（{bodies_dir}；"
+              f"登记 {len(bodies)} 个文件名键）")
     elif bodies_dir is None:
         print("⚠️ 未读下载原文：本次只按 dir_list 的 size 核对（较弱）")
 

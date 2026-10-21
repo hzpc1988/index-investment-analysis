@@ -65,6 +65,10 @@ _TEST_NAMES = [
     "test_declared_body_but_missing_is_not_a_pass",
     "test_undownloadable_body_is_not_a_pass",
     "test_newer_md_body_does_not_excuse_old_html",
+    "test_body_naming_agrees_between_loader_and_compare",
+    "test_body_loader_accepts_both_names",
+    "test_missing_body_still_blames_the_download",
+    "test_body_count_is_files_not_keys",
 ]
 
 
@@ -305,6 +309,159 @@ def test_newer_md_body_does_not_excuse_old_html():
     verdicts = {r[0]: (r[4], r[1]) for r in rows}
     assert verdicts["a.md"][0]
     assert not verdicts["a.html"][0]
+
+
+def test_body_naming_agrees_between_loader_and_compare():
+    """`load_bodies()` 给的名字，必须是 `compare()` 会查的名字（v70 / E90）。
+
+    真事故：v70 发布时四份 PUT 全 200、四份 confirm 全拿到 file_id、
+    `dir_list` 尺寸四份全对，但核对四份全红：
+
+        缺 /tmp/_tdrive_bodies/架构论证方案_v70.md（下载丢了），无法以正文为准
+
+    于是我把四份原文重下了三遍、换了三种命名（带 `_v70` / 不带 / 两种都留），
+    **每一次都是同一句话**。真相是：`load_bodies()` 只登记不带版本号的键
+    （`架构论证方案.md`），而 `compare()` 用 `want = f"{stem}_v{ver}.{ext}"` 查
+    带版本号的键（`架构论证方案_v70.md`）。两边对文件名的理解相反，
+    **无论存成哪种名字都必有一边对不上**。
+
+    所以这条测试不测「读得到文件」，测的是**两个函数的命名约定一致**：
+    往目录里放一份文件，`load_bodies` 交出来的键里必须有 `compare` 要查的那个。
+
+    ⚠️ 版本号**从 VERSION 现读，不许写成常量**。第一版写的是 `ver = 70`，
+    于是 v71 一升版这两条测试就红：被测代码按当前 VERSION 算键名（`_v71`），
+    测试却坚持找 `_v70`。这正是 E90 那个 bug 的微缩版——
+    **名字对不上，读的人以为文件丢了，其实只是版本号不同**。
+    """
+    import verify_remote as vr
+
+    # 与 load_bodies() 同一个来源，不写死
+    ver = int((pathlib.Path(vr.BASE) / "VERSION").read_text(encoding="utf-8").strip())
+    tmp = pathlib.Path(_tmpdir())
+    # 只放一份文件、叫网盘对象的名字，另一个名字**故意不放**
+    (tmp / f"架构论证方案_v{ver}.md").write_text("正文", encoding="utf-8")
+
+    bodies, bad = vr.load_bodies(str(tmp))
+    assert not bad, f"不该有读不出来的：{bad}"
+    want = f"架构论证方案_v{ver}.md"          # compare() 实际会查的名字
+    assert want in bodies, (
+        f"load_bodies 没交出 compare 要查的键 {want!r}；"
+        f"实际交出 {sorted(bodies)} —— 两边命名约定不一致（E90）")
+
+    # 反向：只放不带版本号的文件，compare 也得能查到
+    tmp2 = pathlib.Path(_tmpdir())
+    (tmp2 / "架构论证方案.md").write_text("正文", encoding="utf-8")
+    bodies2, _ = vr.load_bodies(str(tmp2))
+    assert want in bodies2, (
+        f"只有不带版本号的文件时，也应能对上 {want!r}；实际 {sorted(bodies2)}")
+
+
+def test_body_loader_accepts_both_names():
+    """带版本号与不带版本号两种命名都要认 —— 网盘两种都出现过（v63 起）。
+
+    v63 用的是 overwrite（主文件升级、不留后缀），v70 用的是新建 `_v70` 对象。
+    核对器的判据比现实窄，就会把成功说成失败（与 E67 同一形状）。
+
+    注：两个键指向**同一份读进来的正文**（优先带版本号的文件，退而认不带），
+    所以这里只断言「两个键都在、且都不为空」，不断言两者内容不同 ——
+    断言内容不同等于把实现细节（读哪一份）钉进测试，而这一条要守的是**名字**。
+    """
+    import verify_remote as vr
+
+    # 同样从 VERSION 现读 —— 写死版本号就是把这台的版本当成永久事实
+    ver = int((pathlib.Path(vr.BASE) / "VERSION").read_text(encoding="utf-8").strip())
+    tmp = pathlib.Path(_tmpdir())
+    (tmp / f"论证过程记录_v{ver}.md").write_text("A", encoding="utf-8")
+    (tmp / "论证过程记录.md").write_text("B", encoding="utf-8")
+    bodies, bad = vr.load_bodies(str(tmp))
+    assert not bad, f"不该有读不出来的：{bad}"
+    for key in (f"论证过程记录_v{ver}.md", "论证过程记录.md"):
+        assert key in bodies, f"两种命名都要登记，缺 {key!r}：{sorted(bodies)}"
+        assert bodies[key].strip(), f"{key!r} 读成了空"
+
+
+def test_missing_body_still_blames_the_download():
+    """真的一份都没放时，仍要明说「下载丢了」并不放行 —— 修 E90 不许把洞堵成静默。
+
+    这是 E83 的底线：宁可留一个看得见的洞，也不要一个看起来没事的洞。
+    `compare()` 在 `bodies` 非空却缺这一份时，必须判失败。
+    """
+    import verify_remote as vr
+    import tempfile
+
+    empty = pathlib.Path(tempfile.mkdtemp(prefix="vr_empty_"))
+    bodies, bad = vr.load_bodies(str(empty))
+    assert bodies == {} and bad == {}, "空目录应读出空集，不是报错"
+
+    ok, rows = vr.compare({"a_v70.md": 10}, {"a.md": 10}, 70,
+                          bodies={"other_v70.md": "x"}, base=_tmpdir())
+    assert not ok, "声明下载过原文却缺这一份，不许按尺寸放行（E83）"
+    assert "下载丢了" in rows[0][1], f"要说清是下载丢了：{rows[0][1]}"
+
+
+def test_body_count_is_files_not_keys():
+    """核对报告里「读到几份」必须是**文件数**，不是 `bodies` 的键数（E91）。
+
+    E90 修好后，一份文件在 `bodies` 里登两个键（带版本号 / 不带）。
+    于是 `len(bodies)` 把 4 份说成 8 份 —— 数字翻倍本身无害，
+    害在这句话是报告里唯一一句「我到底拿到了多少证据」：
+    读到 8 份会让人以为网盘上多出 4 个对象、或有 4 份没被比到。
+
+    **这条测的是「两个数必须对得上」，不是「打印的字符串长什么样」**：
+    断言写死文案，下次改措辞就红，人就会去改测试而不是查 bug。
+    这里直接拿 `verify_remote` 实际跑一遍核对，从报告里把数字揪出来，
+    再跟磁盘上的文件数比。
+    """
+    import verify_remote as vr
+    import tempfile
+
+    ver = int((pathlib.Path(vr.BASE) / "VERSION").read_text(encoding="utf-8").strip())
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="vr_cnt_"))
+    n_files = 0
+    for d in vr.DOCS:
+        for e in vr.EXTS:
+            (tmp / f"{d}_v{ver}.{e}").write_text("正文", encoding="utf-8")
+            n_files += 1
+
+    bodies, bad = vr.load_bodies(str(tmp))
+    assert not bad, f"不该有读不出来的：{bad}"
+    # 前提：E90 之后键数确实是文件数的两倍（否则这条测试就失去意义了）
+    assert len(bodies) == 2 * n_files, (
+        f"前提不成立：{n_files} 份文件应登 {2*n_files} 个键，实际 {len(bodies)}；"
+        "若 E90 的修法变了，这条测试要跟着改")
+    assert len(set(vr._BODY_PATHS)) == n_files, (
+        f"真实路径去重后应是 {n_files} 份，实际 {len(set(vr._BODY_PATHS))}")
+
+    # 真跑一次核对，把报告里那句「读到 N 份」的 N 揪出来比对
+    import io
+    import contextlib
+    import re
+    listing = {
+        "dir_id": vr.DEFAULT_DIR_ID,
+        "entries": [{"name": f"{d}_v{ver}", "ext": e, "size": "6",
+                     "file_id": f"id{i}", "parent_id": vr.DEFAULT_DIR_ID}
+                    for i, (d, e) in enumerate((d, e) for d in vr.DOCS for e in vr.EXTS)],
+        "next_cursor": "",
+        "total_num": len(vr.DOCS) * len(vr.EXTS),
+    }
+    lp = pathlib.Path(tmp) / "_listing.json"
+    import json
+    lp.write_text(json.dumps(listing, ensure_ascii=False), encoding="utf-8")
+
+    buf = io.StringIO()
+    _old_argv = sys.argv
+    sys.argv = ["verify_remote.py", "--listing", str(lp), "--bodies", str(tmp)]
+    try:
+        with contextlib.redirect_stdout(buf):
+            vr.main()
+    finally:
+        sys.argv = _old_argv
+    out = buf.getvalue()
+    m = re.search(r"读到\s*(\d+)\s*份", out)
+    assert m, f"报告里找不到「读到 N 份」这句话：\n{out}"
+    assert int(m.group(1)) == n_files, (
+        f"报告说读到 {m.group(1)} 份，磁盘上只有 {n_files} 份 —— "
+        f"数的是 bodies 的键数不是文件数（E91）：\n{out}")
 
 
 # ---------------------------------------------------------------- 统一入口

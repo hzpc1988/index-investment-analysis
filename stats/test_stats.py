@@ -2052,7 +2052,9 @@ def test_sync_version_is_idempotent_and_does_not_blame_the_regex():
     import release
 
     # ③ 先单独验正则：真实尾注是 `*版本 **65**（…）*`，星号-空格-星号
-    pat = r"(\*版本\s*\*{0,2}\s*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)"
+    #    ⚠️ v69（E89）：开头那个 `\*` **必须在第 1 组里**。写在组外而回写只拼
+    #    `g1+g2+g3`，星号就被吃掉，且不报错——这条测试必须连「重建后长什么样」一起钉住。
+    pat = r"(?<!\*)(\*版本\s*\*{0,2}\s*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)"
     for line in (
         "*版本 **65**（2026-10-19）。所有口径*",
         "*版本 65**（2026-10-19）。所有口径*",
@@ -2060,6 +2062,18 @@ def test_sync_version_is_idempotent_and_does_not_blame_the_regex():
     ):
         m = re.search(pat, line)
         assert m and m.group(2) == "65", f"尾注正则吃不下的写法：{line!r}"
+        # 按 release.py 的回写方式重建，结果必须与原文同版本号时逐字节相同
+        rebuilt = f"{m.group(1)}65{m.group(3)}"
+        assert line.startswith(rebuilt), (
+            f"回写丢了字符：{line!r} → {rebuilt!r}（开头那个 `*` 是不是落在组外了？）")
+
+    # ④ E89：尾注正则**不许匹配首版本行** `**版本 65**（…）`
+    #    事故现场：`\*{0,2}` 让它从第 3 行第二个 `*` 起匹配成功，
+    #    于是 `count=1` 打在首行上，尾注版本永远不动；
+    #    而 `sync_version()` 仍报「同步成功」，直到 sync.py 报「尾注 v69 与正文 v70 不符」。
+    for head in ("**版本 65**（2026-10-19）", "**版本 65**（2026-10-19）\n"):
+        assert not re.search(pat, head, flags=re.M), (
+            f"尾注正则不该匹配首版本行：{head!r} —— 这就是 E89 的抢行 bug")
 
     # ① 幂等：把当前版本号再同步一次，必须成功且不改内容
     cur = release.read_ver()
