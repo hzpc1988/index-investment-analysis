@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import sys
 
 BASE = pathlib.Path(__file__).resolve().parent
@@ -86,7 +87,40 @@ def _missing(obj: dict) -> list[str]:
     return [k for k in need if k not in obj]
 
 
-def write_ticket(doc: str, ext: str, payload: dict) -> pathlib.Path:
+#: 签名必须原样带上的头。名单是**签名自己声明的**，不能靠人工记。
+#: `x-cos-security-token` 特例：它**不在** q-header-list 里（不参与签名），
+#: 但临时密钥必须带 —— 少它就是 403 InvalidAccessKeyId，
+#: 而且报文写着 "Access Key Id does not exist"，读起来像 AK 填错，
+#: 极易误导人到「AK 是不是过期了」上去查半天。E88。
+ST_TAG = "x-cos-security-token"
+
+
+def heal_headers(payload: dict, raw_line: str = "") -> dict:
+    """把一份 file_upload 返回的头补全，缺 x-cos-security-token 就明确报错。
+
+    v68 新增，起因 E88：一次性把四份 json 用 heredoc 喂给 `--batch`，
+    命令行里四个 `"x-cos-security-token":"MRZRUHs7...GdSU6gKW0QIBBfDvXGz63a..."`
+    只保留了公共前缀，尾部全被截断。四份票据**都**缺这个头，
+    PUT 一律 403 InvalidAccessKeyId。症状与「密钥过期」完全一样。
+    """
+    headers = dict(payload.get("headers") or {})
+    have = {k.lower() for k in headers}
+    if ST_TAG in have:
+        return headers
+    # 从原始返回行里再捞一次：有时是上游 JSON 已丢，但原文还在
+    m = re.search(r'"x-cos-security-token"\s*:\s*"([^"]+)"', raw_line or "")
+    if m:
+        headers[ST_TAG] = m.group(1)
+        print(f"  ⚠️  {ST_TAG} 未随 JSON 到达，已从原文补回（{len(m.group(1))} 字符）")
+        return headers
+    raise SystemExit(
+        "❌ 返回里没有 x-cos-security-token——PUT 必 403 InvalidAccessKeyId。\n"
+        "   这不是密钥过期，是**这个头丢了**。查两点：\n"
+        "   ① 你是不是手抄/heredoc 粘贴时把它截断了（v68 就是这么丢的）；\n"
+        "   ② 签名原样落盘最好直接从工具返回体 `json.dump`，不要过人手。")
+
+
+def write_ticket(doc: str, ext: str, payload: dict, raw_line: str = "") -> pathlib.Path:
     """把一份 file_upload 返回落成 sync.py 能吃的票据。"""
     local = BASE / DOCS[doc][ext]
     if not local.is_file():
@@ -94,6 +128,8 @@ def write_ticket(doc: str, ext: str, payload: dict) -> pathlib.Path:
     miss = _missing(payload)
     if miss:
         raise SystemExit(f"❌ {doc}.{ext} 的返回缺字段 {miss}，不能生成票据")
+    payload = dict(payload)
+    payload["headers"] = heal_headers(payload, raw_line)
 
     ver = (BASE / "VERSION").read_text(encoding="utf-8").strip()
     size = local.stat().st_size
@@ -127,7 +163,7 @@ def main(argv: list[str]) -> int:
                 f"❌ --batch 需要 {len(order)} 行（每行一份 file_upload 返回），"
                 f"实际 {len(lines)} 行。顺序：{order}")
         for (doc, ext), line in zip(order, lines):
-            write_ticket(doc, ext, _extract(line))
+            write_ticket(doc, ext, _extract(line), raw_line=line)
         print("四份票据就绪。下一步：python3 sync.py --already-uploaded 之后核对。")
         return 0
 
@@ -137,7 +173,8 @@ def main(argv: list[str]) -> int:
     doc, ext = argv[1], argv[2]
     if doc not in DOCS or ext not in ("md", "html"):
         raise SystemExit(f"❌ 不认识的文档/扩展名：{doc} / {ext}")
-    write_ticket(doc, ext, _extract(sys.stdin.read()))
+    raw = sys.stdin.read()
+    write_ticket(doc, ext, _extract(raw), raw_line=raw)
     return 0
 
 

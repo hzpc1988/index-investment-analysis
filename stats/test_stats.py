@@ -915,6 +915,9 @@ _TEST_NAMES = [
     "test_restore_not_permanently_disabled_after_first_try",
     "test_keystore_load_from_bundle_one_step",
     "test_keystore_load_from_bundle_rejects_non_json",
+    "test_ticket_refuses_missing_security_token",
+    "test_ticket_heals_security_token_from_raw_line",
+    "test_ticket_keeps_security_token_verbatim",
 ]
 
 
@@ -2600,6 +2603,52 @@ def test_keystore_load_from_bundle_rejects_non_json():
     ok, msg = KS.load_from_bundle(bad)
     assert not ok
     assert "不是合法 JSON" in msg
+
+
+def test_ticket_refuses_missing_security_token():
+    """缺 x-cos-security-token 必须在**签票阶段**就炸，而不是等到 PUT 报 403（E88）。
+
+    为什么值一条测试：这个头的缺失会让 COS 返回
+    `InvalidAccessKeyId / The Access Key Id you provided does not exist`，
+    报文读起来像「AK 过期」或「桶配错了」，于是人会去查密钥有效期——
+    而真相是头丢了。错误信息朝错方向指，比没有错误信息更贵。
+    """
+    import mk_ticket
+    payload = {"domain": "d", "path": "/p", "confirm_key": "k", "task_id": "t",
+               "headers": {"Authorization": "q-ak=x&q-header-list=host",
+                           "Content-Type": "text/markdown"}}
+    try:
+        mk_ticket.heal_headers(payload)
+    except SystemExit as e:
+        assert "x-cos-security-token" in str(e)
+    else:
+        raise AssertionError("缺 security-token 竟然放行了")
+
+
+def test_ticket_heals_security_token_from_raw_line():
+    """原样返回行里还留着那个头时，应当补回来而不是报错。
+
+    这正是 v68 的修复路径：heredoc 抄写截断了值，但原始返回行还在，
+    于是一致性可以从原文恢复，不必重新申请票据。
+    """
+    import mk_ticket
+    raw = '{"headers":{"Authorization":"q-ak=x"},"x-cos-security-token":"TOK123"}'
+    payload = {"domain": "d", "path": "/p", "confirm_key": "k", "task_id": "t",
+               "headers": {"Authorization": "q-ak=x"}}
+    h = mk_ticket.heal_headers(payload, raw_line=raw)
+    assert h[mk_ticket.ST_TAG] == "TOK123"
+    assert h["Authorization"] == "q-ak=x", "原有头不能被改动"
+
+
+def test_ticket_keeps_security_token_verbatim():
+    """已经在的头必须**逐字符**保留——这个值一旦被改写就是 403。"""
+    import mk_ticket
+    tok = "MRZR" + "a" * 200 + "尾部"
+    payload = {"domain": "d", "path": "/p", "confirm_key": "k", "task_id": "t",
+               "headers": {"Authorization": "q-ak=x", mk_ticket.ST_TAG: tok}}
+    h = mk_ticket.heal_headers(payload)
+    assert h[mk_ticket.ST_TAG] == tok
+    assert len(h[mk_ticket.ST_TAG]) == len(tok)
 
 
 

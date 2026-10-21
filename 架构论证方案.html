@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v67</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v69</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -91,7 +91,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 67</strong>（2026-10-21）</p>
+<p><strong>版本 69</strong>（2026-10-21）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -318,6 +318,10 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 <tr>
 <td><strong>"网盘泄漏 = token 泄漏"</strong></td>
 <td>⚠️ <strong>部分真</strong>：密文用标准库实现的自包含 AEAD（SIV + HMAC-SHA256 计数器流），改一个字节即整体拒绝。<strong>但该实现未经第三方审计</strong>，属「防随手翻看 + 防泄漏后直接可用」，不是「防有算力的定向攻击」。最坏后果仍是安全专家给的结论：日配额被吃光 + 需重置 token</td>
+</tr>
+<tr>
+<td><strong>"换终端之后我该敲什么"</strong></td>
+<td>✅ <strong>就一句</strong>（v68）：<code>./setup.sh</code>。预检发现池空会自己 <code>keystore --load</code>；只有自动恢复失败时，才需要人「下载 <code>lixinger_bundle.json</code>（file_id <code>QkKDSwizCABb</code>）→ <code>python3 keystore.py --load-bundle</code>」。完整说明见仓库根 <code>TOKEN-恢复指引.md</code></td>
 </tr>
 <tr>
 <td><strong>"凭据只有一个来源"</strong></td>
@@ -3160,10 +3164,16 @@ v59 改成：</p>
 <td><code>preflight._RESTORE_TRIED</code> 本意是「一次运行内只尝试恢复一次」，实现成了 <code>if _RESTORE_TRIED: return None</code> 且一置位不复位。同一进程里连跑两次预检，第二次本机又被清空了却不恢复，于是输出「第一次 ✅ 已恢复、第二次 ⚠️ 未配置」——<strong>人不知道该信哪一行</strong>，比完全不恢复更糟。修法：只在池子非空时跳过；池子空了就再试（幂等，代价一次解密）。<strong>教训：节流标记要能区分「这次试过了」和「以后都算了吧」</strong></td>
 <td>2026-10-21 实测</td>
 </tr>
+<tr>
+<td><strong>E88</strong></td>
+<td><strong>上传凭证里有一个「不属于签名」的头，少了就伪装成密钥过期</strong></td>
+<td>COS 临时密钥的 PUT 需要五个头，其中 <code>x-cos-security-token</code> <strong>不在</strong> <code>q-header-list</code> 里（它不参与签名），所以「按签名声明的头逐个发」这个看起来完备的做法恰好会漏掉它。漏掉的后果是 <code>403 InvalidAccessKeyId / The Access Key Id you provided does not exist</code>——报文把人指向「AK 过期了/桶配错了」，真相是<strong>一个头都没发</strong>。这次就是这么栽的：四份票据用 heredoc 手抄，四个 <code>"x-cos-security-token":"MRZRUHs7…GdSU6gKW0QIBBfDvXGz63a…"</code> 只留下了公共前缀，尾部全断，四份 PUT 全 403，而我一开始真的先去核了密钥有效期。修法分两层：①<code>mk_ticket.heal_headers()</code> 在<strong>签票阶段</strong>校验这个头，缺了就从原始返回行里捞回来，捞不到就当场报错并写明「这不是密钥过期，是头丢了」；②凭证<strong>不要过人手</strong>——工具返回体直接落盘，<code>--batch</code> 的 heredoc 抄写是错的用法。三条回归测试锁死（缺则炸 / 能从原文补 / 已有的逐字符不变）</td>
+<td>2026-10-21 实测</td>
+</tr>
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>67</em><em>（2026-10-21）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>69</em><em>（2026-10-21）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

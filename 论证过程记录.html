@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v67</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v69</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -192,13 +192,20 @@ li{margin:5px 0}
 <a class="lv3" href="#216">21.6 测试隔离：假失败会掩盖真失败</a>
 <a class="lv3" href="#217">21.7 关于「怎么限制我胡说八道」</a>
 <a class="lv3" href="#218">21.8 还差什么</a>
+<a class="lv2" href="#v69">二十二、v69：一个头丢了，伪装成密钥过期</a>
+<a class="lv3" href="#221">22.1 现场</a>
+<a class="lv3" href="#222">22.2 我第一反应查错了方向</a>
+<a class="lv3" href="#223">22.3 为什么它会丢，而且是「看起来没丢」地丢</a>
+<a class="lv3" href="#224">22.4 修法：把判据前移到签票阶段</a>
+<a class="lv3" href="#225">22.5 这次的收益不是「修好了」</a>
+<a class="lv3" href="#226">22.6 三条纪律</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 67</strong>（2026-10-21）</p>
+<strong>版本 69</strong>（2026-10-21）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -768,6 +775,18 @@ li{margin:5px 0}
 <td><strong>67</strong></td>
 <td>—</td>
 <td>v67 token 跨终端自恢复：新增 keystore.py（密文自包含主密钥，放项目网盘），preflight 池空时自动恢复；修 E84 rotate 换到死 token、E85/E86 信封魔数两处布局错、E87 恢复开关不可重入</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>68</strong></td>
+<td>—</td>
+<td>v68 把「换终端敲什么」写成一句：<code>./setup.sh</code>（预检池空自动恢复）；新增 TOKEN-恢复指引.md，把 bundle file_id 与降级路径写进文档</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>69</strong></td>
+<td>—</td>
+<td>v69 修 E88：上传凭证缺 <code>x-cos-security-token</code> 会伪装成「密钥过期」，mk_ticket 在签票阶段校验并可从头补回，三条回归测试锁死</td>
 <td></td>
 </tr>
 </tbody>
@@ -3889,6 +3908,104 @@ cmp -s → 逐字节相同
 </tr>
 </tbody>
 </table>
+<h2 id="v69">二十二、v69：一个头丢了，伪装成密钥过期</h2>
+<h3 id="221">22.1 现场</h3>
+<p>四份 v68 交付文档要上网盘。<code>sync.py</code> 拒绝上传，理由是：</p>
+<pre><code>✗ 架构论证方案.md：大小不符：本地 133069，票据 132738
+</code></pre>
+<p>这条是对的——票据是我在上一次（v68 刚改完尺寸变化前）签的。于是重新调
+<code>file_upload</code> 签四张，四个工具返回用 heredoc 一次性喂给 <code>mk_ticket.py --batch</code>。
+四份 PUT 全 403：</p>
+<pre><code class="language-xml">&lt;Code&gt;InvalidAccessKeyId&lt;/Code&gt;
+&lt;Message&gt;The Access Key Id you provided does not exist in our records&lt;/Message&gt;
+</code></pre>
+<h3 id="222">22.2 我第一反应查错了方向</h3>
+<p><code>InvalidAccessKeyId</code> 这个 Code 的字面意思就是「AK 不对」。我核了签名有效期
+（<code>q-sign-time</code> 09:49 → 11:49，当前 09:49，没过期），核了本地票据里
+<code>Authorization</code> 的长度（282 字符，正常），核了 domain。全都正常。</p>
+<p>真正的定位靠<strong>对照</strong>：把票据里的头<strong>逐个打印</strong>，发现 <code>headers</code> 里只有
+<code>Authorization / Cache-Control / Content-Type / x-cos-acl / x-cos-crc32c-flag / x-cos-storage-class</code>
+——<strong>六个头，没有 <code>x-cos-security-token</code></strong>。</p>
+<p>而工具返回体里明明有它，值长 1024 字符。</p>
+<h3 id="223">22.3 为什么它会丢，而且是「看起来没丢」地丢</h3>
+<p>heredoc 里我手写了四份 json，每份都有这么一段：</p>
+<pre><code>&quot;x-cos-security-token&quot;:&quot;MRZRUHs7HoGdSU6gKW0QIBBfDvXGz63a...&quot;
+</code></pre>
+<p>四份的<strong>前 36 个字符完全相同</strong>（那是同一批临时密钥的公共前缀），差异只在后半段。
+手抄时四份都被截在了同一位置——于是四份票据<strong>都缺这个头</strong>，且缺法一致，
+看起来像是「这批密钥本来就不带这个头」。</p>
+<p><code>sync.upload_one</code> 的注释写着「签名声明的头必须齐发」，它确实按
+<code>q-header-list=host;x-cos-acl;x-cos-storage-class</code> 逐个检查了——<strong>这个逻辑没错</strong>，
+只是 <code>x-cos-security-token</code> 天然不在 <code>q-header-list</code> 里（它不参与签名，
+是临时密钥的身份标识），所以那道检查看不见它。</p>
+<blockquote>
+<p><strong>判据完备性的假象</strong>：检查「签名声明了什么」不等于检查「服务端需要什么」。
+前者是自洽的，后者才是对的。</p>
+</blockquote>
+<h3 id="224">22.4 修法：把判据前移到签票阶段</h3>
+<p><code>mk_ticket.py</code> 新增 <code>heal_headers()</code>：</p>
+<ol>
+<li>头里已经有 → 原样返回，一个字符都不动</li>
+<li>没有 → 从<strong>原始返回行</strong>里正则捞一次（原文还在就能救）</li>
+<li>捞不到 → <code>SystemExit</code>，报错文案直接写明
+   「<strong>这不是密钥过期，是头丢了</strong>」，并给出两个自查点</li>
+</ol>
+<p>第 3 条的文案是刻意写死的。同一个错误，指向「密钥过期」要查半小时且查不出，
+指向「头丢了」三秒就修好。<strong>错误信息的方向比错误信息本身重要。</strong></p>
+<h3 id="225">22.5 这次的收益不是「修好了」</h3>
+<p>修好之后四份全部 HTTP 200，<code>file_upload_complete</code> 四份全部拿到 file_id：</p>
+<table>
+<thead>
+<tr>
+<th>文档</th>
+<th>file_id</th>
+<th>字节</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>架构论证方案.md</td>
+<td><code>QHVthfwftKPI</code></td>
+<td>133069</td>
+</tr>
+<tr>
+<td>架构论证方案.html</td>
+<td><code>QEQwjLaWEDvZ</code></td>
+<td>178640</td>
+</tr>
+<tr>
+<td>论证过程记录.md</td>
+<td><code>QbxGvtElTPPO</code></td>
+<td>158245</td>
+</tr>
+<tr>
+<td>论证过程记录.html</td>
+<td><code>QRYwHZezzJuA</code></td>
+<td>212029</td>
+</tr>
+</tbody>
+</table>
+<p>落库核对仍然没用 <code>dir_list</code> 的 <code>size</code>（E81 会说旧值），而是
+<code>file_download</code> 签临时下载 URL → <code>curl -o</code> → <code>sha256</code> 比对本地：</p>
+<pre><code>✓ 架构论证方案.md       133069 字节  sha256 472bc00d13129a05…
+✓ 架构论证方案.html     178640 字节  sha256 fad78ee76b395c1c…
+✓ 论证过程记录.md       158245 字节  sha256 de67fa75e5547007…
+✓ 论证过程记录.html     212029 字节  sha256 779f30c20825be2a…
+
+4/4 逐字节相同
+</code></pre>
+<p><strong>收益是第二遍就没再犯</strong>：修完之后我又签了三张票，其中一张（方案 html）
+再次因为手抄丢了那个头——<code>heal_headers()</code> 当场拦下并打印
+「❌ 返回里没有 x-cos-security-token——PUT 必 403」，没有走到 PUT。
+那次没有产生第二个 403，也没有第二次「去查密钥有效期」。</p>
+<h3 id="226">22.6 三条纪律</h3>
+<ol>
+<li><strong>凭证不过人手。</strong> 工具返回体直接落盘（<code>json.dump</code>），不要经过 heredoc、
+   不要经过复制粘贴、不要经过「我抄一下」。人手是丢字符的源头。</li>
+<li><strong>检查「服务端需要什么」，不是「签名声明了什么」。</strong> 自洽的判据可以全绿，
+   同时完全漏掉必填项。</li>
+<li><strong>报错要指出方向。</strong> 同一个 403，说「密钥过期」是误导，说「头丢了」是修复说明。</li>
+</ol>
 </div>
 </body>
 </html>

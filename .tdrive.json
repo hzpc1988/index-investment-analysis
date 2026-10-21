@@ -1,15 +1,24 @@
 {
-  "_说明": "网盘发布目标目录。只记**定位**，不记**授权**——真正的上传凭证是 file_upload 返回的临时签名（一次性、约 2 小时过期），任何人拿到这里的值也传不了文件。",
-  "dir_id": "QSJBnVwQCagz",
-  "parent_dir_id": "QndSqQzqvoly",
-  "_这是什么": "项目网盘「指数投资分析技能-架构方案」目录（位于项目根 QndSqQzqvoly 之下）。v59 由 dir_list 实测确认存在，当时有 98 个历史版本文件、最新为 v55。",
-  "verified_by": "dir_list(dir_id=QndSqQzqvoly) → entries 中找到 name='指数投资分析技能-架构方案' file_id=QSJBnVwQCagz",
-  "verified_at": "2026-10-20",
-  "_历史教训（不要删）": "v58 曾从历史 file_upload 返回的 COS path 反解 dir_id，得到 AAAAAAAquGxmrjhogQbJabcWy13adf4f09f5dae5a00065e2ff76142，传 dir_list 返回 11510 not exist fileID。原因：COS 的 path 里那段是**对象存储键**，不是网盘目录 ID。两者都是 AAAAAAA 开头的长串，像，但不是一回事。正确来源只有一个——从上层目录 dir_list 结果里的 file_id 取。",
-  "_为什么不干脆删掉这个文件": "留着它，是为了让下一个接手的人看到「这里曾经有人猜过、猜错了、猜错的方式是什么」。删掉之后，下一个人会重新猜一遍 AAAAAAA，然后重新撞一次 11510。",
-  "bundle_file_id": "QkKDSwizCABb",
-  "bundle_file_name": "lixinger_bundle.json",
-  "_bundle是什么": "理杏仁 token 秘密箱（v67）。**自包含**：密文里既有 token 池、也有主密钥段，所以换终端时不需要额外搬钥匙。恢复流程只有两步：① tdrive.file_download(file_id=QkKDSwizCABb) 把 json 存到本地；② 取 json 里的 box_b64，base64 解码后写到 /tmp/_tdrive_lixinger.enc，跑 python3 keystore.py --load。",
-  "_bundle尺寸变化史": "v67 第一版 396 字节（v:1，box_b64 + 独立 key_b64）；v67 修正版 530 字节（v:2，只有 box_b64，密钥段已并入密文）——**请以 file_id 对应的大小为准，不要按记录里的旧数字判断**。",
-  "_bundle修订_at": "2026-10-21"
+ "_说明": "网盘发布目标目录。只记**定位**，不记**授权**——真正的上传凭证是 file_upload 返回的临时签名（一次性、约 2 小时过期），任何人拿到这里的值也传不了文件。",
+ "dir_id": "QSJBnVwQCagz",
+ "parent_dir_id": "QndSqQzqvoly",
+ "_这是什么": "项目网盘「指数投资分析技能-架构方案」目录（位于项目根 QndSqQzqvoly 之下）。v59 由 dir_list 实测确认存在，当时有 98 个历史版本文件、最新为 v55。",
+ "verified_by": "dir_list(dir_id=QndSqQzqvoly) → entries 中找到 name='指数投资分析技能-架构方案' file_id=QSJBnVwQCagz",
+ "verified_at": "2026-10-20",
+ "_历史教训（不要删）": "v58 曾从历史 file_upload 返回的 COS path 反解 dir_id，得到 AAAAAAAquGxmrjhogQbJabcWy13adf4f09f5dae5a00065e2ff76142，传 dir_list 返回 11510 not exist fileID。原因：COS 的 path 里那段是**对象存储键**，不是网盘目录 ID。两者都是 AAAAAAA 开头的长串，像，但不是一回事。正确来源只有一个——从上层目录 dir_list 结果里的 file_id 取。",
+ "_为什么不干脆删掉这个文件": "留着它，是为了让下一个接手的人看到「这里曾经有人猜过、猜错了、猜错的方式是什么」。删掉之后，下一个人会重新猜一遍 AAAAAAA，然后重新撞一次 11510。",
+ "bundle_file_id": "QkKDSwizCABb",
+ "bundle_file_name": "lixinger_bundle.json",
+ "_bundle是什么": "理杏仁 token 秘密箱（v67）。**自包含**：密文里既有 token 池、也有主密钥段，所以换终端时不需要额外搬钥匙。恢复流程只有两步：① tdrive.file_download(file_id=QkKDSwizCABb) 把 json 存到本地；② 取 json 里的 box_b64，base64 解码后写到 /tmp/_tdrive_lixinger.enc，跑 python3 keystore.py --load。",
+ "_bundle尺寸变化史": "v67 第一版 396 字节（v:1，box_b64 + 独立 key_b64）；v67 修正版 530 字节（v:2，只有 box_b64，密钥段已并入密文）——**请以 file_id 对应的大小为准，不要按记录里的旧数字判断**。",
+ "_bundle修订_at": "2026-10-21",
+ "docs_v68_file_id": {
+  "_说明": "v68 四份交付文档在网盘的对象 ID。落库核对用 download+sha256（E81：dir_list 的 size 会滞后，不能当真相）。",
+  "架构论证方案.md": "QHVthfwftKPI",
+  "架构论证方案.html": "QEQwjLaWEDvZ",
+  "论证过程记录.md": "QbxGvtElTPPO",
+  "论证过程记录.html": "QRYwHZezzJuA"
+ },
+ "docs_v68_verified_at": "2026-10-21",
+ "docs_v68_verified_by": "file_download + sha256 逐字节比对，4/4 相同（133069 / 178640 / 158245 / 212029）"
 }
