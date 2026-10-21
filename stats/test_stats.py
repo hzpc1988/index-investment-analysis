@@ -963,6 +963,10 @@ def test_publish_never_reports_success_without_a_credential():
     #    与本机有没有装凭证无关。
     import tempfile as _tf
     env = {k: v for k, v in _os.environ.items() if k != "GITEE_TOKEN"}
+    # v64：凭证现在会自动从项目网盘拉，空 HOME 已经不等于「没有凭证」——
+    #      不关掉这个通道，测试会带着真凭证跑网络探测、超时、把发布链拦住。
+    #      **测试要的是一个能关掉的开关，不是一个碰巧为空的环境。**
+    env["INDEX_SKILL_NO_CRED_AUTOFETCH"] = "1"
     with _tf.TemporaryDirectory() as _empty_home:
         env["HOME"] = _empty_home
         r = _sp.run([_sys.executable, str(here / "publish.py"), "--check-only"],

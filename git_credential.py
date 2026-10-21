@@ -62,6 +62,15 @@ from urllib.parse import urlsplit
 BASE = pathlib.Path(__file__).resolve().parent
 CRED_FILE = pathlib.Path.home() / ".gitee_credential"
 
+#: 设成任意非空值就**禁止**本模块自动从网盘取凭证。
+#:
+#: 为什么需要这个开关：测试要构造「这台机器没有凭证」的场景，
+#: 而"没有凭证"和"有凭证但取不到"在外部是**看不出来的**——
+#: 只要网盘通道还通着，空 HOME 也会被自动填满。
+#: 依赖环境状态造场景的测试就是骰子；给它一个明确的闸门，场景才是构造出来的。
+NO_AUTO_FETCH = "NO_AUTO_FETCH"
+DISABLE_ENV = "INDEX_SKILL_NO_CRED_AUTOFETCH"
+
 #: 项目网盘上凭证文件的标识。
 #:
 #: 只记**定位**不记**授权**：这个 file_id 指向一个 72 字节的文本，
@@ -164,6 +173,11 @@ def install_from(user_token: str) -> bool:
     got = parse_credential(user_token)
     if not got:
         return False
+    # 家目录可能不存在（新沙箱 / 测试用临时 HOME）。pathlib 不会替你建父目录。
+    try:
+        CRED_FILE.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
     CRED_FILE.write_text(f"https://{got[0]}:{got[1]}@gitee.com\n", encoding="utf-8")
     try:
         CRED_FILE.chmod(0o600)
@@ -208,7 +222,11 @@ def main() -> int:
     if not args.install:
         print("  → 加 --install 从项目网盘取一份装上（跨终端/跨对话持久的那个来源）")
 
-    got = fetch_from_drive()
+    if os.environ.get(DISABLE_ENV, "").strip():
+        print(f"  {INFO} 已禁用自动取（{DISABLE_ENV} 非空）")
+        got = None
+    else:
+        got = fetch_from_drive()
     if got:
         install_from(f"https://{got[0]}:{got[1]}@gitee.com")
         print(f"  {OK} 已从项目网盘装上：{CRED_FILE}（用户名 {got[0]}，令牌 {mask(got[1])}）")
