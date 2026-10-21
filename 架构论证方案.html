@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v66</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v67</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -91,7 +91,7 @@ li{margin:5px 0}
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 66</strong>（2026-10-21）</p>
+<p><strong>版本 67</strong>（2026-10-21）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -309,7 +309,15 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 </tr>
 <tr>
 <td><strong>"任何终端都自动认得你那个 token"</strong></td>
-<td>❌ <strong>假</strong>：凭据是本地文件 <code>~/.lixinger_tokens</code>，不随仓库走、绝不进 Git。新机器<strong>必须手工粘一次</strong>（<code>setup.sh</code> 第 ③ 步会检查并给出那一行命令）。这是为安全刻意设的墙，不是没做</td>
+<td>✅ <strong>真</strong>（v67 起）：token 池经 <code>keystore.py</code> 加密后放项目网盘（<code>lixinger_bundle.json</code>，file_id <code>QkKDSwizCABb</code>），<strong>密文里连主密钥一起装着</strong>，所以新终端只需两步：下载那份 json → <code>python3 keystore.py --load</code>。<code>preflight.py</code> 发现池为空时会<strong>自己去恢复</strong>，不用人管。<strong>v66 及以前是假</strong>——凭据只是本地文件，新机器必须手工粘一次（§4.3 L11a）</td>
+</tr>
+<tr>
+<td><strong>"秘密箱丢了钥匙也能开"</strong></td>
+<td>⚠️ <strong>有条件真</strong>：引导密钥取值顺序 <code>IIA_BOOT_KEY</code> 环境变量 &gt; <code>~/.lixinger_boot</code> &gt; <strong>编译期公开常量</strong>。第三条是刻意的兜底，让「零环境变量、零家目录」也能恢复，代价是拿到本仓库源码 + 网盘文件的人能解开。<strong>要真保密就在新机器上设一次 <code>IIA_BOOT_KEY</code></strong>（§4.3 L11b）</td>
+</tr>
+<tr>
+<td><strong>"网盘泄漏 = token 泄漏"</strong></td>
+<td>⚠️ <strong>部分真</strong>：密文用标准库实现的自包含 AEAD（SIV + HMAC-SHA256 计数器流），改一个字节即整体拒绝。<strong>但该实现未经第三方审计</strong>，属「防随手翻看 + 防泄漏后直接可用」，不是「防有算力的定向攻击」。最坏后果仍是安全专家给的结论：日配额被吃光 + 需重置 token</td>
 </tr>
 <tr>
 <td><strong>"凭据只有一个来源"</strong></td>
@@ -356,7 +364,13 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 后者靠的是核对，不是靠相信返回值（§4.3 L6）。
 最后一句，也是 v52 最该被记住的：<strong>能保证的是"有第二颗就自动换"，不能保证的是"你替我建了第二颗"。</strong>
 这条不是缺陷，是<strong>前提</strong>——说清前提，比含糊承诺「永远有 token」有用得多（§4.3 L0）。
-v55 补最后一句：<strong>能保证的是"任何终端一条命令装好"，不能保证的是"你的 token 自己飞过去"。</strong>
+v55 补最后一句：<strong>能保证的是"任何终端一条命令装好"，不能保证的是"你的 token 自己飞过去"。</strong></p>
+<p><strong>v67 把最后这句推翻了。</strong> token 现在自己飞——<code>keystore.py</code> 把池子加密后放上网盘，
+密文自包含主密钥，新终端 <code>--load</code> 一句就回来，<code>preflight.py</code> 还会在池空时自己去恢复。
+用户原话是 <code>跨终端跨平台跨对话全自动上行下载最新版本，这是目的</code>——
+v52–v66 一直没做到，根因不在轮换算法，而在<strong>所有机制都假设本机已经有一颗 token</strong>。
+但代价必须写在旁边：<strong>钥匙跟着箱子走了</strong>，兜底的引导密钥是公开常量。
+要真保密，就在每台机器上设一次 <code>IIA_BOOT_KEY</code>（§4.3 L11a / L11b）。
 上一句是能力，这一句是边界，两句必须一起说——只提前者，就是 v54 那次「换个终端照样
 UnauthorizedError」还反问用户的由来（§4.3 L9）。
 v56 再补两句，都是<strong>删东西</strong>换来的：<strong>能保证的是"凭据只有一处可改"，不能保证的是"你改的
@@ -3122,10 +3136,34 @@ v59 改成：</p>
 <td>v65 让 <code>compare()</code> 支持 <code>bodies=</code>，但只把正文比对接到了 <code>md</code>；<code>html</code> 仍走尺寸判断，而尺寸在这台网盘上<strong>已知会滞后</strong>（E81）。于是同一次核对里，两份 md 印「✓ 以正文为准」、两份 html 印「✗ 尺寸不符」——<strong>真实状态是四份全部逐字节相同</strong>，报告却在说两张对两张错。更危险的是 <code>bodies</code> 缺项时的退化：调用方声明「我下载了原文」，某份却漏了，旧代码静默跳过、退回按 size 判断，报告照旧印「✓ 一致（仅尺寸）」——<strong>降级发生在没人看得见的地方</strong>。修法：①<code>load_bodies()</code> 四份全读，读不出来的（如签名过期拿到 544 字节 <code>&lt;Error&gt;</code>）记进 <code>bad</code> 并判失败；②<code>bodies</code> 改为<strong>覆盖</strong>语义：声明了就每份都得有，缺一份即失败，绝不退回尺寸；③<code>compare()</code> 加 <code>base</code> 参数以便用临时目录做测试，判据本身不动。上线实测四份全等：127163 / 171394 / 145563 / 194987，<code>dir_list</code> 的 size 至今仍停在旧值</td>
 <td>2026-10-21 实测</td>
 </tr>
+<tr>
+<td><strong>E84</strong></td>
+<td><strong><code>rotate()</code> 会换到一颗已知死亡的 token，然后来回乒乓</strong></td>
+<td>死亡名单的设计是「失效 token 排到候选列表<strong>末尾</strong>而不是丢掉」（为了让 <code>token_probe</code> 能复活误杀）。但 <code>rotate()</code> 写的是 <code>for t in c: if t != current: return t</code>——它只排除「当前那颗」，<strong>不排除名单里那些</strong>。池里 1 活 1 死时，<code>rotate</code> 返回了死的那颗，它 401 后再被标死，又切回去，直到 <code>MAX_TOKEN_ROTATIONS</code> 耗尽。用户看到的是日志一直印「已换到 XXX…」，请求仍然 401。修法：<code>fresh = [t for t in c if t != current and fingerprint(t) not in dead]</code>，并在无可用时区分「都在名单里」与「池子只有一颗」两种原因分别报错——<strong>这两种原因该给的建议完全不同</strong></td>
+<td>2026-10-21 实测</td>
+</tr>
+<tr>
+<td><strong>E85</strong></td>
+<td><strong>把魔数写死在函数体里，导致第二段密文永远解不开</strong></td>
+<td>秘密箱 v67 的信封有两段密文（主密钥段用 <code>KMAGIC</code>、池段用 <code>MAGIC</code>），而 <code>open_sealed(blob, key)</code> 的签名里没有 magic，函数体第一行就写死了 <code>if not blob.startswith(MAGIC)</code>。于是解主密钥段<strong>永远</strong>报「魔数不符」——<strong>箱子存得出来、打不开</strong>。修法：<code>seal</code>/<code>open_sealed</code> 都加 <code>magic</code> 参数。<strong>教训：一个函数要处理两种格式，判据就不能焊死在函数里</strong></td>
+<td>2026-10-21 实测</td>
+</tr>
+<tr>
+<td><strong>E86</strong></td>
+<td><strong>同进程内往返正常、落盘再读就打不开</strong></td>
+<td><code>seal(..., magic=KMAGIC)</code> 的返回值<strong>已经自带</strong> <code>KMAGIC</code>，而 <code>pack()</code> 里又写了一遍 <code>KMAGIC + seal(...)</code>。多出的 4 字节让解密端剥壳后拿到 <code>KKX1iv…</code>，HMAC tag 必然校验失败。这个症状极具迷惑性：<strong>同一进程内 seal/open 往返完全正常</strong>（传的 magic 和写进去的一致，多那 4 字节被当成内容一起验了），只有「写出去→重新读回来→按协议解」才暴露。诊断也走了弯路（先怀疑密钥来源、再怀疑 HMAC），最后靠<strong>量长度</strong>定位：<code>head</code> 88 字节，按协议应为 84（4+16+32+32）。<strong>长度对不上就是布局错，量一下比读代码快</strong></td>
+<td>2026-10-21 实测</td>
+</tr>
+<tr>
+<td><strong>E87</strong></td>
+<td><strong>「只试一次」写成「永远别再试」，输出自相矛盾</strong></td>
+<td><code>preflight._RESTORE_TRIED</code> 本意是「一次运行内只尝试恢复一次」，实现成了 <code>if _RESTORE_TRIED: return None</code> 且一置位不复位。同一进程里连跑两次预检，第二次本机又被清空了却不恢复，于是输出「第一次 ✅ 已恢复、第二次 ⚠️ 未配置」——<strong>人不知道该信哪一行</strong>，比完全不恢复更糟。修法：只在池子非空时跳过；池子空了就再试（幂等，代价一次解密）。<strong>教训：节流标记要能区分「这次试过了」和「以后都算了吧」</strong></td>
+<td>2026-10-21 实测</td>
+</tr>
 </tbody>
 </table>
 <hr />
-<p><em>版本 </em><em>66</em><em>（2026-10-21）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>67</em><em>（2026-10-21）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

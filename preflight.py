@@ -41,6 +41,20 @@ def add(item: str, status: str, detail: str) -> None:
     ROWS.append((item, status, detail))
 
 
+def replace(item: str, status: str, detail: str) -> None:
+    """v67：就地改写某一项，不新增行。
+
+    为什么要这个：自动恢复成功后，E1 本该只留一行「已恢复」，
+    但代码接着往下走会再 add 一行「已配置 —— --no-network 跳过校验」，
+    同一个检查项出现两次、状态还互相矛盾。用户看到的是「到底好了没有」。
+    """
+    for i, (it, _s, _d) in enumerate(ROWS):
+        if it == item:
+            ROWS[i] = (item, status, detail)
+            return
+    ROWS.append((item, status, detail))
+
+
 def run(cmd, cwd=BASE, timeout=120):
     try:
         r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
@@ -163,6 +177,45 @@ def check_selfcheck():
 
 
 # ---------- E ----------
+#: v67：自动恢复的节流标记。预检在一次运行里可能被调多次，
+#: 但真正去碰网盘/解密只该发生一次。
+#:
+#: ⚠️ 只记「这次尝试过」，**不记「以后都别再试」**。
+#: 早先它一旦置位就永久生效，于是同一个进程里连跑两次预检时，
+#: 第二次明明本机又被清空了却不恢复——表现为「第一次说恢复了、第二次说未配置」。
+#: 那种自相矛盾比不恢复更糟：用户不知道该信哪一行。
+_RESTORE_TRIED = False
+
+
+def try_restore_tokens() -> str | None:
+    """池子为空时，尝试从秘密箱自动恢复。返回一句人话（恢复了就带上颗数），失败返回 None。
+
+    为什么这件事必须放在 preflight 里，而不是留给用户：
+
+    用户原话：`跨终端跨平台跨对话全自动上行下载最新版本，这是目的`
+    以及    `你看看跨对话，又让我给token，这就是你说的全自动？？？`
+
+    v52–v66 的机制全部假设「这台机器上已经有一颗 token」。换沙箱 → 家目录清空 →
+    预检报 ⚠️ → 人再去粘一次。**自动恢复这一步不做，前面所有轮换逻辑都白搭。**
+
+    它**只**在池子为空时动手，因为非空时覆盖可能把一颗活 token 换成旧的。
+    每次池子空了都允许再试一次——幂等，代价只是一次文件解密。
+    """
+    global _RESTORE_TRIED
+    try:
+        import keystore
+        import token_pool
+    except Exception:                            # noqa: BLE001
+        return None
+    if token_pool.candidates():
+        return None
+    _RESTORE_TRIED = True
+    ok, msg = keystore.load()
+    if ok:
+        return msg.splitlines()[0]
+    return None
+
+
 def check_token():
     """D3 教训：**「有 token 文件」≠「token 能用」**。
 
@@ -175,15 +228,32 @@ def check_token():
     import config as _cfg
 
     st = _cfg.token_status()
+    restored = None
     if not st["configured"]:
-        add("E1 理杏仁 token", "⚠️",
-            "未配置 —— 只能跑 --offline / --synthetic，不能取真实数据"
-            f"（python3 token_probe.py 看具体该做什么；"
-            f"或 export {_cfg.TOKEN_ENV}=…）")
-        return
+        # v67：先自救，再报告。顺序不能反——先报告就变成「让用户去处理」。
+        restored = try_restore_tokens()
+        if restored:
+            st = _cfg.token_status()
+        else:
+            add("E1 理杏仁 token", "⚠️",
+                "未配置 —— 只能跑 --offline / --synthetic，不能取真实数据"
+                f"（python3 token_probe.py 看具体该做什么；"
+                f"或 export {_cfg.TOKEN_ENV}=…）")
+            add("E1 自带恢复", " ",
+                "秘密箱也没恢复成功。先 python3 keystore.py --status 看缺哪一步；"
+                "若只是本机没有落地文件，让会话按 .tdrive.json 的 bundle_file_id 下载一次即可。")
+            return
+
+    # 恢复过就把结果标在这里；后续分支用 replace 改写同一行，不再新增。
+    ok_item = "E1 理杏仁 token"
 
     if NO_NETWORK:
-        add("E1 理杏仁 token", "⚠️", f"已配置（来源 {st['source']}），--no-network 跳过真实校验")
+        if restored:
+            replace(ok_item, "✅",
+                    f"本机原本为空，已从网盘秘密箱自动恢复（{st['source']}）；"
+                    "--no-network 未做真实请求")
+        else:
+            add(ok_item, "⚠️", f"已配置（来源 {st['source']}），--no-network 跳过真实校验")
         return
 
     try:
@@ -191,15 +261,17 @@ def check_token():
         ds = data_source.DataSource()
         ok, msg = ds.health()
     except Exception as e:                       # noqa: BLE001
-        add("E1 理杏仁 token", "⚠️", f"已配置（来源 {st['source']}）但校验异常：{type(e).__name__}")
+        replace(ok_item, "⚠️", f"已配置（来源 {st['source']}）但校验异常：{type(e).__name__}")
         return
 
     if ok:
         detail = f"已配置（来源 {st['source']}）且真实请求通过"
-        add("E1 理杏仁 token", "✅", detail)
+        if restored:
+            detail = f"本机原本为空，已自动恢复并验证通过（来源 {st['source']}）"
+        replace(ok_item, "✅", detail)
     else:
-        add("E1 理杏仁 token", "❌",
-            f"已配置但不可用：{msg}（可先用 --offline / --synthetic 出报告）")
+        replace(ok_item, "❌",
+                f"已配置但不可用：{msg}（可先用 --offline / --synthetic 出报告）")
         # v53：失效时把「怎么换」直接印出来，而不是让人去翻文档。
         add("E1 怎么办", " ", one_liner("none_alive"))
         check_token_pool()
@@ -238,6 +310,11 @@ def check_token_pool():
         add("E2 token 池", "⚠️", f"读不了池状态：{type(e).__name__}")
         return
 
+    if st["total"] == 0:
+        # v67：这里也兜一次。check_token() 正常会先调到 try_restore_tokens()，
+        # 但如果有人单独调 check_token_pool()，不该看到「池为空」就收工。
+        if try_restore_tokens():
+            st = token_pool.status()
     if st["total"] == 0:
         add("E2 token 池", "⚠️", "池为空 —— 没有 token 就跑不了真实取数")
         add("E2 怎么办", " ", "一句话：" + one_liner("empty"))

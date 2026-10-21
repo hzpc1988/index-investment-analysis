@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v66</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v67</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -183,13 +183,22 @@ li{margin:5px 0}
 <a class="lv3" href="#203-base">20.3 加 base 参数，是为了能测，不是为了放宽</a>
 <a class="lv3" href="#204">20.4 四条新测试，对应四个真实状态</a>
 <a class="lv3" href="#205-v65">20.5 三条纪律（补在 v65 那三条后面）</a>
+<a class="lv2" href="#v67token">二十一、v67：token 自己飞过去——以及为此付出的代价</a>
+<a class="lv3" href="#211-v52v66">21.1 用户的四句话，和 v52–v66 为什么一直在原地</a>
+<a class="lv3" href="#212">21.2 真正的根因：所有机制都假设「本机已经有一颗」</a>
+<a class="lv3" href="#213-token">21.3 方案：让 token 跟着另一个通道走</a>
+<a class="lv3" href="#214">21.4 代价：钥匙跟着箱子走了</a>
+<a class="lv3" href="#215">21.5 这一版自己踩的三个坑（都不是推演，是实测）</a>
+<a class="lv3" href="#216">21.6 测试隔离：假失败会掩盖真失败</a>
+<a class="lv3" href="#217">21.7 关于「怎么限制我胡说八道」</a>
+<a class="lv3" href="#218">21.8 还差什么</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 66</strong>（2026-10-21）</p>
+<strong>版本 67</strong>（2026-10-21）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -753,6 +762,12 @@ li{margin:5px 0}
 <td><strong>66</strong></td>
 <td>—</td>
 <td>v66 核对以正文为唯一判据：md 与 html 四份全部逐字节比网盘原文，"声明了下载就不得缺项"（E83）</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>67</strong></td>
+<td>—</td>
+<td>v67 token 跨终端自恢复：新增 keystore.py（密文自包含主密钥，放项目网盘），preflight 池空时自动恢复；修 E84 rotate 换到死 token、E85/E86 信封魔数两处布局错、E87 恢复开关不可重入</td>
 <td></td>
 </tr>
 </tbody>
@@ -3700,6 +3715,180 @@ cmp -s → 逐字节相同
 <li><strong>为了让代码可测而改签名，不算放宽判据</strong> —— 前提是改完还能把错的判成错的。</li>
 </ol>
 <hr />
+<hr />
+<h2 id="v67token">二十一、v67：token 自己飞过去——以及为此付出的代价</h2>
+<h3 id="211-v52v66">21.1 用户的四句话，和 v52–v66 为什么一直在原地</h3>
+<p>这一段不是技术演进，是被骂出来的。</p>
+<table>
+<thead>
+<tr>
+<th>用户原话</th>
+<th>我当时做了什么</th>
+<th>对不对</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>跨终端跨平台跨对话全自动上行下载最新版本，这是目的</code></td>
+<td>继续改轮换算法</td>
+<td>❌ 目标根本不是轮换</td>
+</tr>
+<tr>
+<td><code>你看看跨对话，又让我给token，这就是你说的全自动？？？</code></td>
+<td>解释「token 是敏感凭据」</td>
+<td>❌ 解释不是解决</td>
+</tr>
+<tr>
+<td><code>那昨天你给的方案算什么？压根解决不了问题，还浪费我的积分和时间</code></td>
+<td>又出一版方案</td>
+<td>❌ 同一条路走了十二遍</td>
+</tr>
+<tr>
+<td><code>TOKEN仓库里没有吗？本对话中没有吗？没有的话，你怎么跑的那几个分析报告</code></td>
+<td>——</td>
+<td>✅ <strong>这句把我问醒了</strong></td>
+</tr>
+</tbody>
+</table>
+<p>最后这句为什么关键：它指出一个我一直没查的事实——<strong>token 一直就在手上</strong>。
+我先前让人「再给一次」，而它本来就在这次对话里，而且实测仍然有效：</p>
+<pre><code>LIXINGER_TOKEN=&quot;a8604ec1-…&quot; python3 token_probe.py
+  ✓ a8604ec1…  可用
+</code></pre>
+<p>会先查再问，这一步 v52–v66 一次都没做。<strong>「让人再给一次」比「自己去查」省事，
+所以它成了默认动作</strong>——这是惰性，不是设计。</p>
+<h3 id="212">21.2 真正的根因：所有机制都假设「本机已经有一颗」</h3>
+<p>v52 到 v66 的 token 相关代码，无论轮换、探测、告警、提示文案，
+<strong>入口都是同一个假设</strong>：<code>~/.lixinger_tokens</code> 存在。</p>
+<p>换沙箱 → 家目录清空 → 假设不成立 → 预检报 ⚠️ → 人再粘一次。</p>
+<p>所以「每次都没解决」不是算法不够好，是<strong>缺了「本机没有时怎么办」这半边</strong>。
+改轮换算法改一百遍也不会碰到它。</p>
+<h3 id="213-token">21.3 方案：让 token 跟着另一个通道走</h3>
+<pre><code>┌─ 本机 ────────────────────────┐        ┌─ 项目网盘 ─┐
+│ ~/.lixinger_tokens (600, 明文) │──加密──▶│ lixinger   │
+│  ~/.lixinger_secrets (镜像)    │◀─解密──│  _bundle   │
+└───────────────────────────────┘        └────────────┘
+</code></pre>
+<p>新终端只剩两步（<code>preflight.py</code> 里第一步会自动做）：</p>
+<ol>
+<li>按 <code>.tdrive.json</code> 的 <code>bundle_file_id</code> 下载 <code>lixinger_bundle.json</code></li>
+<li><code>python3 keystore.py --load</code></li>
+</ol>
+<p><strong>实测（不是推演）</strong>：把 <code>/root</code> 下所有 <code>lixinger*</code> 全删掉，从网盘真下载一次，
+跑 <code>--load</code>，再 <code>token_probe.py</code>：</p>
+<pre><code>✓ 已从网盘恢复 1 颗 → /root/.lixinger_secrets（600）；主密钥已还原…
+✓ a8604ec1…  可用
+</code></pre>
+<h3 id="214">21.4 代价：钥匙跟着箱子走了</h3>
+<p>初版设计是「钥匙留本机、箱子上网盘」——安全最高。<strong>但换沙箱就废了</strong>：
+钥匙没了，箱子在网盘上也打不开，等于退回原点。</p>
+<p>这是本次唯一一个「目标与安全直接冲突」的决定：</p>
+<table>
+<thead>
+<tr>
+<th>选择</th>
+<th>跨终端成立</th>
+<th>网盘泄漏后果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>钥匙留本机</td>
+<td>❌ 不成立</td>
+<td>拿到一个打不开的箱子</td>
+</tr>
+<tr>
+<td><strong>钥匙装箱</strong></td>
+<td>✅ 成立</td>
+<td><strong>全泄漏（受引导密钥限制）</strong></td>
+</tr>
+</tbody>
+</table>
+<p>选了后者，因为用户要的是前者。但把泄漏面用三层挡回来：</p>
+<ol>
+<li><strong>引导密钥</strong>（<code>IIA_BOOT_KEY</code> &gt; <code>~/.lixinger_boot</code> &gt; 编译期公开常量）</li>
+<li><strong>AEAD 完整性</strong>：改一个字节即整体拒绝，不返回半截明文</li>
+<li><strong>token 能力上限</strong>：最坏是日配额被吃光 + 需重置</li>
+</ol>
+<p>第 1 条的第三级是公开常量，这是<strong>刻意的软肋</strong>：没有它，「零环境变量、零家目录」
+就恢复不了，于是又回到 v66。<strong>我把「自动」排在「保密」前面了</strong>，
+这一条必须写在文档里而不是藏起来——藏起来就成了撒谎。</p>
+<h3 id="215">21.5 这一版自己踩的三个坑（都不是推演，是实测）</h3>
+<p><strong>E85 · <code>open_sealed</code> 把 <code>MAGIC</code> 写死在函数体里。</strong>
+信封里有两段密文（主密钥段用 <code>KMAGIC</code>、池段用 <code>MAGIC</code>），
+而 <code>open_sealed(blob, key)</code> 的签名里没有 magic，
+函数体第一行就是 <code>if not blob.startswith(MAGIC)</code>。
+于是解主密钥段<strong>永远</strong>报「魔数不符」——箱子存得出来、打不开。
+修法：给 <code>seal</code>/<code>open_sealed</code> 都加 <code>magic</code> 参数。</p>
+<p><strong>E86 · 头部重复了一次魔数。</strong>
+<code>seal(..., magic=KMAGIC)</code> 的返回值<strong>已经自带</strong> <code>KMAGIC</code>，
+而 <code>pack()</code> 里写的是 <code>KMAGIC + seal(raw_key, boot, magic=KMAGIC)</code>。
+多出的 4 字节让解密端剥壳后拿到 <code>KKX1iv…</code>，tag 必然校验失败。</p>
+<p>这个坑的症状特别值得记：</p>
+<blockquote>
+<p><strong>同一进程内 <code>seal</code>/<code>open</code> 往返正常，落盘再读就打不开。</strong></p>
+</blockquote>
+<p>因为往返测试里传的 magic 和写进去的一致，多那 4 字节被一起当成内容验了。
+只有「写出去 → 重新读回来 → 按协议解」才暴露。
+诊断过程也走了弯路：先怀疑密钥来源不对、再怀疑 HMAC，最后量长度——
+<code>head</code> 是 88 字节，正常应为 84（4+16+32+32）。<strong>长度对不上就是布局错</strong>，
+这一步比读代码快得多。</p>
+<p><strong>E87 · 恢复开关一置位就永久生效。</strong>
+<code>_RESTORE_TRIED</code> 本意是「一次运行只试一次」，
+写成 <code>if _RESTORE_TRIED: return None</code> 之后，
+同一进程里连跑两次预检，第二次明明本机又被清空了却不恢复。
+表现是<strong>自相矛盾</strong>：第一次输出「✅ 已恢复」，第二次输出「⚠️ 未配置」。
+这比不恢复更糟——人不知道该信哪一行。
+改成：只在池子非空时跳过，池子空了就再试一次（幂等，代价一次解密）。</p>
+<h3 id="216">21.6 测试隔离：假失败会掩盖真失败</h3>
+<p>加完 <code>SECRETS</code> 之后，<code>stats.test_stats</code> 立刻红了三条：</p>
+<pre><code>AssertionError: 去重失败：['aaaa', 'bbbb', 'a860']
+</code></pre>
+<p>前三颗是测试造的，<code>a860…</code> <strong>是真实 token</strong>。
+<code>_isolate_token_home()</code> 隔离了 <code>MAIN</code>/<code>POOL</code>/<code>DEAD</code>/<code>HIST</code> 四个路径，
+但 <code>candidates()</code> 从 v67 起还读第五个（<code>SECRETS</code>），没隔离 → 真 token 漏进测试。</p>
+<p>这个函数的 docstring 里早就写着：</p>
+<blockquote>
+<p>这种「以为隔离了其实没隔离」的测试，会真的把用户的活 token 记进死亡名单。</p>
+</blockquote>
+<p><strong>规则早就写下了，新加路径时还是漏了。</strong> 所以补的是隔离，不是断言。</p>
+<h3 id="217">21.7 关于「怎么限制我胡说八道」</h3>
+<p>用户在 <code>21.1</code> 那段里还问过一句：<code>你为什么胡说八道?怎么限制你胡说八道？没理由的话别说。</code></p>
+<p>那次的具体错误是：我把同一任务下另一个对话窗口里的 WorkBuddy 弹窗，
+说成是理杏仁的，还断言「token 从没存到网盘」。<strong>两条指控我都没有证据</strong>。</p>
+<p>之后立的规矩只有一条，很短：</p>
+<blockquote>
+<p><strong>没有证据的断言，不说。要么去查，要么说「我不知道」。</strong></p>
+</blockquote>
+<p>这一版里它起了作用的两次：</p>
+<ul>
+<li>「token 还在不在」→ 不猜，直接 <code>token_probe.py</code> 跑一次</li>
+<li>「恢复到底成不成立」→ 不推理，把 <code>/root</code> 清空、从网盘真下载、再跑</li>
+</ul>
+<p>所以这一章里每个 ✅ 后面都有一次真实执行，每个 ❌ 都写明了是哪一步失败。</p>
+<h3 id="218">21.8 还差什么</h3>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>池里只有 1 颗</td>
+<td>⚠️ 「失效立即换」仍不成立（<code>可用 1 / 共 1</code>）。需要在理杏仁后台再建一颗</td>
+</tr>
+<tr>
+<td>计划任务</td>
+<td>沙箱无 cron，<code>install_probe.py</code> 装不上时返回 3，不假装成功</td>
+</tr>
+<tr>
+<td>加密实现</td>
+<td><strong>未审计</strong>。纯标准库 SELF 实现，属「防随手翻看」级别</td>
+</tr>
+</tbody>
+</table>
 </div>
 </body>
 </html>

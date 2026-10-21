@@ -45,6 +45,12 @@ import time
 MAIN = pathlib.Path.home() / ".lixinger_token"
 #: 池文件：一行一个
 POOL = pathlib.Path.home() / ".lixinger_tokens"
+#: 网盘落地的秘密（v67）。**只放本地、权限 600、绝不进仓库**。
+#:
+#: 为什么单开一个文件而不是直接并进 `~/.lixinger_tokens`：池是「人手工维护」的意图
+#: （人往哪写、程序就从哪读），而秘密箱是「程序自己维护的镜像」。两者混在一个文件里，
+#: 人删一次池就会把同步来的副本一起删掉，且看不出是谁删的。
+SECRETS = pathlib.Path.home() / ".lixinger_secrets"
 #: 失效记录：一行一个指纹
 DEAD = pathlib.Path.home() / ".lixinger_token_dead"
 #: 成功记录：`指纹 首次成功日 最近成功日`。用于反推实测寿命。
@@ -103,8 +109,53 @@ def revoke_dead(tok: str) -> None:
     DEAD.write_text("\n".join(keep) + ("\n" if keep else ""), encoding="utf-8")
 
 
+def _age_days(p: pathlib.Path) -> int | None:
+    """文件最后一次写入距今多少天。拿不到返回 None（**不猜**）。"""
+    try:
+        return int((time.time() - p.stat().st_mtime) // 86400)
+    except OSError:
+        return None
+
+
+def shadow_tokens() -> list[str]:
+    """读网盘镜像（`SECRETS` 里的 `lixinger_tokens` 段）。
+
+    为什么要有这一层：v52 的全部机制都假设「这台机器上已经有一颗 token」。
+    换终端/换对话窗口/换沙箱时这个假设不成立，于是每次都要人重新粘一遍——
+    用户的原话是「跨终端跨平台跨窗口 Token 失效时更换有效 TOKEN」，
+    而 v52–v66 只做到了「有第二颗时自动换」，**没做到「没 token 时自己弄到一颗」**。
+
+    这一段只负责「读」，写入由 `keystore.py` 完成（那里要处理解密与权限）。
+    格式极简，一行一条 `KEY=VALUE`，`#` 开头为注释：
+
+        lixinger_tokens=T1,T2
+        lixinger_saved_at=2026-10-21
+
+    ⚠️ 为什么用逗号而非换行：这个文件将来可能被整体塞进一个环境变量或 JSON，
+    换行会让「一行一条」的解析在两种容器里表现不同，而那种差异不会报错，只会少读几颗。
+    """
+    if not SECRETS.is_file():
+        return []
+    out: list[str] = []
+    for ln in _read_lines(SECRETS):
+        if "=" not in ln:
+            continue
+        k, _, v = ln.partition("=")
+        if k.strip() != "lixinger_tokens":
+            continue
+        for t in v.split(","):
+            t = t.strip()
+            if t and t not in out:
+                out.append(t)
+    return out
+
+
+def shadow_age_days() -> int | None:
+    return _age_days(SECRETS)
+
+
 def candidates() -> list[str]:
-    """按优先级返回**去重后的候选列表**：环境变量 > 主文件 > 池。
+    """按优先级返回**去重后的候选列表**：环境变量 > 主文件 > 池 > 网盘镜像。
 
     去重很重要：主文件通常也是池里的第一行，不去重会让同一个死 token 被撞两次。
     """
@@ -124,6 +175,10 @@ def candidates() -> list[str]:
     add(MAIN.read_text(encoding="utf-8").strip() if MAIN.is_file() else None)
     for t in _read_lines(POOL):
         add(t)
+    # v67：网盘镜像放最后。它和池里那一份通常是同一颗（会被去重），
+    # 真正起作用的是「池空了 / 换了新机器」那种处境——那时前面全空，只剩它。
+    for t in shadow_tokens():
+        add(t)
 
     # 已知失效的排到最后（而不是直接丢掉）。
     # 为什么不丢：死亡名单可能是误判（比如服务端短暂异常被记成 401），
@@ -135,17 +190,39 @@ def candidates() -> list[str]:
 
 
 def rotate(current: str) -> str:
-    """拿到「下一个与 current 不同」的候选。没有就抛 AllTokensDead。"""
+    """拿到「下一个与 current 不同、且**不在死亡名单里**」的候选。
+
+    ⚠️ v67 修一个真错：以前这里是 `if t != current: return t`，
+    而 `candidates()` 把死 token **排在最后而不是丢掉**（故意的，防误判）。
+    两者一凑，`rotate` 会在「只有一颗活 + 一颗死」时把**那颗死的**换上来，
+    再 401、再换回原来那颗，来回打转直到 `MAX_TOKEN_ROTATIONS` 用尽。
+    用户在日志里看到的是「已换到 XXX」，然后仍然是 401——
+    **换过了 ≠ 换成了**，而旧代码没有区分这两件事。
+
+    为什么 `candidates()` 仍然保留死 token：探测脚本 `token_probe.py`
+    要对每一颗各发一次真实请求，它需要看到死的那颗才能「复活」误判。
+    所以「丢掉死的」这件事只该发生在 `rotate` 这一步，不该发生在取候选那一步。
+    """
     c = candidates()
     if not c:
         raise AllTokensDead(
-            "token 池是空的。至少要有两个 token 才谈得上「失效立即换」：\n"
+            "token 池是空的 —— 既没有本地 token，也没有网盘镜像。\n"
             f"  1. 把主 token 写进 {MAIN}\n"
-            f"  2. 去理杏仁后台再建一个，追加到 {POOL}（一行一个）"
+            f"  2. 去理杏仁后台再建一个，追加到 {POOL}（一行一个）\n"
+            "  3. 或者跑一次 `python3 keystore.py --save` 把现有的存进网盘，换机器就不用再粘"
         )
-    for t in c:
-        if t != current:
-            return t
+    dead = dead_set()
+    fresh = [t for t in c if t != current and fingerprint(t) not in dead]
+    for t in fresh:
+        return t
+    # 区分两种「换不了」：池太小 vs 全死了。给的话不一样，因为要做的事不一样。
+    others = [t for t in c if t != current]
+    if others:
+        raise AllTokensDead(
+            f"除当前这颗外还有 {len(others)} 颗，但都已在失效名单里"
+            f"（{', '.join(fingerprint(t) + '…' for t in others)}）。\n"
+            f"这不是代码问题：请去理杏仁后台新建，追加到 {POOL}"
+        )
     raise AllTokensDead(
         f"池里只有 1 个 token（{fingerprint(current)}…），它失效后没有可换的。\n"
         f"这不是代码问题，是**池子太小**：请再建一个写入 {POOL}"

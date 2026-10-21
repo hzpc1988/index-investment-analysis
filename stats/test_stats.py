@@ -907,6 +907,14 @@ _TEST_NAMES = [
     "test_manifest_declared_tests_all_exist",
     "test_every_test_function_is_in_the_whitelist",
     "test_publish_never_reports_success_without_a_credential",
+    "test_keystore_roundtrip_with_empty_home",
+    "test_keystore_wrong_boot_key_rejected",
+    "test_keystore_tamper_rejected",
+    "test_keystore_envelope_head_not_double_magic",
+    "test_keystore_open_sealed_respects_magic_arg",
+    "test_restore_not_permanently_disabled_after_first_try",
+    "test_keystore_load_from_bundle_one_step",
+    "test_keystore_load_from_bundle_rejects_non_json",
 ]
 
 
@@ -2193,6 +2201,11 @@ def _isolate_token_home():
     TP.POOL = d / ".lixinger_tokens"
     TP.DEAD = d / ".lixinger_token_dead"
     TP.HIST = d / ".lixinger_token_hist"
+    # v67：第五个路径。`candidates()` 从 v67 起还会读网盘镜像（SECRETS），
+    # 不隔离它，用户本机的真实 token 就会漏进测试的候选列表——
+    # 这正是「去重失败：['aaaa','bbbb','a860']」那三条报警的成因，
+    # 而 'a860…' 是真实 token，不是测试数据。**假失败会掩盖真失败**，必须隔离。
+    TP.SECRETS = d / ".lixinger_secrets"
     os.environ.pop("LIXINGER_TOKEN", None)
     return TP, d
 
@@ -2402,6 +2415,193 @@ def test_manifest_declared_tests_all_exist():
     assert not missing, (
         "manifest 声明了不存在的测试，等于这条不变量无人看守：\n  "
         + "\n  ".join(missing))
+
+
+# ================================================================ v67 秘密箱
+#
+# 这一组全是用真实故障换来的。用户原话：
+#   `跨终端跨平台跨窗口TOken失效时更换有效TOKEN`
+# 而 v52–v66 每次都失败的原因是同一件事：所有机制都假设「本机已经有一颗 token」。
+# 下面这些测试守的就是「本机什么都没有时，能不能自己恢复」。
+
+
+def _isolate_keystore():
+    """把 keystore 的四个路径和引导密钥一起指到临时目录。"""
+    import tempfile
+    import pathlib
+    import keystore as KS
+
+    TP, d = _isolate_token_home()
+    KS.KEY_FILE = d / ".lixinger_key"
+    KS.BOOT_FILE = d / ".lixinger_boot"
+    KS.CACHE = d / "_tdrive_lixinger.enc"
+    KS.REMOTE_NAME = "lixinger_secrets.enc"
+    os.environ.pop(KS.BOOT_ENV, None)
+    return KS, TP, d
+
+
+def test_keystore_roundtrip_with_empty_home():
+    """**核心诉求**：本机空 → 只有网盘落地文件 → 一句 --load 恢复 → token_pool 可用。
+
+    这条测试直接对应「跨终端」。之前所有 token 相关测试都从一个
+    已经写好 token 的文件出发，于是永远测不出「文件不存在」那条路。
+    """
+    KS, TP, d = _isolate_keystore()
+    toks = ["a" * 32, "b" * 32]
+    TP.POOL.write_text("\n".join(toks) + "\n", encoding="utf-8")
+
+    ok, msg = KS.save(d / "box.enc")
+    assert ok, msg
+
+    # 模拟换沙箱：家目录里什么都删掉，只留「从网盘下载的那份」
+    TP.POOL.write_text("", encoding="utf-8")
+    TP.MAIN.unlink(missing_ok=True)
+    TP.SECRETS.unlink(missing_ok=True)
+    KS.KEY_FILE.unlink(missing_ok=True)
+    KS.CACHE.write_bytes((d / "box.enc").read_bytes())
+    assert TP.candidates() == [], "清空后不该还有候选"
+
+    ok, msg = KS.load()
+    assert ok, msg
+    assert TP.candidates() == toks, f"恢复出来的不对：{TP.candidates()}"
+    assert KS.KEY_FILE.is_file(), "主密钥应已从箱子里还原"
+
+
+def test_keystore_wrong_boot_key_rejected():
+    """换错引导密钥必须**整体拒绝**，不能返回半截明文。"""
+    KS, TP, d = _isolate_keystore()
+    TP.POOL.write_text("a" * 32 + "\n", encoding="utf-8")
+    ok, msg = KS.save(d / "box.enc")
+    assert ok, msg
+
+    TP.POOL.write_text("", encoding="utf-8")
+    TP.SECRETS.unlink(missing_ok=True)
+    KS.CACHE.write_bytes((d / "box.enc").read_bytes())
+    os.environ[KS.BOOT_ENV] = "一个完全不同的引导密钥"
+    try:
+        ok, msg = KS.load()
+        assert not ok, "错钥匙竟然解开了"
+        assert "解不开" in msg
+    finally:
+        os.environ.pop(KS.BOOT_ENV, None)
+
+
+def test_keystore_tamper_rejected():
+    """密文改一个字节就该被拒——这是「网盘泄漏也无所谓内容」的唯一支点。"""
+    KS, TP, d = _isolate_keystore()
+    TP.POOL.write_text("a" * 32 + "\n", encoding="utf-8")
+    assert KS.save(d / "box.enc")[0]
+    blob = bytearray((d / "box.enc").read_bytes())
+    blob[-1] ^= 0xFF                     # 改最后一字节（落在池密文的尾部）
+    (d / "bad.enc").write_bytes(bytes(blob))
+
+    TP.POOL.write_text("", encoding="utf-8")
+    TP.SECRETS.unlink(missing_ok=True)
+    ok, msg = KS.load(d / "bad.enc")
+    assert not ok, "被改过的密文竟然解开了"
+    assert "校验失败" in msg or "解不开" in msg
+
+
+def test_keystore_envelope_head_not_double_magic():
+    """头部**不许**是 `KKX1KKX1…`（E86）。
+
+    `seal(..., magic=KMAGIC)` 的返回值已自带魔数，外面再拼一次 `KMAGIC`
+    就会多 4 字节，解密端剥壳后拿到 `KKX1iv…`，tag 必然校验失败。
+    症状极具迷惑性：**同一进程内 seal/open 往返正常，落盘再读就打不开**。
+    """
+    KS, TP, d = _isolate_keystore()
+    TP.POOL.write_text("a" * 32 + "\n", encoding="utf-8")
+    assert KS.save(d / "box.enc")[0]
+    blob = (d / "box.enc").read_bytes()
+    n = int.from_bytes(blob[4:8], "big")
+    head = blob[8:8 + n]
+    assert not head.startswith(KS.KMAGIC + KS.KMAGIC), "头部重复了魔数"
+    assert head.startswith(KS.KMAGIC), "头部应以 KMAGIC 开头"
+    # 主密钥段 = 魔数4 + iv16 + tag32 + 明文32 = 84
+    assert n == 4 + 16 + KS.TAG_LEN + 32, f"主密钥段长度异常：{n}"
+
+
+def test_keystore_open_sealed_respects_magic_arg():
+    """`open_sealed` 必须认传入的 magic，而不是把 MAGIC 写死在函数体里（E85）。"""
+    KS, TP, d = _isolate_keystore()
+    key = os.urandom(32)
+    payload = os.urandom(32)
+    blob = KS.seal(payload, key, magic=KS.KMAGIC)
+    assert blob.startswith(KS.KMAGIC)
+    assert KS.open_sealed(blob, key, magic=KS.KMAGIC) == payload
+    try:
+        KS.open_sealed(blob, key)            # 用默认 MAGIC 必须失败
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("KMAGIC 的密文用默认 MAGIC 竟然也解开了")
+
+
+def test_restore_not_permanently_disabled_after_first_try():
+    """第一次恢复成功后，本机再被清空，**必须还能再恢复**。
+
+    E87：`_RESTORE_TRIED` 早期一置位就永久生效，
+    同一个进程里连跑两次预检，第二次明明空了却不恢复——
+    输出变成「第一次说已恢复、第二次说未配置」，自相矛盾。
+    """
+    KS, TP, d = _isolate_keystore()
+    import preflight as PF
+
+    TP.POOL.write_text("a" * 32 + "\n", encoding="utf-8")
+    assert KS.save(d / "box.enc")[0]
+    KS.CACHE.write_bytes((d / "box.enc").read_bytes())
+
+    for round_no in (1, 2):
+        TP.POOL.write_text("", encoding="utf-8")
+        TP.SECRETS.unlink(missing_ok=True)
+        PF._RESTORE_TRIED = False
+        got = PF.try_restore_tokens()
+        assert got, f"第 {round_no} 轮没恢复：{got!r}"
+        assert TP.candidates() == ["a" * 32], f"第 {round_no} 轮候选不对"
+
+
+def test_keystore_load_from_bundle_one_step():
+    """新终端拿到的是一份 **json**，不是一个裸密文文件。
+
+    `--load-bundle` 必须自己完成「取 box_b64 → base64 解码 → 写 CACHE → 解密」
+    这三步。少做任何一步，人就得手工参与——那正是 v52–v66 每次都失败的地方。
+    """
+    import base64
+    import json as _json
+
+    KS, TP, d = _isolate_keystore()
+    TP.POOL.write_text("a" * 32 + "\n", encoding="utf-8")
+    assert KS.save(d / "box.enc")[0]
+
+    # 模拟「网盘上那份 json」
+    blob = (d / "box.enc").read_bytes()
+    wrapped = d / "lixinger_bundle.json"
+    wrapped.write_text(_json.dumps({"v": 2, "box_b64": base64.b64encode(blob).decode()}),
+                       encoding="utf-8")
+
+    # 清空本机
+    TP.POOL.write_text("", encoding="utf-8")
+    TP.SECRETS.unlink(missing_ok=True)
+    KS.KEY_FILE.unlink(missing_ok=True)
+    KS.CACHE.unlink(missing_ok=True)
+    assert TP.candidates() == []
+
+    ok, msg = KS.load_from_bundle(wrapped)
+    assert ok, msg
+    assert TP.candidates() == ["a" * 32], f"恢复失败：{TP.candidates()}"
+    assert "bundle v2" in msg, "输出里应标明 bundle 版本，便于判断拿到的是新版还是旧版"
+
+
+def test_keystore_load_from_bundle_rejects_non_json():
+    """下载回来的可能是签名过期时的错误页，不能当成密文硬解。"""
+    KS, TP, d = _isolate_keystore()
+    bad = d / "bad.json"
+    bad.write_text("<Error>signature expired</Error>", encoding="utf-8")
+    ok, msg = KS.load_from_bundle(bad)
+    assert not ok
+    assert "不是合法 JSON" in msg
+
+
 
 if __name__ == "__main__":
     p, f = run_all()
