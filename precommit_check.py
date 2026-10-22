@@ -97,17 +97,19 @@ def staged_version_bumped() -> bool:
         return cur_raw != head_raw
 
 
-#: 四份交付文档。**这是判据要看的「那一堆东西」**，不是白名单。
+#: 交付文档（v78 起只算 **md 源文件**）。**这是判据要看的「那一堆东西」**，不是白名单。
+#:
+#: v78：HTML 不再入库（509KB 重复内容，占提交体积 5%；它本来就是 md 的渲染产物，
+#: 由 build_html.py 在发布时本地生成）。若继续把 HTML 放进指纹，仓库里没有它时
+#: `docs_fingerprint()` 会返回 None，闸门会把任何一次提交都误判成「内容文件有改动」。
 DOC_FILES = (
     "架构论证方案.md",
-    "架构论证方案.html",
     "论证过程记录.md",
-    "论证过程记录.html",
 )
 
 
 def docs_fingerprint(files: list[str]) -> str | None:
-    """四份文档**当前工作区内容**的合并 sha256；读不齐就返回 None。
+    """交付文档（v78 起为两份 md）**当前工作区内容**的合并 sha256；读不齐就返回 None。
 
     为什么要这个指纹（v71）：
       第①道闸门原来只看「内容文件里有没有 .py」——只要有，就要求 VERSION 升版。
@@ -156,11 +158,25 @@ def recorded_fingerprint() -> str | None:
 
 def run_selfcheck() -> tuple[bool, str]:
     r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
-                       cwd=BASE, capture_output=True, text=True)
+                       cwd=BASE, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
     return r.returncode == 0, (r.stdout or "") + (r.stderr or "")
 
 
 def main() -> int:
+    # v78：无 git 时**必须失败**。旧实现里 changed() 的 git 调用失败被吞，
+    # 「改动 0 个文件」走了「无需检查」三态分支直接 return 0 —— 五道闸门全跳过，
+    # 却能显示通过（实测可复现）。提交前校验本来就是 git hook，没有 git 就不该放行。
+    try:
+        probe = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"],
+                               cwd=BASE, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        probe = None
+    if probe is None or probe.returncode != 0:
+        print("✗ 无法运行提交前校验：本机没有可用的 git（或当前目录不是 git 仓库）。")
+        print("  这是 git hook，必须先装 git。v78 起不再静默放行。")
+        return 2
     files = [f for f in changed() if f]
     content = [f for f in files if is_content(f)]
 
