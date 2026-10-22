@@ -29,21 +29,19 @@ from __future__ import annotations
 #       AttributeError: module 'calendar' has no attribute 'day_abbr'
 #   更阴的是错误出现在**别人的栈**里（pandas 内部），看着像 pandas 坏了。
 #   v37 起改名 `tradingcal`，根治；下面的兜底写法保留，防有人再改回同名文件。
-import sys as _sys
-_cal = _sys.modules.get("calendar")
-if _cal is None or not hasattr(_cal, "monthrange"):
-    import importlib.util as _ilu
-    import os as _os
-    import sysconfig as _sc
-
-    _spec = _ilu.find_spec("calendar")
-    _loc = getattr(_spec, "submodule_search_locations", None)
-    _path = next((x for x in (_loc or []) if x), None)
-    if _path is None or _os.path.dirname(_path) == _os.path.dirname(_os.path.abspath(__file__)):
-        _path = _sc.get_paths()["stdlib"]      # 找到的是我们自己 → 直接定位 stdlib
-    _spec = _ilu.spec_from_file_location("_stdlib_calendar", _os.path.join(_path, "calendar.py"))
-    _cal = _ilu.module_from_spec(_spec)
-    _spec.loader.exec_module(_cal)             # type: ignore[union-attr]
+#: v78 修：直接 import stdlib calendar。
+#:
+#: v37 已把本模块改名 `tradingcal.py`，与 stdlib 同名的问题不存在了，
+#: 但旧兜底被保留下来：它用 spec_from_file_location 以 `_stdlib_calendar`
+#: 为名执行 calendar.py，**没有把模块注册进 sys.modules**。
+#: Python 3.12+ 的 calendar.py 使用 `@enum.global_enum`，该装饰器会执行
+#: `sys.modules[cls.__module__]`；此时 cls.__module__ == "_stdlib_calendar"，
+#: 于是 `KeyError: '_stdlib_calendar'`。
+#:
+#: 后果：**全新进程直接 import run / python analyze.py 一律崩在 import 阶段**
+#: （实测 Python 3.13.1 exit 1）。pytest 里侥幸是绿的，因为 pytest 自己先导入了
+#: calendar，测试与真实入口走了两条路径——典型「测试掩盖生产」。
+import calendar as _cal
 import datetime as dt
 from dataclasses import dataclass
 from typing import Iterable, Sequence
