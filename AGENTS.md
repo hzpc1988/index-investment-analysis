@@ -16,6 +16,8 @@
 >   Windows 新终端用 `setup.ps1`；POSIX 用 `setup.sh`。
 > - Python 3.12/3.13 + 中文 Windows 已修（import 崩溃 / emoji 管道崩溃）。
 > - 交付第一份报告前确认「先说结论」是年化对年化、不是年化比累计（v78 已修）。
+> - **v85 起入口自更新**：remote_sync 安装的副本里，直接跑 `analyze.py 沪深300`
+>   会先静默拉最新版（`--offline` 不触发，`IIA_SKIP_AUTOUPDATE=1` 可关）。
 >
 > ## ⚠️ v82/v83 新增：开场一条命令，尽量零手动
 >
