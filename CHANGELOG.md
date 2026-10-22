@@ -13,7 +13,12 @@ P1 收口：把「口径披露、报告可执行性、无 git 安装链」四件
 - 无 git 安装/更新（01/07）：`install.py` / `bootstrap.py` 在无 git 环境回落到
   `remote_sync.download_to()`；`preflight.py` 的 A1 对齐改用 HTTP 读远端 VERSION。
   至此「中文 Windows / DSH 没有 git」也能装、能更新、能自检版本。
-- 新增回归 4 条（`test_platform` 共 16 条）。
+- 跨平台字节一致性：`release.sync_version()` 写 VERSION/manifest/方案/记录/SKILL
+  时显式 `newline=""`，不再让 Windows 把 \n 翻成 \r\n（实测 v79 的 VERSION
+  一度变成 4 字节 `b'79\r\n'`）；仓库文本统一 LF，并新增 `.gitattributes`
+  （`* text=auto eol=lf`）。同一次升版在 Windows/Linux 现在产出相同字节，
+  文档指纹才可复现。
+- 新增回归 5 条（`test_platform` 共 17 条）。
 
 ## v78 · 2026-10-22
 
