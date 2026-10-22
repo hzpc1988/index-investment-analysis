@@ -270,6 +270,9 @@ def download_to(dest, ref: str = "main", token: str | None = None) -> tuple[int,
         n += 1
         if n % 10 == 0:
             time.sleep(0.2)
+    # v85：写同步状态。入口自更新（analyze.py）据此判断「这是 remote_sync 安装的副本」，
+    # 只有安装副本才会在用户输入指数名时自动拉最新；开发副本不动。
+    _save_state(sha, {p: m["sha"] for p, m in remote.items()})
     return n, len(remote), sha
 
 
