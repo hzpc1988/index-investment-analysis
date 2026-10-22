@@ -239,7 +239,7 @@
     "待有效 token：E34 字段复核、跟踪基金字段实测、港美股 r_cp 三项仍为「未测出」",
     "订阅到期日无法自动读取；v75 起改为「探活历史 + 断供天数」判定"
   ],
-  "docs_sha256": "6aec5f9a5f4721deb0f8dfd4b32487840fa47d400459a25eb055db9f0225defe",
+  "docs_sha256": "e72a07a6d3cd0f09b9b982717feadcbbe74fdaa8afbf358c655538154ccf3b44",
   "_docs_sha256_说明": "两份交付文档（顺序：方案md/记录md；名字与字节一起进 hash）的合并 sha256。v78 起 HTML 不入库、不计入指纹（由 build_html.py 本地生成）。用途见 precommit_check.py 第①道闸门：指纹一致 = 本次只动了工具，允许同版本重提交。",
   "security_notes_v78": [
     "已删除 vault/lixinger.enc 与公开常量兜底：v67–v77 的设计可被任何人解出 token（2026-10-22 三组复现）。",
