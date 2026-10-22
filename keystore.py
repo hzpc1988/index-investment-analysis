@@ -92,6 +92,8 @@ v52–v66 的 token 机制全部假设「这台机器上**已经**有一颗 toke
 """
 from __future__ import annotations
 
+import secure_io
+
 import argparse
 import hashlib
 import hmac
@@ -239,7 +241,7 @@ def load_key(create: bool = False) -> bytes:
     KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
     KEY_FILE.write_bytes(key)
     try:
-        KEY_FILE.chmod(0o600)
+        secure_io.harden(KEY_FILE)
     except OSError:
         pass
     return key
@@ -249,7 +251,7 @@ def _write_key(key: bytes) -> pathlib.Path:
     KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
     KEY_FILE.write_bytes(key)
     try:
-        KEY_FILE.chmod(0o600)
+        secure_io.harden(KEY_FILE)
     except OSError:
         pass
     return KEY_FILE
@@ -285,7 +287,7 @@ def write_shadow(tokens: list[str]) -> pathlib.Path:
         f"lixinger_saved_at={dt.date.today().isoformat()}\n",
         encoding="utf-8")
     try:
-        p.chmod(0o600)
+        secure_io.harden(p)
     except OSError:
         pass
     return p
@@ -366,7 +368,7 @@ def save(out: pathlib.Path | None = None) -> tuple[bool, str]:
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_bytes(blob)
     try:
-        dst.chmod(0o600)
+        secure_io.harden(dst)
     except OSError:
         pass
     fps = ", ".join(fingerprint(t) + "…" for t in toks)
@@ -444,7 +446,7 @@ def load_from_bundle(src: pathlib.Path | None = None, force: bool = False) -> tu
     CACHE.parent.mkdir(parents=True, exist_ok=True)
     CACHE.write_bytes(blob)
     try:
-        CACHE.chmod(0o600)
+        secure_io.harden(CACHE)
     except OSError:
         pass
     ok, msg = load(force=force)
