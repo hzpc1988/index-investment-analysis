@@ -385,15 +385,44 @@ class Universe:
                 for it in its
                 if n.startswith(key) or key.startswith(n)]
         if cand:
+            self._guard_fuzzy(cand, key, raw)
             return self._pick(cand, raw, "简称")
 
         # ④ 包含（`沪深` 会在此处**多命中** → 报错并给候选，这正是 v32 的错解点）
         cand = [it for n, its in self.by_name.items() for it in its
                 if key in n or n in key]
         if cand:
+            self._guard_fuzzy(cand, key, raw)
             return self._pick(cand, raw, "包含")
 
         raise ValueError(self._not_found_msg(raw))
+
+    #: 允许「补上尾巴但不改变所指」的唯一模糊放行（去尾字的反向）。
+    _SAFE_FUZZY_SUFFIXES = ("指数", "全收益", "净收益")
+
+    def _guard_fuzzy(self, cand: list[IndexInfo], key: str, raw: str) -> None:
+        """③/④ 级模糊匹配的「绝不猜」闸门（v80 修 04-industry P0-2）。
+
+        旧实现 ③/④ 只要唯一命中就直接返回，于是：
+        · `中证100` → **中证1000**（数字被截断，所指完全变了）；
+        · `银行` / `煤炭` / `地产` 等行业裸词 → 银行AH / 煤炭等权 / 地产等权
+          （04-industry 实测 41 个行业裸词里 13 个被这样静默指到非默认基准）。
+
+        现在只放行一种：候选名 = 输入 +「指数/全收益/净收益」（去尾字，不改变所指）。
+        其余唯一命中一律列候选让人选——多按一次键，远好过拿到错指数的报告。
+        """
+        uniq = {f"{it.area}:{it.code}": it for it in cand}
+        if len(uniq) != 1:
+            return                       # 多义交给 _pick 报错
+        it = next(iter(uniq.values()))
+        name = normalize(it.name)
+        if name.startswith(key) and name[len(key):] in self._SAFE_FUZZY_SUFFIXES:
+            return
+        ordered = sorted(uniq.values(), key=lambda x: (x.area, x.code))[:12]
+        raise AmbiguousIndex(
+            f"「{raw}」只能模糊匹配到「{it.name}」（{it.code}，{it.area}）；"
+            f"按「绝不猜」的规矩，这种推测不能直接当作你的意思。\n"
+            f"  请给完整名称或代码；若就是它，直接输入 {it.code}。", raw, ordered)
 
     def _pick(self, cand: list[IndexInfo], raw: str, how: str) -> tuple[IndexInfo, str]:
         uniq = {f"{it.area}:{it.code}": it for it in cand}
