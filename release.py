@@ -161,7 +161,8 @@ def record_docs_fingerprint() -> bool:
     except Exception:                                          # noqa: BLE001
         return False
     m["docs_sha256"] = cur
-    man.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    man.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8", newline="")
     return True
 
 
@@ -201,7 +202,7 @@ def sync_version(new: int) -> None:
 
 
 def _sync_version_unsafe(new: int) -> None:
-    VERSION_FILE.write_text(f"{new}\n", encoding="utf-8")
+    VERSION_FILE.write_text(f"{new}\n", encoding="utf-8", newline="")
 
     # v78：SKILL.md 的 frontmatter `version:` 也是对外版本载体，旧实现漏同步，
     # 实测长期停在 v56 而 VERSION 已到 v77（跨平台装载时平台读的是 SKILL.md）。
@@ -213,12 +214,13 @@ def _sync_version_unsafe(new: int) -> None:
             raise ValueError("SKILL.md frontmatter 缺少 `version: N` 行，无法同步版本")
         if int(_m.group(1)) != int(new):
             _s2 = re.sub(r"(?m)^version:\s*\d+\s*$", f"version: {new}", _s, count=1)
-            skill.write_text(_s2, encoding="utf-8")
+            skill.write_text(_s2, encoding="utf-8", newline="")
 
     mf = json.loads(MANIFEST.read_text(encoding="utf-8"))
     mf["version"] = new
     mf["date"] = dt.date.today().isoformat()
-    MANIFEST.write_text(json.dumps(mf, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    MANIFEST.write_text(json.dumps(mf, ensure_ascii=False, indent=2) + "\n",
+                         encoding="utf-8", newline="")
 
     for p, pats in (
         (PLAN, [
