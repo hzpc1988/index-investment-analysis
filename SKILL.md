@@ -6,16 +6,23 @@ description: >-
   不要反问要什么、不要只复述新闻、不要问怎么取数。
   输出估值分位、五档分区持有期统计、点位涨跌归因、相关性、财务分位、纪律回测，
   生成单文件 HTML 报告 + CSV。数据源理杏仁开放平台。
-version: 56
+version: 78
 ---
 
 # 指数投资分析技能
 
 **一句话**：输入「沪深300」，得到一份含估值分位、五档持有期胜率/收益、点位涨跌归因（PE/PB/PS 三套）、相关性与财务分位的单文件 HTML 报告。
 
+> **v78 平台适配（先读）**
+> - Python 3.12/3.13 的 import 崩溃已修（`stats/tradingcal.py` 不再手工加载 stdlib calendar）。
+> - 中文 Windows / 管道输出不再因 emoji 崩溃（入口统一 UTF-8）。
+> - **token 不再从公开仓库自动恢复**（v67–v77 的设计已证实会把 token 公开）。
+>   本机没有 token 时：先跑 `--synthetic` 验证链路，再看 `TOKEN-恢复指引.md`。
+> - 程序更新不再依赖 git：`python remote_sync.py pull`。
+
 ## 快速开始
 
-**就这么敲，没有命令名**——直接打指数词本身：
+**首选（POSIX shell）**：直接打指数词本身，没有命令名：
 
 ```bash
 沪深300        # 中文全名
@@ -23,129 +30,52 @@ version: 56
 hs300          # 口语简称
 ```
 
-三种写法等价，随便挑。不用 `python3 run.py`，也不用 `zhisu` 前缀——
-那不是给用户记的东西。
-
-机制：仓库的 `shellhook.rc` 挂在 shell 的 `command_not_found_handler`（zsh）/
-`command_not_found_handle`（bash）上，**只在命令找不到时**才被调用，所以
-`ls` `git` `cd` 这些真命令永远不会被抢。不是指数词就照原样报 `command not found`
-（`gti status` 打错仍照常报错），**绝不猜**。
-
-名字不够精确（比如只打「沪深」）时，终端里会列候选让你按键选；人不在终端（管道 / CI）时
-改成打印可直接复制的 `000300` 这类写法，**绝不卡住等输入**。
+**Windows**（没有 command_not_found 钩子）：用随仓库提供的 `zhisu.cmd`，
+或者 `python analyze.py 沪深300`。
 
 ```bash
-# 零命令开场（新环境：拉仓库 + 装 hooks + 装依赖 + 预检）
-python3 bootstrap.py
+# 零命令开场（新环境：下载仓库 + 装依赖提示 + 预检；不再需要 git）
+python remote_sync.py install --dest <目录>
+# 或 POSIX: curl -fsSL .../setup.sh | bash；Windows: powershell -File setup.ps1
 
-# 让「敲指数词直接跑」生效（幂等，只往 rc 写一段带标记的 source；只跑一次）
-python3 install_shell.py
-
-# 底层等价写法
-python3 analyze.py 沪深300
+python preflight.py          # 每次新对话开头
+python analyze.py 沪深300     # 底层等价写法
 
 # 附加条件直接跟参数
 沪深300 --from 2016-01-01
-沪深300 --synthetic      # 无 token 时验证计算链路，报告强制标注「合成数据」
-沪深300 --offline        # 只用已落盘缓存
+沪深300 --synthetic          # 无 token 时验证计算链路，报告强制标注「合成数据」
+沪深300 --offline            # 只用已落盘缓存（无 pyarrow 时读 JSON 回落）
 ```
-
-> shell 配置没加载的场合（自动化脚本、cron），用备用写法 `zhisu 沪深300`——
-> 仓库根目录自带的可执行文件，`/usr/local/bin` 里只有指向它的软链，不是安装。
 
 ## 目录（方案 §五 · 6 层架构）
 
 | 文件 | 层 | 职责 |
 |---|---|---|
-| `config.py` | ① 配置 | token / 限流 36次2秒 / 区域路由 / 超时重试 / 字段白名单 |
+| `config.py` | ① 配置 | token / 限流 36次2秒 / 区域路由 / 超时重试 / UTF-8 输出 |
 | `contracts.py` | ② 契约 | schema 校验 + **只暴露 `reportDate`** + 降级 |
 | `data_source.py` | ③ 数据 | 令牌桶 + 10 年分片 + 429 退避 + 401 降级 + cn/hk/us 路由 |
-| `precompute.py` | ④ 预计算 | Parquet 分区 + 断点续传 + 557 全覆盖校验 + 脱敏归档 |
-| `stats/percentile.py` | ⑤ 统计 | 扩张窗口分位（官方 INC 公式）+ 五档 + 买入区间 |
-| `stats/tradingcal.py` | ⑤ 统计 | 分市场日历 + 自然月对齐（持有期） |
-| `stats/stats_hold.py` | ⑤ 统计 | 持有期统计 + 有效样本 N + block bootstrap |
-| `stats/attribution.py` | ⑤ 统计 | 归因（P 用 `cp`）+ 除数项单列 + 残差自检 |
-| `stats/correlation.py` | ⑤ 统计 | (3-5) 四频率相关性 + Newey-West |
-| `stats/fundamentals.py` | ⑤ 统计 | 财务分位（季频）+ 环比 |
-| `stats/backtest.py` | ⑤ 统计 | 纪律回测引擎（份额法 + XIRR + 恒等式自检），只产事实 |
-| `report_backtest.py` | ⑤ 报告 | 回测的展示层（净值 SVG + 逐轮表 + CSV），只管怎么摆 |
-| `report.py` | ⑤ 报告 | 单文件 HTML（8 段固定版面）|
+| `precompute.py` | ④ 预计算 | Parquet/JSON 双后端 + 断点续传 + 557 覆盖校验 |
+| `stats/` | ⑤ 统计 | 分位/日历/持有期/归因/相关性/财务/回测（纯函数） |
+| `report.py` | ⑤ 报告 | 单文件 HTML（8 段固定版面） |
 | `run.py` | ⑥ 编排 | 指数名 → 全报告 |
-| `analyze.py` | 入口 | `run.py` 的薄包装（方案 §0.2 定的 CLI 契约）+ 多义时列候选 |
-| `index_universe.py` | 入口 | 指数清单（557 条）+ 五级降级解析 |
-| `zhisu` | 入口 | 备用入口（exec 转发到 analyze.py）；首选是直接敲指数词 |
-| `shellhook.rc` | 入口 | 挂到 shell 的 command_not_found 钩子，实现「敲指数词直接跑」|
-| `install_shell.py` | 入口 | 幂等写入 ~/.zshrc / ~/.bashrc 的 source 段 |
-| `install.py` | 入口 | **新机器一条命令**：克隆/对齐 → 注册薄 SKILL.md → hooks → 自证 → 凭据指引 |
-| `AGENTS.md` | — | AI 开工须知：用户报名字就直接跑，不反问、不教命令 |
+| `analyze.py` / `zhisu` | 入口 | CLI 契约 + 多义列候选 |
+| `index_universe.py` | 入口 | 指数清单（557 条）+ 五级解析 |
+| `remote_sync.py` | 运维 | 不依赖 git 的下载/发布最新程序（v78） |
 
-## 第八段：纪律回测（v56）
+## token：安全与恢复（v78 重写）
 
-报告第 8 段是「低估分批买入、高估分批卖出」的日频模拟，PE/PB/PS/DYR 四套并列。
+**v78 起不再有「公开仓库密文自动恢复」**：复查确认 v67–v77 的密文 + 源码公开常量
+= 任何人可离线解出 token。现在的规则只有三条：
 
-```bash
-沪深300                              # 默认含第 8 段
-沪深300 --no-backtest                # 跳过
-沪深300 --bounds 15,30,60,75         # 换四档边界（默认 20,35,65,80）
-```
-
-**口径差必须知道**（报告顶部红字也写着）：本段 **T 日收盘成交**，而持有期统计
-（第 4/5 段）是 **T+1 收盘**。两者不可混说——前者是账户模拟，后者是防未来函数的
-历史统计。另有：无冲击成本、无隔夜跳空、无 ETF 跟踪误差，**不等于实盘收益**。
-
-另出 `回测明细_{PE,PB,PS,DYR}.csv`（逐日：分位/动作/份额/金额/浮盈），列名与旧表兼容。
-
-## 三道拦截
-
-| 拦截 | 脚本 | 拦什么 |
-|---|---|---|
-| 提交前 | `precommit_check.py`（由 `githooks/pre-commit` 调） | 内容改动未升版 / 提交信息与 VERSION 不符 / 绕过检测 |
-| 发布前 | `release.py` | 版本漂移 / 自检不过 / 文档闸门不过 |
-| 对话开场 | `preflight.py` | 真源对齐 / 工作区 / hooks / 代码自检 / token 有效性 / **token 池能否自动换** / 引擎可用性 |
-
-发布只有一个入口：
+1. token 只存本机：`~/.lixinger_tokens`（一行一个，600）。**绝不进仓库、绝不上传**。
+2. 新终端 / 新对话：由用户用私有渠道（密码管理器 / 私有网盘 / 平台 secret）放一次。
+   `python token_pool_cli.py install` / `paste` 可辅助搬运。
+3. 报 `Token权限验证错误`：先 `python preflight.py`（真请求探活）。
+   若确认**订阅到期**，去理杏仁**续费**；**不要新建 token**（同一账号多颗共用订阅，一起失效）。
 
 ```bash
-python3 release.py "一句话说明"
-```
-
-## token：跨对话自动恢复，**不要向用户要**
-
-v76 起这件事不需要人参与。新终端 / 新对话 / 新沙箱里直接跑：
-
-```bash
-./zhisu 沪深300
-```
-
-启动时若本机一颗 token 都没有，会自动做三件事：读 gitee 上 `vault/lixinger.enc`
-（公开仓库，匿名可读）→ 解密 → 落 `~/.lixinger_secrets`。全程不需要凭证、不需要 AI 在场。
-
-**只有一种情况需要人**：真报 `Token权限验证错误` 且自动恢复也失败。
-那时正确的判断顺序是
-
-```bash
-python3 preflight.py            # 会真的发一次请求，顺带显示自动恢复结果
-python3 gitee_vault.py --status # 看密文能否读到（vault_reachable 是否 200）
-```
-
-若确认是**订阅到期**，处理是去理杏仁**续费**。
-⚠️ **不要新建一颗 token**：理杏仁是订阅制，同一账号的多颗 token 共用一份订阅，
-到期会一起失效（v75 查证，见 `架构论证方案.md` §4.3 L0）。v52–v74 一直教人去「再建一颗」，
-那是让人白跑一趟，v75 已推翻。
-
-可选的一次性加固（不是必需）：
-
-```bash
-python3 install_probe.py    # 装每日探活，提前知道订阅哪天断
-```
-
-跨机器搬运（三选一，都不需要记住 token）：
-
-```bash
-python3 token_pool_cli.py install            # A：写进 ~/.zshrc（只写路径，不写 token）
-python3 token_pool_cli.py export --to-clipboard   # B：粘到另一台机执行
-python3 token_pool_cli.py copy               # C：复制去存密码管理器
-python3 token_pool_cli.py paste < 粘回来的文件    # C：搬回本机
+python preflight.py          # 真实请求探活
+python token_pool_cli.py export --to-clipboard   # 手工搬到另一台机（走私有渠道）
 ```
 
 ## 能力边界（真假表，不含糊）
@@ -153,21 +83,21 @@ python3 token_pool_cli.py paste < 粘回来的文件    # C：搬回本机
 | 说法 | 真假 | 说明 |
 |---|---|---|
 | 输入指数名能出报告 | ✅ 真 | 需要有效 token；token 失效时走缓存降级并标注截止日 |
+| Python 3.13 / 中文 Windows 能跑 | ✅ 真（v78 修） | 旧版 `analyze.py` 在 3.12+ 直接 import 崩溃、emoji 管道崩溃 |
 | 无 token 也能跑通全链路 | ✅ 真（但出的是合成数据） | `--synthetic`，报告顶部强制打「合成数据」横幅 |
 | token 失效时能出旧报告 | ✅ 真 | `--offline` 用缓存，报告标注数据截止日 |
-| token 失效时自动换下一颗 | ✅ 真（v52） | 401 即换、重试一次、落死亡名单、记进报告。**前提：池里有两颗活的** |
-| 池里只有一颗也能自动换 | ❌ 假 | 没有第二颗就没有可换的对象。**但 v75 更正了原因**：这不是「池子太小」，是订阅制下根本没有「换」这回事——到期就续费，再建一颗会一起失效 |
-| 换台机器 / 开新对话要重新给 token | ❌ **假（v76 修）** | 家目录被清空时启动会自动从 gitee 读密文解密，零配置恢复。v76 之前是真的会失败，根因是「读密文也要求凭证」形成死循环 |
-| 每天自动检查 token | ✅ 代码齐了 | `token_probe.py` + `install_probe.py`；**调度要装到本机**，装不上返回 3 |
-| 财务分位一定能出 | ❌ 假 | 需 ≥21 季；不足则明确标「财务数据不足」，**不用短样本硬算** |
+| token 换终端自动恢复 | ❌ 假（v78 起明确不做） | 旧方案会公开 token；改为私有渠道分发 |
+| 每天自动检查 token | ✅ 代码齐了 | `token_probe.py` + `install_probe.py`；调度要装到本机 |
+| 程序自动更新 | ✅ 真（v78 新增） | `remote_sync.py pull`；`zhisu --sync` 无 git 也可用 |
+| 财务分位一定能出 | ❌ 假 | 需 ≥21 季；不足则明确标「财务数据不足」 |
 | 相邻样本可当独立样本检验 | ❌ 假 | 自相关 0.9985，名义 4545 个的有效独立只有约 18 个 |
 | 归因残差≈0 说明模型准 | ❌ 假 | 是**数学闭合**，非经验发现 |
-| 变更后自动同步到 Gitee | ❌ 假 | 无文件监听、无 CI runner；必须人工敲 `release.py` |
-| 基准日/基点能自动取 | ❌ 假 | 接口无此字段（E28），须人工补录并标注来源 |
+| 变更后自动同步到 Gitee | ❌ 假 | 无文件监听、无 CI runner；必须人工敲 `remote_sync.py push` 或 `release.py` |
+| 557 只指数一键全跑 | ❌ 假 | 批量函数存在但无 CLI 入口（P1 待接） |
 
 ## 口径纪律（方案 §八 锁定清单 Q1–Q35 的摘要）
 
-1. **分位** = `(秩−1)/(n−1)`，并列取平均秩，窗口 100 交易日，等价 `PERCENTRANK.INC`
+1. **分位** = `(秩−1)/(n−1)`，并列取平均秩，窗口 100 交易日（**扩张窗口**，不是滚动窗口），等价 `PERCENTRANK.INC`
 2. **五档** = `【0,20] (20,35] (35,65] (65,80] (80,100]`，端点归左档
 3. **持有期** = 买入日 + 3N 个**自然月**，落非交易日**顺延**
 4. **成交价** = **T+1 收盘 `cp`**；不设 T 日收盘对照（含未来函数）
@@ -175,7 +105,7 @@ python3 token_pool_cli.py paste < 粘回来的文件    # C：搬回本机
 6. **除数项单列**，不并进基本面（十年 ≈ −58%）
 7. **财务可见性** = `reportDate`，不是 `standardDate`；取 `t` 不取 `t_r`
 8. **财务字段只有 3 个**：`npatshaoehopc.ttm` / `tetshaoehopc.t` / `toi.ttm`
-9. **输出指标严格 5 项** × 均值/中位数两列；名义 N 与有效独立 N **同字号并排**
+9. **输出指标严格 5 项** × 均值/中位数两列；名义 N 与有效 N 同字号并排
 10. **独立样本 < 30 → 标「⚠️ 仅供参考」**（长持有期必然触发，属预期行为）
 
 ## 已知待裁定项
