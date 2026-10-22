@@ -253,6 +253,19 @@ _LEGEND_CSS = """<style>
 
 # ---------------------------------------------------------------- 段渲染
 
+def annualized_return(cumulative: float | None, calendar_days: int) -> float | None:
+    """累计收益 → 年化收益（365.25 日/年，与 XIRR 同单位）。
+
+    `calendar_days` 必须是**自然日**跨度（不是交易日数）：XIRR 用真实日期折现，
+    两者只有在同一时间尺度上才能比较。
+    v78：报告「先说结论」必须先折算再比较，否则年化 XIRR 与累计收益
+    比大小会把结论说反（见 render_backtest 里的说明）。
+    """
+    if cumulative is None or calendar_days <= 0 or cumulative <= -1.0:
+        return None
+    return (1.0 + cumulative) ** (365.25 / calendar_days) - 1.0
+
+
 def render_backtest(results: dict[str, bt.MetricResult],
                     bounds: Sequence[float],
                     *, caveat: str = "") -> str:
@@ -276,18 +289,35 @@ def render_backtest(results: dict[str, bt.MetricResult],
     # 不做「跑赢就是好」的暗示——单指数单区间，胜率是随机的；
     # 但**不写这句，读者会以为四个口径都跑赢了**（表格里 XIRR 那一列正负混杂，
     # 数字小、不显眼，很容易被读成「都差不多」）。
-    verdict = ""
-    beat = [m for m, r in results.items()
-            if r.bh_return is not None and r.xirr is not None and r.xirr > r.bh_return]
+    # v78 修一个会**把结论说反**的单位错误：
+    #   原实现 `r.xirr > r.bh_return` 拿「年化 XIRR」和「累计买入持有收益」比大小。
+    #   合成样本实测：XIRR 12.64%/年 vs 累计 422.03%（折年化 8.65%），
+    #   实际 3/4 口径跑赢，报告却印「四套口径全部跑输」。
+    #   现在两边都折成年化再比。
+    rows = {m: bt.summarize(r) for m, r in results.items()}
+
+    def _cal_days(res: "bt.MetricResult") -> int:
+        """自然日跨度。XIRR 按真实日期折现，累计收益也必须按自然日折年化。"""
+        return (res.rows[-1].date - res.rows[0].date).days if len(res.rows) >= 2 else 0
+
+    beat = []
+    for m, r in results.items():
+        ann = annualized_return(r.bh_return, _cal_days(r))
+        if ann is not None and r.xirr is not None and r.xirr > ann:
+            beat.append(m)
     if results and all(r.bh_return is not None for r in results.values()):
-        bh = next(iter(results.values())).bh_return
+        first_m = next(iter(results))
+        bh = results[first_m].bh_return
+        bh_ann = annualized_return(bh, _cal_days(results[first_m]))
         if beat:
             verdict = (f'<b>四套口径里，{len(beat)} 套跑赢买入持有</b>'
-                       f'（{"、".join(beat)}；同期买入持有 {_pc(bh)}）。'
+                       f'（{"、".join(beat)}；同期买入持有 {_pc(bh)}，'
+                       f'折年化 {_pc(bh_ann)}）。'
                        f'其余口径<b>跑输</b>——这在这套纪律里很正常：'
                        f'它在高位会卖出，而单边上涨的区间里提前离场必然跑输。')
         else:
-            verdict = (f'<b>四套口径全部跑输买入持有</b>（同期 {_pc(bh)}）。'
+            verdict = (f'<b>四套口径全部跑输买入持有</b>（同期 {_pc(bh)}，'
+                       f'折年化 {_pc(bh_ann)}）。'
                        f'不代表纪律无效：它在下跌段少亏、在上涨段少赚，'
                        f'差别要拉到完整周期才看得出来。')
     verdict_box = (f'<div class="banner info" style="margin-bottom:14px">'
@@ -297,7 +327,8 @@ def render_backtest(results: dict[str, bt.MetricResult],
 
     # 汇总表
     ths = ("口径", "交易日", "轮次", "已平轮", "胜率", "XIRR(年化)",
-           "买入持有", "累计买入", "累计回收", "期末市值", "浮盈", "空仓天数", "恒等式误差")
+           "买入持有(累计/年化)", "累计买入", "累计回收", "期末市值", "浮盈",
+           "空仓天数", "恒等式误差")
     trs = []
     for m, res in results.items():
         s = bt.summarize(res)
@@ -307,7 +338,8 @@ def render_backtest(results: dict[str, bt.MetricResult],
             f"<tr{cls}><td>{_esc(m)}</td><td>{s['days']}</td><td>{s['trades']}</td>"
             f"<td>{s['closed_trades']}</td><td>{win}</td>"
             f"<td class=\"mono\">{_pc(s['xirr'])}</td>"
-            f"<td class=\"mono\">{_pc(s['bh_return'])}</td>"
+            f"<td class=\"mono\">{_pc(s['bh_return'])} / "
+            f"{_pc(annualized_return(s['bh_return'], _cal_days(res)))}</td>"
             f"<td>{_f(s['invested'])}</td><td>{_f(s['recovered'])}</td>"
             f"<td>{_f(s['market_value'])}</td><td>{_f(s['pnl'])}</td>"
             f"<td>{s['zero_hold_days']}</td>"
