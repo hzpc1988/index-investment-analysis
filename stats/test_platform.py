@@ -352,3 +352,53 @@ def test_cache_status_rendered_in_declarations():
                               cache_status=["fundamental 缓存：2026-10-22 写入，3 行"])
     html = report_mod.render_declarations(d)
     assert "缓存：" in html and "2026-10-22" in html
+
+
+# ---------------------------------------------------------------- 13. v81：增量缓存 / 权限 / 价格线 / CI
+
+def test_incremental_merge_rows_dedup_and_sorted():
+    """增量缓存拼接：新行覆盖旧行、按日期升序、不重复。"""
+    import data_source as ds
+    old = [{"date": "2026-10-20", "cp": 1}, {"date": "2026-10-21", "cp": 2}]
+    new = [{"date": "2026-10-21", "cp": 3}, {"date": "2026-10-22", "cp": 4}]
+    merged = ds._merge_daily_rows(old, new)
+    assert [r["date"] for r in merged] == ["2026-10-20", "2026-10-21", "2026-10-22"]
+    assert merged[1]["cp"] == 3, "新行必须覆盖旧行"
+    assert ds._merge_daily_rows([], []) == []
+
+
+def test_secure_io_harden_never_raises(tmp):
+    """权限加固失败（如沙箱/ACL 受限）不得让主流程崩。"""
+    import secure_io
+    p = tmp / "token.txt"
+    p.write_text("x", encoding="utf-8")
+    used = secure_io.harden(p)
+    assert used in ("chmod", "icacls", "none")
+    assert "Windows" in secure_io.describe() or "POSIX" in secure_io.describe()
+
+
+def test_ci_check_help_and_quick():
+    import subprocess
+    h = subprocess.run([sys.executable, str(BASE / "ci_check.py"), "--help"],
+                       cwd=str(BASE), capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    assert h.returncode == 0 and "ci_check" in h.stdout
+    q = subprocess.run([sys.executable, str(BASE / "ci_check.py"), "--quick"],
+                       cwd=str(BASE), capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=300)
+    assert q.returncode == 0, (q.stdout + q.stderr)[-1200:]
+
+
+def test_price_range_rendered():
+    """分位带→点位区间：必须出现且带「不是预测」警示（v81）。"""
+    import report as report_mod
+    import stats.stats_hold as sh
+    d = report_mod.ReportData(
+        buy_window={"PE": (0.19, 0.21)}, buy_window_hits={"PE": 3},
+        window_blocks={("PE", 1): sh.IndicatorBlock()},
+        latest_pct={"PE": 0.20}, latest_value={"PE": 12.0},
+        buy_value_range={"PE": (10.0, 11.0)},
+        latest_cp=4000.0, buy_price_range={"PE": (3333.3, 3666.7)})
+    html = report_mod.render_buy_window(d)
+    assert "对应指数点位约" in html and "3333.3–3666.7" in html
+    assert "不是价格预测" in html
