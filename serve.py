@@ -23,13 +23,19 @@
 
 - 默认只绑 127.0.0.1；`--host 0.0.0.0` 才进局域网。**无鉴权**，不要暴露到公网。
 - 服务进程继承环境变量（`LIXINGER_TOKEN` 等）——不要把服务跑在不可信机器上。
+- **v84 鉴权**：设 `--auth-token` 或 `IIA_SERVE_TOKEN` 后，除 `/healthz` 外都要
+  `X-Auth-Token` 头或 `?token=`；公网部署还应加 HTTPS 反代。
+- **v84 缓存**：同日同参数的报告会被复用（`reports_server/index.json`），
+  加 `?force=1` 或 `--no-cache` 可强制重跑。
 - 分析是同步阻塞的（单进程锁），一次一个请求；长任务请用队列（本版不做）。
 """
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import html
 import json
+import os
 import pathlib
 import sys
 import threading
@@ -41,6 +47,12 @@ if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
 _LOCK = threading.Lock()
+#: v84：可选鉴权。设置后所有接口（/healthz 除外）要求 `X-Auth-Token` 头或 `?token=`。
+#: 默认空 = 沿用「只绑 127.0.0.1、无鉴权」的本地模式（文档已警告不要公网）。
+_AUTH_TOKEN = os.environ.get("IIA_SERVE_TOKEN", "").strip()
+_CACHE_INDEX = BASE / "reports_server" / "index.json"
+_CACHE_LOCK = threading.Lock()
+_CACHE_ENABLED = True
 
 INDEX = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <title>指数投资分析 · 本地服务</title>
@@ -60,19 +72,69 @@ button{padding:8px 16px}code{background:#f2f4f7;padding:2px 5px;border-radius:4p
 </html>"""
 
 
-def analyze_query(q: str, synthetic: bool = False) -> pathlib.Path:
-    """跑一次完整分析，返回 HTML 报告路径（同步、进程内串行）。"""
+def _cache_key(q: str, synthetic: bool) -> str:
+    return f"{q.strip()}|{'synthetic' if synthetic else 'real'}|{dt.date.today().isoformat()}"
+
+
+def _cache_load() -> dict:
+    try:
+        obj = json.loads(_CACHE_INDEX.read_text(encoding="utf-8"))
+        return obj if isinstance(obj, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _cache_get(key: str) -> pathlib.Path | None:
+    """同日同参数的已完成报告直接复用，避免每次刷新都重跑 80 秒分析。"""
+    p = _cache_load().get(key)
+    if p and pathlib.Path(p).is_file():
+        return pathlib.Path(p)
+    return None
+
+
+def _cache_put(key: str, path: pathlib.Path) -> None:
+    with _CACHE_LOCK:
+        idx = _cache_load()
+        idx[key] = str(path)
+        _CACHE_INDEX.parent.mkdir(parents=True, exist_ok=True)
+        _CACHE_INDEX.write_text(json.dumps(idx, ensure_ascii=False, indent=1),
+                                encoding="utf-8")
+
+
+def analyze_query(q: str, synthetic: bool = False, *, force: bool = False) -> pathlib.Path:
+    """跑一次完整分析，返回 HTML 报告路径（同步、进程内串行；同日结果复用）。"""
     import run as run_mod
+    key = _cache_key(q, synthetic)
+    if _CACHE_ENABLED and not force:
+        hit = _cache_get(key)
+        if hit is not None:
+            return hit
     with _LOCK:
+        # 双重检查：等锁期间另一个请求可能已经跑完
+        if not force:
+            hit = _cache_get(key)
+            if hit is not None:
+                return hit
         res = run_mod.run(q, synthetic=synthetic,
                           out_dir=BASE / "reports_server")
-    if not res.ok:
-        raise RuntimeError(getattr(res, "reason", "分析失败"))
-    return pathlib.Path(res.html)
+        if not res.ok:
+            raise RuntimeError(getattr(res, "reason", "分析失败"))
+        path = pathlib.Path(res.html)
+        _cache_put(key, path)
+        return path
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "iia-serve/1.0"
+
+    def _authorized(self) -> bool:
+        if not _AUTH_TOKEN:
+            return True
+        parsed = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+        if (qs.get("token") or [""])[0] == _AUTH_TOKEN:
+            return True
+        return self.headers.get("X-Auth-Token", "") == _AUTH_TOKEN
 
     def _send(self, code: int, body: str, ctype: str) -> None:
         raw = body.encode("utf-8", "replace")
@@ -87,8 +149,13 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(parsed.query)
         if parsed.path == "/healthz":
-            self._send(200, json.dumps({"ok": True, "version": _version()}),
+            self._send(200, json.dumps({"ok": True, "version": _version(),
+                                        "auth": bool(_AUTH_TOKEN)}),
                        "application/json; charset=utf-8")
+            return
+        if not self._authorized():
+            self._send(401, "unauthorized：需要 X-Auth-Token 或 ?token=",
+                       "text/plain; charset=utf-8")
             return
         if parsed.path in ("/", "/index.html"):
             self._send(200, INDEX, "text/html; charset=utf-8")
@@ -102,8 +169,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, "缺少参数 q（指数名或代码）", "text/plain; charset=utf-8")
                 return
             synthetic = (qs.get("synthetic") or ["0"])[0] in ("1", "true", "yes")
+            force = (qs.get("force") or ["0"])[0] in ("1", "true", "yes")
             try:
-                path = analyze_query(q, synthetic=synthetic)
+                path = analyze_query(q, synthetic=synthetic, force=force)
                 self._send(200, path.read_text(encoding="utf-8"),
                            "text/html; charset=utf-8")
             except Exception as e:  # noqa: BLE001
@@ -149,7 +217,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--host", default="127.0.0.1",
                     help="绑定地址（默认 127.0.0.1；0.0.0.0=局域网，无鉴权）")
     ap.add_argument("--port", type=int, default=8765, help="端口（0=自动）")
+    ap.add_argument("--auth-token", default=None,
+                    help="可选访问令牌（默认取 IIA_SERVE_TOKEN；设置后除 /healthz 外都需鉴权）")
+    ap.add_argument("--no-cache", action="store_true", help="禁用同日报告复用")
     args = ap.parse_args(argv)
+    global _AUTH_TOKEN, _CACHE_ENABLED
+    if args.auth_token is not None:
+        _AUTH_TOKEN = args.auth_token.strip()
+    if args.no_cache:
+        _CACHE_ENABLED = False
+    serve(args.host, args.port)
     serve(args.host, args.port)
     return 0
 
