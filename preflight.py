@@ -90,6 +90,23 @@ def _hook_installed() -> bool:
     return False
 
 
+def _remote_version_http() -> int | None:
+    """不依赖 git 的远端 VERSION 探测（公开仓库 raw，匿名可读）。
+
+    v79：旧 A1 只有 git 路径，无 git 的机器永远显示「无 origin」→ 用户看不到
+    「本地落后远端」，也就不会去更新。README 要求新对话先跑 preflight，
+    这一步不能因为「没有 git」就什么都不说。
+    """
+    import urllib.request
+    url = ("https://gitee.com/rising-of-the-dragon/"
+           "index-investment-analysis/raw/main/VERSION")
+    try:
+        with urllib.request.urlopen(url, timeout=8) as r:
+            return int(r.read().decode("utf-8").strip())
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def check_alignment():
     lv = local_version()
     if lv is None:
@@ -97,7 +114,17 @@ def check_alignment():
         return
     rc, url = run(["git", "config", "--get", "remote.origin.url"])
     if rc != 0 or not url.strip():
-        add("A1 本地版本", "⚠️", f"v{lv}；无 origin，无法比对远端（离线可用）")
+        # v79：没有 git / 没有 origin → 改用 HTTP 读远端 VERSION（匿名可读）。
+        rv = _remote_version_http()
+        if rv is None:
+            add("A1 本地版本", "⚠️", f"v{lv}；无 origin 且取不到远端版本（离线可用）")
+        elif rv > lv:
+            add("A1 真源对齐", "❌",
+                f"本地 v{lv} 落后远端 v{rv} —— 跑 python remote_sync.py pull")
+        elif rv == lv:
+            add("A1 真源对齐", "✅", f"v{lv}，与远端一致（HTTP 比对，无 git）")
+        else:
+            add("A1 真源对齐", "⚠️", f"本地 v{lv} 领先远端 v{rv}（未发布）")
         return
     # 远端版本用 ls-remote 取 HEAD 的 VERSION 需 clone 内容，改用轻量探测：
     # git fetch 后比较 VERSION 文件。为免大仓库耗时，仅 fetch（浅）该文件不可行，
