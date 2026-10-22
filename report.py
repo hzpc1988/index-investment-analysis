@@ -192,6 +192,10 @@ class ReportData:
     #: 最新估值**绝对值**（PE/PB/PS 倍数、DYR 百分数）。v79 新增：
     #: 行业复核指出报告只有分位、没有绝对值，读者无法换算成估值/价格触发线。
     latest_value: dict[str, float | None] = field(default_factory=dict)
+    #: v80：缓存血缘/校验状态（precompute.cache_status）
+    cache_status: list[str] = field(default_factory=list)
+    #: v80：分位带对应的历史估值区间 {"PE": (min,max)}
+    buy_value_range: dict[str, tuple[float | None, float | None]] = field(default_factory=dict)
 
     # 段 1
     data_through: dt.date | None = None
@@ -310,6 +314,8 @@ def render_declarations(d: ReportData) -> str:
     status.append(f"token：{tok}")
     if d.backend:
         status.append(f"缓存后端：{esc(d.backend)}")
+    if d.cache_status:
+        status.append("缓存：" + "；".join(esc(x) for x in d.cache_status))
     if d.fs_table_type:
         # 读者要能照着复现。「报表现金流类型」决定去哪个接口取数，写出来才算交代清楚。
         status.append(f"财务报表类型：<b>{esc(d.fs_table_type)}</b>"
@@ -1104,9 +1110,19 @@ def render_buy_window(d: ReportData) -> str:
         _absv = d.latest_value.get(m)
         _abs_txt = (f"，当前 {m}={_absv:.2f}"
                     if (_absv is not None and _absv == _absv) else "")
+        _vrange = d.buy_value_range.get(m)
+        _range_div = ""
+        if _vrange and _vrange[0] is not None and _vrange[1] is not None:
+            _range_div = (
+                f'<div class="sub" style="margin-bottom:6px">'
+                f'历史上分位落入该区间时，{m} 估值为 '
+                f'<b>{_vrange[0]:.2f}–{_vrange[1]:.2f} 倍</b>'
+                f'（按每个落窗交易日取 min–max；估值中枢变化时同一价格可对应'
+                f'不同估值，此区间是「当时贵不贵」的参照，不是价格触发线）。</div>')
         parts.append(
             f'<h3>{m}：最新分位 {ratio_pct(d.latest_pct.get(m))}{_abs_txt} → '
             f'买入区间 [{lo * 100:.1f}%, {hi * 100:.1f}%]</h3>'
+            f'{_range_div}'
             f'<div class="sub" style="margin-bottom:8px">'
             f'历史上分位落入该区间的交易日共 <b>{hits}</b> 个'
             f'（名义样本，去重叠后的有效独立样本见下表）</div>'
