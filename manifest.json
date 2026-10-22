@@ -5,7 +5,7 @@
     "任何代码改动若与方案冲突，改代码，不改方案（改方案属于口径变更，必须升版本 + 更新记录）。"
   ],
   "project": "指数投资分析技能",
-  "version": 80,
+  "version": 81,
   "date": "2026-10-22",
   "source_of_truth": "架构论证方案.md",
   "version_truth": "VERSION（根目录，纯整数一行；release.py 维护）",
@@ -231,13 +231,13 @@
     }
   ],
   "pending": [
-    "P1：离线缓存未随仓库交付（v78 删掉 8MB 快照，首次 --offline 前需联网跑一次）；现已有 CLI 可补",
-    "P1：报告已给「分位带历史估值区间」，但未换算成价格触发线（需盈利序列，暂不做）",
+    "P1：报告给「估值/点位区间」是短期近似，不是价格预测；真实交易还需盈利预期、流动性与ETF跟踪误差",
+    "P2：CI 已给配置，但 Gitee Go 需在仓库「流水线」页面启用一次；GitHub Actions 仅镜像仓可用",
     "P2：旧文档同步链（sync.py/verify_remote.py/tdrive）仅保留，DSH/无 MCP 环境不可用",
     "待有效 token：E34 字段复核、跟踪基金字段实测、港美股 r_cp 三项仍为「未测出」",
     "订阅到期日无法自动读取；v75 起改为「探活历史 + 断供天数」判定"
   ],
-  "docs_sha256": "17ae92e51db5387ee29259342d2fedf7ba9b11ff09f6b91b5c87b94056c83542",
+  "docs_sha256": "1b3caabf1eb1dc5d2c2357fea536218ea05e6299c785d3302ab1b2f0b0a666cb",
   "_docs_sha256_说明": "两份交付文档（顺序：方案md/记录md；名字与字节一起进 hash）的合并 sha256。v78 起 HTML 不入库、不计入指纹（由 build_html.py 本地生成）。用途见 precommit_check.py 第①道闸门：指纹一致 = 本次只动了工具，允许同版本重提交。",
   "security_notes_v78": [
     "已删除 vault/lixinger.enc 与公开常量兜底：v67–v77 的设计可被任何人解出 token（2026-10-22 三组复现）。",
