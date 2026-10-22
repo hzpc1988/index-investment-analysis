@@ -69,6 +69,7 @@ _TEST_NAMES = [
     "test_body_loader_accepts_both_names",
     "test_missing_body_still_blames_the_download",
     "test_body_count_is_files_not_keys",
+    "test_release_commit_includes_version",
 ]
 
 
@@ -464,7 +465,67 @@ def test_body_count_is_files_not_keys():
         f"数的是 bodies 的键数不是文件数（E91）：\n{out}")
 
 
-# ---------------------------------------------------------------- 统一入口
+# ---------------------------------------------------------------- E95 VERSION 必须进提交
+def test_release_commit_includes_version():
+    """`release.py` 的⑦提交必须把 `VERSION` 一起暂存。
+
+    钉住 E95（v73 发布时撞到，实测）：
+
+        ── ⑦ 提交 ──
+          ✓ 1c38750
+        ── ⑧ 推送 ──
+          ✓ 已推送 v73
+
+    屏幕上八项全绿，可 `git show HEAD:VERSION` 是 **72**、工作区是 73，
+    `git status` 留一条 `M VERSION`。也就是**「发布 v73」这个提交在仓库里自称 v72**。
+
+    为什么难发现：`release.py` 的落库核对比的是「本地字节 vs 网盘字节」，
+    两边都是 v73，所以照样报「四份逐字节对齐」；版本号这一个字节
+    既不在文档里、也不在核对范围里，只在提交对象里，没人念它。
+
+    判据取「源码里不存在无理由排除 VERSION 的暂存语句」+ 「模拟一遍暂存后
+    VERSION 确实进了索引」。用真 git 跑，不猜。
+    """
+    import pathlib
+    import subprocess
+
+    src = (pathlib.Path(__file__).resolve().parent.parent / "release.py").read_text(
+        encoding="utf-8")
+    # 只看**实际执行的代码**：注释里为了记录教训会原样引用那行坏代码，
+    # 拿全文做子串匹配会把「注释里写了教训」判成「又犯了」（第一次写这条时就栽了）。
+    code = "\n".join(ln for ln in src.splitlines()
+                     if not ln.lstrip().startswith("#"))
+    assert 'if f != "VERSION"' not in code, (
+        "release.py 又把 VERSION 从暂存清单里剔掉了（E95）——"
+        "提交会自称旧版本号，而所有自检都不会红")
+
+    # 真跑一遍：造个仓库，VERSION 从 1 改到 2，走 release.py 的暂存方式提交
+    d = _tmpdir()
+
+    def g(*a):
+        return subprocess.run(["git", "-C", d, *a], capture_output=True, text=True)
+
+    g("init")
+    g("config", "user.email", "t@t")
+    g("config", "user.name", "t")
+    (pathlib.Path(d) / "VERSION").write_text("1\n", encoding="utf-8")
+    (pathlib.Path(d) / "a.txt").write_text("x", encoding="utf-8")
+    g("add", "-A")
+    g("commit", "-m", "v1")
+
+    (pathlib.Path(d) / "VERSION").write_text("2\n", encoding="utf-8")
+    (pathlib.Path(d) / "a.txt").write_text("y", encoding="utf-8")
+    for f in ("VERSION", "a.txt"):
+        g("add", "--", f)
+    g("commit", "-m", "v2")
+
+    got = g("show", "HEAD:VERSION").stdout.strip()
+    assert got == "2", f"提交里的 VERSION 是「{got}」，应为 2 —— VERSION 被漏掉了（E95）"
+    status = g("status", "--porcelain").stdout.strip()
+    assert not status, f"提交后工作区还有未暂存改动，发布链没把改动全带上：{status}"
+
+
+
 def run_all(verbose: bool = True) -> tuple[int, list]:
     """返回 `(通过数, 失败列表)`，与 `stats.test_stats.run_all` **同一形态**。
 

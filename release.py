@@ -760,7 +760,17 @@ def main():
         print("     要真正发布，去掉 --no-publish 重跑（可配 --ver 保持版本号）。")
         return 0
     print("\n── ⑦ 提交 ──")
-    staged = [f for f in changed_files() if f != "VERSION"]
+    # ⚠️ v73：这里曾经是 `staged = [f for f in changed_files() if f != "VERSION"]`
+    #   ——把 VERSION 从暂存清单里剔掉了，而**没有任何注释说明为什么**。
+    #   实测后果（v73 发布时撞到）：提交里 VERSION 还是 72，工作区是 73，
+    #   `git status` 留一条 `M VERSION` 的红字。也就是说
+    #   **「发布 v73」这个提交在仓库里自称 v72**——恰恰是这段代码上面的注释
+    #   最想避免的那种分裂（「代码说 v41、网盘还是 v40」），只是这次分裂在
+    #   版本号这一个字节上，更难看出来。
+    #   无 hook、无 .gitignore、`git add VERSION` 单独跑完全正常，
+    #   排除 VERSION 是纯人为的。所以恢复成「改动即暂存」，并用
+    #   `test_release_commit_includes_version` 钉住——这条不能再靠人眼。
+    staged = changed_files()
     for f in staged:
         git("add", "--", f)
     git("rm", "--cached", "-r", "--ignore-unmatch", ".sync_state.json")
