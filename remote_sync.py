@@ -248,6 +248,31 @@ def cmd_pull(args) -> int:
     return 0
 
 
+def download_to(dest, ref: str = "main", token: str | None = None) -> tuple[int, int, str]:
+    """把 `ref` 的最新程序下载/更新到 `dest`（无 git 安装与更新的共用实现）。
+
+    返回 `(更新文件数, 远端文件总数, 远端 commit sha)`。与远端 blob sha 相同的
+    文件会被跳过；本地改动会被覆盖——这是「安装/对齐」语义，若要保留本地改动请用
+    `pull`（它有本地改动保护）。
+    """
+    sha, remote = remote_snapshot(ref, token=token)
+    dest = pathlib.Path(dest).expanduser().resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for path, meta in sorted(remote.items()):
+        target = dest / path
+        if target.is_file() and git_blob_sha(target.read_bytes()) == meta["sha"]:
+            continue
+        data = _get(f"{RAW}/{sha}/{urllib.parse.quote(path)}", token=token, raw=True)
+        if git_blob_sha(data) != meta["sha"]:
+            raise RuntimeError(f"{path}：下载内容与远端 sha 不符")
+        _atomic_write(target, data)
+        n += 1
+        if n % 10 == 0:
+            time.sleep(0.2)
+    return n, len(remote), sha
+
+
 def cmd_install(args) -> int:
     dest = pathlib.Path(args.dest).expanduser().resolve()
     tok = read_token() or None
