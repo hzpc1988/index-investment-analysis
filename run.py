@@ -32,6 +32,7 @@ import argparse
 import datetime as dt
 import math
 import random
+import os
 import sys
 import traceback
 from dataclasses import dataclass, field
@@ -300,6 +301,19 @@ def run(
     out = RunOutcome()
     degraded: list[tuple[str, str]] = out.degraded
 
+    # v84：指标适用性裁决（04-industry P0-3）。三套指标并列不等于三套都可比：
+    # 银行/保险/证券的「营业收入」口径与工商企业不同，PS 基本不可比；
+    # 地产/重资产受预收款影响，PS 也易误读。报告必须**披露**，不能静默并列。
+    metric_notes: list[str] = []
+    _name = str(uinfo.name or "")
+    if any(k in _name for k in ("银行", "保险", "证券", "金融", "非银")):
+        metric_notes.append(
+            "指标适用性：本指数属金融行业，PS（市销率）不可比——金融企业营收口径"
+            "与工商企业不同。请以 PE / PB / DYR 为主，PS 及其分位仅作形式披露。")
+    elif any(k in _name for k in ("地产", "房地产")):
+        metric_notes.append(
+            "指标适用性：地产/重资产指数 PB 更适用；PS 受预收款与结算节奏影响，"
+            "仅作辅助参考。")
     print(f"① 解析：{query} → {area}/{code} {uinfo.name}"
           f"（{how}；{'合成数据' if synthetic else '真实取数'}）")
 
@@ -618,6 +632,7 @@ def run(
         latest_date=daily[-1].date,
         latest_pct=latest_pct, latest_zone=latest_zone,
         latest_value=latest_value, cache_status=cache_notes,
+        metric_notes=metric_notes,
         buy_value_range=buy_value_range, latest_cp=latest_cp,
         buy_price_range=buy_price_range,
         data_through=data_through, token_status=token_status,
@@ -786,6 +801,9 @@ def _build_notes(daily, fin, fin_stats, degraded, synthetic) -> list[str]:
 # ---------------------------------------------------------------- CLI
 
 def main(argv: Sequence[str] | None = None) -> int:
+    argv = list(argv) if argv is not None else list(sys.argv[1:])
+    if "--no-emoji" in argv:
+        os.environ["IIA_NO_EMOJI"] = "1"
     config.ensure_utf8_stdio()
     ap = argparse.ArgumentParser(
         prog="run.py", description="指数投资分析 · 生成单文件 HTML 报告")
@@ -802,6 +820,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="跳过第八段「纪律回测」（数据很短时跑不跑都一样，跳过省时）")
     ap.add_argument("--bounds", default=None,
                     help="回测四档边界，逗号分隔，默认 20,35,65,80")
+    ap.add_argument("--no-emoji", action="store_true",
+                    help="输出用 [OK]/[X]/[!] 等 ASCII 标记替代 emoji（老终端/日志采集）")
     args = ap.parse_args(argv)
 
     def d(s: str | None) -> dt.date | None:
