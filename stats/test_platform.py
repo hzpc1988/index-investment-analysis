@@ -275,6 +275,80 @@ def test_text_files_use_lf_and_release_preserves_lf():
     for name in ("VERSION", "manifest.json", "SKILL.md", "架构论证方案.md", "论证过程记录.md"):
         raw = (BASE / name).read_bytes()
         assert b"\r\n" not in raw, f"{name} 含 CRLF：Windows/Linux 会产出不同指纹"
-    assert (BASE / "VERSION").read_bytes() == b"79\n", (BASE / "VERSION").read_bytes()
+    ver = (BASE / "VERSION").read_bytes()
+    assert ver == str(int(ver)).encode() + b"\n", ver
     rel = (BASE / "release.py").read_text(encoding="utf-8")
     assert 'encoding="utf-8", newline=""' in rel, "release.py 写版本载体必须显式 newline=''"
+
+
+# ---------------------------------------------------------------- 12. v80：不猜 / 批量 / 缓存血缘
+
+def test_fuzzy_resolution_never_guesses():
+    """③/④ 级模糊匹配唯一命中也不许静默认（v80 修 04-industry P0-2）。
+
+    旧实现 `中证100`→中证1000（数字截断）、`银行`→银行AH（行业裸词）；
+    现在唯一例外是「候选名 = 输入 + 指数/全收益/净收益」（去尾字，不改变所指）。
+    """
+    import index_universe as iu
+    items = [iu.IndexInfo(area="cn", code="000300", name="沪深300"),
+             iu.IndexInfo(area="cn", code="000852", name="中证1000"),
+             iu.IndexInfo(area="cn", code="399986", name="中证银行"),
+             iu.IndexInfo(area="cn", code="399997", name="中证白酒")]
+    uni = iu.Universe(items)
+    for raw in ("中证100", "银行", "沪深"):
+        try:
+            hit, how = uni.resolve(raw)
+        except iu.AmbiguousIndex:
+            continue
+        raise AssertionError(f"「{raw}」被静默解析成 {hit.code} {hit.name}（{how}）")
+    hit, _ = uni.resolve("沪深300")
+    assert hit.code == "000300"
+    hit, _ = uni.resolve("中证白酒指数")      # 去尾字：不改变所指，允许
+    assert hit.code == "399997"
+
+
+def test_cache_meta_and_tamper_detection(tmp, monkeypatch):
+    """缓存 sidecar：写入记录 sha256；篡改后必须被检出（v80）。"""
+    import config
+    import precompute
+    monkeypatch.setattr(config, "CACHE_DIR", tmp / "cache")
+    r = precompute.save("cn", "000300", "fundamental", [{"cp": 1}, {"cp": 2}])
+    assert r.ok
+    meta = precompute.read_meta("cn", "000300", "fundamental")
+    assert meta and meta["rows"] == 2 and meta["sha256"], meta
+    ok, msg = precompute.verify_cache("cn", "000300", "fundamental")
+    assert ok is True, msg
+    path = precompute._paths("cn", "000300", "fundamental")[0]
+    path.write_text("[]", encoding="utf-8")
+    ok2, msg2 = precompute.verify_cache("cn", "000300", "fundamental")
+    assert ok2 is False and "改动" in msg2, (ok2, msg2)
+
+
+def test_precompute_cli_help():
+    import subprocess
+    r = subprocess.run([sys.executable, str(BASE / "precompute.py"), "--help"],
+                       cwd=str(BASE), capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    assert r.returncode == 0
+    assert "coverage" in r.stdout and "warmup" in r.stdout
+
+
+def test_buy_value_range_rendered():
+    """买入区间必须能读出「历史估值区间」（v80）。"""
+    import report as report_mod
+    import stats.stats_hold as sh
+    d = report_mod.ReportData(
+        buy_window={"PE": (0.19, 0.21)}, buy_window_hits={"PE": 3},
+        window_blocks={("PE", 1): sh.IndicatorBlock()},
+        latest_pct={"PE": 0.20}, latest_value={"PE": 12.0},
+        buy_value_range={"PE": (10.0, 11.0)})
+    html = report_mod.render_buy_window(d)
+    assert "11.00 倍" in html or "10.00–11.00" in html, html[:500]
+
+
+def test_cache_status_rendered_in_declarations():
+    import report as report_mod
+    d = report_mod.ReportData(backend="json",
+                              cache_status=["fundamental 缓存：2026-10-22 写入，3 行"])
+    html = report_mod.render_declarations(d)
+    assert "缓存：" in html and "2026-10-22" in html
