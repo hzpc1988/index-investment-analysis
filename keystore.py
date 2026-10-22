@@ -274,9 +274,29 @@ def pack(tokens: list[str], raw_key: bytes) -> bytes:
 
     为什么还要那段「长度」：两段密文要能各自定位，否则只能靠魔数扫描找边界，
     而密文里出现假魔数的概率不为零。
+
+    ⚠️ v74：`raw_key` 这只参数**已被忽略**，主密钥固定由 `boot_key()` 派生。
+
+    改动的原因，以及我一开始**说错的地方**（2026-10-22 实测纠正）：
+
+    老实现里 `save()` 用 `load_key(create=True)` 生成 32 字节随机数当「主密钥」，
+    再把它封进头部。我一度以为「所以陌生机器解不开」——**这个判断是错的**。
+    实测：解密用的是 `boot`（箱子本身就用 `boot` 封的），
+    `raw_key` 只是**一起被装箱归档**。陌生机器只要 `boot_key()` 能派生，
+    照样解得开。所以 v73 那次「全新克隆能恢复」的验证**是真的**，不是假的。
+
+    真正的问题是另一件事，小但确实是毛病：
+    箱子里存的主密钥 = 本地随机数，与实际解密用的 `boot` 不是同一个。
+    后果是 `load()` 恢复后会写出一个**与箱子内密钥不一致**的 `~/.lixinger_key`，
+    而 `load()` 的报告却写着「主密钥已还原」——**报告与事实不符**。
+    这次改动让两者恒等，那句话才成立。
+
+    语义上这也更干净：密文只绑定「源码派生密钥」这一个东西，
+    不再同时依赖「本机碰巧还留着某个随机文件」。
     """
+    del raw_key  # 见上：不再接受外部主密钥，避免「密文与源码派生不一致」再次发生
     boot, _ = boot_key()
-    head = seal(raw_key, boot, magic=KMAGIC)
+    head = seal(boot, boot, magic=KMAGIC)
     body = seal(bundle(tokens), boot)
     return MAGIC + len(head).to_bytes(4, "big") + head + body
 
@@ -306,7 +326,11 @@ def save(out: pathlib.Path | None = None) -> tuple[bool, str]:
     toks = [t for t in token_pool.candidates() if t]
     if not toks:
         return False, "本机没有任何 token，无从保存（先配一颗再存）"
-    raw_key = load_key(create=True)
+    # v74：主密钥不再取本地随机文件，固定用 boot_key() 派生。
+    # 老写法 `load_key(create=True)` 会让密文绑死这台机器（见 pack 的说明）。
+    # 这里仍把派生值传给 pack（pack 会忽略它并自行派生），保持函数签名不变，
+    # 免得别处调用点跟着改。
+    raw_key, _ = boot_key()
     blob = pack(toks, raw_key)
     dst = pathlib.Path(out) if out else pathlib.Path("/tmp") / REMOTE_NAME
     dst.parent.mkdir(parents=True, exist_ok=True)

@@ -910,6 +910,7 @@ _TEST_NAMES = [
     "test_every_test_function_is_in_the_whitelist",
     "test_publish_never_reports_success_without_a_credential",
     "test_keystore_roundtrip_with_empty_home",
+    "test_pack_boxes_the_source_derived_key_not_a_random_one",
     "test_keystore_wrong_boot_key_rejected",
     "test_keystore_tamper_rejected",
     "test_keystore_envelope_head_not_double_magic",
@@ -2518,6 +2519,37 @@ def test_keystore_roundtrip_with_empty_home():
     assert ok, msg
     assert TP.candidates() == toks, f"恢复出来的不对：{TP.candidates()}"
     assert KS.KEY_FILE.is_file(), "主密钥应已从箱子里还原"
+
+
+def test_pack_boxes_the_source_derived_key_not_a_random_one():
+    """密文里封的那把主密钥必须**等于源码派生值**（E96）。
+
+    v73 的形态：`save()` 用 `load_key(create=True)` 生成 32 字节随机数当主密钥，
+    `pack()` 把它封进头部归档；而整个箱子实际是用 `boot_key()` 封的。
+    于是箱子里那把 key 与本机 `~/.lixinger_key` 是同一个随机数，
+    却与「真正能解箱子的 boot」不是同一个。
+
+    后果不致命（解密仍用 boot，陌生机器照样能解），但它让
+    `load()` 那句「主密钥已还原到 ~/.lixinger_key」名不副实——
+    还原出来的与箱子内归档的那把不一致。**报告与事实不符**，这类问题最难查。
+
+    判据正对着那个会错的量：解开密文拿到 `key`，断言 `key == boot_key()`。
+
+    变异验证（已做）：把 `save()` 改回 `load_key(create=True)`
+    **并且**把 `pack()` 改回 `seal(raw_key, ...)`（两处必须同时改，因为
+    v74 的 `pack` 会忽略传入值），这条立刻红。
+    只改其中一处不会红——这也是我第一版变异实验做错的地方，记在这里免得重犯。
+    """
+    KS, TP, d = _isolate_keystore()
+    TP.POOL.write_text("d" * 32 + "\n", encoding="utf-8")
+    ok, msg = KS.save(d / "box.enc")
+    assert ok, msg
+
+    boot, src = KS.boot_key()
+    _, boxed_key = KS.unpack((d / "box.enc").read_bytes())
+    assert boxed_key == boot, (
+        f"密文里归档的主密钥不是源码派生值（boot 来源：{src}）。"
+        "这会让 load() 报告的「主密钥已还原」与实际归档值不符（E96）。")
 
 
 def test_keystore_wrong_boot_key_rejected():

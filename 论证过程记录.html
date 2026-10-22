@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v73</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v74</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -233,13 +233,21 @@ li{margin:5px 0}
 <a class="lv3" href="#269">26.9 回归与变异测试</a>
 <a class="lv3" href="#2610">26.10 还剩什么是人才能做的</a>
 <a class="lv3" href="#2611-e95">26.11 发布途中撞到 E95：八项全绿，而提交自称旧版本</a>
+<a class="lv2" href="#v74">二十七、v74：把仓库收拢成一个，并纠正我上一版说错的话</a>
+<a class="lv3" href="#271">27.1 用户的原话</a>
+<a class="lv3" href="#272">27.2 合并的第一个障碍，以及我自己说错的话</a>
+<a class="lv3" href="#273">27.3 那到底改了什么</a>
+<a class="lv3" href="#274">27.4 我在这条测试上栽了四次</a>
+<a class="lv3" href="#275">27.5 合并与删除</a>
+<a class="lv3" href="#276">27.6 安全边界重新写清楚（旧的那段已经不成立）</a>
+<a class="lv3" href="#277">27.7 复验（干净机器）</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 73</strong>（2026-10-22）</p>
+<strong>版本 74</strong>（2026-10-22）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -845,6 +853,12 @@ li{margin:5px 0}
 <td><strong>73</strong></td>
 <td>—</td>
 <td>v73：把配置开关台搬到 gitee 私有仓库（<code>gitee_vault.py</code>），实测「匿名 401／单次 HTTP 260ms 读回／POST 新建 vs PUT+sha 覆盖」；冷启动与端到端复验各实测一次自动恢复（复验从 <code>candidates=0</code> 到取出 30 条，恢复出的镜像与备份 sha256 相同）；发布时撞到并修掉 <strong>E95「发布 v73 的提交在仓库里自称 v72」</strong>；补 4 条回归（97+18），其中 2 条经变异测试验证有效</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>74</strong></td>
+<td>—</td>
+<td>v74：把 gitee 配置从独立仓库 <code>iia-vault</code> 并入主仓库 <code>vault/</code> 子目录，<strong>删除 v73 期间误建的三个仓库</strong>（<code>iia-vault</code> / <code>token-switch-probe</code> / <code>lixinger-token</code>，均 HTTP 204），账号下只剩原有 2 个；修正 <code>keystore.pack()</code> 归档的主密钥（原来用本地随机数，与实际解密用的 <code>boot_key()</code> 不一致，导致 <code>load()</code> 的「主密钥已还原」名不副实），改为一律用源码派生值；补 1 条回归（98 条，经双变异验证）；<strong>并纠正 v73 记录里我自己说错的一句</strong>：「v73 的全新克隆验证是假的」——错的，实测证明是真的，当时是把密文分层结构搞错才解不开</td>
 <td></td>
 </tr>
 </tbody>
@@ -4559,8 +4573,8 @@ token_probe.py  →  ✓ a8604ec1…  可用
 </tr>
 <tr>
 <td>② 配置内容</td>
-<td>gitee 私有仓库 <code>iia-vault</code></td>
-<td>本版解决</td>
+<td>主仓库 <code>vault/lixinger.enc</code></td>
+<td>本版解决（v74 并入主仓库）</td>
 </tr>
 <tr>
 <td>③ 行为开关 <code>switch.json</code></td>
@@ -4740,6 +4754,183 @@ v72 那条「提交失败（见上）却什么都没印」也是这样。
 </tr>
 </tbody>
 </table>
+<h2 id="v74">二十七、v74：把仓库收拢成一个，并纠正我上一版说错的话</h2>
+<h3 id="271">27.1 用户的原话</h3>
+<blockquote>
+<p>妈的，新建那么多仓库，有必要吗？新建仓库的内容整合到 index-investment-analysis 仓库中，然后删除。拖泥带水，乱七八糟</p>
+</blockquote>
+<p>这条批评成立，不辩解。我数了一下，v73 期间我一共建了 <strong>3 个</strong>仓库：</p>
+<table>
+<thead>
+<tr>
+<th>仓库</th>
+<th>创建时间</th>
+<th>里面有什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>iia-vault</code></td>
+<td>10-22 10:56</td>
+<td><code>lixinger.enc</code>、<code>switch.json</code></td>
+</tr>
+<tr>
+<td><code>token-switch-probe</code></td>
+<td>10-22 10:54</td>
+<td>探路用的 <code>README</code>、<code>switch.json</code></td>
+</tr>
+<tr>
+<td><code>lixinger-token</code></td>
+<td>10-20 16:06</td>
+<td>探路用的 <code>token.json</code></td>
+</tr>
+</tbody>
+</table>
+<p>为了<strong>两个小文件</strong>，开了三个仓库。每个都要记住名字、配一次权限、
+每个都是一个会失效的东西。而主仓库本来就存在、本来就每次发布都动。
+<strong>这不是「多一层保险」，是「多一层记忆负担」</strong>——而记忆负担正是本项目要消灭的东西
+（整件事的起点就是「跨对话记不住」）。</p>
+<h3 id="272">27.2 合并的第一个障碍，以及我自己说错的话</h3>
+<p>主仓库 <code>index-investment-analysis</code> 是<strong>公开</strong>的。密文放进去，任何人都能下载。
+所以动手前我必须先回答：「公开的密文还安全吗？」</p>
+<p><strong>我一开始的判断是错的，而且错得很具体。</strong> 我当时说：</p>
+<blockquote>
+<p>v73 那次「全新克隆 + 只给 GITEE_TOKEN → 自动恢复」的验证<strong>是假的</strong>：
+密文是用 <code>~/.lixinger_key</code> 里一把随机密钥加密的，那台机器恰好还有这把文件；
+真正干净的机器解不开。</p>
+</blockquote>
+<p>这段已经写进了 <code>gitee_vault.py</code> 的模块头。<strong>它是错的。</strong> 实测纠正的过程：</p>
+<ol>
+<li>拉下 <code>iia-vault</code> 里的密文，用「只有公开源码、没有任何环境变量」的路径解 → <code>ValueError 校验失败</code>。
+   我据此判定「兜底常量解不开，所以是随机密钥封的，所以陌生机器解不开」。</li>
+<li>换成程序自己的入口 <code>keystore.unpack()</code> 再试 → <strong>解开了，1 颗</strong>。</li>
+<li>差别在哪：第 1 步我手动调 <code>open_sealed(blob, key)</code>，漏掉了密文的<strong>分层结构</strong>
+   （<code>MAGIC | 长度 | sealed(主密钥) | sealed(池)</code>）。<strong>是格式搞错，不是密钥不对。</strong></li>
+<li>根因看清楚：整个箱子是用 <code>boot_key()</code> 派生的密钥封的；<code>raw_key</code> 只是
+   <strong>一起被装箱归档</strong>，并不参与解密。所以陌生机器<strong>本来就能解开</strong>。
+   v73 那次验证是真的。</li>
+</ol>
+<p>这是我这一版最该记的一条：<strong>我用一次错误的复现，去否定了自己一个正确的结论。</strong>
+而且差点把这个错误结论写进交付文档（确实已经写进去了，是这一轮才发现并改回来的）。</p>
+<h3 id="273">27.3 那到底改了什么</h3>
+<p>原来的问题小得多，但确实是毛病：</p>
+<p><code>save()</code> 用 <code>load_key(create=True)</code> 生成 32 字节随机数当「主密钥」，<code>pack()</code> 把它封进头部。
+而实际解密用的是 <code>boot</code>。于是：</p>
+<ul>
+<li>箱子里归档的 key = 本地随机数</li>
+<li>真正能解箱子的 = <code>boot_key()</code></li>
+<li><code>load()</code> 恢复后写出 <code>~/.lixinger_key</code>，报告说「主密钥已还原」</li>
+<li><strong>但还原出来的与箱子内归档的那把不是同一个值</strong></li>
+</ul>
+<p>不致命（解密照旧成立），但它让一句报告名不副实。这类「报告说 A、事实是 B」
+在本项目里已经出现过太多次（E94「恢复了等于没恢复」、E95「提交自称旧版本」）。</p>
+<p>改法：<code>pack()</code> 忽略传入的 <code>raw_key</code>，一律用 <code>boot_key()</code> 派生值归档。两者恒等，那句话才成立。</p>
+<h3 id="274">27.4 我在这条测试上栽了四次</h3>
+<p>为一个「一行改动」写测试，我连续写错了四版，过程值得完整记下：</p>
+<table>
+<thead>
+<tr>
+<th>第几版</th>
+<th>判断</th>
+<th>变异测试结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>抹掉 <code>KEY_FILE</code>/<code>BOOT_FILE</code> 后 <code>unpack()</code> 能解开</td>
+<td><strong>变异后仍绿 → 无效</strong></td>
+</tr>
+<tr>
+<td>2</td>
+<td>直接断言 <code>unpack()</code> 出来的 key == <code>boot_key()</code></td>
+<td>变异 <code>save()</code> → 仍绿；变异 <code>pack()</code> → 仍绿</td>
+</tr>
+<tr>
+<td>3</td>
+<td>加一条「走真实入口 <code>load()</code>」的测试</td>
+<td>变异后仍绿</td>
+</tr>
+<tr>
+<td>4</td>
+<td>明白：必须<strong>同时</strong>变异 <code>save()</code> 和 <code>pack()</code> 才等于 v73 形态</td>
+<td>红 ✓</td>
+</tr>
+</tbody>
+</table>
+<p>我在第 2、3 版之间还干过一件更蠢的事：<strong>把变异点选成「<code>pack</code> 改回 <code>seal(raw_key, …)</code>」，
+却只改这一处</strong>。而 v74 的 <code>save()</code> 传进来的 <code>raw_key</code> 本身就等于 <code>boot</code>，
+所以两种写法完全等价，变异自然不生效。我把「变异没生效」误读成「测试无效」，
+又据此删掉了一条其实也无效的测试——<strong>结论碰巧对了，过程全错</strong>。</p>
+<p>最后留下的只有一条：<code>test_pack_boxes_the_source_derived_key_not_a_random_one</code>，
+判据是「解开密文拿到 key，断言 <code>key == boot_key()</code>」，已用双变异验证它会红。</p>
+<h3 id="275">27.5 合并与删除</h3>
+<table>
+<thead>
+<tr>
+<th>动作</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>VAULT_REPO</code> 改为主仓库</td>
+<td><code>rising-of-the-dragon/index-investment-analysis</code></td>
+</tr>
+<tr>
+<td>两个文件移到 <code>vault/</code> 子目录</td>
+<td><code>vault/lixinger.enc</code>、<code>vault/switch.json</code></td>
+</tr>
+<tr>
+<td>推密文</td>
+<td><code>已封箱推送 1 颗 → .../vault/lixinger.enc（239 字节）</code></td>
+</tr>
+<tr>
+<td>推开关</td>
+<td><code>auto_rotate = True（已写入 .../vault/switch.json）</code></td>
+</tr>
+<tr>
+<td>删 <code>iia-vault</code></td>
+<td>HTTP <strong>204</strong></td>
+</tr>
+<tr>
+<td>删 <code>token-switch-probe</code></td>
+<td>HTTP <strong>204</strong></td>
+</tr>
+<tr>
+<td>删 <code>lixinger-token</code></td>
+<td>HTTP <strong>204</strong></td>
+</tr>
+<tr>
+<td>删完复查账号</td>
+<td><strong>只剩 2 个</strong>：<code>analysis-engine</code>、<code>index-investment-analysis</code>（都是原有的）</td>
+</tr>
+</tbody>
+</table>
+<h3 id="276">27.6 安全边界重新写清楚（旧的那段已经不成立）</h3>
+<p>v73 写的是「仓库是 private，匿名 401」。并入公开仓库后这句话作废。
+现在的准确表述：</p>
+<ul>
+<li><code>vault/lixinger.enc</code> <strong>任何人都能下载</strong>。</li>
+<li>解它的密钥由<strong>公开源码</strong>派生。也就是说：<strong>拿到本仓库源码 + 密文的人，能解出理杏仁 token。</strong></li>
+<li>这不是疏忽，是取舍：「跨终端零配置自动恢复」与「密文抗公开」不可兼得。
+  用户选的是前者，且原话是「我要的是反反复复提的需求能实现」。</li>
+<li>想加一道锁：设 <code>IIA_BOOT_KEY</code> 后重新 <code>--push</code>，此后只有知道该值的人能解。
+  代价是新终端也必须带这个变量，等于把「零配置」还回去一部分。
+  这条<strong>没做</strong>，因为做了就又回到「换终端要人配东西」。</li>
+</ul>
+<h3 id="277">27.7 复验（干净机器）</h3>
+<pre><code>git clone → /tmp/_clean（拿到 vault/ 两个文件）
+rm -f ~/.lixinger_key ~/.lixinger_boot ~/.lixinger_secrets \
+      ~/.lixinger_token ~/.lixinger_tokens ~/.iia_boot_key
+只 export GITEE_TOKEN
+
+冷启 candidates = 0
+boot 来源 = 编译期兜底常量（未定制）
+取到数据 = 30 | ok = True
+日志: 启动：已自动恢复——已从 gitee 拉回 1 颗
+恢复后 candidates = 1
+</code></pre>
 </div>
 </body>
 </html>

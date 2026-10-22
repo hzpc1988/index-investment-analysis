@@ -1,5 +1,20 @@
 ## v69（2026-10-21）
 
+## v74 · 2026-10-22
+
+（未填写说明）
+
+改动文件：
+- `VERSION`
+- `gitee_vault.py`
+- `keystore.py`
+- `manifest.json`
+- `stats/test_stats.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v73 · 2026-10-22
 
 （未填写说明）
