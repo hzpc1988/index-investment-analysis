@@ -205,5 +205,6 @@ python3 preflight.py
 用户说「X 用缓存」       → X --offline
 有歧义                   → 列候选（原样给用户选），他选完再跑
 第一次开场               → python3 preflight.py
+提交前 / CI              → python3 ci_check.py --quick（无 git 也能跑）
 要改代码                 → 先读 架构论证方案.md，改完 python3 release.py "说明"
 ```
