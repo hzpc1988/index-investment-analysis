@@ -192,8 +192,15 @@ def _load_state() -> dict:
         return {}
 
 
-def _save_state(sha: str, files: dict[str, str]) -> None:
-    _atomic_write(STATE_FILE, json.dumps(
+def _save_state(sha: str, files: dict[str, str], base=None) -> None:
+    """写同步状态。`base` 必须是**安装目标目录**：v87 修了一个真实断点。
+
+    `download_to(dest)` 是给别的目录安装用的，旧的 `_save_state` 固定写 `BASE`
+    （源码目录），于是全新安装目录里没有 `.iia_sync.json`，而 v85 的入口自更新
+    正是靠这个文件判断「这是安装副本」——所以安装后永远不会自动更新。
+    """
+    target = pathlib.Path(base) if base else BASE
+    _atomic_write(target / ".iia_sync.json", json.dumps(
         {"ref_sha": sha, "files": files, "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S")},
         ensure_ascii=False, indent=1).encode("utf-8"))
 
@@ -272,7 +279,7 @@ def download_to(dest, ref: str = "main", token: str | None = None) -> tuple[int,
             time.sleep(0.2)
     # v85：写同步状态。入口自更新（analyze.py）据此判断「这是 remote_sync 安装的副本」，
     # 只有安装副本才会在用户输入指数名时自动拉最新；开发副本不动。
-    _save_state(sha, {p: m["sha"] for p, m in remote.items()})
+    _save_state(sha, {p: m["sha"] for p, m in remote.items()}, base=dest)
     return n, len(remote), sha
 
 
