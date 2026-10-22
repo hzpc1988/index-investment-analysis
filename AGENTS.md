@@ -204,7 +204,9 @@ python3 preflight.py
 用户说「X 从2016年」     → X --from 2016-01-01
 用户说「X 用缓存」       → X --offline
 有歧义                   → 列候选（原样给用户选），他选完再跑
-第一次开场               → python3 preflight.py
+第一次开场               → python3 preflight.py（无 token 时它会用 IIA_TOKEN_URL/IIA_TOKEN_FILE 自动恢复）
+统一入口                 → python3 -m iia analyze 沪深300（等同 analyze.py）
+手机/平板看报告          → 电脑上 python3 serve.py，手机浏览器开 http://<电脑IP>:8765/
 提交前 / CI              → python3 ci_check.py --quick（无 git 也能跑）
 要改代码                 → 先读 架构论证方案.md，改完 python3 release.py "说明"
 ```
