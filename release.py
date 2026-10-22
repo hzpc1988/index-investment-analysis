@@ -186,6 +186,9 @@ def sync_version(new: int) -> None:
     """
     # 先备份 4 个文件的原始字节；异常时全部还原后重新抛出
     snap = {p: p.read_bytes() for p in (VERSION_FILE, MANIFEST, PLAN, RECORD) if p.is_file()}
+    skill = BASE / "SKILL.md"
+    if skill.is_file():
+        snap[skill] = skill.read_bytes()
     try:
         _sync_version_unsafe(new)
     except Exception:
@@ -199,6 +202,18 @@ def sync_version(new: int) -> None:
 
 def _sync_version_unsafe(new: int) -> None:
     VERSION_FILE.write_text(f"{new}\n", encoding="utf-8")
+
+    # v78：SKILL.md 的 frontmatter `version:` 也是对外版本载体，旧实现漏同步，
+    # 实测长期停在 v56 而 VERSION 已到 v77（跨平台装载时平台读的是 SKILL.md）。
+    skill = BASE / "SKILL.md"
+    if skill.is_file():
+        _s = skill.read_text(encoding="utf-8")
+        _m = re.search(r"(?m)^version:\s*(\d+)\s*$", _s)
+        if not _m:
+            raise ValueError("SKILL.md frontmatter 缺少 `version: N` 行，无法同步版本")
+        if int(_m.group(1)) != int(new):
+            _s2 = re.sub(r"(?m)^version:\s*\d+\s*$", f"version: {new}", _s, count=1)
+            skill.write_text(_s2, encoding="utf-8")
 
     mf = json.loads(MANIFEST.read_text(encoding="utf-8"))
     mf["version"] = new
