@@ -53,6 +53,8 @@ python3 git_credential.py --install  # 从网盘拉取并装好（幂等，已�
 """
 from __future__ import annotations
 
+import secure_io
+
 import argparse
 import os
 import pathlib
@@ -180,7 +182,7 @@ def install_from(user_token: str) -> bool:
         pass
     CRED_FILE.write_text(f"https://{got[0]}:{got[1]}@gitee.com\n", encoding="utf-8")
     try:
-        CRED_FILE.chmod(0o600)
+        secure_io.harden(CRED_FILE)
     except OSError:
         pass
     return True
