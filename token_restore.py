@@ -164,6 +164,16 @@ def auto_restore() -> tuple[bool, str]:
     return False, f"未设置 {ENV_URL} / {ENV_FILE}"
 
 
+def local_token() -> str | None:
+    """读「本机当前 token」：环境变量优先，其次本机明文池。不读仓库、不联网。"""
+    env = os.environ.get("LIXINGER_TOKEN", "").strip()
+    if env:
+        return env
+    if TOKEN_FILE.is_file():
+        return parse_token(TOKEN_FILE.read_text(encoding="utf-8", errors="replace"))
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
     ap = argparse.ArgumentParser(
@@ -174,7 +184,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--url", help="从私有 HTTPS 地址恢复")
     ap.add_argument("--header", default="", help='可选鉴权头，如 "Authorization: Bearer x"')
     ap.add_argument("--dest", help="写入位置（默认 ~/.lixinger_tokens）")
+    ap.add_argument("--export", metavar="PATH",
+                    help="把本机现有 token 导出为纯文本（上传到**私有**网盘用；禁止提交进仓库）")
     args = ap.parse_args(argv)
+
+    if args.export:
+        tok = local_token()
+        if not tok:
+            print("✗ 本机没有可导出的 token（先配一颗再导出）", file=sys.stderr)
+            return 2
+        out = pathlib.Path(args.export).expanduser()
+        out.write_text(tok + "\n", encoding="utf-8")
+        secure_io.harden(out)
+        print(f"✓ 已导出到 {out}：{mask(tok)}（请上传到你的**私有**网盘；不要提交进仓库）")
+        return 0
 
     if args.status or not (args.from_file or args.url):
         print(f"  token 池：{TOKEN_FILE}（存在={TOKEN_FILE.is_file()}）")
