@@ -21,7 +21,8 @@
 | **新终端（Windows，无需 git）** | `powershell -ExecutionPolicy Bypass -File setup.ps1`（先下载本仓 `setup.ps1`） | Python 3.9+ |
 | **任意环境：只走 HTTP、不装 git** | `python remote_sync.py install --dest <目录>` | Python 3.9+ |
 | **已有仓库、对齐最新程序** | `python remote_sync.py pull` 或 `zhisu --sync` | 无 |
-| **每次新对话开头** | `python preflight.py` | 无 |
+| **每次新对话/新终端开头** | `python session_start.py`（对齐 + token 恢复 + 预检一条龙） | 无（token 走私有渠道） |
+| 只看预检 | `python preflight.py` | 无 |
 | **跑分析** | `沪深300`（POSIX）或 `zhisu 沪深300` / `python analyze.py 沪深300` | 本机有 token |
 | **没有 token 时验证链路** | `python analyze.py 沪深300 --synthetic` | 无 |
 | **统一入口** | `python -m iia analyze 沪深300`（也可 `preflight/sync/batch/ci/release`） | 同对应命令 |
@@ -97,6 +98,7 @@ index-investment-analysis/
 | 说法 | 真假 |
 |---|---|
 | 任何终端一条 curl 即就绪 | ✅ 真（POSIX；Windows 用 `setup.ps1`；无 git 也能装） |
+| 新沙箱零手动 token | ⚠️ 平台依赖（见 `AUTO.md`）：有项目网盘/secret 时可全自动；没有私有通道的纯聊天平台，每个新沙箱粘贴一次不可避免 |
 | 换台机器 / 开新对话要重新给 token | ⚠️ 默认要（安全代价）；**v82 起可自动**：把 token 放你的私有位置，设 `IIA_TOKEN_URL=https://…`（或 `IIA_TOKEN_FILE=…`），新终端 `preflight.py` 自动恢复——仓库不保存 token |
 | token 失效时自动换下一颗 | ✅ 有第二颗时真；订阅到期时无效（到期就续费，别重建 token） |
 | 内容改动不升版提交不上去 | ✅ 真（hook 拦截；无 git 时闸门直接拒绝） |
@@ -134,6 +136,7 @@ python ci_check.py                           # 完整闸门（CI 同款：语法
 
 CI：`.github/workflows/ci.yml`（GitHub）与 `.workflow/ci.yml`（Gitee Go，需在仓库「流水线」页启用一次）。
 
+全自动开场：`python session_start.py`；平台/私有通道差异见 `AUTO.md`。
 手机/平板：在电脑/NAS 上跑 `python serve.py`（默认 `127.0.0.1:8765`），手机浏览器访问即可；服务无鉴权，**只限本机/局域网**，公网需自己加反向代理与鉴权。
 
 数据源限制（官方接口硬约束）：单次时间跨度 ≤10 年（超了 403，需分段）；财务 TTM 早期有空洞；
