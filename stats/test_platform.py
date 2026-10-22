@@ -204,3 +204,65 @@ def test_secret_scan_works_without_git(tmp, monkeypatch):
         'token = "12345678-1234-4123-8123-123456789012"\n', encoding="utf-8")
     problems = check_no_secret.check()
     assert problems, "无 git / 小目录回落到遍历后，凭据扫描必须仍能命中"
+
+
+# ---------------------------------------------------------------- 10. v79：口径与展示
+
+def test_absolute_values_in_header():
+    """页头必须同时给分位与**绝对值**（行业复核：只有分位 → 无法换算成估值线）。"""
+    import datetime as dt
+    import report as report_mod
+    d = report_mod.ReportData(
+        code="000300", name="沪深300", latest_date=dt.date(2026, 10, 21),
+        latest_pct={"PE": 0.35}, latest_zone={"PE": "中区"},
+        latest_value={"PE": 12.34, "PB": 1.23, "PS": 1.45, "DYR": 3.21})
+    html = report_mod.render_header(d)
+    assert "最新 PE（倍）" in html and "12.34" in html
+    assert "3.21%" in html
+    assert "扩张窗口" in html, "页头必须说明分位是扩张窗口，不是滚动窗口"
+
+
+def test_no_rolling_window_claim():
+    """实现是扩张窗口（方案原文），不得再写「滚动窗口/滚动分位」。"""
+    import config
+    assert any("扩张" in x for x in config.DECLARATIONS), "固定声明必须写清扩张窗口"
+    src = (BASE / "report.py").read_text(encoding="utf-8")
+    assert "滚动窗口" not in src
+    # 允许「不是近 100 日滚动分位」这种否定式说明；禁止的是把它当成事实口径
+    assert "分位按滚动" not in src and "按滚动分位" not in src
+
+
+def test_effective_n_windows_counts_occupied_windows():
+    """v79：独立窗口数必须按 exit_date 数「真正被占用的不重叠窗口」。"""
+    import datetime as dt
+    import stats.stats_hold as sh
+
+    def tr(sig, ex):
+        return sh.Trade(signal_date=sig, buy_date=sig + dt.timedelta(days=1),
+                        exit_date=ex, quarters=1, ret_price=0.0,
+                        buy_cp=1.0, exit_cp=1.0)
+
+    # 连续 3 个交易日买入、都持有约 3 个月：只占 1 个不重叠窗口
+    trades = [tr(dt.date(2020, 1, 2), dt.date(2020, 4, 2)),
+              tr(dt.date(2020, 1, 3), dt.date(2020, 4, 3)),
+              tr(dt.date(2020, 1, 6), dt.date(2020, 4, 6))]
+    blk = sh.summarize(trades, bootstrap_rounds=50)
+    assert blk.n_windows == 1, blk.n_windows
+
+    # 相隔一年的 3 笔：占 3 个窗口
+    trades2 = [tr(dt.date(2020, 1, 2), dt.date(2020, 4, 2)),
+               tr(dt.date(2021, 1, 4), dt.date(2021, 4, 4)),
+               tr(dt.date(2022, 1, 4), dt.date(2022, 4, 4))]
+    blk2 = sh.summarize(trades2, bootstrap_rounds=50)
+    assert blk2.n_windows == 3, blk2.n_windows
+    assert blk2.n_effective >= blk2.n_windows
+
+
+def test_gitless_install_fallback_wired():
+    """没有 git 时安装/更新必须回落到 remote_sync（v79）。"""
+    inst = (BASE / "install.py").read_text(encoding="utf-8")
+    boot = (BASE / "bootstrap.py").read_text(encoding="utf-8")
+    rs = (BASE / "remote_sync.py").read_text(encoding="utf-8")
+    assert "def download_to(" in rs
+    assert "download_to" in inst and "remote_sync" in inst
+    assert "download_to" in boot and "remote_sync" in boot
