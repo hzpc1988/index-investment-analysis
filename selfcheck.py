@@ -420,6 +420,11 @@ def _origin_of(repo: pathlib.Path) -> str | None:
 
 
 def main():
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     ap = argparse.ArgumentParser()
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
