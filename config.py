@@ -287,6 +287,52 @@ def route_of_code(code: str) -> AreaRoute:
 
 # ---------------------------------------------------------------- 终端编码
 
+class _AsciiSafeStream:
+    """把 emoji 转成 ASCII 标记的 stdout/stderr 代理（`IIA_NO_EMOJI=1` 时启用）。
+
+    为什么需要：v78 已用 UTF-8 输出解决「崩不崩」；但有些终端/日志系统仍会显示
+    乱码（GBK 老控制台、CI 日志采集）。本代理只改**输出显示**，不改文件内容/报告 HTML。
+    中文等非 emoji 字符原样保留。
+    """
+
+    _MAP = {
+        "✅": "[OK]", "✔": "[OK]", "✓": "[OK]",
+        "❌": "[X]", "✖": "[X]", "✗": "[X]",
+        "⚠️": "[!]", "⚠": "[!]",
+        "🔁": "[~]", "➡️": "->", "➡": "->", "→": "->",
+        "🔑": "[key]", "💡": "[i]", "📌": "[*]", "🧩": "[+]",
+    }
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def write(self, s):  # noqa: ANN001
+        return self._stream.write(self._translate(s))
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+    @classmethod
+    def _translate(cls, s: str) -> str:
+        for k, v in cls._MAP.items():
+            s = s.replace(k, v)
+        out = []
+        for ch in s:
+            o = ord(ch)
+            # 常见 emoji / 杂项符号区：替换为 [?]；中文与常规标点原样保留
+            if (0x1F000 <= o <= 0x1FAFF) or (0x2600 <= o <= 0x27BF) \
+                    or (0x2B00 <= o <= 0x2BFF) or o == 0xFE0F:
+                out.append("[?]")
+            else:
+                out.append(ch)
+        return "".join(out)
+
+
+def _no_emoji() -> bool:
+    import os
+    return os.environ.get("IIA_NO_EMOJI", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def ensure_utf8_stdio() -> None:
     """把 stdout/stderr 切到 UTF-8，避免中文 Windows（GBK）下 emoji/生僻字崩溃。
 
@@ -298,11 +344,19 @@ def ensure_utf8_stdio() -> None:
     幂等；非 tty / 被重定向的流同样处理。失败不抛出（老 Python / 被替换的流）。
     """
     import sys
+    if _no_emoji():
+        # 先包代理再 reconfigure 会丢编码；顺序：reconfigure 真实流 → 再包。
+        pass
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
         except Exception:  # noqa: BLE001
             pass
+    if _no_emoji():
+        for name in ("stdout", "stderr"):
+            cur = getattr(sys, name)
+            if not isinstance(cur, _AsciiSafeStream):
+                setattr(sys, name, _AsciiSafeStream(cur))
 
 
 # ---------------------------------------------------------------- token
