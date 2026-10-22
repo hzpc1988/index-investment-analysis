@@ -313,6 +313,8 @@ def run(
     funds_missing: list[str] = []
     funds_fields: list[str] = []
     data_through: dt.date | None = None
+    #: v80：缓存血缘/校验状态（precompute.cache_status），报告「本次数据状态」披露
+    cache_notes: list[str] = []
     #: 财务实际用的报表类型（报告「数据状态」要写明，便于读者复现）
     fs_table_type = (uinfo.fs_table_type or route.fs_subtype)
     fs_route_note = ""
@@ -341,6 +343,7 @@ def run(
                 fin, fin_stats = contracts.normalize_fin(
                     frows, code=code, allow_us_fallback=not route.has_parent_equity)
         data_through = daily[-1].date if daily else None
+        cache_notes = precompute.cache_status(area, code)
         funds_note = "离线模式：不取跟踪基金"
     else:
         ds = data_source.DataSource(token=token, use_cache=True, allow_degraded=True)
@@ -424,6 +427,7 @@ def run(
                 out.token_origin = token_origin_note
 
         token_status = config.token_status()
+        cache_notes = precompute.cache_status(area, code)
 
     if not daily:
         return RunOutcome(reason="无日频数据，无法生成报告")
@@ -499,6 +503,23 @@ def run(
                 hd = stats_hold.implicit_holding_steps(sub, cal) if sub else None
                 window_blocks[(m, n)] = stats_hold.summarize(
                     sub, holding_days=hd, bootstrap_rounds=bootstrap_rounds)
+
+    # v80：把「分位 ±1 个百分点」换算成**历史估值区间**，让买入区间可读。
+    # 注意：这不是价格触发线（价格 = 估值 × 盈利，还要看盈利变化）；
+    # 报告里必须写明「估值中枢变化时同一价格对应不同估值」。
+    buy_value_range: dict[str, tuple[float | None, float | None]] = {}
+    _val_attr = {"PE": "pe", "PB": "pb", "PS": "ps"}
+    for m, (lo, hi) in buy_window.items():
+        seq = pcts.get(m) or []
+        vals: list[float] = []
+        for pt, pv in zip(daily, seq):
+            if pv is None or not (lo <= pv <= hi):
+                continue
+            v = getattr(pt, _val_attr.get(m, "pe"), None)
+            if v is not None and v > 0:
+                vals.append(float(v))
+        if vals:
+            buy_value_range[m] = (min(vals), max(vals))
 
     # ---------------- §六 段6 归因
     print("⑧ 归因（PE/PB/PS 三套）…")
@@ -584,7 +605,8 @@ def run(
         full_name=str(meta.get("name") or query), area=area,
         latest_date=daily[-1].date,
         latest_pct=latest_pct, latest_zone=latest_zone,
-        latest_value=latest_value,
+        latest_value=latest_value, cache_status=cache_notes,
+        buy_value_range=buy_value_range,
         data_through=data_through, token_status=token_status,
         fs_table_type=fs_table_type,
         degraded_note=("；".join(f"{k}：{v}" for k, v in degraded)
