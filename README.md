@@ -104,6 +104,7 @@ index-investment-analysis/
 | 上传返回 200 就等于网盘上是这一份 | ❌ 假：旧文档同步链仍以 `dir_list` 为准；程序发布以 `remote_sync` 回读 sha 为准 |
 | token 明文进不了仓库 | ✅ 真（`check_no_secret.py` 双闸门 + v78 修了无 git 时的静默放行与否定词绕过） |
 | 557 只指数一键全跑 | ✅ 有入口（v80）：`python precompute.py warmup --kind both --limit 0`；需有效 token + 额度 + 数小时（4456 次调用），默认 `--limit 3` 防误触；`coverage` 可查缺哪些 |
+| 缓存每次都要重拉全量 | ❌ 假（v81）：日频走**增量缓存**，只补最后一天之后的尾巴；缓存文件带 sha256 sidecar，被改动会被披露 |
 | 分位是「近 100 交易日滚动分位」 | ❌ 假：实际是**自数据起点扩张分位**（方案原文如此）；报告旧文案已纠正为「扩张窗口」 |
 
 ## 口径纪律
@@ -126,7 +127,11 @@ python -m pytest stats -q                    # 全量（需要可写临时目录
 python -m compileall -q .                    # 语法检查
 python precompute.py coverage                # 557 缓存覆盖校验（缺哪个指数）
 python precompute.py warmup --limit 3        # 批量抓取试跑（--limit 0 = 全部 557；需 token）
+python ci_check.py --quick                   # 跨平台本地闸门（无需 git；提交前跑）
+python ci_check.py                           # 完整闸门（CI 同款：语法/版本/回归/凭据）
 ```
+
+CI：`.github/workflows/ci.yml`（GitHub）与 `.workflow/ci.yml`（Gitee Go，需在仓库「流水线」页启用一次）。
 
 数据源限制（官方接口硬约束）：单次时间跨度 ≤10 年（超了 403，需分段）；财务 TTM 早期有空洞；
 跟踪基金仅 6 个字段（无规模/费率/跟踪误差）。**指数不可直接交易，历史统计不构成投资建议。**
