@@ -32,6 +32,26 @@ python token_pool_cli.py export --to-clipboard   # 在旧机器上导出到剪�
 python token_pool_cli.py paste < 文件            # 在新机器上粘贴导入
 ```
 
+## v82：私有渠道自动恢复（新沙箱/新终端，推荐）
+
+仓库**不保存 token**，但可以把你自己的私有位置告诉它：
+
+```bash
+# 方式 A：私有 HTTPS 地址（网盘直链 / 平台 secret 注入）
+export IIA_TOKEN_URL="https://你的私有地址/token.txt"
+export IIA_TOKEN_HEADER="Authorization: Bearer 你的下载凭证"   # 可选
+python preflight.py        # 本机没有 token 时会自动取回并写入 ~/.lixinger_tokens
+
+# 方式 B：本机私有文件（跨进程/挂载盘）
+export IIA_TOKEN_FILE="/private/token.txt"       # Windows: D:\private\token.txt
+python preflight.py
+```
+
+- 只支持 `https://`（`file://` 仅供本机测试，`IIA_ALLOW_FILE_URL=0` 可禁用）；
+- 取回的 token 只写本机 `~/.lixinger_tokens`（权限尽力加固），打印只显示前 4 位；
+- **WorkBuddy 等隔离容器**：容器看不到 Windows 的 `~`，把 token 写成容器内文件或
+  设容器环境变量即可；平台不支持持久 secret 时，每个新沙箱粘贴一次仍是最短路径。
+
 ## 如果报「Token权限验证错误」
 
 先分清是**订阅到期**还是 token 失效：
