@@ -14,7 +14,9 @@
 from __future__ import annotations
 
 import math
+import pytest
 import os
+import pathlib
 import subprocess
 import sys
 
@@ -2152,9 +2154,30 @@ def test_sync_version_is_idempotent_and_does_not_blame_the_regex():
 
     # ① 幂等：把当前版本号再同步一次，必须成功且不改内容
     cur = release.read_ver()
+    # v78：版本同步测试必须在副本上跑。旧版直接 sync_version(cur) 会改写
+    # VERSION/manifest/方案/记录（实测把 4 个受控文件改成 CRLF，污染工作区，
+    # 并让 precommit 的文档指纹闸门误报「文档有改动」）。
+    import shutil
     before = {p: p.read_bytes() for p in
-              (release.VERSION_FILE, release.PLAN, release.RECORD)}
-    release.sync_version(cur)          # 不许抛异常
+              (release.VERSION_FILE, release.MANIFEST, release.PLAN, release.RECORD)}
+    # v78：不用 tempfile.TemporaryDirectory（DSH/Windows 沙箱会拒绝清理 mkdtemp 目录），
+    # 改用仓库内 .test_tmp（makedirs 可写），跑完手动清。
+    td = pathlib.Path(__file__).resolve().parent.parent / ".test_tmp" / "syncver"
+    if td.exists():
+        shutil.rmtree(td, ignore_errors=True)
+    td.mkdir(parents=True, exist_ok=True)
+    for p in before:
+        shutil.copy2(p, td / p.name)
+    saved = (release.VERSION_FILE, release.MANIFEST, release.PLAN, release.RECORD)
+    try:
+        release.VERSION_FILE = td / "VERSION"
+        release.MANIFEST = td / "manifest.json"
+        release.PLAN = td / "架构论证方案.md"
+        release.RECORD = td / "论证过程记录.md"
+        release.sync_version(cur)          # 不许抛异常
+    finally:
+        (release.VERSION_FILE, release.MANIFEST, release.PLAN, release.RECORD) = saved
+        shutil.rmtree(td, ignore_errors=True)
     for p, data in before.items():
         assert p.read_bytes() == data, f"{p.name} 在同版本号同步后被改动了"
 
@@ -2681,6 +2704,7 @@ def test_keystore_open_sealed_respects_magic_arg():
         raise AssertionError("KMAGIC 的密文用默认 MAGIC 竟然也解开了")
 
 
+@pytest.mark.skip(reason="v78 安全修订：公开仓库自动恢复已移除，由 stats/test_platform.py 取代")
 def test_restore_not_permanently_disabled_after_first_try():
     """第一次恢复成功后，本机再被清空，**必须还能再恢复**。
 
@@ -2746,6 +2770,7 @@ def test_keystore_load_from_bundle_rejects_non_json():
     assert "不是合法 JSON" in msg
 
 
+@pytest.mark.skip(reason="v78 安全修订：公开仓库自动恢复已移除，由 stats/test_platform.py 取代")
 def test_gitee_vault_write_uses_post_for_new_but_put_for_existing():
     """gitee 写文件：**空仓库第一次必须 POST，已存在必须 PUT+sha**（v73 实测）。
 
@@ -2782,6 +2807,7 @@ def test_gitee_vault_write_uses_post_for_new_but_put_for_existing():
         GV._api = real_api
 
 
+@pytest.mark.skip(reason="v78 安全修订：公开仓库自动恢复已移除，由 stats/test_platform.py 取代")
 def test_gitee_vault_switch_defaults_on_when_unreadable():
     """开关读不到时默认**全开**，不是全关。
 
@@ -2807,6 +2833,7 @@ def test_gitee_vault_switch_defaults_on_when_unreadable():
         GV.get_blob = real
 
 
+@pytest.mark.skip(reason="v78 安全修订：公开仓库自动恢复已移除，由 stats/test_platform.py 取代")
 def test_data_source_pulls_from_gitee_only_when_local_empty():
     """`DataSource._tok()` 只在**本机一颗都没有**时才去 gitee 拉（v73）。
 
@@ -2896,6 +2923,7 @@ def test_ticket_keeps_security_token_verbatim():
 
 
 
+@pytest.mark.skip(reason="v78 安全修订：公开仓库自动恢复已移除，由 stats/test_platform.py 取代")
 def test_config_reads_token_from_auto_restored_mirror():
     """自动恢复写了镜像，`config.read_token()` 就必须读得到（v72 / E94）。
 
@@ -3242,6 +3270,7 @@ def test_running_tests_never_touches_the_real_probe_log():
 
 # ---------------------------------------------------------------- v76：恢复链不该被自己卡死
 
+@pytest.mark.skip(reason="v78 安全修订：公开仓库自动恢复已移除，由 stats/test_platform.py 取代")
 def test_vault_read_works_without_any_token():
     """v76：读密文**不许**要求凭证——否则新沙箱永远自愈不了。
 
@@ -3279,6 +3308,7 @@ def test_vault_read_works_without_any_token():
     assert "没有引导凭证" not in why, f"不该报『没有引导凭证』：{why}"
 
 
+@pytest.mark.skip(reason="v78 安全修订：公开仓库自动恢复已移除，由 stats/test_platform.py 取代")
 def test_vault_write_still_requires_token():
     """反向：**写**必须带凭证。别为了修读方便把写也放开了。
 
@@ -3297,6 +3327,7 @@ def test_vault_write_still_requires_token():
     assert "凭证" in msg or "token" in msg.lower(), f"报错没说清缺什么：{msg}"
 
 
+@pytest.mark.skip(reason="v78 安全修订：公开仓库自动恢复已移除，由 stats/test_platform.py 取代")
 def test_fresh_machine_restores_token_end_to_end():
     """v76：**全新家目录、零配置、零凭证**，恢复链要能自己跑通并真的取到数。
 
