@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,6 +53,14 @@ TOKEN_FILE_CANDIDATES = (
     #: 所以读的时候必须认它，否则「恢复了但等于没恢复」。
     Path.home() / ".lixinger_secrets",
 )
+#: v78：本机其它工具（WorkBuddy 等）用的 token.json 也纳入候选。
+#: 实测踩过：机器上明明有一颗活 token（`~/.lixinger/token.json`），
+#: `token_status()` 却报「未配置」→ 新对话第一步就失败。
+#: 统一按 `_token_from_file()` 的格式解析，不新增第二套读取逻辑。
+TOKEN_JSON_CANDIDATES = (
+    Path.home() / ".lixinger" / "token.json",
+)
+
 #: v52：备用 token 池（一行一个）。「失效立即换」全靠这个文件里有第二颗，
 #: 见 token_pool.py 与方案 §4.3 L7。没有它，401 之后只能降级。
 TOKEN_POOL_FILE = Path.home() / ".lixinger_tokens"
@@ -276,6 +285,26 @@ def route_of_code(code: str) -> AreaRoute:
         f"也不是全大写字母的港股代码，也不以 . 开头）")
 
 
+# ---------------------------------------------------------------- 终端编码
+
+def ensure_utf8_stdio() -> None:
+    """把 stdout/stderr 切到 UTF-8，避免中文 Windows（GBK）下 emoji/生僻字崩溃。
+
+    v78 修：仓库有 330 处 emoji 输出、0 处 reconfigure。实测：
+      · `python selfcheck.py | ...` 在中文 Windows 直接 UnicodeEncodeError；
+      · `precommit_check.py` 用管道调 selfcheck（capture_output），于是**自检永远红**；
+      · DSH/CI 抓 stdout 同理。这是「跨平台」做不到的最底层原因之一。
+
+    幂等；非 tty / 被重定向的流同样处理。失败不抛出（老 Python / 被替换的流）。
+    """
+    import sys
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        except Exception:  # noqa: BLE001
+            pass
+
+
 # ---------------------------------------------------------------- token
 
 class TokenMissing(RuntimeError):
@@ -297,7 +326,7 @@ def _token_files() -> tuple:
     except Exception:  # noqa: BLE001 - 没有这个模块时退回静态候选
         extra = ()
     out = []
-    for p in extra + tuple(TOKEN_FILE_CANDIDATES):
+    for p in extra + tuple(TOKEN_FILE_CANDIDATES) + TOKEN_JSON_CANDIDATES:
         if p not in out:
             out.append(p)
     return tuple(out)
@@ -305,6 +334,9 @@ def _token_files() -> tuple:
 
 def _token_from_file(p: Path) -> str:
     """从一个候选文件里取 token。空串表示这个文件没有可用 token。
+
+    v78：支持 `.json`（`{"token": "..."}`，WorkBuddy 等工具的格式）。
+    
 
     ⚠️ 为什么不能「读出来 strip 一下就返回」：`~/.lixinger_secrets` 是
     `lixinger_tokens=T1,T2` 这种 `KEY=VALUE` 镜像，不是裸 token。
@@ -321,6 +353,17 @@ def _token_from_file(p: Path) -> str:
     try:
         raw = p.read_text(encoding="utf-8")
     except OSError:
+        return ""
+    if p.suffix.lower() == ".json":
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            return ""
+        if isinstance(obj, dict):
+            for key in ("token", "lixinger_token", "access_token"):
+                v = obj.get(key)
+                if isinstance(v, str) and v.strip():
+                    return v.strip()
         return ""
     for line in raw.splitlines():
         line = line.strip()
