@@ -148,7 +148,9 @@ _SELF_EXEMPT_NAMES = {"check_no_secret.py"}
 #: 而这里的东西连服务端都不会认。
 #:
 #: 只放清单里的两个文件，别的一律照查。
-_SELFTEST_EXEMPT = {"stats/test_backtest.py", "stats/test_stats.py"}
+#: v81：test_platform.py 也要能构造「假凭据」来验证扫描器（无 git 回落/否定词绕过）。
+_SELFTEST_EXEMPT = {"stats/test_backtest.py", "stats/test_stats.py",
+                    "stats/test_platform.py"}
 
 #: 否定声明：这一行是在**讲**凭据，不是在**用**凭据。
 #: 只用于说明文案，比如「这里不许写 q-sign-algorithm=…」。
