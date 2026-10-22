@@ -3214,7 +3214,8 @@ v59 改成：</p>
 </tr>
 </tbody>
 </table>
-<p>| <strong>E94</strong> | <strong>自动恢复「成功」了，但没有一个模块用它</strong> | <code>keystore.load()</code> 恢复时只写 <code>~/.lixinger_secrets</code>（镜像，<code>KEY=VALUE</code> 格式），从不写 <code>~/.lixinger_token</code>；而 <code>config.read_token()</code> 只读后者。于是同一秒、同一进程里，<code>token_pool.candidates()</code> 说「有 1 颗」、<code>config.token_status()</code> 说「未配置」，预检按后者显示 ❌，用户看到的等于「恢复失败」。<strong>这个断点从 v67 上线起一直存在</strong>，因为 v67 的实测是在家目录非空的机器上做的，而现有测试只断言了 <code>candidates()</code> 那条路——<strong>两条路各测各的，故障长在交叉点上</strong>。修法不是加判断，而是删掉第二份事实：候选清单加进镜像、<code>read_token()</code> 逐个试到取出非空 token、新增 <code>_token_from_file()</code> 按格式解析（镜像不是裸 token，整行当 token 发出去会得到「参数不合法」而不是 401，报错指向错误方向） | 2026-10-22 实测 |</p>
+<p>| <strong>E94</strong> | <strong>自动恢复「成功」了，但没有一个模块用它</strong> | <code>keystore.load()</code> 恢复时只写 <code>~/.lixinger_secrets</code>（镜像，<code>KEY=VALUE</code> 格式），从不写 <code>~/.lixinger_token</code>；而 <code>config.read_token()</code> 只读后者。于是同一秒、同一进程里，<code>token_pool.candidates()</code> 说「有 1 颗」、<code>config.token_status()</code> 说「未配置」，预检按后者显示 ❌，用户看到的等于「恢复失败」。<strong>这个断点从 v67 上线起一直存在</strong>，因为 v67 的实测是在家目录非空的机器上做的，而现有测试只断言了 <code>candidates()</code> 那条路——<strong>两条路各测各的，故障长在交叉点上</strong>。修法不是加判断，而是删掉第二份事实：候选清单加进镜像、<code>read_token()</code> 逐个试到取出非空 token、新增 <code>_token_from_file()</code> 按格式解析（镜像不是裸 token，整行当 token 发出去会得到「参数不合法」而不是 401，报错指向错误方向） | 2026-10-22 实测 |
+| <strong>E95</strong> | <strong>「发布 v73」的提交在仓库里自称 v72</strong> | <code>release.py</code> ⑦提交里有一行 <code>staged = [f for f in changed_files() if f != "VERSION"]</code>，把 <code>VERSION</code> 从暂存清单剔掉，且<strong>没有任何注释说明为什么</strong>（<code>git log -S</code> 显示是 v72 那次一并带进来的，而同一次改动就在下面加了「失败必须带原始输出」的大段注释——说明那次是认真看过的，只是没人看这一行）。后果：v73 发布时八项全绿、<code>✓ 已推送 v73</code>，而 <code>git show HEAD:VERSION</code> 是 <strong>72</strong>，<code>git status</code> 留一条 <code>M VERSION</code>。<strong>所有自检都不红</strong>，因为落库核对比的是「本地字节 vs 网盘字节」，两边都是 v73；版本号这一个字节既不在文档里、也不在核对范围里，只存在于提交对象里，而没有哪一步会去念它。修法：恢复 <code>staged = changed_files()</code>；新增 <code>test_release_commit_includes_version</code>（判据只看去掉注释后的实际代码，再用真 git 造库跑一遍暂存+提交，断言 <code>HEAD:VERSION</code> 是新值、工作区干净），并做变异测试确认「把那行改回去，测试立刻红」 | 2026-10-22 实测 |</p>
 <h2 id="_10">六、仓库纪律：什么改动必须升版</h2>
 <p>这一节说清一件事：<strong>什么时候该 <code>--ver N+1</code>，什么时候能同版本重提交。</strong>
 v71 自己在这里撞了一次墙，值得写下来。</p>
@@ -3526,11 +3527,20 @@ v71 自己在这里撞了一次墙，值得写下来。</p>
 <td><code>✅ 已从 gitee 拉回 1 颗</code>，<code>token_probe</code> 判定<strong>真实可用</strong></td>
 </tr>
 <tr>
-<td>端到端：本地 0 个 token 文件时直接 <code>fetch_fundamental("000300")</code></td>
+<td>端到端（第一次）：本地 0 个 token 文件时直接抓数</td>
 <td><strong>取到 10 条数据</strong>，日志写着「启动：已自动恢复」</td>
+</tr>
+<tr>
+<td>端到端（复验，2026-10-22 11:16）：<code>rm</code> 掉 <code>~/.lixinger_secrets</code> / <code>.token</code> / <code>.tokens</code> / <code>.dead</code> 后跑 <code>fetch_fundamental("000300", 2026-09-01..2026-10-20)</code></td>
+<td>冷启动 <code>candidates = 0</code> → 自动恢复 → <strong>取到 30 条</strong>，<code>ok=True</code>，<code>err=None</code>，恢复后 <code>candidates = 1</code></td>
+</tr>
+<tr>
+<td>恢复出的镜像是否真是原来那颗</td>
+<td>与清空前的备份 <strong>sha256 逐字节相同</strong>（<code>9b029809f835…</code>），且 <code>token_probe</code> 判「可用 1 / 共 1」</td>
 </tr>
 </tbody>
 </table>
+<p>两次抓数都是真跑，条数不同（10 与 30）只因区间长度不同，不代表「修好了」或「变好了」。</p>
 <p>这比 <code>analysis-engine</code> 的做法少一个环节：它的写凭证真源是 Project Drive，
 需要 AI 在每次新对话开头 <code>tdrive.file_download</code> 拉——<strong>AI 不在场就回不来</strong>。
 gitee 方案是一次 HTTP GET，不需要 git、不需要 clone、不需要 AI。</p>

@@ -197,6 +197,6 @@
     "P0–P7：见 架构论证方案.md §七（六层骨架已全通，合成模式端到端出报告）",
     "待有效 token：E34 字段复核、跟踪基金字段实测、港美股 r_cp 三项仍为「未测出」"
   ],
-  "docs_sha256": "995aab57d3ca3d342eb6868b86c1117c3eca72c7aad87c9f0e6960fb906ded07",
+  "docs_sha256": "668778bc877a3ef92b756ba3f212eabb56a69ff20ff32b876ed82d763dcdc59c",
   "_docs_sha256_说明": "四份交付文档（顺序：方案md/方案html/记录md/记录html，名字与字节一起进 hash）的合并 sha256。用途见 precommit_check.py 第①道闸门：指纹一致 = 本次只动了工具，允许同版本重提交；不一致 = 文档变了，必须升版。由 release.py 在发布成功后自动写入。"
 }

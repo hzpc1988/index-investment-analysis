@@ -232,6 +232,7 @@ li{margin:5px 0}
 <a class="lv3" href="#268">26.8 关于「第二颗是不是真的建不了」——我没有验证，所以不说</a>
 <a class="lv3" href="#269">26.9 回归与变异测试</a>
 <a class="lv3" href="#2610">26.10 还剩什么是人才能做的</a>
+<a class="lv3" href="#2611-e95">26.11 发布途中撞到 E95：八项全绿，而提交自称旧版本</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
@@ -843,7 +844,7 @@ li{margin:5px 0}
 <tr>
 <td><strong>73</strong></td>
 <td>—</td>
-<td>v73：把配置开关台搬到 gitee 私有仓库（<code>gitee_vault.py</code>），实测「匿名 401／单次 HTTP 260ms 读回／POST 新建 vs PUT+sha 覆盖」；冷启动与端到端各实测一次自动恢复；补 3 条回归（97 条），其中 1 条经变异测试验证有效</td>
+<td>v73：把配置开关台搬到 gitee 私有仓库（<code>gitee_vault.py</code>），实测「匿名 401／单次 HTTP 260ms 读回／POST 新建 vs PUT+sha 覆盖」；冷启动与端到端复验各实测一次自动恢复（复验从 <code>candidates=0</code> 到取出 30 条，恢复出的镜像与备份 sha256 相同）；发布时撞到并修掉 <strong>E95「发布 v73 的提交在仓库里自称 v72」</strong>；补 4 条回归（97+18），其中 2 条经变异测试验证有效</td>
 <td></td>
 </tr>
 </tbody>
@@ -4643,6 +4644,102 @@ token_probe.py  →  ✓ a8604ec1…  可用
 </blockquote>
 <p>推一次之后，<strong>任何新终端、新对话、新沙箱都会自动拿到两颗</strong>，跨终端这件事就彻底结束了。</p>
 <p>其余可选项（不做也能跑）：挂 cron 跑 <code>token_probe --quiet</code>；设 <code>IIA_BOOT_KEY</code> 让 gitee 上那份密文不再依赖源码公开常量。</p>
+<h3 id="2611-e95">26.11 发布途中撞到 E95：八项全绿，而提交自称旧版本</h3>
+<p>这一段是 v73 发布过程中真实发生的，写进来是因为它比 26.1–26.10 那些「设计」更重要：
+<strong>一套自检全绿的系统，仍然可以在最重要的那一个字节上撒谎。</strong></p>
+<p><strong>现象。</strong> <code>release.py '' --ver 73 --already-uploaded</code> 一路跑到底：</p>
+<pre><code>  ✓ 架构论证方案.md    本地  156149  网盘  156149  一致（尺寸 + 正文，逐字节）
+  ✓ 架构论证方案.html  本地  208807  网盘  208807  一致（尺寸 + 正文，逐字节）
+  ✓ 论证过程记录.md    本地  191004  网盘  191004  一致（尺寸 + 正文，逐字节）
+  ✓ 论证过程记录.html  本地  255490  网盘  255490  一致（尺寸 + 正文，逐字节）
+✓ 四份文档逐字节对齐
+  ✓ 文档指纹已记账 995aab57d3ca…
+── ⑦ 提交 ──   ✓ 1c38750
+── ⑧ 推送 ──   ✓ 已推送 v73
+</code></pre>
+<p>我习惯性地补一条脚本外的核对——<code>git show HEAD:VERSION</code> 和 <code>git status</code>：</p>
+<pre><code>$ git show HEAD:VERSION
+72
+$ cat VERSION
+73
+$ git status --short
+ M VERSION
+</code></pre>
+<p><strong>「发布 v73」这个提交，在仓库里自称 v72。</strong></p>
+<p><strong>为什么所有自检都不红。</strong> 落库核对比的是「本地字节 vs 网盘字节」——两边都是 v73，成立。
+文档闸门看的是四份文档——里外一致，成立。
+版本三方一致（VERSION / manifest / 方案 / 记录）——检查时读的都是<strong>工作区文件</strong>，四处都是 73，成立。
+<strong>唯独没有一步去读提交对象里的 VERSION。</strong> 那一个字节不在文档里、不在网盘上、
+不在任何核对的取样范围里，它只活在 commit tree 里，而没有人念它。</p>
+<p>这和 v41 修的那个分裂（「代码说 v41、网盘还是 v40」）是同一种病，只是更隐蔽：
+那次分裂横跨两个存储（仓库 vs 网盘），有工具能看见；
+这次分裂在<strong>同一个仓库内</strong>，差一个字节，<code>git log</code> 上也只写着
+<code>release: v73 （未填写说明）</code>——<strong>提交信息说 73，提交内容说 72</strong>。</p>
+<p><strong>根因。</strong> <code>release.py</code> 第 763 行：</p>
+<pre><code class="language-python">staged = [f for f in changed_files() if f != &quot;VERSION&quot;]
+</code></pre>
+<p>把 VERSION 从暂存清单剔掉，且<strong>没有一行注释说明为什么</strong>。</p>
+<p><code>git log -S</code> 定位：这行是 <code>7409b9c</code>（v72）那次一并带进来的。同一次改动里，
+紧挨着下面就加了「提交失败必须打印 git 原话」的一大段注释——说明那次改动是认真看过的，
+但<strong>看的是报错那半边，没人回头看暂存这半边</strong>。一行没有理由的过滤，就这么留了下来。</p>
+<p>排除依据我先排除了三种可能，都不是：无 git hook（<code>.git/hooks</code> 只有 samples）、
+<code>.gitignore</code> 里没有 VERSION、单独 <code>git add VERSION</code> 完全正常。所以是纯人为的。</p>
+<p><strong>修法。</strong> 恢复 <code>staged = changed_files()</code>，并把「为什么不能剔」写进注释。</p>
+<p><strong>测试。</strong> 新增 <code>test_release_commit_includes_version</code>（<code>stats/test_publish.py</code>）。
+判据两层：① 源码里（去掉注释后）不得再出现那条过滤；② 用真 git 造一个库，
+VERSION 从 1 改到 2，走一遍暂存 + 提交，断言 <code>HEAD:VERSION == "2"</code> 且 <code>git status</code> 干净。</p>
+<p>第一版判据我写的是<strong>全文</strong>子串匹配，结果它自己红了——因为我在 <code>release.py</code> 的注释里
+<strong>原样引用了那行坏代码</strong>来记录教训。也就是说：判据把「注释里写了教训」判成了「又犯了」。
+这跟这一整份记录里反复出现的那个病一模一样——<strong>拿子串匹配当语义</strong>。
+改成先剥掉注释行再判，才通过。</p>
+<p><strong>变异测试。</strong> 把那行改回 <code>if f != "VERSION"</code>：</p>
+<pre><code>✗ test_release_commit_includes_version
+  AssertionError: release.py 又把 VERSION 从暂存清单里剔掉了（E95）——提交会自称旧版本号，而所有自检都不会红
+通过 17 / 失败 1
+</code></pre>
+<p>恢复后 <code>通过 18 / 失败 0</code>。这条测试不是空过的。</p>
+<p><strong>这一段的结论，比 E95 本身更值得记：</strong></p>
+<blockquote>
+<p>当一处状态<strong>既不被任何断言引用、也不出现在任何人的屏幕上</strong>时，
+它错了多久都不会有人知道。E95 的 VERSION 是这样，
+v72 那条「提交失败（见上）却什么都没印」也是这样。
+<strong>加自检不等于加了覆盖</strong>——得问一句「这个新加的自检，读的是不是那个真正会错的东西」。</p>
+</blockquote>
+<p><strong>最终核验</strong>（脚本之外，逐条手工念）：</p>
+<table>
+<thead>
+<tr>
+<th>核验项</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>git show HEAD:VERSION</code></td>
+<td>73</td>
+</tr>
+<tr>
+<td><code>git show origin/main:VERSION</code>（fetch 之后）</td>
+<td>73</td>
+</tr>
+<tr>
+<td><code>cat VERSION</code></td>
+<td>73</td>
+</tr>
+<tr>
+<td><code>git status --short</code></td>
+<td>空（工作区干净）</td>
+</tr>
+<tr>
+<td><code>git ls-remote origin</code> → <code>refs/heads/main</code></td>
+<td><code>613944e</code>（= 本地 HEAD）</td>
+</tr>
+<tr>
+<td><code>selfcheck.py</code></td>
+<td>通过 10 项，0 项提示；回归 132 条两套跑法同数</td>
+</tr>
+</tbody>
+</table>
 </div>
 </body>
 </html>
