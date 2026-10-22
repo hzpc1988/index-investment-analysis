@@ -37,8 +37,20 @@ TOKEN_ENV = "LIXINGER_TOKEN"
 #: `token_pool.MAIN`（运行期的唯一权威）与环境变量（临时覆盖）。
 #: 用户在仓库根目录手放的 `token.txt` 不再被读——这是**故意**的，
 #: `token_pool` 会在池为空时提示怎么加。
+#:
+#: ⚠️ v72 修一个真实断点（E94）：上面这段话说「唯一权威是 token_pool.MAIN」，
+#: 但 `read_token()` 只读这一个文件，而 v67 的自动恢复**只写** `~/.lixinger_secrets`
+#: （镜像），从不写 `~/.lixinger_token`。于是「秘密箱恢复成功」之后
+#: `config.token_status()` 依旧报 `configured=False`，预检说「未配置」，
+#: 而 `token_pool.candidates()` 明明拿到了 1 颗——
+#: **同一台机器、同一秒，两个模块对「有没有 token」给出相反答案**。
+#: 根因就是这里自己维护了一份与 `candidates()` 不相交的清单。
+#: 现在把镜像也列进来：读 token 的顺序与 `candidates()` 同源同序。
 TOKEN_FILE_CANDIDATES = (
     Path.home() / ".lixinger_token",
+    #: v67 网盘秘密箱的本机镜像（`token_pool.SECRETS`）。自动恢复写的就是它，
+    #: 所以读的时候必须认它，否则「恢复了但等于没恢复」。
+    Path.home() / ".lixinger_secrets",
 )
 #: v52：备用 token 池（一行一个）。「失效立即换」全靠这个文件里有第二颗，
 #: 见 token_pool.py 与方案 §4.3 L7。没有它，401 之后只能降级。
@@ -291,27 +303,63 @@ def _token_files() -> tuple:
     return tuple(out)
 
 
+def _token_from_file(p: Path) -> str:
+    """从一个候选文件里取 token。空串表示这个文件没有可用 token。
+
+    ⚠️ 为什么不能「读出来 strip 一下就返回」：`~/.lixinger_secrets` 是
+    `lixinger_tokens=T1,T2` 这种 `KEY=VALUE` 镜像，不是裸 token。
+    v72 之前 `read_token()` 只读 `~/.lixinger_token`，所以这个区别一直没暴露；
+    一旦把镜像加进候选（v72 必须加，见 `TOKEN_FILE_CANDIDATES` 的注释），
+    不区分格式就会把整行 `lixinger_tokens=abc,…` 当成 token 发出去，
+    服务端回的不是 401 而是「参数不合法」——**错误信息会指错方向**，
+    让人以为是 token 本身坏了。
+
+    所以这里按格式分两路：
+      · 以 `lixinger_tokens=` 开头的 → 按镜像解析，取第一颗；
+      · 其它 → 整文件就是一个裸 token（`~/.lixinger_token` 的老格式）。
+    """
+    try:
+        raw = p.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("lixinger_tokens="):
+            val = line.partition("=")[2]
+            for t in val.split(","):
+                t = t.strip()
+                if t:
+                    return t
+            return ""
+        # 裸 token 文件：整份内容就是 token，不按行拆（token 不含换行）
+        return raw.strip()
+    return ""
+
+
 def read_token() -> str:
-    """按 §四 第①层优先级读 token：环境变量 > `token_pool.MAIN`。
+    """按 §四 第①层优先级读 token：环境变量 > `token_pool` 的候选文件。
 
     **这里只读配置，不验证有效性**。有效性必须由真实请求判定
     （见 data_source.HealthCheck）——「有 token 文件」≠「token 能用」。
 
     v56：候选里已删掉仓库根目录的 `token.txt`。理由见上方 `TOKEN_FILE_CANDIDATES`：
     同一件事有两个来源，改一处不会生效，而且不会有任何地方报错。
+
+    v72（E94）：不再「取第一个存在的文件」，而是**逐个试到取出一颗非空 token**。
+    起因是自动恢复只写镜像、而镜像格式不是裸 token：若仍按「第一个存在的就返回」，
+    镜像存在但解析为空时会直接抛 `TokenMissing`，看起来像「什么都没恢复」。
+    逐个试的成本只是多读一两个小文件，换来的是「恢复了就一定用得上」。
     """
     env = os.environ.get(TOKEN_ENV, "").strip()
     if env:
         return env
     # v52：`token_pool` 可能已被运行期改过路径（测试隔离靠这个），优先走它
     for p in _token_files():
-        try:
-            if p.is_file():
-                val = p.read_text(encoding="utf-8").strip()
-                if val:
-                    return val
-        except OSError:
-            continue
+        val = _token_from_file(p)
+        if val:
+            return val
     raise TokenMissing(
         f"未找到理杏仁 token。请设置环境变量 {TOKEN_ENV}，"
         f"或写入 {' 或 '.join(str(p) for p in TOKEN_FILE_CANDIDATES)}"

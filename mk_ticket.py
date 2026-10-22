@@ -28,6 +28,7 @@ import json
 import pathlib
 import re
 import sys
+import urllib.parse
 
 BASE = pathlib.Path(__file__).resolve().parent
 TICKET_DIR = pathlib.Path("/tmp")
@@ -133,6 +134,32 @@ def write_ticket(doc: str, ext: str, payload: dict, raw_line: str = "") -> pathl
 
     ver = (BASE / "VERSION").read_text(encoding="utf-8").strip()
     size = local.stat().st_size
+    # 远端对象名以**实际申请上传时用的名字**为准，缺省才退回标准名（v71）。
+    #
+    # 为什么要这个字段：v71 遇到 E92（file_id 与 COS 键稳定错配），
+    # 修法是以 `_v71r` / `_v71f` 这类**新名字**重建对象绕开被污染的映射。
+    # 但 `release.py` 的票据闸门原来只看 `file_name` 是不是 `_v71`，
+    # 于是「实际落库叫 _v71f」被判成「票据与本次定稿不符」而停下 ——
+    # 它拦的是一个真实风险（把 v38 的内容塞进叫 v39 的格子），
+    # 但判据把「名字」当成「版本身份」的代理，代理在换名发布时失真。
+    # 现在两件事分开记：`file_name` 供闸门认版本身份，`remote_name` 记真实对象名。
+    #
+    # ⚠️ 真实对象名**不能从 `path` 取**：`path` 里是 COS 键
+    #    （`/smh2mf8nq7i9cemv/AAAAAAAA…md`），那是对象存储的内部键，
+    #    不是 dir_list 里显示的名字。v71 第一版就是这么取的，票据里于是写着
+    #    一长串 AAAAAAAA…；`release.py` 的闸门当然判它「不带 _v71」。
+    #    正确来源有三个，按可靠性排序：
+    #      ① 调用方显式给 `remote_name`（`file_upload` 时用的文件名，最可靠）；
+    #      ② `preview_url` / `download_url` 里 `filename*=UTF-8''…`（URL 编码的原名）；
+    #      ③ 退回标准名 `{doc}_v{ver}.{ext}` —— 明确是**猜的**，只在不换名时成立。
+    remote = str(payload.get("remote_name") or "").strip()
+    if not remote:
+        blob = " ".join(str(payload.get(k) or "") for k in ("preview_url", "download_url", "url"))
+        m = re.search(r"filename\*?=(?:UTF-8'')?([^&\"']+)", urllib.parse.unquote(blob))
+        if m:
+            remote = pathlib.Path(urllib.parse.unquote(m.group(1))).name
+    if not remote:
+        remote = f"{doc}_v{ver}.{ext}"
     ticket = {
         "domain": payload["domain"],
         "path": payload["path"],
@@ -142,12 +169,14 @@ def write_ticket(doc: str, ext: str, payload: dict, raw_line: str = "") -> pathl
         #    那道检查是对的，所以这里必须先对。
         "expected_size": size,
         "file_name": f"{doc}_v{ver}.{ext}",
+        "remote_name": remote,
         "confirm_key": payload["confirm_key"],
         "task_id": payload["task_id"],
     }
     out = TICKET_DIR / f"_tdrive_{doc}_{ext}.json"
     out.write_text(json.dumps(ticket, ensure_ascii=False), encoding="utf-8")
-    print(f"  ✓ {out.name}  {ticket['file_name']}  {size} 字节")
+    tag = "" if remote == ticket["file_name"] else f"  → 远端名 {remote}"
+    print(f"  ✓ {out.name}  {ticket['file_name']}  {size} 字节{tag}")
     return out
 
 

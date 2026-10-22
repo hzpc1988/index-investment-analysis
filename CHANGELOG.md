@@ -1,5 +1,59 @@
 ## v69（2026-10-21）
 
+## v72 · 2026-10-22
+
+v72 修 E94：自动恢复只写镜像而 config 不读镜像，导致恢复了等于没恢复
+
+改动文件：
+- `CHANGELOG.md`
+- `VERSION`
+- `build_html.py`
+- `config.py`
+- `manifest.json`
+- `mk_ticket.py`
+- `precommit_check.py`
+- `release.py`
+- `stats/test_stats.py`
+- `sync.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
+## v72 · 2026-10-22
+
+v72 修 E94：自动恢复只写镜像而 config 不读镜像，导致恢复了等于没恢复
+
+改动文件：
+- `CHANGELOG.md`
+- `VERSION`
+- `build_html.py`
+- `config.py`
+- `manifest.json`
+- `mk_ticket.py`
+- `precommit_check.py`
+- `release.py`
+- `stats/test_stats.py`
+- `sync.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
+## v71 · 2026-10-21
+
+v71：修 E89（版本同步抢行/丢星号）、E90（核对器命名不一致）、E91（核对报告份数翻倍）；实测并定位 E92（file_id 与 COS 键稳定错配）、E93（票据签名复用致 200 但落点错）；票据闸门支持 remote_name 换名发布
+
+改动文件：
+- `mk_ticket.py`
+- `release.py`
+- `stats/test_stats.py`
+- `sync.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v71 · 2026-10-21
 
 v71：修 E89（版本同步抢行/丢星号）、E90（核对器命名不一致）、E91（核对报告份数翻倍），补 7 条回归

@@ -107,11 +107,62 @@ def stale_tickets() -> list[str]:
                 continue
             # 大小对了还要看名字对不对得上：票据里写的是 _v37，而这次要发 v39，
             # 传上去就会在网盘里留一份名字是旧版本的「新内容」，比传失败更难发现。
-            want = f"_v{cur_ver()}."
-            fn = str(tk.get("file_name", ""))
-            if want not in fn or not fn.startswith(doc):
+            #
+            # v71 补充：**版本要在名字里，但名字不必等于标准名**。
+            # v71 为绕开 E92（file_id 与 COS 键稳定错配）改用 `_v71r` / `_v71f`
+            # 这类新名字重建对象；原判据只看 `_v71.` 前缀，于是把「实际落库叫 _v71f」
+            # 判成「票据与本次定稿不符」而停下。它拦的风险是真的（旧内容塞进新格子），
+            # 但判据把「标准名」当成了「版本身份」——换名发布时这个代理就失真。
+            # 现在认 `remote_name`（真实对象名），仍强制要求名字里带本次版本号 `_v{N}`，
+            # 所以「v38 的内容进 v39 的格子」照样拦得住。
+            fn = str(tk.get("remote_name") or tk.get("file_name", ""))
+            # 版本身份的判据是「`_v{N}` 后面紧跟的是边界，不是更大的数字」。
+            #
+            # ⚠️ 原来写的是 `f"_v{v}." in fn`，要求点号紧跟版本号。
+            # v71 用 `_v71f.md` 换名发布，点号的前一位是 f，于是被判不符。
+            # 但这里真正要防的是「v3 的内容进 v30 的格子」——`_v71.` 这个字面判据
+            # 连 `_v710` 都拦不住（`_v71` 是它的前缀），却拦住了合法的 `_v71f`：
+            # **判据比风险窄、比现实严，两头都不对**。改成数字边界。
+            m_ver = re.search(rf"_v{cur_ver()}(?![\d])", fn)
+            if not m_ver or not fn.startswith(doc):
                 stale.append(f"{doc}.{ext}（票据文件名是「{fn}」，与本次 v{cur_ver()} 不符）")
     return stale
+
+
+def pcc_fp() -> str:
+    """当前四份文档指纹（**只调用 precommit_check，不在这里重算一遍**）。
+
+    复制一份算法是最容易出的错：两份实现漂移之后，闸门要么永远逼升版，
+    要么永远放行——而两种表现都不会报错。
+    """
+    import precommit_check as pcc
+    return pcc.docs_fingerprint(list(pcc.DOC_FILES)) or ""
+
+
+def record_docs_fingerprint() -> bool:
+    """把当前四份文档的指纹写进 manifest.json。返回是否写成功。
+
+    与 `precommit_check.py` 的 `docs_fingerprint()` **必须同算法同一个文件清单**：
+    两处算法一旦漂移，闸门会永远认为「文档变了」，于是每次提交都逼升版；
+    或者反过来永远认为「没变」，把真改动放过去。所以这里不各写一份，
+    直接复用 precommit_check 的实现，只留一个真正的来源。
+    """
+    try:
+        import precommit_check as pcc
+    except Exception as exc:                                   # noqa: BLE001
+        print(f"  ✗ 无法导入 precommit_check（{type(exc).__name__}: {exc}）")
+        return False
+    cur = pcc.docs_fingerprint([d for d in pcc.DOC_FILES])
+    if not cur:
+        return False
+    man = BASE / "manifest.json"
+    try:
+        m = json.loads(man.read_text(encoding="utf-8"))
+    except Exception:                                          # noqa: BLE001
+        return False
+    m["docs_sha256"] = cur
+    man.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return True
 
 
 def cur_ver() -> int:
@@ -680,6 +731,18 @@ def main():
     #   用 files0 去 `git add` 会漏掉记录、方案、HTML —— 提交出来的版本
     #   代码是新的、文档是旧的，本地看着对、clone 下来对不上。
     append_changelog(new, note, changed_files())
+
+    # ⑥c 记文档指纹（v71）
+    #
+    # 为什么记在这里：`precommit_check.py` 第①道闸门要判断「这次改动算不算内容改动」。
+    # 判据不能是「改了哪些文件」（白名单必漏），只能是「四份文档的字节变没变」。
+    # 指纹必须在**发布成功后**写——发布成功才代表「仓库这一版 = 网盘那一版」，
+    # 在此之前写等于提前宣布对齐。
+    if not args.no_publish:
+        if not record_docs_fingerprint():
+            print("\n  ✗ 文档指纹写入 manifest.json 失败")
+            return 4
+        print(f"  ✓ 文档指纹已记账 {pcc_fp()[:12]}…")
 
     # ⑦ commit
     #

@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v71</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v72</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -88,10 +88,21 @@ li{margin:5px 0}
 <a class="lv2" href="#_8">八、锁定清单</a>
 <a class="lv2" href="#_9">九、数据来源 · 口径 · 免责声明</a>
 <a class="lv2" href="#a">附录 A · 实测证据台账</a>
+<a class="lv2" href="#_10">六、仓库纪律：什么改动必须升版</a>
+<a class="lv3" href="#61">6.1 两种发布</a>
+<a class="lv3" href="#62">6.2 同版本重提交为什么是安全的</a>
+<a class="lv3" href="#63">6.3 判据写成「文档指纹」，不写成「改了哪些文件」</a>
+<a class="lv2" href="#token">七、token 有效性：需求拆解与达成度</a>
+<a class="lv3" href="#71">7.1 原始需求，拆成四个可判定项</a>
+<a class="lv3" href="#72">7.2 四个子目标的客观可达性</a>
+<a class="lv3" href="#73">7.3 历史任务梳理：五次尝试，前四次为什么没解决</a>
+<a class="lv3" href="#74-v72-e94">7.4 v72 修的断点（E94）：恢复了，但等于没恢复</a>
+<a class="lv3" href="#75">7.5 当前达成度</a>
+<a class="lv3" href="#76">7.6 最有效的解决方案（按投入产出排序）</a>
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 71</strong>（2026-10-21）</p>
+<p><strong>版本 72</strong>（2026-10-22）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -3188,10 +3199,340 @@ v59 改成：</p>
 <td>修完 E90，核对结论全绿，抬头却印「以正文为准：读到 <strong>8</strong> 份下载原文（/tmp/_tdrive_bodies）」，而磁盘上只有 4 个文件。原因就藏在 E90 的修法里：<code>bodies</code> 是<strong>文件名键</strong>的字典，一份文件登两个键（带版本号 / 不带），<code>len(bodies)</code> 自然是文件数的两倍。数字翻倍本身无害，<strong>害在这句话的作用</strong>：它是核对报告里唯一一句「我到底拿到了多少证据」。读到 8 份，人会以为网盘上多出 4 个对象、或有 4 份没被比到——又是一次「结论对、报出来的数错、方向把人带偏」，与 E88/E90 同一形状。<strong>这也是「修一个 bug 顺手种下一个 bug」的标本</strong>：E90 的修法正确，它的<strong>副作用</strong>落在了报告口径上。修法：<code>load_bodies()</code> 另记一份真实路径 <code>_BODY_PATHS</code>（不并进返回值，<code>(bodies, bad)</code> 的二元约定被十几条测试钉着），打印改为「去重后的文件数 + 登记键数」两个数都报。新增 1 条测试 <code>test_body_count_is_files_not_keys</code>：它<strong>不断言文案</strong>，而是真跑一遍 <code>main()</code>、用正则从报告里揪出那个数、跟磁盘文件数比——断言文案的话，下次改措辞就红，人会去改测试而不是查 bug。已注入「退回 <code>len(bodies)</code>」实测能抓到</td>
 <td>2026-10-21 实测</td>
 </tr>
+<tr>
+<td><strong>E92</strong></td>
+<td><strong>拿 <code>file_download</code> 的 URL 当「这个 file_id 的内容」，等于把核对建在一个会串的映射上</strong></td>
+<td>v71 第二次重传（改完记录里那处明文）时，四份 PUT 全 200、四份 confirm 全返回 file_id，<code>dir_list</code> 名称与条目数也正常，但下载回来比对：<strong>方案 md 的对象里装着记录正文（170560），而记录 md/html 两个 file_id 下载回来的都是方案内容</strong>。绕了很久才定位到：<code>file_download</code> 返回的 <code>download_url</code> 里的 COS 键<strong>不一定属于你查的那个 file_id</strong>——实测 <code>file_download("QGZSnsQjCxER")</code>（名叫「记录」）交出的键，下载出来是<strong>方案</strong>；而首次上传用的旧键 <code>425cbb…</code> 里仍是正确的方案。也就是说：<strong>file_id → 键</strong> 这一层在多次 overwrite 后会<strong>稳定地</strong>串（查方案拿到装记录的键，查记录拿到装方案的键，两次查询给出同一组错配，不是抖动）。至于「键 → 内容」也不宜再写成「可信」——见 E93：键的内容受签发票据时的写入约束，同一 key 被两套不同的签名写过，落地内容就未必是你以为的那份。<br><strong>教训不是「下载不可信」，而是核对必须两头对齐</strong>：只比「下载内容 vs 本地」会通过——因为下载下来的就是本地那份（只是配错了对象）；只比 <code>dir_list</code> 的 size 也会通过——因为 size 是旧值。<strong>两条都要，且必须独立成立</strong>。v71 起核对器同时校验：① 键内内容与本地逐字节相同；② <code>dir_list</code> 里该名称的 <code>size</code> 等于本地字节数；两者中任一不成立就判失败，并<strong>明说失败的是哪一层</strong>（内容层 / 元数据层），不再合并成一句「不一致」。<br>另：本次还发现 <code>dir_list</code> 的 <code>size</code> 在 overwrite 后<strong>不刷新</strong>，故判据②只能用于「首次落库」，overwrite 场景必须靠①加 sha256 记账</td>
+<td>2026-10-21 实测</td>
+</tr>
+<tr>
+<td><strong>E93</strong></td>
+<td><strong>一张票据的签名被复用两次，两次都回 200</strong></td>
+<td>同一份 html 的两次上传用了同一个 <code>Authorization</code> 头（对象与 COS 键都不同），服务端两次都回 200，<code>file_upload_complete</code> 也都返回 file_id，但第二个对象落进去的内容不属于它。COS 签名含 <code>q-key-time=起;止</code>，复用旧头等于把上一张票的时间窗套到新对象上——验签能过，因为它认可的是「这张票代表的那个写入」。<strong>HTTP 200 只说签名合法，不说落点正确。</strong>纪律：<strong>一张票只签一次、只 PUT 一次</strong>；票据过期就重新 <code>file_upload</code> 取新票，不许翻旧 JSON 里的头来复用（E43 说的是 PUT 一次，这里补上「签一次」）</td>
+<td>2026-10-21 实测</td>
+</tr>
 </tbody>
 </table>
+<p>| <strong>E94</strong> | <strong>自动恢复「成功」了，但没有一个模块用它</strong> | <code>keystore.load()</code> 恢复时只写 <code>~/.lixinger_secrets</code>（镜像，<code>KEY=VALUE</code> 格式），从不写 <code>~/.lixinger_token</code>；而 <code>config.read_token()</code> 只读后者。于是同一秒、同一进程里，<code>token_pool.candidates()</code> 说「有 1 颗」、<code>config.token_status()</code> 说「未配置」，预检按后者显示 ❌，用户看到的等于「恢复失败」。<strong>这个断点从 v67 上线起一直存在</strong>，因为 v67 的实测是在家目录非空的机器上做的，而现有测试只断言了 <code>candidates()</code> 那条路——<strong>两条路各测各的，故障长在交叉点上</strong>。修法不是加判断，而是删掉第二份事实：候选清单加进镜像、<code>read_token()</code> 逐个试到取出非空 token、新增 <code>_token_from_file()</code> 按格式解析（镜像不是裸 token，整行当 token 发出去会得到「参数不合法」而不是 401，报错指向错误方向） | 2026-10-22 实测 |</p>
+<h2 id="_10">六、仓库纪律：什么改动必须升版</h2>
+<p>这一节说清一件事：<strong>什么时候该 <code>--ver N+1</code>，什么时候能同版本重提交。</strong>
+v71 自己在这里撞了一次墙，值得写下来。</p>
+<h3 id="61">6.1 两种发布</h3>
+<table>
+<thead>
+<tr>
+<th>情形</th>
+<th>判据</th>
+<th>怎么发</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>内容变了</strong></td>
+<td>方案的结论、口径、表格、E 台账有任何实质改动</td>
+<td><code>--ver N+1</code>，网盘传新一轮对象</td>
+</tr>
+<tr>
+<td><strong>只有工具/流程变了</strong></td>
+<td>只改 <code>sync.py</code> / <code>release.py</code> / <code>mk_ticket.py</code> / 测试，<strong>文档四份一个字节没动</strong></td>
+<td>允许同版本重提交：<code>--ver N</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="62">6.2 同版本重提交为什么是安全的</h3>
+<p>「提交」代表「仓库里这一版就是网盘上那一版」。同版本重提交只改工具、
+不动文档四份时，这个等价关系<strong>没有变化</strong>，所以不需要伪装成新版本。</p>
+<p>反之，如果文档变了却只改工具名的版本号，就会出现「VERSION 说 v71，
+网盘上 v71 装的是上一轮内容」——这正是 <code>precommit_check.py</code> 第①道闸门
+（版本漂移）要拦的事。它拦得对，问题在于它原来<strong>没法表达第二种情形</strong>：
+只要出现内容文件就要求 VERSION 升版，而工具改动本身也在「内容文件」里，
+于是「只改工具」也被迫升版。</p>
+<h3 id="63">6.3 判据写成「文档指纹」，不写成「改了哪些文件」</h3>
+<p>修法不是给 <code>.py</code> 开白名单——白名单会漏（新增一个脚本就漏一个），
+而且给代码开了口子，等于把「内容变了必须升版」这条也一起放松了。</p>
+<p>改成算<strong>四份文档的指纹</strong>：每次成功发布把 sha256 记进 <code>manifest.json</code> 的
+<code>docs_sha256</code>。提交时比对，<strong>指纹一致 = 文档没动 = 允许同版本</strong>；
+指纹不一致就必须升版，不管改了哪些 <code>.py</code>。</p>
+<p>这样判的是「结果」而不是「过程」：新增脚本、重命名测试都不用维护名单，
+而真正的文档改动一次也漏不掉。</p>
+<blockquote>
+<p>这条判据本身也说明了 v71 的一个反复出现的主题：
+<strong>拿「文件清单」当判据一定会漏，得拿「必须成立的那个量」当判据。</strong></p>
+</blockquote>
+<h2 id="token">七、token 有效性：需求拆解与达成度</h2>
+<h3 id="71">7.1 原始需求，拆成四个可判定项</h3>
+<p>用户的原话是四句，不是一句。混在一起看，永远说不清「到底做到了没有」：</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>用户原话</th>
+<th>拆出的可判定项</th>
+<th>判定方法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>①</td>
+<td><code>跨终端跨平台跨对话全自动上行下载最新版本</code></td>
+<td>换一台空白机器，一条命令能跑起来</td>
+<td>清空家目录 → 跑 <code>preflight.py</code></td>
+</tr>
+<tr>
+<td>②</td>
+<td><code>如果 token 失效，立即马上使用有效 TOKEN</code></td>
+<td>401 之后自动换到另一颗，人无感</td>
+<td>池里 ≥ 2 颗 + <code>rotate()</code></td>
+</tr>
+<tr>
+<td>③</td>
+<td><code>你看跨对话，又让我给token，这就是你说的全自动</code></td>
+<td><strong>不许再向人索取 token</strong></td>
+<td>空白机器上是否出现「请粘贴」字样</td>
+</tr>
+<tr>
+<td>④</td>
+<td><code>我要解决理杏仁TOKEN问题</code></td>
+<td>保留理杏仁，不换数据源</td>
+<td>是否仍在调 <code>open.lixinger.com</code></td>
+</tr>
+</tbody>
+</table>
+<p>第 ③ 项是这一路所有返工的总根源，而它直到 v67 才被当成一条独立需求对待。</p>
+<h3 id="72">7.2 四个子目标的客观可达性</h3>
+<p><strong>先说不可达的，再说可达的</strong>——因为把不可达的说成可达，就是这一路返工的起点。</p>
+<table>
+<thead>
+<tr>
+<th>子句</th>
+<th>可达</th>
+<th>依据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>任何时刻都有<strong>客观有效</strong>的 token</td>
+<td>❌</td>
+<td>凭据由理杏仁签发，到期到换新之间的真空<strong>不可消灭</strong>（E2/E37：无任何查询有效期的接口）</td>
+</tr>
+<tr>
+<td>任何时刻都能<strong>跑出结论</strong></td>
+<td>✅</td>
+<td>缓存降级（§四 第②层），<code>degraded=True</code> + 数据截止日</td>
+</tr>
+<tr>
+<td>失效时<strong>立即换成</strong>有效的那颗</td>
+<td>✅ 有条件</td>
+<td>条件是池里 ≥ 2 颗。<strong>一颗死光就没有「换成」的对象</strong>——这不是代码问题</td>
+</tr>
+<tr>
+<td><strong>空白机器上自己弄到一颗</strong></td>
+<td>✅</td>
+<td>v67 秘密箱 + v72 修复（见 7.4）</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>第 3 项是整件事的关键判断：<code>「换成有效的那颗」在逻辑上要求「另一颗存在」</code>。
+池里只有一颗时，这句话没有指称对象。所以代码能做的不是「刷新」，
+而是「第一颗死了自动用第二颗」。</p>
+</blockquote>
+<h3 id="73">7.3 历史任务梳理：五次尝试，前四次为什么没解决</h3>
+<table>
+<thead>
+<tr>
+<th>版本</th>
+<th>做了什么</th>
+<th>结局</th>
+<th>为什么没解决</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>v48–v51</td>
+<td><strong>token 治理</strong>：删掉散落各处的第二套 token 文件，凭据只留一处</td>
+<td>部分</td>
+<td>解决了「改了一处不生效」，但没碰「本机没有」</td>
+</tr>
+<tr>
+<td>v52</td>
+<td><strong>轮换</strong>：<code>token_pool</code> + 401 即换 + 死亡名单</td>
+<td>部分</td>
+<td>假设「池里已有 ≥ 2 颗」，而实际上池常常是 0 颗</td>
+</tr>
+<tr>
+<td>v53</td>
+<td><strong>把提醒做到能照着做</strong>：报错里直接印三步操作</td>
+<td>措辞</td>
+<td>让人「知道怎么粘」，等于承认要人粘</td>
+</tr>
+<tr>
+<td>v55/v56</td>
+<td><strong>任何终端一条命令跑起来</strong>；删掉自带 <code>token.txt</code> 的第二套技能</td>
+<td>部分</td>
+<td>装好了，但钥匙还是要人搬</td>
+</tr>
+<tr>
+<td>v67</td>
+<td><strong>秘密箱</strong>：token 加密后随项目网盘走，预检池空时自动恢复</td>
+<td><strong>核心突破</strong></td>
+<td>跨终端这半边通了（实测清空 <code>/root</code> 后能恢复）</td>
+</tr>
+<tr>
+<td><strong>v72</strong></td>
+<td><strong>修 E94</strong>：恢复写了镜像，但 <code>config.read_token()</code> 不读镜像</td>
+<td><strong>闭环</strong></td>
+<td>见 7.4</td>
+</tr>
+</tbody>
+</table>
+<p><strong>前四次的共同错误</strong>：目标被当成「轮换算法不够好」，而真实缺口是
+<code>「本机没有 token 时怎么办」</code> 这半边根本不存在。改一百遍轮换也碰不到它。</p>
+<h3 id="74-v72-e94">7.4 v72 修的断点（E94）：恢复了，但等于没恢复</h3>
+<p>这是本次梳理<strong>在真机上实测复现</strong>的断点，不是推演。</p>
+<p><strong>现象</strong>：删掉本机 <code>~/.lixinger_secrets</code>（模拟一台全新终端）后跑预检：</p>
+<pre><code>❌  E1 理杏仁 token   已配置但不可用：未找到理杏仁 token。请设置环境变量 …
+⚠️  E2 token 池      可用 1 / 共 1 —— **换不了**
+</code></pre>
+<p>自相矛盾：E1 说「找不到」，E2 说「有 1 颗」。同一秒、同一台机器。</p>
+<p><strong>根因</strong>：两条取 token 的路，各认各的文件：</p>
+<table>
+<thead>
+<tr>
+<th>模块</th>
+<th>读哪里</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>token_pool.candidates()</code></td>
+<td><code>ENV &gt; MAIN &gt; POOL &gt; SECRETS(镜像)</code></td>
+<td>拿到 1 颗</td>
+</tr>
+<tr>
+<td><code>config.read_token()</code></td>
+<td><code>ENV &gt; ~/.lixinger_token</code>（<strong>只此一个</strong>）</td>
+<td>拿不到</td>
+</tr>
+</tbody>
+</table>
+<p>而 <code>keystore.load()</code> 恢复时<strong>只写镜像</strong>，从不写 <code>~/.lixinger_token</code>。
+于是「恢复成功」这件事，对 <code>token_pool</code> 成立、对 <code>config</code> 不成立。</p>
+<p><code>config.py</code> 的注释里明明写着「唯一权威是 <code>token_pool</code>」，
+代码却自己维护了一份<strong>与它不相交</strong>的清单。
+这是 v48 就总结过的同一类错误——<strong>同一件事两个来源，改一处不会生效，且不报错</strong>。</p>
+<p><strong>修法</strong>（不是加判断，是消除第二套事实）：</p>
+<ol>
+<li><code>TOKEN_FILE_CANDIDATES</code> 加进 <code>~/.lixinger_secrets</code>，读序与 <code>candidates()</code> 同源同序；</li>
+<li><code>read_token()</code> 改为<strong>逐个试到取出一颗非空 token</strong>，而不是「第一个存在的文件就返回」；</li>
+<li>新增 <code>_token_from_file()</code>：镜像文件是 <code>lixinger_tokens=T1,T2</code> 的 <code>KEY=VALUE</code> 格式，
+   <strong>不是裸 token</strong>。不分格式就会把整行当 token 发出去，服务端回的不是 401 而是
+   「参数不合法」——<strong>错误信息会把人指向错误方向</strong>（E88 的同类：报文说密钥过期，真相是少一个头）。</li>
+</ol>
+<p><strong>实测验证</strong>（清空 <code>secrets</code> / <code>key</code> / <code>token</code> / <code>dead</code> 四个文件后跑真预检）：</p>
+<pre><code>✅  D1 代码自检        自检通过（10 项，0 项提示）
+✅  E1 理杏仁 token   本机原本为空，已自动恢复并验证通过（来源 file）
+⚠️  E2 token 池       可用 1 / 共 1 —— **换不了**
+</code></pre>
+<p><code>✅</code> 后面是一次真实执行：从网盘密文解出 token、写回镜像、<code>config</code> 读到裸 token、
+对 <code>open.lixinger.com</code> 发真实请求并拿到 200。</p>
+<p><strong>这条断点的教训</strong>：v67 的测试 <code>test_keystore_roundtrip_with_empty_home</code>
+只断言了 <code>TP.candidates()</code>，<strong>从不断言 <code>config.read_token()</code></strong>。
+两条路各测各的，交叉点没人测，而故障恰好长在交叉点上。
+补的回归叫 <code>test_config_reads_token_from_auto_restored_mirror</code>。</p>
+<h3 id="75">7.5 当前达成度</h3>
+<table>
+<thead>
+<tr>
+<th>子句</th>
+<th>状态</th>
+<th>证据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>跨终端自动恢复</td>
+<td>✅</td>
+<td>清空家目录 → 预检 → <code>已自动恢复并验证通过</code></td>
+</tr>
+<tr>
+<td>跨平台</td>
+<td>⚠️ 仅 Linux 实测</td>
+<td>纯标准库、无平台相关调用；但「实测过」只到 Linux</td>
+</tr>
+<tr>
+<td>跨对话</td>
+<td>✅</td>
+<td>凭据不依赖对话状态，靠网盘</td>
+</tr>
+<tr>
+<td>不向人索取 token</td>
+<td>✅</td>
+<td>恢复路径全程无人工输入</td>
+</tr>
+<tr>
+<td>失效立即换</td>
+<td>⚠️ <strong>不成立</strong></td>
+<td>池里 1 颗。<code>可用 1 / 共 1</code></td>
+</tr>
+<tr>
+<td>保留理杏仁</td>
+<td>✅</td>
+<td>仍调 <code>open.lixinger.com</code>，未换源</td>
+</tr>
+</tbody>
+</table>
+<p>唯一的 ⚠️ 是「池里只有 1 颗」——<strong>这不是代码问题，且无法用代码解决</strong>。
+理杏仁一颗 token 对应一个账号，第二颗必须有人去后台建。
+在此之前，正确的说法是：</p>
+<blockquote>
+<p><strong>「token 失效时，我能立刻知道自己失效了、能自动降级出报告、能在报错里写清怎么换——
+但如果池里只有一颗，我没有东西可换给你。」</strong></p>
+</blockquote>
+<p>把这句话说清楚，比假装「全自动换 token」已经实现要负责任。</p>
+<h3 id="76">7.6 最有效的解决方案（按投入产出排序）</h3>
+<table>
+<thead>
+<tr>
+<th>优先级</th>
+<th>动作</th>
+<th>谁做</th>
+<th>为什么最有效</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>P0</strong></td>
+<td>在理杏仁后台<strong>再建一颗</strong> token，写入 <code>~/.lixinger_tokens</code> 后 <code>keystore.py --save</code> 并搬上网盘</td>
+<td><strong>人</strong>（约 2 分钟，一次性）</td>
+<td>这是唯一能把「失效立即换」从 ⚠️ 变 ✅ 的动作，且<strong>代码无法代劳</strong>。做完之后，未来任何一颗失效都自动切换，人无感</td>
+</tr>
+<tr>
+<td>P1</td>
+<td>保持 v72 的单一事实源（已做）</td>
+<td>已完成</td>
+<td>消除「恢复了等于没恢复」这条最隐蔽的断点</td>
+</tr>
+<tr>
+<td>P2</td>
+<td>每颗 token 成功时 <code>record_success()</code> 已自动记账</td>
+<td>已完成</td>
+<td>攒够 3 次失效就能说「大约活 N 天」，在此之前只能说「至少活了 N 天」</td>
+</tr>
+<tr>
+<td>P3</td>
+<td>可选：给引导密钥设 <code>IIA_BOOT_KEY</code></td>
+<td>人（可选）</td>
+<td>当前兜底是源码公开常量，<strong>网盘泄漏 = token 泄漏</strong>。这是刻意的取舍（自动 &gt; 保密），但不该没人知道</td>
+</tr>
+</tbody>
+</table>
+<p><strong>为什么 P0 是「最有效」而不是「再改代码」</strong>：
+四个子目标里，三个已经用代码解决了；剩下的那个卡在<strong>物理上不存在第二颗</strong>。
+继续改代码不会有任何边际收益——这正是 v52–v66 的老路。</p>
 <hr />
-<p><em>版本 </em><em>71</em><em>（2026-10-21）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>72</em><em>（2026-10-22）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

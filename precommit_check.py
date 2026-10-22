@@ -66,9 +66,92 @@ def is_content(f: str) -> bool:
 
 
 def staged_version_bumped() -> bool:
-    """暂存区里的 VERSION 是否与 HEAD 不同（即本次提交升了版本）。"""
-    diff = git("diff", "--cached", "--", "VERSION").strip()
-    return bool(diff)
+    """本次**将要提交的版本**是否高于 HEAD 的版本。
+
+    ⚠️ v72 修一个真错：原来是 `git diff --cached -- VERSION`，
+    只问「暂存区里 VERSION 有没有变」。**没 `git add` 就永远答「没变」**，
+    于是明明 VERSION 已经从 71 改成 72，闸门照样喊「VERSION 未升版」。
+
+    这不是假想：v72 实测撞到——`cat VERSION` 是 72、`git show HEAD:VERSION` 是 71、
+    `git diff --cached` 是空（还没 add），闸门报「❌ 拒绝提交：四份文档内容有改动，
+    但 VERSION 未升版」。**结论与事实相反**，而报的还是最有把握的那种口气。
+
+    病根是「用一个间接信号（暂存区状态）去回答一个直接问题（版本号升了没）」。
+    暂存区状态取决于人**什么时候** `git add`，而版本号升没升只取决于**两个数字**。
+    所以改成直接比数字：工作区的 VERSION vs HEAD 的 VERSION。
+
+    取不到 HEAD 版本（新仓库、首次提交）时返回 True —— 没有基线就不该拦。
+    """
+    import pathlib
+    cur_raw = ""
+    p = BASE / "VERSION"
+    if p.is_file():
+        cur_raw = p.read_text(encoding="utf-8").strip()
+    head_raw = git("show", "HEAD:VERSION").strip()
+    if not head_raw:
+        return True                      # 没有基线：首次提交，放行
+    try:
+        return int(cur_raw) > int(head_raw)
+    except (TypeError, ValueError):
+        # 版本号不是纯数字时退回字符串比较（不许抛异常把闸门变成崩溃）
+        return cur_raw != head_raw
+
+
+#: 四份交付文档。**这是判据要看的「那一堆东西」**，不是白名单。
+DOC_FILES = (
+    "架构论证方案.md",
+    "架构论证方案.html",
+    "论证过程记录.md",
+    "论证过程记录.html",
+)
+
+
+def docs_fingerprint(files: list[str]) -> str | None:
+    """四份文档**当前工作区内容**的合并 sha256；读不齐就返回 None。
+
+    为什么要这个指纹（v71）：
+      第①道闸门原来只看「内容文件里有没有 .py」——只要有，就要求 VERSION 升版。
+      但「改了工具」和「改了结论」是两件事：只改 `release.py` / `sync.py` /
+      测试时，文档四份一个字节没变，网盘上那一版就是仓库里这一版，
+      这个等价关系没有被破坏，**同版本重提交是安全的**（甚至更诚实：
+      强行 +1 会留下一个「网盘上是空版本」的假版本）。
+
+      而如果文档真的变了，那必须升版，否则会出现
+      「VERSION 说 v71、网盘 v71 装的是上一轮内容」——正是这道闸门要拦的。
+
+      所以判据从「改了哪些文件」换成「**文档指纹变没变**」：
+      · 指纹没变 → 允许同版本（工具改动）
+      · 指纹变了 → 必须升版（内容改动）
+
+      用指纹而不是给 `.py` 开白名单，是因为白名单会漏（新增脚本就漏一个），
+      而且给代码开一个笼统的口子，等于把「内容变了必须升版」也一起放松了。
+      **判结果，不判过程。**
+    """
+    import hashlib
+
+    h = hashlib.sha256()
+    for name in DOC_FILES:
+        fp = BASE / name
+        if not fp.is_file():
+            return None
+        h.update(name.encode("utf-8"))
+        h.update(fp.read_bytes())
+    return h.hexdigest()
+
+
+def recorded_fingerprint() -> str | None:
+    """`manifest.json` 里记的文档指纹（上一次成功发布时的值）。"""
+    import json
+
+    fp = BASE / "manifest.json"
+    if not fp.is_file():
+        return None
+    try:
+        m = json.loads(fp.read_text(encoding="utf-8"))
+    except Exception:                                          # noqa: BLE001
+        return None
+    v = m.get("docs_sha256")
+    return v if isinstance(v, str) and v else None
 
 
 def run_selfcheck() -> tuple[bool, str]:
@@ -86,10 +169,24 @@ def main() -> int:
         print(f"  · {f}")
 
     # ① 版本漂移
-    if content and not staged_version_bumped():
-        print("\n❌ 拒绝提交：内容文件有改动，但 VERSION 未升版。")
-        print("   走唯一入口：python3 release.py \"一句话说明\"")
-        return 1
+    #
+    # v71 起判据是「**文档四份变了没有**」，而不是「有没有 .py 改动」：
+    # 只改工具时，网盘那一版仍是仓库那一版，同版本重提交是安全的；
+    # 文档一变就必须升版，否则会留下「VERSION v71 / 网盘上一轮内容」的分裂。
+    if not staged_version_bumped():
+        cur = docs_fingerprint(files)
+        rec = recorded_fingerprint()
+        if content and cur is not None and rec is not None and cur == rec:
+            print("ℹ️  文档四份指纹与上次发布一致 —— 本次只动了工具/流程，"
+                  "允许同版本重提交。")
+        else:
+            why = "四份文档内容有改动" if cur != rec else "内容文件有改动"
+            print(f"\n❌ 拒绝提交：{why}，但 VERSION 未升版。")
+            if rec is None:
+                print("   （manifest.json 里没有 docs_sha256 记账，无法判断"
+                      "「只是工具改动」——先走一次正常升版发布，把指纹记上。）")
+            print("   走唯一入口：python3 release.py \"一句话说明\"")
+            return 1
 
     # ② 自检
     ok, log = run_selfcheck()

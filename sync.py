@@ -361,7 +361,11 @@ def do_upload(dry=False):
                 ok_all = False
                 continue
             ticket = json.loads(ticket_path.read_text(encoding="utf-8"))
-            ok, msg = upload_one(local, ticket, d[ext])
+            # v71：PUT 的目标名要用票据里的 `remote_name`（真实对象名），
+            # 不是本地文件名 —— 换名发布（_v71r/_v71f）时两者不同，
+            # 用本地名只影响日志可读性，但会让「这条日志说的是哪个对象」含糊。
+            rname = ticket.get("remote_name") or d[ext]
+            ok, msg = upload_one(local, ticket, rname)
             if not ok:
                 print(f"  ✗ {d[ext]}：{msg}")
                 ok_all = False
@@ -373,7 +377,7 @@ def do_upload(dry=False):
                     "task_id": ticket["task_id"],
                     "size": local.stat().st_size,
                     "sha256": sha(local),
-                    "file_name": ticket.get("file_name", d[ext]),
+                    "file_name": ticket.get("remote_name") or ticket.get("file_name", d[ext]),
                 }
     if ok_all:
         st = load_state()

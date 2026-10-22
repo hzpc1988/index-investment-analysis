@@ -8,7 +8,14 @@
 """
 import re, sys, pathlib, markdown
 
-BASE = pathlib.Path("/workspace/指数投资分析技能")
+# ⚠️ 默认目录必须是「本脚本所在目录」，不能写死一个绝对路径。
+# v72 之前这里写死 `/workspace/指数投资分析技能`，于是在任何别的检出位置
+# （/tmp/iia、CI 的 worktree、别人克隆下来的路径）直接跑就是
+# `FileNotFoundError: '/workspace/指数投资分析技能/架构论证方案.md'`。
+# 而 release.py 的第②步就是调这个脚本 —— 也就是说发布链在非默认路径下**第一步就死**，
+# 报的还是一个与人无关的「文件不存在」。
+# 写死绝对路径这个错和 E94 同类：**同一个事实存了两份，其中一份会过期**。
+BASE = pathlib.Path(__file__).resolve().parent
 if len(sys.argv) >= 5:
     src = pathlib.Path(sys.argv[1]); out = pathlib.Path(sys.argv[2])
     doc_title, doc_sub = sys.argv[3], sys.argv[4]

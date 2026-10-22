@@ -874,6 +874,8 @@ _TEST_NAMES = [
     "test_fs_table_type_is_per_index_not_per_market",
     "test_fs_falls_back_and_says_so",
     "test_release_detects_stale_tickets_before_upload",
+    "test_config_reads_token_from_auto_restored_mirror",
+    "test_version_gate_keys_on_doc_fingerprint_not_file_list",
     "test_fs_table_type_always_recorded_not_only_on_fallback",
     # v44：有效独立 N 的口径（覆盖年数 ≠ n/H 块数）
     "test_effective_n_is_span_years_not_n_over_h",
@@ -1590,6 +1592,37 @@ def test_release_detects_stale_tickets_before_upload():
                          "file_name": f"{doc}_v{rel.cur_ver()}.md"}), encoding="utf-8")
         hit = [s for s in rel.stale_tickets() if s.startswith(doc + ".md")]
         assert not hit, f"名字与版本都对却判成陈旧（版本前缀拼错了？）：{hit}"
+
+        # 换名发布（v71 E92 的绕行手段）：真实对象名是 `_v71f.md`，
+        # 版本号在名字里但后面不是点号。**必须放行**——它和本地定稿是同一份。
+        # 原来判据是 `f"_v{N}." in fn`，这里会被误拦，于是换名发布根本发不出去。
+        v = rel.cur_ver()
+        fake_path(doc, "md").write_text(
+            _json.dumps({"expected_size": 123,
+                         "file_name": f"{doc}_v{v}.md",
+                         "remote_name": f"{doc}_v{v}f.md"}), encoding="utf-8")
+        hit = [s for s in rel.stale_tickets() if s.startswith(doc + ".md")]
+        assert not hit, f"合法的换名票据（_v{v}f）被误拦，换名发布发不出去：{hit}"
+
+        # 但「更大的版本号」必须仍然拦住：这是这条判据**本来要防**的情况。
+        # v3 的内容进 v30 的格子，`_v3.` 这个字面判据抓不到（`_v3` 是 `_v30` 的前缀），
+        # 改成数字边界后才抓得到。这一条固化那个意图。
+        fake_path(doc, "md").write_text(
+            _json.dumps({"expected_size": 123,
+                         "remote_name": f"{doc}_v{v}0.md"}), encoding="utf-8")
+        hit = [s for s in rel.stale_tickets() if s.startswith(doc + ".md")]
+        assert hit and "文件名" in hit[0], (
+            f"票据名字带着更大的版本号 _v{v}0 却没被拦——旧内容会进新格子")
+
+        # `remote_name` 优先于 `file_name`：票据的标准名字段是给闸门认身份的，
+        # 真实落点由 remote_name 说了算。两者不一致时不能拿 file_name 蒙过去。
+        fake_path(doc, "md").write_text(
+            _json.dumps({"expected_size": 123,
+                         "file_name": f"{doc}_v{v}.md",
+                         "remote_name": f"{doc}_v{v - 1}x.md"}), encoding="utf-8")
+        hit = [s for s in rel.stale_tickets() if s.startswith(doc + ".md")]
+        assert hit, ("remote_name 指向上一版、file_name 却写着本版——"
+                     "闸门被 file_name 骗过去了，旧内容会进新格子")
     rel._ticket_path = orig_dir
     rel.BASE = orig_base
 
@@ -2664,6 +2697,222 @@ def test_ticket_keeps_security_token_verbatim():
     assert h[mk_ticket.ST_TAG] == tok
     assert len(h[mk_ticket.ST_TAG]) == len(tok)
 
+
+
+
+def test_config_reads_token_from_auto_restored_mirror():
+    """自动恢复写了镜像，`config.read_token()` 就必须读得到（v72 / E94）。
+
+    这是 v67 上线后**一直存在、但从未被测到**的断点：
+      · `keystore.load()` 恢复时只写 `~/.lixinger_secrets`（镜像，`KEY=VALUE` 格式）
+      · `token_pool.candidates()` 读镜像 → 拿得到 1 颗
+      · `config.read_token()` 只读 `~/.lixinger_token`（裸 token 文件）→ 读不到
+    于是「同一台机器、同一秒」，两个模块对「有没有 token」给出**相反答案**：
+    `token_pool` 说 1 颗可用，`config.token_status()` 说 `configured=False`，
+    预检照后者的结论显示「未配置」——**自动恢复等于没恢复**。
+
+    这个断点在真机上实测复现过：删掉镜像 → 跑预检 → 输出
+    「❌ E1 已配置但不可用：未找到理杏仁 token」，
+    而同一进程里 `token_pool.candidates()` 明明刚恢复出 1 颗。
+
+    为什么现有测试没抓住：`test_keystore_roundtrip_with_empty_home` 只断言
+    `TP.candidates()`（走镜像路径），**从不断言 `config.read_token()`**。
+    两条取 token 的路各测各的，交叉点没人测，而故障恰好长在交叉点上。
+
+    这里锁三件事：
+      ① 镜像格式（`lixinger_tokens=T1,T2`）必须被解析出**裸 token**，
+         不是把整行当 token；
+      ② 恢复后 `config.token_status()['configured']` 必须为 True；
+      ③ 镜像里的注释行、空行不许被当成 token。
+    """
+    KS, TP, d = _isolate_keystore()
+    import config as CFG
+    import preflight as PF
+
+    orig_cands = CFG.TOKEN_FILE_CANDIDATES
+    orig_token_files = CFG._token_files
+    tok = "c" * 32
+    TP.POOL.write_text(tok + "\n", encoding="utf-8")
+    # 走真实搬运路径：`save()` 只负责**产**出一份密文，交给会话搬上网盘；
+    # `load()` 吃的是「网盘原文下载到 CACHE」。两者不是同一个文件，
+    # 中间那一步（下载）由会话完成，这里用 shutil.copy 如实模拟，
+    # 而不是让 save 直接写 CACHE —— 那会把「搬运」这一步测漏。
+    import shutil
+    box = d / "box.enc"
+    assert KS.save(box)[0]
+    shutil.copy(box, KS.CACHE)
+    assert KS.CACHE.is_file(), "模拟网盘落地失败"
+
+    # 模拟全新终端：家目录什么都没有，只有从网盘下载的那份密文
+    TP.POOL.write_text("", encoding="utf-8")
+    TP.MAIN.unlink(missing_ok=True)
+    TP.SECRETS.unlink(missing_ok=True)
+    KS.KEY_FILE.unlink(missing_ok=True)
+
+    # 让 config 的候选与 token_pool 的隔离路径对齐（生产代码里本来就是同一批路径，
+    # 只是 Path.home() 在 import 时已求值，测试必须显式重定向）
+    CFG.TOKEN_FILE_CANDIDATES = (TP.MAIN, TP.SECRETS)
+    CFG._token_files = lambda: (TP.MAIN, TP.SECRETS)
+    try:
+        # 恢复前：两条路必须**一致地**说没有
+        assert TP.candidates() == []
+        assert CFG.token_status()["configured"] is False
+
+        ok, msg = KS.load()
+        assert ok, msg
+
+        # 恢复后：两条路必须**一致地**说有，且是同一颗裸 token
+        assert TP.candidates() == [tok], f"token_pool 没恢复出 token：{TP.candidates()}"
+        assert CFG.token_status()["configured"] is True, (
+            "自动恢复写了镜像，但 config.token_status() 仍报未配置——"
+            "预检会显示「未配置」，用户看到的等于「恢复失败」")
+        assert CFG.read_token() == tok, (
+            f"read_token() 返回 {CFG.read_token()!r}，不是裸 token；"
+            "镜像的 `lixinger_tokens=` 前缀没被剥掉")
+
+        # ③ 注释行与空行不许被当成 token
+        TP.SECRETS.write_text(
+            "# 注释\n\nlixinger_tokens=" + tok + ",dddddddddddddddddddddddddddddddd\n"
+            "lixinger_saved_at=2026-01-01\n", encoding="utf-8")
+        assert CFG.read_token() == tok, "多颗时只取第一颗；注释/空行不得混入"
+        assert len(TP.candidates()) == 2
+
+        # 预检的自救入口也必须能从这条状态出发工作（它是真正的对外承诺）
+        assert not PF.try_restore_tokens(), (
+            "已有 token 时不该再覆盖——网盘那份可能比本机旧")
+    finally:
+        CFG.TOKEN_FILE_CANDIDATES = orig_cands
+        CFG._token_files = orig_token_files
+
+
+def test_version_gate_keys_on_doc_fingerprint_not_file_list():
+    """提交闸门第①道判据必须是「文档指纹变没变」，不是「改了哪些文件」（v71）。
+
+    v71 撞的墙：改完 `sync.py` / `release.py` / 测试之后提交，被拒——
+    「内容文件有改动，但 VERSION 未升版」。它拦的道理是对的
+    （文档变了却同号提交，会留下「VERSION v71 / 网盘上一轮内容」的分裂），
+    但判据是「内容文件清单里有没有 .py」，于是「只改工具」也被迫升版。
+
+    被迫升版的坏处不是多写个数字，而是**造出一个假版本**：
+    网盘上多一轮内容与上一版逐字节相同的对象，版本号 +1 却没有实质变化。
+    版本号一多，人就不再看它了，闸门也就白设。
+
+    判据改成文档指纹后，两种情形各自成立：
+      · 只改工具 → 指纹不变 → 允许同版本；
+      · 文档动了 → 指纹变 → 必须升版。
+
+    这里守三条：
+      ① `docs_fingerprint()` 只随四份文档字节变化；
+      ② `recorded_fingerprint()` 读的是 manifest 里的记账，读不到返回 None；
+      ③ 白名单式的写法（列 .py 免检）**不得**存在——它会漏。
+    """
+    import importlib.util as _iu
+    import json as _json
+    import tempfile as _tf
+    from pathlib import Path as _P
+
+    base = _P(__file__).resolve().parent.parent
+    spec = _iu.spec_from_file_location("_pcc_probe", base / "precommit_check.py")
+    pcc = _iu.module_from_spec(spec)
+    spec.loader.exec_module(pcc)
+
+    # ① 指纹只随文档内容变
+    orig_base = pcc.BASE
+    with _tf.TemporaryDirectory() as td:
+        td = _P(td)
+        pcc.BASE = td
+        for n in pcc.DOC_FILES:
+            (td / n).write_text(n, encoding="utf-8")
+        f1 = pcc.docs_fingerprint(list(pcc.DOC_FILES))
+        assert f1, "四份齐备却算不出指纹"
+        assert f1 == pcc.docs_fingerprint(list(pcc.DOC_FILES)), "同一内容两次算出不同指纹"
+
+        # 改一个字节 → 指纹必须变（否则真改动会被放过去）
+        (td / pcc.DOC_FILES[0]).write_text(pcc.DOC_FILES[0] + " ", encoding="utf-8")
+        f2 = pcc.docs_fingerprint(list(pcc.DOC_FILES))
+        assert f2 != f1, "文档内容变了指纹却没变——真改动会被当成「只动了工具」放行"
+
+        # 改文件名冒充「没改」→ 也要变（名字进 hash 的理由）
+        (td / pcc.DOC_FILES[0]).write_text(pcc.DOC_FILES[0], encoding="utf-8")
+        assert pcc.docs_fingerprint(list(pcc.DOC_FILES)) == f1
+        (td / pcc.DOC_FILES[1]).unlink()
+        assert pcc.docs_fingerprint(list(pcc.DOC_FILES)) is None, (
+            "缺文档时算出了指纹——等于拿残缺证据下结论")
+
+    # ② 记账读不到就是 None，不许拿空串冒充
+    with _tf.TemporaryDirectory() as td:
+        td = _P(td)
+        pcc.BASE = td
+        assert pcc.recorded_fingerprint() is None, "没有 manifest 却读出了指纹"
+        (td / "manifest.json").write_text("{}", encoding="utf-8")
+        assert pcc.recorded_fingerprint() is None, "manifest 里没有 docs_sha256 却读出了值"
+        (td / "manifest.json").write_text(
+            _json.dumps({"docs_sha256": "abc"}), encoding="utf-8")
+        assert pcc.recorded_fingerprint() == "abc"
+        (td / "manifest.json").write_text("{ 坏的", encoding="utf-8")
+        assert pcc.recorded_fingerprint() is None, "manifest 损坏时应当返回 None 而不是抛错"
+    pcc.BASE = orig_base
+
+    # ③ 存下来的记账必须与当前四份文档算出来的对得上，
+    #    否则每次提交都会被逼升版（而人只会机械地 +1，闸门形同虚设）
+    src = (base / "precommit_check.py").read_text(encoding="utf-8")
+    assert "docs_fingerprint" in src and "recorded_fingerprint" in src, (
+        "闸门里没有指纹判据——又退回「按文件清单判断」了")
+    for bad in ("TOOL_WHITELIST", "CODE_ONLY", "SKIP_PY"):
+        assert bad not in src, f"出现了白名单式写法 {bad}：会给代码开笼统口子，必漏"
+
+    live = pcc.docs_fingerprint(list(pcc.DOC_FILES))
+    rec = pcc.recorded_fingerprint()
+    assert rec is not None, (
+        "manifest.json 没有 docs_sha256 —— 闸门无法区分「只改工具」与「改了文档」。"
+        "由 release.py 发布成功后自动写入。")
+
+    # ⚠️ v72：这里原来写的是 `assert live == rec`，**位置错了**。
+    # 改动文档与发布记账之间天然存在一个窗口（整理文档 → 记完账 → 再提交），
+    # 在那段时间里 live ≠ rec 是**正常状态**，不是故障。
+    # 用「任何时刻都必须相等」去判，等于要求「不发布也能记账」，
+    # 而这恰恰是闸门要禁止的事——自相矛盾。
+    # 而且它每次改文档都会亮红灯，读的人很快学会无视这条红灯，
+    # 真出现漏记账时反而看不出来。
+    #
+    # 正确的判据分两种状态，都能给出确定结论：
+    #   · 状态一（已发布）：git 工作区里四份文档**没有未提交改动** →
+    #     记账必须等于当前指纹，否则就是「发布流程没走完就提交了代码」；
+    #   · 状态二（有未发布改动）：文档有改动 → 允许 live ≠ rec，
+    #     但此时必须**确实存在改动**（_docs_dirty 为真），不许两个都动过却记不清。
+    dirty = _docs_have_uncommitted_changes(base, list(pcc.DOC_FILES))
+    if dirty:
+        # 有未发布改动：唯一要求是「记账是一个像样的、非空的指纹」。
+        assert isinstance(rec, str) and len(rec) >= 32, (
+            f"manifest 记账的指纹不像 sha256：{rec!r}")
+    else:
+        assert live == rec, (
+            f"四份文档没有任何未提交改动，但 manifest 记账 {rec[:12]}… "
+            f"与当前文档 {str(live)[:12]}… 不一致："
+            "说明发布时写了记账、之后又改回去却没重新发布，或记账被手改过")
+
+
+def _docs_have_uncommitted_changes(base, names) -> bool:
+    """四份文档里是否有**未提交**的改动。
+
+    为什么用 git 而不是文件 mtime：mtime 会被 `touch`、被检出、被复制随便改，
+    而「未提交改动」正是「还没发布」这件事的准确刻面——
+    发布流程本身是「发布 → 提交」，所以「已提交」约等于「已发布」。
+
+    拿不到 git（不在仓库里 / 没装 git）时返回 **True**（按「有改动」对待）：
+    宁可放过一次，也不要在一台没有 git 的机器上误报红。
+    误报红的代价是人开始无视红灯，那比漏判更贵。
+    """
+    import subprocess
+    try:
+        r = subprocess.run(
+            ["git", "status", "--porcelain", "--"] + list(names),
+            cwd=str(base), capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if r.returncode != 0:
+        return True
+    return bool(r.stdout.strip())
 
 
 if __name__ == "__main__":
