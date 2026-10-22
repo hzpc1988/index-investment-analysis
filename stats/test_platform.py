@@ -474,3 +474,51 @@ def test_serve_health_and_index():
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+# ---------------------------------------------------------------- 15. v83：零手动开场
+
+def test_token_restore_export_then_import(tmp, monkeypatch):
+    """导出（给私有网盘）→ 导入（新沙箱）闭环。"""
+    import token_restore as tr
+    tok = "12345678-1234-4123-8123-123456789012"
+    src = tmp / "tokens"
+    src.write_text(tok + "\n", encoding="utf-8")
+    monkeypatch.setattr(tr, "TOKEN_FILE", src)
+    monkeypatch.delenv("LIXINGER_TOKEN", raising=False)
+    out = tmp / "lixinger_token.txt"
+    assert tr.main(["--export", str(out)]) == 0
+    assert out.read_text(encoding="utf-8").strip() == tok
+    dest = tmp / "newtokens"
+    monkeypatch.setattr(tr, "TOKEN_FILE", dest)
+    assert tr.main(["--from-file", str(out)]) == 0
+    assert dest.read_text(encoding="utf-8").strip() == tok
+
+
+def test_session_start_help_and_ready_json():
+    import os
+    import subprocess
+    h = subprocess.run([sys.executable, str(BASE / "session_start.py"), "--help"],
+                       cwd=str(BASE), capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    assert h.returncode == 0 and "session_start" in h.stdout
+    env = dict(os.environ, LIXINGER_TOKEN="x" * 36)
+    r = subprocess.run([sys.executable, str(BASE / "session_start.py"),
+                        "--no-update", "--no-preflight", "--json"],
+                       cwd=str(BASE), env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    assert r.returncode == 0, (r.stdout + r.stderr)[-800:]
+    assert '"ready": true' in r.stdout.lower()
+
+
+def test_index_skill_has_session_protocol():
+    skill = json.loads((BASE / ".index-skill.json").read_text(encoding="utf-8"))
+    assert "session_start" in skill
+    text = json.dumps(skill["session_start"], ensure_ascii=False)
+    assert "session_start.py" in text and "token_restore.py" in text
+
+
+def test_auto_md_documents_platform_limits():
+    t = (BASE / "AUTO.md").read_text(encoding="utf-8")
+    for kw in ("WorkBuddy", "千问", "session_start.py", "IIA_TOKEN_URL", "仍然需要人的地方"):
+        assert kw in t, f"AUTO.md 缺少 {kw}"
