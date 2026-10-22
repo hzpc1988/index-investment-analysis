@@ -181,6 +181,11 @@ class IndicatorBlock:
     #: 旧口径 `n / H`（能切出几个满块）。**不是**有效独立样本数，仅作参考披露：
     #: 与 `n_effective` 差距大 ⇒ 该格样本是稀疏的（买入区间子集即如此）。
     n_blocks: int = 0
+    #: v79：**实际被样本占用的不重叠持有窗口数**。用 `exit_date` 贪心切窗：
+    #: 下一笔信号日晚于上一窗口结束才算新窗口。它回答「历史上真实出现过几次」；
+    #: 而 `n_effective`（跨度÷持有期）回答「时间窗能装几个持有期」——不受样本
+    #: 落在何时影响，空窗期会被算进去（03-fin P0：实测 32/60 格高估）。
+    n_windows: int = 0
     #: 样本实际落在几个不同年份上（稀疏程度，供报告一句话说明）
     n_years: int = 0
     #: 首个 / 末个信号日，对应 §3.10「样本窗口：披露各持有期的真实样本起止日期」
@@ -331,6 +336,17 @@ def summarize(trades: Sequence[Trade],
     #: 此时**必须以年数口径为准**，块数口径只作「能切几个满块」的参考。
     blk.n_blocks = effective_independent_n(n, holding_days)
 
+    # v79：真实独立事件数 = 被样本占用的不重叠持有窗口数。
+    # 不改方案原定的「跨度口径」字段，只并列披露，并作为降级判据的下界。
+    _ordered = sorted(trades, key=lambda t: t.signal_date)
+    _windows = 0
+    _last_exit = None
+    for _t in _ordered:
+        if _last_exit is None or _t.signal_date >= _last_exit:
+            _windows += 1
+            _last_exit = _t.exit_date
+    blk.n_windows = _windows
+
     # ⚠️ v56 第一版在里做了 `n_effective = min(n_effective, n)` 封顶，**这是错的**，
     #    编程复核实测推翻了它：
     #      · `n_effective`（跨度口径）的语义是「时间窗能装下几个不重叠持有期」，
@@ -356,7 +372,8 @@ def summarize(trades: Sequence[Trade],
     blk.ci_low, blk.ci_high = lo, hi
 
     # ⑦ 降级标注（§3.10 / Q14）—— 单一阈值没有区分力，分两档披露
-    blk.degraded = blk.n_effective < MIN_INDEPENDENT_N
+    # v79：降级判据取「跨度口径」与「实际窗口数」的较小者。
+    blk.degraded = min(blk.n_effective, blk.n_windows) < MIN_INDEPENDENT_N
     return blk
 
 
