@@ -1,3 +1,38 @@
+## v78 · 2026-10-22
+
+v78 是复查后的安全与正确性大修。起因：六专家复查 + 对抗复核确认，框架与引擎存在
+1 个凭据泄漏 P0、3 个「结果会错/程序起不来」P0、以及跨终端/跨平台/自动同步三处
+「文档声称有、代码里没有」的结构性问题。
+
+安全：
+- **删除 vault/lixinger.enc 与 vault/switch.json**：公开仓库 + 源码公开常量即可解出
+  理杏仁 token（三组独立复现，且实测可鉴权）。旧 token 须在理杏仁后台作废重签。
+- keystore.boot_key() 删除公开常量兜底，改 **fail-closed**（无 IIA_BOOT_KEY/本机密钥即报错）。
+- gitee_vault.pull_into_shadow() 默认禁用（`IIA_ALLOW_PUBLIC_VAULT=1` 才开）。
+- check_no_secret.py：修「无 git 时静默返回空清单」、否定词整行绕过、token 前缀规则永不命中；
+  改为运行期从本机 token 派生禁用片段。
+- precommit_check.py：无 git 时明确失败（返回 2），不再静默放行五道闸门。
+
+正确性：
+- stats/tradingcal.py：直接 `import calendar`。旧兜底未注册 sys.modules，Python 3.12+
+  `KeyError: '_stdlib_calendar'`，导致 `python analyze.py` 在 import 阶段必崩。
+- report_backtest.py：修「跑赢/跑输」年化 XIRR 与累计收益直接比较的单位错误（结论可反向）。
+- run.py：取数调用显式传 area（39/557 个 cn 字母代码曾被猜成 hk，白烧 chunk）。
+- run.py/precompute.py：--offline 支持 parquet/json 双后端；缺 pyarrow 时报出可照做的原因。
+- config.py：token 读取纳入 `~/.lixinger/token.json`（WorkBuddy 等工具格式）。
+- 入口统一 UTF-8 输出（中文 Windows / 管道下 emoji 不再崩溃）。
+
+跨端/跨平台/自动同步：
+- 新增 remote_sync.py：只用标准库 + Gitee API，**不依赖 git** 地下载/校验/发布最新程序。
+- 新增 setup.ps1、zhisu.cmd；Windows 无 bash/git 也可安装与更新。
+- release.sync_version() 纳入 SKILL.md frontmatter 版本；修「SKILL.md 停在 v56」的长期不一致。
+
+瘦身：
+- 移出仓库：cache/（8.0MB，占提交 80%）、复核证据/、HTML 版文档、_tree.json 及 6 个一次性脚本。
+- 提交体积 10,081,631 B → 约 1.2MB。
+
+新增回归：stats/test_platform.py（11 条：入口/编码/回测单位/路由/缓存/token/安全/版本）。
+
 ## v69（2026-10-21）
 
 ## v77 · 2026-10-22
