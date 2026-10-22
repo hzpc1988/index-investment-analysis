@@ -522,3 +522,83 @@ def test_auto_md_documents_platform_limits():
     t = (BASE / "AUTO.md").read_text(encoding="utf-8")
     for kw in ("WorkBuddy", "千问", "session_start.py", "IIA_TOKEN_URL", "仍然需要人的地方"):
         assert kw in t, f"AUTO.md 缺少 {kw}"
+
+
+# ---------------------------------------------------------------- 16. v84：工程化收尾
+
+def test_no_emoji_output_is_ascii_only():
+    import os
+    import subprocess
+    env = dict(os.environ, IIA_NO_EMOJI="1", PYTHONIOENCODING="gbk")
+    r = subprocess.run(
+        [sys.executable, "-c",
+         "import config; config.ensure_utf8_stdio(); print('✅ 中文 ✓')"],
+        cwd=str(BASE), env=env, capture_output=True, text=True,
+        encoding="utf-8", errors="replace")
+    assert r.returncode == 0, r.stderr
+    assert "[OK]" in r.stdout and "\u2705" not in r.stdout
+    assert "中文" in r.stdout, "中文不能被 ASCII 代理吞掉"
+
+
+def test_metric_notes_disclosed_for_financial_index():
+    import report as report_mod
+    import stats.stats_hold as sh
+    note = ("指标适用性：本指数属金融行业，PS（市销率）不可比——"
+            "金融企业营收口径与工商企业不同。")
+    d = report_mod.ReportData(area="cn", metric_notes=[note],
+                              buy_window={"PS": (0.19, 0.21)},
+                              buy_window_hits={"PS": 3},
+                              window_blocks={("PS", 1): sh.IndicatorBlock()},
+                              latest_pct={"PS": 0.20}, latest_value={"PS": 2.0})
+    decl = report_mod.render_declarations(d)
+    assert "金融行业" in decl and "PS" in decl
+    bw = report_mod.render_buy_window(d)
+    assert "不可比" in bw
+
+
+def test_serve_auth_and_cache_helpers(tmp, monkeypatch):
+    import threading
+    import time
+    import urllib.error
+    import urllib.request
+    import serve
+
+    # 缓存 helper
+    monkeypatch.setattr(serve, "_CACHE_INDEX", tmp / "index.json")
+    fake = tmp / "r.html"
+    fake.write_text("<html>ok</html>", encoding="utf-8")
+    serve._cache_put("q|real|2026-01-01", fake)
+    assert serve._cache_get("q|real|2026-01-01") == fake
+
+    # 鉴权
+    old = serve._AUTH_TOKEN
+    serve._AUTH_TOKEN = "s3cret"
+    httpd = serve.ThreadingHTTPServer(("127.0.0.1", 0), serve.Handler)
+    port = httpd.server_port
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        time.sleep(0.2)
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=10) as r:
+            assert r.status == 200
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10)
+            raise AssertionError("未带 token 居然通过了")
+        except urllib.error.HTTPError as e:
+            assert e.code == 401
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/",
+                                     headers={"X-Auth-Token": "s3cret"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            assert r.status == 200
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        serve._AUTH_TOKEN = old
+
+
+def test_engineering_files_exist():
+    assert (BASE / "requirements-dev.txt").is_file()
+    pc = (BASE / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+    assert "ci_check.py --quick" in pc and "ruff" in pc
+    doc = (BASE / "docs" / "HISTORY_AND_PRIVACY.md").read_text(encoding="utf-8")
+    for kw in ("git filter-repo", "转私有", "安全清单"):
+        assert kw in doc
