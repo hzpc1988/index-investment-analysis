@@ -6,7 +6,7 @@ description: >-
   不要反问要什么、不要只复述新闻、不要问怎么取数。
   输出估值分位、五档分区持有期统计、点位涨跌归因、相关性、财务分位、纪律回测，
   生成单文件 HTML 报告 + CSV。数据源理杏仁开放平台。
-version: 81
+version: 82
 ---
 
 # 指数投资分析技能
@@ -61,6 +61,8 @@ python analyze.py 沪深300     # 底层等价写法
 | `analyze.py` / `zhisu` | 入口 | CLI 契约 + 多义列候选 |
 | `index_universe.py` | 入口 | 指数清单（557 条）+ 五级解析 |
 | `remote_sync.py` | 运维 | 不依赖 git 的下载/发布最新程序（v78） |
+| `token_restore.py` | 运维 | 私有渠道 token 恢复（v82，`IIA_TOKEN_URL`/`IIA_TOKEN_FILE`） |
+| `iia/` / `serve.py` | 入口/服务 | 统一 CLI（`python -m iia …`）与手机浏览器报告服务（v82） |
 
 ## token：安全与恢复（v78 重写）
 
@@ -86,7 +88,7 @@ python token_pool_cli.py export --to-clipboard   # 手工搬到另一台机（�
 | Python 3.13 / 中文 Windows 能跑 | ✅ 真（v78 修） | 旧版 `analyze.py` 在 3.12+ 直接 import 崩溃、emoji 管道崩溃 |
 | 无 token 也能跑通全链路 | ✅ 真（但出的是合成数据） | `--synthetic`，报告顶部强制打「合成数据」横幅 |
 | token 失效时能出旧报告 | ✅ 真 | `--offline` 用缓存，报告标注数据截止日 |
-| token 换终端自动恢复 | ❌ 假（v78 起明确不做） | 旧方案会公开 token；改为私有渠道分发 |
+| token 换终端自动恢复 | ✅ 真（v82） | 私有渠道：`IIA_TOKEN_URL`/`IIA_TOKEN_FILE` → preflight 自动恢复；仓库不保存 token |
 | 每天自动检查 token | ✅ 代码齐了 | `token_probe.py` + `install_probe.py`；调度要装到本机 |
 | 程序自动更新 | ✅ 真（v78 新增） | `remote_sync.py pull`；`zhisu --sync` 无 git 也可用 |
 | 财务分位一定能出 | ❌ 假 | 需 ≥21 季；不足则明确标「财务数据不足」 |
