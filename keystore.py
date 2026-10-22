@@ -2,6 +2,22 @@
 # -*- coding: utf-8 -*-
 """秘密箱：把「理杏仁 token 池」安全地送过终端/平台/对话窗口的边界（v67）。
 
+## ⚠️ v78 安全修订（2026-10-22，重要）
+
+v67–v77 的实现把「跨终端零配置」建立在**公开仓库里的密文 + 源码里的公开常量**
+之上。2026-10-22 的复查由三组独立复现：任何人 `clone` 公开仓库即可离线解出
+用户的理杏仁 token，且该 token 实测可用。
+
+v78 的处置：
+
+1. `vault/lixinger.enc`、`vault/switch.json` 从仓库删除；
+2. 删除公开常量兜底，`boot_key()` 改为 **fail-closed**（无密钥即报错并给修法）；
+3. `gitee_vault.pull_into_shadow()` 默认禁用（见该模块）；
+4. 跨终端 token 分发改走私有渠道：`~/.lixinger_tokens` 手工/密码管理器写入，
+   或设置 `IIA_BOOT_KEY` 后自行保管密文。
+
+结论不变：**「自动」与「保密」在这个设计里不可兼得。v78 选择保密。**
+
 ## 它解决的问题
 
 用户原话：
@@ -83,6 +99,7 @@ import json
 import os
 import pathlib
 import sys
+import tempfile
 
 BASE = pathlib.Path(__file__).resolve().parent
 if str(BASE) not in sys.path:
@@ -99,7 +116,9 @@ REMOTE_NAME = "lixinger_secrets.enc"
 #: 助手会话把网盘原文下载到这里的固定路径。
 #: Gitee 凭证用的是同一套约定（`git_credential.fetch_from_drive` 读 `/tmp/_tdrive_cred.txt`），
 #: 两处保持一致，下一个人不用再学一遍。
-CACHE = pathlib.Path("/tmp/_tdrive_lixinger.enc")
+#: v78：不再硬编码 /tmp（Windows 上会变成当前盘符根下的 \tmp，且中文 Windows
+#: 常有权限问题）。统一用 tempfile.gettempdir()。
+CACHE = pathlib.Path(tempfile.gettempdir()) / "_tdrive_lixinger.enc"
 
 MAGIC = b"LKX1"
 TAG_LEN = 32
@@ -174,18 +193,29 @@ BOOT_FILE = pathlib.Path.home() / ".lixinger_boot"
 #: 引导密钥的环境变量名。**优先级最高**——平台注入比落盘安全。
 BOOT_ENV = "IIA_BOOT_KEY"
 
-#: ⚠️ 最后一道兜底：都没有时用这个**公开常量**。
+#: ⚠️ v78：**删除公开兜底常量**（原 `BOOT_DEFAULT`）。
 #:
-#: 写在这里是刻意公开的，别改成「随机生成之后忘掉」——那样全新沙箱就恢复不了，
-#: 等于退回到 v66 的老毛病。它带来的后果写在模块 docstring 里，不重复。
-BOOT_DEFAULT = "iia-v67-boot-please-override-with-IIA_BOOT_KEY"
+#: 2026-10-22 三组独立复现：公开仓库里的 `vault/lixinger.enc` + 源码里的公开常量
+#: → 任何人不需任何凭证即可解出用户的理杏仁 token（且实测该 token 可用）。
+#: 根因就是这里：密钥可以由公开源码派生，等于没有加密。
+#: 现在 fail-closed：没有环境变量 / 本机密钥文件就明确失败，
+#: 宁可让「全新终端零配置恢复」不成立，也不许把 token 公开。
+#:
+#: 跨终端恢复的正确做法：token 通过**私有**渠道（密码管理器/私有网盘/平台 secret）
+#: 分发到每台设备，写 `~/.lixinger_tokens`；或设置 IIA_BOOT_KEY 后自己保管密文。
+BOOT_REQUIRED_HINT = (
+    "没有可用的引导密钥（IIA_BOOT_KEY 或 ~/.lixinger_boot）。"
+    "v78 起已删除公开常量兜底：否则任何人凭公开仓库即可解出 token。"
+    "请用私有渠道把 token 分发到本机（例如写入 ~/.lixinger_tokens），"
+    "或设置 IIA_BOOT_KEY 后再使用密文恢复。"
+)
 
 #: 密文里主密钥那一段的魔数，用来区分「老格式（只有 token）」
 KMAGIC = b"KKX1"
 
 
 def boot_key() -> tuple[bytes, str]:
-    """取引导密钥。返回 (key, 来源说明)。"""
+    """取引导密钥。返回 (key, 来源说明)。**没有安全来源就失败**（v78 fail-closed）。"""
     env = os.environ.get(BOOT_ENV, "").strip()
     if env:
         return hashlib.sha256(env.encode("utf-8")).digest(), f"环境变量 {BOOT_ENV}"
@@ -193,7 +223,7 @@ def boot_key() -> tuple[bytes, str]:
         raw = BOOT_FILE.read_bytes().strip()
         if raw:
             return hashlib.sha256(raw).digest(), str(BOOT_FILE)
-    return hashlib.sha256(BOOT_DEFAULT.encode("utf-8")).digest(), "编译期兜底常量（未定制）"
+    raise RuntimeError(BOOT_REQUIRED_HINT)
 
 
 def load_key(create: bool = False) -> bytes:
