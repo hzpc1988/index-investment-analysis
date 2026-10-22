@@ -33,6 +33,12 @@ HTTPS = f"https://gitee.com/rising-of-the-dragon/{REPO_NAME}.git"
 HERE = pathlib.Path(__file__).resolve().parent
 
 
+def _git_available() -> bool:
+    """v79：没有 git 时走 remote_sync（中文 Windows / DSH 是常态，不是异常）。"""
+    import shutil
+    return shutil.which("git") is not None
+
+
 def run(cmd, cwd=None, timeout=600):
     try:
         r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
@@ -44,6 +50,17 @@ def run(cmd, cwd=None, timeout=600):
 def step_repo(pull_only: bool) -> pathlib.Path:
     """① 定位/克隆/对齐仓库，返回仓库根目录。"""
     print("① 仓库")
+    if not _git_available():
+        root = HERE if (HERE / "analyze.py").is_file() else (HERE / REPO_NAME)
+        print(f"  ↪ 未检测到 git，改用 remote_sync（HTTPS + sha 校验）→ {root}")
+        try:
+            import remote_sync as rs
+            n, total, sha = rs.download_to(root, "main")
+        except Exception as e:  # noqa: BLE001
+            print(f"  ✗ 安装/更新失败：{type(e).__name__}: {e}")
+            raise SystemExit(1)
+        print(f"  ✓ remote_sync：更新 {n}/{total} 个文件（远端 {sha[:10]}）")
+        return root
     if (HERE / ".git").is_dir():
         root = HERE
         print(f"  ℹ️  当前目录已是仓库：{root}")
