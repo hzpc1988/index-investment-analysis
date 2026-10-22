@@ -22,6 +22,7 @@
 | **任意环境：只走 HTTP、不装 git** | `python remote_sync.py install --dest <目录>` | Python 3.9+ |
 | **已有仓库、对齐最新程序** | `python remote_sync.py pull` 或 `zhisu --sync` | 无 |
 | **每次新对话/新终端开头** | `python session_start.py`（对齐 + token 恢复 + 预检一条龙） | 无（token 走私有渠道） |
+| **直接输入指数名** | `python analyze.py 沪深300`（v85 起：安装副本会先静默自更新再跑） | token |
 | 只看预检 | `python preflight.py` | 无 |
 | **跑分析** | `沪深300`（POSIX）或 `zhisu 沪深300` / `python analyze.py 沪深300` | 本机有 token |
 | **没有 token 时验证链路** | `python analyze.py 沪深300 --synthetic` | 无 |
