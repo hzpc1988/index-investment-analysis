@@ -602,3 +602,26 @@ def test_engineering_files_exist():
     doc = (BASE / "docs" / "HISTORY_AND_PRIVACY.md").read_text(encoding="utf-8")
     for kw in ("git filter-repo", "转私有", "安全清单"):
         assert kw in doc
+
+
+# ---------------------------------------------------------------- 17. v85：入口自更新
+
+def test_entry_auto_update_wired():
+    """直接输入指数名时，安装副本的入口会先静默拉最新（v85）。"""
+    src = (BASE / "analyze.py").read_text(encoding="utf-8")
+    for kw in ("IIA_SKIP_AUTOUPDATE", ".iia_sync.json", "os.execv", "remote_sync"):
+        assert kw in src, f"analyze.py 缺少入口自更新要素：{kw}"
+    rs = (BASE / "remote_sync.py").read_text(encoding="utf-8")
+    assert "_save_state(sha" in rs, "download_to 必须写同步状态，否则入口无法判断安装副本"
+
+
+def test_auto_update_skipped_in_dev_copy():
+    """开发副本（无 .iia_sync.json）跑 --help 不应触发网络/更新。"""
+    import subprocess
+    import time
+    t0 = time.time()
+    r = subprocess.run([sys.executable, str(BASE / "analyze.py"), "--help"],
+                       cwd=str(BASE), capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=60)
+    assert r.returncode == 0
+    assert time.time() - t0 < 30
