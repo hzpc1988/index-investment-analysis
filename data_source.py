@@ -186,6 +186,33 @@ def _write_cache(kind: str, area: str, code: str, payload: dict[str, Any]) -> No
             pass
 
 
+def _row_date(row: dict[str, Any]) -> dt.date | None:
+    """从一行原始数据里取日期（理杏仁日频用 `date`）。取不到返回 None，不猜。"""
+    v = row.get("date") if isinstance(row, dict) else None
+    if not v:
+        return None
+    try:
+        return dt.date.fromisoformat(str(v)[:10])
+    except ValueError:
+        return None
+
+
+def _merge_daily_rows(old: list[dict[str, Any]],
+                      new: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按日期合并两批日频行：**新行覆盖旧行**，返回按日期升序。
+
+    v81：增量缓存的核心。旧实现每次从 2005 重拉全量（06-data P0-1：
+    `_read_cache` 只在降级分支被调用，正常路径「只写不读」）。现在先读本机缓存，
+    只补「最后一天之后」的尾巴，再用本函数拼接，保证不重复、不乱序。
+    """
+    by_date: dict[dt.date, dict[str, Any]] = {}
+    for row in list(old) + list(new):
+        d = _row_date(row)
+        if d is not None:
+            by_date[d] = row
+    return [by_date[d] for d in sorted(by_date)]
+
+
 # ---------------------------------------------------------------- HTTP
 
 class _AuthFailed(Exception):
@@ -422,7 +449,30 @@ class DataSource:
         use_metrics = [m for m in metrics
                        if route.has_total_return or m not in ("r_cp",)]
 
-        chunks = split_by_years(start, end)
+        # v81：增量缓存。读本机缓存，只补 last+1..end；已覆盖到 end 时 0 次调用。
+        cached_rows: list[dict[str, Any]] = []
+        fetch_start = start
+        if self.use_cache:
+            cached = _read_cache("fundamental", route.area, code, ttl=float("inf"))
+            if cached and isinstance(cached.get("data"), list):
+                cached_rows = [r for r in cached["data"] if isinstance(r, dict)]
+                last = max((_row_date(r) for r in cached_rows if _row_date(r)),
+                           default=None)
+                if last is not None:
+                    if last >= end:
+                        try:
+                            res.daily = normalize_daily(cached_rows, code=code)
+                        except ContractError as e:
+                            return res.fail(str(e))
+                        res.data = list(cached_rows)
+                        res.ok = True
+                        res.from_cache = True
+                        res.note_through()
+                        return res
+                    if last >= start:
+                        fetch_start = last + dt.timedelta(days=1)
+
+        chunks = split_by_years(fetch_start, end)
         rows: list[dict[str, Any]] = []
         for i, (cs, ce) in enumerate(chunks):
             try:
@@ -449,6 +499,7 @@ class DataSource:
             rows.extend(got)
             res.chunks.append((cs.isoformat(), ce.isoformat(), len(got)))
 
+        rows = _merge_daily_rows(cached_rows, rows)
         if not rows:
             return res.fail("接口未返回任何日频数据")
 
