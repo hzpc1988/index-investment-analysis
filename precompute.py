@@ -94,7 +94,12 @@ def _write_rows(path: Path, rows: Sequence[dict[str, Any]]) -> int:
 def _read_rows(path: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
-    if path.suffix == ".parquet" and _HAS_PARQUET:
+    if path.suffix == ".parquet":
+        if not _HAS_PARQUET:
+            raise RuntimeError(
+                f"缓存是 Parquet 格式（{path}），但本机没有安装 pyarrow，读不了。"
+                "两条路：① pip install pyarrow；② 联网重跑一次让本机落 JSON 缓存。"
+                "（v78：以前这里静默返回空列表，报错却显示「缓存里没有数据」，把方向指错。）")
         t = pq.read_table(path)
         out: list[dict[str, Any]] = []
         cols = t.column_names
@@ -195,6 +200,12 @@ def write_rows_for(area: str, code: str, kind: str,
 def load(area: str, code: str, kind: str) -> list[dict[str, Any]]:
     """读预计算落盘的行。**只认本层自己的路径**（`cache/{area}/{code}/{kind}.*`）。
 
+    v78：同一分区可能同时存在 `.parquet`（有 pyarrow 的机器写的）与 `.json`
+    （无 pyarrow 的机器写的，或仓库随附的样例）。读取方按「parquet 优先、
+    缺 pyarrow 时回落 json」选，不再用**本机是否装 pyarrow** 去决定「该读哪个后缀」——
+    那个设计导致提交了 parquet 的仓库在任何没装 pyarrow 的机器上 `--offline` 全失败。
+
+
     v29 曾在这里加过「兼容 data_source 缓存路径」的分支，理由是 `--offline`
     读不到刚联网取回的数据。架构复核指出这方向错了：
       · 写格式的兼容责任在**写入方**（数据层），不在读取方（预计算层）；
@@ -202,7 +213,18 @@ def load(area: str, code: str, kind: str) -> list[dict[str, Any]]:
     现改为 `data_source._write_cache` 同时写一份到本层约定的**行列表**路径，
     本函数回到「单一路径、单一格式」。
     """
-    return _read_rows(_paths(area, code, kind)[0])
+    d = partition_dir(area, code)
+    pq_path = d / f"{kind}.parquet"
+    js_path = d / f"{kind}.json"
+    if pq_path.is_file():
+        if _HAS_PARQUET:
+            return _read_rows(pq_path)
+        if js_path.is_file():          # 缺 pyarrow 但有 JSON 回落
+            return _read_rows(js_path)
+        return _read_rows(pq_path)     # 抛带修法的 RuntimeError（见 _read_rows）
+    if js_path.is_file():
+        return _read_rows(js_path)
+    return []
 
 
 def is_done(area: str, code: str, kind: str) -> bool:
