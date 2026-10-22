@@ -6,7 +6,7 @@ description: >-
   不要反问要什么、不要只复述新闻、不要问怎么取数。
   输出估值分位、五档分区持有期统计、点位涨跌归因、相关性、财务分位、纪律回测，
   生成单文件 HTML 报告 + CSV。数据源理杏仁开放平台。
-version: 80
+version: 81
 ---
 
 # 指数投资分析技能
@@ -54,7 +54,7 @@ python analyze.py 沪深300     # 底层等价写法
 | `config.py` | ① 配置 | token / 限流 36次2秒 / 区域路由 / 超时重试 / UTF-8 输出 |
 | `contracts.py` | ② 契约 | schema 校验 + **只暴露 `reportDate`** + 降级 |
 | `data_source.py` | ③ 数据 | 令牌桶 + 10 年分片 + 429 退避 + 401 降级 + cn/hk/us 路由 |
-| `precompute.py` | ④ 预计算 | Parquet/JSON 双后端 + 断点续传 + 557 覆盖校验 |
+| `precompute.py` | ④ 预计算 | Parquet/JSON 双后端 + **增量缓存** + 断点续传 + 557 覆盖校验 + `warmup/coverage` CLI |
 | `stats/` | ⑤ 统计 | 分位/日历/持有期/归因/相关性/财务/回测（纯函数） |
 | `report.py` | ⑤ 报告 | 单文件 HTML（8 段固定版面） |
 | `run.py` | ⑥ 编排 | 指数名 → 全报告 |
