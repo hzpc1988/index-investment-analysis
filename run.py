@@ -595,10 +595,22 @@ def run(
     # ---------------- 报告
     # v79：最新估值绝对值（行业复核：只有分位没有绝对值 → 无法换算成可执行的估值线）
     latest_value: dict[str, float | None] = {}
+    latest_cp: float | None = None
     if daily:
         _last_d = daily[-1]
         latest_value = {"PE": _last_d.pe, "PB": _last_d.pb,
                         "PS": _last_d.ps, "DYR": _last_d.dyr}
+        latest_cp = _last_d.cp
+
+    # v81：分位带 → **点位区间**（不是价格预测）。假设最新一期的盈利/净资产/营收不变，
+    # 则点位与估值同比例；报告必须写清这个假设与「不是预测」。
+    buy_price_range: dict[str, tuple[float, float]] = {}
+    if latest_cp and latest_value:
+        for _m, (_vmin, _vmax) in buy_value_range.items():
+            _cur_v = latest_value.get(_m)
+            if _cur_v and _vmin and _vmax:
+                buy_price_range[_m] = (latest_cp * _vmin / _cur_v,
+                                       latest_cp * _vmax / _cur_v)
     print("⑪ 生成报告…")
     rd = report_mod.ReportData(
         code=code, name=str(meta.get("shortName") or meta.get("name") or query),
@@ -606,7 +618,8 @@ def run(
         latest_date=daily[-1].date,
         latest_pct=latest_pct, latest_zone=latest_zone,
         latest_value=latest_value, cache_status=cache_notes,
-        buy_value_range=buy_value_range,
+        buy_value_range=buy_value_range, latest_cp=latest_cp,
+        buy_price_range=buy_price_range,
         data_through=data_through, token_status=token_status,
         fs_table_type=fs_table_type,
         degraded_note=("；".join(f"{k}：{v}" for k, v in degraded)
