@@ -279,23 +279,18 @@ def download_to(dest, ref: str = "main", token: str | None = None) -> tuple[int,
 def cmd_install(args) -> int:
     dest = pathlib.Path(args.dest).expanduser().resolve()
     tok = read_token() or None
-    sha, remote = remote_snapshot(args.ref, token=tok)
-    print(f"往 {dest} 安装 {REPO} @ {sha[:10]}（{len(remote)} 个文件，无需 git）")
-    dest.mkdir(parents=True, exist_ok=True)
-    n = 0
-    for i, (path, meta) in enumerate(sorted(remote.items())):
-        data = _get(f"{RAW}/{sha}/{urllib.parse.quote(path)}", token=tok, raw=True)
-        if git_blob_sha(data) != meta["sha"]:
-            print(f"  ✗ {path} 校验失败", file=sys.stderr)
-            continue
-        _atomic_write(dest / path, data)
-        n += 1
-        if n % 10 == 0:
-            time.sleep(0.2)      # 对匿名 raw 限流友好
-    print(f"✓ 安装完成：{n}/{len(remote)} 个文件")
+    print(f"往 {dest} 安装 {REPO}（无需 git；带 sha 校验）")
+    try:
+        # v86：必须走 download_to（它负责写 .iia_sync.json）。
+        # 之前这里自己循环下载，状态文件没写，于是「入口自更新」在全新安装上永远不生效。
+        n, total, sha = download_to(dest, args.ref, token=tok)
+    except Exception as e:  # noqa: BLE001
+        print(f"✗ 安装失败：{type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    print(f"✓ 安装完成：{n}/{total} 个文件，远端 {sha[:10]}")
     print(f"下一步：cd {dest} && python3 preflight.py")
     print("        没有理杏仁 token 时先跑：python3 analyze.py 沪深300 --synthetic")
-    return 0 if n == len(remote) else 1
+    return 0
 
 
 def _contents_get(path: str, ref: str, token: str) -> dict | None:
