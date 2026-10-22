@@ -49,6 +49,8 @@
     ],
     "publish": "需要发布程序版本时：从私有渠道取 Gitee 写 token → 设 GITEE_TOKEN → python remote_sync.py push",
     "never": "仓库不保存 token；公开仓库没有自动恢复；不要把 token 写进任何被提交的文件",
-    "detail": "AUTO.md"
+    "detail": "AUTO.md",
+    "entry_autoupdate": "v85：remote_sync 安装的副本里，直接 analyze.py 会先静默 pull 最新版"
+
   }
 }
