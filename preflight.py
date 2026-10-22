@@ -422,6 +422,11 @@ def summarize(json_mode: bool) -> int:
 
 
 def main():
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--no-network", action="store_true",
