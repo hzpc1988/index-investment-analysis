@@ -22,3 +22,6 @@ _secrets/
 # 同步状态/临时物
 .iia_sync.json
 *.tmp
+# v83：token 导出文件绝不进库
+lixinger_token.txt
+*_token.txt
