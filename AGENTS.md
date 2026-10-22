@@ -16,6 +16,15 @@
 >   Windows 新终端用 `setup.ps1`；POSIX 用 `setup.sh`。
 > - Python 3.12/3.13 + 中文 Windows 已修（import 崩溃 / emoji 管道崩溃）。
 > - 交付第一份报告前确认「先说结论」是年化对年化、不是年化比累计（v78 已修）。
+>
+> ## ⚠️ v82/v83 新增：开场一条命令，尽量零手动
+>
+> - **开场先跑**：`python session_start.py`（程序对齐 → token 私有渠道恢复 → 预检）。
+> - token 自动恢复：设 `IIA_TOKEN_URL` / `IIA_TOKEN_FILE`；平台有项目网盘时下载
+>   `lixinger_token.txt` 后 `python token_restore.py --from-file <路径>`。
+>   仓库**永远不保存 token**。
+> - 统一入口：`python -m iia analyze 沪深300`；手机浏览器：`python serve.py`。
+> - 全自动的边界与一次性配置见 `AUTO.md`（平台不给私有通道时，每沙箱一次粘贴不可避免）。
 
 ---
 
