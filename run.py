@@ -250,6 +250,9 @@ class RunOutcome:
     csvs: list[Path] = field(default_factory=list)
     reason: str = ""
     degraded: list[tuple[str, str]] = field(default_factory=list)
+    #: v76：这颗 token 是从哪来的（如「启动时从 gitee 自动恢复」）。
+    #: 与 `degraded` 严格分开——这是交代，不是故障。
+    token_origin: str = ""
 
 
 def _guard(degraded: list[tuple[str, str]], name: str):
@@ -313,6 +316,9 @@ def run(
     #: 财务实际用的报表类型（报告「数据状态」要写明，便于读者复现）
     fs_table_type = (uinfo.fs_table_type or route.fs_subtype)
     fs_route_note = ""
+    #: v76：token 的**来源交代**（例：启动时从 gitee 自动恢复）。与 `degraded` 分开，
+    #: 因为「自动恢复成功」不是降级，把它算成降级会把一次成功说成故障。
+    token_origin_note = ""
     token_status = config.token_status()
 
     if synthetic:
@@ -386,10 +392,29 @@ def run(
         # v52：这一轮换过 token 的话，必须写进报告，不能只在内存里发生。
         # 为什么不只在终端打印：终端关了就没有证据了；而「这份报告用的到底是哪颗
         # token 取的数」是复核口径的一部分。轮换日志里只有指纹，没有明文。
+        #
+        # ⚠️ v76：`rotate_log` 里混着两种性质完全不同的话——
+        #   ① 「启动：已自动恢复——从 gitee 拉回 1 颗」= **成功通知**，
+        #      而且正是这条链起死回生的证据；
+        #   ② 「xx：返回 401，已换到 yy」= 真的降级了，值得在报告里标黄。
+        #   v76 之前一律塞进 `degraded`，于是新沙箱**零配置跑通**的那一次，
+        #   报告末尾却印着「⚠️ 1 个环节降级：token 轮换（启动：已自动恢复…）」。
+        #   这句会被读成「自动恢复是坏事」，方向正好反了——与 E67 同一形状：
+        #   结论没错，措辞把人往反方向带。
+        #   判据用「这条日志是不是在讲失败」，而不是「日志非空」。
         if ds.rotate_log:
-            degraded.append(("token 轮换", "；".join(ds.rotate_log)))
+            _fail = [ln for ln in ds.rotate_log
+                     if ("未生效" in ln or "异常" in ln or "401" in ln
+                         or "换满" in ln or "不再换" in ln)]
+            _startup = [ln for ln in ds.rotate_log if ln not in _fail]
             for ln in ds.rotate_log:
                 print(f"  🔁 {ln}", file=sys.stderr)
+            if _fail:
+                degraded.append(("token 轮换", "；".join(_fail)))
+            if _startup:
+                # 只是「交代这颗 token 从哪来」，不是降级；单独记，供报告脚注引用。
+                token_origin_note = "；".join(_startup)
+                out.token_origin = token_origin_note
 
         token_status = config.token_status()
 
@@ -752,6 +777,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"\n✅ 报告：{res.html}")
         for c in res.csvs:
             print(f"   附件：{c}")
+        # v76：token 来源交代单独一行，不带 ⚠️ —— 它是「这颗 token 从哪来」，
+        # 不是「哪里坏了」。混进降级计数会让人以为自动恢复本身是个故障。
+        origin = getattr(res, "token_origin", "")
+        if origin:
+            print(f"   🔑 token 来源：{origin}")
         if res.degraded:
             print(f"   ⚠️ {len(res.degraded)} 个环节降级（报告内已标注）")
         return 0

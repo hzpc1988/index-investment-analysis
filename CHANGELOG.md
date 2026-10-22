@@ -1,5 +1,24 @@
 ## v69（2026-10-21）
 
+## v77 · 2026-10-22
+
+v77：修 v76 遗留的措辞反向——新沙箱自动恢复成功却被算成『1 个环节降级』，改为按内容分流，恢复成功单列为『token 来源』
+
+改动文件：
+- `VERSION`
+- `cache/cn/931747/fs.json`
+- `cache/cn/931747/fundamental.json`
+- `cache/cn/931747/index.json`
+- `cache/fs/cn/931747.json`
+- `cache/fundamental/cn/931747.json`
+- `cache/index/cn/931747.json`
+- `manifest.json`
+- `run.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v76 · 2026-10-22
 
 v76：修复跨对话拿不到 token 的死循环——读 gitee 密文不再要求凭证，新沙箱零配置自愈；并纠正 6 处仍教人去『再建一颗』的旧文案

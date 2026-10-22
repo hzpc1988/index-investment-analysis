@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v76</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v77</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -256,7 +256,7 @@ li{margin:5px 0}
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 76</strong>（2026-10-22）</p>
+<strong>版本 77</strong>（2026-10-22）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -880,6 +880,12 @@ li{margin:5px 0}
 <td><strong>76</strong></td>
 <td>—</td>
 <td>v76：修复跨对话拿不到 token 的死循环——读 gitee 密文不再要求凭证，新沙箱零配置自愈；并纠正 6 处仍教人去『再建一颗』的旧文案</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>77</strong></td>
+<td>—</td>
+<td>v77：修 v76 遗留的一处<strong>措辞把人往反方向带</strong>——新沙箱零配置跑通那一次，报告末尾印「⚠️ 1 个环节降级：token 轮换（启动：已自动恢复…）」，把「自动恢复成功」算成了「降级」。根因是 <code>rotate_log</code> 里混着两类话：①启动恢复（成功通知）②真的 401 换 token（降级），v52 起一律塞进 <code>degraded</code>。改为按内容分流：「未生效/异常/401/换满」才算降级，其余单列为「🔑 token 来源」，<code>RunOutcome</code> 新增 <code>token_origin</code> 字段与之对应。实测：同一全新家目录，降级条数从 1 变 0，来源单独打印</td>
 <td></td>
 </tr>
 </tbody>
@@ -5144,7 +5150,7 @@ $ python3 stats/test_publish.py    → 通过 18 / 失败 0
 <strong>一个反复重复、听起来很诚实的边界声明，也可能从来没被验证过。</strong>
 说得次数多不等于说得对。</p>
 <hr />
-<p><em>版本 </em><em>75</em>*（2026-10-22）</p>
+<p><em>版本 </em><em>77</em>*（2026-10-22）</p>
 </div>
 </body>
 </html>

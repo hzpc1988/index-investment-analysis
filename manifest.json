@@ -5,7 +5,7 @@
     "任何代码改动若与方案冲突，改代码，不改方案（改方案属于口径变更，必须升版本 + 更新记录）。"
   ],
   "project": "指数投资分析技能",
-  "version": 76,
+  "version": 77,
   "date": "2026-10-22",
   "source_of_truth": "架构论证方案.md",
   "version_truth": "VERSION（根目录，纯整数一行；release.py 维护）",
@@ -205,6 +205,6 @@
     "待有效 token：E34 字段复核、跟踪基金字段实测、港美股 r_cp 三项仍为「未测出」",
     "订阅到期日无法自动读取（接口无此字段、token 非 JWT）；v75 起改为「探活历史 + 断供天数」判定，续费仍需人工在理杏仁后台完成"
   ],
-  "docs_sha256": "0dec58a2d7632a8de7c2596dc3c0d0400282f5d6b3cd5f2cb55c2a01fb7b1b52",
+  "docs_sha256": "4dd637073f07687abcc3da3c629178097b744bdb1df8fe3ae3c239930f7d7090",
   "_docs_sha256_说明": "四份交付文档（顺序：方案md/方案html/记录md/记录html，名字与字节一起进 hash）的合并 sha256。用途见 precommit_check.py 第①道闸门：指纹一致 = 本次只动了工具，允许同版本重提交；不一致 = 文档变了，必须升版。由 release.py 在发布成功后自动写入。"
 }
