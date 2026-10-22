@@ -327,8 +327,11 @@ def run(
         data_through = daily[-1].date if daily else None
         funds_note = "合成模式：不取跟踪基金"
     elif offline:
-        rows = precompute.load(area, code, "fundamental")
-        frows = precompute.load(area, code, "fs")
+        try:
+            rows = precompute.load(area, code, "fundamental")
+            frows = precompute.load(area, code, "fs")
+        except RuntimeError as e:
+            return RunOutcome(reason=f"--offline 读取缓存失败：{e}")
         if not rows:
             return RunOutcome(reason=f"--offline 但缓存里没有 {area}/{code} 的日频数据")
         with _guard(degraded, "日频规整"):
@@ -344,7 +347,11 @@ def run(
         print("② 取日频…")
         s = start or dt.date(2005, 1, 1)
         e = end or dt.date.today()
-        r1 = ds.fetch_fundamental(code, s, e)
+        # v78：必须把 area 一并传给数据层。旧代码只传 code，数据层只好
+        # 按代码形状猜市场 —— 39/557 个 cn 字母代码（H30184/H11052…）
+        # 被猜成 hk，chunk 白烧后报「接口未返回日频数据」。area 来自清单解析，
+        # 是唯一权威，不许再猜。
+        r1 = ds.fetch_fundamental(code, s, e, area=area)
         if not r1.ok:
             return RunOutcome(reason=f"日频取数失败：{r1.reason}")
         daily = r1.daily
@@ -374,13 +381,13 @@ def run(
             degraded.append(("财务数据", r2.reason))
 
         print("④ 取元数据/跟踪基金…")
-        r3 = ds.fetch_index_meta(code)
+        r3 = ds.fetch_index_meta(code, area=area)
         if r3.ok and r3.data:
             meta = r3.data[0] if isinstance(r3.data[0], dict) else {}
         else:
             degraded.append(("指数元数据", r3.reason))
 
-        r4 = ds.fetch_tracking_funds(code)
+        r4 = ds.fetch_tracking_funds(code, area=area)
         if r4.ok:
             funds = _map_funds(r4.data)
             # E38：如实告诉报告「哪些方案要求的字段接口根本没给」
@@ -737,6 +744,7 @@ def _build_notes(daily, fin, fin_stats, degraded, synthetic) -> list[str]:
 # ---------------------------------------------------------------- CLI
 
 def main(argv: Sequence[str] | None = None) -> int:
+    config.ensure_utf8_stdio()
     ap = argparse.ArgumentParser(
         prog="run.py", description="指数投资分析 · 生成单文件 HTML 报告")
     ap.add_argument("index", help="指数名称或代码，如 沪深300 / 000300 / HSI")
