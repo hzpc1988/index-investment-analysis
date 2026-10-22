@@ -1,3 +1,18 @@
+## v83 · 2026-10-22
+
+零手动开场（Phase C）：一条命令完成「程序对齐 + token 私有渠道恢复 + 预检」。
+
+- **`python session_start.py`**：新对话/新终端/新沙箱的统一开场命令。
+  ① 程序对齐（remote_sync，只对安装副本自动做）② 本机无 token 时走
+  `IIA_TOKEN_FILE`/`IIA_TOKEN_URL` 私有渠道恢复 ③ 跑 preflight 真实探活 ④ 明确「就绪/缺什么」。
+- **`token_restore.py --export`**：把本机 token 导出为纯文本，供用户**一次性**上传到私有网盘；
+  新沙箱下载后 `--from-file` 导入即可（仓库永不保存 token）。
+- **平台开场协议**：`.index-skill.json` 新增 `session_start` 段（含 WorkBuddy 类平台
+  「下载 lixinger_token.txt → 导入」的固定动作）；新增 `AUTO.md`，诚实列出各平台
+  「程序更新 / token 恢复」自动到哪一步、什么必须人做一次。
+- 文档：README/SKILL/AGENTS 全部更新；token 导出文件加入 .gitignore。
+- 新增回归 4 条（`test_platform` 共 34 条）。
+
 ## v82 · 2026-10-22
 
 Phase C 起步：私有渠道 token 恢复、统一 CLI、手机浏览器服务、全量文档同步。
