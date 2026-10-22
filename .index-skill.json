@@ -38,5 +38,17 @@
     "口径唯一依据": "架构论证方案.md",
     "演进与复盘": "论证过程记录.md",
     "开工须知（详细）": "AGENTS.md"
+  },
+  "session_start": {
+    "why": "新对话/新终端/新沙箱：一条命令完成「程序对齐 + token 私有渠道恢复 + 预检」，目标是零手动",
+    "command": "python session_start.py",
+    "if_missing_token": [
+      "平台有项目网盘/文件下载工具（WorkBuddy 等）：下载 lixinger_token.txt（一行纯 token）到临时路径，运行 python token_restore.py --from-file <路径>，再重跑 python session_start.py",
+      "平台支持环境变量/secret：设 IIA_TOKEN_URL（私有 https）或 LIXINGER_TOKEN",
+      "以上都没有：向用户要一次 token，写入 ~/.lixinger_tokens（一行纯 token），绝不写进被提交的文件"
+    ],
+    "publish": "需要发布程序版本时：从私有渠道取 Gitee 写 token → 设 GITEE_TOKEN → python remote_sync.py push",
+    "never": "仓库不保存 token；公开仓库没有自动恢复；不要把 token 写进任何被提交的文件",
+    "detail": "AUTO.md"
   }
 }
