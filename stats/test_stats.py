@@ -917,6 +917,9 @@ _TEST_NAMES = [
     "test_restore_not_permanently_disabled_after_first_try",
     "test_keystore_load_from_bundle_one_step",
     "test_keystore_load_from_bundle_rejects_non_json",
+    "test_gitee_vault_write_uses_post_for_new_but_put_for_existing",
+    "test_gitee_vault_switch_defaults_on_when_unreadable",
+    "test_data_source_pulls_from_gitee_only_when_local_empty",
     "test_ticket_refuses_missing_security_token",
     "test_ticket_heals_security_token_from_raw_line",
     "test_ticket_keeps_security_token_verbatim",
@@ -2650,6 +2653,108 @@ def test_keystore_load_from_bundle_rejects_non_json():
     ok, msg = KS.load_from_bundle(bad)
     assert not ok
     assert "不是合法 JSON" in msg
+
+
+def test_gitee_vault_write_uses_post_for_new_but_put_for_existing():
+    """gitee 写文件：**空仓库第一次必须 POST，已存在必须 PUT+sha**（v73 实测）。
+
+    这条锁的是一个我实际踩到的坑：一开始「一律 PUT，有 sha 才带」，
+    文件不存在时 gitee 回 `400 {"messages":["sha is missing"]}`，
+    表现为「第一次推永远失败、第二次永远成功」——如果不写成测试，
+    下次重构很容易又退回去，而且现象诡异、难归因。
+    """
+    import gitee_vault as GV
+
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        calls.append((req.get_method(), req.full_url))
+        raise AssertionError("不该真的发请求")
+
+    real = GV.urllib.request.urlopen
+    real_api = GV._api
+    try:
+        GV.urllib.request.urlopen = fake_urlopen
+        # 场景 A：远端没有这个文件（sha 为空）
+        GV._api = lambda path, tok: (404, b"not found")
+        ok, msg = GV._write("x.json", "t" * 32, b"{}", "m")
+        assert calls and calls[-1][0] == "POST", f"新建必须用 POST，实际 {calls}"
+        assert calls[-1][1].endswith("/x.json"), "URL 应指向 contents/<path>，不带 ?sha"
+
+        # 场景 B：远端已有（返回 sha）
+        calls.clear()
+        GV._api = lambda path, tok: (200, {"sha": "deadbeef" * 5})
+        ok, msg = GV._write("x.json", "t" * 32, b"{}", "m")
+        assert calls and calls[-1][0] == "PUT", f"覆盖必须用 PUT，实际 {calls}"
+    finally:
+        GV.urllib.request.urlopen = real
+        GV._api = real_api
+
+
+def test_gitee_vault_switch_defaults_on_when_unreadable():
+    """开关读不到时默认**全开**，不是全关。
+
+    理由写在 `read_switch()` 里：开关是用来「想关时能关」，不是「出事自动全关」。
+    若默认全关，一次网络抖动就让自动换静默停摆，而静默停摆比失效更难发现。
+    """
+    import gitee_vault as GV
+
+    real = GV.get_blob
+    try:
+        GV.get_blob = lambda p: (None, "网络不通")
+        sw = GV.read_switch()
+        assert sw["auto_rotate"] is True, "读不到时不能把自动换关掉"
+        assert sw["_default"] is True
+        assert "网络不通" in sw["_source"], "原因要如实带出来，不能只说「默认」"
+
+        # 仓库里明确写了 off，就必须尊重
+        GV.get_blob = lambda p: (b'{"auto_rotate": false}', "gitee")
+        sw = GV.read_switch()
+        assert sw["auto_rotate"] is False
+        assert sw["_default"] is False
+    finally:
+        GV.get_blob = real
+
+
+def test_data_source_pulls_from_gitee_only_when_local_empty():
+    """`DataSource._tok()` 只在**本机一颗都没有**时才去 gitee 拉（v73）。
+
+    为什么锁「只在空时」：本机已经有活 token 时去拉，会用 gitee 上那份
+    （可能更旧）覆盖掉本机的，正是 `keystore.load()` 刻意避免的错。
+    """
+    import token_pool
+    import gitee_vault
+    import data_source
+    import config
+
+    TP, d = _isolate_token_home()
+    called = []
+    real_pull = gitee_vault.pull_into_shadow
+    real_read = config.read_token
+    try:
+        gitee_vault.pull_into_shadow = lambda *a, **k: (called.append(1) or (True, "假拉取"))
+
+        # A：本机有 token → 不该拉
+        TP.MAIN.write_text("a" * 32, encoding="utf-8")
+        config.read_token = lambda: "a" * 32
+        ds = data_source.DataSource()
+        ds._tok()
+        assert called == [], "本机已有 token 时不该去 gitee 拉（会覆盖）"
+
+        # B：本机空 → 必须拉一次
+        TP.MAIN.unlink(missing_ok=True)
+        TP.POOL.write_text("", encoding="utf-8")
+        TP.SECRETS.unlink(missing_ok=True)
+        assert TP.candidates() == []
+        config.read_token = lambda: "b" * 32
+        ds2 = data_source.DataSource()
+        ds2._tok()
+        assert len(called) == 1, f"本机空时必须去 gitee 拉一次，实际 {len(called)} 次"
+        assert any("自动恢复" in x for x in ds2.rotate_log), \
+            f"拉取结果必须留痕（否则又是一次静默自愈）：{ds2.rotate_log}"
+    finally:
+        gitee_vault.pull_into_shadow = real_pull
+        config.read_token = real_read
 
 
 def test_ticket_refuses_missing_security_token():

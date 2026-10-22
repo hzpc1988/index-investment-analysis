@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v72</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v73</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -98,11 +98,12 @@ li{margin:5px 0}
 <a class="lv3" href="#73">7.3 历史任务梳理：五次尝试，前四次为什么没解决</a>
 <a class="lv3" href="#74-v72-e94">7.4 v72 修的断点（E94）：恢复了，但等于没恢复</a>
 <a class="lv3" href="#75">7.5 当前达成度</a>
+<a class="lv3" href="#75b-v73-gitee">7.5b v73：把「开关」搬到 gitee，并实测到哪一步</a>
 <a class="lv3" href="#76">7.6 最有效的解决方案（按投入产出排序）</a>
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 72</strong>（2026-10-22）</p>
+<p><strong>版本 73</strong>（2026-10-22）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -3491,6 +3492,126 @@ v71 自己在这里撞了一次墙，值得写下来。</p>
 但如果池里只有一颗，我没有东西可换给你。」</strong></p>
 </blockquote>
 <p>把这句话说清楚，比假装「全自动换 token」已经实现要负责任。</p>
+<h3 id="75b-v73-gitee">7.5b v73：把「开关」搬到 gitee，并实测到哪一步</h3>
+<p>用户问了两件事，分开答，因为答案是两种性质：</p>
+<p><strong>问一：开关能不能放在 gitee 上、全自动管理？</strong></p>
+<p>能，且已做成可运行的东西（<code>gitee_vault.py</code>，仓库 <code>rising-of-the-dragon/iia-vault</code>）。
+实测（2026-10-22，全部当场跑出，不是推论）：</p>
+<table>
+<thead>
+<tr>
+<th>实测项</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>私有仓库匿名访问</td>
+<td><strong>HTTP 401</strong></td>
+</tr>
+<tr>
+<td>单次 API 读回配置</td>
+<td><strong>260 ms</strong></td>
+</tr>
+<tr>
+<td>首次写（空仓库）</td>
+<td>必须 <strong>POST</strong>；用 PUT 回 <code>400 sha is missing</code></td>
+</tr>
+<tr>
+<td>覆盖写</td>
+<td><strong>PUT + 旧 sha</strong>，HTTP 200，sha 变化</td>
+</tr>
+<tr>
+<td>冷启动：删光本地全部凭证，只留 <code>GITEE_TOKEN</code> 一个环境变量</td>
+<td><code>✅ 已从 gitee 拉回 1 颗</code>，<code>token_probe</code> 判定<strong>真实可用</strong></td>
+</tr>
+<tr>
+<td>端到端：本地 0 个 token 文件时直接 <code>fetch_fundamental("000300")</code></td>
+<td><strong>取到 10 条数据</strong>，日志写着「启动：已自动恢复」</td>
+</tr>
+</tbody>
+</table>
+<p>这比 <code>analysis-engine</code> 的做法少一个环节：它的写凭证真源是 Project Drive，
+需要 AI 在每次新对话开头 <code>tdrive.file_download</code> 拉——<strong>AI 不在场就回不来</strong>。
+gitee 方案是一次 HTTP GET，不需要 git、不需要 clone、不需要 AI。</p>
+<p><strong>但「开关」这三个字，实际混了三件不同的事，必须拆开：</strong></p>
+<table>
+<thead>
+<tr>
+<th>开关</th>
+<th>语义</th>
+<th>放哪</th>
+<th>为什么只能放这</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>① 引导 token</td>
+<td>凭什么有权读配置</td>
+<td>终端环境变量 <code>GITEE_TOKEN</code></td>
+<td><strong>鸡生蛋</strong>：读配置本身要凭证，这个凭证放不进被读的仓库</td>
+</tr>
+<tr>
+<td>② 配置内容</td>
+<td>用哪几颗理杏仁 token</td>
+<td>gitee 私有仓库 <code>iia-vault</code></td>
+<td>v73 解决的部分</td>
+</tr>
+<tr>
+<td>③ 行为开关</td>
+<td>要不要自动换</td>
+<td>同仓库 <code>switch.json</code></td>
+<td>关掉自动换改一个文件即生效，不用改代码</td>
+</tr>
+</tbody>
+</table>
+<p><strong>问二：什么时候能在 token 失效后第一时间自动换？</strong></p>
+<p>这里必须把两个「换」区分开，否则回答一定是骗人的：</p>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>现在能不能自动</th>
+<th>耗时</th>
+<th>依据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>A. 本机没有 token</strong>（换终端/换沙箱/换对话）</td>
+<td>✅ <strong>已实现</strong></td>
+<td>一次 HTTP，<strong>~260 ms</strong></td>
+<td>v73 实测上表</td>
+</tr>
+<tr>
+<td><strong>B. token 活着，但本机文件被清</strong></td>
+<td>✅ 已实现</td>
+<td>同上</td>
+<td>v73</td>
+</tr>
+<tr>
+<td><strong>C. token 真的 401 失效</strong></td>
+<td>⚠️ <strong>换不了</strong></td>
+<td>——</td>
+<td>池里只有 1 颗，<code>can_rotate=False</code></td>
+</tr>
+<tr>
+<td><strong>D. 每天自动体检、提前发现</strong></td>
+<td>✅ 已实现</td>
+<td>≤ 24 h</td>
+<td><code>token_probe.py --quiet</code>（需挂 cron）</td>
+</tr>
+</tbody>
+</table>
+<p>所以对「失效后第一时间自动换」的<strong>诚实回答</strong>是：</p>
+<blockquote>
+<p>失效的那一刻会被<strong>立即</strong>识别（401 判据确定：真 token 200 + <code>"message":"success"</code>，
+假 token 401 + <code>UnauthorizedError</code>，已实测），并立即尝试切换；
+但<strong>池里若只有 1 颗，切换这一步无对象可换</strong>，此时自动降级出报告并写清补法。
+一旦池里有第 2 颗，切换就是<strong>同一次请求内</strong>完成的，人无感。</p>
+</blockquote>
+<p><strong>为什么「第二颗」不能由代码变出来</strong>：它是理杏仁后台的一次点击，与账号绑定。
+这一条从 v52 到 v73 没有变化，也不会因为再改代码而变化——这正是 7.6 把 P0 判给人的原因。</p>
 <h3 id="76">7.6 最有效的解决方案（按投入产出排序）</h3>
 <table>
 <thead>
@@ -3504,9 +3625,9 @@ v71 自己在这里撞了一次墙，值得写下来。</p>
 <tbody>
 <tr>
 <td><strong>P0</strong></td>
-<td>在理杏仁后台<strong>再建一颗</strong> token，写入 <code>~/.lixinger_tokens</code> 后 <code>keystore.py --save</code> 并搬上网盘</td>
+<td>在理杏仁后台<strong>再建一颗</strong> token，写入 <code>~/.lixinger_tokens</code>，然后 <code>python3 gitee_vault.py --push</code>。<strong>之后任何新终端/新对话自动拿到 2 颗</strong></td>
 <td><strong>人</strong>（约 2 分钟，一次性）</td>
-<td>这是唯一能把「失效立即换」从 ⚠️ 变 ✅ 的动作，且<strong>代码无法代劳</strong>。做完之后，未来任何一颗失效都自动切换，人无感</td>
+<td>这是唯一能把「失效立即换」从 ⚠️ 变 ✅ 的动作，且<strong>代码无法代劳</strong>。推一次到 gitee 之后，跨终端/跨对话这件事已经不用再管</td>
 </tr>
 <tr>
 <td>P1</td>
@@ -3515,16 +3636,28 @@ v71 自己在这里撞了一次墙，值得写下来。</p>
 <td>消除「恢复了等于没恢复」这条最隐蔽的断点</td>
 </tr>
 <tr>
+<td>P1b</td>
+<td><strong>v73：开关台搬上 gitee 私有仓库</strong>（已做）</td>
+<td>已完成</td>
+<td>跨终端恢复从「要 AI 参与」变成「一次 HTTP」；<code>switch.json</code> 让「关掉自动换」不用改代码</td>
+</tr>
+<tr>
 <td>P2</td>
 <td>每颗 token 成功时 <code>record_success()</code> 已自动记账</td>
 <td>已完成</td>
-<td>攒够 3 次失效就能说「大约活 N 天」，在此之前只能说「至少活了 N 天」</td>
+<td>目前只记到「至少活了 1 天」（<code>a8604ec1 2026-10-21 2026-10-22</code>），攒够 3 次失效才能说「大约活 N 天」。<strong>在此之前不许编一个数字</strong></td>
+</tr>
+<tr>
+<td>P2b</td>
+<td>挂 cron 跑 <code>token_probe.py --quiet</code></td>
+<td>人（可选，一条命令）</td>
+<td>把「用的时候才发现失效」提前到每天</td>
 </tr>
 <tr>
 <td>P3</td>
-<td>可选：给引导密钥设 <code>IIA_BOOT_KEY</code></td>
+<td>给引导密钥设 <code>IIA_BOOT_KEY</code></td>
 <td>人（可选）</td>
-<td>当前兜底是源码公开常量，<strong>网盘泄漏 = token 泄漏</strong>。这是刻意的取舍（自动 &gt; 保密），但不该没人知道</td>
+<td>当前兜底是源码公开常量，那时 gitee 上的密文≈混淆过的明文。这是刻意的取舍（自动 &gt; 保密），但<strong>不该没人知道</strong></td>
 </tr>
 </tbody>
 </table>
@@ -3532,7 +3665,7 @@ v71 自己在这里撞了一次墙，值得写下来。</p>
 四个子目标里，三个已经用代码解决了；剩下的那个卡在<strong>物理上不存在第二颗</strong>。
 继续改代码不会有任何边际收益——这正是 v52–v66 的老路。</p>
 <hr />
-<p><em>版本 </em><em>72</em><em>（2026-10-22）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>73</em><em>（2026-10-22）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

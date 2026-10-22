@@ -1,5 +1,40 @@
 ## v69（2026-10-21）
 
+## v73 · 2026-10-22
+
+（未填写说明）
+
+改动文件：
+- `CHANGELOG.md`
+- `VERSION`
+- `batch_upload.py`
+- `data_source.py`
+- `gitee_vault.py`
+- `manifest.json`
+- `publish.py`
+- `stats/test_stats.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
+## v73 · 2026-10-22
+
+（未填写说明）
+
+改动文件：
+- `VERSION`
+- `batch_upload.py`
+- `data_source.py`
+- `gitee_vault.py`
+- `manifest.json`
+- `publish.py`
+- `stats/test_stats.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v72 · 2026-10-22
 
 v72 修 E94：自动恢复只写镜像而 config 不读镜像，导致恢复了等于没恢复

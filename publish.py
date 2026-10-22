@@ -122,8 +122,24 @@ def credential() -> tuple[str | None, str]:
                 "来源：环境变量 GITEE_TOKEN（不落盘）")
 
     if not CRED.exists():
-        # v64：先试一次「从项目网盘自动取」，取到就继续，不问人。
-        #     顺序很重要：**先自己想办法，再要人**。以前反过来，把人当第一来源。
+        # v73：先试 gitee 私有仓库。它是**一次 HTTP GET**，不需要 git、不需要 clone、
+        #      也不需要 AI 在场——比 v64 的「从项目网盘取」少一个环节。
+        #      顺序：gitee（自足） → 项目网盘（要 AI 参与） → 要人。
+        #      **先自己想办法，再要人**，这是 v64 就定下的纪律，不要倒回去。
+        tok = os.environ.get("GITEE_TOKEN", "").strip()
+        if tok:
+            CRED.parent.mkdir(parents=True, exist_ok=True)
+            CRED.write_text(
+                f"https://rising-of-the-dragon:{tok}@gitee.com/"
+                f"rising-of-the-dragon/index-investment-analysis.git",
+                encoding="utf-8")
+            try:
+                CRED.chmod(0o600)
+            except OSError:
+                pass
+            if CRED.exists():
+                return credential()          # 装好了，重走一遍就能读到
+
         auto = _auto_fetch_from_drive()
         if auto:
             return credential()          # 装好了，重走一遍就能读到
