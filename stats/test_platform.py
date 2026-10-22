@@ -402,3 +402,75 @@ def test_price_range_rendered():
     html = report_mod.render_buy_window(d)
     assert "对应指数点位约" in html and "3333.3–3666.7" in html
     assert "不是价格预测" in html
+
+
+# ---------------------------------------------------------------- 14. v82：私有渠道 token / 统一 CLI / 服务端
+
+def test_token_restore_parse_plain_and_json():
+    import token_restore as tr
+    uuid = "12345678-1234-4123-8123-123456789012"
+    assert tr.parse_token(uuid) == uuid
+    assert tr.parse_token('{"token": "%s"}' % uuid) == uuid
+    assert tr.parse_token('lixinger_tokens=%s' % uuid) == uuid
+    assert tr.parse_token("") is None
+    assert tr.mask(uuid).startswith("1234")
+
+
+def test_token_restore_from_file_url(tmp, monkeypatch):
+    """私有渠道恢复：IIA_TOKEN_FILE 指向本机私有文件 → 安装到临时 token 池。"""
+    import token_restore as tr
+    src = tmp / "private_token.txt"
+    src.write_text('{"token": "12345678-1234-4123-8123-123456789012"}',
+                   encoding="utf-8")
+    dest = tmp / "tokens"
+    monkeypatch.setattr(tr, "TOKEN_FILE", dest)
+    monkeypatch.delenv("LIXINGER_TOKEN", raising=False)
+    monkeypatch.setenv(tr.ENV_FILE, str(src))
+    monkeypatch.delenv(tr.ENV_URL, raising=False)
+    ok, msg = tr.auto_restore()
+    assert ok, msg
+    assert dest.read_text(encoding="utf-8").strip() == "12345678-1234-4123-8123-123456789012"
+    # file:// 来源也可用（测试用；生产只建议 https）
+    monkeypatch.delenv(tr.ENV_FILE)
+    monkeypatch.setenv(tr.ENV_URL, src.as_uri())
+    monkeypatch.setenv(tr.ENV_ALLOW_FILE, "1")
+    ok2, msg2 = tr.auto_restore()
+    assert ok2, msg2
+
+
+def test_iia_cli_help_and_version():
+    import subprocess
+    for args in (["help"], ["version"]):
+        r = subprocess.run([sys.executable, "-m", "iia", *args], cwd=str(BASE),
+                           capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=60)
+        assert r.returncode == 0, (r.stdout + r.stderr)[-500:]
+    h = subprocess.run([sys.executable, "-m", "iia", "help"], cwd=str(BASE),
+                       capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=60)
+    assert "sync" in h.stdout and "preflight" in h.stdout
+
+
+def test_serve_health_and_index():
+    """本机服务端（手机/平板纯浏览器路径）：/ 与 /healthz 可用。"""
+    import subprocess
+    import threading
+    import time
+    import urllib.request
+    import serve
+
+    httpd = serve.ThreadingHTTPServer(("127.0.0.1", 0), serve.Handler)
+    port = httpd.server_port
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        time.sleep(0.2)
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=10) as r:
+            data = json.loads(r.read().decode("utf-8"))
+            assert data["ok"] is True
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10) as r:
+            body = r.read().decode("utf-8")
+            assert "指数投资分析" in body and "/analyze" in body
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
