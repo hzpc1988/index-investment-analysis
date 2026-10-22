@@ -362,7 +362,7 @@ def _sync_version_unsafe(new: int) -> None:
                     f"{p.name} 首版本行放回后行数变了（{_n_before} → "
                     f"{len(_joined.split(chr(10)))}），拒绝写盘")
             txt = _joined
-        p.write_text(txt, encoding="utf-8")
+        p.write_text(txt, encoding="utf-8", newline="")
 
 
 def append_record(new: int, note: str) -> None:
@@ -377,12 +377,12 @@ def append_record(new: int, note: str) -> None:
     last = rows[-1]
     line = f"| **{new}** | — | {note} |\n"
     txt = txt[: last.end() + 1] + line + txt[last.end() + 1:]
-    RECORD.write_text(txt, encoding="utf-8")
+    RECORD.write_text(txt, encoding="utf-8", newline="")
 
 
 def append_changelog(new: int, note: str, files: list[str]) -> None:
     if not CHANGELOG.exists():
-        CHANGELOG.write_text("# 变更日志\n\n", encoding="utf-8")
+        CHANGELOG.write_text("# 变更日志\n\n", encoding="utf-8", newline="")
     body = "\n".join(f"- `{f}`" for f in files) or "- （无文件改动）"
     entry = (
         f"## v{new} · {dt.date.today().isoformat()}\n\n"
@@ -391,7 +391,7 @@ def append_changelog(new: int, note: str, files: list[str]) -> None:
     )
     txt = CHANGELOG.read_text(encoding="utf-8")
     head, sep, rest = txt.partition("\n\n")
-    CHANGELOG.write_text(head + sep + entry + rest, encoding="utf-8")
+    CHANGELOG.write_text(head + sep + entry + rest, encoding="utf-8", newline="")
 
 
 # ---------- 闸门 ----------
