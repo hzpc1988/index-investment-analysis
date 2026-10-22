@@ -1278,6 +1278,8 @@ def test_ambiguous_raises_structured_candidates():
     import index_universe as iu
 
     uni = iu.get_universe()
+    if len(uni.items) < 50:
+        pytest.skip("内置简表（fallback）只有少量指数，构造不出「沪深」歧义；配好清单后再跑")
     # 「沪深」的已知歧义：沪深300 / 沪深B股
     try:
         uni.resolve("沪深")
@@ -1392,6 +1394,8 @@ def test_bare_words_are_not_guessed_by_adding_prefix():
     import index_universe as iu
 
     uni = iu.get_universe()
+    if len(uni.items) < 50:
+        pytest.skip("内置简表（fallback）里没有「中证白酒」等全量条目；配好清单后再跑")
     risky = ["红利", "医药", "消费", "军工"]
     for w in risky:
         try:
