@@ -348,7 +348,7 @@ def cmd_push(args) -> int:
             code = getattr(e, "code", "?")
             print(f"  ✗ 删除 {p}：HTTP {code} {str(e)[:160]}", file=sys.stderr)
         time.sleep(0.4)
-    new_sha, _ = remote_snapshot(branch)
+    new_sha, _ = remote_snapshot(branch, token=token)
     print(f"✓ 已提交 {ok} 个文件到 {branch}；分支 HEAD = {new_sha[:10]}")
     if not forward:
         print("  提示：直接推 main 前，建议先推一个 review-fix 分支人工核验。")
