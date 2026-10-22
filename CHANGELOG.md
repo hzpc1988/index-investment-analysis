@@ -1,3 +1,25 @@
+## v81 · 2026-10-22
+
+P1 收口第三轮：增量缓存、Windows 权限、无 git 自检、价格触发线、CI 地基。
+
+- **增量缓存**（06-data P0-1）：`fetch_fundamental()` 先读本机缓存（忽略 TTL），
+  只补「最后一天之后」的尾巴；已覆盖到 end 时 **0 次 API 调用**直接返回。
+  新增 `_merge_daily_rows()`（按日期去重、新行覆盖旧行、升序）。此前正常路径
+  `_read_cache` 从未被调用——每次分析都从 2005 重拉全量。
+- **Windows 权限加固**（02-code P1）：新增 `secure_io.py`。Windows 上 `chmod(600)`
+  只改只读位（实测仍 0o666），现改用 `icacls /inheritance:r /grant:r <user>:F`
+  真正只授当前用户；失败不阻断主流程。keystore/git_credential/publish 的 7 处已切换。
+- **无 git 自检不崩**：`selfcheck.check_register()` 在没有 git 时明确提示并跳过同源校验，
+  不再 `FileNotFoundError` 崩溃/误报；`check_no_secret` 已能无 git 回落遍历。
+- **价格触发线**（04-industry）：买入区间在「历史估值区间」之外再给「对应点位区间」，
+  明确标注「假设盈利/净资产/营收不变、短期近似、不是价格预测」；页头新增最新点位。
+- **CI 地基**：新增 `pyproject.toml`（pytest/ruff 配置）、`ci_check.py`（跨平台本地闸门，
+  无 git/无网络可跑）、`.github/workflows/ci.yml`（三平台 × py3.11/3.13）、
+  `.workflow/ci.yml`（Gitee Go 模板，需在仓库流水线页启用一次）。
+- **历史残留清理**：公开文档/脚本中的旧 token 前缀 `a8604ec1` 已脱敏为 `a860****`
+  （旧 token 已泄漏并作废，前缀也不应继续公开）。
+- 新增回归 4 条（`test_platform` 共 26 条）。
+
 ## v80 · 2026-10-22
 
 P1 收口第二轮：557 批量入口、缓存血缘、名称解析「不猜」、分位带估值区间。
@@ -384,7 +406,7 @@ v52-v66 的 token 机制**全部**假设「这台机器上已经有一颗 token�
 === 一句命令恢复 ===
 ✓ 已从网盘恢复 1 颗 → /root/.lixinger_secrets（600）；主密钥已还原到 /root/.lixinger_key（600）
 === 真实可用性 ===
-  ✓ a8604ec1…  可用
+  ✓ a860****…  可用
 ```
 
 并且验证的是**从网盘真下载**的那份（`file_download` → curl → 530 字节 → 解出 239 字节密文）；
