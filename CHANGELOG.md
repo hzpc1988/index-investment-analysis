@@ -1,3 +1,15 @@
+## v85 · 2026-10-22
+
+入口自更新：**用户直接输入指数名，也先跑最新程序**。
+
+- `analyze.py` 入口新增静默自更新：若本副本是 `remote_sync` 安装的（有 `.iia_sync.json`），
+  在正式分析前先 `remote_sync pull`；`VERSION` 变化则 `execv` 重载一次再跑。
+  这样即使 AI 忘了先跑 `session_start.py`，用户输入指数名得到的仍是最新程序。
+- 边界：只对安装副本生效（开发/git 副本不动，避免吃掉本地改动）；`--offline`、`--help`
+  不触发；`IIA_SKIP_AUTOUPDATE=1` 可关；网络失败静默放过（不能因此跑不了分析）。
+- `remote_sync.download_to` 安装/更新后写同步状态（入口据此判断「安装副本」）。
+- 文档：README/AGENTS/AUTO/.index-skill 同步更新；新增回归 2 条（`test_platform` 共 40 条）。
+
 ## v84 · 2026-10-22
 
 按《五、修复方案》路线图收尾（Phase B/C 全部条目闭环）。
