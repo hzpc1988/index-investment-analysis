@@ -7,7 +7,7 @@
 
 | 平台/场景 | 程序自动更新 | token 自动恢复 | 需要人做什么 |
 |---|---|---|---|
-| 本机 Windows / macOS / Linux（有 Python） | ✅ `remote_sync`/`session_start` | ✅ 本机 token 文件已存在（一次配置后长期有效） | 无 |
+| 本机 Windows / macOS / Linux（有 Python） | ✅ `remote_sync`/`session_start`；**入口自更新**（直接输指数名也会先拉最新，v85） | ✅ 本机 token 文件已存在（一次配置后长期有效） | 无 |
 | 同一机器新对话（DSH / 本地 IDE） | ✅ | ✅ | 无 |
 | 换新电脑 | ✅ 匿名下载 | ⚠️ 需一次私有渠道配置（见 §2） | 一次性 |
 | WorkBuddy 等隔离容器（**看不到本机 `~`**） | ✅ 容器内可下载 | ✅ 若平台支持「项目网盘/文件下载」或环境变量；**否则每个新沙箱一次粘贴** | 一次性上传/配置，之后自动 |
@@ -41,6 +41,13 @@
 - 或项目网盘放 `gitee_credential.txt`（一行 `https://用户名:令牌@gitee.com`），
   由 AI 在需要发布时下载后导出为环境变量（不要写进仓库）。
 - 发布：`python remote_sync.py push -m "说明" --branch main`（或推分支让人核验）。
+
+## 2.5 入口自更新（v85，防「AI 忘了开场」）
+
+只要这份副本是 `remote_sync` 安装/更新出来的（目录里有 `.iia_sync.json`）：
+用户直接输入指数名 → `analyze.py` 会**先静默 pull 最新版**，版本变了自动重载再跑。
+`--offline` / `--help` 不会触发；`IIA_SKIP_AUTOUPDATE=1` 可关闭。
+（git clone 的开发副本没有同步状态，不会被动更新——避免吃掉本地改动。）
 
 ## 3. 开场协议（给任何 AI 的固定动作）
 
