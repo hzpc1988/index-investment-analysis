@@ -24,6 +24,7 @@
 | **每次新对话开头** | `python preflight.py` | 无 |
 | **跑分析** | `沪深300`（POSIX）或 `zhisu 沪深300` / `python analyze.py 沪深300` | 本机有 token |
 | **没有 token 时验证链路** | `python analyze.py 沪深300 --synthetic` | 无 |
+| **统一入口** | `python -m iia analyze 沪深300`（也可 `preflight/sync/batch/ci/release`） | 同对应命令 |
 | **发布修复** | `python remote_sync.py push -m "说明" --branch <分支>` | Gitee 写 token |
 
 > Windows 没有 `command_not_found` 钩子，「裸敲指数词」不成立；用 `zhisu.cmd`（已随仓库提供）。
@@ -78,7 +79,7 @@ index-investment-analysis/
 | 同一台机器换对话 | ✅ 全套 | 程序与 token 都在本机；DSH 工作区跨会话保留 |
 | 换电脑 | ✅ 程序自动对齐；token 需一次性配置 | `remote_sync.py pull` 匿名拉取并校验 sha；token 由用户用私有渠道放到新机 |
 | 手机 / 平板（有 Python 环境） | ⚠️ 部分 | 可跑 `analyze.py`，但没有 shell 钩子；报告需自行打开 |
-| 手机 / 平板（纯 App / 纯网页） | ❌ 不支持 | 没有可写文件系统，本仓库无法安装；需在服务端跑 |
+| 手机 / 平板（纯浏览器） | ✅ 有条件（v82） | 电脑/NAS 上 `python serve.py`，手机浏览器打开 `http://<电脑IP>:8765/`；默认只监听 127.0.0.1，`--host 0.0.0.0` 才开局域网（**无鉴权，勿公网**） |
 | WorkBuddy / CodeBuddy / 千问 / DSH 等 AI 平台 | ⚠️ 有条件 | 平台支持 SKILL.md/AGENTS.md 装载 + 能执行 Python 时可用；纯聊天窗口不行 |
 | 全自动上传最新程序 | ✅ 有凭据时 | `remote_sync.py push`（Gitee contents API，无需 git） |
 | 全自动下载最新程序 | ✅ 无条件 | `remote_sync.py pull` / `--sync` / `preflight.py` 均可触发 |
@@ -96,7 +97,7 @@ index-investment-analysis/
 | 说法 | 真假 |
 |---|---|
 | 任何终端一条 curl 即就绪 | ✅ 真（POSIX；Windows 用 `setup.ps1`；无 git 也能装） |
-| 换台机器 / 开新对话要重新给 token | ✅ **真（v78 起）**：不再有「公开仓库自动恢复」，token 必须私有分发。这是安全换来的代价 |
+| 换台机器 / 开新对话要重新给 token | ⚠️ 默认要（安全代价）；**v82 起可自动**：把 token 放你的私有位置，设 `IIA_TOKEN_URL=https://…`（或 `IIA_TOKEN_FILE=…`），新终端 `preflight.py` 自动恢复——仓库不保存 token |
 | token 失效时自动换下一颗 | ✅ 有第二颗时真；订阅到期时无效（到期就续费，别重建 token） |
 | 内容改动不升版提交不上去 | ✅ 真（hook 拦截；无 git 时闸门直接拒绝） |
 | 改了文件就自动飘到远端 | ❌ 假：无文件监听、无 CI runner，必须 `remote_sync.py push` 或 `release.py` |
@@ -132,6 +133,8 @@ python ci_check.py                           # 完整闸门（CI 同款：语法
 ```
 
 CI：`.github/workflows/ci.yml`（GitHub）与 `.workflow/ci.yml`（Gitee Go，需在仓库「流水线」页启用一次）。
+
+手机/平板：在电脑/NAS 上跑 `python serve.py`（默认 `127.0.0.1:8765`），手机浏览器访问即可；服务无鉴权，**只限本机/局域网**，公网需自己加反向代理与鉴权。
 
 数据源限制（官方接口硬约束）：单次时间跨度 ≤10 年（超了 403，需分段）；财务 TTM 早期有空洞；
 跟踪基金仅 6 个字段（无规模/费率/跟踪误差）。**指数不可直接交易，历史统计不构成投资建议。**
