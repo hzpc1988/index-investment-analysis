@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""v78 平台/回归测试：跨平台崩溃、结论单位、路由、缓存后端、版本、凭据闸门。
+
+这些测试针对的是 2026-10-22 复查确认的缺陷，且**不依赖网络、不依赖 git、
+不需要写真实用户目录**（沙箱/Windows 都能跑）。与 `test_stats.py` 的分工：
+test_stats 锁统计口径；本文件锁「程序在真实平台上能不能起来、结论单位对不对」。
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import uuid
+
+import pytest
+
+BASE = pathlib.Path(__file__).resolve().parent.parent
+if str(BASE) not in sys.path:
+    sys.path.insert(0, str(BASE))
+
+
+@pytest.fixture()
+def tmp():
+    """不用 pytest 的 tmp：DSH/Windows 沙箱会拒绝 mkdtemp 出来的目录。
+
+    改用仓库内 `.test_tmp/<uuid>`（makedirs+写是允许的），跑完清理。
+    这样测试在受限沙箱里也能跑——这正是 v78 要证明的「跨平台可验证」。
+    """
+    root = BASE / ".test_tmp"
+    root.mkdir(exist_ok=True)
+    d = root / uuid.uuid4().hex
+    d.mkdir()
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _py(code: str, *, env_extra: dict | None = None, cwd: pathlib.Path | None = None):
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(BASE) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if env_extra:
+        env.update(env_extra)
+    return subprocess.run([sys.executable, "-c", code], cwd=str(cwd or BASE), env=env,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+
+# ---------------------------------------------------------------- 1. Python 3.12+ 入口
+def test_fresh_interpreter_can_import_run():
+    """全新进程 `import run` 必须成功。
+
+    旧实现 stats/tradingcal.py 用 spec_from_file_location("_stdlib_calendar")
+    加载 stdlib calendar，未注册 sys.modules；Python 3.12+ 触发
+    `KeyError: '_stdlib_calendar'`，`python analyze.py` 在 import 阶段就崩。
+    pytest 自己先 import 了 calendar，所以测试一直是绿的——必须用新进程测。
+    """
+    r = _py("import run; print(run._read_version())")
+    assert r.returncode == 0, f"stdout={r.stdout}\nstderr={r.stderr}"
+
+
+def test_analyze_help_in_fresh_interpreter():
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(BASE)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    r = subprocess.run([sys.executable, str(BASE / "analyze.py"), "--help"],
+                       cwd=str(BASE), env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    assert r.returncode == 0, r.stderr
+    assert "沪深300" in (r.stdout or "") or "usage" in (r.stdout or "")
+
+
+# ---------------------------------------------------------------- 2. 中文 Windows / 管道编码
+def test_utf8_stdio_survives_gbk_console():
+    """GBK 控制台 + 管道下，emoji/生僻字不得把程序打崩。
+
+    旧实现有 330 处 emoji 输出、0 处 reconfigure：中文 Windows 上
+    `python selfcheck.py | ...` 直接 UnicodeEncodeError；
+    而 precommit_check 正是用管道调 selfcheck → 自检永远红。
+    """
+    r = _py("import config; config.ensure_utf8_stdio(); print('✅ 中文 ✓')",
+            env_extra={"PYTHONIOENCODING": "gbk"})
+    assert r.returncode == 0, r.stderr
+    assert "✅" in r.stdout
+
+
+def test_subprocess_calls_declare_utf8():
+    """闸门里用 `text=True` 捕获子进程输出时必须显式 encoding，否则父进程 GBK 下解码失败。"""
+    for name in ("precommit_check.py", "check_no_secret.py"):
+        src = (BASE / name).read_text(encoding="utf-8")
+        if "text=True" in src:
+            assert 'encoding="utf-8"' in src, f"{name}: capture_output=True, text=True 缺少 encoding"
+
+
+# ---------------------------------------------------------------- 3. 回测结论单位
+def test_backtest_verdict_uses_annualized_units():
+    """「跑赢/跑输」必须年化 vs 年化。
+
+    旧实现 `r.xirr > r.bh_return`：年化 12.64% 与累计 422.03% 比大小，
+    合成样本实际 3/4 跑赢，报告却印「四套口径全部跑输」。
+    """
+    import report_backtest as rb
+    ann = rb.annualized_return(4.2203, 7279)          # 7279 自然日
+    assert ann is not None and abs(ann - 0.0865) < 0.001, ann
+    assert rb.annualized_return(0.0, 252) == pytest.approx(0.0, abs=1e-12)
+    assert rb.annualized_return(None, 252) is None
+    assert rb.annualized_return(-2.0, 252) is None       # 非法累计亏损
+    src = (BASE / "report_backtest.py").read_text(encoding="utf-8")
+    assert "annualized_return(r.bh_return" in src, "结论比较必须走年化换算"
+    # 只查「真代码行」：注释里会引用旧写法作反面教材，不能把注释当违规。
+    code = [ln for ln in src.splitlines() if not ln.lstrip().startswith("#")]
+    assert not any("r.xirr > r.bh_return" in ln for ln in code), "旧的一年化/累计直接比较又回来了"
+
+
+# ---------------------------------------------------------------- 4. 路由：area 必须显式传
+def test_area_routing_is_explicit_not_guessed():
+    """39/557 个 cn 字母代码（H30184/H11052…）按代码形状会被猜成 hk。
+
+    因此 run.py 必须把清单解析出的 area 传给数据层；代码形状推断只作兜底。
+    """
+    import config
+    assert config.route_of("cn").area == "cn"
+    assert config.route_of_code("H30184").area == "hk"     # 猜错的根源
+    src = (BASE / "run.py").read_text(encoding="utf-8")
+    assert src.count("area=area") >= 4, "数据层取数调用必须带 area"
+
+
+# ---------------------------------------------------------------- 5. 缓存后端
+def test_precompute_reads_json_and_reports_parquet_without_pyarrow(tmp, monkeypatch):
+    import config
+    import precompute
+    monkeypatch.setattr(config, "CACHE_DIR", tmp / "cache")
+    d = precompute.partition_dir("cn", "000300")
+    d.mkdir(parents=True)
+    (d / "fundamental.json").write_text(json.dumps([{"cp": 1}]), encoding="utf-8")
+    assert precompute.load("cn", "000300", "fundamental") == [{"cp": 1}]
+
+    if not precompute._HAS_PARQUET:
+        (d / "fundamental.parquet").write_bytes(b"PAR1fake")
+        # 有 JSON 回落时优先读 JSON（上面已断言），删掉 JSON 后才应明确报缺 pyarrow
+        (d / "fundamental.json").unlink()
+        with pytest.raises(RuntimeError) as ei:
+            precompute.load("cn", "000300", "fundamental")
+        assert "pyarrow" in str(ei.value)
+
+
+# ---------------------------------------------------------------- 6. token 发现
+def test_token_json_candidate_is_read(tmp, monkeypatch):
+    """`~/.lixinger/token.json`（WorkBuddy 等工具写入）必须被识别。
+
+    旧候选清单漏了它：本机明明有一颗活 token，token_status() 报「未配置」，
+    新对话第一步就失败——这是「跨对话做不到」的可复现实例。
+    """
+    import config
+    import token_pool
+    p = tmp / "token.json"
+    p.write_text(json.dumps({"token": "x" * 36}), encoding="utf-8")
+    monkeypatch.delenv(config.TOKEN_ENV, raising=False)
+    monkeypatch.setattr(config, "TOKEN_FILE_CANDIDATES", ())
+    monkeypatch.setattr(config, "TOKEN_JSON_CANDIDATES", (p,))
+    monkeypatch.setattr(token_pool, "MAIN", tmp / "nope")
+    assert config.read_token() == "x" * 36
+
+
+# ---------------------------------------------------------------- 7. 安全：公开 vault 默认禁用
+def test_public_vault_disabled_by_default():
+    import gitee_vault
+    ok, msg = gitee_vault.pull_into_shadow()
+    assert not ok, "公开仓库密文恢复必须默认关闭（v78 安全修订）"
+    assert "禁用" in msg or "已禁用" in msg
+
+
+def test_boot_key_fails_closed_without_secret(tmp, monkeypatch):
+    """没有 IIA_BOOT_KEY / ~/.lixinger_boot 时必须报错，绝不回落到公开常量。"""
+    import keystore
+    monkeypatch.delenv(keystore.BOOT_ENV, raising=False)
+    monkeypatch.setattr(keystore, "BOOT_FILE", tmp / "nope")
+    with pytest.raises(RuntimeError) as ei:
+        keystore.boot_key()
+    assert "IIA_BOOT_KEY" in str(ei.value)
+
+
+# ---------------------------------------------------------------- 8. 版本单一真源
+def test_version_is_single_source():
+    ver = int((BASE / "VERSION").read_text(encoding="utf-8").strip())
+    man = json.loads((BASE / "manifest.json").read_text(encoding="utf-8"))
+    assert man["version"] == ver, "manifest.version 与 VERSION 不一致"
+    skill = (BASE / "SKILL.md").read_text(encoding="utf-8")
+    import re
+    m = re.search(r"(?m)^version:\s*(\d+)\s*$", skill)
+    assert m, "SKILL.md frontmatter 缺少 version"
+    assert int(m.group(1)) == ver, f"SKILL.md version={m.group(1)} ≠ VERSION={ver}"
+
+
+# ---------------------------------------------------------------- 9. 凭据闸门在无 git 时仍工作
+def test_secret_scan_works_without_git(tmp, monkeypatch):
+    import check_no_secret
+    monkeypatch.setattr(check_no_secret, "BASE", tmp)
+    (tmp / "leak.py").write_text(
+        'token = "12345678-1234-4123-8123-123456789012"\n', encoding="utf-8")
+    problems = check_no_secret.check()
+    assert problems, "无 git / 小目录回落到遍历后，凭据扫描必须仍能命中"
