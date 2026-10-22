@@ -347,6 +347,12 @@ def check_register():
         ok(f"注册副本 v{said} 指向本仓库")
         return
 
+    # v81：没有 git 时无法判断同源，明确提示并跳过——不抛异常、也不误报错误。
+    import shutil
+    if shutil.which("git") is None:
+        warn("本机没有 git：跳过「注册副本是否同源」校验（不影响分析与更新）")
+        return
+
     # 不是本目录：看它指向的那个目录是不是**同一个仓库的另一份克隆**
     target = _register_target(text)
     if target is None:
