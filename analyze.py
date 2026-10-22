@@ -81,6 +81,12 @@ def _ask(cands) -> str | None:
 
 
 def main() -> int:
+    # v78：入口统一 UTF-8 输出（中文 Windows / 管道 / CI 下 emoji 不再崩）。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     """先自己拦一次「多义」，能拦下就给菜单；拦不下再交给 run.main。
 
     为什么不在 run.main 里做：`run.py` 是编排层，职责是「给什么跑什么」；
