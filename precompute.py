@@ -27,9 +27,12 @@
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
+import hashlib
 import json
 import shutil
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -67,6 +70,78 @@ def _paths(area: str, code: str, kind: str) -> tuple[Path, Path, Path]:
 
 # ---------------------------------------------------------------- 写入
 
+def _meta_path(path: Path) -> Path:
+    """缓存元数据 sidecar：`<kind>.meta.json`。
+
+    v80：v78/79 删掉了提交进 git 的 8MB 缓存，但缓存本身仍「无来源、无时间、
+    无校验和」——篡改后报告照出（05-audit P1）。sidecar 记录写入时间、行数、
+    后端与文件 sha256，`--offline` 时据此披露来源并发现篡改。
+    """
+    return path.with_suffix(path.suffix + ".meta.json")
+
+
+def _write_meta(path: Path, rows: int) -> None:
+    payload = {
+        "schema": 1,
+        "saved_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "rows": int(rows),
+        "backend": "parquet" if path.suffix == ".parquet" else "json",
+        "size": path.stat().st_size,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "producer": "precompute.write_rows",
+    }
+    _meta_path(path).write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+def read_meta(area: str, code: str, kind: str) -> dict[str, Any] | None:
+    """读缓存元数据；没有（旧版写入 / 未写过）返回 None，不猜。"""
+    p = _meta_path(_paths(area, code, kind)[0])
+    if not p.is_file():
+        return None
+    try:
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        return obj if isinstance(obj, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def verify_cache(area: str, code: str, kind: str) -> tuple[bool | None, str]:
+    """校验缓存：返回 `(True/False/None, 说明)`。None = 没有可校验的东西。
+
+    · True  = 元数据齐全且文件 sha256 与写入时一致；
+    · False = 文件被改动过（或元数据与文件不匹配）→ 报告必须披露；
+    · None  = 没有缓存 / 没有 sidecar（旧版写入），如实说明，不假装通过。
+    """
+    path = _paths(area, code, kind)[0]
+    if not path.is_file():
+        return None, f"{kind} 缓存不存在"
+    meta = read_meta(area, code, kind)
+    if not meta:
+        return None, f"{kind} 缓存没有来源元数据（旧版写入，无法校验）"
+    want = meta.get("sha256")
+    got = hashlib.sha256(path.read_bytes()).hexdigest()
+    if not want or want != got:
+        return False, (f"{kind} 缓存被改动过：sha256 {got[:10]}… 与写入时 "
+                       f"{str(want)[:10]}… 不一致")
+    return True, (f"{kind} 缓存：{meta.get('saved_at', '?')} 写入，"
+                  f"{meta.get('rows', '?')} 行，后端 {meta.get('backend', '?')}")
+
+
+def cache_status(area: str, code: str) -> list[str]:
+    """给报告用的一句话缓存状态（含篡改告警）。"""
+    out: list[str] = []
+    for kind in ("fundamental", "fs"):
+        ok, msg = verify_cache(area, code, kind)
+        if ok is False:
+            out.append("⚠️ " + msg)
+        elif ok is True:
+            out.append(msg)
+        elif _paths(area, code, kind)[0].is_file():
+            out.append(msg)          # 有旧缓存但无元数据：如实说无法校验
+    return out
+
+
 def _write_rows(path: Path, rows: Sequence[dict[str, Any]]) -> int:
     """写行数据，返回写入行数。列集合取所有行的并集，缺失补 None。"""
     if not rows:
@@ -88,6 +163,7 @@ def _write_rows(path: Path, rows: Sequence[dict[str, Any]]) -> int:
         pq.write_table(table, path, compression="snappy")
     else:
         path.write_text(json.dumps(list(rows), ensure_ascii=False), encoding="utf-8")
+    _write_meta(path, len(rows))
     return len(rows)
 
 
@@ -412,3 +488,123 @@ def clear(area: str | None = None) -> None:
     target = config.CACHE_DIR / area if area else config.CACHE_DIR
     if target.is_dir():
         shutil.rmtree(target)
+
+
+# ---------------------------------------------------------------- CLI（v80）
+#
+# 为什么现在才加：`warmup_batch` / `verify_coverage` 在 v78–v79 是「函数在、
+# 全仓无调用者」的死代码（06-data P0），557 只指数没有任何一键入口。
+# 这里补上最小可用的两条命令；批量跑需要有效 token 与较长时间，默认只跑到
+# --limit 指定的数量，避免误触 4456 次调用。
+
+def _cli_expected(limit: int | None = None) -> list[tuple[str, str]]:
+    import index_universe as iu
+    uni = iu.get_universe()
+    pairs = [(it.area, it.code) for it in uni.items]
+    if limit is not None:
+        pairs = pairs[:limit]
+    return pairs
+
+
+def _cli_coverage(args: argparse.Namespace) -> int:
+    pairs = _cli_expected(args.limit)
+    kinds = ("fundamental", "fs") if args.kind == "both" else (args.kind,)
+    bad = 0
+    for kind in kinds:
+        res = verify_coverage(pairs, kind)
+        print(f"[{kind}] {res.summary()}")
+        if res.missing[:10]:
+            print("  缺（前 10）：", "、".join(res.missing[:10]))
+        if res.empty[:10]:
+            print("  空（前 10）：", "、".join(res.empty[:10]))
+        if not res.complete:
+            bad += 1
+    if args.json:
+        import json as _json
+        print(_json.dumps({"expected": len(pairs), "kinds": list(kinds),
+                           "complete": bad == 0}, ensure_ascii=False))
+    return 0 if bad == 0 else 1
+
+
+def _cli_warmup(args: argparse.Namespace) -> int:
+    import data_source as ds
+    import index_universe as iu
+    uni = iu.get_universe()
+    items = list(uni.items)[: args.limit] if args.limit else list(uni.items)
+    kinds = ("fundamental", "fs") if args.kind == "both" else (args.kind,)
+    try:
+        token = config.read_token()
+    except config.TokenMissing as e:
+        print(f"✗ {e}", file=sys.stderr)
+        return 2
+    source = ds.DataSource(token=token, use_cache=True, allow_degraded=False)
+    start = dt.date(2005, 1, 1)
+    end = dt.date.today()
+    rep = BatchReport(total=len(items) * len(kinds),
+                      started_at=dt.datetime.now().isoformat(timespec="seconds"))
+    for it in items:
+        for kind in kinds:
+            if not args.force and is_done(it.area, it.code, kind):
+                rep.done_before += 1
+                continue
+            try:
+                if kind == "fundamental":
+                    r = source.fetch_fundamental(it.code, start, end, area=it.area)
+                    rows = r.data
+                else:
+                    r = source.fetch_fs(it.code, dt.date(2000, 1, 1), end,
+                                        fs_table_type=it.fs_table_type or None,
+                                        area=it.area)
+                    rows = r.data
+            except Exception as e:  # noqa: BLE001
+                rep.failed.append((f"{it.area}/{it.code}/{kind}",
+                                   f"{type(e).__name__}: {e}"))
+                continue
+            if not r.ok:
+                rep.failed.append((f"{it.area}/{it.code}/{kind}", r.reason))
+                continue
+            res = save(it.area, it.code, kind, rows,
+                       span=(start.isoformat(), end.isoformat()))
+            if res.ok:
+                rep.newly_ok += 1
+            else:
+                rep.failed.append((f"{it.area}/{it.code}/{kind}", res.reason))
+            if rep.covered % 25 == 0:
+                print(f"  … {rep.covered}/{rep.total}（本次新增 {rep.newly_ok}，"
+                      f"失败 {len(rep.failed)}）")
+    rep.finished_at = dt.datetime.now().isoformat(timespec="seconds")
+    print("✓ 批量完成：" + rep.summary())
+    if rep.failed[:10]:
+        print("  失败（前 10）：")
+        for pair, why in rep.failed[:10]:
+            print(f"    {pair}: {why}")
+    return 0 if rep.complete else 3
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="precompute.py",
+        description="④ 预计算层：缓存批量抓取 / 557 覆盖校验（v80）")
+    sp = ap.add_subparsers(dest="cmd", required=True)
+
+    c = sp.add_parser("coverage", help="校验缓存覆盖（557 全覆盖）")
+    c.add_argument("--kind", choices=("fundamental", "fs", "both"), default="both")
+    c.add_argument("--limit", type=int, default=None, help="只查前 N 只（试跑用）")
+    c.add_argument("--json", action="store_true", help="额外输出一行机器可读汇总")
+    c.set_defaults(func=_cli_coverage)
+
+    w = sp.add_parser("warmup", help="批量抓取并落缓存（需要有效 token）")
+    w.add_argument("--kind", choices=("fundamental", "fs", "both"), default="both")
+    w.add_argument("--limit", type=int, default=3,
+                   help="只跑前 N 只（默认 3，防止误触全量 4456 次调用；0=全部）")
+    w.add_argument("--force", action="store_true", help="忽略完成标记重抓")
+    w.set_defaults(func=_cli_warmup)
+
+    args = ap.parse_args(argv)
+    if getattr(args, "limit", None) == 0:
+        args.limit = None
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
