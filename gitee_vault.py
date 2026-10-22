@@ -107,6 +107,14 @@ GITEE_CRED = pathlib.Path.home() / ".gitee_credential"
 #: 超时就当「这轮拿不到」，让后面的本地候选继续工作。
 TIMEOUT = 8.0
 
+#: ⚠️ v78：公开仓库密文恢复默认**关闭**。
+#:
+#: v67–v77 的实现把 token 密文提交进公开仓库，密钥又可由源码常量派生，
+#: 等于把 token 公开（2026-10-22 三组独立复现并实测可鉴权）。
+#: 现在只有显式设置 IIA_ALLOW_PUBLIC_VAULT=1（且密文所在仓库已改为私有）
+#: 才允许拉取；默认 fail-closed，并给出正确做法。
+PUBLIC_VAULT_ENABLED = os.environ.get("IIA_ALLOW_PUBLIC_VAULT", "").strip() == "1"
+
 
 def _token() -> tuple[str, str]:
     """返回 (gitee token, 来源说明)。没有就返回 ("", 原因)。"""
@@ -252,6 +260,12 @@ def read_switch() -> dict:
 
 
 def pull_into_shadow(force: bool = False) -> tuple[bool, str]:
+    # v78 安全修订：默认禁用公开仓库恢复（理由见 PUBLIC_VAULT_ENABLED）。
+    if not PUBLIC_VAULT_ENABLED:
+        return False, ("公开仓库密文恢复已禁用（v78 安全修订）：vault/lixinger.enc "
+                       "已从仓库移除，避免任何人凭公开源码解出 token。"
+                       "请用私有渠道分发 token，或设置 IIA_BOOT_KEY 后自行保管密文。")
+
     """从 gitee 拉回加密配置，落成 `token_pool` 能直接读的镜像。
 
     **这是唯一需要被别处调用的函数。** 设计原则：
