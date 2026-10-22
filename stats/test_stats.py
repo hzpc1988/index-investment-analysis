@@ -896,6 +896,12 @@ _TEST_NAMES = [
     "test_sync_version_is_idempotent_and_does_not_blame_the_regex",
     "test_sync_already_uploaded_still_verifies",
     "test_probe_tells_you_what_to_do_when_token_dies",
+    # v75 探活日志（subscription_probe）
+    "test_probe_records_one_entry_per_day_not_many",
+    "test_probe_never_invents_an_expiry_date",
+    "test_probe_one_bad_day_is_not_reported_as_expired",
+    "test_probe_corrupt_line_does_not_break_anything",
+    "test_running_tests_never_touches_the_real_probe_log",
     "test_probe_output_contains_action_steps_when_not_rotatable",
     "test_token_pool_all_paths_are_module_level",
     "test_token_pool_dedups_main_and_pool",
@@ -1081,12 +1087,38 @@ def test_version_anchor_preserves_bold_markers():
                 f"{fname}「{k}」回写后 `**` 数量减少——加粗标记被锚点吃掉了")
 
 
+def _shield_real_probe_log():
+    """把探活日志整体指到临时目录，覆盖整轮测试（v75）。
+
+    ## 为什么必须在 run_all 里做，而不是各测试自己隔离
+
+    实测踩到：`token_pool.mark_dead()` 和 `record_success()` 被 v75 改成**顺手记一条探活**，
+    于是 token_pool / data_source / token_probe 那些**老测试**每跑一次，
+    就往用户真实的 `~/.lixinger_probe.jsonl` 里塞一条假指纹（ZZZZZZZZ / aaaaaaaa…）。
+    连跑几轮，真实日志里全是垃圾，"上次成功是哪天"这个唯一可信的判断依据就被污染了。
+
+    单独给新测试加隔离夹具治不了这个——漏的是**别人**触发的写入。
+    所以在这里统一兜底：整轮测试期间 PROBE_LOG 永不指向真实文件。
+    """
+    import tempfile
+    import pathlib
+    try:
+        import subscription_probe as SP
+    except Exception:                                     # noqa: BLE001
+        return None
+    d = pathlib.Path(tempfile.mkdtemp(prefix="testprobe_"))
+    orig = SP.PROBE_LOG
+    SP.PROBE_LOG = d / ".lixinger_probe.jsonl"
+    return SP, orig
+
+
 def run_all(verbose: bool = True):
     """运行本模块所有测试。
 
     显式白名单而不是 globals() 扫描——扫描会把偶然以 test_ 开头的对象也抓进来，
     在 CI 里不可预期。
     """
+    shield = _shield_real_probe_log()
     passed, failed = 0, []
     for n in _TEST_NAMES:
         fn = globals().get(n)
@@ -1102,6 +1134,8 @@ def run_all(verbose: bool = True):
             failed.append((n, f"{type(e).__name__}: {e}"))
             if verbose:
                 print(f"  ✗ {n}  {type(e).__name__}: {e}")
+    if shield is not None:
+        shield[0].PROBE_LOG = shield[1]
     if verbose:
         print(f"\n通过 {passed} / 失败 {len(failed)}")
     return passed, failed
@@ -2323,18 +2357,39 @@ def test_token_pool_rotates_and_never_returns_same():
 
 
 def test_token_pool_single_token_reports_pool_too_small():
-    """池里只有一颗时，必须**明确说「池子太小」**，而不是含糊报错（v52）。
+    """唯一的 token 401 时，报错必须**指向订阅/续费**，不许再说「池子太小」（v75）。
 
-    这是本需求的真实边界：代码能换，但池里没第二颗就换不出来。
-    报错要说人话，否则用户只会看到「AllTokensDead」而不知道该干什么。
+    ⚠️ 这条测试 v52 的原始断言是「必须出现『池子太小』」，v75 把它改掉了。
+    为什么要改——不是文案不好看，是**那个诊断本身是错的**：
+
+      理杏仁官方条款（open/api/precaution）原文：
+        「如果您已经购买了理杏仁开放平台接口，您在有效期内将不限制使用您购买的API。」
+        「理杏仁开放平台独立于理杏仁用户会员。」
+
+      也就是说：失效是**订阅到期**，不是「调用次数用完」；
+      而同一账号的多颗 token **共用一份订阅**，所以「再建一颗当备胎」会一起失效。
+
+    旧断言会强制代码继续输出一个**让人白跑一趟**的建议：用户照做，建了第二颗，
+    到期那天两颗一起 401，问题一点没解决。测试锁住错误认知比没有测试更坏。
+
+    现在守的是：
+      ① 必须说清「不用再建一颗」，并给出原因（共用订阅）；
+      ② 必须指向续费入口（open/api）；
+      ③ 报错里不许出现完整 token（安全边界，与 v52 一致）。
     """
     TP, d = _isolate_token_home()
     TP.MAIN.write_text("a" * 32 + "\n", encoding="utf-8")
     try:
         TP.rotate("a" * 32)
     except TP.AllTokensDead as e:
-        assert "池子太小" in str(e), str(e)
-        assert "a" * 32 not in str(e), "报错里不许出现完整 token"
+        msg = str(e)
+        # 断言用「语义锚点」而不是逐字匹配：文案以后可以改写，
+        # 但下面三件事必须每次都说到，否则用户会被引向错误动作。
+        assert "不是" in msg and "建" in msg, f"没纠正「再建一颗」这个错方向：{msg}"
+        assert "共用一份订阅" in msg, f"没说明为什么备胎没用：{msg}"
+        assert "lixinger.com/open/api" in msg, f"没给出续费入口：{msg}"
+        assert "a" * 32 not in msg, "报错里不许出现完整 token"
+        assert "池子太小" not in msg, "「池子太小」是错误诊断，不许再出现"
     else:
         raise AssertionError("只有一颗 token 时 rotate 必须抛 AllTokensDead")
 
@@ -3051,6 +3106,133 @@ def _docs_have_uncommitted_changes(base, names) -> bool:
         return True
     return bool(r.stdout.strip())
 
+
+def _isolate_probe_log():
+    """把探活日志指到临时文件，避免测试污染用户真实的 ~/.lixinger_probe.jsonl。"""
+    import tempfile
+    import pathlib
+    import subscription_probe as SP
+
+    d = pathlib.Path(tempfile.mkdtemp(prefix="probelog_"))
+    SP.PROBE_LOG = d / ".lixinger_probe.jsonl"
+    return SP, d
+
+
+def test_probe_records_one_entry_per_day_not_many():
+    """同一天重复探活，只保留最后一条（v75）。
+
+    为什么：探活会被「每次取数成功」自动触发，一天可能几十次。
+    如果每次一条，日志一天长几十行，真正有用的「哪天开始断」就被噪音埋了。
+    """
+    SP, d = _isolate_probe_log()
+    for _ in range(10):
+        SP.record(True, "aaaaaaaa", "取数成功")
+    rows = SP.history()
+    assert len(rows) == 1, f"同一天同指纹应只留 1 条，实际 {len(rows)} 条"
+    assert rows[0]["ok"] is True
+
+
+def test_probe_never_invents_an_expiry_date():
+    """结论里**不许出现编造的到期日**（v75）。
+
+    实测：接口返回体只有 code/message/data，token 是 UUID 不是 JWT，
+    所以到期日**根本无法获得**。没有依据的倒计时比没有倒计时更坏——
+    用户会盯一个编出来的日期做决策。
+    这里守的是：advice 只允许出现「已过去多少天」这种可计算事实。
+    """
+    import datetime as dt
+    SP, d = _isolate_probe_log()
+    today = dt.date.today()
+    SP._write([
+        {"date": (today - dt.timedelta(days=4)).isoformat(), "ok": True,
+         "fp": "aaaaaaaa", "note": "", "at": ""},
+        {"date": (today - dt.timedelta(days=3)).isoformat(), "ok": False,
+         "fp": "aaaaaaaa", "note": "401", "at": ""},
+    ])
+    v = SP.verdict("aaaaaaaa")
+    assert v["status"] == "broken"
+    assert v["days_since_ok"] == 4, v
+    advice = v["advice"]
+    # 不许出现「还剩 / 剩余 / 到期日 / 将于」这类推测性措辞
+    for bad in ("还剩", "剩余", "将于", "即将到期"):
+        assert bad not in advice, f"结论里出现了推测性到期信息「{bad}」：{advice}"
+    assert "续费" in advice, f"断了却没告诉人去续费：{advice}"
+
+
+def test_probe_one_bad_day_is_not_reported_as_expired():
+    """只断一天不能报「订阅到期」（v75）。
+
+    网络抖动、服务端维护、节假日没跑，都会造成单日无成功记录。
+    一天就报警等于狼来了，真到期那天用户反而不信。
+    """
+    import datetime as dt
+    SP, d = _isolate_probe_log()
+    today = dt.date.today()
+    SP._write([
+        {"date": (today - dt.timedelta(days=1)).isoformat(), "ok": False,
+         "fp": "aaaaaaaa", "note": "401", "at": ""},
+    ])
+    v = SP.verdict("aaaaaaaa")
+    assert v["status"] == "broken", "从没成功过应判 broken"
+    SP._write([
+        {"date": (today - dt.timedelta(days=1)).isoformat(), "ok": True,
+         "fp": "aaaaaaaa", "note": "", "at": ""},
+        {"date": today.isoformat(), "ok": False,
+         "fp": "aaaaaaaa", "note": "401", "at": ""},
+    ])
+    v = SP.verdict("aaaaaaaa")
+    assert v["status"] == "stale", f"只断一天应判 stale 而不是 broken：{v}"
+    assert v["days_since_ok"] == 1, f"days_since_ok 应为 1，实际 {v['days_since_ok']}"
+    assert "续费" not in v["advice"], "断一天就把人往续费页面上赶，这是狼来了"
+
+
+def test_probe_corrupt_line_does_not_break_anything():
+    """日志里混进坏行（手改、写一半断电）不许让整个判断崩掉（v75）。
+
+    探活只是副产物，它坏了不该挡住取数主流程。
+    """
+    SP, d = _isolate_probe_log()
+    SP.PROBE_LOG.write_text('{"date":"2026-10-22","ok":true,"fp":"aaaaaaaa"}\n'
+                            'this is not json\n'
+                            '{"date":"2026-10-21","ok":false,"fp":"aaaaaaaa"}\n',
+                            encoding="utf-8")
+    rows = SP.history()
+    assert len(rows) == 2, f"坏行应被跳过，实际读到 {len(rows)} 条"
+
+
+def test_running_tests_never_touches_the_real_probe_log():
+    """跑测试不许往用户真实的 ~/.lixinger_probe.jsonl 里写东西（v75）。
+
+    ## 为什么要单独立一条
+
+    v75 把 `token_pool.mark_dead()` 改成"顺手记一条探活"，于是**老测试**（token_pool /
+    data_source / token_probe 那一堆）每跑一次就往真实日志里塞一条假指纹。
+    连跑几轮之后，"上次成功是哪天"这个唯一可信的判断依据就被垃圾填满了——
+    而它正是整个探活方案的立足点。这不是洁癖，是会**让功能本身失效**的污染。
+
+    做法：整轮 run_all 期间把 PROBE_LOG 指到临时目录（_shield_real_probe_log）。
+    这条测试验证那个兜底真的生效，而不是"我加了个函数所以应该没事"。
+    """
+    import subscription_probe as SP
+    import token_pool
+
+    real = SP.PROBE_LOG
+    # 记下真实文件的内容（可能本来就有用户的真实记录）
+    before = real.read_text(encoding="utf-8") if real.is_file() else None
+
+    shield = _shield_real_probe_log()
+    assert shield is not None, "兜底没生效：subscription_probe 都没导进来"
+    try:
+        assert SP.PROBE_LOG != real, "整轮测试期间 PROBE_LOG 指的仍是真实文件"
+        # 模拟老测试的行为：mark_dead 会顺手记一条探活
+        token_pool.mark_dead("ffffffff-0000-4000-8000-000000000001")
+        # 假写入只能落在临时文件里
+        after = real.read_text(encoding="utf-8") if real.is_file() else None
+        assert after == before, "跑测试把假指纹写进了用户真实的探活日志"
+    finally:
+        SP.PROBE_LOG = shield[1]
+
+    assert SP.PROBE_LOG == real, "测试结束后没把 PROBE_LOG 还回去"
 
 if __name__ == "__main__":
     p, f = run_all()

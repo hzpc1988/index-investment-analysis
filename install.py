@@ -356,10 +356,11 @@ def step_creds() -> None:
         lines = [x for x in pool.read_text(encoding="utf-8").splitlines()
                  if x.strip() and not x.strip().startswith("#")]
     if len(lines) >= 2:
-        say(f"  ✓ 池里 {len(lines)} 颗（「失效立即换」成立）")
+        say(f"  ✓ 池里 {len(lines)} 颗（多颗时单颗失效会自动跳过继续用）")
         return
     if lines:
-        say(f"  ⚠️ 池里只有 {len(lines)} 颗——现在能跑，但一失效就没得换")
+        say(f"  ✓ 池里 1 颗——够用。订阅期内不限次；到期是账号层面的事，"
+            f"多建一颗也会一起失效，所以不用备胎")
     elif main.is_file():
         say("  ⚠️ 只有单文件 ~/.lixinger_token，还没建池")
     else:

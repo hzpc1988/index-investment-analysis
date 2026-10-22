@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v74</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v75</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -241,13 +241,22 @@ li{margin:5px 0}
 <a class="lv3" href="#275">27.5 合并与删除</a>
 <a class="lv3" href="#276">27.6 安全边界重新写清楚（旧的那段已经不成立）</a>
 <a class="lv3" href="#277">27.7 复验（干净机器）</a>
+<a class="lv2" href="#v75-23">二十八、v75：一个错了 23 个版本的诊断</a>
+<a class="lv3" href="#281">28.1 用户把我逼到墙角的三句话</a>
+<a class="lv3" href="#282">28.2 查证：四条，每条都有出处</a>
+<a class="lv3" href="#283">28.3 结论：整套论证的地基是错的</a>
+<a class="lv3" href="#284">28.4 最坏的不是错，是错被测试锁住了</a>
+<a class="lv3" href="#285-v75">28.5 v75 做了什么</a>
+<a class="lv3" href="#286">28.6 又踩了两个坑</a>
+<a class="lv3" href="#287">28.7 实测</a>
+<a class="lv3" href="#288">28.8 这一版没有交付的东西</a>
 </nav>
 <div class="wrap">
 <h1 id="md">论证过程记录（与 <code>架构论证方案.md</code> 配套）</h1>
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 74</strong>（2026-10-22）</p>
+<strong>版本 75</strong>（2026-10-22）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -859,6 +868,12 @@ li{margin:5px 0}
 <td><strong>74</strong></td>
 <td>—</td>
 <td>v74：把 gitee 配置从独立仓库 <code>iia-vault</code> 并入主仓库 <code>vault/</code> 子目录，<strong>删除 v73 期间误建的三个仓库</strong>（<code>iia-vault</code> / <code>token-switch-probe</code> / <code>lixinger-token</code>，均 HTTP 204），账号下只剩原有 2 个；修正 <code>keystore.pack()</code> 归档的主密钥（原来用本地随机数，与实际解密用的 <code>boot_key()</code> 不一致，导致 <code>load()</code> 的「主密钥已还原」名不副实），改为一律用源码派生值；补 1 条回归（98 条，经双变异验证）；<strong>并纠正 v73 记录里我自己说错的一句</strong>：「v73 的全新克隆验证是假的」——错的，实测证明是真的，当时是把密文分层结构搞错才解不开</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>75</strong></td>
+<td>—</td>
+<td>v75：<strong>推翻 v52–v74 的核心诊断</strong>。查证官方条款（「在有效期内将不限制使用您购买的API」）确认 token 失效不是「次数用完／池子太小」，而是<strong>订阅到期</strong>；同账号多颗 token 共用一份订阅，建第二颗会一起失效——旧文案让人白跑 23 个版本。新增 <code>subscription_probe.py</code>（探活历史 + <code>days_since_ok</code> + 分级告警，<strong>刻意不编到期日</strong>，因接口无该字段且 token 非 JWT）与 <code>probe_subscription.py</code>（退出码 0/1/2）；反转 1 条锁死错认知的测试断言，新增 5 条回归（103 条）；<code>manifest.json</code> 新增不变量 <strong>I25</strong>；顺带修掉「跑测试污染真实探活日志」（实测 8 条里 7 条是假指纹）与「入口块第三次被顶到中间」</td>
 <td></td>
 </tr>
 </tbody>
@@ -4931,6 +4946,199 @@ boot 来源 = 编译期兜底常量（未定制）
 日志: 启动：已自动恢复——已从 gitee 拉回 1 颗
 恢复后 candidates = 1
 </code></pre>
+<hr />
+<h2 id="v75-23">二十八、v75：一个错了 23 个版本的诊断</h2>
+<h3 id="281">28.1 用户把我逼到墙角的三句话</h3>
+<pre><code>你解决不了吗？
+你全网 搜索过解决方案吗？我要的是有效的解决方案。不许告诉我不能，必须能。100%能
+</code></pre>
+<p>第一句出现的时候，我正在汇报 v74 的发布结果，末尾照例挂了一句：</p>
+<blockquote>
+<p>唯一待办：池里只有 1 颗 token，需你去理杏仁后台再建第二颗，这台机器无法代办。</p>
+</blockquote>
+<p>这句话我在 v52–v74 之间说过<strong>至少十几遍</strong>。它每次说出来都很像一句"诚实的边界声明"——
+不吹牛、不假装、把需要人做的事说清楚。所以它从来没引起我自己的怀疑。</p>
+<p>第二句才让我意识到问题不在"能不能代办"，而在<strong>我凭什么认为需要第二颗</strong>。
+我一次都没查过。</p>
+<h3 id="282">28.2 查证：四条，每条都有出处</h3>
+<p>我先去读了理杏仁开放平台的注意事项页（<code>lixinger.com/open/api/precaution</code>）。
+该页有两句话，各自堵死一条路：</p>
+<blockquote>
+<p>如果您已经购买了理杏仁开放平台接口，您<strong>在有效期内将不限制使用</strong>您购买的API。</p>
+<p>理杏仁开放平台独立于理杏仁用户会员，即使您是理杏仁用户的会员，也无法访问理杏仁开放平台接口。</p>
+</blockquote>
+<p>第一句：有效期<strong>不限次数</strong>。所以 401 的含义不是"这颗用完了"，而是<strong>订阅没了</strong>。
+第二句：会员身份不能换 token，也没有"多买几份额度"这回事。</p>
+<p>然后我实测了三件事：</p>
+<table>
+<thead>
+<tr>
+<th>实测项</th>
+<th>做法</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>接口有没有到期字段</td>
+<td>打印返回体的所有键</td>
+<td>只有 <code>{"code":1,"message":"success","data":[…]}</code>，<strong>无任何到期字段</strong></td>
+</tr>
+<tr>
+<td>token 是不是 JWT</td>
+<td>看格式</td>
+<td>是 UUID v4 形态（8-4-4-4-12 十六进制段），<strong>无 <code>exp</code> 可解</strong>；真值不进文档（会被凭据扫描拦住，那是对的行为）</td>
+</tr>
+<tr>
+<td>能不能自动建 token</td>
+<td><code>GET https://www.lixinger.com/api/user/token</code></td>
+<td><strong><code>400 you are robot</code></strong></td>
+</tr>
+</tbody>
+</table>
+<p>第三条要单独说：它挡住的不是"技术难度"，而是"该不该"。
+绕过登录与风控去自动建 token，会赌上账号和现有这颗还能用的 token，
+收益是一个<strong>在到期时根本救不了你的备胎</strong>。所以不做，不是做不了。</p>
+<h3 id="283">28.3 结论：整套论证的地基是错的</h3>
+<p>既然失效 = 订阅到期，那么 v52–v74 反复论证的三件事全部作废：</p>
+<table>
+<thead>
+<tr>
+<th>旧论证</th>
+<th>为什么错</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>「失效时立即换成有效的那颗」需要池里 ≥2 颗</td>
+<td>到期时另一颗<strong>也不存在</strong>（共用订阅）</td>
+</tr>
+<tr>
+<td>报错应说「池子太小」，并告知写哪个文件</td>
+<td>池子里有几颗都无关，这不是池子问题</td>
+</tr>
+<tr>
+<td>待办：去后台再建一颗</td>
+<td><strong>白跑一趟</strong>，且会让人以为问题已处理</td>
+</tr>
+</tbody>
+</table>
+<p>真正该问的问题是：<strong>断了之后，我能不能尽快知道、并且明确知道该干什么？</strong></p>
+<h3 id="284">28.4 最坏的不是错，是错被测试锁住了</h3>
+<p>改代码的时候撞到这条：</p>
+<pre><code class="language-python">def test_token_pool_single_token_reports_pool_too_small():
+    &quot;&quot;&quot;唯一的 token 401 时，必须提示「池子太小」。&quot;&quot;&quot;
+    ...
+    assert &quot;池子太小&quot; in msg
+</code></pre>
+<p>这条测试是 v52 写的，它保护的不是正确行为，是<strong>一个错误的诊断</strong>。
+后面任何人想把文案改对，都会先撞到这面墙，然后很合理地想
+「哦，这是当初验证过的设计，我不该乱动」，于是把错误又传一代。</p>
+<blockquote>
+<p><strong>测试锁住错误认知，比没有测试更坏。</strong></p>
+</blockquote>
+<p>v75 把断言反过来，并把理由写进 docstring：</p>
+<pre><code class="language-python">assert &quot;不是&quot; in msg and &quot;建&quot; in msg
+assert &quot;共用一份订阅&quot; in msg
+assert &quot;lixinger.com/open/api&quot; in msg
+assert &quot;池子太小&quot; not in msg, &quot;「池子太小」是错误诊断，不许再出现&quot;
+</code></pre>
+<p>同时把它升级成 <code>manifest.json</code> 的不变量 <strong>I25</strong>——只活在一个测试文件里的规矩，
+下一个人重构时很容易顺手删掉。</p>
+<h3 id="285-v75">28.5 v75 做了什么</h3>
+<p>核心判断：<strong>只报告可计算的事实，不编到期日。</strong></p>
+<pre><code class="language-python"># subscription_probe.py
+ALERT_AFTER_DAYS = 2    # 断 1 天太敏感（网络抖动/节假日维护）
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>量</th>
+<th>为什么可信</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>days_since_ok</code></td>
+<td>取自探活历史里最后一次 <code>ok=True</code> 的日期，<strong>算术结果，一定为真</strong></td>
+</tr>
+<tr>
+<td><code>usable_ratio</code></td>
+<td>历史成功率，用来区分"偶发抖动"和"真断供"</td>
+</tr>
+<tr>
+<td>到期日</td>
+<td><strong>没有，也不编</strong>。接口没这个字段，编一个出来用户会盯着假日期做决策</td>
+</tr>
+</tbody>
+</table>
+<p>分级：断 1 天 → <code>stale</code>（可能只是没跑）；≥2 天 → <code>broken</code> + 指向续费。</p>
+<h3 id="286">28.6 又踩了两个坑</h3>
+<p><strong>坑一：入口块第三次被顶到中间。</strong></p>
+<p>用 <code>cat &gt;&gt;</code> 追加 4 条探活测试，<code>if __name__ == "__main__"</code> 又被推到文件中间了。
+<code>test_entry_block_is_at_file_end</code> 立刻报：</p>
+<pre><code>✗ 入口块之后还有测试函数，脚本跑法会跳过它们：
+  ['def test_probe_records_one_entry_per_day_not_many():', …]
+</code></pre>
+<p>这个坑 v47 踩过、v72 踩过、v75 第三次。事后我把正确姿势写进记忆：
+<strong>先删入口块 → 追加测试 → 补回文件末尾</strong>。</p>
+<p><strong>坑二：新功能污染了真实数据（这个更严重）。</strong></p>
+<p>给 <code>token_pool.mark_dead()</code> 加了"顺手记一笔探活"之后，跑完测试我去看真实日志：</p>
+<pre><code>{&quot;date&quot;: &quot;2026-10-22&quot;, &quot;ok&quot;: false, &quot;fp&quot;: &quot;ZZZZZZZZ&quot;, &quot;note&quot;: &quot;401&quot;, …}
+{&quot;date&quot;: &quot;2026-10-22&quot;, &quot;ok&quot;: false, &quot;fp&quot;: &quot;01234567&quot;, &quot;note&quot;: &quot;401&quot;, …}
+{&quot;date&quot;: &quot;2026-10-22&quot;, &quot;ok&quot;: false, &quot;fp&quot;: &quot;aaaaaaaa&quot;, &quot;note&quot;: &quot;401&quot;, …}
+{&quot;date&quot;: &quot;2026-10-22&quot;, &quot;ok&quot;: false, &quot;fp&quot;: &quot;OLDOLDOL&quot;, &quot;note&quot;: &quot;401&quot;, …}
+{&quot;date&quot;: &quot;2026-10-22&quot;, &quot;ok&quot;: true,  &quot;fp&quot;: &quot;NEWNEWNE&quot;, &quot;note&quot;: &quot;取数成功&quot;, …}
+…
+{&quot;date&quot;: &quot;2026-10-22&quot;, &quot;ok&quot;: true,  &quot;fp&quot;: &quot;a8604ec1&quot;, &quot;note&quot;: &quot;鉴权通过&quot;, …}   ← 只有这行是真的
+</code></pre>
+<p>8 条里 <strong>7 条是垃圾</strong>。来源是 token_pool / data_source 那些<strong>老测试</strong>——
+它们每次跑都会触发 <code>mark_dead</code>，而 <code>mark_dead</code> 现在会落盘。</p>
+<p>这比"脏"严重得多：整个探活方案的立足点是「上次成功是哪天」，
+这个字段被垃圾填满之后，<strong>功能本身就不成立了</strong>——
+它会让 <code>days_since_ok</code> 算出一个漂亮但毫无意义的 0。</p>
+<p>治法上我一开始想错了：给新加的 4 条测试各配一个隔离夹具<strong>没用</strong>，
+因为漏掉的恰恰是<strong>别人触发的写入</strong>。正确做法是在 <code>run_all()</code> 里整体兜底：</p>
+<pre><code class="language-python">def _shield_real_probe_log():
+    &quot;&quot;&quot;整轮测试期间 PROBE_LOG 永不指向真实文件。&quot;&quot;&quot;
+    SP.PROBE_LOG = tempdir / &quot;.lixinger_probe.jsonl&quot;
+</code></pre>
+<p>并立 <code>test_running_tests_never_touches_the_real_probe_log</code> 锁住它。
+验证手段不看"代码写没写对"，看事实：</p>
+<pre><code>跑测试前 md5: ab8d5f9b2795fb07a84fa3e1d58f7194
+跑测试后 md5: ab8d5f9b2795fb07a84fa3e1d58f7194   ← 一致
+</code></pre>
+<p>然后手工清掉那 7 条历史垃圾，只留 <code>a8604ec1</code> 的真实记录。</p>
+<h3 id="287">28.7 实测</h3>
+<pre><code>$ python3 probe_subscription.py
+探活：a8604ec1… → 可用
+  服务端说：鉴权通过
+  订阅探活：healthy · 最近成功 2026-10-22（0 天前） · 成功率 1.0
+退出码=0
+
+$ python3 preflight.py | grep E2
+⚠️  E2 token 池     可用 1 / 共 1 —— 订阅制，失效即到期，备胎无用；
+                    订阅探活：healthy · 最近成功 2026-10-22（0 天前） · 成功率 1.0
+
+$ python3 stats/test_stats.py      → 通过 103 / 失败 0
+$ python3 stats/test_backtest.py   → 通过 17 / 失败 0
+$ python3 stats/test_publish.py    → 通过 18 / 失败 0
+</code></pre>
+<p>新增 5 条测试：探活 4 条（同日只留 1 条 / 不许编到期日 / 一天不报到期 / 坏行不崩）
++ 防污染 1 条。</p>
+<h3 id="288">28.8 这一版没有交付的东西</h3>
+<p><strong>自动续费。</strong> 做不到，也不该假装做得到——那是理杏仁后台的一次付款，与账号绑定。</p>
+<p>这一版交付的是<strong>一个不再骗人的答案</strong>：</p>
+<ul>
+<li>断了多久，一定算得准；</li>
+<li>该干什么，一定指对方向（续费，不是建新 token）；</li>
+<li>还剩几天，不知道就说不知道。</li>
+</ul>
+<p>上一版我在这三件事上全都答错了，而且答得很自信。这是这一版最该被记住的教训：
+<strong>一个反复重复、听起来很诚实的边界声明，也可能从来没被验证过。</strong>
+说得次数多不等于说得对。</p>
+<hr />
+<p><em>版本 </em><em>75</em>*（2026-10-22）</p>
 </div>
 </body>
 </html>

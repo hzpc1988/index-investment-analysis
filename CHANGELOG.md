@@ -1,5 +1,56 @@
 ## v69（2026-10-21）
 
+## v75 · 2026-10-22
+
+v75：推翻 token 失效的错误诊断（订阅到期而非池子太小），新增探活历史与分级告警
+
+改动文件：
+- `CHANGELOG.md`
+- `VERSION`
+- `cache/cn/000300/fundamental.parquet`
+- `cache/cn/000300/index.parquet`
+- `cache/fs/cn/000300.json`
+- `cache/fundamental/cn/000300.json`
+- `cache/index/cn/000300.json`
+- `install.py`
+- `manifest.json`
+- `preflight.py`
+- `probe_subscription.py`
+- `stats/test_stats.py`
+- `subscription_probe.py`
+- `token_pool.py`
+- `token_pool_cli.py`
+- `token_probe.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
+## v75 · 2026-10-22
+
+v75：推翻 token 失效的错误诊断（订阅到期而非池子太小），新增探活历史与分级告警
+
+改动文件：
+- `VERSION`
+- `cache/cn/000300/fundamental.parquet`
+- `cache/cn/000300/index.parquet`
+- `cache/fs/cn/000300.json`
+- `cache/fundamental/cn/000300.json`
+- `cache/index/cn/000300.json`
+- `install.py`
+- `manifest.json`
+- `preflight.py`
+- `probe_subscription.py`
+- `stats/test_stats.py`
+- `subscription_probe.py`
+- `token_pool.py`
+- `token_pool_cli.py`
+- `token_probe.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v74 · 2026-10-22
 
 （未填写说明）

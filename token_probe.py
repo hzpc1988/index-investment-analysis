@@ -120,9 +120,19 @@ def describe(res: dict) -> list[str]:
         mark = "✓" if r["ok"] else "✗"
         extra = "（已复活）" if r["revived"] else ""
         lines.append(f"  {mark} {r['fp']}…  {r['msg']}{extra}")
-    lines.append(
-        f"可用 {res['alive']} / 共 {res['total']}；"
-        f"「失效立即换」{'成立' if res['can_rotate'] else '不成立（可用 < 2）'}")
+    # v75：这句话以前是「可用 1 / 共 1；失效立即换 不成立」——
+    #   读起来像「系统有缺陷」，其实**根本不需要换**：订阅期内不限次，
+    #   到期是账号层面的事，多建一颗也会一起失效。
+    #   所以现在不再用「成不成立」这种措辞，改成陈述事实 + 该盯什么。
+    if res["alive"] == 0:
+        lines.append(f"可用 0 / 共 {res['total']}；现在跑不了真实数据")
+    elif res["total"] > res["alive"]:
+        lines.append(
+            f"可用 {res['alive']} / 共 {res['total']}；"
+            f"另有 {res['total'] - res['alive']} 颗已失效（401 时会自动跳过）")
+    else:
+        lines.append(f"可用 {res['alive']} / 共 {res['total']}；"
+                     f"多颗 token 共用同一份订阅，失效是账号层面的事，不用备胎")
     if not res["can_rotate"]:
         # v53：这里以前只写「再建一颗」。用户明确要求——
         # **失效时要把「怎么做」说清**，而不是丢一个结论让人自己琢磨。
@@ -155,11 +165,34 @@ def action_steps(res: dict, reason: str) -> list[str]:
     pool = token_pool.POOL
     main = token_pool.MAIN
     head = {
-        "only_one": "还能跑（有 1 颗可用），但它一失效就没有备用的了。",
+        "only_one": "还能跑（有 1 颗可用）。**不需要再建第二颗**——同一账号的 token "
+                    "共用一份订阅，建了会一起失效。要做的是「盯住它什么时候到期」。",
         "none_alive": "⚠️ 现在一颗可用的都没有，真实取数跑不了"
                       "（仍可用 --offline / --synthetic 出报告，但数据停在缓存截止日）。",
         "empty": "⚠️ 还没有配置任何 token。",
     }[reason]
+
+    # v75：`only_one` 的步骤整体换了方向。
+    #   旧文案让人「再建一个 token」——而理杏仁官方条款是「购买后在有效期内不限次使用」，
+    #   同一账号的 token 共用一份订阅，**备胎会一起失效**。按旧文案做是白跑一趟。
+    #   现在给的是「怎么确认它还好、到期了去哪续」。
+    if reason == "only_one":
+        return [
+            "",
+            f"— {head}",
+            "",
+            "  ① 确认它现在是好的（会真的发一次请求）：",
+            f"     python3 {os.path.join(BASE, 'probe_subscription.py')}",
+            f"     也可直接看池子：python3 {os.path.join(BASE, 'token_probe.py')}",
+            "",
+            "  ② 万一哪天报 401，按这个顺序处理（别急着重贴 token）：",
+            "     a. 先看订阅到期没：https://www.lixinger.com/open/api",
+            "     b. 到期了就续费，续完 token **不用换**，直接能跑",
+            "     c. 只有确认是 token 被重置，才需要重新复制一次：",
+            f"        echo '<新 token>' > {pool} && chmod 600 {pool}",
+            "",
+            "  ③ 订阅期内不限调用次数，不用为「用超了」担心。",
+        ]
 
     steps = [
         "",

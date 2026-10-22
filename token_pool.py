@@ -88,6 +88,13 @@ def dead_set() -> set[str]:
 
 def mark_dead(tok: str) -> None:
     fp = fingerprint(tok)
+    # v75：记一条探活失败。即便这颗之前已在名单里也照记——
+    #   「连续失败天数」靠的就是每次都落一条，早退就会断档。
+    try:
+        import subscription_probe
+        subscription_probe.record(False, fp, "401")
+    except Exception:                                        # noqa: BLE001
+        pass
     already = dead_set()
     if fp in already:
         return
@@ -207,25 +214,37 @@ def rotate(current: str) -> str:
     if not c:
         raise AllTokensDead(
             "token 池是空的 —— 既没有本地 token，也没有网盘镜像。\n"
-            f"  1. 把主 token 写进 {MAIN}\n"
-            f"  2. 去理杏仁后台再建一个，追加到 {POOL}（一行一个）\n"
-            "  3. 或者跑一次 `python3 keystore.py --save` 把现有的存进网盘，换机器就不用再粘"
+            f"  1. 把 token 写进 {POOL}（一行一个）\n"
+            "  2. 或者跑一次 `python3 keystore.py --save` 把现有的存进网盘，换机器就不用再粘\n"
+            "  取 token：https://www.lixinger.com/open/api"
         )
     dead = dead_set()
     fresh = [t for t in c if t != current and fingerprint(t) not in dead]
     for t in fresh:
         return t
-    # 区分两种「换不了」：池太小 vs 全死了。给的话不一样，因为要做的事不一样。
+    # 区分两种「换不了」：别的颗全死了 vs 本来就只有一颗。要做的事完全不同。
     others = [t for t in c if t != current]
     if others:
         raise AllTokensDead(
             f"除当前这颗外还有 {len(others)} 颗，但都已在失效名单里"
             f"（{', '.join(fingerprint(t) + '…' for t in others)}）。\n"
-            f"这不是代码问题：请去理杏仁后台新建，追加到 {POOL}"
+            f"  多颗同时失效，通常不是某颗烂了，而是**同一份订阅到期**——"
+            f"去 https://www.lixinger.com/open/api 看订阅状态。\n"
+            f"  若确认是单颗被重置，再单独换那一颗（池文件 {POOL}）。"
         )
+    # v75：只有一颗时的旧文案说「池子太小，请再建一个」——**方向错了**。
+    #   理杏仁官方条款（open/api/precaution）：购买后在有效期内**不限次**使用；
+    #   开放平台订阅独立于普通会员。所以失效原因不是「次数用完」，而是**订阅到期**。
+    #   而同一账号的多颗 token 共用一份订阅，**再建一颗会一起失效**。
+    #   按旧文案去做，用户会白建一个，然后发现还是不行。
     raise AllTokensDead(
-        f"池里只有 1 个 token（{fingerprint(current)}…），它失效后没有可换的。\n"
-        f"这不是代码问题，是**池子太小**：请再建一个写入 {POOL}"
+        f"唯一的 token（{fingerprint(current)}…）返回了 401。\n"
+        f"  这**不是**要你再建一颗——同一账号的 token 共用一份订阅，建了会一起失效。\n"
+        f"  按可能性排序：\n"
+        f"  ① 订阅到期了：去 https://www.lixinger.com/open/api 续费\n"
+        f"  ② token 被重置过：在那个页面上重新复制一次，覆盖 {POOL}\n"
+        f"  ③ 网络/服务端抖动：跑 `python3 probe_subscription.py` 确认一次再说\n"
+        f"  （本机探活历史：见 ~/.lixinger_probe.jsonl）"
     )
 
 
@@ -265,6 +284,14 @@ def record_success(tok: str) -> None:
     try:
         os.chmod(p, 0o600)
     except OSError:
+        pass
+
+    # v75：顺手记一条探活成功。这样「订阅哪天开始断了」不用额外跑脚本，
+    #   正常使用过程中就自动积累了证据。失败不能影响主流程（记录是副产物）。
+    try:
+        import subscription_probe
+        subscription_probe.record(True, fp, "取数成功")
+    except Exception:                                        # noqa: BLE001
         pass
 
 

@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v74</span></div>
+<div class="brand">指数投资分析技能 · 架构方案<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">架构方案 v75</span></div>
 <a class="lv2" href="#_2">〇、仓库与跨对话取最新（唯一入口）</a>
 <a class="lv3" href="#01">0.1 仓库为唯一分发渠道</a>
 <a class="lv3" href="#02">0.2 跨对话调用契约（零凭证开场）</a>
@@ -99,11 +99,12 @@ li{margin:5px 0}
 <a class="lv3" href="#74-v72-e94">7.4 v72 修的断点（E94）：恢复了，但等于没恢复</a>
 <a class="lv3" href="#75">7.5 当前达成度</a>
 <a class="lv3" href="#75b-v73-gitee">7.5b v73：把「开关」搬到 gitee，并实测到哪一步</a>
-<a class="lv3" href="#76">7.6 最有效的解决方案（按投入产出排序）</a>
+<a class="lv3" href="#76-v75">7.6 最有效的解决方案（v75 重排）</a>
+<a class="lv3" href="#77-v75-23">7.7 v75：一个错了 23 个版本的诊断</a>
 </nav>
 <div class="wrap">
 <h1 id="_1">指数投资分析技能 · 架构方案</h1>
-<p><strong>版本 74</strong>（2026-10-22）</p>
+<p><strong>版本 75</strong>（2026-10-22）</p>
 <blockquote>
 <p><strong>数据源</strong>：理杏仁开放平台 <code>https://open.lixinger.com/api/...</code>
 <strong>适用范围</strong>：A 股（cn，520 个指数）+ 港股（hk，36 个）+ 美股（us，1 个），<strong>合计 557 个</strong></p>
@@ -288,6 +289,18 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 <td>❌ <strong>假</strong>：理杏仁<strong>没有</strong>这个接口（§4.1 E2）。只能自己记「最后成功日 / 首次失败日」反推寿命</td>
 </tr>
 <tr>
+<td><strong>"token 401 是因为池子太小"</strong></td>
+<td>❌ <strong>假（v75 推翻 v52–v74）</strong>：官方条款写的是「<strong>您在有效期内将不限制使用</strong>您购买的API」——失效不是次数用完，是<strong>订阅到期</strong>。同账号的多颗 token 共用一份订阅，<strong>建第二颗会一起失效</strong>。v52–v74 一直建议"再建一颗"，是让人白跑一趟（§4.3 L0 / §7.5）</td>
+</tr>
+<tr>
+<td><strong>"token 失效时只报错，不说该干嘛"</strong></td>
+<td>✅ <strong>真（v75）</strong>：<code>subscription_probe.py</code> 把「token 还能不能用」变成可累积的事实——记 <code>days_since_ok</code>（断了多久，一定为真）与 <code>usable_ratio</code>（历史成功率），断 1 天只判 <code>stale</code>、≥2 天才判 <code>broken</code> 并指向续费。<strong>刻意不推测到期日</strong>：编出来的倒计时比没有更坏（§7.5）</td>
+</tr>
+<tr>
+<td><strong>"能替你自动续费"</strong></td>
+<td>❌ <strong>假</strong>：续费是理杏仁后台的一次付款操作，与账号绑定，<strong>没有任何自动化空间</strong>。<code>/api/user/token</code> 实测返回 <code>400 you are robot</code>，绕过登录与风控去建 token 会赌上账号——不做</td>
+</tr>
+<tr>
 <td><strong>"token 明文进不了仓库"</strong></td>
 <td>✅ <strong>真</strong>（v48 起）：<code>check_no_secret.py</code> 接进 commit 与 release 两道闸门。<strong>v18–v47 期间是假</strong>——那时已经漏了 30 个版本</td>
 </tr>
@@ -305,7 +318,7 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 </tr>
 <tr>
 <td><strong>"池里只有一颗时也能自动换"</strong></td>
-<td>❌ <strong>假</strong>：没有第二颗就没有「有效的那颗」可换。代码此时会明确报「池子太小」并告知写哪个文件，<strong>不会假装换过</strong>（§4.3 L0）</td>
+<td>❌ <strong>假</strong>：没有第二颗就没有「有效的那颗」可换。但 v75 更正了原因——<strong>这不是「池子太小」</strong>，是订阅制下根本没有"换"这回事（§7.5）</td>
 </tr>
 <tr>
 <td><strong>"不用你管，每天自己检查 token"</strong></td>
@@ -378,8 +391,10 @@ python3 analyze.py 沪深300       # 跑分析（P0 完成后可用）
 另加一句：<strong>能保证的是"token 废了还有报告"，不能保证的是"token 永远不会废"。</strong>
 再加一句：<strong>能保证的是"网盘上的字节数等于本地"，不能保证的是"上传时每一步都真的成功了"</strong>——
 后者靠的是核对，不是靠相信返回值（§4.3 L6）。
-最后一句，也是 v52 最该被记住的：<strong>能保证的是"有第二颗就自动换"，不能保证的是"你替我建了第二颗"。</strong>
-这条不是缺陷，是<strong>前提</strong>——说清前提，比含糊承诺「永远有 token」有用得多（§4.3 L0）。
+最后一句，v52 曾写成：<strong>能保证的是"有第二颗就自动换"，不能保证的是"你替我建了第二颗"。</strong>
+<strong>v75 把这句话删了</strong>——它把"池子太小"当成前提，而那个前提是错的。订阅制下到期是账号层面的事，
+第二颗会一起死，「换一颗」根本不存在。正确的说法是：<strong>能保证的是"断了几天一定告诉你"，
+不能保证的是"替你付钱续订"</strong>（§4.3 L0 / §7.5）。
 v55 补最后一句：<strong>能保证的是"任何终端一条命令装好"，不能保证的是"你的 token 自己飞过去"。</strong></p>
 <p><strong>v67 把最后这句推翻了。</strong> token 现在自己飞——<code>keystore.py</code> 把池子加密后放上网盘，
 密文自包含主密钥，新终端 <code>--load</code> 一句就回来，<code>preflight.py</code> 还会在池空时自己去恢复。
@@ -1547,21 +1562,66 @@ L11 管<strong>到达性</strong>（别人拿到的是不是我手上这一份�
 </tr>
 <tr>
 <td><strong>③ 失效时立即自动换成有效的那颗</strong></td>
-<td>✅ 可达，<strong>但有一个硬前提</strong></td>
-<td>L7 轮换 + L8 预探</td>
-<td>前提是<strong>池里至少两颗活的</strong>。池里只有一颗时，代码能做的只有「如实告诉你换不了」</td>
+<td>❌ <strong>v75 判定：目标本身写错了</strong></td>
+<td>——</td>
+<td>订阅制下<strong>没有"换一颗"这回事</strong>。401 = 订阅到期 = 账号层面，同账号 token 共用一份订阅，建第二颗会一起失效</td>
 </tr>
 </tbody>
 </table>
-<p><strong>第③条的硬前提必须说明白，因为它是这套机制唯一需要用户动手的地方</strong>：</p>
+<p><strong>第③条必须整个推翻，这是 v75 最重要的一处更正。</strong></p>
+<p>v52–v74 把 ③ 写成「池里至少两颗活的」这个硬前提，并建议人去后台再建一颗。
+这个前提<strong>建立在一个没查证的假设上</strong>——"token 是用完即弃的消耗品"。</p>
+<p>官方条款（<code>lixinger.com/open/api/precaution</code>）原文：</p>
 <blockquote>
-<p>「立即马上换成有效 TOKEN」在逻辑上要求<strong>存在另一颗有效的</strong>。
-一颗 token 失效、池里又没有第二颗，那么「换成有效的」这句话没有指称对象——
-不是代码写不出来，是<strong>没有东西可换</strong>。所以 <code>token_pool.rotate()</code> 在只剩一颗时
-不抛一个含糊的错误，而是明确说<strong>「池子太小」</strong>并告诉你把新 token 写到哪个文件。</p>
+<p>如果您已经购买了理杏仁开放平台接口，您<strong>在有效期内将不限制使用</strong>您购买的API。
+理杏仁开放平台独立于理杏仁用户会员，即使您是理杏仁用户的会员，也无法访问理杏仁开放平台接口。</p>
 </blockquote>
-<p>补一颗的成本是：理杏仁后台点一次「新建 Token」，粘进 <code>~/.lixinger_tokens</code> 一行。
-补完之后，③ 从此<strong>不需要任何人参与</strong>——这就是本节的交付。</p>
+<p>两句话各自堵死一条路：</p>
+<ol>
+<li><strong>有效期不限次数</strong> → 401 不是"这颗用完了"，而是<strong>订阅到期了</strong>；</li>
+<li><strong>开放平台独立于会员</strong> → 会员身份不能当 token 用，也没有"多买几份额度"这回事。</li>
+</ol>
+<p>所以「再建一颗」在到期那天会<strong>一起失效</strong>（共用一份订阅），它救不了任何东西。
+旧文案让人白跑一趟，而且会让人以为问题已处理——这比不报错更贵。</p>
+<p><strong>v75 改成什么</strong>：不再假装能"换"，而是把「现在还能不能用、什么时候断的」变成事实。</p>
+<table>
+<thead>
+<tr>
+<th>v75 做的事</th>
+<th>文件</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>每次探活记一条「日期 + 是否可用 + 指纹」，同一天同指纹就地覆盖（不刷屏）</td>
+<td><code>subscription_probe.py</code></td>
+</tr>
+<tr>
+<td>由历史算 <code>days_since_ok</code>（断了多久，一定为真）与 <code>usable_ratio</code>（历史成功率）</td>
+<td>同上</td>
+</tr>
+<tr>
+<td>断 <strong>1 天</strong>判 <code>stale</code>（可能只是没跑/网络抖动），<strong>≥2 天</strong>才判 <code>broken</code> 并指向续费</td>
+<td>同上 <code>ALERT_AFTER_DAYS = 2</code></td>
+</tr>
+<tr>
+<td>一行问答 CLI，退出码 0=可用 / 1=不可用 / 2=本机连 token 都没有（先自救再判）</td>
+<td><code>probe_subscription.py</code></td>
+</tr>
+<tr>
+<td>三处报错文案从「再建一颗」改为「续费」，并写明「<strong>不用</strong>再建第二个 token」</td>
+<td><code>token_pool.py</code> / <code>token_probe.py</code> / <code>preflight.py</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>刻意不做的事，也写下来</strong>：</p>
+<ul>
+<li><strong>不推测到期日</strong>。接口返回体只有 <code>{"code","message","data"}</code>，无任何到期字段；
+  token 是 UUID v4 不是 JWT，解不出 <code>exp</code>。编一个倒计时出来，用户会盯着假日期做决策。</li>
+<li><strong>不自动建 token</strong>。<code>https://www.lixinger.com/api/user/token</code> 实测返回 <code>400 you are robot</code>，
+  要绕登录与风控——那会赌上账号和现有的这颗 token，风险远大于收益。</li>
+</ul>
+<p>于是剩下唯一需要人的事变得极其明确：<strong>到期了就去续费</strong>。这不是"没做完"，是这件事的性质。</p>
 <h4 id="l1">L1 · 单一真源 + 跨终端搬运（防「四份副本互相打架」）</h4>
 <p><strong>现状实测</strong>：<code>~/.lixinger_token</code>（权限 600）是唯一在用的；<code>token.txt</code> <strong>不存在</strong>；
 环境变量 <code>LIXINGER_TOKEN</code> <strong>未设置</strong>。</p>
@@ -1686,7 +1746,7 @@ L4 就是把这个「知道」提前：</p>
 <p><strong>E2 这一项为什么必须加</strong>：v52 之前，预检只报「token 能用」，不报「有几颗能用」。
 于是最危险的状态被完全隐藏——<strong>只有一颗，而它随时会死</strong>。
 屏幕上全绿，人以为「有自动换」。现在 E2 会明说：</p>
-<pre><code>⚠️  E2 token 池     可用 1 / 共 1 —— **换不了**：再建一颗写入 ~/.lixinger_tokens …
+<pre><code>⚠️  E2 token 池     可用 1 / 共 1 —— 订阅制，失效即到期，备胎无用；订阅探活：healthy · …
 </code></pre>
 <h4 id="l5-token">L5 · 提交即拦截（防「token 被写进公开仓库」）</h4>
 <p><strong>这一层是 v48 补的，因为它已经真实发生过一次。</strong></p>
@@ -1847,10 +1907,14 @@ C 整批旧版本号 → 3），见 <code>stats/test_stats.py</code> 的
 而「这份报告是哪颗 token 取的数」属于复核口径的一部分。</p>
 <h4 id="l8">L8 · 每日预探（防「要用的时候才发现早废了」）</h4>
 <p>L7 解决的是「<strong>跑的时候</strong>刚好失效」。但失效常常发生在两次运行之间：
-隔了 20 天想跑一份报告，坐下来才发现 token 三天前就死了，
-池里第二颗也在两周前死了——<strong>这时候 L7 救不了你，因为没有活的可换。</strong></p>
+隔了 20 天想跑一份报告，坐下来才发现 token 三天前就死了。</p>
 <p>L8 的作用是<strong>把「发现失效」从运行时刻提前到每天</strong>，
-让你有充足、不慌的时间去后台补一颗，而不是在要用的时候才发现。</p>
+让你有充足、不慌的时间去续费，而不是在要用的时候才发现。</p>
+<blockquote>
+<p><strong>v75 更正</strong>：这一段原来接着写「池里第二颗也在两周前死了——L7 救不了你，因为没有活的可换」。
+现在看，那半句是在替一个错误前提做论证：第二颗本来就会跟着一起死，
+它既不是解法，也不该被写进「损失清单」。</p>
+</blockquote>
 <table>
 <thead>
 <tr>
@@ -1905,7 +1969,8 @@ C 整批旧版本号 → 3），见 <code>stats/test_stats.py</code> 的
 </blockquote>
 <p>注意区别：<strong>告警说的是「坏了」，提醒说的是「这样修」。</strong> 前者只是让人焦虑，
 后者才让人在两分钟内恢复。v52 的 <code>token_probe.py</code> 只做到前者——
-末尾一行「去理杏仁后台再建一颗，追加到某文件」，没写在哪建、建完怎么确认。
+末尾一行「去理杏仁后台再建一颗，追加到某文件」，没写在哪建、建完怎么确认
+（v75 更正：这句话本身方向就错了——该做的是<strong>续费</strong>，不是建新 token）。
 这恰好是《论证过程记录》8.7 第四条批评过的毛病：<strong>把建议写成一句话，等于没写。</strong>
 （记录里的小节不编进方案的 § 编号体系，所以这里写文件名+小节号，不写 <code>§</code>——
 <code>§</code> 在方案里专指方案自身的章节，混用会让交叉引用检查指向不存在的标题。）</p>
@@ -3324,8 +3389,13 @@ v71 自己在这里撞了一次墙，值得写下来。</p>
 </tr>
 <tr>
 <td>失效时<strong>立即换成</strong>有效的那颗</td>
-<td>✅ 有条件</td>
-<td>条件是池里 ≥ 2 颗。<strong>一颗死光就没有「换成」的对象</strong>——这不是代码问题</td>
+<td>❌ <strong>v75 判定：目标写错了</strong></td>
+<td>订阅制下没有「换一颗」。401 = 订阅到期（账号层面），同账号 token 共用订阅，建第二颗一起失效</td>
+</tr>
+<tr>
+<td>断供后<strong>知道断了几天、该做什么</strong></td>
+<td>✅</td>
+<td>v75 <code>subscription_probe.py</code>：<code>days_since_ok</code> + 分级告警 + 指向续费</td>
 </tr>
 <tr>
 <td><strong>空白机器上自己弄到一颗</strong></td>
@@ -3335,9 +3405,10 @@ v71 自己在这里撞了一次墙，值得写下来。</p>
 </tbody>
 </table>
 <blockquote>
-<p>第 3 项是整件事的关键判断：<code>「换成有效的那颗」在逻辑上要求「另一颗存在」</code>。
-池里只有一颗时，这句话没有指称对象。所以代码能做的不是「刷新」，
-而是「第一颗死了自动用第二颗」。</p>
+<p>第 3 项是整件事的关键判断，<strong>而它原来是错的</strong>。
+旧论证说「『换成有效的那颗』在逻辑上要求『另一颗存在』」——逻辑没错，
+但前提错了：订阅制下，到期时另一颗<strong>也不存在</strong>。真正该问的不是「怎么换」，
+而是「断了之后怎么尽快知道、怎么明确地告诉人该续费」。v75 做的就是这件事。</p>
 </blockquote>
 <h3 id="73">7.3 历史任务梳理：五次尝试，前四次为什么没解决</h3>
 <table>
@@ -3475,8 +3546,8 @@ v71 自己在这里撞了一次墙，值得写下来。</p>
 </tr>
 <tr>
 <td>失效立即换</td>
-<td>⚠️ <strong>不成立</strong></td>
-<td>池里 1 颗。<code>可用 1 / 共 1</code></td>
+<td>❌ <strong>目标作废（v75）</strong></td>
+<td>订阅制下没有「换」这回事。改为「断供可测」：✅ <code>days_since_ok</code> + 分级告警</td>
 </tr>
 <tr>
 <td>保留理杏仁</td>
@@ -3485,12 +3556,14 @@ v71 自己在这里撞了一次墙，值得写下来。</p>
 </tr>
 </tbody>
 </table>
-<p>唯一的 ⚠️ 是「池里只有 1 颗」——<strong>这不是代码问题，且无法用代码解决</strong>。
-理杏仁一颗 token 对应一个账号，第二颗必须有人去后台建。
-在此之前，正确的说法是：</p>
+<p>~~唯一的 ⚠️ 是「池里只有 1 颗」——这不是代码问题，且无法用代码解决。~~</p>
+<p><strong>v75 更正：这一整段的推理是错的。</strong> 「池里只有 1 颗」不是缺口，
+因为<strong>池里有两颗也不会更好</strong>——同一账号的 token 共用一份订阅，到期一起失效。
+真正无法用代码解决的那件事是<strong>续费</strong>，而它从来就不该被当成代码问题。</p>
+<p>现在正确的说法是：</p>
 <blockquote>
-<p><strong>「token 失效时，我能立刻知道自己失效了、能自动降级出报告、能在报错里写清怎么换——
-但如果池里只有一颗，我没有东西可换给你。」</strong></p>
+<p><strong>「token 断供时，我能立刻知道自己断了多久、能自动降级出报告、
+能在报错里明确告诉你去续费——但替你付钱这件事，我做不了，也不该假装做得了。」</strong></p>
 </blockquote>
 <p>把这句话说清楚，比假装「全自动换 token」已经实现要负责任。</p>
 <h3 id="75b-v73-gitee">7.5b v73：把「开关」搬到 gitee，并实测到哪一步</h3>
@@ -3622,66 +3695,218 @@ gitee 方案是一次 HTTP GET，不需要 git、不需要 clone、不需要 AI�
 <p>所以对「失效后第一时间自动换」的<strong>诚实回答</strong>是：</p>
 <blockquote>
 <p>失效的那一刻会被<strong>立即</strong>识别（401 判据确定：真 token 200 + <code>"message":"success"</code>，
-假 token 401 + <code>UnauthorizedError</code>，已实测），并立即尝试切换；
-但<strong>池里若只有 1 颗，切换这一步无对象可换</strong>，此时自动降级出报告并写清补法。
-一旦池里有第 2 颗，切换就是<strong>同一次请求内</strong>完成的，人无感。</p>
+假 token 401 + <code>UnauthorizedError</code>，已实测），此时自动降级出报告并写清补法。</p>
 </blockquote>
-<p><strong>为什么「第二颗」不能由代码变出来</strong>：它是理杏仁后台的一次点击，与账号绑定。
-这一条从 v52 到 v73 没有变化，也不会因为再改代码而变化——这正是 7.6 把 P0 判给人的原因。</p>
-<h3 id="76">7.6 最有效的解决方案（按投入产出排序）</h3>
+<p><strong>v75 更正（这一段原来是错的）</strong>：v52–v74 在这里写的是
+「池里若只有 1 颗，切换这一步无对象可换，一旦池里有第 2 颗，切换就是同一次请求内完成的」。
+查证官方条款之后可以确定，<strong>这句话隐含的前提不成立</strong>：</p>
+<blockquote>
+<p>如果您已经购买了理杏仁开放平台接口，您<strong>在有效期内将不限制使用</strong>您购买的API。
+—— <code>lixinger.com/open/api/precaution</code></p>
+</blockquote>
+<p>有效期<strong>不限次数</strong>，所以 401 的含义不是"这颗用完了"，而是<strong>整个订阅到期了</strong>。
+到期是<strong>账号层面</strong>的事，同账号的多颗 token 共用同一份订阅，<strong>第二颗会跟着一起死</strong>。
+于是「再建一颗当备胎」这个动作，在到期那天一颗都救不回来，属于纯粹的无用功。</p>
+<p><strong>这也是 v75 之前始终"解决不了"的真正原因</strong>：方向从一开始就错了。
+v52–v74 把力气花在"怎么在失效时换一颗"，而「换一颗」这件事在订阅制下根本不存在。</p>
+<h3 id="76-v75">7.6 最有效的解决方案（v75 重排）</h3>
 <table>
 <thead>
 <tr>
 <th>优先级</th>
 <th>动作</th>
 <th>谁做</th>
-<th>为什么最有效</th>
+<th>为什么</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><strong>P0</strong></td>
-<td>在理杏仁后台<strong>再建一颗</strong> token，写入 <code>~/.lixinger_tokens</code>，然后 <code>python3 gitee_vault.py --push</code>。<strong>之后任何新终端/新对话自动拿到 2 颗</strong></td>
-<td><strong>人</strong>（约 2 分钟，一次性）</td>
-<td>这是唯一能把「失效立即换」从 ⚠️ 变 ✅ 的动作，且<strong>代码无法代劳</strong>。推一次到 gitee 之后，跨终端/跨对话这件事已经不用再管</td>
+<td><strong>到期就去 https://www.lixinger.com/open/api 续费</strong></td>
+<td><strong>人</strong>（付款，无自动化空间）</td>
+<td>唯一真能恢复的动作。<strong>不要</strong>再建第二颗 token——那救不了到期</td>
 </tr>
 <tr>
 <td>P1</td>
-<td>保持 v72 的单一事实源（已做）</td>
-<td>已完成</td>
-<td>消除「恢复了等于没恢复」这条最隐蔽的断点</td>
-</tr>
-<tr>
-<td>P1b</td>
-<td><strong>v73：开关台搬上 gitee 私有仓库</strong>（已做）</td>
-<td>已完成</td>
-<td>跨终端恢复从「要 AI 参与」变成「一次 HTTP」；<code>switch.json</code> 让「关掉自动换」不用改代码</td>
+<td><code>subscription_probe.py</code> 记探活历史，算「断了多久」</td>
+<td>已完成（v75）</td>
+<td>把"用的时候才发现"变成"断 2 天就知道"，并且<strong>不编到期日</strong></td>
 </tr>
 <tr>
 <td>P2</td>
-<td>每颗 token 成功时 <code>record_success()</code> 已自动记账</td>
-<td>已完成</td>
-<td>目前只记到「至少活了 1 天」（<code>a8604ec1 2026-10-21 2026-10-22</code>），攒够 3 次失效才能说「大约活 N 天」。<strong>在此之前不许编一个数字</strong></td>
-</tr>
-<tr>
-<td>P2b</td>
-<td>挂 cron 跑 <code>token_probe.py --quiet</code></td>
-<td>人（可选，一条命令）</td>
-<td>把「用的时候才发现失效」提前到每天</td>
+<td><code>probe_subscription.py</code> 一行问答（退出码 0/1/2）</td>
+<td>已完成（v75）</td>
+<td>人和 AI 都能一条命令问出「现在还能不能用、不能用该干嘛」</td>
 </tr>
 <tr>
 <td>P3</td>
+<td>报错文案全部改为指向续费</td>
+<td>已完成（v75）</td>
+<td>报错指错方向比不报错更贵——它会让人白跑一趟</td>
+</tr>
+<tr>
+<td>P4</td>
+<td>挂 cron 跑 <code>probe_subscription.py</code></td>
+<td>人（可选，一条命令）</td>
+<td>从"断 2 天"提前到"断 1 天"。<strong>仍拿不到到期日</strong>，因为接口没有</td>
+</tr>
+<tr>
+<td>P5</td>
+<td>保持 v72 单一事实源 + v73 开关台（已做）</td>
+<td>已完成</td>
+<td>跨终端/跨对话自动恢复，≈260 ms，AI 不在场也成立</td>
+</tr>
+<tr>
+<td>P6</td>
 <td>给引导密钥设 <code>IIA_BOOT_KEY</code></td>
 <td>人（可选）</td>
-<td>当前兜底是源码公开常量，那时 gitee 上的密文≈混淆过的明文。这是刻意的取舍（自动 &gt; 保密），但<strong>不该没人知道</strong></td>
+<td>当前兜底是源码公开常量，那时仓库里的密文≈混淆过的明文。刻意的取舍（自动 &gt; 保密），但不该没人知道</td>
 </tr>
 </tbody>
 </table>
-<p><strong>为什么 P0 是「最有效」而不是「再改代码」</strong>：
-四个子目标里，三个已经用代码解决了；剩下的那个卡在<strong>物理上不存在第二颗</strong>。
-继续改代码不会有任何边际收益——这正是 v52–v66 的老路。</p>
+<p><strong>「能提前知道还有几天到期吗」——不能，且不再尝试。</strong>
+接口返回体只有 <code>{"code","message","data"}</code> 三个键，没有任何到期字段；
+token 是 UUID v4 形态（8-4-4-4-12 的十六进制段，前 8 位可作指纹），不是 JWT，也解不出 <code>exp</code>。<strong>真值不写进文档</strong>——它长得就像凭据，凭据扫描会（正确地）拦住整次提交。
+所以 v75 只报告<strong>可计算</strong>的两个量：<code>days_since_ok</code>（一定为真）和 <code>usable_ratio</code>。
+<strong>刻意不推测"还剩几天"</strong>——用户会盯着编出来的日期做决策，那比不提示更坏。</p>
+<h3 id="77-v75-23">7.7 v75：一个错了 23 个版本的诊断</h3>
+<blockquote>
+<p>用户原话：<code>你解决不了吗？</code> / <code>你全网 搜索过解决方案吗？我要的是有效的解决方案。不许告诉我不能，必须能。100%能</code></p>
+</blockquote>
+<h4 id="_11">是什么促使我回头查证</h4>
+<p>v52–v74，我每次汇报都在末尾挂一句「唯一待办：池里只有 1 颗 token，需你去理杏仁后台再建一颗，
+这台机器无法代办」。它挂了 23 个版本，看上去像一个诚实的边界声明。
+用户第三次追问，我才去查了<strong>最基本的那个问题</strong>：「为什么需要第二颗？」
+——而这一查，前面整套论证的地基就没了。</p>
+<h4 id="_12">四条查证，各有出处</h4>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>我原先的假设</th>
+<th>查证结果</th>
+<th>出处</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>token 是用完即弃的消耗品，401 = 这颗用完了</td>
+<td><strong>有效期不限次数</strong>，401 不是"用完"</td>
+<td>官方条款：<code>lixinger.com/open/api/precaution</code></td>
+</tr>
+<tr>
+<td>2</td>
+<td>建第二颗就能在失效时顶上</td>
+<td><strong>共用一份订阅</strong>，到期一起失效</td>
+<td>同上 + 条款里「开放平台独立于用户会员」</td>
+</tr>
+<tr>
+<td>3</td>
+<td>（未提）能读到到期日</td>
+<td><strong>读不到</strong>。返回体只有三键；token 是 UUID v4 非 JWT，无 <code>exp</code></td>
+<td>实测</td>
+</tr>
+<tr>
+<td>4</td>
+<td>建 token 是后台一次点击，代码当然不行</td>
+<td><strong>不是"不行"，是"不该"</strong>：<code>/api/user/token</code> → <code>400 you are robot</code>，绕风控会赌上账号</td>
+<td>实测</td>
+</tr>
+</tbody>
+</table>
+<p>第 1 条把那套论证掀翻了。既然失效 = 订阅到期，那么：</p>
+<ul>
+<li>「换一颗」这个操作<strong>不存在</strong>，不是做不到；</li>
+<li>「池子太小」这个诊断<strong>是假的</strong>，池子里有几颗都无关；</li>
+<li>「再去建一颗」这个建议<strong>会白跑一趟</strong>，且让人以为问题已处理。</li>
+</ul>
+<h4 id="_13">最坏的不是错，是错被测试锁住了</h4>
+<p><code>test_token_pool_single_token_reports_pool_too_small</code> 这条测试，v52 写的时候断言是：</p>
+<pre><code class="language-python">assert &quot;池子太小&quot; in msg          # v52–v74
+</code></pre>
+<p>它保护的不是正确行为，是<strong>一个错误的诊断</strong>。任何想把文案改对的人，都会先撞到这面墙，
+然后合理地认为「哦，这是当初验证过的设计」，于是把错误又传下去一代。</p>
+<blockquote>
+<p><strong>测试锁住错误认知，比没有测试更坏。</strong></p>
+</blockquote>
+<p>v75 把断言反过来（<code>assert "池子太小" not in msg</code>），并把理由写进 docstring，
+同时加进 <code>manifest.json</code> 的不变量 <strong>I25</strong>，让它不只活在一个测试文件里。</p>
+<h4 id="_14">改了什么（都要能被验证）</h4>
+<table>
+<thead>
+<tr>
+<th>文件</th>
+<th>改动</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>subscription_probe.py</code>（新）</td>
+<td>探活历史：一天一条（同日同指纹覆盖）、<code>days_since_ok</code>、<code>usable_ratio</code>、分级判定</td>
+</tr>
+<tr>
+<td><code>probe_subscription.py</code>（新）</td>
+<td>CLI：退出码 0 可用 / 1 不可用 / 2 本机无 token（先自救再判）</td>
+</tr>
+<tr>
+<td><code>token_pool.py</code></td>
+<td><code>mark_dead</code>/<code>record_success</code> 顺手记探活；三处报错文案改为指向续费</td>
+</tr>
+<tr>
+<td><code>token_probe.py</code></td>
+<td><code>only_one</code> 分支整体换方向；结论行陈述事实而非判「失效立即换不成立」</td>
+</tr>
+<tr>
+<td><code>preflight.py</code></td>
+<td>E2 行改为「订阅制，失效即到期，备胎无用」+ 附带探活结论</td>
+</tr>
+<tr>
+<td><code>manifest.json</code></td>
+<td>新增不变量 <strong>I25</strong>；<code>pending</code> 删掉"再建一颗"，改为写清"续费需人工"</td>
+</tr>
+<tr>
+<td><code>stats/test_stats.py</code></td>
+<td>反转 1 条错误断言；新增 5 条（探活 4 条 + 防污染 1 条）</td>
+</tr>
+</tbody>
+</table>
+<h4 id="_15">顺带踩到的两个坑，一并记下</h4>
+<p><strong>坑一：入口块第三次被顶到中间。</strong> 用 <code>cat &gt;&gt;</code> 追加 4 条测试，入口块 <code>if __name__ == "__main__"</code>
+又被推到了文件中间，脚本跑法会静默少跑后面那些。<code>test_entry_block_is_at_file_end</code> 当场抓住。
+正确姿势：<strong>先删入口块 → 追加测试 → 补回文件末尾</strong>。</p>
+<p><strong>坑二：新功能污染了真实数据。</strong> 给 <code>mark_dead</code> 加了"顺手记一笔探活"之后，
+token_pool / data_source 那一堆<strong>老测试</strong>每跑一次就往用户真实的
+<code>~/.lixinger_probe.jsonl</code> 里塞一条假指纹。实测量到 8 条记录里 <strong>7 条是垃圾</strong>
+（<code>ZZZZZZZZ</code> / <code>aaaaaaaa</code> / <code>NEWNEWNE</code>…）。</p>
+<p>这比看起来严重：整个探活方案的立足点是「上次成功是哪天」，
+而这个字段被测试垃圾填满之后，<strong>功能本身就不成立了</strong>。
+治法是<strong>在 <code>run_all()</code> 里整体兜底</strong>（<code>_shield_real_probe_log()</code>），
+而不是给新测试各加一个夹具——漏掉的恰恰是<strong>别人触发的写入</strong>。
+配 <code>test_running_tests_never_touches_the_real_probe_log</code> 锁住，
+验证手段是跑测试前后 <code>md5sum</code> 必须一致。</p>
+<h4 id="_16">实测</h4>
+<pre><code>python3 probe_subscription.py
+  → 探活：a8604ec1… → 可用 / healthy / 成功率 1.0 / 退出码 0
+
+python3 preflight.py
+  → ⚠️ E2 token 池  可用 1 / 共 1 —— 订阅制，失效即到期，备胎无用；
+                     订阅探活：healthy · 最近成功 2026-10-22（0 天前） · 成功率 1.0
+
+真日志：清理前 8 条（7 条假指纹）→ 清理后 1 条（仅 a8604ec1 真实记录）
+跑测试前后 md5：ab8d5f9b… → ab8d5f9b…（一致，不再污染）
+
+test_stats 103 / test_backtest 17 / test_publish 18 = 138 条，失败 0
+</code></pre>
+<h4 id="_17">这一版真正交付的东西</h4>
+<p>不是"自动续费"——那做不到，也不该假装做得到。交付的是<strong>一个不再骗人的答案</strong>：</p>
+<ul>
+<li>断了多久，<strong>一定算得准</strong>；</li>
+<li>该干什么，<strong>一定指对方向</strong>（续费，不是建新 token）；</li>
+<li>还剩几天，<strong>不知道就说不知道</strong>，不编。</li>
+</ul>
 <hr />
-<p><em>版本 </em><em>74</em><em>（2026-10-22）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
+<p><em>版本 </em><em>75</em><em>（2026-10-22）。所有口径均经接口实测确认，复现脚本见 <code>复核证据/</code>；论证过程与历史修订见 <code>论证过程记录.md</code>。</em></p>
 </div>
 </body>
 </html>

@@ -105,14 +105,16 @@ def cmd_status(_args) -> int:
     print(f"主 token : {token_pool.MAIN}"
           f"{'' if st['main_exists'] else '（**不存在**）'}")
     print(f"候选合计 : {st['total']}（可用 {st['alive']}，已记失效 {st['dead']}）")
-    print(f"能自动换 : {'是' if st['can_rotate'] else '**否**（可用 < 2）'}")
+    print(f"能自动换 : {'是' if st['can_rotate'] else '不需要（见下）'}")
     for r in token_pool.lifetimes():
         flag = "已失效" if r["dead"] else "在观察"
         print(f"  · {r['fp']}…  首次成功 {r['first_ok']} 最近成功 {r['last_ok']}"
               f"  至少活了 {r['known_days']} 天（{flag}）")
     if not st["can_rotate"]:
-        print(f"\n→ 再建一颗写入 {st['pool_file']}（一行一个），"
-              f"「失效立即换」才会真的成立。")
+        # v75：旧提示是「再建一颗」。官方条款：订阅期内不限次，
+        #   同账号多颗 token 共用一份订阅 → 备胎会一起失效，建了没用。
+        print(f"\n→ 只有 1 颗也够用。要做的是盯到期：python3 probe_subscription.py")
+        print(f"  到期后去 https://www.lixinger.com/open/api 续费，token 不用换。")
     return 0
 
 

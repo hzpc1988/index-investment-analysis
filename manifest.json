@@ -5,7 +5,7 @@
     "任何代码改动若与方案冲突，改代码，不改方案（改方案属于口径变更，必须升版本 + 更新记录）。"
   ],
   "project": "指数投资分析技能",
-  "version": 74,
+  "version": 75,
   "date": "2026-10-22",
   "source_of_truth": "架构论证方案.md",
   "version_truth": "VERSION（根目录，纯整数一行；release.py 维护）",
@@ -191,12 +191,20 @@
       "ref": "v32 修正 / E42",
       "test": "stats.test_stats.test_wide_table_has_scroll_affordance",
       "_why": "v31 用 playwright 量了 18 张表：9 张横向溢出（最宽 1690px vs 容器 1230px，差 460px）。容器本来就有 overflow:auto，数据一个没少，但截图里右边缘就是半截字，读者只会判断「表格坏了」。这是只有真渲染才看得见的问题，纯文本校验（检查 HTML 里有没有那张表、数字对不对）完全抓不到。"
+    },
+    {
+      "id": "I25",
+      "rule": "token 401 的原因是**订阅到期**（或 token 被重置），不是「池子太小」。同一账号的多颗 token 共用一份订阅，失效时一起失效——所以报错必须指向续费，禁止再建议「再建一颗 token」",
+      "ref": "v75 修正 / 官方条款 https://www.lixinger.com/open/api/precaution",
+      "test": "stats.test_stats.test_token_pool_single_token_reports_pool_too_small",
+      "_why": "v52 到 v74 一直把「唯一 token 401」诊断成「池子太小，请再建一个」，原始测试还把这个错诊断写进了断言。官方条款原文：「如果您已经购买了理杏仁开放平台接口，您在有效期内将不限制使用您购买的API。」失效不是次数用完，是订阅到期。按旧文案去后台建第二颗，白跑一趟且不解决问题。"
     }
   ],
   "pending": [
     "P0–P7：见 架构论证方案.md §七（六层骨架已全通，合成模式端到端出报告）",
-    "待有效 token：E34 字段复核、跟踪基金字段实测、港美股 r_cp 三项仍为「未测出」"
+    "待有效 token：E34 字段复核、跟踪基金字段实测、港美股 r_cp 三项仍为「未测出」",
+    "订阅到期日无法自动读取（接口无此字段、token 非 JWT）；v75 起改为「探活历史 + 断供天数」判定，续费仍需人工在理杏仁后台完成"
   ],
-  "docs_sha256": "99eae1486da036ebed299db6f2c62fd7e0323abe9929f17ef2d41f368d4e2d92",
+  "docs_sha256": "9cc8113021e6c558ec3bd456219087fe67a8c3670a9cc873475301e1d8faa034",
   "_docs_sha256_说明": "四份交付文档（顺序：方案md/方案html/记录md/记录html，名字与字节一起进 hash）的合并 sha256。用途见 precommit_check.py 第①道闸门：指纹一致 = 本次只动了工具，允许同版本重提交；不一致 = 文档变了，必须升版。由 release.py 在发布成功后自动写入。"
 }

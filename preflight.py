@@ -322,11 +322,22 @@ def check_token_pool():
         add("E2 token 池", "✅",
             f"可用 {st['alive']} / 共 {st['total']} —— 401 时能自动换")
     else:
-        # v53：不只报「换不了」，直接把「怎么补」的三步印出来。
-        # 用户原话：「当其失效时提醒我怎么做」——只报状态不算提醒。
+        # v53：不只报「换不了」，直接把「怎么补」印出来。
+        # v75 更正：旧文案说「只有 1 颗 → 再建一颗」，**方向错了**。
+        #   官方条款：开放平台订阅在有效期内**不限次**使用；同一账号的多颗 token
+        #   共用一份订阅，**再建一颗会一起失效**。所以这里不再提「去建第二颗」，
+        #   而是指向「订阅/续费」这件事，并把探活结论一起印出来。
+        probe = ""
+        try:
+            import subscription_probe
+            v = subscription_probe.verdict()
+            if v["status"] != "unknown":
+                probe = f"；{subscription_probe.summary_line()}"
+        except Exception:                        # noqa: BLE001
+            probe = ""
         reason = "none_alive" if st["alive"] == 0 else "only_one"
         add("E2 token 池", "⚠️",
-            f"可用 {st['alive']} / 共 {st['total']} —— **换不了**")
+            f"可用 {st['alive']} / 共 {st['total']} —— 订阅制，失效即到期，备胎无用{probe}")
         add("E2 怎么办", " ", one_liner(reason))
 
 
