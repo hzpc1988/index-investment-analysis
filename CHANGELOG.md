@@ -1,3 +1,21 @@
+## v82 · 2026-10-22
+
+Phase C 起步：私有渠道 token 恢复、统一 CLI、手机浏览器服务、全量文档同步。
+
+- **私有渠道 token 自动恢复**（跨终端/跨对话的真实解法）：
+  新增 `token_restore.py`。设 `IIA_TOKEN_URL`（私有 HTTPS）或 `IIA_TOKEN_FILE`（本机私有文件），
+  `preflight.py` 在本机没有 token 时自动取回并写入 `~/.lixinger_tokens`；
+  只接受 https（file:// 仅测试）、只打印前 4 位、不写仓库。v78 删掉「公开密文自动恢复」后，
+  这是安全前提下的自动恢复路径。
+- **统一 CLI**：新增 `iia/` 包，`python -m iia analyze|preflight|sync|batch|ci|release|version`
+  一个入口跑全仓库常用命令；只是转发壳，业务逻辑仍只有一份。
+- **手机/平板浏览器路径**：新增 `serve.py`（标准库，无第三方依赖）。
+  电脑/NAS 上 `python serve.py`，手机浏览器打开 `http://<电脑IP>:8765/` 输入指数看报告；
+  默认只绑 `127.0.0.1`，`--host 0.0.0.0` 才进局域网，**无鉴权、勿公网**（文档写明）。
+- 文档同步：README/SKILL/AGENTS/TOKEN-恢复指引全部更新到 v82 能力边界
+  （纯 App 仍不支持的场景改为「服务端出报告」）。
+- 新增回归 4 条（`test_platform` 共 30 条）。
+
 ## v81 · 2026-10-22
 
 P1 收口第三轮：增量缓存、Windows 权限、无 git 自检、价格触发线、CI 地基。
