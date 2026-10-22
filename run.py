@@ -572,12 +572,19 @@ def run(
                       f"  空仓 {s['zero_hold_days']}/{s['days']} 天")
 
     # ---------------- 报告
+    # v79：最新估值绝对值（行业复核：只有分位没有绝对值 → 无法换算成可执行的估值线）
+    latest_value: dict[str, float | None] = {}
+    if daily:
+        _last_d = daily[-1]
+        latest_value = {"PE": _last_d.pe, "PB": _last_d.pb,
+                        "PS": _last_d.ps, "DYR": _last_d.dyr}
     print("⑪ 生成报告…")
     rd = report_mod.ReportData(
         code=code, name=str(meta.get("shortName") or meta.get("name") or query),
         full_name=str(meta.get("name") or query), area=area,
         latest_date=daily[-1].date,
         latest_pct=latest_pct, latest_zone=latest_zone,
+        latest_value=latest_value,
         data_through=data_through, token_status=token_status,
         fs_table_type=fs_table_type,
         degraded_note=("；".join(f"{k}：{v}" for k, v in degraded)
