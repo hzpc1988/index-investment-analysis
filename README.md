@@ -131,13 +131,16 @@ python -m compileall -q .                    # 语法检查
 python precompute.py coverage                # 557 缓存覆盖校验（缺哪个指数）
 python precompute.py warmup --limit 3        # 批量抓取试跑（--limit 0 = 全部 557；需 token）
 python ci_check.py --quick                   # 跨平台本地闸门（无需 git；提交前跑）
+pre-commit install                           # 可选：把 quick 闸门 + ruff 装成 git 钩子
+python -m iia analyze 沪深300 --no-emoji     # 老终端/日志采集：ASCII 标记替代 emoji
 python ci_check.py                           # 完整闸门（CI 同款：语法/版本/回归/凭据）
 ```
 
 CI：`.github/workflows/ci.yml`（GitHub）与 `.workflow/ci.yml`（Gitee Go，需在仓库「流水线」页启用一次）。
 
 全自动开场：`python session_start.py`；平台/私有通道差异见 `AUTO.md`。
-手机/平板：在电脑/NAS 上跑 `python serve.py`（默认 `127.0.0.1:8765`），手机浏览器访问即可；服务无鉴权，**只限本机/局域网**，公网需自己加反向代理与鉴权。
+安全/历史：`docs/HISTORY_AND_PRIVACY.md`（历史清理、转私有、发布前自查清单）。
+手机/平板：在电脑/NAS 上跑 `python serve.py`（默认 `127.0.0.1:8765`），手机浏览器访问即可；服务默认无鉴权（只限本机/局域网）；v84 起可用 `--auth-token` / `IIA_SERVE_TOKEN` 开启鉴权，公网还需 HTTPS 反代。
 
 数据源限制（官方接口硬约束）：单次时间跨度 ≤10 年（超了 403，需分段）；财务 TTM 早期有空洞；
 跟踪基金仅 6 个字段（无规模/费率/跟踪误差）。**指数不可直接交易，历史统计不构成投资建议。**
