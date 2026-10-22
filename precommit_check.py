@@ -173,10 +173,28 @@ def main() -> int:
     # v71 起判据是「**文档四份变了没有**」，而不是「有没有 .py 改动」：
     # 只改工具时，网盘那一版仍是仓库那一版，同版本重提交是安全的；
     # 文档一变就必须升版，否则会留下「VERSION v71 / 网盘上一轮内容」的分裂。
+    #
+    # ⚠️ v72 修一个**报假原因**的错：原来写的是
+    #     if content and cur == rec: 允许
+    #     else: 拒绝，原因是「四份文档内容有改动」或「内容文件有改动」
+    # 于是「**一个文件都没改**」这条最普通的情形掉进了 else，
+    # 打印「改动 0 个文件，其中内容文件 0 个」+「❌ 拒绝提交：内容文件有改动」——
+    # 同一条输出里两句话互相打脸，而它拦下的东西根本不存在。
+    # 实测撞到：publish.py 的推送步骤跑它，直接报「拒绝提交」，
+    # 让人以为有未提交改动，实际工作区是干净的。
+    #
+    # 病根是「把『无改动』当成了『有改动』的补集」——它不是，
+    # 它属于**第三种状态：没什么可检查的**。三态必须分开写，不能用 if/else 硬压成两态。
+    if not files:
+        print("ℹ️  工作区没有改动，无需检查版本。")
+        return 0
     if not staged_version_bumped():
         cur = docs_fingerprint(files)
         rec = recorded_fingerprint()
-        if content and cur is not None and rec is not None and cur == rec:
+        if not content:
+            # 改了文件，但一个内容文件都没动（例如只改了说明性文件）
+            print("ℹ️  本次没有内容文件改动，允许同版本。")
+        elif cur is not None and rec is not None and cur == rec:
             print("ℹ️  文档四份指纹与上次发布一致 —— 本次只动了工具/流程，"
                   "允许同版本重提交。")
         else:
