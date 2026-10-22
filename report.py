@@ -196,6 +196,10 @@ class ReportData:
     cache_status: list[str] = field(default_factory=list)
     #: v80：分位带对应的历史估值区间 {"PE": (min,max)}
     buy_value_range: dict[str, tuple[float | None, float | None]] = field(default_factory=dict)
+    #: v81：最新指数点位；用于「分位带 → 点位区间」的短期近似
+    latest_cp: float | None = None
+    #: v81：分位带对应的点位区间 {"PE": (lo,hi)}（假设盈利不变）
+    buy_price_range: dict[str, tuple[float, float]] = field(default_factory=dict)
 
     # 段 1
     data_through: dt.date | None = None
@@ -278,6 +282,8 @@ def render_header(d: ReportData) -> str:
     # v79：绝对值。分位只回答「相对自己历史贵不贵」，不能直接下单——
     # 行业复核的原话是「买入区间在分位域，不可执行」。至少先把当前 PE/PB/PS/DYR
     # 摆在页头，让读者能把分位换算成自己熟悉的估值量级。
+    if d.latest_cp is not None:
+        kpis.insert(2, ("最新点位", f'<span class="mono">{d.latest_cp:.2f}</span>'))
     for m, label, fmt in (("PE", "最新 PE（倍）", "{:.2f}"),
                           ("PB", "最新 PB（倍）", "{:.2f}"),
                           ("PS", "最新 PS（倍）", "{:.2f}"),
@@ -1119,10 +1125,18 @@ def render_buy_window(d: ReportData) -> str:
                 f'<b>{_vrange[0]:.2f}–{_vrange[1]:.2f} 倍</b>'
                 f'（按每个落窗交易日取 min–max；估值中枢变化时同一价格可对应'
                 f'不同估值，此区间是「当时贵不贵」的参照，不是价格触发线）。</div>')
+        _prange = d.buy_price_range.get(m)
+        _price_div = ""
+        if _prange and _prange[0] and _prange[1]:
+            _price_div = (
+                f'<div class="sub" style="margin-bottom:6px">'
+                f'若最新一期盈利/净资产/营收不变，对应指数点位约 '
+                f'<b>{_prange[0]:.1f}–{_prange[1]:.1f}</b>'
+                f'（短期近似，<b>不是价格预测</b>；盈利变化会同时移动点位区间）。</div>')
         parts.append(
             f'<h3>{m}：最新分位 {ratio_pct(d.latest_pct.get(m))}{_abs_txt} → '
             f'买入区间 [{lo * 100:.1f}%, {hi * 100:.1f}%]</h3>'
-            f'{_range_div}'
+            f'{_range_div}{_price_div}'
             f'<div class="sub" style="margin-bottom:8px">'
             f'历史上分位落入该区间的交易日共 <b>{hits}</b> 个'
             f'（名义样本，去重叠后的有效独立样本见下表）</div>'
