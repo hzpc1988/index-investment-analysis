@@ -53,13 +53,27 @@ ALLOWED = {
     "-".join(["df152069", "8a2a", "4ccf", "ad08", "d9e87096ec33"]),
 }
 
-#: 不能出现在**已发布产物**里的片段（v48）。
-#: 与上面的 UUID 检查不同：这里是「前缀也不许」。因为 uuid 前缀虽不足以拿来调用，
-#: 但配上「某用户的 token 前 8 位」这种信息，对撞库/社工是有用的。
-#: 用 `"-".join` 拼接，避免本文件自己命中 UUID 规则。
-FORBIDDEN_FRAGMENTS = [
-    "-".join(["a8604", "ec1"]),   # 当前在用 token 的前 8 位（拆开写，本文件不许出现完整前 8 位）
-]
+#: 不能出现在**已发布产物**里的片段（v48 设计，v78 修实现）。
+#:
+#: 旧实现把「当前 token 前 8 位」硬编码成拼接串，注释说「本文件不许出现完整前 8 位」。
+#: v78 复查实测：① 该常量与真实 token 根本对不上（拼接方式写错，**永不命中**）；
+#: ② 把在用 token 的前缀写进公开源码，本身就是二次泄漏。
+#: 现在改为**运行期从环境变量/本机 token 文件派生**（只取前 8 位，且只在内存里用）；
+#: 没有本机 token 时，禁止片段列表为空——不能靠一个写错的常量假装有防线。
+FORBIDDEN_FRAGMENTS: list[str] = []
+
+
+def _load_forbidden_fragments() -> list[str]:
+    """运行期装载「正在用的 token 前缀」。没有就返回空（不编造）。"""
+    frags: list[str] = []
+    try:
+        import config  # 同目录
+        tok = config.read_token()
+        if tok and len(tok) >= 8:
+            frags.append(tok[:8])
+    except Exception:  # noqa: BLE001 - 无 token 是正常状态
+        pass
+    return frags
 
 #: 二进制/不该扫的扩展名
 SKIP_EXT = {
@@ -142,16 +156,34 @@ _NEGATIONS = ("不存在", "不许", "不要", "禁止", "已删除", "不再", 
 
 
 def tracked_files() -> list[Path]:
-    """要检查的文件：git 已跟踪 + 未跟踪但没被 ignore 的。"""
+    """要检查的文件：git 已跟踪 + 未跟踪但没被 ignore 的。
+
+    v78：没有 git（Windows 本机 / 纯 Python 环境）时**回落到遍历目录**。
+    旧实现在 git 不可用时 `continue`，返回空清单 → 「✓ 未发现凭据明文」，
+    闸门在无 git 环境里等于不存在（实测）。
+    """
     out: list[Path] = []
+    git_ok = False
     for args in (["ls-files"], ["ls-files", "--others", "--exclude-standard"]):
-        r = subprocess.run(["git", *args], cwd=BASE, capture_output=True, text=True)
+        try:
+            r = subprocess.run(["git", *args], cwd=BASE, capture_output=True,
+                               text=True, encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            break
         if r.returncode != 0:
             continue
+        git_ok = True
         for line in r.stdout.splitlines():
             line = line.strip()
             if line:
                 out.append(BASE / line)
+    if not git_ok:
+        skip_dirs = {".git", "__pycache__", ".pytest_cache", "cache", "reports"}
+        for p in BASE.rglob("*"):
+            if any(part in skip_dirs for part in p.parts):
+                continue
+            if p.is_file():
+                out.append(p)
     # 去重且只留存在且非二进制的
     seen, keep = set(), []
     for p in out:
@@ -201,7 +233,13 @@ def scan_file(p: Path) -> list[tuple[int, str, str]]:
                 # 否定声明：这一行是在**讲**凭据，不是在**用**凭据
                 # （比如「这里不许写 q-sign-algorithm=…」）。判据是行内出现
                 # 明确的禁止词，而不是「这行看起来像注释」。
-                if any(n in line for n in _NEGATIONS):
+                # v78：否定词豁免必须**同时**是「讲解语境」，否则任何一行
+                # 只要带上「不要/禁止」等词就能把真凭据放行（实测可绕）。
+                # 这里收紧为：整行是注释/文档引用形态（以 #、>、*、|、-、` 开头）
+                # 才允许否定词豁免。
+                _stripped = line.lstrip()
+                _doc_context = _stripped.startswith(("#", ">", "*", "|", "-", "`", "//"))
+                if _doc_context and any(n in line for n in _NEGATIONS):
                     continue
                 found.append((i, label, line.strip()[:140]))
                 break
@@ -209,6 +247,8 @@ def scan_file(p: Path) -> list[tuple[int, str, str]]:
 
 
 def check() -> list[str]:
+    global FORBIDDEN_FRAGMENTS
+    FORBIDDEN_FRAGMENTS = _load_forbidden_fragments()
     problems: list[str] = []
     for p in tracked_files():
         # 这个模块自己必须写出要被查的模式，所以它永远命中自己。
