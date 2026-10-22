@@ -1,0 +1,5 @@
+# v79：统一换行符，保证同一版本在不同平台产出相同字节（文档指纹/版本号依赖字节）。
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.parquet binary
