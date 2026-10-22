@@ -259,6 +259,16 @@ def check_token():
     if not st["configured"]:
         # v67：先自救，再报告。顺序不能反——先报告就变成「让用户去处理」。
         restored = try_restore_tokens()
+        if not restored:
+            # v82：私有渠道自动恢复（新沙箱/新终端看不到旧 ~ 的解决方案）。
+            # 只看 IIA_TOKEN_FILE / IIA_TOKEN_URL，不碰公开仓库。
+            try:
+                import token_restore
+                ok_restore, msg_restore = token_restore.auto_restore()
+                if ok_restore:
+                    restored = msg_restore
+            except Exception:  # noqa: BLE001
+                pass
         if restored:
             st = _cfg.token_status()
         else:
@@ -267,8 +277,9 @@ def check_token():
                 f"（python3 token_probe.py 看具体该做什么；"
                 f"或 export {_cfg.TOKEN_ENV}=…）")
             add("E1 自带恢复", " ",
-                "秘密箱也没恢复成功。先 python3 keystore.py --status 看缺哪一步；"
-                "若只是本机没有落地文件，让会话按 .tdrive.json 的 bundle_file_id 下载一次即可。")
+                "没有可用的本机 token。新沙箱可用私有渠道自动恢复："
+                "设 IIA_TOKEN_FILE=<私有token文件> 或 IIA_TOKEN_URL=<私有https地址> 后重跑 preflight"
+                "（v82 新增；仓库不保存 token）。")
             return
 
     # 恢复过就把结果标在这里；后续分支用 replace 改写同一行，不再新增。
