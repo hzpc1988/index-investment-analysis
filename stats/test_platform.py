@@ -632,3 +632,10 @@ def test_install_uses_download_to_and_writes_state():
     src = (BASE / "remote_sync.py").read_text(encoding="utf-8")
     seg = src[src.index("def cmd_install"):src.index("def _contents_get")]
     assert "download_to(dest" in seg, "cmd_install 必须复用 download_to（含写同步状态）"
+
+
+def test_download_to_writes_state_into_dest():
+    """v87：状态文件必须写进安装目标目录，不是源码目录。"""
+    src = (BASE / "remote_sync.py").read_text(encoding="utf-8")
+    dl = src[src.index("def download_to"):src.index("def cmd_install")]
+    assert "_save_state(sha" in dl and "base=dest" in dl
