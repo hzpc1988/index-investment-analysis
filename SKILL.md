@@ -6,7 +6,7 @@ description: >-
   不要反问要什么、不要只复述新闻、不要问怎么取数。
   输出估值分位、五档分区持有期统计、点位涨跌归因、相关性、财务分位、纪律回测，
   生成单文件 HTML 报告 + CSV。数据源理杏仁开放平台。
-version: 82
+version: 83
 ---
 
 # 指数投资分析技能
@@ -34,6 +34,9 @@ hs300          # 口语简称
 或者 `python analyze.py 沪深300`。
 
 ```bash
+# 会话开场一条命令（推荐给任何 AI）：程序对齐 + token 私有渠道恢复 + 预检
+python session_start.py
+
 # 零命令开场（新环境：下载仓库 + 装依赖提示 + 预检；不再需要 git）
 python remote_sync.py install --dest <目录>
 # 或 POSIX: curl -fsSL .../setup.sh | bash；Windows: powershell -File setup.ps1
