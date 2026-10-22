@@ -1,3 +1,22 @@
+## v84 · 2026-10-22
+
+按《五、修复方案》路线图收尾（Phase B/C 全部条目闭环）。
+
+- **`--no-emoji` 输出兼容**：`IIA_NO_EMOJI=1` 时 stdout/stderr 走 ASCII 代理
+  （`✅→[OK]` / `❌→[X]` / `⚠️→[!]`），中文原样保留；报告 HTML 内容不变。
+  `analyze.py` / `run.py` 均支持 `--no-emoji`（老终端/日志采集用）。
+- **指标适用性裁决**：金融类指数（银行/保险/证券/金融）的 PS 披露「不可比」，
+  地产/重资产给 PB 优先提示；进「本次数据状态」，PS 买入区间段顶部也提示，
+  不再三套指标无条件并列。
+- **serve.py 加固**：可选鉴权（`--auth-token` / `IIA_SERVE_TOKEN`，除 `/healthz` 外
+  均需 `X-Auth-Token` 或 `?token=`）；同日同参数报告复用（`?force=1`/`--no-cache`
+  可强制重跑），避免每次刷新重跑 80 秒分析。
+- **工程化**：新增 `.pre-commit-config.yaml`（quick 闸门 + ruff）、`requirements-dev.txt`；
+  CI 仍走 `ci_check.py` / 平台 yml 同一套命令。
+- **历史/私有化方案**：新增 `docs/HISTORY_AND_PRIVACY.md`（filter-repo/BFG 清理、
+  转私有后的分发影响、发布前安全清单）——历史改写需仓库所有者用 git 执行。
+- 新增回归 4 条（`test_platform` 共 38 条）。
+
 ## v83 · 2026-10-22
 
 零手动开场（Phase C）：一条命令完成「程序对齐 + token 私有渠道恢复 + 预检」。
