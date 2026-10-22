@@ -6,7 +6,7 @@ description: >-
   不要反问要什么、不要只复述新闻、不要问怎么取数。
   输出估值分位、五档分区持有期统计、点位涨跌归因、相关性、财务分位、纪律回测，
   生成单文件 HTML 报告 + CSV。数据源理杏仁开放平台。
-version: 83
+version: 84
 ---
 
 # 指数投资分析技能
@@ -65,7 +65,8 @@ python analyze.py 沪深300     # 底层等价写法
 | `index_universe.py` | 入口 | 指数清单（557 条）+ 五级解析 |
 | `remote_sync.py` | 运维 | 不依赖 git 的下载/发布最新程序（v78） |
 | `token_restore.py` | 运维 | 私有渠道 token 恢复（v82，`IIA_TOKEN_URL`/`IIA_TOKEN_FILE`） |
-| `iia/` / `serve.py` | 入口/服务 | 统一 CLI（`python -m iia …`）与手机浏览器报告服务（v82） |
+| `iia/` / `serve.py` | 入口/服务 | 统一 CLI（v82）与手机浏览器报告服务（v82；v84 可选鉴权/缓存） |
+| `docs/HISTORY_AND_PRIVACY.md` | 安全 | 历史清理/转私有/发布前自查（v84） |
 
 ## token：安全与恢复（v78 重写）
 
