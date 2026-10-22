@@ -625,3 +625,10 @@ def test_auto_update_skipped_in_dev_copy():
                        encoding="utf-8", errors="replace", timeout=60)
     assert r.returncode == 0
     assert time.time() - t0 < 30
+
+
+def test_install_uses_download_to_and_writes_state():
+    """全新安装必须写 .iia_sync.json，否则入口自更新（v85）永远不会触发。"""
+    src = (BASE / "remote_sync.py").read_text(encoding="utf-8")
+    seg = src[src.index("def cmd_install"):src.index("def _contents_get")]
+    assert "download_to(dest" in seg, "cmd_install 必须复用 download_to（含写同步状态）"
