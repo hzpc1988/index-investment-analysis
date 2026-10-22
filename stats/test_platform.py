@@ -266,3 +266,15 @@ def test_gitless_install_fallback_wired():
     assert "def download_to(" in rs
     assert "download_to" in inst and "remote_sync" in inst
     assert "download_to" in boot and "remote_sync" in boot
+
+
+# ---------------------------------------------------------------- 11. v79：跨平台字节一致性
+
+def test_text_files_use_lf_and_release_preserves_lf():
+    """同一版本在不同平台必须产出相同字节（文档指纹/版本号依赖字节）。"""
+    for name in ("VERSION", "manifest.json", "SKILL.md", "架构论证方案.md", "论证过程记录.md"):
+        raw = (BASE / name).read_bytes()
+        assert b"\r\n" not in raw, f"{name} 含 CRLF：Windows/Linux 会产出不同指纹"
+    assert (BASE / "VERSION").read_bytes() == b"79\n", (BASE / "VERSION").read_bytes()
+    rel = (BASE / "release.py").read_text(encoding="utf-8")
+    assert 'encoding="utf-8", newline=""' in rel, "release.py 写版本载体必须显式 newline=''"
