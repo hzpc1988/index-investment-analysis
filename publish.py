@@ -134,7 +134,7 @@ def credential() -> tuple[str | None, str]:
                 f"rising-of-the-dragon/index-investment-analysis.git",
                 encoding="utf-8")
             try:
-                CRED.chmod(0o600)
+                secure_io.harden(CRED)
             except OSError:
                 pass
             if CRED.exists():
