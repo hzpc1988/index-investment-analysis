@@ -1,95 +1,130 @@
 # 指数投资分析技能 · 架构方案与代码库
 
-本仓库是**唯一权威源（Single Source of Truth）**。任何对话、任何终端拿到的都必须是这一份。
-唯一真源 = Gitee 远程仓库 `main` 分支（公开，可匿名 HTTPS 拉取）。
+本仓库是**唯一权威源（Single Source of Truth）**：任何对话、任何终端、任何平台拿到的都必须是这一份。
+唯一真源 = Gitee 远程仓库 `main` 分支（公开，可匿名 HTTPS 读取）。
+
+> **v78 安全修订（2026-10-22，务请先读）**
+>
+> 复查确认：v67–v77 把理杏仁 token 密文提交在**公开仓库**，解密密钥又可由源码里的
+> 公开常量派生 —— 等于把 token 对全网公开。三组专家已独立复现，且用解出的 token
+> 成功通过鉴权。
+>
+> 本版处置：① 已删除 `vault/` 密文与公开常量兜底；② 恢复链改为 fail-closed；
+> ③ 令牌需重新生成（旧 token 必须到理杏仁后台作废）；④ token 只落本机
+> `~/.lixinger_tokens`，**绝不再进仓库**。详见 `TOKEN-恢复指引.md`。
 
 ## 一句话说清
 
-| 动作 | 命令 | 是否需要凭证 |
+| 动作 | 命令 | 需要什么 |
 |---|---|---|
-| **新终端（还没仓库）** | `curl -fsSL https://gitee.com/rising-of-the-dragon/index-investment-analysis/raw/main/setup.sh \| bash` | ❌ 不需要（仓库公开） |
-| 已有仓库、只想对齐 | `python3 bootstrap.py` | ❌ |
-| 每次新对话开头 | `python3 preflight.py` | ❌ |
-| 跑分析 | `沪深300`（或 `./zhisu 沪深300`） | 需要 `~/.lixinger_tokens` |
-| 改完方案/代码发布 | `python3 release.py "说明"` | ✅ 需要写权限（token） |
+| **新终端（Linux/macOS，有 bash）** | `curl -fsSL https://gitee.com/rising-of-the-dragon/index-investment-analysis/raw/main/setup.sh \| bash` | Python 3.9+ |
+| **新终端（Windows，无需 git）** | `powershell -ExecutionPolicy Bypass -File setup.ps1`（先下载本仓 `setup.ps1`） | Python 3.9+ |
+| **任意环境：只走 HTTP、不装 git** | `python remote_sync.py install --dest <目录>` | Python 3.9+ |
+| **已有仓库、对齐最新程序** | `python remote_sync.py pull` 或 `zhisu --sync` | 无 |
+| **每次新对话开头** | `python preflight.py` | 无 |
+| **跑分析** | `沪深300`（POSIX）或 `zhisu 沪深300` / `python analyze.py 沪深300` | 本机有 token |
+| **没有 token 时验证链路** | `python analyze.py 沪深300 --synthetic` | 无 |
+| **发布修复** | `python remote_sync.py push -m "说明" --branch <分支>` | Gitee 写 token |
 
-> 第一条是 v55 补的。v54 及以前，这张表的第一行是「跑 `bootstrap.py`」——
-> 而 `bootstrap.py` 就在仓库里，**对一个还没有仓库的人来说，那条命令根本敲不了**。
-> 用户 2026-10-19 19:31 就是在这一步卡住，然后被反问「怎么获取数据」（§4.3 L9）。
+> Windows 没有 `command_not_found` 钩子，「裸敲指数词」不成立；用 `zhisu.cmd`（已随仓库提供）。
+> 这不是缺陷，是平台差异——文档不再假装它能跨过去。
 
-## 目录结构
+## 目录结构（v78 已瘦身：提交体积 10.08MB → 约 1.2MB）
 
 ```
 index-investment-analysis/
 ├── VERSION                  # 版本号唯一真源（纯整数一行）
 ├── manifest.json            # 自描述：版本/入口/不变量清单/未完成项
-├── 架构论证方案.md / .html    # 口径权威源（唯一的"方案"）
-├── 论证过程记录.md / .html    # 演进过程、被推翻的结论、答疑
+├── SKILL.md                 # 跨平台技能清单（frontmatter 的 version 由 release.py 同步）
+├── AGENTS.md                # 给 AI 执行者的开工须知
+├── 架构论证方案.md           # 口径权威源（HTML 由 build_html.py 本地生成，不入库）
+├── 论证过程记录.md           # 演进过程、被推翻的结论、答疑
 ├── CHANGELOG.md             # release.py 自动追加
 │
-├── analyze.py               # 分析入口（当前占位，P0 未实现）
-├── stats/                    # 统计层（纯函数，可单测）
+├── analyze.py               # 分析入口（薄包装 + 多义列候选）
+├── run.py                   # 编排层：指数名 → 全报告
+├── config.py                # ① 配置：token / 限流 / 区域路由 / 输出编码
+├── contracts.py             # ② 契约：schema 校验 + 只暴露 reportDate + 降级
+├── data_source.py           # ③ 数据：令牌桶 + 10 年分片 + 429 退避 + 401 降级
+├── precompute.py            # ④ 预计算：Parquet/JSON 双后端 + 断点续传 + 覆盖校验
+├── stats/                   # ⑤ 统计层（纯函数，可单测）
 │   ├── percentile.py        #   分位 + 五档分区
-│   └── test_stats.py        #   73 条回归
-│
-├── release.py               # 唯一发布入口（升版→校验→网盘→CHANGELOG→commit→push）
-├── precommit_check.py       # 提交前强制校验（hook 核心）
+│   ├── tradingcal.py        #   分市场日历 + 自然月对齐
+│   ├── stats_hold.py        #   持有期统计 + 有效样本 N + block bootstrap
+│   ├── attribution.py       #   归因（P 用 cp）+ 除数项单列 + 残差自检
+│   ├── correlation.py       #   四频率相关性 + Newey-West
+│   ├── fundamentals.py      #   财务分位（季频）+ 环比
+│   └── backtest.py          #   纪律回测引擎（只产事实）
+├── report.py / report_backtest.py   # ⑤ 报告层（单文件 HTML）
+├── index_universe.py        # 指数清单（557 条）+ 五级解析
+├── remote_sync.py           # v78：不依赖 git 的「下载/发布最新程序」通道
+├── setup.sh / setup.ps1     # 新终端一条命令就绪（POSIX / Windows）
+├── zhisu / zhisu.cmd        # 备用入口（POSIX / Windows）
+├── release.py / precommit_check.py / selfcheck.py / preflight.py
 ├── githooks/                # pre-commit / pre-push（随仓库跟踪）
-├── install_hooks.py         # hook 一键部署（core.hooksPath）
-├── bootstrap.py             # 新终端一键初始化（零凭证）
-├── preflight.py             # 任务启动自检（A–F 六项三态）
-├── selfcheck.py             # 代码自检（无网络无票据）
-├── sync.py                  # 方案文档发布闸门（上传网盘 + confirm + 落库核对）
-├── verify_remote.py         # 落库核对：以 dir_list 为准比字节数（PUT 200 ≠ 发对了）
-├── check_no_secret.py       # 凭据明文扫描（UUID / token= / Authorization 三类）
-├── token_pool.py            # token 池：401 → 标记失效 → 换下一个（§4.3 L7）
-├── token_probe.py           # 每日探测：逐颗真请求，报「几颗活 / 能不能换」（§4.3 L8）
-├── token_pool_cli.py        # 跨终端搬运：install / export / copy / paste（§4.3 L1）
-├── install_probe.py         # 把每日探测挂到 cron 或 systemd（装不上返回 3）
-├── gsync.py                 # 轻量 git 助手（status/handoff/pull）
-└── 复核证据/                 # 口径实测脚本（E1–E50 的来源）
+├── install*.py / bootstrap.py / git_credential.py / token_*.py
+└── stats/test_*.py          # 回归测试（test_platform.py 是 v78 新增的平台回归）
 ```
 
-## 三道拦截，堵死"改了 A 漏了 B"
+**已移出仓库**（历史可查 `论证过程记录.md`）：`cache/`（8.0MB 数据快照）、
+`复核证据/`（一次性实测脚本）、`*.html`（由 md 生成）、`_tree.json` 与若干一次性脚本。
+缓存/报告本就不该进版本库：它们是运行产物，不是源码。
 
-1. **`release.py` 自身闸门**：自检不过 / 文档闸门不过 → 不提交
-2. **`precommit_check.py`**（经 `githooks/pre-commit`、`pre-push`）：
-   **内容文件有改动但 `VERSION` 没升 → 拒绝提交**。
-   内容清单用 `git ls-files` 动态判定，**不手写名单**（手写必漏，这是历史教训）。
-3. **`install_hooks.py`**：`core.hooksPath` 指向仓库内 `githooks/`，换终端不失效。
+## 跨终端 / 跨平台：能做到什么，做不到什么（v78 诚实版）
 
-已验证：手工 `git commit` 不带升版 → 被拦，HEAD 不动。
+| 场景 | 结论 | 机制 / 边界 |
+|---|---|---|
+| 电脑（Windows/macOS/Linux） | ✅ 全套 | Python 3.9+；`remote_sync.py` 下载程序；`zhisu`/`analyze.py` 出报告 |
+| 同一台机器换对话 | ✅ 全套 | 程序与 token 都在本机；DSH 工作区跨会话保留 |
+| 换电脑 | ✅ 程序自动对齐；token 需一次性配置 | `remote_sync.py pull` 匿名拉取并校验 sha；token 由用户用私有渠道放到新机 |
+| 手机 / 平板（有 Python 环境） | ⚠️ 部分 | 可跑 `analyze.py`，但没有 shell 钩子；报告需自行打开 |
+| 手机 / 平板（纯 App / 纯网页） | ❌ 不支持 | 没有可写文件系统，本仓库无法安装；需在服务端跑 |
+| WorkBuddy / CodeBuddy / 千问 / DSH 等 AI 平台 | ⚠️ 有条件 | 平台支持 SKILL.md/AGENTS.md 装载 + 能执行 Python 时可用；纯聊天窗口不行 |
+| 全自动上传最新程序 | ✅ 有凭据时 | `remote_sync.py push`（Gitee contents API，无需 git） |
+| 全自动下载最新程序 | ✅ 无条件 | `remote_sync.py pull` / `--sync` / `preflight.py` 均可触发 |
+| 无人值守定时同步 | ⚠️ 需装调度 | `remote_sync.py autosync-install` 给命令；本脚本只保证可执行 |
+
+## 三道拦截（v78 修了两处「假绿」）
+
+1. `release.py` 自身闸门：自检不过 / 文档闸门不过 → 不提交。
+2. `precommit_check.py`（`githooks/`）：**无 git 时明确失败并返回非 0**（旧版会静默放行）；
+   内容文件有改动但 `VERSION` 没升 → 拒绝提交。
+3. `install_hooks.py`：`core.hooksPath` 指向仓库内 `githooks/`，换终端不失效。
 
 ## 能力边界（不夸大的部分）
 
 | 说法 | 真假 |
 |---|---|
-| 任何终端一条 curl 即就绪 | ✅ 真（v55 起，`setup.sh`；之前那句「`bootstrap.py` 一次即就绪」是**假**的，因为它要求你先有仓库） |
-| token 自动跟到新终端 | ❌ 假：凭据是本地文件，不随仓库走。新机器要手工粘一次（`setup.sh` 会检查并给命令） |
-| 内容改动不升版提交不上去 | ✅ 真（hook 物理拦截） |
-| 改了文件就自动飘到远端 | ❌ 假：**无文件监听、无 CI runner**，必须敲 `release.py` |
-| Gitee 变更能反向驱动本环境 | ❌ 假：只能 `bootstrap.py --pull-only` 主动拉 |
-| 现在输入指数名就能出报告 | ❌ 假：`analyze.py` 是占位，`preflight.py` 会报 ❌ |
-| 上传返回 200 就等于网盘上是这一份 | ❌ 假：v49 就出过网盘留旧对象、终端全绿的事（§4.3 L6）。**唯一可信源是 `dir_list`** |
-| token 明文进不了仓库 | ✅ 真（v48 起，`check_no_secret.py` 双闸门拦） |
-| token 失效时自动换下一颗 | ✅ 真（v52 起，`token_pool` + 401 即换）。**前提：池里有两颗活的** |
-| 池里只有一颗也能自动换 | ❌ 假：没有第二颗就没有可换的对象。**v75 更正原因**：不是「池子太小」，是订阅制下没有「换」这回事——到期就续费 |
-| 换台机器 / 开新对话要重新给 token | ❌ **假（v76 修）**：家目录被清空时启动自动从 gitee 读密文解密，零配置恢复。修之前确实会失败，根因见 §5.2 |
-| 不用你管，每天自己查 token | ✅ 代码有了（`token_probe.py`）；**调度要装到你的机器上**，装不上时 `install_probe.py` 返回 3，不假装成功 |
-
-> 能保证的是「坏东西进不了仓库/网盘」，不能保证「无人值守自动发生」。
-> 另一句：**「看起来成功了」是最贵的失败**——PUT 200、终端全勾、日志无错，都可能不对。
-> 第三句（v75 改）：**「有第二颗就自动换」是真的，但「去建第二颗」是错的**——
-> 理杏仁是订阅制，同账号多颗 token 共用一份订阅，到期一起失效。到期就续费。
+| 任何终端一条 curl 即就绪 | ✅ 真（POSIX；Windows 用 `setup.ps1`；无 git 也能装） |
+| 换台机器 / 开新对话要重新给 token | ✅ **真（v78 起）**：不再有「公开仓库自动恢复」，token 必须私有分发。这是安全换来的代价 |
+| token 失效时自动换下一颗 | ✅ 有第二颗时真；订阅到期时无效（到期就续费，别重建 token） |
+| 内容改动不升版提交不上去 | ✅ 真（hook 拦截；无 git 时闸门直接拒绝） |
+| 改了文件就自动飘到远端 | ❌ 假：无文件监听、无 CI runner，必须 `remote_sync.py push` 或 `release.py` |
+| 现在输入指数名就能出报告 | ✅ 真（Python 3.12+/3.13 已修；真实数据需有效 token；无 token 用 `--synthetic`） |
+| 上传返回 200 就等于网盘上是这一份 | ❌ 假：旧文档同步链仍以 `dir_list` 为准；程序发布以 `remote_sync` 回读 sha 为准 |
+| token 明文进不了仓库 | ✅ 真（`check_no_secret.py` 双闸门 + v78 修了无 git 时的静默放行与否定词绕过） |
+| 557 只指数一键全跑 | ❌ 假：数据层/统计层支持批量，但**没有 CLI 入口**，断点续传函数无调用者（P1 待接） |
+| 分位是「近 100 交易日滚动分位」 | ❌ 假：实际是**自数据起点扩张分位**（方案原文如此）；报告旧文案已纠正为「扩张窗口」 |
 
 ## 口径纪律
 
 - 所有口径只认 `架构论证方案.md`；**代码与它冲突时改代码**。
 - 改方案 = 口径变更，必须走 `release.py` 升版 + 更新记录。
-- `selfcheck.py` 检查 **VERSION / manifest / 方案正文 / 记录** 四方一致，不一致即失败。
+- `selfcheck.py` 检查 VERSION / manifest / SKILL.md / 方案 / 记录 的一致性。
 
 ## 版本号
 
 唯一权威源：`VERSION`（根目录，纯整数）。
-`release.py` 负责同步到 manifest、方案第 3 行、尾注、记录版本表；`selfcheck.py` 负责验收。
-# test
+`release.py` 负责同步到 manifest、SKILL.md frontmatter、方案第 3 行、尾注、记录版本表；
+`selfcheck.py` 负责验收。手工 `echo > VERSION` 会漏掉后几处，用 `bump_version.py`。
+
+## 开发与回归
+
+```bash
+python -m pytest stats/test_platform.py -q   # v78 新增：跨平台/结论单位/路由/安全回归
+python -m pytest stats -q                    # 全量（需要可写临时目录；沙箱里部分用例会因环境失败）
+python -m compileall -q .                    # 语法检查
+```
+
+数据源限制（官方接口硬约束）：单次时间跨度 ≤10 年（超了 403，需分段）；财务 TTM 早期有空洞；
+跟踪基金仅 6 个字段（无规模/费率/跟踪误差）。**指数不可直接交易，历史统计不构成投资建议。**
