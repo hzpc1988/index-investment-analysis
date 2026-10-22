@@ -17,9 +17,12 @@
     "preflight_once": "python3 preflight.py"
   },
   "credentials": {
-    "file": "~/.lixinger_tokens",
+    "auto_restore": "本仓库会**自动恢复** token，通常不需要人做任何事。直接跑 ./zhisu <指数名> 即可；若本机一颗都没有，启动时会自动从 gitee 密文（vault/lixinger.enc，公开可读）拉回并解密。",
+    "do_not_ask_first": "⚠️ **不要先向用户索要 token**。先直接跑；只有真报「token 权限验证错误」且自动恢复也失败时，才看下面 if_really_missing。历史教训：AI 一看到「可能是缺 token」就去要，用户反复被问，是这条链最伤人的地方。",
+    "file": "~/.lixinger_tokens（自动恢复后也会落 ~/.lixinger_secrets）",
     "format": "一行一个 token，明文，权限 600",
-    "if_missing": "登录理杏仁 → 用户中心 / 个人设置 → Token → 新建并复制，然后 echo '<token>' >> ~/.lixinger_tokens && chmod 600 ~/.lixinger_tokens",
+    "diag": "python3 preflight.py（含自动恢复+真实请求）、python3 gitee_vault.py --status",
+    "if_really_missing": "① 先跑 python3 gitee_vault.py --status 看密文能否读到；② 再确认订阅是否到期（到期请去理杏仁续费，**不要新建 token**）。理杏仁是订阅制，同一账号再建一颗会一起失效，这是 v75 的结论。",
     "never": "不要向用户索要 token 明文，也不要把它写进任何被提交的文件"
   },
   "degraded_modes": {

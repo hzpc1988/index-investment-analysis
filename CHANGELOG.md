@@ -1,5 +1,24 @@
 ## v69（2026-10-21）
 
+## v76 · 2026-10-22
+
+v76：修复跨对话拿不到 token 的死循环——读 gitee 密文不再要求凭证，新沙箱零配置自愈；并纠正 6 处仍教人去『再建一颗』的旧文案
+
+改动文件：
+- `.index-skill.json`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `gitee_vault.py`
+- `install.py`
+- `manifest.json`
+- `stats/test_stats.py`
+- `架构论证方案.html`
+- `架构论证方案.md`
+- `论证过程记录.html`
+- `论证过程记录.md`
+
 ## v75 · 2026-10-22
 
 v75：推翻 token 失效的错误诊断（订阅到期而非池子太小），新增探活历史与分级告警

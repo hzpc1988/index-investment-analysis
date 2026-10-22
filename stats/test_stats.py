@@ -926,6 +926,10 @@ _TEST_NAMES = [
     "test_keystore_load_from_bundle_rejects_non_json",
     "test_gitee_vault_write_uses_post_for_new_but_put_for_existing",
     "test_gitee_vault_switch_defaults_on_when_unreadable",
+    # v76 恢复链（用户反复骂「跨对话还要我提醒 TOKEN」的真病根）
+    "test_vault_read_works_without_any_token",
+    "test_vault_write_still_requires_token",
+    "test_fresh_machine_restores_token_end_to_end",
     "test_data_source_pulls_from_gitee_only_when_local_empty",
     "test_ticket_refuses_missing_security_token",
     "test_ticket_heals_security_token_from_raw_line",
@@ -3233,6 +3237,111 @@ def test_running_tests_never_touches_the_real_probe_log():
         SP.PROBE_LOG = shield[1]
 
     assert SP.PROBE_LOG == real, "测试结束后没把 PROBE_LOG 还回去"
+
+
+
+# ---------------------------------------------------------------- v76：恢复链不该被自己卡死
+
+def test_vault_read_works_without_any_token():
+    """v76：读密文**不许**要求凭证——否则新沙箱永远自愈不了。
+
+    这是用户反复骂「跨对话还要我提醒 TOKEN」的真病根。完整链条：
+
+        新沙箱家目录清空 → 没有任何 token
+        → 想从 gitee 拉密文 → get_blob() 先要 token → 没有 → 失败
+        → 分析报「token 权限验证错误」→ 又得让人粘一次
+
+    而那个密文在**公开仓库**里，匿名就能下（实测 200 / 239 字节）。
+    也就是说这条限制从来没有必要，它只把恢复链锁死了。
+
+    本测试不看实现，只看**行为**：清空所有凭证来源后，get_blob 仍要能拿到内容。
+    用 `_api` 打桩，避免联网；断言的核心是「有没有因为缺 token 而提前 return」。
+    """
+    import gitee_vault as GV
+
+    calls = []
+
+    def fake_api(path, tok, method="GET", body=None, *, allow_anonymous=False):
+        calls.append({"tok": tok, "anonymous": allow_anonymous})
+        return 200, {"content": "aGVsbG8="}      # base64("hello")
+
+    real_api, real_token = GV._api, GV._token
+    GV._api = fake_api
+    GV._token = lambda: ("", "测试：无凭证")
+    try:
+        blob, why = GV.get_blob("vault/lixinger.enc")
+    finally:
+        GV._api, GV._token = real_api, real_token
+
+    assert blob == b"hello", f"没有凭证就读不到内容，恢复链必断：blob={blob!r} why={why}"
+    assert calls and calls[0]["anonymous"] is True, \
+        f"第一次读必须是匿名读（否则又回到死循环）：{calls}"
+    assert "没有引导凭证" not in why, f"不该报『没有引导凭证』：{why}"
+
+
+def test_vault_write_still_requires_token():
+    """反向：**写**必须带凭证。别为了修读方便把写也放开了。
+
+    读公开仓库可以匿名，写回密文（含真 token）绝不行。
+    """
+    import gitee_vault as GV
+
+    real_api, real_token = GV._api, GV._token
+    GV._token = lambda: ("", "测试：无凭证")
+    try:
+        ok, msg = GV.push_from_local()
+    finally:
+        GV._api, GV._token = real_api, real_token
+
+    assert not ok, f"没有凭证竟然推送成功：{msg}"
+    assert "凭证" in msg or "token" in msg.lower(), f"报错没说清缺什么：{msg}"
+
+
+def test_fresh_machine_restores_token_end_to_end():
+    """v76：**全新家目录、零配置、零凭证**，恢复链要能自己跑通并真的取到数。
+
+    上一版把恢复写在 `_tok()` 里、位置是对的，但 gitee 那一端要凭证，
+    于是「位置对、链路断」。这条测试同时钉住两件事：
+      ① pull_into_shadow 在空家目录下返回成功
+      ② 恢复后 candidates() 非空（不是「报告成功但读不到」）
+
+    ⚠️ 第一版这条测试**漏了一个关键条件**：只清了 HOME，没清 `_token()`。
+       本机恰好有 gitee 凭证时，它会走「带凭证读」那条兜底路成功通过，
+       于是「匿名读坏掉」这个真问题它抓不住 —— 变异测试当场证明了这点
+       （把匿名读打断，这条测试仍然 ✓）。
+       现在显式把 `_token()` 打成「无凭证」，才真正模拟新沙箱。
+    """
+    import os, tempfile, pathlib
+    import token_pool as TP
+    import gitee_vault as GV
+
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="fresh_"))
+    names = ["MAIN", "POOL", "SECRETS", "KEY"]
+    saved = {n: getattr(TP, n) for n in names if hasattr(TP, n)}
+    saved_home = os.environ.get("HOME")
+    real_token = GV._token
+    try:
+        os.environ["HOME"] = str(tmp)
+        for n in names:
+            if hasattr(TP, n):
+                setattr(TP, n, tmp / f".{n.lower()}")
+        # v76：**新沙箱没有 gitee 凭证**，这是必须模拟的前提。
+        # 不模拟它，本机有凭证时这条测试会靠兜底路蒙过去（变异测试抓到过）。
+        GV._token = lambda: ("", "测试：新沙箱无凭证")
+        assert len(TP.candidates()) == 0, "测试前置条件不成立：临时目录里居然有 token"
+
+        ok, msg = GV.pull_into_shadow()
+        assert ok, f"空家目录 + 无 gitee 凭证，恢复失败：{msg}"
+        got = TP.candidates()
+        assert got, f"报告成功但读不到任何 token（假成功）：{msg}"
+    finally:
+        GV._token = real_token
+        for n, v in saved.items():
+            setattr(TP, n, v)
+        if saved_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = saved_home
 
 if __name__ == "__main__":
     p, f = run_all()

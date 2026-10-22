@@ -48,7 +48,7 @@ li{margin:5px 0}
 </head>
 <body>
 <nav>
-<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v75</span></div>
+<div class="brand">指数投资分析技能 · 论证过程记录<br><span style="font-weight:400;font-size:12px;color:#7d8a9c">论证过程记录 v76</span></div>
 <a class="lv2" href="#_1">一、用户原始需求</a>
 <a class="lv2" href="#_2">二、版本演进与推翻的结论</a>
 <a class="lv3" href="#v12-v11-5">v1.2 推翻 v1.1 的 5 处</a>
@@ -256,7 +256,7 @@ li{margin:5px 0}
 <blockquote>
 <p><strong>用途</strong>：记录方案的<strong>演进过程</strong>——用户原始需求、各版本被推翻的结论、专家答疑。
 <strong>注意</strong>：<strong>这份文件不是方案本身</strong>。方案只写最终口径（见 <code>架构论证方案.md</code>）。本文件供复盘/追溯时翻阅。
-<strong>版本 75</strong>（2026-10-22）</p>
+<strong>版本 76</strong>（2026-10-22）</p>
 </blockquote>
 <hr />
 <h2 id="_1">一、用户原始需求</h2>
@@ -874,6 +874,12 @@ li{margin:5px 0}
 <td><strong>75</strong></td>
 <td>—</td>
 <td>v75：<strong>推翻 v52–v74 的核心诊断</strong>。查证官方条款（「在有效期内将不限制使用您购买的API」）确认 token 失效不是「次数用完／池子太小」，而是<strong>订阅到期</strong>；同账号多颗 token 共用一份订阅，建第二颗会一起失效——旧文案让人白跑 23 个版本。新增 <code>subscription_probe.py</code>（探活历史 + <code>days_since_ok</code> + 分级告警，<strong>刻意不编到期日</strong>，因接口无该字段且 token 非 JWT）与 <code>probe_subscription.py</code>（退出码 0/1/2）；反转 1 条锁死错认知的测试断言，新增 5 条回归（103 条）；<code>manifest.json</code> 新增不变量 <strong>I25</strong>；顺带修掉「跑测试污染真实探活日志」（实测 8 条里 7 条是假指纹）与「入口块第三次被顶到中间」</td>
+<td></td>
+</tr>
+<tr>
+<td><strong>76</strong></td>
+<td>—</td>
+<td>v76：修复跨对话拿不到 token 的死循环——读 gitee 密文不再要求凭证，新沙箱零配置自愈；并纠正 6 处仍教人去『再建一颗』的旧文案</td>
 <td></td>
 </tr>
 </tbody>

@@ -155,13 +155,18 @@ def _write(path: str, tok: str, content: bytes, message: str) -> tuple[bool, str
 
 
 def _api(path: str, tok: str, method: str = "GET",
-         body: dict | None = None) -> tuple[int, dict | bytes]:
-    """打一次 gitee API。返回 (HTTP 码, 解析后的 json 或原始字节)。"""
+         body: dict | None = None, *, allow_anonymous: bool = False) -> tuple[int, dict | bytes]:
+    """打一次 gitee API。返回 (HTTP 码, 解析后的 json 或原始字节)。
+
+    `allow_anonymous=True` 时**不带 `access_token` 参数**（读公开仓库用）。
+    默认 False，写操作（PUT/POST）必须带凭证，不受影响。
+    """
     url = f"https://gitee.com/api/v5/repos/{VAULT_REPO}/contents/{path}"
-    q = {"access_token": tok}
+    q = {"access_token": tok} if tok else {}
     data = None
     if method == "GET":
-        url += "?" + urllib.parse.urlencode(q)
+        if q:
+            url += "?" + urllib.parse.urlencode(q)
     else:
         data = urllib.parse.urlencode({**q, **(body or {})}).encode()
     req = urllib.request.Request(url, data=data, method=method)
@@ -178,20 +183,53 @@ def _api(path: str, tok: str, method: str = "GET",
 
 
 def get_blob(path: str) -> tuple[bytes | None, str]:
-    """读一个文件。返回 (内容 | None, 说明)。"""
-    tok, src = _token()
-    if not tok:
-        return None, f"没有引导凭证（{src}）"
-    code, obj = _api(path, tok)
-    if code == 401:
-        return None, f"引导凭证被拒（401）—— {src} 里的 token 可能已吊销"
+    """读一个文件。返回 (内容 | None, 说明)。
+
+    ⚠️ v76：**先匿名读，读不到才用凭证**。
+
+    这一条是本仓库最严重的一个循环依赖，也是用户反复骂「跨对话还要我提醒 TOKEN」
+    的真正病根（不是 token 失效，是恢复链压根没启动）：
+
+        新沙箱 → 家目录被清空 → 没有 token
+              → 想从 gitee 拉密文 → `get_blob()` 要求凭证
+              → 没有凭证 → 返回「没有引导凭证」→ 恢复失败
+              → 分析脚本报「token 权限验证错误」→ 让人再粘一次 token
+
+    而那个密文所在的仓库**本来就是公开的**：实测匿名
+    `GET /repos/.../contents/vault/lixinger.enc` 返回 200、239 字节。
+    也就是说「必须带 token」这条限制**从来就没有必要**，它只把事情锁死了。
+
+    为什么公开仓库还加密文：v74 的决定是「零配置自动恢复 > 密文抗公开」
+    （密钥由公开源码派生）。既然读者本来就能下到密文，读它也就不该再要凭证。
+
+    返回值第二项从「gitee 私有仓库 …」改为如实区分匿名/带凭证，
+    因为这两条路失败时的排查方向完全不同。
+    """
+    # ① 匿名读：公开仓库走这条，零配置的新机器因此能自愈
+    code, obj = _api(path, "", allow_anonymous=True)
+    how = "匿名"
     if code == 404:
         return None, f"仓库或文件不存在（404）：{VAULT_REPO}/{path}"
-    if code != 200:
-        return None, f"读失败（HTTP {code}）"
-    if not isinstance(obj, dict) or "content" not in obj:
-        return None, f"返回体不含 content（可能是空文件）"
-    return base64.b64decode(obj["content"]), f"gitee 私有仓库 {VAULT_REPO}/{path}"
+    if code == 200 and isinstance(obj, dict) and "content" in obj:
+        return base64.b64decode(obj["content"]), f"gitee 公开仓库 {VAULT_REPO}/{path}（{how}）"
+
+    # ② 匿名读不到（私有化 / 改名 / 限流）→ 再用凭证重试一次
+    #    这条路是为「将来真把仓库转私有」留的，不是主路径。
+    tok, src = _token()
+    if not tok:
+        return None, (f"匿名读失败（HTTP {code}）且没有引导凭证（{src}）"
+                      f"—— 若仓库已转私有，需设 GITEE_TOKEN 或放 ~/.gitee_credential")
+    code2, obj2 = _api(path, tok)
+    how = f"凭证 {src}"
+    if code2 == 401:
+        return None, f"引导凭证被拒（401）—— {src} 里的 token 可能已吊销"
+    if code2 == 404:
+        return None, f"仓库或文件不存在（404）：{VAULT_REPO}/{path}"
+    if code2 != 200:
+        return None, f"读失败（HTTP {code2}）"
+    if not isinstance(obj2, dict) or "content" not in obj2:
+        return None, "返回体不含 content（可能是空文件）"
+    return base64.b64decode(obj2["content"]), f"gitee 仓库 {VAULT_REPO}/{path}（{how}）"
 
 
 def read_switch() -> dict:
@@ -313,9 +351,14 @@ def main() -> int:
         for k, v in s.items():
             print(f"  {k:18} = {v}")
         if not s["can_rotate"]:
-            print("\n  ⚠️ can_rotate=False：池里不足 2 颗，失效后换不了。"
-                  "\n     这是 token 数量问题，不是开关问题——开关只决定「换不换」，"
-                  "\n     决定不了「有没有得换」。")
+            # v76：删掉「池里不足 2 颗，再建一颗」这套说法。
+            #   v75 已查证：理杏仁是**订阅制**，同一账号的多颗 token 共用一份订阅，
+            #   到期会一起失效。所以「再建一颗」不是解法，是白跑一趟。
+            #   这里能说的只有事实：现在几颗、以及「换」这个动作在当前形态下无意义。
+            print("\n  ⚠️ can_rotate=False：池里只有 1 颗。"
+                  "\n     注意——**这不是「再去建一颗」的理由**。理杏仁是订阅制，"
+                  "\n     同一账号再建一颗会一起失效（v75 查证，官方条款原文）。"
+                  "\n     真到失效那天，正确处理是去理杏仁**续费订阅**，不是加 token。")
         return 0
     if "--pull" in args:
         ok, msg = pull_into_shadow(force="--force" in args)
