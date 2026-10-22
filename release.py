@@ -760,12 +760,26 @@ def main():
         print("     要真正发布，去掉 --no-publish 重跑（可配 --ver 保持版本号）。")
         return 0
     print("\n── ⑦ 提交 ──")
-    for f in changed_files():
+    staged = [f for f in changed_files() if f != "VERSION"]
+    for f in staged:
         git("add", "--", f)
     git("rm", "--cached", "-r", "--ignore-unmatch", ".sync_state.json")
     r = git("commit", "-m", f"release: v{new} {note}")
     if r.returncode != 0:
-        print("  ✗ 提交失败（见上）")
+        # ⚠️ v72：这里原来只印「✗ 提交失败（见上）」。
+        # 但 `git commit` 的输出被 `git()` 捕获在 `r` 里，**根本没打到屏幕上**，
+        # 于是「见上」见的是空气——一条失败信息，不含任何失败原因。
+        # 实测撞到：发布链一路 ✓ 到这一步，只留一句「提交失败」，
+        # 手工跑同样的 `git add -A && git commit` 却成功，人只能靠猜。
+        #
+        # 这和 v70 修过的「报错指错方向」是同一种病，只是更彻底：
+        # 那个是方向错，这个是**没有方向**。失败必须带上原始输出。
+        print("  ✗ 提交失败，git 的原话如下：")
+        raw = ((r.stdout or "") + (r.stderr or "")).strip()
+        for ln in (raw.splitlines()[-12:] if raw else ["（git 没有输出——退出码 "
+                                                      f"{r.returncode}）"]):
+            print("    " + ln)
+        print("  → 常见原因：pre-commit 钩子拦截 / user.name 未配置 / 索引被锁")
         return 4
     print(f"  ✓ {out('rev-parse', '--short', 'HEAD')}")
 
