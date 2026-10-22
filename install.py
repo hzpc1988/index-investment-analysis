@@ -64,6 +64,28 @@ def run(cmd: list[str], cwd: pathlib.Path | None = None, timeout: int = 600):
 
 
 # ---------------------------------------------------------------- ① 仓库
+def _git_available() -> bool:
+    """本机能不能用 git。中文 Windows / DSH 默认没有——是常态，不是异常。"""
+    return shutil.which("git") is not None
+
+
+def _pull_via_remote_sync(dest: pathlib.Path) -> bool:
+    """v79：没有 git 时用 remote_sync（HTTPS + git blob sha 校验）安装/对齐。
+
+    旧实现把「装/更新」全押在 git clone/pull 上，没有 git 的机器（用户最常用的
+    Windows / DSH）安装链第一步就断。这里保持同一条语义：真对齐才报 ✓。
+    """
+    say("  未检测到 git —— 改用 remote_sync（HTTPS + sha 校验，不依赖 git）")
+    try:
+        import remote_sync as rs
+        n, total, sha = rs.download_to(dest, "main")
+        say(f"  ✓ remote_sync：更新 {n}/{total} 个文件，远端 {sha[:10]}")
+        return True
+    except Exception as e:  # noqa: BLE001
+        say(f"  ⚠️ remote_sync 更新失败：{type(e).__name__}: {e}")
+        return False
+
+
 def _ver(p: pathlib.Path) -> int:
     """读某个仓库副本的 VERSION。读不到当作 0（比任何真版本都旧）。"""
     try:
@@ -126,6 +148,14 @@ def _find_local_copy() -> pathlib.Path | None:
 
 
 def step_repo() -> pathlib.Path:
+    # v79：没有 git 时不进 git 分支。当前目录已是程序 → 就地更新；
+    # 否则用 remote_sync 整份安装到默认位置。
+    if not _git_available():
+        root = DEST if (DEST / "analyze.py").is_file() else (pathlib.Path.cwd() / REPO)
+        if not _pull_via_remote_sync(root):
+            raise SystemExit(1)
+        globals()["DEST"] = root
+        return root
     local = _find_local_copy()
     if local is not None:
         # 不复制、不搬动——直接就用它。复制一份出来就是制造第二个真源。
@@ -166,6 +196,10 @@ def pull_to_latest(dest: pathlib.Path) -> bool:
       · 版本明显落后 → 说清落后多少。
     **不抛异常**（离线时仍要能用），但也不假装对齐成功。
     """
+    # v79：没有 git 或不是 git 仓库 → 走 remote_sync，不碰 git 命令。
+    if not _git_available() or not (dest / ".git").is_dir():
+        return _pull_via_remote_sync(dest)
+
     def _remote_ver() -> int | None:
         """远端 VERSION 是多少。取不到就返回 None（不猜）。"""
         rc, out = run(["git", "-C", str(dest), "ls-remote", "--heads", "origin"], timeout=60)
