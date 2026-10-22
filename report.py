@@ -189,6 +189,9 @@ class ReportData:
     latest_date: dt.date | None = None
     latest_pct: dict[str, float | None] = field(default_factory=dict)   # {"PE":0.2,...}
     latest_zone: dict[str, str] = field(default_factory=dict)
+    #: 最新估值**绝对值**（PE/PB/PS 倍数、DYR 百分数）。v79 新增：
+    #: 行业复核指出报告只有分位、没有绝对值，读者无法换算成估值/价格触发线。
+    latest_value: dict[str, float | None] = field(default_factory=dict)
 
     # 段 1
     data_through: dt.date | None = None
@@ -268,12 +271,28 @@ def render_header(d: ReportData) -> str:
         if p is not None:
             kpis.append((f"最新分位（{m}）", f'<span class="mono">{ratio_pct(p)}</span>'))
 
+    # v79：绝对值。分位只回答「相对自己历史贵不贵」，不能直接下单——
+    # 行业复核的原话是「买入区间在分位域，不可执行」。至少先把当前 PE/PB/PS/DYR
+    # 摆在页头，让读者能把分位换算成自己熟悉的估值量级。
+    for m, label, fmt in (("PE", "最新 PE（倍）", "{:.2f}"),
+                          ("PB", "最新 PB（倍）", "{:.2f}"),
+                          ("PS", "最新 PS（倍）", "{:.2f}"),
+                          ("DYR", "最新股息率", "{:.2f}%")):
+        val = d.latest_value.get(m)
+        if val is None or val != val:
+            continue
+        kpis.append((label, f'<span class="mono">{fmt.format(val)}</span>'))
+
     cards = "".join(
         f'<div class="kpi"><div class="k">{k}</div><div class="v">{v}</div></div>'
         for k, v in kpis)
+    note = ('<div class="sub" style="margin-top:10px">'
+            '分位是<b>扩张窗口</b>分位：从数据起点累积、前 100 个交易日暖机后开始输出，'
+            '等价 <code>PERCENTRANK.INC</code>；<b>不是</b>「近 100 日滚动分位」。'
+            '绝对值取自最新交易日。</div>')
     return (f'<div class="card"><h1 style="font-size:24px;margin-bottom:14px">'
             f'{esc(d.full_name or d.name or d.code)} 指数投资分析</h1>'
-            f'<div class="headline">{cards}</div></div>')
+            f'<div class="headline">{cards}</div>{note}</div>')
 
 
 # ---------------------------------------------------------------- 段 1 声明
@@ -614,6 +633,11 @@ def _ind_row(label: str, b: IndicatorBlock) -> str:
         ncell = (f"{b.n_nominal} / {b.n_effective}"
                  f"<br><span class='sub'>（{b.n_nominal} 天分布在 {b.n_years} 个年份，"
                  f"覆盖 {b.n_effective} 个不重叠持有期；连续满块仅 {b.n_blocks} 段）</span>")
+    # v79：有效 N 的跨度口径会被「空窗期」抬高（见 03-fin P0）。同时披露
+    # **实际被样本占用的不重叠持有窗口数**——那才是「历史上出现过几次」的量级。
+    if b.n_windows and b.n_windows != b.n_effective:
+        ncell += (f"<br><span class='sub'>实际占用的不重叠持有窗口 "
+                  f"{b.n_windows} 个（v79 新增；跨度口径 ≠ 独立事件数）</span>")
     if getattr(b, "n_effective_exceeds_n", False):
         # v56：跨度口径会给出大于名义 N 的值（稀疏样本），此时**不封顶、只标注**。
         # 封顶（min(N,n)）会把 20 压成 10 让数字"看起来合理"，但代价是：
@@ -629,7 +653,10 @@ def _ind_row(label: str, b: IndicatorBlock) -> str:
     # 1 季（有效N≈19）与 12 季（有效N≈2）打同一个标等于没分级。
     # 注意：MIN_INDEPENDENT_N=30 本身没动，那是方案给的数；这里只是**披露更细**。
     from stats.stats_hold import VERY_FEW_INDEPENDENT_N
-    if b.n_effective < VERY_FEW_INDEPENDENT_N:
+    # v79：降级判据取「跨度口径」与「实际独立窗口数」的较小者：
+    # 只看跨度会把稀疏格放行（03-fin 实测 32/60 格有效 N 高于实际窗口数）。
+    _independent = min(b.n_effective, b.n_windows) if b.n_windows else b.n_effective
+    if _independent < VERY_FEW_INDEPENDENT_N:
         flag = "<span class='degraded'>⚠️ 样本过少，仅作描述</span>"
     elif b.degraded:
         flag = "<span class='degraded'>⚠️ 参考方向，不足以定论</span>"
@@ -868,8 +895,9 @@ def _render_robust_table(d: ReportData) -> str:
 def _render_zone_spans(d: ReportData) -> str:
     """档位样本的时间分布 —— **读大表前必须先看这个**。
 
-    为什么必须有：五档是按**滚动分位**切的。分位答的是「现在相对最近这些年
-    贵不贵」，不是「相对历史绝对水平贵不贵」。所以某一档可能被某一小段历史垄断。
+    为什么必须有：五档是按**扩张窗口分位**切的。分位答的是「现在相对**自数据起点
+    以来**的历史贵不贵」，不是「相对最近这几年贵不贵」。所以某一档可能被某一小段
+    历史垄断（旧样本不会被挤出，见下方说明）。
 
     沪深300 实测：高区 495 个交易日里，2006 年 232 天 + 2007 年 242 天 +
     2008 年 19 天 = **99.6%**。那段是 A 股历史最大泡沫，PE 冲到 50.46，
@@ -932,9 +960,9 @@ def _render_zone_spans(d: ReportData) -> str:
                   '「单段行情垄断」的档，其收益数字<b>只描述那一段，'
                   '不能当作「这类估值买入会怎样」的规律</b>；'
                   '「仅 2 段」的档只是<b>证据太少</b>，说法上不能等同于「只有一次」。'
-                  '根因是分位按<b>滚动窗口</b>算——它比较的是「相对近几年贵不贵」，'
-                  '不是「相对历史绝对水平贵不贵」。估值中枢一旦长期下移，'
-                  '旧的高位在新窗口里会变成「常态」，于是高估档只能落在最早那几年。'
+                  '根因是分位按<b>扩张窗口</b>算——它比较的是「相对自数据起点以来贵不贵」，'
+                  '早期出现过的高位不会被新样本挤出参照系；'
+                  '若估值中枢长期下移，高估档会越来越难再出现，于是它只落在最早那几年。'
                   '</div></div>')
 
     return ('<h3>各档样本的时间分布（必读）</h3>'
@@ -1073,8 +1101,11 @@ def render_buy_window(d: ReportData) -> str:
             parts.append(f'<h3>{m}</h3>' + _missing(
                 f"{m} 区间 [{lo * 100:.1f}%, {hi * 100:.1f}%] 内无可用交易日"))
             continue
+        _absv = d.latest_value.get(m)
+        _abs_txt = (f"，当前 {m}={_absv:.2f}"
+                    if (_absv is not None and _absv == _absv) else "")
         parts.append(
-            f'<h3>{m}：最新分位 {ratio_pct(d.latest_pct.get(m))} → '
+            f'<h3>{m}：最新分位 {ratio_pct(d.latest_pct.get(m))}{_abs_txt} → '
             f'买入区间 [{lo * 100:.1f}%, {hi * 100:.1f}%]</h3>'
             f'<div class="sub" style="margin-bottom:8px">'
             f'历史上分位落入该区间的交易日共 <b>{hits}</b> 个'
@@ -1580,7 +1611,7 @@ def write_csv_attachments(out_dir: Path, d: ReportData) -> list[Path]:
         # v28 前从 HTML 表头正则剥标签，剥出「盈亏比(总和(期望用))」这种畸形名，
         # 而且与末尾手写的「盈亏比(总和)」重复。键名与 as_row() 一致才不会有歧义。
         cols = ["指标", "区", "季度"] + [k for k, _ in IND_HEADERS] + \
-               ["名义N", "有效N(覆盖年数)", "有效N(连续满块)", "落窗年份数",
+               ["名义N", "有效N(跨度口径)", "有效N(连续满块)", "独立窗口数", "落窗年份数",
                 "样本起", "样本止", "σ", "CI下", "CI上",
                 "CI是否披露", "CI未披露原因",
                 "块长(交易日)", "胜数", "败数", "零收益",
@@ -1606,7 +1637,7 @@ def write_csv_attachments(out_dir: Path, d: ReportData) -> list[Path]:
                                         f"（{b.n_blocks} 块可抽，原因见 σ 与块长）")
             vals = ([m, zone, n]
                     + [_num(r.get(k)) for k, _ in IND_HEADERS]
-                    + [b.n_nominal, b.n_effective, b.n_blocks, b.n_years,
+                    + [b.n_nominal, b.n_effective, b.n_blocks, b.n_windows, b.n_years,
                        b.span_first.isoformat() if b.span_first else "",
                        b.span_last.isoformat() if b.span_last else "",
                        _num(b.sigma), ci_lo, ci_hi,
