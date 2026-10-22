@@ -200,6 +200,8 @@ class ReportData:
     latest_cp: float | None = None
     #: v81：分位带对应的点位区间 {"PE": (lo,hi)}（假设盈利不变）
     buy_price_range: dict[str, tuple[float, float]] = field(default_factory=dict)
+    #: v84：指标适用性裁决（金融指数 PS 不可比等）；进「本次数据状态」披露
+    metric_notes: list[str] = field(default_factory=list)
 
     # 段 1
     data_through: dt.date | None = None
@@ -322,6 +324,8 @@ def render_declarations(d: ReportData) -> str:
         status.append(f"缓存后端：{esc(d.backend)}")
     if d.cache_status:
         status.append("缓存：" + "；".join(esc(x) for x in d.cache_status))
+    for _note in d.metric_notes:
+        status.append(f'<span class="warnrow">{esc(_note)}</span>')
     if d.fs_table_type:
         # 读者要能照着复现。「报表现金流类型」决定去哪个接口取数，写出来才算交代清楚。
         status.append(f"财务报表类型：<b>{esc(d.fs_table_type)}</b>"
@@ -1098,6 +1102,7 @@ def render_buy_window(d: ReportData) -> str:
         return _missing("最新分位不可用，无法确定买入区间")
 
     parts: list[str] = []
+    _ps_note = next((x for x in d.metric_notes if "PS" in x), "")
     for m in ("PE", "PB", "PS"):
         w = d.buy_window.get(m)
         if w is None:
@@ -1113,6 +1118,8 @@ def render_buy_window(d: ReportData) -> str:
             parts.append(f'<h3>{m}</h3>' + _missing(
                 f"{m} 区间 [{lo * 100:.1f}%, {hi * 100:.1f}%] 内无可用交易日"))
             continue
+        if m == "PS" and _ps_note:
+            parts.append(f'<div class="banner warn">{esc(_ps_note)}</div>')
         _absv = d.latest_value.get(m)
         _abs_txt = (f"，当前 {m}={_absv:.2f}"
                     if (_absv is not None and _absv == _absv) else "")
