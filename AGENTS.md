@@ -220,5 +220,6 @@ python3 preflight.py
 手机/平板看报告          → 电脑上 python3 serve.py，手机浏览器开 http://<电脑IP>:8765/
 提交前 / CI              → python3 ci_check.py --quick（无 git 也能跑）
 老终端/日志采集          → 加 --no-emoji（输出 [OK]/[X]/[!]，报告 HTML 不变）
+文档和 Gitee 对齐        → python docs_sync.py --status / --pull --build（网盘只能当镜像）
 要改代码                 → 先读 架构论证方案.md，改完 python3 release.py "说明"
 ```
