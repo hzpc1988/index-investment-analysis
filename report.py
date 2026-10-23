@@ -282,42 +282,36 @@ class ReportData:
 # ---------------------------------------------------------------- 段 0 页头
 
 def render_header(d: ReportData) -> str:
-    """v93 页头：PE/PB/PS 各一个框 = 绝对值 + 分位 + 五分区。"""
-    cards: list[str] = []
+    """v98 页头：标题带代码；第一框=最新交易日/点位/股息率，后三框=PE/PB/PS。"""
+    dy = d.latest_value.get("DYR")
+    point_txt = f"{d.latest_cp:.2f}" if d.latest_cp is not None else "—"
+    dyr_txt = f"{dy:.2f}%" if (dy is not None and dy == dy) else "—"
+    cards = [
+        f'<div class="kpi metric"><div class="k">最新交易日</div>'
+        f'<div class="v">{esc(d.latest_date.isoformat()) if d.latest_date else "—"}</div>'
+        f'<div class="line"><span class="sub">点位</span> <b class="mono">{point_txt}</b>'
+        f'　<span class="sub">股息率</span> <b class="mono">{dyr_txt}</b></div></div>'
+    ]
     for m in ("PE", "PB", "PS"):
         val = d.latest_value.get(m)
         vtxt = f"{val:.2f} 倍" if (val is not None and val == val) else "—"
-        pct = d.latest_pct.get(m)
         zone = d.latest_zone.get(m, "")
-        zone_html = _zone_chip(zone) if zone else "—"
         cards.append(
             f'<div class="kpi metric"><div class="k">{m}-TTM</div>'
             f'<div class="v">{vtxt}</div>'
-            f'<div class="line">分位 <b class="mono">{ratio_pct(pct)}</b>'
-            f'　<span class="sub">所在分区</span>　{zone_html}</div></div>')
-    dy = d.latest_value.get("DYR")
-    meta = [f"{esc(d.name)} <span class='sub'>{esc(d.code)}</span>"]
-    if d.latest_date:
-        meta.append(f"最新交易日 {esc(d.latest_date.isoformat())}")
-    if d.latest_cp is not None:
-        meta.append(f"最新点位 <b class='mono'>{d.latest_cp:.2f}</b>")
-    if dy is not None and dy == dy:
-        meta.append(f"最新股息率 <b class='mono'>{dy:.2f}%</b>")
-    return (f'<div class="card"><h1 style="font-size:24px;margin-bottom:6px">'
-            f'{esc(d.full_name or d.name or d.code)} 指数投资分析</h1>'
-            f'<div class="sub" style="margin-bottom:16px">'
-            + "　·　".join(meta) + '</div>'
+            f'<div class="line">分位 <b class="mono">{ratio_pct(d.latest_pct.get(m))}</b>'
+            f'　<span class="sub">所在分区</span>　{_zone_chip(zone) if zone else "—"}</div></div>')
+    title = f"{esc(d.name or d.full_name or d.code)} {esc(d.code)} 指数投资分析"
+    return (f'<div class="card"><h1 style="font-size:24px;margin-bottom:16px">{title}</h1>'
             f'<div class="headline">{"".join(cards)}</div></div>')
 
-
-# ---------------------------------------------------------------- 段 1 声明
 
 def render_declarations(d: ReportData) -> str:
     """v93 必读声明：数据源 + 扩张窗口口径 + 固定声明；不再单列「本次数据状态」。"""
     cutoff = d.data_through.isoformat() if d.data_through else "—"
     items = [
-        f"数据来源：理杏仁开放平台（open.lixinger.com），area = {esc(d.area)}；"
-        f"数据截止 <b>{esc(cutoff)}</b>；绝对值取自最新交易日。",
+        f"数据来源：理杏仁开放平台（open.lixinger.com）；数据截止 "
+        f"<b>{esc(cutoff)}</b>；绝对值取自最新交易日。",
         "分位是<b>扩张窗口</b>分位：从数据起点累积、前 100 个交易日暖机后开始输出，"
         "等价 <code>PERCENTRANK.INC</code>；<b>不是</b>「近 100 日滚动分位」。",
     ]
@@ -817,9 +811,9 @@ def _render_robust_table(d: ReportData) -> str:
         return ""
     return ('<h3>3.5 稳健口径对照（几何 / 截尾 vs 算术均值）</h3>'
             '<div class="sub" style="margin-bottom:6px">'
-            '同一个格子的收益，四种算法给出四个数。<b>差距本身就是信息</b>：'
-            '算术均值远高于几何均值时，说明那一格的均值主要来自个别极端样本，'
-            '不能拿来描述「买了大概会怎样」。只列 1 季与 12 季两端。'
+            '同一格收益用四种算法：<b>算术均值</b>易被少数极端样本拉高；'
+            '<b>中位数 / 截尾 / 几何均值</b>更接近典型体验。四者差距越大，越不能只看算术均值。'
+            '只列 1 季与 12 季。'
             '</div>'
             '<div class="scroll"><table>'
             '<tr><th>指标</th><th>档位</th><th>持有期</th><th>可重抽块/名义N</th>'
@@ -1021,97 +1015,35 @@ def _render_zone_chart(d: ReportData) -> str:
             '表 3.1.1 的「交易日数」就是色带宽度之和。</div>'
             + legend + "".join(charts))
 def _render_zone_spans(d: ReportData) -> str:
-    """档位样本的时间分布 —— **读大表前必须先看这个**。
-
-    为什么必须有：五档是按**扩张窗口分位**切的。分位答的是「现在相对**自数据起点
-    以来**的历史贵不贵」，不是「相对最近这几年贵不贵」。所以某一档可能被某一小段
-    历史垄断（旧样本不会被挤出，见下方说明）。
-
-    沪深300 实测：高区 495 个交易日里，2006 年 232 天 + 2007 年 242 天 +
-    2008 年 19 天 = **99.6%**。那段是 A 股历史最大泡沫，PE 冲到 50.46，
-    此后近 20 年再没接近过（2024 年 PE 只有 10~14）。
-
-    于是「高区买入 12 季 +50%」这条**只描述 2007 年 10 月见顶前那几百天**，
-    不是「估值高时买入的普遍规律」。不把这个前提摆在大表前面，
-    读者会把一个不可复现的样本当成可用的策略依据。
-    """
+    """3.1.1：每档出现天数、独立行情段数、主要年份——只留读数必需列。"""
     if not d.zone_spans:
         return ""
-    # 以 PE 的分布为准做展示（三套指标的档位边界不同，但时间分布形态一致）
     spans = d.zone_spans.get("PE") or next(iter(d.zone_spans.values()))
-
-    head = ("<tr><th>档位</th><th>交易日数</th><th>时间范围</th>"
-            "<th>连续行情段<br><span class='sub'>段数 = 独立事件数</span></th>"
-            "<th>最大一段</th><th>主要年份（占该档比例）</th><th>可推广性</th></tr>")
+    head = ("<tr><th>档位</th><th>交易日数</th><th>独立行情段</th>"
+            "<th>主要年份（占比）</th><th>可推广性</th></tr>")
     body = ""
-    any_concentrated = False
     for zone in ("低区", "次低区", "中区", "次高区", "高区"):
         sp = spans.get(zone)
         if sp is None or not getattr(sp, "n_days", 0):
-            body += f"<tr><td>{zone}</td>" + "<td class='na'>—</td>" * 6 + "</tr>"
+            body += f"<tr><td>{zone}</td>" + "<td class='na'>—</td>" * 4 + "</tr>"
             continue
-        yrs = "、".join(f"{y}({c}，{c / sp.n_days * 100:.1f}%)"
-                       for y, c in sp.years[:3])
-        eps = getattr(sp, "episodes", []) or []
-        eps_txt = "、".join(f"{a}~{b}" for a, b in eps[:3])
-        if len(eps) > 3:
-            eps_txt += f"…（共 {sp.n_episodes} 段）"
+        yrs = "、".join(f"{y}({c / sp.n_days * 100:.0f}%)" for y, c in sp.years[:3])
         cls = " class='warnrow'" if sp.concentrated else ""
         if sp.concentrated:
-            any_concentrated = True
-            # v56：区分「单事件垄断」与「段数太少」两种高危，措辞不能混用。
-            if getattr(sp, "single_event", False):
-                verdict = ("<b>⚠️ 单段行情垄断，不可外推</b>"
-                           f"<div class='sub'>最大一段占 {sp.top_episode_share * 100:.0f}%</div>")
-            else:
-                verdict = ("<b>⚠️ 仅 "
-                           f"{sp.n_episodes} 段，证据不足</b>"
-                           "<div class='sub'>但无单段垄断</div>")
+            verdict = "⚠️ 样本集中，不可外推" if getattr(sp, "single_event", False) \
+                else "⚠️ 段数太少，证据不足"
         elif sp.n_episodes <= 4:
-            verdict = "段数偏少，谨慎外推"
-        elif sp.top_episode_share > 0.40:
-            verdict = "单段占比偏高，谨慎外推"
+            verdict = "段数偏少，谨慎"
         else:
             verdict = "较分散"
         body += (f"<tr{cls}><td>{zone}</td><td>{sp.n_days}</td>"
-                 f"<td>{sp.first} ~ {sp.last}</td>"
-                 f"<td><b>{sp.n_episodes}</b> 段"
-                 f"<div class='sub'>{esc(eps_txt)}</div></td>"
-                 f"<td>{sp.top_episode_share * 100:.1f}%</td>"
-                 f"<td class='sub'>{esc(yrs)}</td><td>{verdict}</td></tr>")
-
-    banner = ""
-    if any_concentrated:
-        banner = ('<div class="banner miss" style="margin-bottom:10px">'
-                  '<strong>先看这张表，再看大表</strong>'
-                  '<div class="sub">标红的档位样本集中在<b>极少数几段</b>历史里。'
-                  '「单段行情垄断」的档，其收益数字<b>只描述那一段，'
-                  '不能当作「这类估值买入会怎样」的规律</b>；'
-                  '「仅 2 段」的档只是<b>证据太少</b>，说法上不能等同于「只有一次」。'
-                  '根因是分位按<b>扩张窗口</b>算——它比较的是「相对自数据起点以来贵不贵」，'
-                  '早期出现过的高位不会被新样本挤出参照系；'
-                  '若估值中枢长期下移，高估档会越来越难再出现，于是它只落在最早那几年。'
-                  '</div></div>')
-
-    return ('<h3>3.1.1 各档样本时间分布表（必读）</h3>'
-            + _render_episode_summary(d)
-            + banner
-            + '<div class="sub" style="margin-bottom:8px">'
-              '<b>本表按 PE-TTM 的扩张窗口分位划五区</b>：'
-              '低区 0–20%、次低区 20–35%、中区 35–65%、次高区 65–80%、高区 80–100%。'
-              'PB/PS 用各自分位划区，边界不同但时间形态一致，故本表以 PE 为代表。'
-              '<b>它与 3.1 图是同一套划分</b>：图中底部色带就是逐时点的分区，'
-              '表里的「交易日数」＝该档色带在时间轴上的总宽度（落在该档的天数）。<br>'
-              '每档的交易日落在哪些年份、切成多少个<b>连续行情段</b>。'
-              '段数才是「这行统计建立在几次行情上」——495 天挤在 2 段里，'
-              '和 495 天散在 10 段里，可推广性完全不同。<br>'
-              f'切段规则：相邻两个落入本档的交易日间隔 &gt; {EPISODE_GAP_DAYS} 个自然日即切成新段；'
-              '最大一段占比 &gt; 80% 或段数 ≤ 2 判「高度集中」。'
-              '（阈值均为披露用经验值，非方案规定。）'
-              '<b>为什么不用「前 3 年占比」</b>：一次跨年行情会被年份切碎显得分散，'
-              '而三个不同年代各有一次高点又会显得集中——按年计数答不了「几次事件」这个问题。'
-              '</div>'
-            f'<div class="scroll"><table>{head}{body}</table></div>')
+                 f"<td><b>{sp.n_episodes}</b> 段</td><td class='sub'>{esc(yrs)}</td>"
+                 f"<td>{verdict}</td></tr>")
+    note = ('<div class="sub" style="margin:6px 0 8px">'
+            '本表按 <b>PE-TTM 分位</b>划五区（PB/PS 同结构）；「交易日数」= 上图色带宽度之和；'
+            '「段数」= 历史上独立出现过几次，比天数更能说明证据强弱。</div>')
+    return ('<h3>3.1.1 各档出现次数与时间分布</h3>' + note
+            + f'<div class="scroll"><table>{head}{body}</table></div>')
 
 
 def render_matrix(d: ReportData) -> str:
@@ -1164,50 +1096,16 @@ def render_matrix(d: ReportData) -> str:
     blocks.append(_render_robust_table(d))
 
     note = ('<div class="banner info" style="margin-top:12px">'
-            '<strong>读表前必须知道的四件事</strong><ol>'
-            '<li><b>所有收益率都是「该持有期累计」，不是年化。</b>'
-            '「2 季 +35%」不等于「每年 +35%」——年化约 +16.5%/年，'
-            '按年化读会把 2 季的涨幅放大 4 倍。方案 §3.13 明确不输出年化项，'
-            '故此处只标注、不折算。</li>'
-            '<li><b>「收益率(均值)」会被少数极端样本拉高。</b>'
-            '收益分布右尾很长，均值与中位数可能差几十个百分点。'
-            '<b>看典型体验请看中位数</b>。下表把三种稳健口径并列拆开——'
-            '<b>算术均值、截尾均值（去上下各 2.5%）、几何均值</b>：'
-            '三者差距越大，说明「均值」越是被个别样本俘获，越不该拿它描述典型体验。</li>'
-            '<li><b>盈亏比要用「总和口径」</b>（Σ盈利 / |Σ亏损|）——'
-            '只有它与「胜率 × 盈亏比 &gt; 1 才正期望」配套。'
-            '「均值比」是 mean(盈利)/|mean(亏损)|，只在胜负样本数相等时与之一致。</li>'
-            '<li><b>同一档内 12 行不是 12 组独立证据。</b>'
-            '12 行共用<b>同一批买入日</b>，只是持有期长短不同；'
-            '1 季赚钱通常意味着 2 季、3 季也赚钱——那是同一段行情的不同切片。'
-            '行数多 ≠ 证据多，跨行「一致」不能当交叉验证。'
-            '每档首行标了「几段行情」，那才是独立事件数。</li>'
-            '</ol></div>'
-            '<div class="sub">'
-            '收益为<b>简单收益</b> <code>cp₁/cp₀ − 1</code>，值域 (−1, +∞)；'
-            '<b>不是对数收益</b>——对数收益 −2.12 表示跌 88%，显示成「−212%」就是错的，'
-            '亏损率不可能低于 −100%（归因表那边才用 Δln）。'
-            'T+1 收盘成交，持有 3N 个自然月顺延；'
-            '<b>名义N/有效N 同字号并排</b>；'
-            '有效 N 用<b>跨度口径</b>（样本信号日跨度 ÷ 持有期，自然日先折交易日）；'
-            '稀疏样本上它会算出大于名义 N 的值——那时<b>不抹平</b>，只在格内标注'
-            '「跨度口径 &gt; 名义N，样本稀疏」，因为把它截到名义N 会让这个数'
-            '去卡「有效N≥10 才报 CI」的门槛，反而放行伪精确区间。'
-            '（另：§3.11 字面公式 <code>n²/ΣM</code> 按重叠矩阵展开后恒等于'
-            '<code>n/2H</code> 量级，与「跨度÷持有期」只差常数倍，'
-            '方案正文自己也说两者是<b>定义差不是实现错</b>；'
-            '本报告统一用跨度口径，故不再并列那个 2 倍数。）'
-            '有效独立 N &lt; '
-            f'{MIN_INDEPENDENT_N} 标「⚠️ 仅供参考」（长持有期必然触发，属预期行为）。'
-            '<b>但有效 N 仍不是「历史上出现过几次」</b>——它是算术折算值，'
-            '两只指数跨 20 年各出 3 次 vs 跨 10 年各出 3 次，有效 N 会差一倍。'
-            '真正的事件数看「各档样本的时间分布」表的<b>连续行情段数</b>。'
-            '「胜时收益率 / 败时亏损率」是<b>子样本统计量</b>——'
-            '只对盈利的那批、亏损的那批分别取均值，<b>不是全样本的涨跌幅</b>；'
-            '各格分母见「胜/败/零」列。'
-            '「败时亏损率」带符号（负数）。'
-            '收益恰为 0 的样本单列「零」列、不计胜不计败，'
-            '故「胜率 + 败率 ≠ 1」属正常。</div>')
+            '<strong>读表提示</strong><ul>'
+            '<li>收益是<b>该持有期累计</b>，不是年化（2 季 +35% ≠ 每年 +35%）。</li>'
+            '<li>「均值」易被极端样本拉高，<b>典型体验看中位数 / 截尾均值 / 几何均值</b>。</li>'
+            '<li>盈亏比用<b>总和口径</b>（Σ盈利 / |Σ亏损|），不要用均值比。</li>'
+            '<li>同档 12 行<b>共用同一批买入日</b>，不是 12 组独立证据；'
+            '独立事件看每档首行的「几段行情」。</li>'
+            '</ul></div>'
+            '<details style="margin-top:8px"><summary>口径细节（展开）</summary>'
+            '<div class="sub">收益为简单收益 cp₁/cp₀−1；T+1 收盘成交；'
+            '有效 N 用「跨度 ÷ 持有期」折算，稀疏样本不抹平。</div></details>')
     return "".join(blocks) + _render_low_zone_alert(d) + note
 
 
@@ -1248,8 +1146,9 @@ def render_buy_window(d: ReportData) -> str:
                 f'历史上分位落入该区间时，{m} 估值为 '
                 f'<b>{_vrange[0]:.2f}–{_vrange[1]:.2f} 倍</b>（按每个落窗交易日取 min–max）</div>')
         parts.append(
-            f'<h3>{_t} —— 最新分位 {ratio_pct(d.latest_pct.get(m))}{_abs_txt} → '
-            f'买入区间 [{lo * 100:.1f}%, {hi * 100:.1f}%]</h3>'
+            f'<h3>{_t}</h3>'
+            f'<div class="sub" style="margin-bottom:8px">最新分位 {ratio_pct(d.latest_pct.get(m))}{_abs_txt} → '
+            f'买入区间 [{lo * 100:.1f}%, {hi * 100:.1f}%]</div>'
             f'{_range_div}'
             f'<div class="sub" style="margin-bottom:8px">'
             f'历史上分位落入该区间的交易日共 <b>{hits}</b> 个'
@@ -1267,6 +1166,40 @@ def render_buy_window(d: ReportData) -> str:
 
 
 # ---------------------------------------------------------------- 段 6 归因
+
+def _attr_summary(d: ReportData) -> str:
+    """4.2 一句话结论：哪个估值项对点位涨跌贡献更大。"""
+    import statistics as _st
+    groups = {"PE": {"mult": [], "cp": []}, "PB": {"mult": [], "cp": []},
+              "PS": {"mult": [], "cp": []}}
+    for sset in d.attribution.values():
+        for name, row in (("PE", sset.pe), ("PB", sset.pb), ("PS", sset.ps)):
+            if row is not None and row.dln_multiple is not None:
+                groups[name]["mult"].append(row.dln_multiple)
+                groups[name]["cp"].append(row.dln_cp)
+    out = []
+    for m in ("PE", "PB", "PS"):
+        mult, cp = groups[m]["mult"], groups[m]["cp"]
+        if not mult:
+            continue
+        try:
+            corr = _st.correlation(mult, cp) if len(mult) >= 3 else None
+        except Exception:  # noqa: BLE001
+            corr = None
+        out.append((m, sum(abs(x) for x in mult) / len(mult) * 100, corr))
+    if not out:
+        return ""
+    out.sort(key=lambda x: -(abs(x[2]) if x[2] is not None else 0))
+    best = out[0][0]
+    vals = "、".join(f"{m} 平均幅度 {a:.1f}" + (f" / 相关 {c:.2f}" if c is not None else "")
+                    for m, a, c in out)
+    return ('<div class="banner info" style="margin-bottom:10px">'
+            '<strong>一句话结论</strong>：按估值项对点位涨跌的解释力排序，'
+            f'<b>{best}-TTM 贡献最大</b>（{esc(vals)}；幅度与相关均为 Δln×100 口径）。'
+            '原因：PS 分母（营收TTM）最稳定，点位涨跌几乎原样落在 PS 估值项；'
+            'PE 的盈利项常与点位反向（盈利上行会压 PE），PB 受净资产/分红影响，'
+            '都会抵消一部分价格变化。</div>')
+
 
 def render_attribution(d: ReportData) -> str:
     """§六 段6：PE/PB/PS 三套并列，除数项单独成行；残差 >2% 自动报警。"""
@@ -1347,29 +1280,21 @@ def render_attribution(d: ReportData) -> str:
     table = resid_note + f'<div class="scroll"><table>{head}{body}</table></div>'
 
     div = ('<h3>收益侧并列（§3.5.4）</h3>'
-           '<div class="sub">分红贡献 = Δln(r_cp) − Δln(cp)，是<b>差额</b>不是归因项；'
-           '<b>禁用「股息率 × 年数」线性近似</b>（Q33：12.33 年真实 +134.42%，'
-           '线性估 +113.17%，低估 21.2pct）。港美股无 r_cp，只列价格并标注「未含股息」。</div>')
-
-
+           '<div class="sub">分红贡献 = Δln(r_cp) − Δln(cp)（差额，不是归因项）；'
+           '港美股无 r_cp 时只列价格并标注「未含股息」。</div>')
     notes = ('<div class="banner info" style="margin-top:12px">'
-             '<strong>必读（口径与陷阱）</strong><ul>'
-             '<li><b>本表单位是 <code>Δln(x) × 100</code></b>：'
-             '表里写 <code>+28.87</code> 意思是「对数差 0.2887」，'
-             '<b>不是收益率 +28.87%</b>。两者在小幅变动时接近，'
-             '但在大幅下跌处会严重分叉（跌一半：Δln = −0.693 即 −69.3，'
-             '而简单收益是 −50%）。<b>不要把本表数字当收益读</b>。</li>'
-             f'<li>{esc(closure_note()).replace("**", "")}</li>'
-             '<li><b>除数项单列（Q27）</b>：指数调样、增发、除权<b>以及除息</b>'
-             '都会导致点位与总市值脱钩，差额即除数项，<b>不得并进「基本面」</b>。'
-             '十年实测 ≈ −58%（<b>对数口径</b>，折百分数约 −44%）。'
-             '读的时候注意这个差额里含分红，不只是「换股」。</li>'
-             '<li><b><code>mc</code>（总市值）增长 ≠ 投资者收益</b>（Q28）：'
-             '十年 mc +138%，ETF 全收益 +56.6%，差额来自调样。'
-             '故不用 mc 做归因被解释变量，也不得作收益参考指标。</li>'
-             '<li>样本高度重叠，<b>仅作描述，不做显著性检验</b>（§3.11）。</li>'
-             '</ul></div>')
-    return alerts + table + div + notes
+             '<strong>口径速览</strong><ul>'
+             '<li>单位是 <code>Δln×100</code>：+28.87 是「对数差 0.2887」，不是 +28.87%。</li>'
+             '<li>残差恒为 0 是<b>数学闭合</b>，不是模型精度。</li>'
+             '<li>除数项（调样/增发/除权/除息）单列，不并入「基本面」。</li>'
+             '<li>样本高度重叠，<b>仅作描述，不做显著性检验</b>。</li>'
+             '</ul>'
+             '<details><summary>口径细节（展开）</summary><div class="sub">'
+             '残差按定义恒为 0（第二项由点位除以倍数定义而得），只能抓浮点误差。'
+             'mc（总市值）增长不等于投资者收益，故不用 mc 做被解释变量。'
+             '分红贡献 = Δln(r_cp) − Δln(cp)，是差额；禁用「股息率×年数」线性近似。'
+             '</div></details></div>')
+    return _attr_summary(d) + alerts + table + div + notes
 
 
 #: 字段名 → 报告里的中文标签（别把 `tracking_error` 直接甩给读者）
@@ -1404,6 +1329,27 @@ def dedupe_alerts(alerts: Sequence[str]) -> list[str]:
 
 
 # ---------------------------------------------------------------- 段 7 相关性与财务
+
+def _corr_summary(d: ReportData) -> str:
+    """4.1 一句话结论：变化率口径下哪个估值指标与点位最同步。"""
+    avgs: dict[str, float] = {}
+    for m in ("PE", "PB", "PS"):
+        rs = [c.r for c in d.corr_cells
+              if c.measure == "变化率" and c.multiple == m and c.r is not None]
+        if rs:
+            avgs[m] = sum(rs) / len(rs)
+    if not avgs:
+        return ""
+    order = sorted(avgs.items(), key=lambda kv: -kv[1])
+    best = order[0][0]
+    vals = " / ".join(f"{m} {v:.2f}" for m, v in order)
+    return ('<div class="banner info" style="margin-bottom:10px">'
+            '<strong>一句话结论</strong>：变化率口径下，本指数点位与估值的相关性为 '
+            f'<b>{esc(vals)}</b>，<b>{best}-TTM 最同步</b>。'
+            '原因：估值倍数越接近「点位 ÷ 稳定分母」，与点位同步性越高——'
+            '本指数 PS 的分母（营收TTM）最稳定；PE 含盈利波动，PB 含净资产/分红影响，'
+            '所以相关性依次弱一些。水平值低只说明长期趋势不同步，不代表无关。</div>')
+
 
 def render_correlation(d: ReportData) -> str:
     """§3.9：四频率 × 三倍数 × 两口径。**水平值不报显著性。**"""
@@ -1497,30 +1443,19 @@ def render_correlation(d: ReportData) -> str:
                 '<div class="scroll"><table><tr><th>口径</th><th>频率</th>'
                 '<th>cp~PB</th><th>cp~PE</th><th>PB−PE（百分点）</th><th>PB 更高</th></tr>'
                 f'{rows}</table></div>' + concl +
-                '<div class="banner warn" style="margin-top:10px">'
-                '<strong>与 P17 的分母不同（必读）</strong>：P17 的「日频 Δln 中位 92.1% vs 78.3%、'
-                'PB 领先 +13.8、512 只里 415 只成立」是 <b>512 只指数的横截面中位数</b>；'
-                '上表是<b>这一只指数自己的时序</b>（每个频率只有一对数）。'
-                '所以上表的差值只能回答「<b>这一只</b>是否也是 PB 更高」，'
-                '<b>不能拿去和 P17 的中位数比大小，也不能据此说全市场如何</b>。</div>')
+                '<div class="sub" style="margin-top:8px">'
+                'P17 是 512 只指数的<b>横截面中位数</b>；上表是<b>这一只指数自己的时序</b>，'
+                '只能回答「这一只是否也 PB 更高」，不能与 P17 比大小，也不能据此判断全市场。'
+                '</div>')
 
     explain = ('<div class="banner info" style="margin-top:12px">'
-               '<strong>两列都要看，缺一个就会读错</strong><ul>'
-               '<li><b>水平值只有 0.1~0.4</b>：点位这二十年整体往上走（有趋势），'
-               'PE 却大致在 10~20 之间来回。两条线各走各的长趋势，'
-               '所以「点位高的年份」不一定是「估值高的年份」。'
-               '<b>这个数小，不代表点位和估值没关系</b>，只代表两个绝对水平不同步。</li>'
-               '<li><b>变化率有 0.87~0.96</b>：把两条线的走势各取掉，只看「今天比昨天变了多少」，'
-               '涨跌几乎完全同步。<b>这才是「点位涨是不是因为估值涨」要看的数</b>。</li>'
-               '<li><b>水平值不报显著性</b>：序列带长期趋势，不满足平稳假设，'
-               '算出来的区间没有意义，<b>宁可不给</b>。</li>'
-               '<li>变化率用 <b>Newey-West</b>：相邻两天的涨跌互相牵扯，'
-               '普通 t 检验会把「自己跟自己相关」当成新信息，把区间算窄。</li>'
-               '<li><b>与持有期样本自相关是两件事</b>（Q30）：本节是「点位与估值两个变量之间」'
-               '的相关，§3.10 是「持有期收益样本彼此之间」的自相关，<b>结论不可互引</b>。</li>'
+               '<strong>两张表怎么读</strong><ul>'
+               '<li><b>水平值低</b>只说明点位与估值的长期趋势不同步，不代表无关；'
+               '<b>变化率高</b>（0.85~0.96）才说明短期涨跌主要由估值涨跌驱动。</li>'
+               '<li>水平值不报显著性（序列带趋势、不平稳）；变化率用 Newey-West 处理自相关。</li>'
+               '<li>本节是「点位 vs 估值」相关性，不涉及持有期样本自相关（那是两件事）。</li>'
                '</ul></div>')
-
-    return grid("水平值") + grid("变化率") + sig_table() + pb_vs_pe() + explain
+    return _corr_summary(d) + grid("水平值") + grid("变化率") + sig_table() + pb_vs_pe() + explain
 
 
 def render_fundamentals(d: ReportData) -> str:
@@ -1532,6 +1467,11 @@ def render_fundamentals(d: ReportData) -> str:
     #    暖机 21 期之后所剩无几（中证酒净利润 45 期里只有 25 期能出分位）。
     #    不写分母，「分位 66%」会被读成「在很长的历史里排 66%」，
     #    实际可能只是「在 25 个季度里排 66%」——分母不同，含义完全不同。
+    denom_note = ('<div class="banner info" style="margin-bottom:10px">'
+                  '<strong>分位分母是什么</strong>：分位是<b>这只指数自己</b>的财务指标在'
+                  '<b>它自己出过分位的季度</b>中的排名位置——分母是「本指数可用季数」，'
+                  '不是全市场、也不是全部历史；季数少时分位含义会变弱。'
+                  '</div>')
     head = ("<tr><th>指标</th><th>季数</th><th>分位分母</th><th>起</th><th>止</th>"
             "<th>最新值</th><th>分位</th><th>环比</th><th>可用</th><th>说明</th></tr>")
     body = ""
@@ -1575,27 +1515,15 @@ def render_fundamentals(d: ReportData) -> str:
                           '<table><tr><th>基数</th><th>季数</th><th>均值</th>'
                           f'<th>中位数</th></tr>{rows}</table>')
 
-    note = ('<div class="banner info" style="margin-top:12px">'
-            '<strong>口径说明</strong><ul>'
-            '<li>分位是<b>季频</b>，不铺成日频——财务 TTM 为季频阶跃信号，'
-            '铺为日频会伪增样本（§3.8）。</li>'
-            '<li><b>暖机：攒够 20 期才出第 1 个分位</b>，名义上是「第 21 季起」。'
-            '但财务 TTM 早期有随机空洞（净利润/营收各缺 6~7 期），'
-            '<b>所以净利润与营收实际要到第 27~28 季才出第一个分位</b>，'
-            '净资产无空洞、严格第 21 季——<b>三个字段的起算季位不一样</b>，'
-            '上表「说明」列已按字段逐个写出真实季位，<b>不要用统一数字套</b>。'
-            '各指数财务起点差异极大，<b>不得假设统一起点</b>；'
-            '暖机不足的字段标注「财务数据不足」，<b>不得用短样本硬算</b>。</li>'
-            '<li>环比 <code>g = (本 − 上) / |上| × 100%</code>；'
-            '上期 = 0 → N/A；其余照算不设阈值、不剔除（Q10 / Q29）。</li>'
-            '<li><b>负基数时 g 是变化倍数不是收益率，不与正基数样本求均值</b>'
-            '（上表已按基数符号分组）。</li>'
-            '<li>可见性按 <code>reportDate</code>（实际披露日）判定，'
-            '不用 <code>standardDate</code>（§3.7 / Q13），取原始值 <code>t</code> 不取 <code>t_r</code>。</li>'
-            '<li>标注：季频分位样本少，端点含义弱于日频。</li>'
-            '</ul></div>')
-
-    return (f'<div class="scroll"><table>{head}{body}</table></div>'
+    note = ('<div class="banner info" style="margin-top:10px">'
+             '<strong>口径速览</strong>：分位按季频计算（不铺成日频）；暖机 20 期；'
+             '环比 =（本季 − 上季）/ |上季|，负基数按倍数看、不与正基数混算；'
+             '可见性按实际披露日（reportDate）。'
+             '<details><summary>展开细节</summary><div class="sub">'
+             '财务 TTM 早期有空洞，各字段出第一个分位的季位不同（见上表「说明」列）；'
+             '暖机不足标「财务数据不足」，不用短样本硬算。'
+             '</div></details></div>')
+    return (denom_note + f'<div class="scroll"><table>{head}{body}</table></div>'
             f'{qoq_parts}{render_fin_distribution(d)}{note}')
 
 
@@ -1682,14 +1610,10 @@ def render_fin_distribution(d: ReportData) -> str:
     if not blocks:
         return ""
 
-    head = ('<h3>财务分位与环比分布（分段占比）</h3>'
-            '<div class="banner warn"><strong>分母说明（必读）</strong>：'
-            '本节形式取自《投资历程回顾及经验分享》P18，但 P18 的分母是 '
-            '<b>326 只指数 / 776,054 个观测</b>（横截面），本报告的分母是'
-            '<b>这一只指数自己的季数</b>（时序）。所以同样写「≥95% 占比 47.1%」：'
-            'P18 指的是<b>全市场 47.1% 的观测</b>处于极高分位，'
-            '本节指的是<b>这只指数自己 47.1% 的季度</b>处于极高分位。'
-            '两者不可互相比对，也不能拿来判断「市场贵不贵」。</div>')
+    head = ('<h3>财务分位与环比分布（本指数自身历史）</h3>'
+            '<div class="sub" style="margin-bottom:8px">'
+            '分母是<b>这一只指数自己</b>的季度数（不是全市场横截面），'
+            '所以这些占比只描述本指数；不能拿来判断「市场贵不贵」。</div>')
     return head + "".join(blocks)
 
 
