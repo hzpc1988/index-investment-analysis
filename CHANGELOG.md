@@ -1,3 +1,14 @@
+## v92 · 2026-10-23
+
+文档治理：明确「版本无限升级也不破坏客户端」的兼容性契约。
+
+- `AUTO.md` 新增 §3.5：稳定入口不许改名（setup.sh / remote_sync pull / session_start /
+  docs_sync / analyze / VERSION / main）、发布只走 release.py/bump_version.py、
+  任何版本先过 ci_check/selfcheck、单点发布、回滚路径。
+- WorkBuddy 指南去掉写死的版本号（改为「与远端一致即可，session_start 会校验」），
+  新增 §H 说明「以后版本一直升级，这套流程照样有效；WorkBuddy 自己发布也可以，但必须走脚本+闸门」。
+- 本次无运行时行为变更。
+
 ## v91 · 2026-10-23
 
 就绪语义与 preflight 对齐 + token 来源显示修正。
