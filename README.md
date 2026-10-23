@@ -140,6 +140,7 @@ python ci_check.py                           # 完整闸门（CI 同款：语法
 CI：`.github/workflows/ci.yml`（GitHub）与 `.workflow/ci.yml`（Gitee Go，需在仓库「流水线」页启用一次）。
 
 全自动开场：`python session_start.py`；平台/私有通道差异见 `AUTO.md`。
+文档一致性：`python docs_sync.py --status`（本地 vs Gitee main）；`--pull --build` 拉最新并重建 HTML。
 安全/历史：`docs/HISTORY_AND_PRIVACY.md`（历史清理、转私有、发布前自查清单）。
 手机/平板：在电脑/NAS 上跑 `python serve.py`（默认 `127.0.0.1:8765`），手机浏览器访问即可；服务默认无鉴权（只限本机/局域网）；v84 起可用 `--auth-token` / `IIA_SERVE_TOKEN` 开启鉴权，公网还需 HTTPS 反代。
 
