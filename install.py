@@ -406,8 +406,11 @@ def step_creds() -> None:
         say("  ⋯ 本机没有 token，尝试从 gitee 密文自动恢复…")
         recovered = False
         try:
-            import gitee_vault
-            ok, msg = gitee_vault.pull_into_shadow()
+            try:
+                import gitee_vault
+                ok, msg = gitee_vault.pull_into_shadow()
+            except ImportError:
+                ok, msg = False, "（未安装 gitee_vault 模块，跳过公开密文恢复）"
             say(("  ✅ " if ok else "  ⚠️ ") + msg)
             recovered = ok
         except Exception as e:                               # noqa: BLE001
