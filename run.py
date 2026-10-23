@@ -43,6 +43,8 @@ import config
 import index_universe
 import contracts
 import data_source
+import fund_enrich
+import scheme_enrich
 import precompute
 import report as report_mod
 import report_backtest as bt_view
@@ -322,6 +324,7 @@ def run(
     fin: list[contracts.FinPoint] = []
     fin_stats: dict[str, Any] = {}
     meta: dict[str, Any] = {}
+    scheme_extra: dict[str, Any] = {}
     funds: list[dict[str, Any]] = []
     funds_note = ""
     funds_missing: list[str] = []
@@ -403,10 +406,16 @@ def run(
             meta = r3.data[0] if isinstance(r3.data[0], dict) else {}
         else:
             degraded.append(("指数元数据", r3.reason))
+        # v93：方案空白用中证指数官网补（基准日/基点/全称/简介）；取不到就留 —
+        scheme_extra = scheme_enrich.fetch(area, code)
 
         r4 = ds.fetch_tracking_funds(code, area=area)
         if r4.ok:
             funds = _map_funds(r4.data)
+            # v93：规模/费率/跟踪误差不在理杏仁开放接口（E38），用天天基金公开页补齐
+            if funds:
+                with _guard(degraded, "跟踪基金补充"):
+                    funds = fund_enrich.enrich(funds)
             # E38：如实告诉报告「哪些方案要求的字段接口根本没给」
             funds_missing = list(r4.missing_fields)
             funds_fields = list(r4.fields_present)
@@ -641,8 +650,11 @@ def run(
                        if degraded else ""),
         missing_sections=list(degraded),
         synthetic=synthetic, backend=precompute.backend(),
-        meta=meta, universe=uinfo,
+        meta=meta, universe=uinfo, scheme_extra=scheme_extra,
         manual_base={},   # §3.14.1：基准日/基点人工补录，程序不猜
+        chart_dates=[p.date for p in daily],
+        chart_cp=[p.cp for p in daily],
+        chart_pct=pcts,
         funds=funds, funds_note=funds_note,
         funds_missing=funds_missing, funds_fields=funds_fields,
         buy_window=buy_window, buy_window_hits=buy_hits,
