@@ -493,7 +493,7 @@ IND_HEADERS = (
 #: 多出来的那一列会顶掉「标注」。读者看到两列同名、最后一列错位。
 #: 现在只由 `ind_table_head()` 生成，两处共用。
 IND_TAIL_HEADERS = (
-    ("名义N/有效N", "名义N/有效N"),
+    ("名义N/有效N", "名义N/有效N<br><span class='sub'>天数 / 约独立次数</span>"),
     ("σ", "σ"),
     ("95%CI", "95%CI"),
     ("块长", "块长<br><span class='sub'>交易日</span>"),
@@ -834,7 +834,7 @@ def _downsample_idx(n: int, max_points: int = 520) -> list[int]:
     return idx
 
 
-def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 230) -> str:
+def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 252) -> str:
     """指数点位（左轴）+ 该指标分位（右轴）叠加，底色为五分区。"""
     dates = d.chart_dates
     cp = d.chart_cp
@@ -844,7 +844,7 @@ def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 230) ->
         return ""
     idx = _downsample_idx(n)
     x0, x1 = 56.0, width - 58.0
-    y0, y1 = 12.0, height - 26.0
+    y0, y1 = 12.0, height - 48.0
     h = y1 - y0
     vals = [cp[i] for i in idx if cp[i] is not None and cp[i] == cp[i]]
     if not vals:
@@ -887,6 +887,27 @@ def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 230) ->
     price = path(cp, y_cp).replace("<polyline ", '<polyline stroke="#4aa8ff" ')
     pct = path(pcts, y_pct).replace("<polyline ", '<polyline stroke="#ffb020" ')
 
+    def zone_of_pct(p) -> str:
+        if p is None or p != p:
+            return "#3a4552"
+        if p < 0.20:
+            return "#1b6b3a"
+        if p < 0.35:
+            return "#2a8a4e"
+        if p < 0.65:
+            return "#4a5568"
+        if p < 0.80:
+            return "#a3522a"
+        return "#8b1e1e"
+
+    # 底部色带 = 该指标分位逐期所在分区；表里的「交易日数」就是这些色块宽度之和。
+    strip = ""
+    for j, i in enumerate(idx):
+        x_next = xi(j + 1) if j + 1 < len(idx) else x1
+        strip += (f'<rect x="{xi(j):.1f}" y="{y1 + 6:.1f}" '
+                  f'width="{max(1.0, x_next - xi(j)):.1f}" height="7" '
+                  f'fill="{zone_of_pct(pcts[i])}"/>')
+
     def ylab(y: float, txt: str) -> str:
         return (f'<text x="{x0 - 8:.1f}" y="{y + 4:.1f}" fill="#9aa8b8" '
                 f'font-size="11" text-anchor="end">{txt}</text>')
@@ -906,7 +927,9 @@ def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 230) ->
     left_ticks = ylab(y_cp(vmax), f"{vmax:.0f}") + ylab(y_cp(vmin), f"{vmin:.0f}")
     return (f'<svg viewBox="0 0 {width} {height}" role="img" '
             f'aria-label="{m} 分位与点位叠加图">'
-            f'{band_svg}{price}{pct}{left_ticks}{right_ticks}{labels}</svg>')
+            f'{band_svg}{price}{pct}{strip}{left_ticks}{right_ticks}{labels}'
+            f'<text x="{x0:.1f}" y="{y1 + 30:.1f}" fill="#6b7885" font-size="10">'
+            f'底部色带＝该指标分位所在分区（低区→高区）</text></svg>')
 
 
 def _render_zone_chart(d: ReportData) -> str:
@@ -922,9 +945,9 @@ def _render_zone_chart(d: ReportData) -> str:
                           f'{svg}</div>')
     if not charts:
         return ""
-    legend = ('<div class="legend"><span><i style="background:#4aa8ff"></i>指数点位</span>'
-              '<span><i style="background:#ffb020"></i>分位</span>'
-              '<span>底色：低区（绿）/次低区/中区/次高区/高区（红）</span></div>')
+    legend = ('<div class="legend"><span><i style="background:#4aa8ff"></i>指数点位（左轴）</span>'
+              '<span><i style="background:#ffb020"></i>分位（右轴）</span>'
+              '<span>背景横带＝五分区阈值；底部色带＝每个时点实际落在哪一区</span></div>')
     return ('<h3>3.1 各档样本的时间分布</h3>'
             '<div class="sub" style="margin-bottom:6px">'
             '先在图上把「哪段行情落在哪一档」看清楚，再看下面的段数表：'
@@ -1009,6 +1032,11 @@ def _render_zone_spans(d: ReportData) -> str:
             + _render_episode_summary(d)
             + banner
             + '<div class="sub" style="margin-bottom:8px">'
+              '<b>本表按 PE-TTM 的扩张窗口分位划五区</b>：'
+              '低区 0–20%、次低区 20–35%、中区 35–65%、次高区 65–80%、高区 80–100%。'
+              'PB/PS 用各自分位划区，边界不同但时间形态一致，故本表以 PE 为代表。'
+              '<b>它与 3.1 图是同一套划分</b>：图中底部色带就是逐时点的分区，'
+              '表里的「交易日数」＝该档色带在时间轴上的总宽度（落在该档的天数）。<br>'
               '每档的交易日落在哪些年份、切成多少个<b>连续行情段</b>。'
               '段数才是「这行统计建立在几次行情上」——495 天挤在 2 段里，'
               '和 495 天散在 10 段里，可推广性完全不同。<br>'
@@ -1615,13 +1643,13 @@ def render_fin_distribution(d: ReportData) -> str:
 def build_html(d: ReportData) -> str:
     """v93：页头 + 必读声明 + 五章（章内小节 1.1 / 2.1 / …）。"""
     body: list[str] = [render_header(d), render_declarations(d)]
-    body.append(_section("1", "指数编制方案与跟踪基金",
+    body.append(_section("一", "指数编制方案与跟踪基金",
                          render_scheme(d) + render_funds(d)))
-    body.append(_section("2", "当前估值买入后按不同持有期的胜率和盈亏统计",
+    body.append(_section("二", "当前估值买入后按不同持有期的胜率和盈亏统计",
                          render_buy_window(d)))
-    body.append(_section("3", "历史估值五分区买入后按不同持有期的胜率和盈亏统计",
+    body.append(_section("三", "历史估值五分区买入后按不同持有期的胜率和盈亏统计",
                          _render_zone_chart(d) + _render_zone_spans(d) + render_matrix(d)))
-    body.append(_section("4", "指数点位涨跌归因",
+    body.append(_section("四", "指数点位涨跌归因",
                          "<h3>4.1 指数点位与 PE-TTM/PB-TTM/PS-TTM 相关性</h3>"
                          + render_correlation(d)
                          + "<h3>4.2 指数点位涨跌贡献拆解（按 PE-TTM/PB-TTM/PS-TTM 及对应财务指标）</h3>"
@@ -1629,7 +1657,7 @@ def build_html(d: ReportData) -> str:
                          + "<h3>4.3 财务指标分位与季度环比</h3>"
                          + render_fundamentals(d)))
     if d.bt_html:
-        body.append(_section("5", "估值分位纪律回测（PE / PB / PS / DYR 四套并列）",
+        body.append(_section("五", "估值分位纪律回测（PE / PB / PS / DYR 四套并列）",
                              "<h3>5.1 四套估值分位纪律并列</h3>" + d.bt_html))
 
     extra_notes = ""
