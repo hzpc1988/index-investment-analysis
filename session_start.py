@@ -54,6 +54,16 @@ def step_update(enabled: bool) -> str:
         return "warn"
 
 
+def ready_state(token: str, pre_rc: int) -> bool:
+    """v91：preflight 退出码 2 表示「可跑，有提示」，不是未就绪。
+
+    preflight 的约定：0=全绿，1=有硬缺口，2=只有提示（B1 非 git、C1 未装 hooks、E2 池空等）。
+    之前 session_start 把 rc!=0 一律判「未就绪」——WorkBuddy 的 v89 预检明明写着
+    「结论：可跑，3 项需注意」，session_start 却说未就绪，两者自相矛盾。
+    """
+    return token == "ok" and pre_rc in (0, 2)
+
+
 def step_version_check() -> str:
     """v88：本地 vs Gitee main 的版本一致性（不依赖 git）。
 
@@ -170,10 +180,14 @@ def main(argv: list[str] | None = None) -> int:
     token = step_token(args.token_file)
     pre_rc = step_preflight(not args.no_preflight)
 
-    ready = token == "ok" and pre_rc == 0
+    ready = ready_state(token, pre_rc)
     _out("")
     if ready:
-        _out("✓ 就绪：可以直接跑指数名（AI 请直接开跑，不要反问用户）。")
+        if pre_rc == 2:
+            _out("✓ 就绪（有提示但无硬缺口）：可以直接跑指数名，AI 请直接开跑。")
+            _out("  提示项按 preflight 输出处理（常见：B1 非 git / C1 未装 hooks / E2 池空）。")
+        else:
+            _out("✓ 就绪：可以直接跑指数名（AI 请直接开跑，不要反问用户）。")
     else:
         _out("⚠️ 未就绪。缺什么：")
         if version == "behind":
@@ -188,8 +202,10 @@ def main(argv: list[str] | None = None) -> int:
         if pre_rc != 0:
             _out("  · 预检未过：按上面 preflight 输出的 ❌/⚠️ 项处理。")
     if args.json:
+        pre_status = "blocked" if pre_rc == 1 else ("warn" if pre_rc == 2 else "clean")
         print(json.dumps({"version": ver, "update": update, "version_check": version,
-                          "token": token, "preflight_rc": pre_rc, "ready": ready},
+                          "token": token, "preflight_rc": pre_rc,
+                          "preflight_status": pre_status, "ready": ready},
                          ensure_ascii=False))
     return 0 if ready else 1
 
