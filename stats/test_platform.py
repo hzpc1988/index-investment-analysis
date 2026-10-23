@@ -1017,3 +1017,32 @@ def test_correlation_summary_helper():
     d = report_mod.ReportData(corr_cells=cells)
     h = report_mod._corr_summary(d)
     assert "PS-TTM 最同步" in h and "0.92" in h and "0.80" in h
+
+
+# ---------------------------------------------------------------- 28. v99：4.3 合并表
+
+def test_fin_table_merges_qoq_distribution_and_orders_metrics():
+    """4.3：环比分布均值/中位并入主表；顺序=净利润TTM→净资产→营业总收入TTM。"""
+    import report as report_mod
+    from stats.fundamentals import FinSummary
+    rows = [
+        FinSummary(field="revenue_ttm", label="营业总收入TTM", quarters=32,
+                   latest=1_446_100_000_000, latest_pct=0.84, latest_qoq=-0.7,
+                   n_percentile=12, enough_for_percentile=True, note=""),
+        FinSummary(field="np_ttm", label="净利润TTM", quarters=32,
+                   latest=116_900_000_000, latest_pct=0.81, latest_qoq=-1.2,
+                   n_percentile=12, enough_for_percentile=True, note="早期缺 3 期"),
+        FinSummary(field="equity", label="净资产", quarters=35,
+                   latest=709_500_000_000, latest_pct=0.91, latest_qoq=-5.5,
+                   n_percentile=15, enough_for_percentile=True, note=""),
+    ]
+    d = report_mod.ReportData(
+        fin_summary=rows,
+        fin_qoq={"np_ttm": {"正基数": {"count": 30, "mean": 1.88, "median": 2.27}},
+                 "equity": {"正基数": {"count": 34, "mean": 2.27, "median": 3.72}},
+                 "revenue_ttm": {"正基数": {"count": 30, "mean": 1.30, "median": 1.63}}})
+    h = report_mod.render_fundamentals(d)
+    assert "环比均值" in h and "环比中位" in h
+    assert "环比分布（按上期基数符号分组）" not in h
+    assert h.index("净利润TTM") < h.index("净资产") < h.index("营业总收入TTM")
+    assert "+1.88%" in h and "+2.27%" in h and "+1.30%" in h
