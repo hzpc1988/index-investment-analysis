@@ -54,6 +54,49 @@ def step_update(enabled: bool) -> str:
         return "warn"
 
 
+def step_version_check() -> str:
+    """v88：本地 vs Gitee main 的版本一致性（不依赖 git）。
+
+    用户要求「必须和 Gitee 最新版保持一致」——这一步把它显式化：
+    落后就报警并尝试自更新（安装副本），不再让「读着旧版却没人知道」发生。
+    """
+    local = "?"
+    try:
+        local = (BASE / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    import urllib.request
+    url = ("https://gitee.com/rising-of-the-dragon/"
+           "index-investment-analysis/raw/main/VERSION")
+    try:
+        with urllib.request.urlopen(url, timeout=8) as r:
+            remote = r.read().decode("utf-8", "replace").strip()
+    except Exception:  # noqa: BLE001
+        _out(f"版本检查：⚠️ 取不到远端 VERSION（本地 v{local}；离线/网络受限）")
+        return "unknown"
+    try:
+        cmp = int(remote) - int(local)
+    except ValueError:
+        cmp = 0
+    if cmp <= 0:
+        _out(f"版本检查：✓ 本地 v{local} 与远端 v{remote} 一致"
+             if cmp == 0 else f"版本检查：本地 v{local} 领先远端 v{remote}（未发布）")
+        return "ok" if cmp == 0 else "ahead"
+    _out(f"版本检查：❌ 本地 v{local} 落后远端 v{remote}")
+    if (BASE / ".iia_sync.json").is_file():
+        try:
+            import remote_sync
+            remote_sync.main(["pull", "--quiet", "--ref", "main"])
+            after = (BASE / "VERSION").read_text(encoding="utf-8").strip()
+            if after != local:
+                _out(f"  ✓ 已自动对齐到 v{after}（入口自更新）")
+                return "ok"
+        except Exception:  # noqa: BLE001
+            pass
+    _out("  请运行：python remote_sync.py pull（或重新安装）")
+    return "behind"
+
+
 def step_token(token_file: str | None) -> str:
     import config
     try:
@@ -104,6 +147,8 @@ def main(argv: list[str] | None = None) -> int:
         description="会话开场一条命令：程序对齐 + token 自恢复 + 预检（v83）")
     ap.add_argument("--no-update", action="store_true", help="跳过程序对齐")
     ap.add_argument("--no-preflight", action="store_true", help="跳过 preflight")
+    ap.add_argument("--no-version-check", action="store_true",
+                    help="跳过本地 vs Gitee main 的版本一致性检查")
     ap.add_argument("--token-file", help="平台已下载的私有 token 文件路径")
     ap.add_argument("--json", action="store_true", help="输出机器可读汇总")
     args = ap.parse_args(argv)
@@ -121,6 +166,7 @@ def main(argv: list[str] | None = None) -> int:
         pass
     _out(f"指数投资分析技能 · 会话开场（v{ver}）")
     update = step_update(not args.no_update)
+    version = "skipped" if args.no_version_check else step_version_check()
     token = step_token(args.token_file)
     pre_rc = step_preflight(not args.no_preflight)
 
@@ -130,6 +176,8 @@ def main(argv: list[str] | None = None) -> int:
         _out("✓ 就绪：可以直接跑指数名（AI 请直接开跑，不要反问用户）。")
     else:
         _out("⚠️ 未就绪。缺什么：")
+        if version == "behind":
+            _out("  · 版本：本地落后 Gitee main —— 文档/代码都可能不是最新，先 remote_sync pull。")
         if token != "ok":
             _out("  · token：本机没有可用 token。")
             _out("    平台有项目网盘/文件下载工具时（WorkBuddy 等）：把私有的 "
@@ -140,8 +188,8 @@ def main(argv: list[str] | None = None) -> int:
         if pre_rc != 0:
             _out("  · 预检未过：按上面 preflight 输出的 ❌/⚠️ 项处理。")
     if args.json:
-        print(json.dumps({"version": ver, "update": update, "token": token,
-                          "preflight_rc": pre_rc, "ready": ready},
+        print(json.dumps({"version": ver, "update": update, "version_check": version,
+                          "token": token, "preflight_rc": pre_rc, "ready": ready},
                          ensure_ascii=False))
     return 0 if ready else 1
 
