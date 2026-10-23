@@ -735,3 +735,27 @@ def test_record_success_survives_unwritable_history(tmp, monkeypatch):
     monkeypatch.setattr(token_pool, "HIST", bad)
     # 不应抛异常
     token_pool.record_success("12345678-1234-4123-8123-123456789012")
+
+
+# ---------------------------------------------------------------- 21. v91：就绪语义
+
+def test_session_start_ready_state_matches_preflight_semantics():
+    """preflight 0=全绿 / 2=可跑有提示 / 1=硬缺口；session_start 必须一致。"""
+    import session_start
+    assert session_start.ready_state("ok", 0) is True
+    assert session_start.ready_state("ok", 2) is True    # 可跑，有提示
+    assert session_start.ready_state("ok", 1) is False   # 硬缺口
+    assert session_start.ready_state("missing", 0) is False
+    assert session_start.ready_state("missing", 2) is False
+
+
+def test_token_status_counts_json_candidate(tmp, monkeypatch):
+    import config
+    js = tmp / "token.json"
+    js.write_text('{"token": "12345678-1234-4123-8123-123456789012"}', encoding="utf-8")
+    monkeypatch.delenv(config.TOKEN_ENV, raising=False)
+    monkeypatch.setattr(config, "TOKEN_FILE_CANDIDATES", ())
+    monkeypatch.setattr(config, "TOKEN_JSON_CANDIDATES", (js,))
+    st = config.token_status()
+    assert st["configured"] is True
+    assert st["source"] == "file" and str(js) in st["files"]
