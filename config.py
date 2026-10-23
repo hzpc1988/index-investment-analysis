@@ -464,14 +464,15 @@ def read_token() -> str:
             return val
     raise TokenMissing(
         f"未找到理杏仁 token。请设置环境变量 {TOKEN_ENV}，"
-        f"或写入 {' 或 '.join(str(p) for p in TOKEN_FILE_CANDIDATES)}"
+        f"或写入 {' 或 '.join(str(p) for p in tuple(TOKEN_FILE_CANDIDATES) + tuple(TOKEN_JSON_CANDIDATES))}"
     )
 
 
 def token_status() -> dict[str, Any]:
     """token 配置状态（不含 token 本身，可安全打印/入报告）。"""
     env = bool(os.environ.get(TOKEN_ENV, "").strip())
-    files = [str(p) for p in TOKEN_FILE_CANDIDATES if p.is_file()]
+    files = [str(p) for p in tuple(TOKEN_FILE_CANDIDATES) + tuple(TOKEN_JSON_CANDIDATES)
+             if p.is_file()]
     try:
         tok = read_token()
         has = True
