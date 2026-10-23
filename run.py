@@ -476,9 +476,26 @@ def run(
     if not pcts:
         pcts = {"PE": [None] * len(daily)}
 
+    # ---------------- v100：估值五分区「进入条件」（用户方案）
+    # 满 100 个交易日后，历史分位曾≤20% 且曾>80%（先后不限）才允许分区；
+    # 未满足的交易日不进入五分区（各档统计同样只算已进入的交易日）。
+    zone_masks: dict[str, list[bool]] = {}
+    zone_gate: dict[str, dict] = {}
+    for m in ("PE", "PB", "PS"):
+        seq = pcts.get(m) or [None] * len(daily)
+        zone_masks[m] = pct_mod.zone_gate_mask(seq)
+        zone_gate[m] = pct_mod.zone_gate_status(seq)
+    pcts_gated: dict[str, list[float | None]] = {
+        m: [v if (i < len(zone_masks[m]) and zone_masks[m][i]) else None
+            for i, v in enumerate(pcts.get(m) or [])]
+        for m in ("PE", "PB", "PS")
+    }
+
     latest_pct = {m: _latest_percentile(v) for m, v in pcts.items()}
-    latest_zone = {m: (pct_mod.zone_of(v) if v is not None else "")
-                   for m, v in latest_pct.items() if v is not None}
+    latest_zone = {
+        m: (pct_mod.zone_of(v) if (v is not None and zone_masks.get(m) and zone_masks[m][-1]) else "")
+        for m, v in latest_pct.items() if v is not None
+    }
 
     # ---------------- §六 段5 主矩阵
     matrix: dict[tuple[str, int, str], stats_hold.IndicatorBlock] = {}
@@ -487,7 +504,7 @@ def run(
     zone_spans: dict[str, dict[str, stats_hold.ZoneTimeSpan]] = {}
     print("⑥ 五档 × 12 期 主表…")
     for m in ("PE", "PB", "PS"):
-        seq = pcts.get(m)
+        seq = pcts_gated.get(m)
         if not seq or all(v is None for v in seq):
             continue
         with _guard(degraded, f"{m} 主矩阵"):
@@ -550,8 +567,8 @@ def run(
     attr_alerts: list[str] = []
     with _guard(degraded, "归因"):
         by_date = {p.date: p for p in daily}
-        # 用 PE 分位的分档做主分组（三套共用同一批交易日）
-        seq = pcts.get("PE") or [None] * len(daily)
+        # 用 PE 分位的分档做主分组（三套共用同一批交易日；v100 起只用已进入分区的日）
+        seq = pcts_gated.get("PE") or [None] * len(daily)
         tbz = stats_hold.collect_trades(daily, seq, cal,
                                         zone_index_fn=pct_mod.zone_index,
                                         max_quarters=max_quarters)
@@ -600,12 +617,17 @@ def run(
     # `stats/backtest.py` 吃的是「字段名即计算用名」的 dict——
     # 直接复用 `contracts.DailyPoint`，不再另建一层映射表：
     # 两张表迟早对不上，而对不上的时候没人会收到通知。
-    bt_rows: list[dict[str, Any]] = [
-        {"date": p.date.isoformat(), "cp": p.cp,
-         "pe_ttm.mcw": p.pe, "pb.mcw": p.pb, "ps_ttm.mcw": p.ps, "dyr.mcw": p.dyr}
-        for p in daily if p.cp
-    ]
     for m in ("PE", "PB", "PS", "DYR"):
+        bt_rows: list[dict[str, Any]] = []
+        for i, p in enumerate(daily):
+            if not p.cp:
+                continue
+            row = {"date": p.date.isoformat(), "cp": p.cp,
+                   "pe_ttm.mcw": p.pe, "pb.mcw": p.pb,
+                   "ps_ttm.mcw": p.ps, "dyr.mcw": p.dyr}
+            if m in zone_masks:
+                row["zone_ready"] = bool(zone_masks[m][i])
+            bt_rows.append(row)
         with _guard(degraded, f"回测（{m}）"):
             r = bt_mod.run(bt_rows, metric=m, bounds=bt_bounds)
             if r.rows:
@@ -642,6 +664,7 @@ def run(
         latest_pct=latest_pct, latest_zone=latest_zone,
         latest_value=latest_value, cache_status=cache_notes,
         metric_notes=metric_notes,
+        zone_masks=zone_masks, zone_gate=zone_gate,
         buy_value_range=buy_value_range, latest_cp=latest_cp,
         buy_price_range=buy_price_range,
         data_through=data_through, token_status=token_status,
