@@ -208,18 +208,21 @@ def test_secret_scan_works_without_git(tmp, monkeypatch):
 
 # ---------------------------------------------------------------- 10. v79：口径与展示
 
-def test_absolute_values_in_header():
-    """页头必须同时给分位与**绝对值**（行业复核：只有分位 → 无法换算成估值线）。"""
+def test_absolute_values_in_header_v93():
+    """v93 页头：PE/PB/PS 各一个框（绝对值 + 分位 + 五分区）；口径说明并入必读声明。"""
     import datetime as dt
     import report as report_mod
     d = report_mod.ReportData(
         code="000300", name="沪深300", latest_date=dt.date(2026, 10, 21),
-        latest_pct={"PE": 0.35}, latest_zone={"PE": "中区"},
-        latest_value={"PE": 12.34, "PB": 1.23, "PS": 1.45, "DYR": 3.21})
+        latest_pct={"PE": 0.35, "PB": 0.28, "PS": 0.31},
+        latest_zone={"PE": "中区", "PB": "次低区", "PS": "中区"},
+        latest_value={"PE": 12.34, "PB": 1.23, "PS": 1.45, "DYR": 3.21},
+        data_through=dt.date(2026, 10, 21))
     html = report_mod.render_header(d)
-    assert "最新 PE（倍）" in html and "12.34" in html
-    assert "3.21%" in html
-    assert "扩张窗口" in html, "页头必须说明分位是扩张窗口，不是滚动窗口"
+    for kw in ("PE-TTM", "PB-TTM", "PS-TTM", "12.34 倍", "1.45 倍", "3.21%"):
+        assert kw in html, kw
+    decl = report_mod.render_declarations(d)
+    assert "扩张窗口" in decl and "数据来源" in decl and "PERCENTRANK.INC" in decl
 
 
 def test_no_rolling_window_claim():
@@ -346,12 +349,17 @@ def test_buy_value_range_rendered():
     assert "11.00 倍" in html or "10.00–11.00" in html, html[:500]
 
 
-def test_cache_status_rendered_in_declarations():
+def test_technical_status_removed_from_declarations():
+    """v93：必读声明只留数据源/口径/固定声明；不再单列「本次数据状态」。"""
     import report as report_mod
     d = report_mod.ReportData(backend="json",
-                              cache_status=["fundamental 缓存：2026-10-22 写入，3 行"])
+                              cache_status=["fundamental 缓存：2026-10-22 写入，3 行"],
+                              token_status={"configured": True, "source": "file"},
+                              degraded_note="token 轮换：公开密文恢复已禁用")
     html = report_mod.render_declarations(d)
-    assert "缓存：" in html and "2026-10-22" in html
+    assert "数据来源" in html and "扩张窗口" in html
+    for banned in ("本次数据状态", "缓存：", "token", "以下段落数据不足"):
+        assert banned not in html, banned
 
 
 # ---------------------------------------------------------------- 13. v81：增量缓存 / 权限 / 价格线 / CI
@@ -759,3 +767,94 @@ def test_token_status_counts_json_candidate(tmp, monkeypatch):
     st = config.token_status()
     assert st["configured"] is True
     assert st["source"] == "file" and str(js) in st["files"]
+
+
+# ---------------------------------------------------------------- 22. v93：报告改版
+
+def test_report_five_chapters_layout():
+    """v93：页头（三框）+ 必读声明 + 五章；技术状态/接口解释整段删除。"""
+    import datetime as dt
+    import report as report_mod
+    d = report_mod.ReportData(
+        code="931021", name="家电龙头", full_name="中证家电龙头指数", area="cn",
+        latest_date=dt.date(2026, 10, 22), data_through=dt.date(2026, 10, 22),
+        latest_pct={"PE": 0.193, "PB": 0.0, "PS": 0.259},
+        latest_zone={"PE": "低区", "PB": "低区", "PS": "次低区"},
+        latest_value={"PE": 14.24, "PB": 2.36, "PS": 1.15, "DYR": 0.04},
+        latest_cp=14470.96)
+    h = report_mod.build_html(d)
+    chapters = ["指数编制方案与跟踪基金",
+                "当前估值买入后按不同持有期的胜率和盈亏统计",
+                "历史估值五分区买入后按不同持有期的胜率和盈亏统计",
+                "指数点位涨跌归因"]
+    pos = [h.index(x) for x in chapters]
+    assert pos == sorted(pos), "五章必须按顺序出现"
+    for kw in ("PE-TTM", "PB-TTM", "PS-TTM", "必读声明"):
+        assert kw in h, kw
+    for banned in ("本次数据状态", "接口无此字段", "成分股清单：数据不足",
+                   "以上段落数据不足"):
+        assert banned not in h, banned
+
+
+def test_report_zone_chart_svg():
+    """3.1 必须给出「点位 + 分位」叠加图（内联 SVG，无外部依赖）。"""
+    import datetime as dt
+    import report as report_mod
+    dates = [dt.date(2024, 1, 1) + dt.timedelta(days=i) for i in range(10)]
+    d = report_mod.ReportData(
+        chart_dates=dates, chart_cp=[100 + i for i in range(10)],
+        chart_pct={"PE": [i / 10 for i in range(10)],
+                   "PB": [i / 10 for i in range(10)],
+                   "PS": [i / 10 for i in range(10)]})
+    html = report_mod._render_zone_chart(d)
+    assert html.count("<svg") == 3
+    assert "3.1 各档样本的时间分布" in html and "低区" in html
+
+
+def test_fund_enrich_parses_public_pages(monkeypatch):
+    """跟踪基金补充：规模/费率/跟踪误差/类型从公开页解析（不猜、失败留空）。"""
+    import fund_enrich
+
+    jbgk = """净资产规模
+0.27亿元（截止至：2026年06月30日）
+管理费率
+0.50%（每年）
+托管费率
+0.10%（每年）
+销售服务费率
+0.00%（每年）"""
+    ts = """跟踪指数
+年化跟踪误差
+同类平均跟踪误差
+中证家电龙头指数
+1.64%
+2.22%
+截止至：2026-10-22"""
+
+    def fake_get(url):
+        return jbgk if "jbgk" in url else ts
+
+    monkeypatch.setattr(fund_enrich, "_get", fake_get)
+    got = fund_enrich.fetch_fund("018646")
+    assert got["size"] == 0.27 and got["fee"] == 0.60
+    assert got["tracking_error"] == 1.64 and got["date"] == "2026-10-22"
+    funds = [{"code": "018646", "name": "某ETF发起式联接基金"}]
+    monkeypatch.setattr(fund_enrich, "fetch_fund", lambda code: got)
+    fund_enrich.enrich(funds)
+    assert funds[0]["type"] == "ETF联接"
+
+
+def test_scheme_enrich_parses_csi(monkeypatch):
+    """编制方案补充：基准日/基点/全称/简介取自中证指数官网。"""
+    import scheme_enrich
+
+    monkeypatch.setattr(scheme_enrich, "_get_json", lambda url: {
+        "data": {"indexFullNameCn": "中证家电龙头指数", "indexShortNameCn": "家电龙头",
+                 "basicDate": "2004-12-31", "basicIndex": 1000.0,
+                 "publishDate": "2017-10-17", "adjFreqCn": "每半年",
+                 "indexCnDesc": "选取家用电器相关领域代表性公司。", "indexType": "stock"}})
+    got = scheme_enrich.fetch("cn", "931021")
+    assert got["full_name"] == "中证家电龙头指数"
+    assert got["base_date"] == "2004-12-31" and got["base_point"] == 1000.0
+    assert got["description"].startswith("选取家用电器")
+    assert scheme_enrich.fetch("hk", "HSI") == {}
