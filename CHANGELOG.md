@@ -1,3 +1,20 @@
+## v89 · 2026-10-23
+
+修 WorkBuddy 实测发现的两个真断点（并让 preflight D1 自检恢复可信）。
+
+- **token 池文件未被读取**（E1 误报「未配置」）：`config.TOKEN_FILE_CANDIDATES` 漏了
+  标准池文件 `~/.lixinger_tokens`（`token_pool.POOL`）。WorkBuddy 已把 token 恢复到该文件
+  （99c5…，600），但 `read_token()` 仍抛 `TokenMissing`。现纳入候选，与 `token_pool` 同源。
+- **`_shellhook.py` 被 v78 瘦身误删**：`shellhook.rc` 仍在调用它，导致「敲指数词直接跑」
+  功能整体失效、selfcheck 亦报错。现恢复该文件（指数词转发 / 非指数词 127 / 带路径 127 /
+  多义交给 analyze 列候选），并让 `shellhook.rc` 优先用 `python3` 调用、不依赖可执行位。
+- **D1 代码自检门禁修正**：旧自检跑 `test_stats/test_backtest/test_publish`（含 v78 前行为
+  断言与网盘/git 依赖），干净安装必然失败。现改为跑稳定的 `stats/test_platform.py`，
+  并加 `IIA_IN_SELFCHECK` 防止递归；pytest 缺失时降级为提示而非错误。
+- **降级路径健壮性**：`data_source`/`install` 的 `gitee_vault` 可选导入，缺模块不再报
+  「自动恢复异常」这种误导信息。
+- 新增回归 3 条（`test_platform` 共 48 条）。
+
 ## v88 · 2026-10-22
 
 文档强制与 Gitee main 对齐（解决 WorkBuddy「只读网盘 v77 旧文档」的问题）。
