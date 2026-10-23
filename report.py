@@ -1459,72 +1459,65 @@ def render_correlation(d: ReportData) -> str:
 
 
 def render_fundamentals(d: ReportData) -> str:
-    """§3.6 / §3.8 / §3.14-（6）：三指标分位 + 环比。"""
+    """4.3 财务分位与环比：环比分布并入主表，按 净利润TTM→净资产→营业总收入TTM 排序。"""
     if not d.fin_summary:
         return _missing(d.fin_warn or "财务数据不可用（可能超出接口可回溯范围）")
 
-    # ⚠️ 必须单列「分位分母」一列：财务分位的分母是**该字段出过分位的期数**，
-    #    暖机 21 期之后所剩无几（中证酒净利润 45 期里只有 25 期能出分位）。
-    #    不写分母，「分位 66%」会被读成「在很长的历史里排 66%」，
-    #    实际可能只是「在 25 个季度里排 66%」——分母不同，含义完全不同。
     denom_note = ('<div class="banner info" style="margin-bottom:10px">'
                   '<strong>分位分母是什么</strong>：分位是<b>这只指数自己</b>的财务指标在'
                   '<b>它自己出过分位的季度</b>中的排名位置——分母是「本指数可用季数」，'
                   '不是全市场、也不是全部历史；季数少时分位含义会变弱。'
                   '</div>')
-    head = ("<tr><th>指标</th><th>季数</th><th>分位分母</th><th>起</th><th>止</th>"
-            "<th>最新值</th><th>分位</th><th>环比</th><th>可用</th><th>说明</th></tr>")
+    head = ("<tr><th>指标</th><th>季数<br><span class='sub'>分位分母</span></th>"
+            "<th>起</th><th>止</th><th>最新值</th><th>分位</th><th>最新环比</th>"
+            "<th>环比均值<br><span class='sub'>正基数</span></th>"
+            "<th>环比中位<br><span class='sub'>正基数</span></th><th>说明</th></tr>")
+
+    order = {"np_ttm": 0, "equity": 1, "revenue_ttm": 2}
+    summaries = sorted(d.fin_summary, key=lambda s: order.get(s.field, 9))
     body = ""
-    for s in d.fin_summary:
-        ok = "<span class='tag ok'>是</span>" if s.enough_for_percentile else \
-             "<span class='tag warn'>财务数据不足</span>"
-        # ⚠️ v56：财务是**季频**数据，展示精度必须跟数据频率匹配。
-        #    v55 环比给到 2 位小数（−4.03%）、分位给到 1 位（65.9%），
-        #    这是「拿季频数据装日频精度」——同一份财报两个季度的数字
-        #    在第四位小数上没有任何意义，写成那样只会让读者误以为
-        #    这个数是精细测量来的。现降为：环比 1 位、分位整数。
+    for s in summaries:
+        ok = s.enough_for_percentile
+        pct_cell = "—" if s.latest_pct is None else f"{s.latest_pct * 100:.0f}%"
         qoq_cell = (pct(s.latest_qoq, 1, signed=True, already=True)
                     if s.latest_qoq is not None else "<span class='na'>N/A</span>")
-        pct_cell = ("—" if s.latest_pct is None
-                    else f"{s.latest_pct * 100:.0f}%")
-        body += (f"<tr><td>{esc(s.label)}</td><td>{s.quarters}</td>"
-                 f"<td>{s.n_percentile or '—'}</td>"
+        g = d.fin_qoq.get(s.field) or {}
+        pos = g.get("正基数") or {}
+        neg = g.get("负基数") or {}
+
+        def _dist(v: dict) -> str:
+            if not v.get("count"):
+                return "<span class='na'>—</span>"
+            return (f"{pct(v.get('mean'), 2, signed=True, already=True)}"
+                    f"<div class='sub'>{v['count']} 季</div>")
+
+        mean_cell = _dist(pos)
+        med_cell = ("<span class='na'>—</span>" if not pos.get("count")
+                    else pct(pos.get("median"), 2, signed=True, already=True))
+        desc = s.note or ""
+        if neg.get("count"):
+            desc = (desc + "；" if desc else "") + (
+                f"负基数 {neg['count']} 季：均值 "
+                f"{pct(neg.get('mean'), 2, signed=True, already=True)} / 中位 "
+                f"{pct(neg.get('median'), 2, signed=True, already=True)}（不计入正基数列）")
+        body += (f"<tr><td>{esc(s.label)}</td>"
+                 f"<td>{s.quarters}（{s.n_percentile or '—'}）</td>"
                  f"<td>{esc(s.first_period.isoformat()) if s.first_period else '—'}</td>"
                  f"<td>{esc(s.last_period.isoformat()) if s.last_period else '—'}</td>"
                  f"<td>{_big_money(s.latest)}</td><td>{pct_cell}</td>"
-                 f"<td>{qoq_cell}</td>"
-                 f"<td>{ok}</td>"
-                 f"<td style='text-align:left'>{esc(s.note)}</td></tr>")
-
-    qoq_parts = ""
-    for fld, label in (("np_ttm", "净利润TTM"), ("equity", "净资产"),
-                       ("revenue_ttm", "营业总收入TTM")):
-        g = d.fin_qoq.get(fld)
-        if not g:
-            continue
-        rows = ""
-        for k in ("正基数", "负基数"):
-            v = g.get(k) or {}
-            if not v.get("count"):
-                continue
-            rows += (f"<tr><td>{k}</td><td>{v['count']}</td>"
-                     f"<td>{pct(v.get('mean'), 2, signed=True, already=True)}</td>"
-                     f"<td>{pct(v.get('median'), 2, signed=True, already=True)}</td></tr>")
-        if rows:
-            qoq_parts += (f'<h3>{label} 环比分布（按上期基数符号分组）</h3>'
-                          '<table><tr><th>基数</th><th>季数</th><th>均值</th>'
-                          f'<th>中位数</th></tr>{rows}</table>')
+                 f"<td>{qoq_cell}</td><td>{mean_cell}</td><td>{med_cell}</td>"
+                 f"<td style='text-align:left'>{esc(desc) if ok else '<span class="tag warn">财务数据不足</span> ' + esc(desc)}</td></tr>")
 
     note = ('<div class="banner info" style="margin-top:10px">'
-             '<strong>口径速览</strong>：分位按季频计算（不铺成日频）；暖机 20 期；'
-             '环比 =（本季 − 上季）/ |上季|，负基数按倍数看、不与正基数混算；'
-             '可见性按实际披露日（reportDate）。'
-             '<details><summary>展开细节</summary><div class="sub">'
-             '财务 TTM 早期有空洞，各字段出第一个分位的季位不同（见上表「说明」列）；'
-             '暖机不足标「财务数据不足」，不用短样本硬算。'
-             '</div></details></div>')
+            '<strong>口径速览</strong>：分位按季频计算（不铺成日频）；暖机 20 期；'
+            '环比 =（本季 − 上季）/ |上季|，负基数按倍数看、不与正基数混算；'
+            '可见性按实际披露日（reportDate）。'
+            '<details><summary>展开细节</summary><div class="sub">'
+            '财务 TTM 早期有空洞，各字段出第一个分位的季位不同（见「说明」列）；'
+            '暖机不足标「财务数据不足」，不用短样本硬算。'
+            '</div></details></div>')
     return (denom_note + f'<div class="scroll"><table>{head}{body}</table></div>'
-            f'{qoq_parts}{render_fin_distribution(d)}{note}')
+            f'{render_fin_distribution(d)}{note}')
 
 
 def render_fin_distribution(d: ReportData) -> str:
@@ -1541,7 +1534,9 @@ def render_fin_distribution(d: ReportData) -> str:
         return ""
 
     blocks = []
-    for fld, label, tno in (("equity", "净资产", 1), ("np_ttm", "净利润TTM", 3)):
+    for fld, label, tno in (("np_ttm", "净利润TTM", 1),
+                           ("equity", "净资产", 3),
+                           ("revenue_ttm", "营业总收入TTM", 5)):
         pdist = fund_mod.pct_distribution(d.fin_points, fld)
         qdist = fund_mod.qoq_bins(d.fin_points, fld)
 
