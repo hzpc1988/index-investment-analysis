@@ -76,6 +76,25 @@ python docs_sync.py --pull --build  # 拉最新 md 并重建 html（旧文件自
 4) 需要发布时：下载 gitee_credential.txt（私有渠道）→ 设 GITEE_TOKEN → remote_sync.py push
 ```
 
+## 3.5 版本升级契约（为什么流程不会因 v92、v93… 失效）
+
+客户端脚本**从不写死版本号**，只做一件事：本地 `<->` Gitee `main` 比较/拉取。
+所以版本无限升级，流程不变。要保持这套机制长期有效，只需守住这几条：
+
+1. **稳定入口不许改名**（这是事实上的兼容契约）：
+   `setup.sh` / `remote_sync.py pull` / `session_start.py` / `docs_sync.py` /
+   `analyze.py` / `VERSION` / `main` 分支。改它们必须同时改所有客户端说明与测试。
+2. **发布只走脚本**：`python release.py "说明"` 或 `python bump_version.py --next`，
+   禁止手改 `VERSION`（`precommit_check.py`/`ci_check.py` 会拦三方不一致）。
+3. **任何版本先过闸门**：`ci_check.py`（语法/版本/49 条平台回归/凭据扫描）+
+   `selfcheck.py`（版本三方一致/文档指纹/架构完整性）。坏版本进不了 main。
+4. **谁发布、谁校验**：WorkBuddy/DSH 任何一方都可以发布，但必须用上面脚本并过闸门；
+   同一时间只让一处发布，其他处只 `pull`。
+5. **回滚路径**：`python remote_sync.py install --dest <dir> --ref <旧sha>`；
+   或 Gitee 直接 revert 提交（main 是唯一仲裁）。
+6. **新人/新沙箱**：`setup.sh` → `session_start.py`，不需要知道当前是 v 几。
+   版本号只用来「比较是否一致」，不用来「决定怎么跑」。
+
 ## 4. 仍然需要人的地方（不粉饰）
 
 - 理杏仁**订阅续费**（接口无到期日，续费只能人去后台）；
