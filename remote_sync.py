@@ -89,7 +89,9 @@ def _skip(path: pathlib.Path) -> bool:
         return True
     if any(part.startswith(("pytest-of-", "pytest-cache-files-", "reports")) for part in rel.parts):
         return True
-    if path.name in (".gitee_credential", ".iia_sync.json") or path.suffix in (".pyc", ".tmp"):
+    if any(part.startswith(("_v", "analysis_")) and part.endswith(".log") for part in rel.parts):
+        return True
+    if path.name in (".gitee_credential", ".iia_sync.json") or path.suffix in (".pyc", ".tmp", ".log"):
         return True
     return False
 
