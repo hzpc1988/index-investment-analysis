@@ -836,28 +836,26 @@ def _downsample_idx(n: int, max_points: int = 560) -> list[int]:
     return idx
 
 
+#: (分位下界, 分位上界, 背景色, 档名, 标签色)
 _ZONE_COLORS = (
-    (0.00, 0.20, "#1b6b3a", "低区"),
-    (0.20, 0.35, "#2a8a4e", "次低区"),
-    (0.35, 0.65, "#4a5568", "中区"),
-    (0.65, 0.80, "#a3522a", "次高区"),
-    (0.80, 1.00, "#8b1e1e", "高区"),
+    (0.00, 0.20, "#1b6b3a", "低区", "#7ed9a0"),
+    (0.20, 0.35, "#2a8a4e", "次低区", "#9ae6b4"),
+    (0.35, 0.65, "#4a5568", "中区", "#b7c3d0"),
+    (0.65, 0.80, "#a3522a", "次高区", "#ffb27a"),
+    (0.80, 1.00, "#8b1e1e", "高区", "#ff9a9a"),
 )
 
 
-def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 318) -> str:
-    """点位（上区）+ 分位（下区）+ 时间轴分区色带；单文件内联 SVG。"""
+def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 330) -> str:
+    """v97：单图双坐标轴——点位（左轴）+ 分位（右轴）叠加；五分区横带+时间色带。"""
     dates, cp = d.chart_dates, d.chart_cp
     pcts = d.chart_pct.get(m) or []
     n = min(len(dates), len(cp), len(pcts))
     if n < 2:
         return ""
     idx = _downsample_idx(n)
-    x0, x1 = 64.0, width - 66.0
-    top = 26.0
-    price_bottom = top + 166.0
-    pct_top = price_bottom + 40.0
-    pct_bottom = height - 48.0
+    x0, x1 = 66.0, width - 96.0          # 右侧留出「分区名 + 分位%」空间
+    top, bottom = 30.0, height - 58.0
     vals = [cp[i] for i in idx if cp[i] is not None and cp[i] == cp[i]]
     if not vals:
         return ""
@@ -868,11 +866,11 @@ def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 318) ->
         return x0 + (j / (len(idx) - 1)) * (x1 - x0) if len(idx) > 1 else x0
 
     def y_cp(v: float) -> float:
-        return top + (1.0 - (v - vmin) / vrange) * (price_bottom - top)
+        return top + (1.0 - (v - vmin) / vrange) * (bottom - top)
 
     def y_pct(p: float) -> float:
         p = max(0.0, min(1.0, float(p)))
-        return pct_top + (1.0 - p) * (pct_bottom - pct_top)
+        return top + (1.0 - p) * (bottom - top)
 
     def segments(valseries):
         segs, cur = [], []
@@ -888,72 +886,61 @@ def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 318) ->
             segs.append(cur)
         return segs
 
-    # ---- 点位区：网格 + 渐变面积 + 折线
+    # ---- 五分区背景横带 + 阈值线 + 右侧档名
+    bands, guides = "", ""
+    for lo, hi, color, label, label_color in _ZONE_COLORS:
+        y_hi, y_lo = y_pct(hi), y_pct(lo)
+        bands += (f'<rect x="{x0:.1f}" y="{y_hi:.1f}" width="{x1 - x0:.1f}" '
+                  f'height="{abs(y_lo - y_hi):.1f}" fill="{color}" opacity="0.13"/>')
+        guides += (f'<line x1="{x0:.1f}" y1="{y_lo:.1f}" x2="{x1:.1f}" y2="{y_lo:.1f}" '
+                   f'stroke="{color}" stroke-width="1" opacity="0.55" '
+                   f'stroke-dasharray="4 4"/>'
+                   f'<text x="{x1 + 44:.1f}" y="{(y_hi + y_lo) / 2 + 4:.1f}" '
+                   f'fill="{label_color}" font-size="10" text-anchor="start">{label}</text>'
+                   f'<text x="{x1 + 8:.1f}" y="{y_lo + 4:.1f}" fill="#9aa8b8" '
+                   f'font-size="10">{int(lo * 100)}%</text>')
+
+    # ---- 左轴（点位）网格刻度
     grid = ""
-    for frac in (0.25, 0.5, 0.75):
+    for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
         v = vmin + vrange * frac
         y = y_cp(v)
-        grid += (f'<line x1="{x0:.1f}" y1="{y:.1f}" x2="{x1:.1f}" y2="{y:.1f}" '
-                 f'stroke="#2a333e" stroke-width="1" stroke-dasharray="3 5"/>'
-                 f'<text x="{x0 - 8:.1f}" y="{y + 4:.1f}" fill="#6b7885" '
+        if frac not in (0.0, 1.0):
+            grid += (f'<line x1="{x0:.1f}" y1="{y:.1f}" x2="{x1:.1f}" y2="{y:.1f}" '
+                     f'stroke="#2a333e" stroke-width="1" stroke-dasharray="3 6"/>')
+        grid += (f'<text x="{x0 - 10:.1f}" y="{y + 4:.1f}" fill="#6b7885" '
                  f'font-size="10" text-anchor="end">{v:.0f}</text>')
+
+    # ---- 点位：渐变面积 + 蓝线
     area_svg = ""
     for seg in segments(cp):
         pts = " ".join(f"{xi(j):.1f},{y_cp(v):.1f}" for j, v in seg)
-        first = seg[0][0]
-        last = seg[-1][0]
-        area_svg += (f'<polygon points="{xi(first):.1f},{price_bottom:.1f} {pts} '
-                     f'{xi(last):.1f},{price_bottom:.1f}" fill="url(#pgrad)" stroke="none"/>')
+        first, last = seg[0][0], seg[-1][0]
+        area_svg += (f'<polygon points="{xi(first):.1f},{bottom:.1f} {pts} '
+                     f'{xi(last):.1f},{bottom:.1f}" fill="url(#pgrad)"/>')
     price = "".join(
         f'<polyline points="{" ".join(f"{xi(j):.1f},{y_cp(v):.1f}" for j, v in seg)}" '
         f'fill="none" stroke="#4aa8ff" stroke-width="2.2" stroke-linejoin="round" '
         f'stroke-linecap="round"/>' for seg in segments(cp))
 
-    # ---- 分位区：分区背景 + 阈值线 + 分位线
-    bands = ""
-    for lo, hi, color, label in _ZONE_COLORS:
-        bands += (f'<rect x="{x0:.1f}" y="{y_pct(hi):.1f}" width="{x1 - x0:.1f}" '
-                  f'height="{abs(y_pct(lo) - y_pct(hi)):.1f}" fill="{color}" opacity="0.16"/>')
-    guides = ""
-    for lo, hi, color, label in _ZONE_COLORS:
-        y = y_pct(lo)
-        guides += (f'<line x1="{x0:.1f}" y1="{y:.1f}" x2="{x1:.1f}" y2="{y:.1f}" '
-                   f'stroke="{color}" stroke-width="1" opacity="0.7"/>'
-                   f'<text x="{x1 + 8:.1f}" y="{y + 4:.1f}" fill="#9aa8b8" '
-                   f'font-size="10">{int(lo * 100)}%</text>')
-        _ = hi, label
+    # ---- 分位：右轴线
     pct = "".join(
         f'<polyline points="{" ".join(f"{xi(j):.1f},{y_pct(v):.1f}" for j, v in seg)}" '
-        f'fill="none" stroke="#ffb020" stroke-width="2" stroke-linejoin="round" '
-        f'stroke-linecap="round"/>' for seg in segments(pcts))
+        f'fill="none" stroke="#ffb020" stroke-width="1.9" stroke-linejoin="round" '
+        f'stroke-linecap="round" opacity="0.95"/>' for seg in segments(pcts))
 
-    # ---- 时间轴色带（表 3.1.1 的「交易日数」就是色带宽度之和）
-    ribbon_y = pct_bottom + 7.0
-    ribbon = ""
-    for j, i in enumerate(idx):
-        p = pcts[i]
-        color = "#2a333e"
-        if p is not None and p == p:
-            for lo, hi, c, _lab in _ZONE_COLORS:
-                if lo <= float(p) < hi or (hi >= 1.0 and float(p) >= lo):
-                    color = c
-                    break
-        nx = xi(j + 1) if j + 1 < len(idx) else x1
-        ribbon += (f'<rect x="{xi(j):.1f}" y="{ribbon_y:.1f}" '
-                   f'width="{max(1.0, nx - xi(j)):.1f}" height="7" fill="{color}"/>')
-
-    # ---- 当前值标注
+    # ---- 当前值标注（点位左轴、分位右轴）
+    marker = ""
     last_j = None
     for j, i in enumerate(idx):
         if cp[i] is not None and cp[i] == cp[i]:
             last_j = j
-    marker = ""
     if last_j is not None:
         v, x = cp[idx[last_j]], xi(last_j)
-        marker += (f'<circle cx="{x:.1f}" cy="{y_cp(v):.1f}" r="3.6" fill="#4aa8ff" '
+        marker += (f'<circle cx="{x:.1f}" cy="{y_cp(v):.1f}" r="4" fill="#4aa8ff" '
                    f'stroke="#0f1419" stroke-width="1.5"/>'
-                   f'<text x="{x - 6:.1f}" y="{y_cp(v) - 10:.1f}" fill="#9aa8b8" '
-                   f'font-size="10" text-anchor="end">¥{v:,.0f}</text>')
+                   f'<text x="{x - 8:.1f}" y="{y_cp(v) - 8:.1f}" fill="#9fc9ff" '
+                   f'font-size="10" text-anchor="end">点位 {v:,.0f}</text>')
     last_pct = None
     for i in reversed(idx):
         if pcts[i] is not None and pcts[i] == pcts[i]:
@@ -961,39 +948,53 @@ def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 318) ->
             break
     if last_pct is not None:
         y = y_pct(last_pct)
-        marker += (f'<circle cx="{x1:.1f}" cy="{y:.1f}" r="3.2" fill="#ffb020" '
+        marker += (f'<circle cx="{x1:.1f}" cy="{y:.1f}" r="3.6" fill="#ffb020" '
                    f'stroke="#0f1419" stroke-width="1.5"/>'
-                   f'<text x="{x1 + 8:.1f}" y="{y - 8:.1f}" fill="#ffb020" '
+                   f'<text x="{x1 - 8:.1f}" y="{y - 8:.1f}" fill="#ffd27a" '
                    f'font-size="10" text-anchor="end">{last_pct * 100:.1f}%</text>')
 
-    # ---- 时间刻度（5 个，避免重叠）
+    # ---- 底部时间轴分区色带（表 3.1.1 的交易日数 = 色带宽度之和）
+    ribbon_y = bottom + 8.0
+    ribbon = ""
+    for j, i in enumerate(idx):
+        p = pcts[i]
+        color = "#2a333e"
+        if p is not None and p == p:
+            for lo, hi, c, _lab, _lc in _ZONE_COLORS:
+                if lo <= float(p) < hi or (hi >= 1.0 and float(p) >= lo):
+                    color = c
+                    break
+        nx = xi(j + 1) if j + 1 < len(idx) else x1
+        ribbon += (f'<rect x="{xi(j):.1f}" y="{ribbon_y:.1f}" '
+                   f'width="{max(1.0, nx - xi(j)):.1f}" height="8" fill="{color}"/>')
+
+    # ---- 时间刻度（5 个）
     ticks = ""
     for k in range(5):
-        pos = round(k * (len(idx) - 1) / 4)
-        j = pos
+        j = round(k * (len(idx) - 1) / 4)
         x = xi(j)
-        date = dates[idx[j]]
-        ticks += (f'<line x1="{x:.1f}" y1="{ribbon_y + 7:.1f}" x2="{x:.1f}" '
-                  f'y2="{ribbon_y + 11:.1f}" stroke="#3a4552"/>'
-                  f'<text x="{x:.1f}" y="{height - 10:.1f}" fill="#6b7885" font-size="10" '
-                  f'text-anchor="middle">{date}</text>')
+        ticks += (f'<line x1="{x:.1f}" y1="{ribbon_y + 8:.1f}" x2="{x:.1f}" '
+                  f'y2="{ribbon_y + 12:.1f}" stroke="#3a4552"/>'
+                  f'<text x="{x:.1f}" y="{height - 11:.1f}" fill="#6b7885" font-size="10" '
+                  f'text-anchor="middle">{dates[idx[j]]}</text>')
 
-    axis_titles = (f'<text x="{x0:.1f}" y="{top - 10:.1f}" fill="#6b7885" font-size="10">'
-                   f'指数点位</text>'
-                   f'<text x="{x0:.1f}" y="{pct_top - 10:.1f}" fill="#6b7885" font-size="10">'
-                   f'估值分位</text>')
+    axis_titles = (
+        f'<text x="{x0:.1f}" y="{top - 12:.1f}" fill="#4aa8ff" font-size="11">'
+        f'点位（左轴）</text>'
+        f'<text x="{x1:.1f}" y="{top - 12:.1f}" fill="#ffb020" font-size="11" '
+        f'text-anchor="end">估值分位（右轴）</text>')
     return (f'<svg viewBox="0 0 {width} {height}" role="img" '
-            f'aria-label="{m} 指数点位与估值分位叠加图">'
+            f'aria-label="{m} 指数点位（左轴）与估值分位（右轴）叠加图">'
             f'<defs><linearGradient id="pgrad" x1="0" y1="0" x2="0" y2="1">'
-            f'<stop offset="0%" stop-color="#4aa8ff" stop-opacity="0.35"/>'
+            f'<stop offset="0%" stop-color="#4aa8ff" stop-opacity="0.30"/>'
             f'<stop offset="100%" stop-color="#4aa8ff" stop-opacity="0.02"/>'
             f'</linearGradient></defs>'
-            f'{grid}{area_svg}{price}{bands}{guides}{pct}{marker}{ribbon}{ticks}'
+            f'{bands}{grid}{area_svg}{price}{guides}{pct}{marker}{ribbon}{ticks}'
             f'{axis_titles}</svg>')
 
 
 def _render_zone_chart(d: ReportData) -> str:
-    """v96 3.1：美化版「点位 + 分位」叠加图（上方点位区，下方分位区 + 分区色带）。"""
+    """v97 3.1：主/次双坐标轴叠加图；五分区颜色与图例明确标注。"""
     if not d.chart_dates or not d.chart_cp:
         return ""
     charts = []
@@ -1006,17 +1007,18 @@ def _render_zone_chart(d: ReportData) -> str:
                 f'<span style="color:#ffb020">估值分位（右轴）</span></div>{svg}</div>')
     if not charts:
         return ""
+    zone_legend = "".join(
+        f'<span><i style="background:{c}"></i>{label}</span>'
+        for _lo, _hi, c, label, _lc in _ZONE_COLORS)
     legend = ('<div class="legend">'
-              '<span><i style="background:#4aa8ff"></i>指数点位</span>'
-              '<span><i style="background:#ffb020"></i>估值分位</span>'
-              '<span>下方色带 = 该时点所在分区（'
-              '<span style="color:#2a8a4e">低区</span>/'
-              '<span style="color:#4a5568">中区</span>/'
-              '<span style="color:#8b1e1e">高区</span>）</span></div>')
+              '<span><i style="background:#4aa8ff"></i>指数点位（左轴）</span>'
+              '<span><i style="background:#ffb020"></i>估值分位（右轴）</span>'
+              '<span style="margin-left:6px">分区：</span>' + zone_legend + '</div>')
     return ('<h3>3.1 各档样本的时间分布</h3>'
             '<div class="sub" style="margin-bottom:6px">'
-            '先看图上「哪段行情落在哪一档」，再看下面的段数表：'
-            '同一档的样本若集中在少数几段行情里，它后面的胜率/收益就不能外推。</div>'
+            '同一张图里看两条线：蓝线是点位（左轴），黄线是估值分位（右轴），'
+            '背景横带是五分区；下方色带是每个时点实际落在哪一档——'
+            '表 3.1.1 的「交易日数」就是色带宽度之和。</div>'
             + legend + "".join(charts))
 def _render_zone_spans(d: ReportData) -> str:
     """档位样本的时间分布 —— **读大表前必须先看这个**。
