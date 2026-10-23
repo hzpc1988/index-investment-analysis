@@ -1,3 +1,14 @@
+## v90 · 2026-10-23
+
+只读家目录容错：token 历史/死亡名单写盘失败不再把 E1 判成「token 不可用」。
+
+- 现象（DSH 沙箱 + v89 preflight 实测）：token 本身可用，但 `record_success()`
+  写 `~/.lixinger_token_hist` 时 `PermissionError` 冒到 `check_token`，E1 显示
+  「已配置但不可用」，被误判成 1 项硬缺口。
+- 修法：`token_pool.record_success()` / 死亡名单写入均捕获 `OSError`——记录是副产物，
+  写不进只说明「没法统计寿命」，不影响取数与预检结论。
+- 新增回归 1 条（`test_platform` 共 49 条）。
+
 ## v89 · 2026-10-23
 
 修 WorkBuddy 实测发现的两个真断点（并让 preflight D1 自检恢复可信）。
