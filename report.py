@@ -212,6 +212,9 @@ class ReportData:
     metric_notes: list[str] = field(default_factory=list)
     #: v93：中证指数官网补录的编制方案字段（基准日/基点/全称/简介）
     scheme_extra: dict[str, Any] = field(default_factory=dict)
+    #: v100：估值五分区进入条件（逐日 ready 掩码 / 状态摘要）
+    zone_masks: dict[str, list[bool]] = field(default_factory=dict)
+    zone_gate: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: v93：3.1 叠加图数据（日期 / 指数点位 / 各指标分位序列）
     chart_dates: list[dt.date] = field(default_factory=list)
     chart_cp: list[float] = field(default_factory=list)
@@ -281,6 +284,29 @@ class ReportData:
 
 # ---------------------------------------------------------------- 段 0 页头
 
+def _gate_line(d: ReportData) -> str:
+    """页头下的「估值分区进入条件」状态行。"""
+    if not d.zone_gate:
+        return ""
+    bits = []
+    for m in ("PE", "PB", "PS"):
+        info = d.zone_gate.get(m) or {}
+        if info.get("ready"):
+            first = info.get("first_active")
+            when = f"第 {first + 1} 个交易日" if isinstance(first, int) else "—"
+            bits.append(f"{m} 已进入（{when}）")
+        else:
+            miss = []
+            if not info.get("seen_low"):
+                miss.append("未见过≤20%")
+            if not info.get("seen_high"):
+                miss.append("未见过>80%")
+            bits.append(f"{m} 未进入（{'、'.join(miss) or '历史不足'}）")
+    return ('<div class="sub" style="margin-top:10px">'
+            '<b>估值分区进入条件</b>：满 100 个交易日后，历史分位<b>曾≤20% 且 曾>80%</b>'
+            '（先后不限）才进入五分区。当前：' + "；".join(bits) + '</div>')
+
+
 def render_header(d: ReportData) -> str:
     """v98 页头：标题带代码；第一框=最新交易日/点位/股息率，后三框=PE/PB/PS。"""
     dy = d.latest_value.get("DYR")
@@ -300,10 +326,11 @@ def render_header(d: ReportData) -> str:
             f'<div class="kpi metric"><div class="k">{m}-TTM</div>'
             f'<div class="v">{vtxt}</div>'
             f'<div class="line">分位 <b class="mono">{ratio_pct(d.latest_pct.get(m))}</b>'
-            f'　<span class="sub">所在分区</span>　{_zone_chip(zone) if zone else "—"}</div></div>')
+            f'　<span class="sub">所在分区</span>　'
+            f'{_zone_chip(zone) if zone else "<span class=\'tag warn\'>未进入分区</span>"}</div></div>')
     title = f"{esc(d.name or d.full_name or d.code)} {esc(d.code)} 指数投资分析"
     return (f'<div class="card"><h1 style="font-size:24px;margin-bottom:16px">{title}</h1>'
-            f'<div class="headline">{"".join(cards)}</div></div>')
+            f'<div class="headline">{"".join(cards)}</div>{_gate_line(d)}</div>')
 
 
 def render_declarations(d: ReportData) -> str:
@@ -923,6 +950,18 @@ def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 330) ->
         f'fill="none" stroke="#ffb020" stroke-width="1.9" stroke-linejoin="round" '
         f'stroke-linecap="round" opacity="0.95"/>' for seg in segments(pcts))
 
+    # ---- v100：未进入分区的交易日 → 灰色覆盖
+    ready = d.zone_masks.get(m) or []
+    gray = ""
+    if ready:
+        for j, i in enumerate(idx):
+            if i < len(ready) and ready[i]:
+                continue
+            nx = xi(j + 1) if j + 1 < len(idx) else x1
+            gray += (f'<rect x="{xi(j):.1f}" y="{top:.1f}" '
+                     f'width="{max(1.0, nx - xi(j)):.1f}" '
+                     f'height="{bottom - top:.1f}" fill="#0f1419" opacity="0.55"/>')
+
     # ---- 当前值标注（点位左轴、分位右轴）
     marker = ""
     last_j = None
@@ -953,7 +992,9 @@ def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 330) ->
     for j, i in enumerate(idx):
         p = pcts[i]
         color = "#2a333e"
-        if p is not None and p == p:
+        if ready and i < len(ready) and not ready[i]:
+            color = "#2a333e"
+        elif p is not None and p == p:
             for lo, hi, c, _lab, _lc in _ZONE_COLORS:
                 if lo <= float(p) < hi or (hi >= 1.0 and float(p) >= lo):
                     color = c
@@ -983,8 +1024,34 @@ def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 330) ->
             f'<stop offset="0%" stop-color="#4aa8ff" stop-opacity="0.30"/>'
             f'<stop offset="100%" stop-color="#4aa8ff" stop-opacity="0.02"/>'
             f'</linearGradient></defs>'
-            f'{bands}{grid}{area_svg}{price}{guides}{pct}{marker}{ribbon}{ticks}'
+            f'{bands}{grid}{area_svg}{price}{guides}{gray}{pct}{marker}{ribbon}{ticks}'
             f'{axis_titles}</svg>')
+
+
+def _zone_gate_banner(d: ReportData) -> str:
+    """第 3 章顶部：进入条件与当前状态。"""
+    if not d.zone_gate:
+        return ""
+    rows = []
+    for m in ("PE", "PB", "PS"):
+        info = d.zone_gate.get(m) or {}
+        if info.get("ready"):
+            first = info.get("first_active")
+            rows.append(f"<li><b>{m}</b>：已进入估值分区（第 "
+                        f"{first + 1 if isinstance(first, int) else '—'} 个交易日起）</li>")
+        else:
+            miss = []
+            if not info.get("seen_low"):
+                miss.append("尚未出现 ≤20%")
+            if not info.get("seen_high"):
+                miss.append("尚未出现 >80%")
+            rows.append(f"<li><b>{m}</b>：<span class='errtext'>未进入</span>"
+                        f"（{'；'.join(miss) or '历史不足'}）</li>")
+    return ('<div class="banner info" style="margin-bottom:10px">'
+            '<strong>估值分区进入条件（v100）</strong>：满 100 个交易日后，'
+            '历史分位须<b>曾≤20% 且 曾>80%</b>（先后不限）才进入五分区；'
+            '未进入的交易日不归任何档，也不计入下方分区统计。'
+            f'<ul>{"".join(rows)}</ul></div>')
 
 
 def _render_zone_chart(d: ReportData) -> str:
@@ -1007,12 +1074,13 @@ def _render_zone_chart(d: ReportData) -> str:
     legend = ('<div class="legend">'
               '<span><i style="background:#4aa8ff"></i>指数点位（左轴）</span>'
               '<span><i style="background:#ffb020"></i>估值分位（右轴）</span>'
-              '<span style="margin-left:6px">分区：</span>' + zone_legend + '</div>')
+              '<span style="margin-left:6px">分区：</span>' + zone_legend +
+              '<span style="margin-left:6px;color:#9aa8b8">灰色＝尚未进入分区</span></div>')
     return ('<h3>3.1 各档样本的时间分布</h3>'
             '<div class="sub" style="margin-bottom:6px">'
             '同一张图里看两条线：蓝线是点位（左轴），黄线是估值分位（右轴），'
             '背景横带是五分区；下方色带是每个时点实际落在哪一档——'
-            '表 3.1.1 的「交易日数」就是色带宽度之和。</div>'
+            '表 3.1.1 的「交易日数」就是色带宽度之和；灰色区段＝尚未进入分区的交易日。</div>'
             + legend + "".join(charts))
 def _render_zone_spans(d: ReportData) -> str:
     """3.1.1：每档出现天数、独立行情段数、主要年份——只留读数必需列。"""
@@ -1039,9 +1107,18 @@ def _render_zone_spans(d: ReportData) -> str:
         body += (f"<tr{cls}><td>{zone}</td><td>{sp.n_days}</td>"
                  f"<td><b>{sp.n_episodes}</b> 段</td><td class='sub'>{esc(yrs)}</td>"
                  f"<td>{verdict}</td></tr>")
+    gate = (d.zone_gate or {}).get("PE") or {}
+    gate_note = ""
+    if gate and not gate.get("ready"):
+        gate_note = "；当前 PE 尚未进入分区，表中不含未进入的交易日"
+    elif gate.get("valid") is not None and gate.get("active_days") is not None:
+        skipped = int(gate["valid"]) - int(gate["active_days"])
+        if skipped > 0:
+            gate_note = f"；另有 {skipped} 个有效分位交易日尚未进入分区，未计入"
     note = ('<div class="sub" style="margin:6px 0 8px">'
             '本表按 <b>PE-TTM 分位</b>划五区（PB/PS 同结构）；「交易日数」= 上图色带宽度之和；'
-            '「段数」= 历史上独立出现过几次，比天数更能说明证据强弱。</div>')
+            '「段数」= 历史上独立出现过几次，比天数更能说明证据强弱'
+            f'{gate_note}。</div>')
     return ('<h3>3.1.1 各档出现次数与时间分布</h3>' + note
             + f'<div class="scroll"><table>{head}{body}</table></div>')
 
@@ -1622,7 +1699,8 @@ def build_html(d: ReportData) -> str:
     body.append(_section("二", "统计历史按当下估值买入后持有不同期限的胜率和盈亏",
                          render_buy_window(d)))
     body.append(_section("三", "统计历史分别按估值五分区买入后持有不同期限的胜率和盈亏",
-                         _render_zone_chart(d) + _render_zone_spans(d) + render_matrix(d)))
+                         _zone_gate_banner(d) + _render_zone_chart(d)
+                         + _render_zone_spans(d) + render_matrix(d)))
     body.append(_section("四", "指数点位涨跌归因",
                          "<h3>4.1 指数点位与 PE-TTM/PB-TTM/PS-TTM 相关性</h3>"
                          + render_correlation(d)
