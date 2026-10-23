@@ -676,3 +676,50 @@ def test_session_start_version_check_flag():
                        encoding="utf-8", errors="replace")
     assert r.returncode == 0, (r.stdout + r.stderr)[-600:]
     assert "version_check" in r.stdout and "skipped" in r.stdout
+
+
+# ---------------------------------------------------------------- 19. v89：WorkBuddy 实测断点
+
+def test_token_pool_file_is_read(tmp, monkeypatch):
+    """标准池文件 ~/.lixinger_tokens 必须被 config.read_token() 读到（v89）。"""
+    import config
+    import token_pool
+    pool = tmp / ".lixinger_tokens"
+    pool.write_text("12345678-1234-4123-8123-123456789012\n", encoding="utf-8")
+    monkeypatch.delenv(config.TOKEN_ENV, raising=False)
+    monkeypatch.setattr(config, "TOKEN_FILE_CANDIDATES", (pool,))
+    monkeypatch.setattr(config, "TOKEN_JSON_CANDIDATES", ())
+    monkeypatch.setattr(token_pool, "MAIN", tmp / "nope")
+    assert config.read_token() == "12345678-1234-4123-8123-123456789012"
+
+
+def test_shellhook_restored_and_never_guesses():
+    """_shellhook.py 必须存在；指数词转发、非指数词 127、带路径 127（v89 恢复）。"""
+    import subprocess
+    hook = BASE / "_shellhook.py"
+    assert hook.is_file(), "v78 瘦身误删了 _shellhook.py，敲指数词直接跑会失效"
+
+    def rc(*args):
+        return subprocess.run([sys.executable, str(hook), *args], cwd=str(BASE),
+                              capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=90).returncode
+
+    assert rc("上证50", "--help") == 0
+    assert rc("000016", "--help") == 0
+    assert rc("hs300", "--help") == 0
+    assert rc("gti", "status") == 127
+    assert rc("notanindex") == 127
+    assert rc("./report.py") == 127
+    assert rc("") == 127
+
+
+def test_selfcheck_passes_in_clean_repo():
+    """v89：D1 代码自检必须在干净仓库/无网络依赖下通过。"""
+    import os
+    if os.environ.get("IIA_IN_SELFCHECK"):
+        pytest.skip("当前已由 selfcheck 调用，跳过以避免递归")
+    import subprocess
+    r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
+                       cwd=str(BASE), capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=300)
+    assert r.returncode == 0, (r.stdout + r.stderr)[-1500:]
