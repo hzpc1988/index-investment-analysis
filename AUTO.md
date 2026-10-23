@@ -49,6 +49,18 @@
 `--offline` / `--help` 不会触发；`IIA_SKIP_AUTOUPDATE=1` 可关闭。
 （git clone 的开发副本没有同步状态，不会被动更新——避免吃掉本地改动。）
 
+## 2.6 文档一致性（v88，WorkBuddy 网盘旧文档问题）
+
+唯一真源是 Gitee `main`；项目网盘只能当镜像/备份。任何平台拿到旧文档时：
+
+```bash
+python docs_sync.py --status     # 看本地文档/程序版本是否落后（不写文件）
+python docs_sync.py --pull --build  # 拉最新 md 并重建 html（旧文件自动 *.bak_vN 备份）
+```
+
+然后把生成的 `架构论证方案.md/.html`、`论证过程记录.md/.html` 用平台网盘工具上传替换旧版。
+`docs_sync.py` 不碰代码、不碰 token、不改 VERSION。
+
 ## 3. 开场协议（给任何 AI 的固定动作）
 
 ```text
