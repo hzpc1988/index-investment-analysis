@@ -113,7 +113,10 @@ def revoke_dead(tok: str) -> None:
     if not DEAD.is_file():
         return
     keep = [x for x in _read_lines(DEAD) if x != fp]
-    DEAD.write_text("\n".join(keep) + ("\n" if keep else ""), encoding="utf-8")
+    try:
+        DEAD.write_text("\n".join(keep) + ("\n" if keep else ""), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def _age_days(p: pathlib.Path) -> int | None:
@@ -280,9 +283,14 @@ def record_success(tok: str) -> None:
             break
     if not found:
         lines.append(f"{fp} {today} {today}")
-    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # v90：家目录可能只读（DSH 沙箱 / 容器）。写不进历史只说明「没法记录寿命」，
+    # 不能把 E1 判成「token 不可用」——实测 PermissionError 就是这么冒到预检的。
     try:
-        os.chmod(p, 0o600)
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        try:
+            os.chmod(p, 0o600)
+        except OSError:
+            pass
     except OSError:
         pass
 
