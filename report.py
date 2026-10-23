@@ -284,29 +284,6 @@ class ReportData:
 
 # ---------------------------------------------------------------- 段 0 页头
 
-def _gate_line(d: ReportData) -> str:
-    """页头下的「估值分区进入条件」状态行。"""
-    if not d.zone_gate:
-        return ""
-    bits = []
-    for m in ("PE", "PB", "PS"):
-        info = d.zone_gate.get(m) or {}
-        if info.get("ready"):
-            first = info.get("first_active")
-            when = f"第 {first + 1} 个交易日" if isinstance(first, int) else "—"
-            bits.append(f"{m} 已进入（{when}）")
-        else:
-            miss = []
-            if not info.get("seen_low"):
-                miss.append("未见过≤20%")
-            if not info.get("seen_high"):
-                miss.append("未见过>80%")
-            bits.append(f"{m} 未进入（{'、'.join(miss) or '历史不足'}）")
-    return ('<div class="sub" style="margin-top:10px">'
-            '<b>估值分区进入条件</b>：满 100 个交易日后，历史分位<b>曾≤20% 且 曾>80%</b>'
-            '（先后不限）才进入五分区。当前：' + "；".join(bits) + '</div>')
-
-
 def render_header(d: ReportData) -> str:
     """v98 页头：标题带代码；第一框=最新交易日/点位/股息率，后三框=PE/PB/PS。"""
     dy = d.latest_value.get("DYR")
@@ -330,7 +307,7 @@ def render_header(d: ReportData) -> str:
             f'{_zone_chip(zone) if zone else "<span class=\'tag warn\'>未进入分区</span>"}</div></div>')
     title = f"{esc(d.name or d.full_name or d.code)} {esc(d.code)} 指数投资分析"
     return (f'<div class="card"><h1 style="font-size:24px;margin-bottom:16px">{title}</h1>'
-            f'<div class="headline">{"".join(cards)}</div>{_gate_line(d)}</div>')
+            f'<div class="headline">{"".join(cards)}</div></div>')
 
 
 def render_declarations(d: ReportData) -> str:
@@ -1029,29 +1006,13 @@ def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 330) ->
 
 
 def _zone_gate_banner(d: ReportData) -> str:
-    """第 3 章顶部：进入条件与当前状态。"""
+    """第 3 章顶部：只说明进入规则，不展示“已进入第几个交易日”这类误读信息。"""
     if not d.zone_gate:
         return ""
-    rows = []
-    for m in ("PE", "PB", "PS"):
-        info = d.zone_gate.get(m) or {}
-        if info.get("ready"):
-            first = info.get("first_active")
-            rows.append(f"<li><b>{m}</b>：已进入估值分区（第 "
-                        f"{first + 1 if isinstance(first, int) else '—'} 个交易日起）</li>")
-        else:
-            miss = []
-            if not info.get("seen_low"):
-                miss.append("尚未出现 ≤20%")
-            if not info.get("seen_high"):
-                miss.append("尚未出现 >80%")
-            rows.append(f"<li><b>{m}</b>：<span class='errtext'>未进入</span>"
-                        f"（{'；'.join(miss) or '历史不足'}）</li>")
     return ('<div class="banner info" style="margin-bottom:10px">'
-            '<strong>估值分区进入条件（v100）</strong>：满 100 个交易日后，'
+            '<strong>估值分区进入条件</strong>：满 100 个交易日后，'
             '历史分位须<b>曾≤20% 且 曾>80%</b>（先后不限）才进入五分区；'
-            '未进入的交易日不归任何档，也不计入下方分区统计。'
-            f'<ul>{"".join(rows)}</ul></div>')
+            '未进入的交易日不归任何档，也不计入下方分区统计。</div>')
 
 
 def _render_zone_chart(d: ReportData) -> str:
