@@ -49,6 +49,11 @@ TOKEN_ENV = "LIXINGER_TOKEN"
 #: 现在把镜像也列进来：读 token 的顺序与 `candidates()` 同源同序。
 TOKEN_FILE_CANDIDATES = (
     Path.home() / ".lixinger_token",
+    #: v89：**标准池文件**（一行一颗，`token_pool.POOL`）。
+    #: WorkBuddy 实测抓到的真断点：token 已恢复到 `~/.lixinger_tokens`（99c5…，600），
+    #: 但这里没列它 → `read_token()` 抛 TokenMissing → 预检 E1 显示「未配置」。
+    #: token_pool 自己读的是 POOL，config 却又维护了一份不相交的清单（v72 同类问题）。
+    Path.home() / ".lixinger_tokens",
     #: v67 网盘秘密箱的本机镜像（`token_pool.SECRETS`）。自动恢复写的就是它，
     #: 所以读的时候必须认它，否则「恢复了但等于没恢复」。
     Path.home() / ".lixinger_secrets",
