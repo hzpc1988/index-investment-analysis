@@ -1,3 +1,16 @@
+## v88 · 2026-10-22
+
+文档强制与 Gitee main 对齐（解决 WorkBuddy「只读网盘 v77 旧文档」的问题）。
+
+- 新增 `docs_sync.py`：`--status` 比对本地 vs Gitee main 的程序/文档差异（匿名 HTTP，无 git）；
+  `--pull` 下载最新两份 md（旧文件自动 `*.bak_vN` 备份）；`--build` 重建 html。
+  不碰代码、不碰 token、不改 VERSION；网盘从「真源」降级为「镜像」。
+- `session_start.py` 增加**版本一致性检查**：本地落后 Gitee main 时明确报警；
+  安装副本会自动 pull 对齐；非安装副本提示 `remote_sync.py pull`。
+- 文档：AGENTS/README/SKILL/AUTO 增加「文档一致性」流程；
+  给任何平台的固定说法改为「先 docs_sync --status，落后就 pull+build 再上传镜像」。
+- 新增回归 3 条（`test_platform` 共 45 条）。
+
 ## v87 · 2026-10-22
 
 修 v85/v86 的第二个真实断点：**同步状态写到了源码目录，安装目录里没有**。
