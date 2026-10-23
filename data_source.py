@@ -337,8 +337,11 @@ class DataSource:
         import token_pool
         if not token_pool.candidates():
             try:
-                import gitee_vault
-                ok, msg = gitee_vault.pull_into_shadow()
+                try:
+                    import gitee_vault
+                    ok, msg = gitee_vault.pull_into_shadow()
+                except ImportError:
+                    ok, msg = False, "（未安装 gitee_vault 模块，跳过公开密文恢复）"
                 self.rotate_log.append(f"启动：{'已自动恢复——' if ok else '自动恢复未生效——'}{msg}")
             except Exception as e:                           # noqa: BLE001
                 self.rotate_log.append(f"启动：自动恢复异常（{type(e).__name__}: {e}），继续按本地读")
