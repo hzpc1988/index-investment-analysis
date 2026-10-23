@@ -639,3 +639,40 @@ def test_download_to_writes_state_into_dest():
     src = (BASE / "remote_sync.py").read_text(encoding="utf-8")
     dl = src[src.index("def download_to"):src.index("def cmd_install")]
     assert "_save_state(sha" in dl and "base=dest" in dl
+
+
+# ---------------------------------------------------------------- 18. v88：文档与版本一致性
+
+def test_docs_sync_help():
+    import subprocess
+    r = subprocess.run([sys.executable, str(BASE / "docs_sync.py"), "--help"],
+                       cwd=str(BASE), capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    assert r.returncode == 0 and "docs_sync" in r.stdout
+    assert "--pull" in r.stdout and "--build" in r.stdout
+    import docs_sync as _ds
+    assert "架构论证方案" in (_ds.__doc__ or "") and "Gitee" in (_ds.__doc__ or "")
+
+
+def test_docs_sync_pull_writes_and_backs_up(tmp, monkeypatch):
+    import docs_sync as ds
+    monkeypatch.setattr(ds, "BASE", tmp)
+    monkeypatch.setattr(ds, "_fetch",
+                        lambda name, **kw: "# new doc **版本 88**".encode("utf-8"))
+    (tmp / "架构论证方案.md").write_text("# old **版本 77**", encoding="utf-8")
+    (tmp / "VERSION").write_text("88\n", encoding="utf-8")
+    rc = ds.cmd_pull()
+    assert rc == 0
+    assert "版本 88" in (tmp / "架构论证方案.md").read_text(encoding="utf-8")
+    assert (tmp / "架构论证方案.md.bak_v88").is_file(), "旧文档必须先备份"
+
+
+def test_session_start_version_check_flag():
+    import subprocess
+    env = dict(__import__("os").environ, LIXINGER_TOKEN="x" * 36)
+    r = subprocess.run([sys.executable, str(BASE / "session_start.py"),
+                        "--no-update", "--no-preflight", "--no-version-check", "--json"],
+                       cwd=str(BASE), env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    assert r.returncode == 0, (r.stdout + r.stderr)[-600:]
+    assert "version_check" in r.stdout and "skipped" in r.stdout
