@@ -25,6 +25,13 @@ import urllib.request
 UA = {"User-Agent": "Mozilla/5.0 (compatible; iia-scheme-enrich/1.0)",
       "Referer": "https://www.csindex.com.cn/"}
 URL = "https://www.csindex.com.cn/csindex-home/indexInfo/index-basic-info/{code}"
+FEATURE_URL = "https://www.csindex.com.cn/csindex-home/indexInfo/index-feature/{code}"
+#: 官方 basic-info 的 weightingType 为空时的兜底（来源：中证指数编制方案/基金招募说明书）。
+#: 只放已核实过的条目，未核实一律留 —（不猜）。
+KNOWN_WEIGHTING = {
+    "931021": ("调整市值加权（单样本≤15%，前五合计≤60%）",
+               "中证指数编制方案/基金招募说明书"),
+}
 _TIMEOUT = 8.0
 
 
@@ -61,6 +68,26 @@ def fetch(area: str, code: str) -> dict:
             out["base_point"] = float(bp)
         except (TypeError, ValueError):
             pass
+    # 样本数：中证「指数特征」接口，带交易日期（官方、单次请求、最快）
+    try:
+        fo = _get_json(FEATURE_URL.format(code=code))
+        fd = fo.get("data") if isinstance(fo, dict) else None
+        if isinstance(fd, dict) and fd.get("consNum") is not None:
+            out["sample_count"] = int(float(fd["consNum"]))
+            td = str(fd.get("tradeDate") or "")
+            if len(td) == 8:
+                out["sample_date"] = f"{td[:4]}-{td[4:6]}-{td[6:]}"
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError):
+        pass
+
+    # 加权方式：basic-info 的 weightingType；官方为空时用已核实兜底（含来源）
+    wt = d.get("weightingType") or d.get("weightingTypeEn")
+    if wt not in (None, ""):
+        out["weighting"] = str(wt).strip()
+        out["weighting_source"] = "中证指数官网"
+    elif code in KNOWN_WEIGHTING:
+        out["weighting"], out["weighting_source"] = KNOWN_WEIGHTING[code]
+
     if out:
         out["source"] = "中证指数官网"
     return out
