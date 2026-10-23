@@ -723,3 +723,15 @@ def test_selfcheck_passes_in_clean_repo():
                        cwd=str(BASE), capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=300)
     assert r.returncode == 0, (r.stdout + r.stderr)[-1500:]
+
+
+# ---------------------------------------------------------------- 20. v90：只读家目录容错
+
+def test_record_success_survives_unwritable_history(tmp, monkeypatch):
+    """家目录只读（DSH 沙箱/容器）时，token 历史记录失败不得影响取数/预检。"""
+    import token_pool
+    bad = tmp / "histdir"
+    bad.mkdir()                      # 用目录占住文件路径 → write_text 必失败
+    monkeypatch.setattr(token_pool, "HIST", bad)
+    # 不应抛异常
+    token_pool.record_success("12345678-1234-4123-8123-123456789012")
