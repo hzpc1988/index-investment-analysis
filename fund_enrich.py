@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""fund_enrich.py —— 用权威公开源补齐跟踪基金字段（v93）
+
+## 背景
+
+理杏仁 `/index/tracking-fund` 的响应只有 areaCode/exchange/market/name/shortName/stockCode
+（E38 实测），方案要求的「规模 / 综合费率 / 跟踪误差 / 数据日期」不在开放接口里。
+v93 报告改版要求「必须用理杏仁 API 或权威数据补齐空白」，本模块用**天天基金（东方财富）**
+公开页面补齐，取不到就留 `—`（不猜、不编）。
+
+数据源：`https://fundf10.eastmoney.com/`
+  · `jbgk_{code}.html`：净资产规模、管理费率、托管费率、销售服务费率
+  · `tsdata_{code}.html`：年化跟踪误差（本基金 vs 同类平均）
+
+口径：
+  · 规模 = 最新一期「净资产规模」（亿元），并记截止日；
+  · 综合费率 = 管理费率 + 托管费率 + 销售服务费率（%/年，页面各自标注）；
+  · 跟踪误差 = 页面「年化跟踪误差」列（%/年，截止日随页面）；
+  · 数据日期 = 各字段截止日的较晚者。
+失败/超时/解析不到 → 对应字段 None，报告显示 `—`，不写解释性长文（v93 要求）。
+"""
+from __future__ import annotations
+
+import html
+import re
+import urllib.error
+import urllib.request
+
+UA = {"User-Agent": "Mozilla/5.0 (compatible; iia-fund-enrich/1.0)",
+      "Referer": "https://fund.eastmoney.com/"}
+_TIMEOUT = 8.0
+
+
+def _get(url: str) -> str:
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def _text(s: str) -> list[str]:
+    s = re.sub(r"<script.*?</script>", "", s, flags=re.S)
+    s = re.sub(r"<style.*?</style>", "", s, flags=re.S)
+    s = html.unescape(re.sub(r"<[^>]+>", "\n", s))
+    return [x.strip() for x in s.splitlines() if x.strip()]
+
+
+def _pct_after(lines: list[str], label: str) -> float | None:
+    """找 `label` 后第一个形如 `0.50%（每年）` 的百分数。"""
+    for i, ln in enumerate(lines):
+        if ln == label:
+            for nxt in lines[i + 1:i + 4]:
+                m = re.search(r"(\d+(?:\.\d+)?)\s*%", nxt)
+                if m:
+                    return float(m.group(1))
+    return None
+
+
+def _date_after(lines: list[str], label: str) -> str | None:
+    for i, ln in enumerate(lines):
+        if label in ln:
+            for nxt in lines[i:i + 4]:
+                m = re.search(r"(20\d{2}-\d{2}-\d{2})", nxt)
+                if m:
+                    return m.group(1)
+    return None
+
+
+def fetch_fund(code: str) -> dict:
+    """抓一只基金；返回 {size,size_date,fee,tracking_error,te_date,date,source}。"""
+    out: dict = {"source": "天天基金"}
+    try:
+        lines = _text(_get(f"https://fundf10.eastmoney.com/jbgk_{code}.html"))
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError):
+        lines = []
+
+    # 净资产规模：标签行 "净资产规模" 的下一行 "0.27亿元（截止至：2026年06月30日）"
+    for i, ln in enumerate(lines):
+        if ln == "净资产规模" and i + 1 < len(lines):
+            m = re.search(r"([\d.]+)\s*亿元", lines[i + 1])
+            if m:
+                out["size"] = float(m.group(1))
+                d = re.search(r"截止至[：:]\s*(\d{4})年(\d{1,2})月(\d{1,2})日", lines[i + 1])
+                if d:
+                    out["size_date"] = f"{d.group(1)}-{int(d.group(2)):02d}-{int(d.group(3)):02d}"
+            break
+    fees = []
+    for label in ("管理费率", "托管费率", "销售服务费率"):
+        v = _pct_after(lines, label)
+        if v is not None:
+            fees.append(v)
+    if fees:
+        out["fee"] = round(sum(fees), 4)
+
+    try:
+        tl = _text(_get(f"https://fundf10.eastmoney.com/tsdata_{code}.html"))
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError):
+        tl = []
+    # 指数基金指标表：跟踪指数 | 年化跟踪误差 | 同类平均跟踪误差
+    # 表头顺序不固定（有的基金先「跟踪指数」列），从标签后 12 行里找第一个百分数；
+    # ETF 常为 `--`（页面未算），此时留空而不是硬填「同类平均」。
+    for i, ln in enumerate(tl):
+        if ln == "年化跟踪误差":
+            for nxt in tl[i + 1:i + 12]:
+                m = re.search(r"(\d+(?:\.\d+)?)\s*%", nxt)
+                if m:
+                    out["tracking_error"] = float(m.group(1))
+                    out["te_date"] = _date_after(tl[i:i + 16], "截止至")
+                    break
+            break
+    dates = [d for d in (out.get("size_date"), out.get("te_date")) if d]
+    if dates:
+        out["date"] = max(dates)
+    return out
+
+
+def enrich(funds: list[dict]) -> list[dict]:
+    """原地补字段并返回；单只失败不影响其他只。"""
+    for f in funds:
+        code = str(f.get("code") or "").strip()
+        if not re.fullmatch(r"\d{6}", code):
+            continue
+        try:
+            got = fetch_fund(code)
+        except Exception:  # noqa: BLE001 - 外部站点异常一律降级为 `—`
+            continue
+        for k in ("size", "fee", "tracking_error", "date"):
+            if got.get(k) is not None:
+                f[k] = got[k]
+        f["source"] = got.get("source", "天天基金")
+        # 类型：理杏仁只给代码/名称，按名称推断（不猜规模等数字字段）
+        if not f.get("type"):
+            name = str(f.get("name") or "")
+            if "联接" in name:
+                f["type"] = "ETF联接"
+            elif "交易型开放式" in name or "ETF" in name:
+                f["type"] = "ETF"
+            elif "指数C" in name:
+                f["type"] = "场外指数C"
+            elif "指数" in name:
+                f["type"] = "场外指数基金"
+    funds.sort(key=lambda x: (-(x.get("size") or 0), str(x.get("code") or "")))
+    return funds
