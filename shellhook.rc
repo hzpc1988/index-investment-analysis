@@ -37,8 +37,13 @@ _zhisu_dispatch() {
   case "$1" in
     */*) return 127 ;;
   esac
-  [ -x "$ZHISU_HOME/_shellhook.py" ] || return 127
-  "$ZHISU_HOME/_shellhook.py" "$@"
+  [ -f "$ZHISU_HOME/_shellhook.py" ] || return 127
+  # v89：不依赖可执行位（git/网盘搬运可能丢 mode）；优先 python3。
+  if command -v python3 >/dev/null 2>&1; then
+    python3 "$ZHISU_HOME/_shellhook.py" "$@"
+  else
+    "$ZHISU_HOME/_shellhook.py" "$@"
+  fi
   return $?
 }
 
