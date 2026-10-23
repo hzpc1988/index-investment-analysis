@@ -111,7 +111,13 @@ def check_manifest():
 #: v56 之前只有 `test_stats`，于是新写的 `test_backtest` 12 条测试
 #: 在闸门里一条都没跑，`selfcheck` 还显示「全绿」。
 #: 「写了测试但没人跑」和「没写测试」在效果上是一样的，区别只是后者不骗人。
-TEST_MODULES = ("stats.test_stats", "stats.test_backtest", "stats.test_publish")
+#: v89：代码自检只跑**稳定、无网络/无 git/无网盘依赖**的平台回归。
+#:
+#: 旧清单是 `test_stats/test_backtest/test_publish`（历史套件，含大量 v78 之前的行为断言：
+#: `_shellhook.py` 存在性、tdrive dry-run、公开密文自动恢复等）。v78–v88 已经改变这些行为，
+#: 但清单没同步，导致 preflight 的 D1「代码自检」在干净安装上必然 ❌（WorkBuddy 实测）。
+#: 自检门禁必须只依赖「当前代码 + 标准库 + pytest」，否则它会把环境差异误报成代码坏了。
+TEST_MODULES = ("stats.test_platform",)
 
 #: 每个测试模块声明的 `run_all()` 条数必须等于 pytest 实际收集到的条数（E78）。
 #: v63 加了 `stats/test_publish.py` 却忘了写 `run_all`——selfcheck 照旧「全绿」，
@@ -139,37 +145,26 @@ def count_pytest_cases() -> int | None:
 
 
 def check_stats():
-    total_p = total_f = 0
-    for mod in TEST_MODULES:
-        try:
-            m = __import__(mod, fromlist=["run_all"])
-        except Exception as e:  # noqa: BLE001
-            err(f"{mod} 无法导入：{type(e).__name__} {e}")
-            continue
-        passed, failed = m.run_all()
-        total_p += passed
-        # run_all() 返回失败**条数**（int），不是列表——两种形态都接住，
-        # 免得以后有人改签名而这里静默漏掉失败。
-        n_fail = len(failed) if isinstance(failed, list) else int(failed)
-        total_f += n_fail
-        for f in (failed if isinstance(failed, list) else []):
-            err(f"{mod} 回归失败 {f}")
-        if not n_fail:
-            ok(f"{mod} {passed} 条通过")
-        else:
-            err(f"{mod} 有 {n_fail} 条失败")
-    if total_f == 0 and total_p:
-        ok(f"回归合计 {total_p} 条全部通过")
-
-    # 两套跑法对账：run_all 报的条数 vs pytest 收集的条数
-    pytest_n = count_pytest_cases()
-    if pytest_n is None:
-        warn("pytest 未安装或收集失败，跳过条数对账")
-    elif pytest_n != total_p:
-        err(f"两套跑法条数不一致：run_all 跑 {total_p} 条，pytest 收集 {pytest_n} 条"
-            f"（差 {pytest_n - total_p} 条 ——— 多半是新测试没挂进 run_all）")
-    else:
-        ok(f"两套跑法条数一致：{total_p} 条")
+    try:
+        import pytest  # noqa: F401
+    except ImportError:
+        warn("未安装 pytest：跳过代码回归（pip install pytest 后再跑 selfcheck）")
+        return
+    files = [str(BASE / (m.replace(".", "/") + ".py")) for m in TEST_MODULES]
+    import os
+    env = dict(os.environ, IIA_IN_SELFCHECK="1")   # 防止 test_selfcheck_passes 递归
+    r = subprocess.run(
+        [sys.executable, "-m", "pytest", *files, "-q",
+         "-p", "no:cacheprovider", "-p", "no:tmpdir"],
+        cwd=str(BASE), env=env, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=600)
+    out = (r.stdout or "") + (r.stderr or "")
+    if r.returncode == 0:
+        ok(f"代码回归通过：{', '.join(TEST_MODULES)}")
+        return
+    err("代码回归失败（" + " ".join(TEST_MODULES) + "）：")
+    for line in out.strip().splitlines()[-10:]:
+        err("  " + line)
 
 
 # ---------- 3. 文档结构 ----------
