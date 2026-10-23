@@ -1,3 +1,15 @@
+## v91 · 2026-10-23
+
+就绪语义与 preflight 对齐 + token 来源显示修正。
+
+- **`session_start.py` 不再把 preflight rc=2（可跑·有提示）误判成「未就绪」**：
+  preflight 约定 0=全绿 / 1=硬缺口 / 2=只有提示；v89 实测 WorkBuddy 预检结论是
+  「可跑，3 项需注意」，session_start 却说未就绪——两处结论自相矛盾。现按同一语义判定，
+  rc=2 时明确输出「✓ 就绪（有提示但无硬缺口）」。
+- **token 来源显示**：`token_status()` 的 files/source 现在也统计
+  `~/.lixinger/token.json`（v78 起就支持读取，但状态里没算，显示成「来源 none」）。
+- 新增回归 2 条（`test_platform` 共 51 条）。
+
 ## v90 · 2026-10-23
 
 只读家目录容错：token 历史/死亡名单写盘失败不再把 E1 判成「token 不可用」。
