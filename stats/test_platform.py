@@ -397,8 +397,8 @@ def test_ci_check_help_and_quick():
     assert q.returncode == 0, (q.stdout + q.stderr)[-1200:]
 
 
-def test_price_range_rendered():
-    """分位带→点位区间：必须出现且带「不是预测」警示（v81）。"""
+def test_price_range_removed_in_v96():
+    """v96：按用户要求删除「点位区间/不是价格预测」整段，只留分位与历史估值区间。"""
     import report as report_mod
     import stats.stats_hold as sh
     d = report_mod.ReportData(
@@ -408,8 +408,9 @@ def test_price_range_rendered():
         buy_value_range={"PE": (10.0, 11.0)},
         latest_cp=4000.0, buy_price_range={"PE": (3333.3, 3666.7)})
     html = report_mod.render_buy_window(d)
-    assert "对应指数点位约" in html and "3333.3–3666.7" in html
-    assert "不是价格预测" in html
+    assert "对应指数点位约" not in html
+    assert "不是价格预测" not in html
+    assert "10.00–11.00 倍" in html and "按每个落窗交易日取 min–max" in html
 
 
 # ---------------------------------------------------------------- 14. v82：私有渠道 token / 统一 CLI / 服务端
@@ -784,8 +785,8 @@ def test_report_five_chapters_layout():
         latest_cp=14470.96)
     h = report_mod.build_html(d)
     chapters = ["指数编制方案与跟踪基金",
-                "当前估值买入后按不同持有期的胜率和盈亏统计",
-                "历史估值五分区买入后按不同持有期的胜率和盈亏统计",
+                "统计历史按当下估值买入后持有不同期限的胜率和盈亏",
+                "统计历史分别按估值五分区买入后持有不同期限的胜率和盈亏",
                 "指数点位涨跌归因"]
     pos = [h.index(x) for x in chapters]
     assert pos == sorted(pos), "五章必须按顺序出现"
@@ -902,7 +903,7 @@ def test_zone_chart_has_zone_time_strip_and_basis():
                                          "PS": [i / 20 for i in range(20)]},
                               zone_spans={})
     chart = report_mod._render_zone_chart(d)
-    assert "底部色带" in chart, "图上必须标出随时间变化的分区色带"
+    assert "下方色带" in chart, "图上必须标出随时间变化的分区色带"
     spans = report_mod._render_zone_spans(d)
     assert spans == "" or "按 PE-TTM" in spans
 
@@ -913,3 +914,41 @@ def test_declarations_explain_nominal_vs_effective_n():
     text = "".join(config.DECLARATIONS)
     for kw in ("多少天", "几次独立", "持有期重叠", "跨度 ÷ 持有期"):
         assert kw in text, kw
+
+
+# ---------------------------------------------------------------- 25. v96：编制方案补充 + 说明瘦身
+
+def test_scheme_enrich_fills_sample_count_and_weighting(monkeypatch):
+    """样本数用中证「指数特征」接口；加权方式取 basic-info，官方为空时用已核实兜底。"""
+    import scheme_enrich
+
+    def fake_json(url):
+        if "index-feature" in url:
+            return {"code": "200", "data": {"indexCode": "931021", "tradeDate": "20261022",
+                                            "consNum": 30.0}}
+        return {"code": "200", "data": {"indexFullNameCn": "中证家电龙头指数",
+                                        "basicDate": "2004-12-31", "basicIndex": 1000.0,
+                                        "weightingType": None}}
+
+    monkeypatch.setattr(scheme_enrich, "_get_json", fake_json)
+    got = scheme_enrich.fetch("cn", "931021")
+    assert got["sample_count"] == 30
+    assert got["sample_date"] == "2026-10-22"
+    assert "调整市值加权" in got["weighting"]
+    assert got["weighting_source"]
+
+
+def test_buy_window_explanations_trimmed():
+    """2.x 说明只留「买入区间 + 历史估值区间（落窗 min–max）」，不再输出点位近似段。"""
+    import report as report_mod
+    import stats.stats_hold as sh
+    d = report_mod.ReportData(
+        buy_window={"PE": (0.19, 0.21)}, buy_window_hits={"PE": 66},
+        window_blocks={("PE", 1): sh.IndicatorBlock()},
+        latest_pct={"PE": 0.193}, latest_value={"PE": 14.24},
+        buy_value_range={"PE": (12.33, 21.30)},
+        latest_cp=14470.96, buy_price_range={"PE": (12525.1, 21641.8)})
+    html = report_mod.render_buy_window(d)
+    assert "12.33–21.30 倍" in html and "按每个落窗交易日取 min–max" in html
+    assert "不是价格预测" not in html and "盈利变化会同时移动点位区间" not in html
+    assert "不是价格触发线" not in html
