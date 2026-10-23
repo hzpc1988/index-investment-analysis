@@ -952,3 +952,21 @@ def test_buy_window_explanations_trimmed():
     assert "12.33–21.30 倍" in html and "按每个落窗交易日取 min–max" in html
     assert "不是价格预测" not in html and "盈利变化会同时移动点位区间" not in html
     assert "不是价格触发线" not in html
+
+
+# ---------------------------------------------------------------- 26. v97：双坐标轴与五色图例
+
+def test_zone_chart_dual_axis_and_five_zone_legend():
+    """3.1 单图双轴：点位左轴、分位右轴；五分区颜色图例含次低区/次高区。"""
+    import datetime as dt
+    import report as report_mod
+    dates = [dt.date(2024, 1, 1) + dt.timedelta(days=i) for i in range(30)]
+    d = report_mod.ReportData(chart_dates=dates, chart_cp=[100 + i for i in range(30)],
+                              chart_pct={"PE": [i / 30 for i in range(30)],
+                                         "PB": [i / 30 for i in range(30)],
+                                         "PS": [i / 30 for i in range(30)]})
+    html = report_mod._render_zone_chart(d)
+    assert html.count("<svg") == 3
+    for kw in ("点位（左轴）", "估值分位（右轴）", "低区", "次低区", "中区", "次高区", "高区"):
+        assert kw in html, kw
+    assert "下方色带" in html
