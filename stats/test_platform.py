@@ -875,3 +875,41 @@ def test_remote_sync_skips_logs(tmp, monkeypatch):
     ok = tmp / "README.md"
     ok.write_text("x", encoding="utf-8")
     assert remote_sync._skip(ok) is False
+
+
+# ---------------------------------------------------------------- 24. v95：章号/图表口径
+
+def test_chapters_use_chinese_numerals():
+    """章号必须用中文一/二/三/四/五，不用阿拉伯数字。"""
+    import datetime as dt
+    import report as report_mod
+    d = report_mod.ReportData(code="000300", name="x", area="cn",
+                              latest_date=dt.date(2026, 10, 22))
+    h = report_mod.build_html(d)
+    for no in ("一", "二", "三", "四"):
+        assert f'<span class="sec-no">{no}</span>' in h, no
+    assert '<span class="sec-no">1</span>' not in h
+
+
+def test_zone_chart_has_zone_time_strip_and_basis():
+    """3.1 图要有「逐时点分区色带」；3.1.1 表要写清按什么估值分区。"""
+    import datetime as dt
+    import report as report_mod
+    dates = [dt.date(2024, 1, 1) + dt.timedelta(days=i) for i in range(20)]
+    d = report_mod.ReportData(chart_dates=dates, chart_cp=[100 + i for i in range(20)],
+                              chart_pct={"PE": [i / 20 for i in range(20)],
+                                         "PB": [i / 20 for i in range(20)],
+                                         "PS": [i / 20 for i in range(20)]},
+                              zone_spans={})
+    chart = report_mod._render_zone_chart(d)
+    assert "底部色带" in chart, "图上必须标出随时间变化的分区色带"
+    spans = report_mod._render_zone_spans(d)
+    assert spans == "" or "按 PE-TTM" in spans
+
+
+def test_declarations_explain_nominal_vs_effective_n():
+    """名义 N / 有效 N 必须用白话解释，不能只抛术语。"""
+    import config
+    text = "".join(config.DECLARATIONS)
+    for kw in ("多少天", "几次独立", "持有期重叠", "跨度 ÷ 持有期"):
+        assert kw in text, kw
