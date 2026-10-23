@@ -277,7 +277,8 @@ def run(days: list[dict], metric: str = "PE", *,
 
         action, d_sh, amount = "空仓", 0.0, 0.0
         # 信号从第 MIN_DAYS 个交易日（下标 MIN_DAYS-1）起
-        if i + 1 >= MIN_DAYS and pct is not None and p50 is not None and raw:
+        ready = r.get("zone_ready", True)
+        if (i + 1 >= MIN_DAYS and ready and pct is not None and p50 is not None and raw):
             # 逆向指标（DYR）的分位已取负算好；P50 与当日值也要在**同一量纲**上比
             v_now = (-raw) if invert else raw
             act = zone_action(pct, b)
