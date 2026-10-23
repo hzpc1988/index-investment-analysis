@@ -415,9 +415,11 @@ def render_scheme(d: ReportData) -> str:
     add("指数简称", sx.get("short_name") or d.meta.get("shortName") or d.name)
     add("指数代码", d.code)
     add("指数类型", type_map.get(str(sx.get("index_type", "")), sx.get("index_type")))
-    add("样本数", d.meta.get("sampleNumber") or d.meta.get("consNumber"))
-    add("加权方式", d.meta.get("calculationMethod") or d.meta.get("weightingType")
-        or _uni_val(d.universe, "calculation"))
+    sc = sx.get("sample_count")
+    add("样本数", f"{sc} 只" + (f"（{sx['sample_date']}）" if sx.get("sample_date") else "")
+        if sc is not None else (d.meta.get("sampleNumber") or d.meta.get("consNumber")))
+    add("加权方式", sx.get("weighting") or d.meta.get("calculationMethod")
+        or d.meta.get("weightingType") or _uni_val(d.universe, "calculation"))
     launch = sx.get("publish_date") or str(d.meta.get("launchDate") or "")[:10] \
         or _uni_val(d.universe, "launch_date")
     add("发布日期", launch)
@@ -826,7 +828,7 @@ def _render_robust_table(d: ReportData) -> str:
             f'{rows}</table></div>')
 
 
-def _downsample_idx(n: int, max_points: int = 520) -> list[int]:
+def _downsample_idx(n: int, max_points: int = 560) -> list[int]:
     step = max(1, n // max_points)
     idx = list(range(0, n, step))
     if idx[-1] != n - 1:
@@ -834,18 +836,28 @@ def _downsample_idx(n: int, max_points: int = 520) -> list[int]:
     return idx
 
 
-def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 252) -> str:
-    """指数点位（左轴）+ 该指标分位（右轴）叠加，底色为五分区。"""
-    dates = d.chart_dates
-    cp = d.chart_cp
+_ZONE_COLORS = (
+    (0.00, 0.20, "#1b6b3a", "低区"),
+    (0.20, 0.35, "#2a8a4e", "次低区"),
+    (0.35, 0.65, "#4a5568", "中区"),
+    (0.65, 0.80, "#a3522a", "次高区"),
+    (0.80, 1.00, "#8b1e1e", "高区"),
+)
+
+
+def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 318) -> str:
+    """点位（上区）+ 分位（下区）+ 时间轴分区色带；单文件内联 SVG。"""
+    dates, cp = d.chart_dates, d.chart_cp
     pcts = d.chart_pct.get(m) or []
     n = min(len(dates), len(cp), len(pcts))
     if n < 2:
         return ""
     idx = _downsample_idx(n)
-    x0, x1 = 56.0, width - 58.0
-    y0, y1 = 12.0, height - 48.0
-    h = y1 - y0
+    x0, x1 = 64.0, width - 66.0
+    top = 26.0
+    price_bottom = top + 166.0
+    pct_top = price_bottom + 40.0
+    pct_bottom = height - 48.0
     vals = [cp[i] for i in idx if cp[i] is not None and cp[i] == cp[i]]
     if not vals:
         return ""
@@ -856,20 +868,13 @@ def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 252) ->
         return x0 + (j / (len(idx) - 1)) * (x1 - x0) if len(idx) > 1 else x0
 
     def y_cp(v: float) -> float:
-        return y0 + (1.0 - (v - vmin) / vrange) * h
+        return top + (1.0 - (v - vmin) / vrange) * (price_bottom - top)
 
     def y_pct(p: float) -> float:
-        return y0 + (1.0 - max(0.0, min(1.0, p))) * h
+        p = max(0.0, min(1.0, float(p)))
+        return pct_top + (1.0 - p) * (pct_bottom - pct_top)
 
-    bands = ((0.00, 0.20, "#1b6b3a"), (0.20, 0.35, "#2a8a4e"),
-             (0.35, 0.65, "#4a5568"), (0.65, 0.80, "#a3522a"),
-             (0.80, 1.00, "#8b1e1e"))
-    band_svg = "".join(
-        f'<rect x="{x0:.1f}" y="{y_pct(hi):.1f}" width="{x1 - x0:.1f}" '
-        f'height="{abs(y_pct(lo) - y_pct(hi)):.1f}" fill="{c}" opacity="0.20"/>'
-        for lo, hi, c in bands)
-
-    def path(valseries, yfunc) -> str:
+    def segments(valseries):
         segs, cur = [], []
         for j, i in enumerate(idx):
             v = valseries[i]
@@ -878,83 +883,141 @@ def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 252) ->
                     segs.append(cur)
                 cur = []
                 continue
-            cur.append(f"{xi(j):.1f},{yfunc(float(v)):.1f}")
+            cur.append((j, float(v)))
         if len(cur) >= 2:
             segs.append(cur)
-        return "".join(f'<polyline points="{" ".join(seg)}" fill="none" '
-                       f'stroke-width="1.6" stroke-linejoin="round"/>' for seg in segs)
+        return segs
 
-    price = path(cp, y_cp).replace("<polyline ", '<polyline stroke="#4aa8ff" ')
-    pct = path(pcts, y_pct).replace("<polyline ", '<polyline stroke="#ffb020" ')
+    # ---- 点位区：网格 + 渐变面积 + 折线
+    grid = ""
+    for frac in (0.25, 0.5, 0.75):
+        v = vmin + vrange * frac
+        y = y_cp(v)
+        grid += (f'<line x1="{x0:.1f}" y1="{y:.1f}" x2="{x1:.1f}" y2="{y:.1f}" '
+                 f'stroke="#2a333e" stroke-width="1" stroke-dasharray="3 5"/>'
+                 f'<text x="{x0 - 8:.1f}" y="{y + 4:.1f}" fill="#6b7885" '
+                 f'font-size="10" text-anchor="end">{v:.0f}</text>')
+    area_svg = ""
+    for seg in segments(cp):
+        pts = " ".join(f"{xi(j):.1f},{y_cp(v):.1f}" for j, v in seg)
+        first = seg[0][0]
+        last = seg[-1][0]
+        area_svg += (f'<polygon points="{xi(first):.1f},{price_bottom:.1f} {pts} '
+                     f'{xi(last):.1f},{price_bottom:.1f}" fill="url(#pgrad)" stroke="none"/>')
+    price = "".join(
+        f'<polyline points="{" ".join(f"{xi(j):.1f},{y_cp(v):.1f}" for j, v in seg)}" '
+        f'fill="none" stroke="#4aa8ff" stroke-width="2.2" stroke-linejoin="round" '
+        f'stroke-linecap="round"/>' for seg in segments(cp))
 
-    def zone_of_pct(p) -> str:
-        if p is None or p != p:
-            return "#3a4552"
-        if p < 0.20:
-            return "#1b6b3a"
-        if p < 0.35:
-            return "#2a8a4e"
-        if p < 0.65:
-            return "#4a5568"
-        if p < 0.80:
-            return "#a3522a"
-        return "#8b1e1e"
+    # ---- 分位区：分区背景 + 阈值线 + 分位线
+    bands = ""
+    for lo, hi, color, label in _ZONE_COLORS:
+        bands += (f'<rect x="{x0:.1f}" y="{y_pct(hi):.1f}" width="{x1 - x0:.1f}" '
+                  f'height="{abs(y_pct(lo) - y_pct(hi)):.1f}" fill="{color}" opacity="0.16"/>')
+    guides = ""
+    for lo, hi, color, label in _ZONE_COLORS:
+        y = y_pct(lo)
+        guides += (f'<line x1="{x0:.1f}" y1="{y:.1f}" x2="{x1:.1f}" y2="{y:.1f}" '
+                   f'stroke="{color}" stroke-width="1" opacity="0.7"/>'
+                   f'<text x="{x1 + 8:.1f}" y="{y + 4:.1f}" fill="#9aa8b8" '
+                   f'font-size="10">{int(lo * 100)}%</text>')
+        _ = hi, label
+    pct = "".join(
+        f'<polyline points="{" ".join(f"{xi(j):.1f},{y_pct(v):.1f}" for j, v in seg)}" '
+        f'fill="none" stroke="#ffb020" stroke-width="2" stroke-linejoin="round" '
+        f'stroke-linecap="round"/>' for seg in segments(pcts))
 
-    # 底部色带 = 该指标分位逐期所在分区；表里的「交易日数」就是这些色块宽度之和。
-    strip = ""
+    # ---- 时间轴色带（表 3.1.1 的「交易日数」就是色带宽度之和）
+    ribbon_y = pct_bottom + 7.0
+    ribbon = ""
     for j, i in enumerate(idx):
-        x_next = xi(j + 1) if j + 1 < len(idx) else x1
-        strip += (f'<rect x="{xi(j):.1f}" y="{y1 + 6:.1f}" '
-                  f'width="{max(1.0, x_next - xi(j)):.1f}" height="7" '
-                  f'fill="{zone_of_pct(pcts[i])}"/>')
+        p = pcts[i]
+        color = "#2a333e"
+        if p is not None and p == p:
+            for lo, hi, c, _lab in _ZONE_COLORS:
+                if lo <= float(p) < hi or (hi >= 1.0 and float(p) >= lo):
+                    color = c
+                    break
+        nx = xi(j + 1) if j + 1 < len(idx) else x1
+        ribbon += (f'<rect x="{xi(j):.1f}" y="{ribbon_y:.1f}" '
+                   f'width="{max(1.0, nx - xi(j)):.1f}" height="7" fill="{color}"/>')
 
-    def ylab(y: float, txt: str) -> str:
-        return (f'<text x="{x0 - 8:.1f}" y="{y + 4:.1f}" fill="#9aa8b8" '
-                f'font-size="11" text-anchor="end">{txt}</text>')
+    # ---- 当前值标注
+    last_j = None
+    for j, i in enumerate(idx):
+        if cp[i] is not None and cp[i] == cp[i]:
+            last_j = j
+    marker = ""
+    if last_j is not None:
+        v, x = cp[idx[last_j]], xi(last_j)
+        marker += (f'<circle cx="{x:.1f}" cy="{y_cp(v):.1f}" r="3.6" fill="#4aa8ff" '
+                   f'stroke="#0f1419" stroke-width="1.5"/>'
+                   f'<text x="{x - 6:.1f}" y="{y_cp(v) - 10:.1f}" fill="#9aa8b8" '
+                   f'font-size="10" text-anchor="end">¥{v:,.0f}</text>')
+    last_pct = None
+    for i in reversed(idx):
+        if pcts[i] is not None and pcts[i] == pcts[i]:
+            last_pct = float(pcts[i])
+            break
+    if last_pct is not None:
+        y = y_pct(last_pct)
+        marker += (f'<circle cx="{x1:.1f}" cy="{y:.1f}" r="3.2" fill="#ffb020" '
+                   f'stroke="#0f1419" stroke-width="1.5"/>'
+                   f'<text x="{x1 + 8:.1f}" y="{y - 8:.1f}" fill="#ffb020" '
+                   f'font-size="10" text-anchor="end">{last_pct * 100:.1f}%</text>')
 
-    def ylab_r(y: float, txt: str) -> str:
-        return (f'<text x="{x1 + 8:.1f}" y="{y + 4:.1f}" fill="#9aa8b8" '
-                f'font-size="11">{txt}</text>')
+    # ---- 时间刻度（5 个，避免重叠）
+    ticks = ""
+    for k in range(5):
+        pos = round(k * (len(idx) - 1) / 4)
+        j = pos
+        x = xi(j)
+        date = dates[idx[j]]
+        ticks += (f'<line x1="{x:.1f}" y1="{ribbon_y + 7:.1f}" x2="{x:.1f}" '
+                  f'y2="{ribbon_y + 11:.1f}" stroke="#3a4552"/>'
+                  f'<text x="{x:.1f}" y="{height - 10:.1f}" fill="#6b7885" font-size="10" '
+                  f'text-anchor="middle">{date}</text>')
 
-    labels = (f'<text x="{x0:.1f}" y="{height - 8:.1f}" fill="#6b7885" font-size="11">'
-              f'{dates[0]}</text>'
-              f'<text x="{(x0 + x1) / 2:.1f}" y="{height - 8:.1f}" fill="#6b7885" '
-              f'font-size="11" text-anchor="middle">'
-              f'{dates[n // 2]}</text>'
-              f'<text x="{x1:.1f}" y="{height - 8:.1f}" fill="#6b7885" font-size="11" '
-              f'text-anchor="end">{dates[n - 1]}</text>')
-    right_ticks = "".join(ylab_r(y_pct(p), f"{int(p * 100)}%") for p in (0, 0.2, 0.5, 0.8, 1.0))
-    left_ticks = ylab(y_cp(vmax), f"{vmax:.0f}") + ylab(y_cp(vmin), f"{vmin:.0f}")
+    axis_titles = (f'<text x="{x0:.1f}" y="{top - 10:.1f}" fill="#6b7885" font-size="10">'
+                   f'指数点位</text>'
+                   f'<text x="{x0:.1f}" y="{pct_top - 10:.1f}" fill="#6b7885" font-size="10">'
+                   f'估值分位</text>')
     return (f'<svg viewBox="0 0 {width} {height}" role="img" '
-            f'aria-label="{m} 分位与点位叠加图">'
-            f'{band_svg}{price}{pct}{strip}{left_ticks}{right_ticks}{labels}'
-            f'<text x="{x0:.1f}" y="{y1 + 30:.1f}" fill="#6b7885" font-size="10">'
-            f'底部色带＝该指标分位所在分区（低区→高区）</text></svg>')
+            f'aria-label="{m} 指数点位与估值分位叠加图">'
+            f'<defs><linearGradient id="pgrad" x1="0" y1="0" x2="0" y2="1">'
+            f'<stop offset="0%" stop-color="#4aa8ff" stop-opacity="0.35"/>'
+            f'<stop offset="100%" stop-color="#4aa8ff" stop-opacity="0.02"/>'
+            f'</linearGradient></defs>'
+            f'{grid}{area_svg}{price}{bands}{guides}{pct}{marker}{ribbon}{ticks}'
+            f'{axis_titles}</svg>')
 
 
 def _render_zone_chart(d: ReportData) -> str:
-    """v93 3.1：先给「点位+分位」叠加图，再给时间分布表（图表比纯表格可读）。"""
+    """v96 3.1：美化版「点位 + 分位」叠加图（上方点位区，下方分位区 + 分区色带）。"""
     if not d.chart_dates or not d.chart_cp:
         return ""
     charts = []
     for m in ("PE", "PB", "PS"):
         svg = _svg_overlay(d, m)
         if svg:
-            charts.append(f'<div class="chart"><div class="cap">{m}-TTM：'
-                          f'指数点位（左轴，蓝）与分位（右轴，黄）叠加 · 底色为五分区</div>'
-                          f'{svg}</div>')
+            charts.append(
+                f'<div class="chart"><div class="cap"><b>{m}-TTM</b> · '
+                f'<span style="color:#4aa8ff">指数点位（左轴）</span> + '
+                f'<span style="color:#ffb020">估值分位（右轴）</span></div>{svg}</div>')
     if not charts:
         return ""
-    legend = ('<div class="legend"><span><i style="background:#4aa8ff"></i>指数点位（左轴）</span>'
-              '<span><i style="background:#ffb020"></i>分位（右轴）</span>'
-              '<span>背景横带＝五分区阈值；底部色带＝每个时点实际落在哪一区</span></div>')
+    legend = ('<div class="legend">'
+              '<span><i style="background:#4aa8ff"></i>指数点位</span>'
+              '<span><i style="background:#ffb020"></i>估值分位</span>'
+              '<span>下方色带 = 该时点所在分区（'
+              '<span style="color:#2a8a4e">低区</span>/'
+              '<span style="color:#4a5568">中区</span>/'
+              '<span style="color:#8b1e1e">高区</span>）</span></div>')
     return ('<h3>3.1 各档样本的时间分布</h3>'
             '<div class="sub" style="margin-bottom:6px">'
-            '先在图上把「哪段行情落在哪一档」看清楚，再看下面的段数表：'
+            '先看图上「哪段行情落在哪一档」，再看下面的段数表：'
             '同一档的样本若集中在少数几段行情里，它后面的胜率/收益就不能外推。</div>'
             + legend + "".join(charts))
-
-
 def _render_zone_spans(d: ReportData) -> str:
     """档位样本的时间分布 —— **读大表前必须先看这个**。
 
@@ -1155,7 +1218,7 @@ def render_buy_window(d: ReportData) -> str:
     _ps_note = next((x for x in d.metric_notes if "PS" in x), "")
     _sub_no = {"PE": "2.1", "PB": "2.2", "PS": "2.3"}
     for m in ("PE", "PB", "PS"):
-        _t = (f"{_sub_no[m]} {m}-TTM 当前估值买入后按不同持有期的胜率和盈亏统计")
+        _t = (f"{_sub_no[m]} 统计历史按当下{m}-TTM估值买入后持有不同期限的胜率和盈亏")
         w = d.buy_window.get(m)
         if w is None:
             parts.append(f'<h3>{_t}</h3>' + _missing(f"{m} 最新分位不可用"))
@@ -1179,23 +1242,13 @@ def render_buy_window(d: ReportData) -> str:
         _range_div = ""
         if _vrange and _vrange[0] is not None and _vrange[1] is not None:
             _range_div = (
-                f'<div class="sub" style="margin-bottom:6px">'
+                f'<div class="sub" style="margin-bottom:8px">'
                 f'历史上分位落入该区间时，{m} 估值为 '
-                f'<b>{_vrange[0]:.2f}–{_vrange[1]:.2f} 倍</b>'
-                f'（按每个落窗交易日取 min–max；估值中枢变化时同一价格可对应'
-                f'不同估值，此区间是「当时贵不贵」的参照，不是价格触发线）。</div>')
-        _prange = d.buy_price_range.get(m)
-        _price_div = ""
-        if _prange and _prange[0] and _prange[1]:
-            _price_div = (
-                f'<div class="sub" style="margin-bottom:6px">'
-                f'若最新一期盈利/净资产/营收不变，对应指数点位约 '
-                f'<b>{_prange[0]:.1f}–{_prange[1]:.1f}</b>'
-                f'（短期近似，<b>不是价格预测</b>；盈利变化会同时移动点位区间）。</div>')
+                f'<b>{_vrange[0]:.2f}–{_vrange[1]:.2f} 倍</b>（按每个落窗交易日取 min–max）</div>')
         parts.append(
             f'<h3>{_t} —— 最新分位 {ratio_pct(d.latest_pct.get(m))}{_abs_txt} → '
             f'买入区间 [{lo * 100:.1f}%, {hi * 100:.1f}%]</h3>'
-            f'{_range_div}{_price_div}'
+            f'{_range_div}'
             f'<div class="sub" style="margin-bottom:8px">'
             f'历史上分位落入该区间的交易日共 <b>{hits}</b> 个'
             f'（名义样本，去重叠后的有效独立样本见下表）</div>'
@@ -1645,9 +1698,9 @@ def build_html(d: ReportData) -> str:
     body: list[str] = [render_header(d), render_declarations(d)]
     body.append(_section("一", "指数编制方案与跟踪基金",
                          render_scheme(d) + render_funds(d)))
-    body.append(_section("二", "当前估值买入后按不同持有期的胜率和盈亏统计",
+    body.append(_section("二", "统计历史按当下估值买入后持有不同期限的胜率和盈亏",
                          render_buy_window(d)))
-    body.append(_section("三", "历史估值五分区买入后按不同持有期的胜率和盈亏统计",
+    body.append(_section("三", "统计历史分别按估值五分区买入后持有不同期限的胜率和盈亏",
                          _render_zone_chart(d) + _render_zone_spans(d) + render_matrix(d)))
     body.append(_section("四", "指数点位涨跌归因",
                          "<h3>4.1 指数点位与 PE-TTM/PB-TTM/PS-TTM 相关性</h3>"
