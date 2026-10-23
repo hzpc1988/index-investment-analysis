@@ -1,3 +1,13 @@
+## v94 · 2026-10-23
+
+清理并堵住同步层的一个洞：`remote_sync` 不读 `.gitignore`，v93 误把 5 个运行日志推上 main。
+
+- `remote_sync._skip()` 现在跳过 `*.log`（以及 `_v*.log` / `analysis_*.log`）；
+  `.gitignore` 同步补 `reports_*/`、`*.log`。
+- 已从 main 删除 v93 误提交的 5 个日志（`_v93_*.log`、`analysis_jdlt.log`），
+  仓库文件数回落（86 个）。
+- 新增回归 1 条（`test_platform` 共 54 条）。
+
 ## v93 · 2026-10-23
 
 报告改版（以《家电龙头 指数投资分析》为样本）：页头三框、必读声明合并、五章结构、3.1 叠加图。
