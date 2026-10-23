@@ -970,3 +970,50 @@ def test_zone_chart_dual_axis_and_five_zone_legend():
     for kw in ("点位（左轴）", "估值分位（右轴）", "低区", "次低区", "中区", "次高区", "高区"):
         assert kw in html, kw
     assert "下方色带" in html
+
+
+# ---------------------------------------------------------------- 27. v98：页头/标题/表注精简
+
+def test_header_title_has_code_and_trade_card():
+    """v98：标题含代码；第一框=交易日/点位/股息率，后三框=PE/PB/PS。"""
+    import datetime as dt
+    import report as report_mod
+    d = report_mod.ReportData(
+        code="931021", name="家电龙头", latest_date=dt.date(2026, 10, 22),
+        latest_pct={"PE": 0.193, "PB": 0.0, "PS": 0.259},
+        latest_zone={"PE": "低区", "PB": "低区", "PS": "次低区"},
+        latest_value={"PE": 14.24, "PB": 2.36, "PS": 1.15, "DYR": 0.04},
+        latest_cp=14470.96)
+    h = report_mod.render_header(d)
+    assert "家电龙头 931021 指数投资分析" in h
+    assert "最新交易日" in h and "14470.96" in h and "0.04%" in h
+    first = h.index("最新交易日")
+    assert first < h.index("PE-TTM") < h.index("PB-TTM") < h.index("PS-TTM")
+
+
+def test_buy_window_title_and_body_split():
+    """v98：2.x 标题单独一行，正文另起（不再用「——」拼接）。"""
+    import report as report_mod
+    import stats.stats_hold as sh
+    d = report_mod.ReportData(
+        buy_window={"PE": (0.19, 0.21)}, buy_window_hits={"PE": 3},
+        window_blocks={("PE", 1): sh.IndicatorBlock()},
+        latest_pct={"PE": 0.20}, latest_value={"PE": 12.0},
+        buy_value_range={"PE": (10.0, 11.0)})
+    h = report_mod.render_buy_window(d)
+    assert " —— 最新分位" not in h
+    assert "<h3>2.1 统计历史按当下PE-TTM估值买入后持有不同期限的胜率和盈亏</h3>" in h
+    assert "最新分位 20.0%" in h
+
+
+def test_correlation_summary_helper():
+    """4.1 摘要：按变化率平均相关排序，给出最同步指标。"""
+    import report as report_mod
+    from stats.correlation import CorrCell
+    cells = []
+    for m, val in (("PE", 0.80), ("PB", 0.86), ("PS", 0.92)):
+        for freq in ("日", "周", "月", "季"):
+            cells.append(CorrCell(multiple=m, measure="变化率", freq=freq, r=val))
+    d = report_mod.ReportData(corr_cells=cells)
+    h = report_mod._corr_summary(d)
+    assert "PS-TTM 最同步" in h and "0.92" in h and "0.80" in h
