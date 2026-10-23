@@ -1085,8 +1085,8 @@ def test_backtest_zone_ready_blocks_signals():
     assert all(d.action == "空仓" for d in r.rows)
 
 
-def test_header_shows_not_entered_zone_and_gate_line():
-    """未进入分区时页头不得显示档位，须显示「未进入分区」与原因。"""
+def test_header_shows_not_entered_zone_without_day_count():
+    """未进入分区时页头只显示「未进入分区」，不再显示「第N个交易日」。"""
     import report as report_mod
 
     d = report_mod.ReportData(
@@ -1103,6 +1103,25 @@ def test_header_shows_not_entered_zone_and_gate_line():
         })
     h = report_mod.render_header(d)
     assert "未进入分区" in h
-    assert "估值分区进入条件" in h
-    assert "未见过>80%" in h and "未见过≤20%" in h
     assert "低区" not in h and "中区" not in h
+    assert "第 109" not in h and "第 111" not in h
+    assert "估值分区进入条件" not in h
+
+
+def test_zone_banner_shows_rule_but_no_entry_day():
+    """第3章横幅保留规则说明，但不展示「已进入（第N个交易日）」。"""
+    import report as report_mod
+
+    d = report_mod.ReportData(
+        code="000300", name="沪深300", area="cn",
+        zone_gate={"PE": {"ready": True, "first_active": 108, "seen_low": True,
+                          "seen_high": True, "valid": 300, "active_days": 190},
+                   "PB": {"ready": True, "first_active": 110, "seen_low": True,
+                          "seen_high": True, "valid": 300, "active_days": 190},
+                   "PS": {"ready": True, "first_active": 110, "seen_low": True,
+                          "seen_high": True, "valid": 300, "active_days": 190}})
+    h = report_mod._zone_gate_banner(d)
+    assert "曾≤20%" in h and "曾>80%" in h
+    assert "已进入" not in h
+    assert "第 109" not in h and "第 111" not in h
+    assert "当前" not in h
