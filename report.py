@@ -4,12 +4,12 @@
 
 口径来源：架构论证方案.md §六（交付形态）、§3.14（覆盖度）、§3.13（输出指标）
 
-**版面自上而下固定 8 段，不增不减**（§六）：
+**版面（v93 改版）：页头 + 必读声明 + 五章；章内小节按 1.1 / 2.1 … 编号**：
 
 | 段 | 内容 | 关键要求 |
 |---|---|---|
 | 0 页头 | 指数全称 + 代码 + 最新交易日 + 最新分位 + 分区 | 一眼看到"现在什么位置" |
-| 1 声明横幅 | 数据源 / 截止日 / token 状态 / 三项固定声明 | **不可折叠、不可省略** |
+| 必读声明 | 数据源 / 截止日 / 扩张窗口口径 / 三项固定声明 | 页头下方，**不可折叠、不可省略** |
 | 2 编制方案 | 6 行表 + 成分股清单折叠 | 基准日/基点人工补录 + 来源 + 日期 |
 | 3 跟踪基金 | 代码/名称/规模/费率/跟踪误差/是否 ETF | 按规模降序；空缺留 `—` 不猜 |
 | 4 最新分位买入区间 | `20% → [19%, 21%]`，落窗交易日数 + 持有 1~12 季指标表 | 独立样本 < 30 打降级标 |
@@ -157,6 +157,14 @@ summary{cursor:pointer;color:var(--fg2);font-size:13px}
 .oktext{color:var(--dn)}
 .bar{height:8px;background:var(--card2);border-radius:4px;overflow:hidden;margin-top:8px}
 .bar>i{display:block;height:100%;background:var(--acc)}
+.kpi.metric .v{font-size:30px}
+.kpi.metric .line{color:var(--fg2);font-size:13px;margin-top:6px;display:flex;gap:8px;align-items:center}
+.chart{background:var(--card2);border:1px solid var(--bd);border-radius:10px;
+ padding:12px 14px;margin:12px 0;overflow:auto}
+.chart .cap{color:var(--fg2);font-size:12px;margin-bottom:6px}
+.chart svg{display:block;width:100%;height:auto;min-width:720px}
+.legend{display:flex;gap:18px;color:var(--fg2);font-size:12px;margin:4px 0 0}
+.legend i{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:5px}
 """
 
 
@@ -200,8 +208,14 @@ class ReportData:
     latest_cp: float | None = None
     #: v81：分位带对应的点位区间 {"PE": (lo,hi)}（假设盈利不变）
     buy_price_range: dict[str, tuple[float, float]] = field(default_factory=dict)
-    #: v84：指标适用性裁决（金融指数 PS 不可比等）；进「本次数据状态」披露
+    #: v84：指标适用性裁决（金融指数 PS 不可比等）；进必读声明披露
     metric_notes: list[str] = field(default_factory=list)
+    #: v93：中证指数官网补录的编制方案字段（基准日/基点/全称/简介）
+    scheme_extra: dict[str, Any] = field(default_factory=dict)
+    #: v93：3.1 叠加图数据（日期 / 指数点位 / 各指标分位序列）
+    chart_dates: list[dt.date] = field(default_factory=list)
+    chart_cp: list[float] = field(default_factory=list)
+    chart_pct: dict[str, list[float | None]] = field(default_factory=dict)
 
     # 段 1
     data_through: dt.date | None = None
@@ -268,92 +282,61 @@ class ReportData:
 # ---------------------------------------------------------------- 段 0 页头
 
 def render_header(d: ReportData) -> str:
-    pct_pe = d.latest_pct.get("PE")
-    zone_pe = d.latest_zone.get("PE", "")
-    kpis = [
-        ("指数", f"{esc(d.name)} <span class='sub'>{esc(d.code)}</span>"),
-        ("最新交易日", esc(d.latest_date.isoformat()) if d.latest_date else "—"),
-        ("最新分位（PE）", f'<span class="mono">{ratio_pct(pct_pe)}</span>'),
-        ("所在分区（PE）", _zone_chip(zone_pe) if zone_pe else "—"),
-    ]
-    for m in ("PB", "PS"):
-        p = d.latest_pct.get(m)
-        if p is not None:
-            kpis.append((f"最新分位（{m}）", f'<span class="mono">{ratio_pct(p)}</span>'))
-
-    # v79：绝对值。分位只回答「相对自己历史贵不贵」，不能直接下单——
-    # 行业复核的原话是「买入区间在分位域，不可执行」。至少先把当前 PE/PB/PS/DYR
-    # 摆在页头，让读者能把分位换算成自己熟悉的估值量级。
-    if d.latest_cp is not None:
-        kpis.insert(2, ("最新点位", f'<span class="mono">{d.latest_cp:.2f}</span>'))
-    for m, label, fmt in (("PE", "最新 PE（倍）", "{:.2f}"),
-                          ("PB", "最新 PB（倍）", "{:.2f}"),
-                          ("PS", "最新 PS（倍）", "{:.2f}"),
-                          ("DYR", "最新股息率", "{:.2f}%")):
+    """v93 页头：PE/PB/PS 各一个框 = 绝对值 + 分位 + 五分区。"""
+    cards: list[str] = []
+    for m in ("PE", "PB", "PS"):
         val = d.latest_value.get(m)
-        if val is None or val != val:
-            continue
-        kpis.append((label, f'<span class="mono">{fmt.format(val)}</span>'))
-
-    cards = "".join(
-        f'<div class="kpi"><div class="k">{k}</div><div class="v">{v}</div></div>'
-        for k, v in kpis)
-    note = ('<div class="sub" style="margin-top:10px">'
-            '分位是<b>扩张窗口</b>分位：从数据起点累积、前 100 个交易日暖机后开始输出，'
-            '等价 <code>PERCENTRANK.INC</code>；<b>不是</b>「近 100 日滚动分位」。'
-            '绝对值取自最新交易日。</div>')
-    return (f'<div class="card"><h1 style="font-size:24px;margin-bottom:14px">'
+        vtxt = f"{val:.2f} 倍" if (val is not None and val == val) else "—"
+        pct = d.latest_pct.get(m)
+        zone = d.latest_zone.get(m, "")
+        zone_html = _zone_chip(zone) if zone else "—"
+        cards.append(
+            f'<div class="kpi metric"><div class="k">{m}-TTM</div>'
+            f'<div class="v">{vtxt}</div>'
+            f'<div class="line">分位 <b class="mono">{ratio_pct(pct)}</b>'
+            f'　<span class="sub">所在分区</span>　{zone_html}</div></div>')
+    dy = d.latest_value.get("DYR")
+    meta = [f"{esc(d.name)} <span class='sub'>{esc(d.code)}</span>"]
+    if d.latest_date:
+        meta.append(f"最新交易日 {esc(d.latest_date.isoformat())}")
+    if d.latest_cp is not None:
+        meta.append(f"最新点位 <b class='mono'>{d.latest_cp:.2f}</b>")
+    if dy is not None and dy == dy:
+        meta.append(f"最新股息率 <b class='mono'>{dy:.2f}%</b>")
+    return (f'<div class="card"><h1 style="font-size:24px;margin-bottom:6px">'
             f'{esc(d.full_name or d.name or d.code)} 指数投资分析</h1>'
-            f'<div class="headline">{cards}</div>{note}</div>')
+            f'<div class="sub" style="margin-bottom:16px">'
+            + "　·　".join(meta) + '</div>'
+            f'<div class="headline">{"".join(cards)}</div></div>')
 
 
 # ---------------------------------------------------------------- 段 1 声明
 
 def render_declarations(d: ReportData) -> str:
-    """§六 段1：**不可折叠、不可省略**。三项固定声明 + 状态披露。"""
-    items = "".join(f"<li>{esc(x)}</li>" for x in config.DECLARATIONS)
-
-    status: list[str] = []
-    status.append(f"数据源：理杏仁开放平台（open.lixinger.com），area = <b>{esc(d.area)}</b>")
-    status.append(f"数据截止：<b>{esc(d.data_through.isoformat()) if d.data_through else '—'}</b>")
-    ts = d.token_status or {}
-    tok = ("已配置（来源 " + esc(ts.get("source", "")) + "）"
-           if ts.get("configured") else "<span class='errtext'>未配置</span>")
-    status.append(f"token：{tok}")
-    if d.backend:
-        status.append(f"缓存后端：{esc(d.backend)}")
-    if d.cache_status:
-        status.append("缓存：" + "；".join(esc(x) for x in d.cache_status))
-    for _note in d.metric_notes:
-        status.append(f'<span class="warnrow">{esc(_note)}</span>')
-    if d.fs_table_type:
-        # 读者要能照着复现。「报表现金流类型」决定去哪个接口取数，写出来才算交代清楚。
-        status.append(f"财务报表类型：<b>{esc(d.fs_table_type)}</b>"
-                      f"（取自理杏仁指数清单的 fsTableType，逐指数不同）")
-    if d.degraded_note:
-        status.append(f"<span class='errtext'>{esc(d.degraded_note)}</span>")
+    """v93 必读声明：数据源 + 扩张窗口口径 + 固定声明；不再单列「本次数据状态」。"""
+    cutoff = d.data_through.isoformat() if d.data_through else "—"
+    items = [
+        f"数据来源：理杏仁开放平台（open.lixinger.com），area = {esc(d.area)}；"
+        f"数据截止 <b>{esc(cutoff)}</b>；绝对值取自最新交易日。",
+        "分位是<b>扩张窗口</b>分位：从数据起点累积、前 100 个交易日暖机后开始输出，"
+        "等价 <code>PERCENTRANK.INC</code>；<b>不是</b>「近 100 日滚动分位」。",
+    ]
+    # 固定声明里已含「扩张窗口」的那条不重复列
+    items += [x for x in config.DECLARATIONS if "扩张窗口" not in x]
+    ol = "".join(f"<li>{x}</li>" for x in items)
 
     synth = ""
     if d.synthetic:
         synth = ('<div class="banner miss" style="margin-bottom:12px">'
                  '<strong>⚠️ 本报告使用合成数据（非真实行情）</strong><br>'
-                 '<span class="sub">仅用于验证计算链路是否打通，'
-                 '全部数字均不可用于任何实际判断。</span></div>')
+                 '<span class="sub">仅用于验证计算链路是否打通，全部数字均不可用于任何实际判断。</span></div>')
 
-    miss = ""
-    if d.missing_sections:
-        li = "".join(f"<li>{esc(k)}：{esc(v)}</li>" for k, v in d.missing_sections)
-        miss = (f'<div class="banner miss" style="margin-top:12px">'
-                f'<strong>以下段落数据不足（其余段落照常输出）</strong>'
-                f'<ul>{li}</ul></div>')
-
-    return (synth +
-            '<div class="banner decl"><strong>必读声明（不可折叠）</strong>'
-            f'<ol>{items}</ol></div>'
-            f'<div class="banner info" style="margin-top:12px">'
-            f'<strong>本次数据状态</strong><ul>'
-            + "".join(f"<li>{s}</li>" for s in status) +
-            '</ul></div>' + miss)
+    notes = ""
+    if d.metric_notes:
+        notes = ('<div class="banner warn" style="margin-top:12px"><strong>指标适用性</strong><ul>'
+                 + "".join(f"<li>{esc(x)}</li>" for x in d.metric_notes) + '</ul></div>')
+    return (synth + '<div class="banner decl"><strong>必读声明（不可折叠）</strong>'
+            f'<ol>{ol}</ol></div>' + notes)
 
 
 # ---------------------------------------------------------------- 段 2 编制方案
@@ -419,137 +402,72 @@ def _uni_val(u: Any, attr: str) -> str:
 
 
 def render_scheme(d: ReportData) -> str:
-    """§3.14.1：编制方案表。基准日/基点接口无此字段（E28），人工补录，不猜。"""
+    """v93 1.1 编制方案：理杏仁 meta + 指数清单 + 中证指数官网补录；空白留 —，不写解释长文。"""
+    sx = d.scheme_extra or {}
     rows: list[str] = []
 
-    def add(label: str, cell: str, origin: str = "") -> None:
-        tag = f" <span class='tag'>{esc(origin)}</span>" if origin else ""
-        rows.append(f"<tr><td>{esc(label)}</td><td>{cell}{tag}</td></tr>")
+    def add(label: str, val: Any) -> None:
+        txt = "—" if val in (None, "") else str(val)
+        rows.append(f"<tr><td>{esc(label)}</td><td>{esc(txt)}</td></tr>")
 
-    # meta 接口与清单接口**有同名信息**（发布日/加权方式）。同一件事只列一行：
-    # meta 有就用 meta，没有才用清单，右侧标签写清出处。v33 第一版两处都列，
-    # 实测出现「加权方式」两行、「发布日期/发布日」两行——重复即误导。
-    covered: set[str] = set()
-    shown_labels: set[str] = set()
-    #: meta 接口字段 → 与清单同一套词典（否则「加权方式」两个来源一张表里
-    #: 一个显示英文枚举、一个显示中文，读者会以为是两个不同的东西）
-    META_TEXT = {"calculationMethod": CALC_TEXT}
-    for label, key in META_ROWS:
-        v = d.meta.get(key)
-        if v not in (None, ""):
-            vs = str(v)
-            vs = META_TEXT.get(key, {}).get(vs, vs)
-            add(label, esc(vs), "meta 接口")
-            shown_labels.add(label)
-            uni_key = {"calculationMethod": "calculation",
-                       "launchDate": "launch_date"}.get(key)
-            if uni_key:
-                covered.add(uni_key)
-        else:
-            uni_key = {"calculationMethod": "calculation",
-                       "launchDate": "launch_date"}.get(key)
-            v2 = _uni_val(d.universe, uni_key) if uni_key else ""
-            if v2:
-                add(label, esc(v2), "指数清单")
-                covered.add(uni_key)
-            else:
-                add(label, "—")
-            shown_labels.add(label)
+    type_map = {"stock": "股票", "bond": "债券", "commodity": "商品"}
+    add("指数全称", sx.get("full_name") or d.meta.get("name") or d.full_name)
+    add("指数简称", sx.get("short_name") or d.meta.get("shortName") or d.name)
+    add("指数代码", d.code)
+    add("指数类型", type_map.get(str(sx.get("index_type", "")), sx.get("index_type")))
+    add("样本数", d.meta.get("sampleNumber") or d.meta.get("consNumber"))
+    add("加权方式", d.meta.get("calculationMethod") or d.meta.get("weightingType")
+        or _uni_val(d.universe, "calculation"))
+    launch = sx.get("publish_date") or str(d.meta.get("launchDate") or "")[:10] \
+        or _uni_val(d.universe, "launch_date")
+    add("发布日期", launch)
+    add("调样频率", sx.get("rebalance_cn") or _uni_val(d.universe, "rebalancing"))
+    add("指数系列", _uni_val(d.universe, "series"))
+    add("编制机构", "中证指数有限公司" if sx.get("source") == "中证指数官网"
+        else _uni_val(d.universe, "publisher"))
+    add("基准日", sx.get("base_date") or d.manual_base.get("基准日", ""))
+    bp = sx.get("base_point") or d.manual_base.get("基点", "")
+    add("基点", f"{bp:g}" if isinstance(bp, float) else bp)
 
-    # 清单独有字段：meta 接口根本没有，只能靠清单
-    for label, attr in UNIVERSE_ROWS:
-        # 三种「重复」都要挡：
-        #   ① 字段被 meta 覆盖了（covered）；
-        #   ② 标签名已经在上面出现过（shown_labels）；
-        #   ③ 该字段有 meta 同义行、而 meta 与清单**都没值** —— 那就只留 meta 那行
-        #      显示「—」，不再多列一行同义的「发布日 —」。两张表都空时说一次就够。
-        if attr in covered or label in shown_labels:
-            continue
-        if attr == "launch_date" and not _uni_val(d.universe, attr):
-            continue
-        if attr == "calculation" and not _uni_val(d.universe, attr):
-            continue
-        v = _uni_val(d.universe, attr)
-        add(label, esc(v) if v else "—", "指数清单" if v else "")
-
-    for label in ("基准日", "基点"):
-        val = d.manual_base.get(label, "")
-        src = d.manual_base.get(f"{label}_来源", "")
-        date = d.manual_base.get(f"{label}_补录日期", "")
-        if val:
-            cell = (f"{esc(val)} <span class='tag'>人工补录</span>"
-                    f"{' <span class=sub>' + esc(src) + '</span>' if src else ''}"
-                    f"{' <span class=sub>' + esc(date) + '</span>' if date else ''}")
-        else:
-            cell = ("— <span class='tag warn'>接口无此字段（E28），待人工补录</span>")
-        rows.append(f"<tr><td>{esc(label)}</td><td>{cell}</td></tr>")
-
-    table = f'<table><tbody>{"".join(rows)}</tbody></table>'
-
-    constituents = ""
-    if d.constituents:
-        head = ('<tr><th>代码</th><th>名称</th><th>权重</th></tr>')
-        body = "".join(
-            f"<tr><td>{esc(c.get('stockCode', ''))}</td>"
-            f"<td>{esc(c.get('name', '—'))}</td>"
-            f"<td>{num(c.get('weight'), 4) if c.get('weight') is not None else '—'}</td></tr>"
-            for c in d.constituents)
-        constituents = (f'<details><summary>成分股清单（{len(d.constituents)} 只）</summary>'
-                        f'<div class="scroll" style="max-height:360px"><table>'
-                        f'{head}{body}</table></div></details>')
-    else:
-        constituents = ('<div class="sub" style="margin-top:10px">'
-                        '成分股清单：数据不足（接口未返回 constituents）</div>')
-
-    has_uni = any(_uni_val(d.universe, a) for _, a in UNIVERSE_ROWS)
-    note = ('<div class="sub" style="margin-top:10px">'
-            '每行右侧小标签标明**这一行数据是谁给的**：'
-            '<b>meta 接口</b> = `/api/{area}/index/meta`；'
-            '<b>指数清单</b> = `/api/{area}/index`；'
-            '<b>人工补录</b> = 接口无此字段，按 §3.14.1 人工填并标注来源与日期，<b>不自动抓取</b>'
-            '（官网结构频繁变动，维护成本高于收益，宁缺勿造）。'
-            + ("" if has_uni else
-               "本次「指数清单」全部为空——说明清单拉取失败走了兜底（或该市场清单无此条），"
-               "这些行如实留「—」，<b>不用推测值填充</b>。")
-            + '</div>')
-    return table + constituents + note
+    table = (f'<h3>1.1 指数编制方案</h3>'
+             f'<table><tbody>{"".join(rows)}</tbody></table>')
+    desc = ""
+    if sx.get("description"):
+        desc = ('<div class="sub" style="margin-top:10px">'
+                f'<b>指数简介</b>：{esc(sx["description"])}</div>')
+    return table + desc
 
 
 # ---------------------------------------------------------------- 段 3 跟踪基金
 
 def render_funds(d: ReportData) -> str:
-    """§3.14.2：按规模降序，空缺留 `—` 不猜。字段名待实测的**不得硬编码猜测**。"""
+    """v93 1.2 跟踪基金：规模/综合费率/跟踪误差用权威公开源补齐；取不到留 —。"""
     if not d.funds:
-        return _missing(d.funds_note or "接口未返回跟踪基金数据（美股无跟踪基金，E27）")
-    head = ("<tr><th>代码</th><th>名称</th><th>类型</th><th>规模</th>"
-            "<th>综合费率</th><th>跟踪误差</th><th>数据日期</th></tr>")
+        return _missing(d.funds_note or "未返回跟踪基金数据")
+    head = ("<tr><th>代码</th><th>名称</th><th>类型</th>"
+            "<th>规模<br><span class='sub'>亿元</span></th>"
+            "<th>综合费率<br><span class='sub'>%/年</span></th>"
+            "<th>年化跟踪误差<br><span class='sub'>%</span></th>"
+            "<th>数据日期</th></tr>")
     body = ""
     for f in d.funds:
+        size = f.get("size")
+        fee = f.get("fee")
+        te = f.get("tracking_error")
         body += (f"<tr><td>{esc(f.get('code', '—'))}</td>"
                  f"<td style='text-align:left'>{esc(f.get('name', '—'))}</td>"
-                 f"<td>{esc(f.get('type', '—'))}</td>"
-                 f"<td>{num(f.get('size'), 2)}</td>"
-                 f"<td>{num(f.get('fee'), 4)}</td>"
-                 f"<td>{num(f.get('tracking_error'), 4)}</td>"
-                 f"<td>{esc(f.get('date', '—'))}</td></tr>")
-    note = ''
-    if d.funds_missing:
-        # E38：接口只返回 6 个基础字段（stockCode/areaCode/exchange/market/name/shortName），
-        # 规模/费率/跟踪误差**根本不在开放接口里**。必须写「接口无此字段」，
-        # 不能挂一排 `—` —— 那会让人以为是我们没取到，进而以为重试就能拿到。
-        note += ('<div class="banner miss" style="margin-top:10px">'
-                 f'接口无此字段：<b>{esc("、".join(FUND_LABELS.get(x, x) for x in d.funds_missing))}</b>。'
-                 '理杏仁开放接口 `/index/tracking-fund` 的实际响应只有 '
-                 f'{esc("、".join(d.funds_fields) or "—")}，'
-                 '规模 / 综合费率 / 跟踪误差<b>在开放接口里不存在</b>（E38 实测）。'
-                 '同源佐证：`/cn/fund` 只能补到 `inceptionDate`，'
-                 '`/cn/fund/fundamental` 与 `/cn/fund/detail` 均返回 404。'
-                 '所以这里<b>不是取数失败，是数据源没有</b>——换时间重试也不会有。'
-                 '若要这三列，须改用其它数据源，本技能不做。</div>')
-    note += ('<div class="sub" style="margin-top:10px">'
-             '规模/费率/跟踪误差的字段名方案标注「待 P1 实测」，'
-             '未确认前<b>不在代码里硬编码猜测</b>；空缺显示 <span class="na">—</span>。</div>')
-    return f'<div class="scroll"><table>{head}{body}</table></div>{note}'
+                 f"<td>{esc(f.get('type') or '—')}</td>"
+                 f"<td>{num(size, 2) if size is not None else '—'}</td>"
+                 f"<td>{num(fee, 2) + '%' if fee is not None else '—'}</td>"
+                 f"<td>{num(te, 2) + '%' if te is not None else '—'}</td>"
+                 f"<td>{esc(f.get('date') or '—')}</td></tr>")
+    note = ""
+    if any(f.get("source") for f in d.funds):
+        note = ('<div class="sub" style="margin-top:8px">'
+                '规模/综合费率/跟踪误差来自天天基金公开页（规模为最新净资产，'
+                '综合费率=管理+托管+销售服务）；未取到显示 —。</div>')
+    return (f'<h3>1.2 跟踪基金</h3>'
+            f'<div class="scroll"><table>{head}{body}</table></div>{note}')
 
 
 # ---------------------------------------------------------------- 段 4 / 5 指标表
@@ -895,7 +813,7 @@ def _render_robust_table(d: ReportData) -> str:
                          f"<td>{gap}</td></tr>")
     if not rows:
         return ""
-    return ('<h3>稳健口径对照（几何 / 截尾 vs 算术均值）</h3>'
+    return ('<h3>3.5 稳健口径对照（几何 / 截尾 vs 算术均值）</h3>'
             '<div class="sub" style="margin-bottom:6px">'
             '同一个格子的收益，四种算法给出四个数。<b>差距本身就是信息</b>：'
             '算术均值远高于几何均值时，说明那一格的均值主要来自个别极端样本，'
@@ -906,6 +824,112 @@ def _render_robust_table(d: ReportData) -> str:
             '<th>算术均值</th><th>中位数</th><th>截尾均值<br><span class="sub">去上下2.5%</span></th>'
             '<th>几何均值</th><th>诊断</th></tr>'
             f'{rows}</table></div>')
+
+
+def _downsample_idx(n: int, max_points: int = 520) -> list[int]:
+    step = max(1, n // max_points)
+    idx = list(range(0, n, step))
+    if idx[-1] != n - 1:
+        idx.append(n - 1)
+    return idx
+
+
+def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 230) -> str:
+    """指数点位（左轴）+ 该指标分位（右轴）叠加，底色为五分区。"""
+    dates = d.chart_dates
+    cp = d.chart_cp
+    pcts = d.chart_pct.get(m) or []
+    n = min(len(dates), len(cp), len(pcts))
+    if n < 2:
+        return ""
+    idx = _downsample_idx(n)
+    x0, x1 = 56.0, width - 58.0
+    y0, y1 = 12.0, height - 26.0
+    h = y1 - y0
+    vals = [cp[i] for i in idx if cp[i] is not None and cp[i] == cp[i]]
+    if not vals:
+        return ""
+    vmin, vmax = min(vals), max(vals)
+    vrange = (vmax - vmin) or 1.0
+
+    def xi(j: int) -> float:
+        return x0 + (j / (len(idx) - 1)) * (x1 - x0) if len(idx) > 1 else x0
+
+    def y_cp(v: float) -> float:
+        return y0 + (1.0 - (v - vmin) / vrange) * h
+
+    def y_pct(p: float) -> float:
+        return y0 + (1.0 - max(0.0, min(1.0, p))) * h
+
+    bands = ((0.00, 0.20, "#1b6b3a"), (0.20, 0.35, "#2a8a4e"),
+             (0.35, 0.65, "#4a5568"), (0.65, 0.80, "#a3522a"),
+             (0.80, 1.00, "#8b1e1e"))
+    band_svg = "".join(
+        f'<rect x="{x0:.1f}" y="{y_pct(hi):.1f}" width="{x1 - x0:.1f}" '
+        f'height="{abs(y_pct(lo) - y_pct(hi)):.1f}" fill="{c}" opacity="0.20"/>'
+        for lo, hi, c in bands)
+
+    def path(valseries, yfunc) -> str:
+        segs, cur = [], []
+        for j, i in enumerate(idx):
+            v = valseries[i]
+            if v is None or v != v:
+                if len(cur) >= 2:
+                    segs.append(cur)
+                cur = []
+                continue
+            cur.append(f"{xi(j):.1f},{yfunc(float(v)):.1f}")
+        if len(cur) >= 2:
+            segs.append(cur)
+        return "".join(f'<polyline points="{" ".join(seg)}" fill="none" '
+                       f'stroke-width="1.6" stroke-linejoin="round"/>' for seg in segs)
+
+    price = path(cp, y_cp).replace("<polyline ", '<polyline stroke="#4aa8ff" ')
+    pct = path(pcts, y_pct).replace("<polyline ", '<polyline stroke="#ffb020" ')
+
+    def ylab(y: float, txt: str) -> str:
+        return (f'<text x="{x0 - 8:.1f}" y="{y + 4:.1f}" fill="#9aa8b8" '
+                f'font-size="11" text-anchor="end">{txt}</text>')
+
+    def ylab_r(y: float, txt: str) -> str:
+        return (f'<text x="{x1 + 8:.1f}" y="{y + 4:.1f}" fill="#9aa8b8" '
+                f'font-size="11">{txt}</text>')
+
+    labels = (f'<text x="{x0:.1f}" y="{height - 8:.1f}" fill="#6b7885" font-size="11">'
+              f'{dates[0]}</text>'
+              f'<text x="{(x0 + x1) / 2:.1f}" y="{height - 8:.1f}" fill="#6b7885" '
+              f'font-size="11" text-anchor="middle">'
+              f'{dates[n // 2]}</text>'
+              f'<text x="{x1:.1f}" y="{height - 8:.1f}" fill="#6b7885" font-size="11" '
+              f'text-anchor="end">{dates[n - 1]}</text>')
+    right_ticks = "".join(ylab_r(y_pct(p), f"{int(p * 100)}%") for p in (0, 0.2, 0.5, 0.8, 1.0))
+    left_ticks = ylab(y_cp(vmax), f"{vmax:.0f}") + ylab(y_cp(vmin), f"{vmin:.0f}")
+    return (f'<svg viewBox="0 0 {width} {height}" role="img" '
+            f'aria-label="{m} 分位与点位叠加图">'
+            f'{band_svg}{price}{pct}{left_ticks}{right_ticks}{labels}</svg>')
+
+
+def _render_zone_chart(d: ReportData) -> str:
+    """v93 3.1：先给「点位+分位」叠加图，再给时间分布表（图表比纯表格可读）。"""
+    if not d.chart_dates or not d.chart_cp:
+        return ""
+    charts = []
+    for m in ("PE", "PB", "PS"):
+        svg = _svg_overlay(d, m)
+        if svg:
+            charts.append(f'<div class="chart"><div class="cap">{m}-TTM：'
+                          f'指数点位（左轴，蓝）与分位（右轴，黄）叠加 · 底色为五分区</div>'
+                          f'{svg}</div>')
+    if not charts:
+        return ""
+    legend = ('<div class="legend"><span><i style="background:#4aa8ff"></i>指数点位</span>'
+              '<span><i style="background:#ffb020"></i>分位</span>'
+              '<span>底色：低区（绿）/次低区/中区/次高区/高区（红）</span></div>')
+    return ('<h3>3.1 各档样本的时间分布</h3>'
+            '<div class="sub" style="margin-bottom:6px">'
+            '先在图上把「哪段行情落在哪一档」看清楚，再看下面的段数表：'
+            '同一档的样本若集中在少数几段行情里，它后面的胜率/收益就不能外推。</div>'
+            + legend + "".join(charts))
 
 
 def _render_zone_spans(d: ReportData) -> str:
@@ -981,7 +1005,7 @@ def _render_zone_spans(d: ReportData) -> str:
                   '若估值中枢长期下移，高估档会越来越难再出现，于是它只落在最早那几年。'
                   '</div></div>')
 
-    return ('<h3>各档样本的时间分布（必读）</h3>'
+    return ('<h3>3.1.1 各档样本时间分布表（必读）</h3>'
             + _render_episode_summary(d)
             + banner
             + '<div class="sub" style="margin-bottom:8px">'
@@ -1003,11 +1027,9 @@ def render_matrix(d: ReportData) -> str:
         return _missing("矩阵未生成（缺少估值序列或持有期数据）")
 
     blocks: list[str] = []
-    # ⚠️ 时间分布表必须放在大表**之前**——它是读大表的前提，不是附录。
-    blocks.append(_render_zone_spans(d))
     head = ind_table_head("区 / 季度")
 
-    for m in ("PE", "PB", "PS"):
+    for _mi, m in enumerate(("PE", "PB", "PS"), start=2):
         zoned: dict[str, list[str]] = {}
         any_row = False
         # 每档的首行带上「该档样本来自几段行情」。读者翻到这张大表时未必还记得
@@ -1038,12 +1060,12 @@ def render_matrix(d: ReportData) -> str:
                 rows.append(_ind_row(f"{zone} · {n}季{ep if n == 1 else ''}", b))
             zoned[zone] = rows
         if not any_row:
-            blocks.append(f'<h3>{m}-TTM</h3>' + _missing(
+            blocks.append(f'<h3>3.{_mi} {m}-TTM 五分区 × 12 期</h3>' + _missing(
                 f"{m} 估值序列缺失或分位样本不足", "该指标矩阵不可用"))
             continue
         body = "".join("".join(r) for r in zoned.values())
         blocks.append(
-            f'<h3>{m}-TTM · 5 区 × 12 期</h3>'
+            f'<h3>3.{_mi} {m}-TTM 五分区 × 12 期</h3>'
             f'<div class="scroll"><table>{head}{body}</table></div>')
 
     blocks.append(_render_robust_table(d))
@@ -1103,10 +1125,12 @@ def render_buy_window(d: ReportData) -> str:
 
     parts: list[str] = []
     _ps_note = next((x for x in d.metric_notes if "PS" in x), "")
+    _sub_no = {"PE": "2.1", "PB": "2.2", "PS": "2.3"}
     for m in ("PE", "PB", "PS"):
+        _t = (f"{_sub_no[m]} {m}-TTM 当前估值买入后按不同持有期的胜率和盈亏统计")
         w = d.buy_window.get(m)
         if w is None:
-            parts.append(f'<h3>{m}</h3>' + _missing(f"{m} 最新分位不可用"))
+            parts.append(f'<h3>{_t}</h3>' + _missing(f"{m} 最新分位不可用"))
             continue
         lo, hi = w
         hits = d.buy_window_hits.get(m, 0)
@@ -1115,7 +1139,7 @@ def render_buy_window(d: ReportData) -> str:
             _ind_row(f"{n}季", d.window_blocks[(m, n)])
             for n in range(1, 13) if (m, n) in d.window_blocks)
         if not rows:
-            parts.append(f'<h3>{m}</h3>' + _missing(
+            parts.append(f'<h3>{_t}</h3>' + _missing(
                 f"{m} 区间 [{lo * 100:.1f}%, {hi * 100:.1f}%] 内无可用交易日"))
             continue
         if m == "PS" and _ps_note:
@@ -1141,7 +1165,7 @@ def render_buy_window(d: ReportData) -> str:
                 f'<b>{_prange[0]:.1f}–{_prange[1]:.1f}</b>'
                 f'（短期近似，<b>不是价格预测</b>；盈利变化会同时移动点位区间）。</div>')
         parts.append(
-            f'<h3>{m}：最新分位 {ratio_pct(d.latest_pct.get(m))}{_abs_txt} → '
+            f'<h3>{_t} —— 最新分位 {ratio_pct(d.latest_pct.get(m))}{_abs_txt} → '
             f'买入区间 [{lo * 100:.1f}%, {hi * 100:.1f}%]</h3>'
             f'{_range_div}{_price_div}'
             f'<div class="sub" style="margin-bottom:8px">'
@@ -1151,7 +1175,7 @@ def render_buy_window(d: ReportData) -> str:
 
     note = ('<div class="sub" style="margin-top:12px">'
             '收益率为<b>该持有期累计值，非年化</b>；'
-            '盈亏比取<b>总和口径</b>（Σ盈利/|Σ亏损|），详见段 5 脚注。'
+            '盈亏比取<b>总和口径</b>（Σ盈利/|Σ亏损|），详见第 3 章脚注。'
             '区间是<b>分位上的 ±1 个百分点</b>（20% → [19%, 21%]），'
             '<b>不是估值数值的 ±1%</b>（§3.12 / Q31）。'
             '样本不足时照实披露，<b>不改等频分箱、不做邻域扩展</b>——'
@@ -1589,20 +1613,25 @@ def render_fin_distribution(d: ReportData) -> str:
 # ---------------------------------------------------------------- 组装
 
 def build_html(d: ReportData) -> str:
-    """按 §六 固定 8 段自上而下组装。"""
-    body = [
-        render_header(d),
-        _section("1", "声明与数据状态", render_declarations(d)),
-        _section("2", "指数编制方案", render_scheme(d)),
-        _section("3", "跟踪基金", render_funds(d)),
-        _section("4", "最新分位买入区间统计", render_buy_window(d)),
-        _section("5", "五档 × 12 期 主表", render_matrix(d)),
-        _section("6", "点位涨跌归因（PE / PB / PS 三套并列）", render_attribution(d)),
-        _section("7", "点位 vs 估值 相关性 · 财务分位与环比",
-                 render_correlation(d) + "<h3>财务分位与季度环比</h3>" + render_fundamentals(d)),
-    ]
+    """v93：页头 + 必读声明 + 五章（章内小节 1.1 / 2.1 / …）。"""
+    body: list[str] = [render_header(d), render_declarations(d)]
+    body.append(_section("1", "指数编制方案与跟踪基金",
+                         render_scheme(d) + render_funds(d)))
+    body.append(_section("2", "当前估值买入后按不同持有期的胜率和盈亏统计",
+                         render_buy_window(d)))
+    body.append(_section("3", "历史估值五分区买入后按不同持有期的胜率和盈亏统计",
+                         _render_zone_chart(d) + _render_zone_spans(d) + render_matrix(d)))
+    body.append(_section("4", "指数点位涨跌归因",
+                         "<h3>4.1 指数点位与 PE-TTM/PB-TTM/PS-TTM 相关性</h3>"
+                         + render_correlation(d)
+                         + "<h3>4.2 指数点位涨跌贡献拆解（按 PE-TTM/PB-TTM/PS-TTM 及对应财务指标）</h3>"
+                         + render_attribution(d)
+                         + "<h3>4.3 财务指标分位与季度环比</h3>"
+                         + render_fundamentals(d)))
     if d.bt_html:
-        body.append(_section("8", "估值分位纪律回测（PE / PB / PS / DYR 四套并列）", d.bt_html))
+        body.append(_section("5", "估值分位纪律回测（PE / PB / PS / DYR 四套并列）",
+                             "<h3>5.1 四套估值分位纪律并列</h3>" + d.bt_html))
+
     extra_notes = ""
     if d.notes:
         extra_notes = ('<div class="foot"><strong>补充说明</strong><ul>'
@@ -1623,6 +1652,7 @@ def build_html(d: ReportData) -> str:
 <style>{CSS}</style></head>
 <body><div class="wrap">{''.join(body)}{extra_notes}{foot}</div></body></html>
 """
+
 
 
 def write(path: Path, d: ReportData) -> Path:
