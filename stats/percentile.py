@@ -132,6 +132,70 @@ def zone_of(pct: float) -> str:
     return ZONE_NAMES[zone_index(pct) - 1]
 
 
+def zone_gate_mask(
+    pcts: Sequence[float | None],
+    *,
+    warmup: int = WINDOW,
+    low: float = 0.20,
+    high: float = 0.80,
+) -> list[bool]:
+    """估值五分区「进入条件」（v100 用户方案）。
+
+    满 ``warmup`` 个交易日后，历史分位**曾 ≤ low** 且**曾 > high**（先后不限）才分区；
+    满足当天起（含当天）分区生效。未满足的交易日一律 return False（不分区）。
+
+    边界按方案文字：≤20% 算低区、>80% 算高区；high 用严格大于（与 zone_index 一致）。
+    只依赖过去与当天数据，不使用未来。
+    """
+    n = len(pcts)
+    out = [False] * n
+    seen_lo = seen_hi = False
+    for i, p in enumerate(pcts):
+        if p is None:
+            continue
+        if p <= low:
+            seen_lo = True
+        if p > high:
+            seen_hi = True
+        out[i] = (i >= warmup - 1) and seen_lo and seen_hi
+    return out
+
+
+def zone_gate_status(
+    pcts: Sequence[float | None],
+    *,
+    warmup: int = WINDOW,
+    low: float = 0.20,
+    high: float = 0.80,
+) -> dict[str, object]:
+    """进入条件的状态摘要（供报告/预检用，不含未来数据）。"""
+    mask = zone_gate_mask(pcts, warmup=warmup, low=low, high=high)
+    seen_lo = seen_hi = False
+    first = None
+    valid = 0
+    for i, p in enumerate(pcts):
+        if p is None:
+            continue
+        valid += 1
+        if p <= low:
+            seen_lo = True
+        if p > high:
+            seen_hi = True
+        if first is None and mask[i]:
+            first = i
+    return {
+        "ready": bool(mask[-1]) if mask else False,
+        "first_active": first,
+        "valid": valid,
+        "seen_low": seen_lo,
+        "seen_high": seen_hi,
+        "warmup": warmup,
+        "low": low,
+        "high": high,
+        "active_days": sum(1 for x in mask if x),
+    }
+
+
 def buy_window(pct: float, width: float = 0.01) -> tuple[float, float]:
     """§3.12 / Q15 / Q31 买入区间：**最新估值分位 ±1 个百分点**。
 
