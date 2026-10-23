@@ -1046,3 +1046,63 @@ def test_fin_table_merges_qoq_distribution_and_orders_metrics():
     assert "环比分布（按上期基数符号分组）" not in h
     assert h.index("净利润TTM") < h.index("净资产") < h.index("营业总收入TTM")
     assert "+1.88%" in h and "+2.27%" in h and "+1.30%" in h
+
+
+# ---------------------------------------------------------------- 29. v100：估值分区进入条件
+
+def test_zone_gate_requires_both_tails_after_warmup():
+    """满100日后，须曾≤20% 且曾>80%；温暖机内即使双尾也不分区。"""
+    from stats import percentile as P
+
+    # 前 50 天双尾，但还没满 100 日 → 不分区
+    early = [None] * 50 + [0.10, 0.90]
+    m_early = P.zone_gate_mask(early)
+    assert not any(m_early)
+
+    # 第100个交易日（下标99）起才可能分区：.5 / .79 / .81 / .19
+    seq = [None] * 99 + [0.50, 0.79, 0.81, 0.19, 0.40]
+    m = P.zone_gate_mask(seq)
+    assert m[99] is False and m[100] is False and m[101] is False
+    assert m[102] is True and m[103] is True
+    st = P.zone_gate_status(seq)
+    assert st["ready"] is True and st["first_active"] == 102
+    assert st["seen_low"] is True and st["seen_high"] is True
+
+
+def test_backtest_zone_ready_blocks_signals():
+    """回测：zone_ready=False 的交易日不得产生买卖。"""
+    from stats import backtest as B
+
+    days = []
+    for i in range(B.MIN_DAYS + 40):
+        days.append({"date": f"2020-{(i // 28) + 1:02d}-{(i % 28) + 1:02d}",
+                     "cp": 100.0 + i,
+                     "pe_ttm.mcw": 10.0 + (i % 15),
+                     "zone_ready": False})
+    r = B.run(days, metric="PE")
+    assert r.rows
+    assert not r.trades
+    assert all(d.action == "空仓" for d in r.rows)
+
+
+def test_header_shows_not_entered_zone_and_gate_line():
+    """未进入分区时页头不得显示档位，须显示「未进入分区」与原因。"""
+    import report as report_mod
+
+    d = report_mod.ReportData(
+        code="000300", name="沪深300", area="cn",
+        latest_pct={"PE": 0.50, "PB": 0.40, "PS": 0.30},
+        latest_zone={"PE": "", "PB": "", "PS": ""},
+        zone_gate={
+            "PE": {"ready": False, "seen_low": True, "seen_high": False,
+                   "first_active": None, "valid": 120, "active_days": 0},
+            "PB": {"ready": False, "seen_low": False, "seen_high": True,
+                   "first_active": None, "valid": 120, "active_days": 0},
+            "PS": {"ready": False, "seen_low": False, "seen_high": False,
+                   "first_active": None, "valid": 120, "active_days": 0},
+        })
+    h = report_mod.render_header(d)
+    assert "未进入分区" in h
+    assert "估值分区进入条件" in h
+    assert "未见过>80%" in h and "未见过≤20%" in h
+    assert "低区" not in h and "中区" not in h
