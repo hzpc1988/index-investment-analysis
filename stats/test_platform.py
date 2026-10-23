@@ -858,3 +858,20 @@ def test_scheme_enrich_parses_csi(monkeypatch):
     assert got["base_date"] == "2004-12-31" and got["base_point"] == 1000.0
     assert got["description"].startswith("选取家用电器")
     assert scheme_enrich.fetch("hk", "HSI") == {}
+
+
+# ---------------------------------------------------------------- 23. v94：同步层跳过日志
+
+def test_remote_sync_skips_logs(tmp, monkeypatch):
+    """remote_sync 不读 .gitignore，必须自己跳过 *.log（v93 曾误提交 5 个日志）。"""
+    import remote_sync
+    monkeypatch.setattr(remote_sync, "BASE", tmp)
+    p = tmp / "_v93_real.log"
+    p.write_text("x", encoding="utf-8")
+    assert remote_sync._skip(p) is True
+    q = tmp / "analysis_jdlt.log"
+    q.write_text("x", encoding="utf-8")
+    assert remote_sync._skip(q) is True
+    ok = tmp / "README.md"
+    ok.write_text("x", encoding="utf-8")
+    assert remote_sync._skip(ok) is False
