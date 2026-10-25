@@ -215,8 +215,10 @@ ARCH_REQUIRED = {
     "stats/attribution.py": "⑤ 统计层：归因（P 用 cp）+ 除数项单列 + 残差自检",
     "stats/correlation.py": "⑤ 统计层：(3-5) 点位 vs PE/PB/PS 四频率相关性",
     "stats/fundamentals.py": "⑤ 统计层：财务分位（季频）+ 环比",
+    "stats/criteria.py": "⑤ 统计层：功能二条件 4/5（低区/窄窗/连续 2 季）",
     "report.py": "⑤ 报告层：单 HTML 报告",
     "run.py": "⑥ 编排层：指数名 → 全报告",
+    "screen.py": "功能二：557 只批量筛选 + 四张清单/HTML",
 }
 
 #: 关键口径的实现痕迹：文件里必须出现这些字符串，否则说明口径被改掉或文件被换
@@ -235,7 +237,7 @@ ARCH_ANCHORS = {
 
 
 def check_architecture():
-    """方案 §五 是交付物的一部分。
+    """方案 §六 是交付物的一部分。
 
     v24 之前这条完全靠人工对照，导致 `engine/` 与方案要求的 `stats/` 长期不一致
     而无人发现（架构专家 A1）。这里把它变成机器检查。
@@ -261,7 +263,7 @@ def check_architecture():
     # 旧目录不得复活
     for legacy in ("engine", "stats_test"):
         if (BASE / legacy).is_dir():
-            err(f"已废弃目录 {legacy}/ 又出现了（方案 §五 要求 stats/）")
+            err(f"已废弃目录 {legacy}/ 又出现了（方案 §六 要求 stats/）")
             return
 
     ok(f"§六 架构完整（{len(ARCH_REQUIRED)} 个模块齐备，口径锚点全部在位）")
