@@ -164,7 +164,7 @@ def _validate_bounds(bounds: Sequence[float]) -> tuple[float, float, float, floa
 
 #: v102 §5：低区买入 / >65 卖出 / 其余持有（PE/PB/PS 三套口径）
 BUY_MAX = 20.0
-SELL_MIN = 65.0
+SELL_MIN = 80.0
 
 
 def strategy_action(pct: float, *, buy_max: float = BUY_MAX,
@@ -174,7 +174,7 @@ def strategy_action(pct: float, *, buy_max: float = BUY_MAX,
     · 分位 ≤ buy_max：买入
     · 分位 > sell_min：卖出
     · 其余：持有
-    端点归左：20% 仍买入；65% 仍持有，严格 >65 才卖。
+    端点归左：20% 仍买入；80% 仍持有，严格 >80 才卖（次高区不动）。
     """
     if pct <= buy_max:
         return "买入"
