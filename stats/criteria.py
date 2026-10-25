@@ -100,11 +100,21 @@ def _clips(dates: Sequence[dt.date], all_dates: Sequence[dt.date]) -> int:
     return clips
 
 
+def _trade_return(t: stats_hold.Trade) -> float:
+    """持有期收益：有全收益用全收益（含分红），没有 r_cp 时退回价格收益。
+
+    §4 的统计与功能一“用户 5 指标”不同：功能二明确要求“收益含分红”，
+    港美股无 r_cp 时才用价格收益；不能用价格收益静默替代全收益。
+    """
+    total = t.simple_total
+    return total if total is not None else t.simple_price
+
+
 def _quarter_stats(trades: Sequence[stats_hold.Trade],
                    max_quarters: int = MAX_QUARTERS) -> dict[int, QuarterStat]:
     out: dict[int, QuarterStat] = {}
     for q in range(1, max_quarters + 1):
-        rs = [t.simple_price for t in trades if t.quarters == q]
+        rs = [_trade_return(t) for t in trades if t.quarters == q]
         st = QuarterStat(quarter=q, n=len(rs))
         if rs:
             wins = [r for r in rs if r > 0]
@@ -200,6 +210,8 @@ def test_low_zone(
         res.flags.append("sample_thin")
     if any(q.pl_inf for q in res.quarters):
         res.flags.append("pl_inf")
+    if any(t.simple_total is None for t in trades):
+        res.flags.append("price_only_fallback")
     pair = _best_pair(qs, max_quarters)
     if pair is None:
         res.reason = "N=1..12 中无连续 2 季同时 胜率>60% 且 盈亏比>1.5"
