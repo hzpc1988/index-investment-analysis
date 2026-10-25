@@ -1212,6 +1212,19 @@ def test_screen_decides_etf_without_network():
     assert screen._decide_etf(stale)["reason"] == "etf_delisted"
 
 
+def test_screen_fast_pct_matches_feature_one():
+    import random
+    from stats import percentile
+    import screen
+
+    random.seed(7)
+    vals = [random.random() for _ in range(500)]
+    fast = screen._expanding_pcts(vals)
+    old_all = percentile.expanding_percentiles(vals)
+    for i in range(0, 500, 37):
+        assert fast[i] == old_all[i]
+
+
 def test_screen_etf_identification_excludes_lof():
     import screen
 
