@@ -1,3 +1,14 @@
+## v108 · 2026-10-25
+
+功能一零改动最终收口：
+
+- 撤回对功能一共用文件 `stats/percentile.py` 的修改，恢复为 v105 逐字节版本；
+  功能二专用快速分位 `_expanding_pcts` 移入 `screen.py`（语义与功能一逐点实现一致，单测比对）。
+- 功能一核心文件 `analyze.py / run.py / report.py / stats/*` 全部与 v105 逐字节相同；
+  `screen.py / stats/criteria.py / 文档 / 测试 / 版本号` 是仅有的改动面。
+- 全量基准不变：冷启动 3122s、热缓存 647s、同参数 resume 21s（见 docs/SCREEN_BENCHMARK.md）。
+- 回归 78 条。
+
 ## v107 · 2026-10-25
 
 功能二精度与性能收口：
