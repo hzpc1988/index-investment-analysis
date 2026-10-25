@@ -1,0 +1,525 @@
+# -*- coding: utf-8 -*-
+"""功能二：全市场「低区 + 高胜率 + 高盈亏比」ETF 筛选（§1.3 / §四）。
+
+用法：
+    python screen.py                    # 全量 557 只
+    python screen.py --codes 931021,000300
+    python screen.py --limit 20 --resume
+    python screen.py 选指数              # 触发词也接受
+
+输出：reports_screen/<日期>/ 下 report.md / report.html / selected.csv /
+rejected.csv / unjudged.csv / size_unknown.csv / results.json
+退出码：0 全部判定；3 有未判定（≤5%）；4 中止（未判定 >5%）。
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime as dt
+import hashlib
+import html
+import json
+import math
+import pathlib
+import sys
+import time
+from dataclasses import dataclass, field, asdict
+from typing import Any
+
+import config
+import contracts
+import data_source
+import fund_enrich
+import index_universe
+from stats import criteria, percentile
+
+BASE = pathlib.Path(__file__).resolve().parent
+CACHE_DIR = BASE / "cache" / "screen"
+
+#: 功能二全部阈值；任何一项改动都会改变 params_hash，旧缓存自动失效
+PARAMS: dict[str, Any] = {
+    "low_zone": 0.20,
+    "zone_gate_low": 0.20,
+    "zone_gate_high": 0.80,
+    "max_quarters": 12,
+    "current_window": 0.01,
+    "win_threshold": 0.60,
+    "plr_threshold": 1.5,
+    "etf_size_min_yi": 2.0,
+    "etf_exchanges": ["sh", "sz"],
+}
+PARAMS_HASH = hashlib.sha256(
+    json.dumps(PARAMS, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+
+TRIGGERS = {"选指数", "选指", "选基金", "选基", "选ETF",
+            "筛选指数", "筛选基金", "筛选ETF"}
+RETRIES = 3
+
+
+# ---------------------------------------------------------------- 数据对象
+def _retry(fn, *, attempts: int = RETRIES, base_delay: float = 0.6):
+    last = None
+    for k in range(attempts):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001
+            last = e
+            time.sleep(base_delay * (2 ** k))
+    raise last if last else RuntimeError("unknown")
+
+
+def _gate_info(seq: list[float | None]) -> dict[str, Any]:
+    return percentile.zone_gate_status(seq)
+
+
+def _pcts(daily: list) -> tuple[dict[str, list[float | None]], dict[str, list[bool]], dict[str, float | None]]:
+    pcts: dict[str, list[float | None]] = {}
+    masks: dict[str, list[bool]] = {}
+    current: dict[str, float | None] = {}
+    for label, fld in (("PE", "pe"), ("PB", "pb"), ("PS", "ps")):
+        vals = [getattr(p, fld) for p in daily]
+        if all(v is None for v in vals):
+            pcts[label] = [None] * len(daily)
+            masks[label] = [False] * len(daily)
+            current[label] = None
+            continue
+        filled: list[float | None] = []
+        last = None
+        for v in vals:
+            if v is not None:
+                last = v
+            filled.append(last)
+        if any(v is None for v in filled):
+            pcts[label] = [None] * len(daily)
+            masks[label] = [False] * len(daily)
+            current[label] = None
+            continue
+        seq = percentile.expanding_percentiles([float(v) for v in filled])
+        pcts[label] = seq
+        masks[label] = percentile.zone_gate_mask(seq)
+        current[label] = next((v for v in reversed(seq) if v is not None), None)
+    return pcts, masks, current
+
+
+# ---------------------------------------------------------------- ETF
+def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> dict[str, Any]:
+    """条件 2：返回 {status: pass/reject/size_unknown, reason, etf, etfs, note}。"""
+    r = _retry(lambda: ds.fetch_tracking_funds(info.code, area=info.area))
+    if not r.ok:
+        # 接口明确“暂无跟踪基金数据”是事实：该指数没有可交易 ETF，属否决；
+        # 超时/429/结构异常才是“没查成”，记未判定。
+        if "暂无跟踪基金数据" in (r.reason or ""):
+            return {"status": "reject", "reason": "no_etf_listed",
+                    "etf": None, "etfs": [], "note": "接口明确返回空"}
+        return {"status": "unjudged", "reason": f"跟踪基金取数失败：{r.reason or '未知'}",
+                "etf": None, "etfs": []}
+    rows = [x for x in (r.data or []) if isinstance(x, dict)]
+    if not rows:
+        return {"status": "reject", "reason": "no_etf_listed",
+                "etf": None, "etfs": [], "note": "接口明确返回空"}
+    etfs = [x for x in rows if str(x.get("exchange") or "").lower() in PARAMS["etf_exchanges"]]
+    if not etfs:
+        return {"status": "reject", "reason": "no_etf_listed",
+                "etf": None, "etfs": [], "note": "基金列表全部为场外（jj）"}
+
+    out_etfs: list[dict[str, Any]] = []
+    unknown: list[dict[str, Any]] = []
+    stale: list[dict[str, Any]] = []
+    for x in etfs:
+        code = str(x.get("stockCode") or "").strip()
+        rec = {"code": code, "name": str(x.get("name") or x.get("shortName") or ""),
+               "exchange": str(x.get("exchange") or "").lower(), "size": None, "date": None}
+        if len(code) == 6 and code.isdigit():
+            try:
+                got = _retry(lambda c=code: fund_enrich.fetch_fund(c), attempts=2, base_delay=0.4)
+                if got.get("size") is not None:
+                    rec["size"] = float(got["size"])
+                rec["date"] = got.get("date") or got.get("size_date")
+                rec["fee"] = got.get("fee")
+                rec["tracking_error"] = got.get("tracking_error")
+            except Exception as e:  # noqa: BLE001
+                rec["note"] = f"规模取数失败：{type(e).__name__}"
+        if rec["size"] is None:
+            d = _date(rec.get("date"))
+            if d is not None and (dt.date.today() - d).days > 365:
+                rec["_stale"] = True
+                stale.append(rec)
+            else:
+                unknown.append(rec)
+        out_etfs.append(rec)
+
+    return _decide_etf(out_etfs)
+
+
+def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
+    """条件 2 的纯决策（不取数，便于单测）。
+
+    etfs 每项含 size（亿或 None）/ date；返回 pass / size_unknown /
+    etf_delisted / size_below_2yi 与选中的 ETF。
+    """
+    known = [x for x in etfs if x.get("size") is not None]
+    unknown = [x for x in etfs if x.get("size") is None and not x.get("_stale")]
+    if known:
+        best = max(known, key=lambda x: x["size"])
+        if best["size"] > PARAMS["etf_size_min_yi"]:
+            return {"status": "pass", "reason": "", "etf": best, "etfs": etfs,
+                    "note": "规模最大 ETF 已超过 2 亿元"}
+    if unknown:
+        # 至少一只 ETF 的规模没取到：不能判“不够 2 亿”，单列未核实
+        return {"status": "size_unknown", "reason": "size_unknown",
+                "etf": max(known, key=lambda x: x["size"]) if known else None,
+                "etfs": etfs,
+                "note": f"有 ETF 但 {len(unknown)} 只规模未取到；不否决"}
+    if etfs and all(x.get("_stale") for x in etfs):
+        return {"status": "reject", "reason": "etf_delisted", "etf": None,
+                "etfs": etfs, "note": "全部 ETF 规模/净值超过 1 年未更新"}
+    return {"status": "reject", "reason": "size_below_2yi",
+            "etf": max(known, key=lambda x: x["size"]) if known else None,
+            "etfs": etfs, "note": "规模最大 ETF ≤2 亿元"}
+
+
+def _date(s: Any) -> dt.date | None:
+    try:
+        return dt.date.fromisoformat(str(s)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------- 单指数
+@dataclass
+class Row:
+    area: str
+    code: str
+    name: str
+    status: str = "unjudged"          # selected / rejected / unjudged / size_unknown
+    fail_reason: str = ""
+    note: str = ""
+    current_pcts: dict[str, float | None] = field(default_factory=dict)
+    low_metrics: list[str] = field(default_factory=list)
+    c4_metrics: list[str] = field(default_factory=list)
+    c5_metrics: list[str] = field(default_factory=list)
+    c4: dict[str, Any] = field(default_factory=dict)
+    c5: dict[str, Any] = field(default_factory=dict)
+    gate: dict[str, Any] = field(default_factory=dict)
+    etf: dict[str, Any] | None = None
+    etfs: list[dict[str, Any]] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Row:
+    row = Row(area=info.area, code=info.code, name=info.name)
+    try:
+        r = _retry(lambda: ds.fetch_fundamental(
+            info.code, dt.date(2000, 1, 1), dt.date.today(), area=info.area))
+    except Exception as e:  # noqa: BLE001
+        row.status, row.fail_reason = "unjudged", f"日频取数失败：{type(e).__name__}: {e}"
+        return row
+    if not r.ok or not r.daily:
+        row.status, row.fail_reason = "unjudged", f"日频取数失败：{r.reason or '无数据'}"
+        return row
+    daily = r.daily
+    if len(daily) < 120:
+        row.status, row.fail_reason = "unjudged", f"历史不足（{len(daily)} 个交易日）"
+        return row
+
+    pcts, masks, current = _pcts(daily)
+    row.current_pcts = current
+    gates = {m: _gate_info(pcts[m]) for m in ("PE", "PB", "PS")}
+    row.gate = gates
+    if not any(g.get("ready") for g in gates.values()):
+        row.status, row.fail_reason = "rejected", "c1_no_zone"
+        row.note = "三指标均未进入估值分区"
+        return row
+
+    low_metrics = [m for m in ("PE", "PB", "PS")
+                   if current.get(m) is not None and current[m] <= PARAMS["low_zone"]]
+    row.low_metrics = low_metrics
+    if not low_metrics:
+        row.status, row.fail_reason = "rejected", "c3_not_low"
+        row.note = "PE/PB/PS 均不在低区"
+        return row
+
+    tests = criteria.summary_for_screen(daily, pcts, masks, current,
+                                        max_quarters=PARAMS["max_quarters"])
+    row.c5 = {m: tests[m]["c5"] for m in ("PE", "PB", "PS")}
+    row.c4 = {m: tests[m]["c4"] for m in ("PE", "PB", "PS")}
+    row.c5_metrics = [m for m in ("PE", "PB", "PS") if tests[m]["_c5"].passed]
+    if not row.c5_metrics:
+        row.status, row.fail_reason = "rejected", "c5_no_consecutive"
+        row.note = "全低区历史在 1~12 季中无连续 2 季达标"
+        return row
+
+    c4_metrics = [m for m in low_metrics
+                  if tests[m]["_c4"] is not None and tests[m]["_c4"].passed]
+    row.c4_metrics = c4_metrics
+    if not c4_metrics:
+        row.status, row.fail_reason = "rejected", "c4_no_consecutive"
+        row.note = "当下低区指标的 ±1pp 窄窗无连续 2 季达标"
+        return row
+
+    # 前四条已过，最后查 ETF
+    try:
+        ej = _etf_judge(info, ds)
+    except Exception as e:  # noqa: BLE001
+        row.status, row.fail_reason = "unjudged", f"ETF 取数失败：{type(e).__name__}: {e}"
+        return row
+    row.etf = ej.get("etf")
+    row.etfs = ej.get("etfs") or []
+    st = ej.get("status")
+    if st == "pass":
+        row.status = "selected"
+    elif st == "reject":
+        row.status, row.fail_reason = "rejected", ej.get("reason") or "no_etf_listed"
+        row.note = ej.get("note") or ""
+    elif st == "size_unknown":
+        row.status, row.fail_reason = "size_unknown", "size_unknown"
+        row.note = ej.get("note") or ""
+    else:
+        row.status, row.fail_reason = "unjudged", ej.get("reason") or "ETF 未判定"
+    return row
+
+
+# ---------------------------------------------------------------- 缓存
+def _cache_path(info: index_universe.IndexInfo) -> pathlib.Path:
+    return CACHE_DIR / info.area / f"{info.code}.json"
+
+
+def _read_cache(info: index_universe.IndexInfo) -> dict | None:
+    p = _cache_path(info)
+    if not p.is_file():
+        return None
+    try:
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        if obj.get("params_hash") != PARAMS_HASH:
+            return None
+        return obj.get("row")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _write_cache(info: index_universe.IndexInfo, row: Row) -> None:
+    p = _cache_path(info)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"params_hash": PARAMS_HASH, "row": row.as_dict()},
+                              ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(p)
+
+
+# ---------------------------------------------------------------- 输出
+def _fmt_pct(x: Any, d: int = 2) -> str:
+    return "—" if x is None else f"{float(x) * 100:.{d}f}%"
+
+
+def _fmt_size(x: Any) -> str:
+    return "—" if x is None else f"{float(x):.2f} 亿"
+
+
+def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
+    out = []
+    for r in sorted(rows, key=lambda x: (x.name or x.code)):
+        etf = r.etf or {}
+        out.append({
+            "area": r.area, "code": r.code, "name": r.name,
+            "PE": r.current_pcts.get("PE"), "PB": r.current_pcts.get("PB"),
+            "PS": r.current_pcts.get("PS"),
+            "low_metrics": "、".join(r.low_metrics),
+            "c4_metrics": "、".join(r.c4_metrics),
+            "c5_metrics": "、".join(r.c5_metrics),
+            "etf_code": etf.get("code", ""), "etf_name": etf.get("name", ""),
+            "etf_size": etf.get("size"), "etf_date": etf.get("date", ""),
+        })
+    return out
+
+
+def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    selected = [r for r in rows if r.status == "selected"]
+    rejected = [r for r in rows if r.status == "rejected"]
+    unjudged = [r for r in rows if r.status == "unjudged"]
+    size_unknown = [r for r in rows if r.status == "size_unknown"]
+    counts = {"total": len(rows), "selected": len(selected),
+              "rejected": len(rejected), "unjudged": len(unjudged),
+              "size_unknown": len(size_unknown),
+              "judged": len(selected) + len(rejected)}
+    (out_dir / "results.json").write_text(json.dumps(
+        {"params": PARAMS, "params_hash": PARAMS_HASH, "counts": counts,
+         "rows": [r.as_dict() for r in rows]}, ensure_ascii=False, indent=1),
+        encoding="utf-8")
+
+    def _csv(name: str, items: list[dict[str, Any]], cols: list[str]) -> None:
+        with open(out_dir / name, "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(items)
+
+    _csv("selected.csv", _selected_rows(selected),
+         ["area", "code", "name", "PE", "PB", "PS", "low_metrics", "c4_metrics",
+          "c5_metrics", "etf_code", "etf_name", "etf_size", "etf_date"])
+    _csv("rejected.csv", [{"area": r.area, "code": r.code, "name": r.name,
+                           "fail_reason": r.fail_reason, "note": r.note} for r in rejected],
+         ["area", "code", "name", "fail_reason", "note"])
+    _csv("unjudged.csv", [{"area": r.area, "code": r.code, "name": r.name,
+                           "reason": r.fail_reason} for r in unjudged],
+         ["area", "code", "name", "reason"])
+    _csv("size_unknown.csv", [{"area": r.area, "code": r.code, "name": r.name,
+                               "etf": (r.etf or {}).get("code", ""),
+                               "note": r.note} for r in size_unknown],
+         ["area", "code", "name", "etf", "note"])
+
+    _write_md(out_dir, rows, counts)
+    _write_html(out_dir, rows, counts)
+    return counts
+
+
+def _write_md(out_dir, rows, counts):
+    lines = ["# 功能二：筛选指数基金ETF", ""]
+    lines += ["**五条同时满足才入选；没有 ETF 一律否决；取不到数据记未判定，不算否决。**", ""]
+    lines += [f"- 本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、"
+              f"未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。",
+              f"- 参数：{json.dumps(PARAMS, ensure_ascii=False)}", ""]
+    sel = _selected_rows([r for r in rows if r.status == "selected"])
+    lines += ["## 入选清单", ""]
+    if sel:
+        lines.append("| 指数 | 代码 | PE | PB | PS | 低区指标 | 条件4 | 条件5 | ETF | 规模 |")
+        lines.append("|---|---|---|---|---|---|---|---|---|---|")
+        for x in sel:
+            lines.append(f"| {x['name']} | {x['code']} | {_fmt_pct(x['PE'])} | {_fmt_pct(x['PB'])} | "
+                         f"{_fmt_pct(x['PS'])} | {x['low_metrics']} | {x['c4_metrics']} | "
+                         f"{x['c5_metrics']} | {x['etf_code']} {x['etf_name']} | {_fmt_size(x['etf_size'])} |")
+    else:
+        lines.append("（本次无入选）")
+    for title, st in (("否决清单", "rejected"), ("未判定清单", "unjudged")):
+        lines += ["", f"## {title}", ""]
+        items = [r for r in rows if r.status == st]
+        if items:
+            lines.append("| 指数 | 代码 | 原因 | 说明 |")
+            lines.append("|---|---|---|---|")
+            for r in items:
+                lines.append(f"| {r.name} | {r.code} | {r.fail_reason} | {r.note} |")
+        else:
+            lines.append("（无）")
+    lines += ["", "## 规模未核实清单", ""]
+    items = [r for r in rows if r.status == "size_unknown"]
+    if items:
+        lines.append("| 指数 | 代码 | 已确认 ETF | 说明 |")
+        lines.append("|---|---|---|---|")
+        for r in items:
+            lines.append(f"| {r.name} | {r.code} | {(r.etf or {}).get('code', '')} | {r.note} |")
+    else:
+        lines.append("（无）")
+    (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _write_html(out_dir, rows, counts):
+    esc = html.escape
+
+    def table(items, cols):
+        if not items:
+            return "<p>（无）</p>"
+        h = "".join(f"<th>{esc(c)}</th>" for c in cols)
+        body = ""
+        for x in items:
+            body += "<tr>" + "".join(f"<td>{esc(str(x.get(c, '')))}</td>" for c in cols) + "</tr>"
+        return f"<table><thead><tr>{h}</tr></thead><tbody>{body}</tbody></table>"
+
+    sel = []
+    for x in _selected_rows([r for r in rows if r.status == "selected"]):
+        x = dict(x)
+        x["PE"] = _fmt_pct(x.get("PE"))
+        x["PB"] = _fmt_pct(x.get("PB"))
+        x["PS"] = _fmt_pct(x.get("PS"))
+        x["etf_size"] = _fmt_size(x.get("etf_size"))
+        sel.append(x)
+    rej = [{"name": r.name, "code": r.code, "fail_reason": r.fail_reason, "note": r.note}
+           for r in rows if r.status == "rejected"]
+    unj = [{"name": r.name, "code": r.code, "reason": r.fail_reason}
+           for r in rows if r.status == "unjudged"]
+    unk = [{"name": r.name, "code": r.code, "etf": (r.etf or {}).get("code", ""), "note": r.note}
+           for r in rows if r.status == "size_unknown"]
+    h = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>功能二：筛选指数基金ETF</title>
+<style>body{{background:#0f1419;color:#dbe4ee;font:14px/1.6 -apple-system,"Microsoft YaHei",sans-serif;margin:0;padding:28px}}
+h1{{font-size:24px}}h2{{font-size:18px;margin-top:28px;color:#8fd3ff}}
+table{{border-collapse:collapse;width:100%;margin:8px 0 20px;font-size:13px}}
+th,td{{border:1px solid #2a333e;padding:7px 8px;text-align:left;vertical-align:top}}
+th{{background:#1e252e;color:#9fb3c8}}.sub{{color:#9aa8b8}}
+</style></head><body>
+<h1>功能二：筛选指数基金ETF</h1>
+<p class="sub">五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>
+<p>本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、
+未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。</p>
+<h2>入选清单</h2>{table(sel, ["name", "code", "PE", "PB", "PS", "low_metrics", "c4_metrics", "c5_metrics", "etf_code", "etf_name", "etf_size", "etf_date"])}
+<h2>否决清单</h2>{table(rej, ["name", "code", "fail_reason", "note"])}
+<h2>未判定清单</h2>{table(unj, ["name", "code", "reason"])}
+<h2>规模未核实清单</h2>{table(unk, ["name", "code", "etf", "note"])}
+</body></html>"""
+    (out_dir / "report.html").write_text(h, encoding="utf-8")
+
+
+# ---------------------------------------------------------------- CLI
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    if argv and argv[0] in TRIGGERS:
+        argv = argv[1:]
+    p = argparse.ArgumentParser(description="功能二：筛选指数基金ETF")
+    p.add_argument("--codes", default="", help="逗号分隔的代码；默认全量 557 只")
+    p.add_argument("--limit", type=int, default=0, help="只跑前 N 只（调试用）")
+    p.add_argument("--resume", action="store_true", help="复用同参数缓存")
+    p.add_argument("--out", default="", help="输出目录；默认 reports_screen/<YYYYMMDD>")
+    p.add_argument("--explain", action="store_true", help="打印每只的判定细节")
+    return p.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    config.ensure_utf8_stdio()
+    args = _parse_args(list(sys.argv[1:] if argv is None else argv))
+    try:
+        u = index_universe.get_universe()
+    except Exception as e:  # noqa: BLE001
+        print(f"❌ 指数清单加载失败：{e}", file=sys.stderr)
+        return 1
+    items = u.items
+    if args.codes:
+        codes = [x.strip() for x in args.codes.split(",") if x.strip()]
+        items = [it for it in items if it.code in codes or f"{it.area}:{it.code}" in codes]
+        if not items:
+            print("❌ --codes 没有匹配到任何指数", file=sys.stderr)
+            return 2
+    if args.limit:
+        items = items[:args.limit]
+    ds = data_source.DataSource(use_cache=True, allow_degraded=True)
+    out_dir = pathlib.Path(args.out or f"reports_screen/{dt.date.today():%Y%m%d}")
+    rows: list[Row] = []
+    t0 = time.time()
+    for i, info in enumerate(items, 1):
+        cached = _read_cache(info) if args.resume else None
+        if cached:
+            row = Row(**cached)
+            print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  cached {row.status}")
+        else:
+            row = screen_one(info, ds)
+            try:
+                _write_cache(info, row)
+            except Exception:  # noqa: BLE001
+                pass
+            print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  {row.status}"
+                  f"{(' / ' + row.fail_reason) if row.fail_reason else ''}", flush=True)
+        if args.explain:
+            print("   ", json.dumps({"current_pcts": row.current_pcts,
+                                     "low": row.low_metrics, "c4": row.c4_metrics,
+                                     "c5": row.c5_metrics, "etf": row.etf},
+                                    ensure_ascii=False)[:1000])
+        rows.append(row)
+    counts = write_outputs(rows, out_dir)
+    print(f"\n完成：{counts['total']} 只，判定 {counts['judged']}，未判定 {counts['unjudged']}，"
+          f"规模未核实 {counts['size_unknown']}；用时 {time.time() - t0:.0f}s")
+    print(f"报告：{out_dir / 'report.html'}（另见 report.md / selected.csv / rejected.csv）")
+    if counts["total"] and counts["unjudged"] / counts["total"] > 0.05:
+        return 4
+    return 3 if counts["unjudged"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
