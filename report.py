@@ -536,7 +536,7 @@ def ci_disclosable(b: IndicatorBlock) -> bool:
 MIN_N_FOR_CI = MIN_BLOCKS_FOR_CI
 
 
-def _ind_row(label: str, b: IndicatorBlock) -> str:
+def _ind_row(label: str, b: IndicatorBlock, *, compact_n: bool = False) -> str:
     if b.n_nominal == 0:
         # 空行也必须与表头同宽，否则整行错位。**按列数算，不写死**——
         # v32 这里硬编码 `len(IND_HEADERS) + 7`，表头一改就对不上。
@@ -560,7 +560,12 @@ def _ind_row(label: str, b: IndicatorBlock) -> str:
     #    98 个落窗交易日只切得出 2 个满块，却横跨 21 年。
     #    只报一个数会让人以为「样本几乎耗尽」，所以并列披露。
     ncell = f"{b.n_nominal} / {b.n_effective}"
-    if b.n_blocks and b.n_nominal and b.n_blocks * 3 < b.n_effective:
+    if compact_n:
+        _win = b.n_windows or b.n_blocks
+        ncell = f"{b.n_nominal} / {b.n_effective}"
+        if _win:
+            ncell += f"<br><span class='sub'>约 {_win} 次</span>"
+    elif b.n_blocks and b.n_nominal and b.n_blocks * 3 < b.n_effective:
         # 块数口径显著低于年数口径 → 该格样本是稀疏的（如买入区间子集）。
         # ⚠️ 措辞用「个持有期」不是「年」：1 季格的 78 是 78 个季度、约 19 年，
         #    写成「跨 78 年」会被读成数据有 78 年历史（实际只有 21 年）。
@@ -569,10 +574,10 @@ def _ind_row(label: str, b: IndicatorBlock) -> str:
                  f"覆盖 {b.n_effective} 个不重叠持有期；连续满块仅 {b.n_blocks} 段）</span>")
     # v79：有效 N 的跨度口径会被「空窗期」抬高（见 03-fin P0）。同时披露
     # **实际被样本占用的不重叠持有窗口数**——那才是「历史上出现过几次」的量级。
-    if b.n_windows and b.n_windows != b.n_effective:
+    if (not compact_n) and b.n_windows and b.n_windows != b.n_effective:
         ncell += (f"<br><span class='sub'>实际占用的不重叠持有窗口 "
                   f"{b.n_windows} 个（v79 新增；跨度口径 ≠ 独立事件数）</span>")
-    if getattr(b, "n_effective_exceeds_n", False):
+    if (not compact_n) and getattr(b, "n_effective_exceeds_n", False):
         # v56：跨度口径会给出大于名义 N 的值（稀疏样本），此时**不封顶、只标注**。
         # 封顶（min(N,n)）会把 20 压成 10 让数字"看起来合理"，但代价是：
         # ① 掩盖了样本稀疏这个事实；② 封顶后的数会去卡 MIN_N_FOR_CI 门槛，
@@ -836,11 +841,11 @@ def _downsample_idx(n: int, max_points: int = 560) -> list[int]:
 
 #: (分位下界, 分位上界, 背景色, 档名, 标签色)
 _ZONE_COLORS = (
-    (0.00, 0.20, "#1b6b3a", "低区", "#7ed9a0"),
-    (0.20, 0.35, "#2a8a4e", "次低区", "#9ae6b4"),
-    (0.35, 0.65, "#4a5568", "中区", "#b7c3d0"),
-    (0.65, 0.80, "#a3522a", "次高区", "#ffb27a"),
-    (0.80, 1.00, "#8b1e1e", "高区", "#ff9a9a"),
+    (0.00, 0.20, "#0e7a3c", "低区", "#7dffb0"),      # 深绿：便宜
+    (0.20, 0.35, "#65a30d", "次低区", "#bef264"),    # 黄绿：偏便宜
+    (0.35, 0.65, "#64748b", "中区", "#cbd5e1"),      # 中性灰蓝
+    (0.65, 0.80, "#ea580c", "次高区", "#fdba74"),    # 橙：偏贵
+    (0.80, 1.00, "#b91c1c", "高区", "#fca5a5"),      # 红：贵
 )
 
 
@@ -889,7 +894,7 @@ def _svg_overlay(d: ReportData, m: str, width: int = 1120, height: int = 330) ->
     for lo, hi, color, label, label_color in _ZONE_COLORS:
         y_hi, y_lo = y_pct(hi), y_pct(lo)
         bands += (f'<rect x="{x0:.1f}" y="{y_hi:.1f}" width="{x1 - x0:.1f}" '
-                  f'height="{abs(y_lo - y_hi):.1f}" fill="{color}" opacity="0.13"/>')
+                  f'height="{abs(y_lo - y_hi):.1f}" fill="{color}" opacity="0.22"/>')
         guides += (f'<line x1="{x0:.1f}" y1="{y_lo:.1f}" x2="{x1:.1f}" y2="{y_lo:.1f}" '
                    f'stroke="{color}" stroke-width="1" opacity="0.55" '
                    f'stroke-dasharray="4 4"/>'
@@ -1165,7 +1170,7 @@ def render_buy_window(d: ReportData) -> str:
         hits = d.buy_window_hits.get(m, 0)
         head = ind_table_head("季度")
         rows = "".join(
-            _ind_row(f"{n}季", d.window_blocks[(m, n)])
+            _ind_row(f"{n}季", d.window_blocks[(m, n)], compact_n=True)
             for n in range(1, 13) if (m, n) in d.window_blocks)
         if not rows:
             parts.append(f'<h3>{_t}</h3>' + _missing(
@@ -1189,17 +1194,13 @@ def render_buy_window(d: ReportData) -> str:
             f'买入区间 [{lo * 100:.1f}%, {hi * 100:.1f}%]</div>'
             f'{_range_div}'
             f'<div class="sub" style="margin-bottom:8px">'
-            f'历史上分位落入该区间的交易日共 <b>{hits}</b> 个'
-            f'（名义样本，去重叠后的有效独立样本见下表）</div>'
+            f'落窗交易日 <b>{hits}</b> 个；去重叠后的有效样本见下表。</div>'
             f'<div class="scroll"><table>{head}{rows}</table></div>')
 
     note = ('<div class="sub" style="margin-top:12px">'
-            '收益率为<b>该持有期累计值，非年化</b>；'
-            '盈亏比取<b>总和口径</b>（Σ盈利/|Σ亏损|），详见第 3 章脚注。'
-            '区间是<b>分位上的 ±1 个百分点</b>（20% → [19%, 21%]），'
-            '<b>不是估值数值的 ±1%</b>（§3.12 / Q31）。'
-            '样本不足时照实披露，<b>不改等频分箱、不做邻域扩展</b>——'
-            '那样统计的已不是「20% 附近」。</div>')
+            '收益率为持有期累计值（非年化）；盈亏比取总和口径（Σ盈利/|Σ亏损|）。'
+            '买入区间是<b>分位 ±1 个百分点</b>（20% → [19%, 21%]），不是估值 ±1%。'
+            '样本不足时在「标注」列标出，不做分箱或邻域扩展。</div>')
     return "".join(parts) + note
 
 
@@ -1670,8 +1671,7 @@ def build_html(d: ReportData) -> str:
                          + "<h3>4.3 财务指标分位与季度环比</h3>"
                          + render_fundamentals(d)))
     if d.bt_html:
-        body.append(_section("五", "估值分位纪律回测（PE / PB / PS / DYR 四套并列）",
-                             "<h3>5.1 四套估值分位纪律并列</h3>" + d.bt_html))
+        body.append(_section("五", "估值分位策略交易回测", d.bt_html))
 
     extra_notes = ""
     if d.notes:
