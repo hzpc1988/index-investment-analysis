@@ -1148,3 +1148,99 @@ def test_chapter5_headings_and_no_dyr():
     assert "5.1 回测规则" in src
     assert '5.{k} {_esc(m)}-TTM 回测' in src
     assert "DYR" not in src.split("def write_csv")[0]
+
+
+# ---------------------------------------------------------------- 31. v106：功能二
+
+import datetime
+import math
+
+def test_criteria_quarter_stats_and_best_pair():
+    """条件 4/5：按 N 汇总胜率/盈亏比，找连续 2 季。"""
+    from stats import criteria
+    from stats.stats_hold import Trade
+
+    def tr(q, ret):
+        return Trade(signal_date=datetime.date(2020, 1, 1),
+                     buy_date=datetime.date(2020, 1, 2),
+                     exit_date=datetime.date(2020, 4, 1),
+                     quarters=q, ret_price=math.log1p(ret),
+                     buy_cp=1.0, exit_cp=1.0 + ret)
+
+    trades = []
+    for q in (1, 2):
+        # 3 胜 1 负：胜率 75%，胜均 20%、败均 5% → 盈亏比 4
+        trades += [tr(q, 0.10), tr(q, 0.20), tr(q, 0.30), tr(q, -0.05)]
+    qs = criteria._quarter_stats(trades)
+    assert qs[1].n == 4 and abs(qs[1].win_rate - 0.75) < 1e-9
+    assert abs(qs[1].plr - 4.0) < 1e-9
+    assert criteria._best_pair(qs, 12) == (1, 2)
+
+    # 第 2 季不达标 → 无连续
+    qs2 = criteria._quarter_stats([tr(1, 0.1), tr(1, 0.1), tr(1, -0.1)])
+    assert criteria._best_pair(qs2, 12) is None
+
+
+def test_criteria_current_window_is_percentile_points():
+    from stats import criteria
+
+    assert criteria.current_window(0.20) == pytest.approx((0.19, 0.21))
+    assert criteria.current_window(0.0) == pytest.approx((0.0, 0.01))
+    assert criteria.current_window(0.99) == pytest.approx((0.98, 1.0))
+
+
+def test_screen_decides_etf_without_network():
+    """条件 2：最大 ETF >2 亿通过；规模缺失不否决；全部≤2 亿才否决。"""
+    import screen
+
+    pass_case = [{"code": "1", "size": 2.16}, {"code": "2", "size": 1.18}]
+    r = screen._decide_etf(pass_case)
+    assert r["status"] == "pass" and r["etf"]["code"] == "1"
+
+    unknown = [{"code": "1", "size": 2.16}, {"code": "2", "size": None}]
+    # 已知已经 >2 亿，仍可通过（未知不会推翻已知规模）
+    assert screen._decide_etf(unknown)["status"] == "pass"
+
+    only_unknown = [{"code": "1", "size": None}]
+    assert screen._decide_etf(only_unknown)["status"] == "size_unknown"
+
+    small = [{"code": "1", "size": 1.99}, {"code": "2", "size": 0.2}]
+    assert screen._decide_etf(small)["status"] == "reject"
+    assert screen._decide_etf(small)["reason"] == "size_below_2yi"
+
+    stale = [{"code": "1", "size": None, "_stale": True}]
+    assert screen._decide_etf(stale)["reason"] == "etf_delisted"
+
+
+def test_screen_trigger_parser_and_outputs():
+    import tempfile
+    import screen
+
+    args = screen._parse_args(["选指数", "--codes", "931021", "--limit", "1"])
+    assert args.codes == "931021" and args.limit == 1
+
+    rows = [
+        screen.Row(area="cn", code="931021", name="家电龙头", status="selected",
+                   current_pcts={"PE": 0.22, "PB": 0.004, "PS": 0.29},
+                   low_metrics=["PB"], c4_metrics=["PB"], c5_metrics=["PE", "PB", "PS"],
+                   etf={"code": "159025", "name": "家电ETF", "size": 2.16, "date": "2026-09-07"}),
+        screen.Row(area="cn", code="000300", name="沪深300", status="rejected",
+                   fail_reason="c3_not_low", note="三指标均不在低区"),
+        screen.Row(area="cn", code="000001", name="上证指数", status="unjudged",
+                   fail_reason="日频取数失败"),
+        screen.Row(area="cn", code="000905", name="中证500", status="size_unknown",
+                   fail_reason="size_unknown", note="规模未取到"),
+    ]
+    d = BASE / ".test_screen_out"
+    counts = screen.write_outputs(rows, d)
+    assert counts == {"total": 4, "selected": 1, "rejected": 1,
+                      "unjudged": 1, "size_unknown": 1, "judged": 2}
+    for name in ("report.md", "report.html", "selected.csv", "rejected.csv",
+                 "unjudged.csv", "size_unknown.csv", "results.json"):
+        assert (d / name).is_file(), name
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def test_analyze_has_screen_trigger_route():
+    src = (BASE / "analyze.py").read_text(encoding="utf-8")
+    assert "_SCREEN_TRIGGERS" in src and "import screen" in src
