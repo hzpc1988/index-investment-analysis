@@ -22,7 +22,9 @@ import json
 import math
 import pathlib
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, asdict
 from typing import Any
 
@@ -102,6 +104,22 @@ def _pcts(daily: list) -> tuple[dict[str, list[float | None]], dict[str, list[bo
 
 
 # ---------------------------------------------------------------- ETF
+def _is_listed_etf(row: dict[str, Any]) -> bool:
+    """真的 ETF：在沪深交易所交易，且名称/类型是 ETF，不是 LOF/联接。
+
+    ⚠️ 实测纠正：`exchange` 单独不够——LOF 也在 sh/sz 交易
+    （如 160625「鹏华中证800证券保险指数型证券投资基金（LOF）」`exchange=sz`），
+    只看 exchange 会把 LOF 错当 ETF。
+    """
+    ex = str(row.get("exchange") or "").lower()
+    if ex not in PARAMS["etf_exchanges"]:
+        return False
+    name = str(row.get("name") or row.get("shortName") or "")
+    if "联接" in name or "LOF" in name.upper():
+        return False
+    return ("ETF" in name.upper()) or ("交易型开放式" in name)
+
+
 def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> dict[str, Any]:
     """条件 2：返回 {status: pass/reject/size_unknown, reason, etf, etfs, note}。"""
     r = _retry(lambda: ds.fetch_tracking_funds(info.code, area=info.area))
@@ -117,7 +135,7 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
     if not rows:
         return {"status": "reject", "reason": "no_etf_listed",
                 "etf": None, "etfs": [], "note": "接口明确返回空"}
-    etfs = [x for x in rows if str(x.get("exchange") or "").lower() in PARAMS["etf_exchanges"]]
+    etfs = [x for x in rows if _is_listed_etf(x)]
     if not etfs:
         return {"status": "reject", "reason": "no_etf_listed",
                 "etf": None, "etfs": [], "note": "基金列表全部为场外（jj）"}
@@ -208,11 +226,43 @@ class Row:
         return asdict(self)
 
 
+def _fetch_start(info: index_universe.IndexInfo) -> dt.date:
+    """从指数上市日开始取数，避免为“上市前”白建 10 年分片。
+
+    上市日缺失/异常时退回 2000-01-01（宁可多取，不误删历史）。
+    数据层按 ≤10 年切片；2022 年上市的指数从 2000 取要 3 片，从上市日取只要 1 片。
+    """
+    raw = str(getattr(info, "launch_date", "") or "")[:10]
+    try:
+        d = dt.date.fromisoformat(raw)
+    except ValueError:
+        return dt.date(2000, 1, 1)
+    return max(d, dt.date(2000, 1, 1))
+
+
+def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
+    """取本机缓存的最后日期；近 7 天则作为 end，避免周末/节假日的空增量请求。"""
+    try:
+        cached = data_source._read_cache("fundamental", info.area, info.code,
+                                         ttl=float("inf"))
+        rows = (cached or {}).get("data") or []
+        dates = [r.get("date", "")[:10] for r in rows
+                 if isinstance(r, dict) and r.get("date")]
+        if dates:
+            d = dt.date.fromisoformat(max(dates))
+            if (dt.date.today() - d).days <= 7:
+                return d
+    except Exception:  # noqa: BLE001 - 缓存不可读就按今天取
+        pass
+    return None
+
+
 def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Row:
     row = Row(area=info.area, code=info.code, name=info.name)
+    end = _cached_end(info) or dt.date.today()
     try:
         r = _retry(lambda: ds.fetch_fundamental(
-            info.code, dt.date(2000, 1, 1), dt.date.today(), area=info.area))
+            info.code, _fetch_start(info), end, area=info.area))
     except Exception as e:  # noqa: BLE001
         row.status, row.fail_reason = "unjudged", f"日频取数失败：{type(e).__name__}: {e}"
         return row
@@ -468,6 +518,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--limit", type=int, default=0, help="只跑前 N 只（调试用）")
     p.add_argument("--resume", action="store_true", help="复用同参数缓存")
     p.add_argument("--out", default="", help="输出目录；默认 reports_screen/<YYYYMMDD>")
+    p.add_argument("--workers", type=int, default=1,
+                   help="并发取数线程数（默认 1；全量建议 8，仍受 36次/2秒 全局限流）")
     p.add_argument("--explain", action="store_true", help="打印每只的判定细节")
     return p.parse_args(argv)
 
@@ -493,25 +545,60 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = pathlib.Path(args.out or f"reports_screen/{dt.date.today():%Y%m%d}")
     rows: list[Row] = []
     t0 = time.time()
-    for i, info in enumerate(items, 1):
+
+    def _one(info, ds_local):
         cached = _read_cache(info) if args.resume else None
         if cached:
-            row = Row(**cached)
-            print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  cached {row.status}")
-        else:
-            row = screen_one(info, ds)
-            try:
-                _write_cache(info, row)
-            except Exception:  # noqa: BLE001
-                pass
-            print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  {row.status}"
+            return Row(**cached), True
+        row = screen_one(info, ds_local)
+        try:
+            _write_cache(info, row)
+        except Exception:  # noqa: BLE001
+            pass
+        return row, False
+
+    if args.workers <= 1:
+        for i, info in enumerate(items, 1):
+            row, cached = _one(info, ds)
+            print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  "
+                  f"{'cached ' if cached else ''}{row.status}"
                   f"{(' / ' + row.fail_reason) if row.fail_reason else ''}", flush=True)
-        if args.explain:
-            print("   ", json.dumps({"current_pcts": row.current_pcts,
-                                     "low": row.low_metrics, "c4": row.c4_metrics,
-                                     "c5": row.c5_metrics, "etf": row.etf},
-                                    ensure_ascii=False)[:1000])
-        rows.append(row)
+            if args.explain:
+                print("   ", json.dumps({"current_pcts": row.current_pcts,
+                                         "low": row.low_metrics, "c4": row.c4_metrics,
+                                         "c5": row.c5_metrics, "etf": row.etf},
+                                        ensure_ascii=False)[:1000])
+            rows.append(row)
+    else:
+        # 每个线程一个 DataSource（限流令牌桶全进程共享），按输入顺序保存结果
+        _tls = threading.local()
+
+        def _thread_ds():
+            if not hasattr(_tls, "ds"):
+                _tls.ds = data_source.DataSource(use_cache=True, allow_degraded=True)
+            return _tls.ds
+
+        def _task(info):
+            return _one(info, _thread_ds())
+
+        with ThreadPoolExecutor(max_workers=args.workers) as ex:
+            futs = [ex.submit(_task, info) for info in items]
+            for i, (info, fut) in enumerate(zip(items, futs), 1):
+                try:
+                    row, cached = fut.result()
+                except Exception as e:  # noqa: BLE001
+                    row = Row(area=info.area, code=info.code, name=info.name,
+                              status="unjudged", fail_reason=f"{type(e).__name__}: {e}")
+                    cached = False
+                print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  "
+                      f"{'cached ' if cached else ''}{row.status}"
+                      f"{(' / ' + row.fail_reason) if row.fail_reason else ''}", flush=True)
+                if args.explain:
+                    print("   ", json.dumps({"current_pcts": row.current_pcts,
+                                             "low": row.low_metrics, "c4": row.c4_metrics,
+                                             "c5": row.c5_metrics, "etf": row.etf},
+                                            ensure_ascii=False)[:1000])
+                rows.append(row)
     counts = write_outputs(rows, out_dir)
     print(f"\n完成：{counts['total']} 只，判定 {counts['judged']}，未判定 {counts['unjudged']}，"
           f"规模未核实 {counts['size_unknown']}；用时 {time.time() - t0:.0f}s")
