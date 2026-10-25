@@ -1137,7 +1137,8 @@ def test_strategy_action_low_buy_high_sell():
     assert B.strategy_action(20.0) == "买入"
     assert B.strategy_action(20.01) == "持有"
     assert B.strategy_action(65.0) == "持有"
-    assert B.strategy_action(65.01) == "卖出"
+    assert B.strategy_action(80.0) == "持有"
+    assert B.strategy_action(80.01) == "卖出"
     assert B.strategy_action(100.0) == "卖出"
 
 
