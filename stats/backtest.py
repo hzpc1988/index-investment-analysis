@@ -162,6 +162,27 @@ def _validate_bounds(bounds: Sequence[float]) -> tuple[float, float, float, floa
     return b[0], b[1], b[2], b[3]
 
 
+#: v102 §5：低区买入 / >65 卖出 / 其余持有（PE/PB/PS 三套口径）
+BUY_MAX = 20.0
+SELL_MIN = 65.0
+
+
+def strategy_action(pct: float, *, buy_max: float = BUY_MAX,
+                    sell_min: float = SELL_MIN) -> str:
+    """分位策略动作（§5.1）。
+
+    · 分位 ≤ buy_max：买入
+    · 分位 > sell_min：卖出
+    · 其余：持有
+    端点归左：20% 仍买入；65% 仍持有，严格 >65 才卖。
+    """
+    if pct <= buy_max:
+        return "买入"
+    if pct > sell_min:
+        return "卖出"
+    return "持有"
+
+
 def zone_action(pct: float, bounds: Sequence[float]) -> str:
     """按分位给动作。端点归左档（与 `percentile.zone_index` 一致）。"""
     l1, l2, l3, l4 = bounds
@@ -213,7 +234,9 @@ def _xirr(flows: list[tuple[dt.date, float]], guess: float = 0.1) -> float | Non
 
 
 def run(days: list[dict], metric: str = "PE", *,
-        bounds: Sequence[float] = DEFAULT_BOUNDS) -> MetricResult:
+        bounds: Sequence[float] = DEFAULT_BOUNDS,
+        buy_max: float | None = None,
+        sell_min: float | None = None) -> MetricResult:
     """跑一个口径的回测。
 
     `days` 是**已按日期升序**的日频记录，每条至少含 `date`（`YYYY-MM-DD…`）
@@ -281,7 +304,10 @@ def run(days: list[dict], metric: str = "PE", *,
         if (i + 1 >= MIN_DAYS and ready and pct is not None and p50 is not None and raw):
             # 逆向指标（DYR）的分位已取负算好；P50 与当日值也要在**同一量纲**上比
             v_now = (-raw) if invert else raw
-            act = zone_action(pct, b)
+            if buy_max is not None and sell_min is not None:
+                act = strategy_action(pct, buy_max=buy_max, sell_min=sell_min)
+            else:
+                act = zone_action(pct, b)
             if act == "买入":
                 d_sh = p50 / v_now
                 amount = d_sh * price
