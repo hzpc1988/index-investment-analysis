@@ -81,32 +81,16 @@ def percentile_inc(series: Sequence[float], i: int) -> Optional[float]:
 
 
 def expanding_percentiles(values: Iterable[float]) -> List[Optional[float]]:
-    """全序列的扩张分位（有序插入 + bisect，语义与逐点 avg_rank 一致）。
+    """全序列的扩张分位。
 
-    旧实现每个点重扫前缀，O(n²)；全市场筛选要跑 557×3 条序列，这是主要 CPU。
-    这里维护已排序列表，插入用 insort_left（C 层移动），并列秩用
-    bisect_left/right 求出，复杂度仍是 O(n²) 移动但常数小得多。
+    复杂度 O(n²)。实测沪深300 单序列（4797 点）约 0.22s，557 指数 × 3 指标
+    在分钟量级，P0/P1 阶段可接受。
     """
-    from bisect import bisect_left, bisect_right, insort_left
-
     s = [float(v) for v in values]
     for k, v in enumerate(s):
         if v != v:
             raise ValueError(f"序列第 {k} 个值是 NaN；分位不接受缺失值，请在数据层处理")
-    out: List[Optional[float]] = []
-    ordered: list[float] = []
-    for i, x in enumerate(s):
-        insort_left(ordered, x)
-        n = i + 1
-        if n < WINDOW:
-            out.append(None)
-            continue
-        lo = bisect_left(ordered, x)
-        hi = bisect_right(ordered, x)
-        # 并列秩 less+1 … less+equal 的平均 = (lo+1 + hi)/2（1 起）
-        rank = (lo + 1 + hi) / 2.0
-        out.append((rank - 1.0) / (n - 1.0))
-    return out
+    return [percentile_inc(s, i) for i in range(len(s))]
 
 
 # ---------------------------------------------------------------- 五档分区
