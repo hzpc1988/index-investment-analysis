@@ -45,10 +45,6 @@ import run as _run
 #: 对外暴露的版本标记（由 VERSION 文件决定，非硬编码）
 VERSION = _run._read_version()
 
-#: 功能二批量筛选触发词（§1.3）；命中后不走单指数报告
-_SCREEN_TRIGGERS = {"选指数", "选指", "选基金", "选基", "选ETF",
-                    "筛选指数", "筛选基金", "筛选ETF"}
-
 #: 交互式选菜单最多列几条。超过这个数，菜单本身就成了负担，
 #: 不如直接告诉用户「换更精确的名字」。
 MAX_CHOICES = 12
@@ -144,14 +140,6 @@ def main() -> int:
     """
     argv = sys.argv[1:]
     _maybe_auto_update(argv)
-    # 功能二：触发词直接进批量筛选入口，不把「选指数」当指数名去解析
-    if argv and argv[0] in _SCREEN_TRIGGERS:
-        try:
-            import screen
-            return screen.main(argv[1:])
-        except Exception as e:  # noqa: BLE001
-            print(f"❌ 功能二筛选失败：{type(e).__name__}: {e}", file=sys.stderr)
-            return 1
     # 只处理「第一个非选项参数」——选项（--from 等）原样透传
     target = next((a for a in argv if not a.startswith("-")), None)
     if target:
