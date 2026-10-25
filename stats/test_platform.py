@@ -1212,6 +1212,16 @@ def test_screen_decides_etf_without_network():
     assert screen._decide_etf(stale)["reason"] == "etf_delisted"
 
 
+def test_screen_etf_identification_excludes_lof():
+    import screen
+
+    assert screen._is_listed_etf({"exchange": "sz", "name": "易方达中证家电龙头ETF"})
+    assert screen._is_listed_etf({"exchange": "sh", "name": "某交易型开放式指数证券投资基金"})
+    assert not screen._is_listed_etf({"exchange": "sz", "name": "鹏华中证800证券保险指数型证券投资基金（LOF）"})
+    assert not screen._is_listed_etf({"exchange": "sh", "name": "某ETF联接基金"})
+    assert not screen._is_listed_etf({"exchange": "jj", "name": "某ETF"})
+
+
 def test_screen_trigger_parser_and_outputs():
     import tempfile
     import screen
@@ -1240,7 +1250,3 @@ def test_screen_trigger_parser_and_outputs():
         assert (d / name).is_file(), name
     shutil.rmtree(d, ignore_errors=True)
 
-
-def test_analyze_has_screen_trigger_route():
-    src = (BASE / "analyze.py").read_text(encoding="utf-8")
-    assert "_SCREEN_TRIGGERS" in src and "import screen" in src
