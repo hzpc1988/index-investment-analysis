@@ -110,7 +110,7 @@ def test_backtest_verdict_uses_annualized_units():
     assert rb.annualized_return(None, 252) is None
     assert rb.annualized_return(-2.0, 252) is None       # 非法累计亏损
     src = (BASE / "report_backtest.py").read_text(encoding="utf-8")
-    assert "annualized_return(r.bh_return" in src, "结论比较必须走年化换算"
+    assert 'annualized_return(rows[m]["bh_return"]' in src, "结论比较必须走年化换算"
     # 只查「真代码行」：注释里会引用旧写法作反面教材，不能把注释当违规。
     code = [ln for ln in src.splitlines() if not ln.lstrip().startswith("#")]
     assert not any("r.xirr > r.bh_return" in ln for ln in code), "旧的一年化/累计直接比较又回来了"
@@ -1125,3 +1125,25 @@ def test_zone_banner_shows_rule_but_no_entry_day():
     assert "已进入" not in h
     assert "第 109" not in h and "第 111" not in h
     assert "当前" not in h
+
+
+# ---------------------------------------------------------------- 30. v102：策略交易规则
+
+def test_strategy_action_low_buy_high_sell():
+    """§5.1：≤20 买入；>65 卖出；其余持有（端点归左）。"""
+    from stats import backtest as B
+
+    assert B.strategy_action(0.0) == "买入"
+    assert B.strategy_action(20.0) == "买入"
+    assert B.strategy_action(20.01) == "持有"
+    assert B.strategy_action(65.0) == "持有"
+    assert B.strategy_action(65.01) == "卖出"
+    assert B.strategy_action(100.0) == "卖出"
+
+
+def test_chapter5_headings_and_no_dyr():
+    """第五章必须是 5.1 规则 + 5.2/5.3/5.4 三套，且不再出现 DYR。"""
+    src = (BASE / "report_backtest.py").read_text(encoding="utf-8")
+    assert "5.1 回测规则" in src
+    assert '5.{k} {_esc(m)}-TTM 回测' in src
+    assert "DYR" not in src.split("def write_csv")[0]
