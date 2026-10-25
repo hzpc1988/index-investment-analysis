@@ -630,7 +630,7 @@ def run(
             bt_rows.append(row)
         with _guard(degraded, f"回测（{m}）"):
             r = bt_mod.run(bt_rows, metric=m, bounds=bt_bounds,
-                           buy_max=20.0, sell_min=65.0)
+                           buy_max=20.0, sell_min=80.0)
             if r.rows:
                 bt_results[m] = r
                 s = bt_mod.summarize(r)
