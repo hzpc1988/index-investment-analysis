@@ -46,6 +46,7 @@ index-investment-analysis/
 │
 ├── analyze.py               # 分析入口（薄包装 + 多义列候选）
 ├── run.py                   # 编排层：指数名 → 全报告
+├── screen.py                # 功能二：557 只批量筛选（四张清单/HTML）
 ├── config.py                # ① 配置：token / 限流 / 区域路由 / 输出编码
 ├── contracts.py             # ② 契约：schema 校验 + 只暴露 reportDate + 降级
 ├── data_source.py           # ③ 数据：令牌桶 + 10 年分片 + 429 退避 + 401 降级
@@ -57,7 +58,8 @@ index-investment-analysis/
 │   ├── attribution.py       #   归因（P 用 cp）+ 除数项单列 + 残差自检
 │   ├── correlation.py       #   四频率相关性 + Newey-West
 │   ├── fundamentals.py      #   财务分位（季频）+ 环比
-│   └── backtest.py          #   纪律回测引擎（只产事实）
+│   ├── backtest.py          #   纪律回测引擎（只产事实）
+│   └── criteria.py          #   功能二条件 4/5（低区样本/窄窗/连续 2 季）
 ├── report.py / report_backtest.py   # ⑤ 报告层（单文件 HTML）
 ├── index_universe.py        # 指数清单（557 条）+ 五级解析
 ├── remote_sync.py           # v78：不依赖 git 的「下载/发布最新程序」通道
