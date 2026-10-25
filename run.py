@@ -617,7 +617,7 @@ def run(
     # `stats/backtest.py` 吃的是「字段名即计算用名」的 dict——
     # 直接复用 `contracts.DailyPoint`，不再另建一层映射表：
     # 两张表迟早对不上，而对不上的时候没人会收到通知。
-    for m in ("PE", "PB", "PS", "DYR"):
+    for m in ("PE", "PB", "PS"):
         bt_rows: list[dict[str, Any]] = []
         for i, p in enumerate(daily):
             if not p.cp:
@@ -629,7 +629,8 @@ def run(
                 row["zone_ready"] = bool(zone_masks[m][i])
             bt_rows.append(row)
         with _guard(degraded, f"回测（{m}）"):
-            r = bt_mod.run(bt_rows, metric=m, bounds=bt_bounds)
+            r = bt_mod.run(bt_rows, metric=m, bounds=bt_bounds,
+                           buy_max=20.0, sell_min=65.0)
             if r.rows:
                 bt_results[m] = r
                 s = bt_mod.summarize(r)
