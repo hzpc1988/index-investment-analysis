@@ -74,6 +74,33 @@ def _gate_info(seq: list[float | None]) -> dict[str, Any]:
     return percentile.zone_gate_status(seq)
 
 
+def _expanding_pcts(values: list[float]) -> list[float | None]:
+    """功能二专用快速扩张分位：有序插入 + bisect，语义与功能一逐点 avg_rank 一致。
+
+    功能二每只要算 3 条长序列，逐点重扫是主要 CPU；此函数只在本文件使用，
+    不修改功能一共用的 stats/percentile.py（功能一零改动）。
+    """
+    from bisect import bisect_left, bisect_right, insort_left
+
+    s = [float(v) for v in values]
+    for k, v in enumerate(s):
+        if v != v:
+            raise ValueError(f"序列第 {k} 个值是 NaN")
+    out: list[float | None] = []
+    ordered: list[float] = []
+    for i, x in enumerate(s):
+        insort_left(ordered, x)
+        n = i + 1
+        if n < percentile.WINDOW:
+            out.append(None)
+            continue
+        lo = bisect_left(ordered, x)
+        hi = bisect_right(ordered, x)
+        rank = (lo + 1 + hi) / 2.0
+        out.append((rank - 1.0) / (n - 1.0))
+    return out
+
+
 def _pcts(daily: list) -> tuple[dict[str, list[float | None]], dict[str, list[bool]], dict[str, float | None]]:
     pcts: dict[str, list[float | None]] = {}
     masks: dict[str, list[bool]] = {}
@@ -96,7 +123,7 @@ def _pcts(daily: list) -> tuple[dict[str, list[float | None]], dict[str, list[bo
             masks[label] = [False] * len(daily)
             current[label] = None
             continue
-        seq = percentile.expanding_percentiles([float(v) for v in filled])
+        seq = _expanding_pcts([float(v) for v in filled])
         pcts[label] = seq
         masks[label] = percentile.zone_gate_mask(seq)
         current[label] = next((v for v in reversed(seq) if v is not None), None)
