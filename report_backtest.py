@@ -302,7 +302,7 @@ def render_backtest(results: dict[str, bt.MetricResult],
         '<li><b>持有</b>：次低区、中区、次高区不动；不追涨、不补仓。</li>'
         '<li><b>暖机</b>：前 100 个交易日只积累历史；未进入估值分区的交易日不产生信号。</li>'
         '</ul>'
-        '<div class="sub">P50 = 该估值指标自数据起点至当日的<b>滚动中位数</b>（只用已知数据）；'
+        '<div class="sub">P50 = 该估值指标自数据起点至当日的<b>扩张中位数</b>（只用已知数据）；'
         '分位为扩张窗口分位（≤20% 为低区，&gt;80% 为高区）。</div>'
         '<div class="errtext" style="margin-top:6px"><b>口径差（必读）</b>：'
         'T 日收盘成交（账户模拟），与持有期统计的 T+1 口径不同；'
