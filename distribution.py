@@ -12,7 +12,7 @@
 
 口径：
   - 全市场所有指数；每只指数等权；
-  - 日期轴 = 所有指数实际交易日的并集；不补自然日、不前向填充日期；
+  - 日期轴 = 上证指数 000001 的交易日；不补自然日、不补非交易日；
   - 单指数只在“有该指标分位 + 满 100 个交易日 + 已进入估值分区”时计入；
   - PE/PB/PS 三套独立分母；
   - 五分区与功能一一致：[0,20] 低估，(20,35] 次低，(35,65] 中，
@@ -34,6 +34,7 @@ from collections import defaultdict
 from typing import Any
 
 import config
+import contracts
 import data_source
 import index_universe
 from stats import percentile
@@ -72,20 +73,15 @@ def _fetch_start(info: index_universe.IndexInfo) -> dt.date:
 
 
 def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
-    try:
-        cached = data_source._read_cache("fundamental", info.area, info.code,
-                                         ttl=float("inf"))
-        rows = (cached or {}).get("data") or []
-        dates = [r.get("date", "")[:10] for r in rows
-                 if isinstance(r, dict) and r.get("date")]
-        if dates:
-            d = dt.date.fromisoformat(max(dates))
-            if (dt.date.today() - d).days <= 7:
-                return d
-    except Exception:  # noqa: BLE001
-        pass
-    return None
+    """数据请求终点：最近工作日。
 
+    不再把「7 天内缓存」直接当今天——那会让新交易日最多 7 天不刷新。
+    周末回退到周五；A 股节假日由 data_source 的空增量自然处理。
+    """
+    d = dt.date.today()
+    while d.weekday() >= 5:
+        d -= dt.timedelta(days=1)
+    return d
 
 def _expanding_pcts(values: list[float]) -> list[float | None]:
     """快速扩张分位；语义与功能一逐点 avg_rank 一致，不改功能一文件。"""
@@ -117,16 +113,19 @@ def _pcts(daily: list) -> tuple[dict[str, list[float | None]], dict[str, list[bo
             pcts[label] = [None] * len(daily)
             masks[label] = [False] * len(daily)
             continue
+        first = next((v for v in vals if v is not None), None)
+        if first is None:
+            pcts[label] = [None] * len(daily)
+            masks[label] = [False] * len(daily)
+            continue
+        # 与功能一 run._forward_fill 一致：前导缺失用第一个有效值回填，
+        # 后续缺失用上一个有效值；不再因开头缺失整条指标作废。
         filled: list[float | None] = []
-        last = None
+        last = first
         for v in vals:
             if v is not None:
                 last = v
             filled.append(last)
-        if any(v is None for v in filled):
-            pcts[label] = [None] * len(daily)
-            masks[label] = [False] * len(daily)
-            continue
         seq = _expanding_pcts([float(v) for v in filled])
         pcts[label] = seq
         masks[label] = percentile.zone_gate_mask(seq)
@@ -151,9 +150,20 @@ def load_one(info: index_universe.IndexInfo,
     # 必须绕过缓存补真实早期数据。只影响功能三，不写回缓存，不改功能一/二行为。
     if raw_ds is not None and launch is not None and launch < dt.date(2000, 1, 1):
         try:
+            cached = data_source._read_cache("raw_fundamental", info.area,
+                                             info.code, ttl=float("inf"))
+            rows = (cached or {}).get("data") or []
+            if rows:
+                daily = contracts.normalize_daily(rows, code=info.code)
+                dates = [p.date for p in daily]
+                pcts, masks = _pcts(daily)
+                return dates, pcts, masks
             raw_end = _cached_end(info) or dt.date.today()
             r = raw_ds.fetch_fundamental(info.code, launch, raw_end, area=info.area)
             if r.ok and r.daily:
+                data_source._write_cache("raw_fundamental", info.area, info.code,
+                                         {"saved": dt.datetime.now().isoformat(),
+                                          "data": r.data})
                 dates = [p.date for p in r.daily]
                 pcts, masks = _pcts(r.daily)
                 return dates, pcts, masks
@@ -206,14 +216,46 @@ def build_rows(counts: dict[dt.date, list[int]],
     return rows
 
 
+def trim_incomplete_tail(rows: list[dict[str, Any]], *, lookback: int = 5,
+                         threshold: float = 0.95) -> tuple[list[dict[str, Any]],
+                                                            list[str]]:
+    """去掉尾部“只有少数指数更新”的未完成交易日。
+
+    数据源在当天收盘后逐只更新；最新日分母若明显低于前几日，不是市场变化，
+    而是数据未齐。只裁尾部，不影响历史真实缺口。
+    """
+    removed: list[str] = []
+    while len(rows) > lookback + 1:
+        prev = [r["计入指数数"] for r in rows[-lookback - 1:-1]]
+        if prev and rows[-1]["计入指数数"] < max(prev) * threshold:
+            removed.append(rows[-1]["日期"])
+            rows = rows[:-1]
+        else:
+            break
+    return rows, removed
+
+
 def _pct(v: float) -> str:
     return f"{v * 100:.2f}%"
 
 
+def _pct_row(values: list[float]) -> list[str]:
+    """把五分区占比四舍五入到两位小数，并保证显示值严格加总 100.00%。"""
+    bps = [v * 10000 for v in values]
+    rounded = [int(round(x)) for x in bps]
+    diff = 10000 - sum(rounded)
+    if diff:
+        # 最大余数法：差几 bp 就补/扣在余数最大的那一项
+        order = sorted(range(5), key=lambda i: (bps[i] - int(bps[i])), reverse=diff > 0)
+        for i in order[:abs(diff)]:
+            rounded[i] += 1 if diff > 0 else -1
+    return [f"{x / 100:.2f}%" for x in rounded]
+
+
 def _fmt_row(r: dict[str, Any]) -> dict[str, Any]:
     out = {"日期": r["日期"], "计入指数数": r["计入指数数"]}
-    for z in ZONES:
-        out[f"{z}占比"] = _pct(r[z])
+    for z, pct in zip(ZONES, _pct_row([r[z] for z in ZONES])):
+        out[f"{z}占比"] = pct
     return out
 
 
@@ -510,7 +552,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
   <div class="panel-head">
     <div><div class="eyebrow">VALUATION DISTRIBUTION · {label}-TTM</div>
       <h2>{label}-TTM 五分区占比</h2>
-      <div class="desc">每日 100% 堆叠；下方灰柱是当日分母（已进入估值分区且有该指标分位的指数数）。</div>
+      <div class="desc">每日 100% 堆叠；下方灰柱是当日分母（已进入估值分区且有该指标分位的指数数）。最新分母 {l["计入指数数"]} / 全市场 {meta["total"]}（差额=未进入分区或当日无有效分位）。</div>
     </div>
     <div class="pill">最新有效日 {l["日期"]}</div>
   </div>
@@ -551,6 +593,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
       <h1>全指数估值分布</h1>
       <p>{meta["total"]} 只指数 · 每只等权 · PE/PB/PS 三套独立口径 · 从 {meta.get("start","—")} 到 {meta.get("end","—")}。
       每个交易日看全市场指数落在五个估值分区的比例；五区相加 = 100%。</p>
+    {('<p class="sub">已剔除尾部未完全更新的日期：' + '、'.join(meta["partial_dates"]) + '</p>') if meta.get("partial_dates") else ''}
     </div>
     <div class="stamp">数据截至 {meta.get("end","—")}<br>当前重点：{labels.get(focus,"全部")}<br>版本 {meta.get("version","—")}</div>
   </div>
@@ -577,6 +620,8 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
              f"- 重点：{labels.get(focus, '全部')}",
              f"- 指数总数 {meta['total']}；成功取数 {meta['loaded']}；取数失败 {len(meta['failures'])}",
              f"- 日期范围 {meta.get('start', '—')} 至 {meta.get('end', '—')}",
+             (f"- 已剔除尾部未完全更新日期：{'、'.join(meta['partial_dates'])}"
+              if meta.get("partial_dates") else ""),
              f"- 参数：{meta['params']}", ""]
     for label, _ in METRICS:
         rows = rows_by_metric.get(label) or []
@@ -664,6 +709,10 @@ def main(argv: list[str] | None = None) -> int:
         label: build_rows(counts.get(label, {}), allowed_dates=date_axis)
         for label, _ in METRICS
     }
+    partial_dates: list[str] = []
+    for label, _ in METRICS:
+        rows_by_metric[label], removed = trim_incomplete_tail(rows_by_metric[label])
+        partial_dates.extend(removed)
     if not any(rows_by_metric.values()):
         print("❌ 没有任何有效数据，未输出报告。", file=sys.stderr)
         return 1
@@ -678,6 +727,7 @@ def main(argv: list[str] | None = None) -> int:
                    "equal_weight": True},
         "version": (BASE / "VERSION").read_text(encoding="utf-8").strip()
                    if (BASE / "VERSION").is_file() else "—",
+        "partial_dates": sorted(set(partial_dates)),
     }
     for label, _ in METRICS:
         write_csv(out_dir / f"distribution_{label}.csv", rows_by_metric[label])
