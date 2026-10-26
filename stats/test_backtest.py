@@ -652,3 +652,16 @@ def run_all(verbose: bool = True) -> tuple[int, list]:
 if __name__ == "__main__":
     p, f = run_all()
     sys.exit(0 if not f else 1)
+
+def test_entry_and_exit_execute_at_next_day_close():
+    """信号 T 日收盘，成交必须发生在下一交易日；不能同日成交。"""
+    res = bt.run(_mk(_wave(600, 10.0, 30.0)), metric="PE")
+    rows = res.rows
+    acted = [i for i, r in enumerate(rows) if r.action in ("买入", "卖出")]
+    assert acted, "构造数据没有产生买卖"
+    for i in acted:
+        assert i > 0
+        assert rows[i - 1].action in ("买入", "卖出", "买入信号", "卖出信号"), (
+            f"第 {i} 行成交前一行不是信号/执行：{rows[i - 1].action}")
+        assert rows[i].d_shares != 0 and rows[i].amount > 0
+
