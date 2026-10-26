@@ -315,6 +315,8 @@ def _request_with_retry(url: str, body: dict[str, Any]) -> dict[str, Any]:
 
 
 class DataSource:
+    """取数门面。所有对理杏仁的访问都必须经过这里。"""
+
     @staticmethod
     def _trim_rows(rows: list[dict[str, Any]], start: dt.date,
                    end: dt.date) -> list[dict[str, Any]]:
@@ -324,8 +326,6 @@ class DataSource:
             if d is not None and start <= d <= end:
                 out.append(r)
         return out
-
-    """取数门面。所有对理杏仁的访问都必须经过这里。"""
 
     def __init__(self, token: str | None = None, *, use_cache: bool = True,
                  allow_degraded: bool = True) -> None:
@@ -480,10 +480,12 @@ class DataSource:
             if cached and isinstance(cached.get("data"), list):
                 cached_rows = [r for r in cached["data"] if isinstance(r, dict)
                                and _meaningful_daily_row(r)]
-                last = max((_row_date(r) for r in cached_rows if _row_date(r)),
-                           default=None)
+                dates = [_row_date(r) for r in cached_rows if _row_date(r)]
+                last = max(dates) if dates else None
+                first = min(dates) if dates else None
+                front_gap = bool(first is not None and start < first)
                 if last is not None:
-                    if last >= end:
+                    if last >= end and not front_gap:
                         rows = self._trim_rows(cached_rows, start, end)
                         if not rows:
                             return res.fail("请求区间内无缓存数据")
@@ -496,7 +498,9 @@ class DataSource:
                         res.from_cache = True
                         res.note_through()
                         return res
-                    if last >= start:
+                    if front_gap:
+                        fetch_start = start
+                    elif last >= start:
                         fetch_start = last + dt.timedelta(days=1)
 
         chunks = split_by_years(fetch_start, end)
@@ -516,10 +520,10 @@ class DataSource:
                 continue
             except _AuthFailed as e:
                 return self._degrade("fundamental", route.area, code, res,
-                                     f"401 鉴权失败：{e}")
+                                     f"401 鉴权失败：{e}", start=start, end=end)
             except Exception as e:  # noqa: BLE001
                 return self._degrade("fundamental", route.area, code, res,
-                                     f"{type(e).__name__}：{e}")
+                                     f"{type(e).__name__}：{e}", start=start, end=end)
             got = obj.get("data") or []
             if isinstance(got, dict):
                 got = [got]
@@ -599,10 +603,11 @@ class DataSource:
                 res.chunks.append((cs.isoformat(), ce.isoformat(), 0))
                 continue
             except _AuthFailed as e:
-                return self._degrade("fs", route.area, code, res, f"401 鉴权失败：{e}")
+                return self._degrade("fs", route.area, code, res,
+                                     f"401 鉴权失败：{e}", start=start, end=end)
             except Exception as e:  # noqa: BLE001
                 return self._degrade("fs", route.area, code, res,
-                                     f"{type(e).__name__}：{e}")
+                                     f"{type(e).__name__}：{e}", start=start, end=end)
             got = obj.get("data") or []
             if isinstance(got, dict):
                 got = [got]
@@ -618,10 +623,11 @@ class DataSource:
                     route, code, start, end, use_metrics, fs_table_type)
             except _AuthFailed as e:
                 return self._degrade("fs", route.area, code, res,
-                                     f"401 鉴权失败（枚举报表类型）：{e}")
+                                     f"401 鉴权失败（枚举报表类型）：{e}", start=start, end=end)
             except Exception as e:  # noqa: BLE001
                 return self._degrade("fs", route.area, code, res,
-                                     f"枚举报表类型时网络/接口错误：{type(e).__name__}：{e}")
+                                     f"枚举报表类型时网络/接口错误：{type(e).__name__}：{e}",
+                                     start=start, end=end)
             if alt is not None:
                 rows = alt
                 res.fs_table_type = alt_type
@@ -771,7 +777,9 @@ class DataSource:
     # ---------------------------------------------------------- 降级
 
     def _degrade(self, kind: str, area: str, code: str,
-                 res: FetchResult, reason: str) -> FetchResult:
+                 res: FetchResult, reason: str, *,
+                 start: dt.date | None = None,
+                 end: dt.date | None = None) -> FetchResult:
         """§四 第②层：401/网络失败 → 读缓存，标注截止日。"""
         self.last_error = reason
         if not (self.allow_degraded and self.use_cache):
@@ -784,6 +792,16 @@ class DataSource:
             return res.fail(f"{reason}；且无缓存可降级")
 
         rows = cached["data"]
+        if kind == "fundamental":
+            rows = [r for r in rows if isinstance(r, dict)
+                    and _meaningful_daily_row(r)]
+            if start is not None and end is not None:
+                rows = self._trim_rows(rows, start, end)
+        elif start is not None and end is not None:
+            rows = [r for r in rows if isinstance(r, dict)
+                    and (_row_date(r) is None or start <= _row_date(r) <= end)]
+        if not rows:
+            return res.fail(f"{reason}；缓存区间内无有效数据")
         saved = str(cached.get("saved", ""))[:19]
         try:
             if kind == "fundamental":
