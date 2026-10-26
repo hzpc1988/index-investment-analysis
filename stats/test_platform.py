@@ -1381,3 +1381,18 @@ def test_distribution_trigger_focus():
     assert distribution._focus_of(["低估高估指数占比"]) == "both"
     assert distribution._focus_of(["全指数估值分布"]) == "all"
 
+def test_distribution_calendar_carry_forward_caps_holidays():
+    import datetime as dt
+    import distribution
+
+    d0 = dt.date(2020, 1, 1)
+    cal = [d0 + dt.timedelta(days=i) for i in range(8)]
+    counts = {}
+    distribution.add_counts(
+        counts, [d0], {"PE": [0.10], "PB": [None], "PS": [None]},
+        {"PE": [True], "PB": [False], "PS": [False]},
+        calendar=cal, max_stale=5)
+    hit = sorted(counts["PE"])
+    assert hit == cal[:6]          # 当天 + 最多沿用 5 日
+    assert cal[6] not in counts["PE"] and cal[7] not in counts["PE"]
+
