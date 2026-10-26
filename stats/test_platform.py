@@ -1169,12 +1169,17 @@ def test_criteria_quarter_stats_and_best_pair():
 
     trades = []
     for q in (1, 2):
-        # 3 胜 1 负：胜率 75%，胜均 20%、败均 5% → 盈亏比 4
-        trades += [tr(q, 0.10), tr(q, 0.20), tr(q, 0.30), tr(q, -0.05)]
+        trades += [tr(q, 0.10)] * 8 + [tr(q, -0.05)] * 5
     qs = criteria._quarter_stats(trades)
-    assert qs[1].n == 4 and abs(qs[1].win_rate - 0.75) < 1e-9
-    assert abs(qs[1].plr - 4.0) < 1e-9
+    assert qs[1].n == 13 and abs(qs[1].win_rate - 8 / 13) < 1e-9
+    assert qs[1].loss_n == 5
+    assert abs(qs[1].plr - 2.0) < 1e-9
     assert criteria._best_pair(qs, 12) == (1, 2)
+    thin = [tr(1, 0.10)] * 8 + [tr(1, -0.05)] * 4 + \
+           [tr(2, 0.10)] * 8 + [tr(2, -0.05)] * 4
+    qs_thin = criteria._quarter_stats(thin)
+    assert qs_thin[1].loss_n == 4
+    assert criteria._best_pair(qs_thin, 12) is None
 
     # 第 2 季不达标 → 无连续
     qs2 = criteria._quarter_stats([tr(1, 0.1), tr(1, 0.1), tr(1, -0.1)])
@@ -1245,7 +1250,13 @@ def test_screen_trigger_parser_and_outputs():
     rows = [
         screen.Row(area="cn", code="931021", name="家电龙头", status="selected",
                    current_pcts={"PE": 0.22, "PB": 0.004, "PS": 0.29},
-                   low_metrics=["PB"], c4_metrics=["PB"], c5_metrics=["PE", "PB", "PS"],
+                   low_metrics=["PB"], c4_metrics=["PB"], c5_metrics=["PB"],
+                   c4={"PB": {"best_pair": [4, 5], "clips": 28, "years": 7, "flags": [],
+                              "quarters": [{"quarter": 4, "n": 80, "win_rate": 0.875, "plr": 5.27, "loss_n": 10},
+                                           {"quarter": 5, "n": 80, "win_rate": 0.838, "plr": 3.72, "loss_n": 9}]}},
+                   c5={"PB": {"best_pair": [4, 5], "clips": 45, "years": 7, "flags": [],
+                              "quarters": [{"quarter": 4, "n": 784, "win_rate": 0.810, "plr": 3.16, "loss_n": 100},
+                                           {"quarter": 5, "n": 735, "win_rate": 0.852, "plr": 2.60, "loss_n": 90}]}},
                    etf={"code": "159025", "name": "家电ETF", "size": 2.16, "date": "2026-09-07"}),
         screen.Row(area="cn", code="000300", name="沪深300", status="rejected",
                    fail_reason="c3_not_low", note="三指标均不在低区"),
