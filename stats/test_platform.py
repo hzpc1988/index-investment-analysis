@@ -1213,6 +1213,18 @@ def test_criteria_ev_net_of_actual_cost():
     assert criteria._best_pair(qs_costly, 12) is None
 
 
+def test_screen_condition_combinations_after_merge():
+    import screen
+
+    assert screen.c4_all_ok(["PE", "PB"], ["PE", "PB"])
+    assert not screen.c4_all_ok(["PE", "PB"], ["PE"])
+    assert not screen.c4_all_ok(["PE", "PB", "PS"], ["PE", "PB"])
+
+    assert screen.c5_all_ok(["PE", "PB", "PS"])
+    assert not screen.c5_all_ok(["PE", "PB"])
+    assert not screen.c5_all_ok([])
+
+
 def test_screen_parse_fee_components():
     import screen
 
