@@ -373,7 +373,7 @@ def run(days: list[dict], metric: str = "PE", *,
 
     p0, p1 = res.rows[0].price, res.rows[-1].price
     res.bh_return = p1 / p0 - 1
-    res.bh_xirr = res.bh_return  # 单笔进出，年化即同期总收益；由报告按年折算
+    # bh_xirr 留空：单笔累计收益不是 XIRR，不能同名混用；报告按年化自行计算。
 
     # 恒等式自检：浮盈必须严格等于 市值 − 净投入；份额必须等于累计买卖之差
     err = 0.0
