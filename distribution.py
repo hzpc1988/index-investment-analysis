@@ -3,7 +3,7 @@
 
 输入（第一个参数可带触发词）：
   全指数估值分布 / 估值分布 / 低估指数占比 / 高估指数占比 /
-  低估高估指数占比 / 低估指数曲线 / 高估指数曲线 / 高估低估指数曲线
+  低估高估指数占比
 
 输出：
   reports_distribution/<YYYYMMDD>/
@@ -42,7 +42,7 @@ BASE = pathlib.Path(__file__).resolve().parent
 
 TRIGGERS = (
     "全指数估值分布", "估值分布", "低估指数占比", "高估指数占比",
-    "低估高估指数占比", "低估指数曲线", "高估指数曲线", "高估低估指数曲线",
+    "低估高估指数占比",
 )
 METRICS = (("PE", "pe"), ("PB", "pb"), ("PS", "ps"))
 ZONES = ("低估", "次低", "中", "次高", "高估")
@@ -171,52 +171,16 @@ def load_one(info: index_universe.IndexInfo,
 def add_counts(counts: dict[str, dict[dt.date, list[int]]],
                dates: list[dt.date],
                pcts: dict[str, list[float | None]],
-               masks: dict[str, list[bool]],
-               *,
-               calendar: list[dt.date] | None = None,
-               max_stale: int = 5) -> None:
-    """把一只指数计入五区。
-
-    calendar 为 A 股交易日轴：某日该指数没有行情/分位时，用最近一个有效分位
-    顶多沿用 ``max_stale`` 个 A 股交易日（节假日/停牌）；超过则剔除，避免长期空值
-    被当成有效数据。calendar=None 时只按该指数自己的交易日（测试用）。
-    """
-    if calendar is None:
-        for label, _ in METRICS:
-            seq, gate = pcts[label], masks[label]
-            bucket = counts.setdefault(label, defaultdict(lambda: [0, 0, 0, 0, 0]))
-            for d, p, ok in zip(dates, seq, gate):
-                if p is None or not ok:
-                    continue
-                zone = percentile.zone_index(float(p))
-                bucket[d][zone - 1] += 1
-        return
-
-    cal = list(calendar)
-    cal_set = set(cal)
+               masks: dict[str, list[bool]]) -> None:
+    """按真实当日分位计入五区；不沿用停牌值、不补值。"""
     for label, _ in METRICS:
         seq, gate = pcts[label], masks[label]
-        actual: dict[dt.date, tuple[float, bool]] = {}
-        for d, p, ok in zip(dates, seq, gate):
-            if p is not None and d in cal_set:
-                actual[d] = (float(p), bool(ok))
-        if not actual:
-            continue
         bucket = counts.setdefault(label, defaultdict(lambda: [0, 0, 0, 0, 0]))
-        last_value: tuple[float, bool] | None = None
-        last_i = -10**9
-        for i, d in enumerate(cal):
-            if d in actual:
-                last_value = actual[d]
-                last_i = i
-            if last_value is None:
+        for d, p, ok in zip(dates, seq, gate):
+            if p is None or not ok:
                 continue
-            if i - last_i > max_stale:
-                continue
-            p, ok = last_value
-            if not ok:
-                continue
-            zone = percentile.zone_index(p)
+            x = float(p) * 100.0
+            zone = 1 if x <= 20 else 2 if x <= 35 else 3 if x <= 65 else 4 if x <= 80 else 5
             bucket[d][zone - 1] += 1
 
 
@@ -499,25 +463,9 @@ function drawDenom(metric, years){
     ctx.fillRect(x-bw/2,y0+ph-bh,bw,bh);
   }
 }
-function drawLines(metric, years){
-  const cv=document.getElementById("lines-"+metric);
-  const {ctx,w,h}=fit(cv,240);
-  const d=filtered(metric,years);
-  const x0=56,y0=10,pw=w-x0-18,ph=h-34;
-  ctx.clearRect(0,0,w,h);
-  axes(ctx,x0,y0,pw,ph,100,d.dates,{suffix:"%"});
-  const n=d.dates.length; if(!n) return;
-  const xs=i=>x0+(n===1?pw/2:pw*i/(n-1)), ys=v=>y0+ph-ph*v/100;
-  const draw=(vals,color)=>{
-    ctx.beginPath();
-    for(let i=0;i<n;i++){const x=xs(i),y=ys(vals[i]);i?ctx.lineTo(x,y):ctx.moveTo(x,y);}
-    ctx.strokeStyle=color;ctx.lineWidth=2.2;ctx.lineJoin="round";ctx.stroke();
-  };
-  draw(d.bands[0],"#1f6f43"); draw(d.bands[4],"#b33b3b");
-}
 function render(metric){
   const years=state[metric]||0;
-  drawArea(metric,years); drawDenom(metric,years); drawLines(metric,years);
+  drawArea(metric,years); drawDenom(metric,years);
   document.querySelectorAll(`[data-range="${metric}"] button`).forEach(b=>{
     b.classList.toggle("on", Number(b.dataset.years)===years);
   });
@@ -581,11 +529,6 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     <div class="denom-label"><span>当日计入指数（分母）</span><span>最高 {max(r["计入指数数"] for r in rows)}</span></div>
     <div class="canvas-box"><canvas id="den-{label}"></canvas></div>
   </div>
-  <div class="chart-card">
-    <div class="chart-top"><div><h3>低估 / 高估曲线</h3>
-      <div class="sub">只保留低估、高估两条曲线，不生成合计曲线</div></div></div>
-    <div class="canvas-box"><canvas id="lines-{label}"></canvas></div>
-  </div>
   <div class="latest">
     <div class="card"><h4>最新有效日分布</h4>{_latest_bar(l)}</div>
     <div class="card"><h4>最近 40 个交易日</h4>{_recent_table(rows)}</div>
@@ -621,8 +564,8 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
   <div class="foot">
     口径：扩张窗口历史分位（第 100 个交易日起算）；指数只在“有该指标分位 + 已进入估值分区”时计入；
     日期轴只取 A 股基准交易日（000001 的交易日；港股/美股单独开市的日期不画）；
-    单个指数在节假日/停牌时沿用最近一个有效分位，最多沿用 5 个 A 股交易日；
-    超过 5 日剔除；不补自然日。某指标当日分母为 0 时不输出该日。占比四舍五入到两位小数，
+    某指数当日没有有效分位或未进入估值分区，该日不计入；不沿用停牌值、不补值；
+    某指标当日分母为 0 时不输出该日。占比四舍五入到两位小数，
     原始只数相加等于分母。取数失败指数见 failures.json。功能一、功能二不受影响。
   </div>
 </div>
@@ -713,11 +656,9 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
 
     # 日期轴只取 A 股交易日；港股/美股单独开市的日期不画，避免节假日尖刺。
-    # 单个指数某日没有行情/分位时，节假日/停牌最多沿用最近 5 个 A 股交易日。
-    calendar = sorted(primary_cn_dates or cn_dates or all_dates)
     counts: dict[str, dict[dt.date, list[int]]] = {}
     for _area, dates, pcts, masks in datasets:
-        add_counts(counts, dates, pcts, masks, calendar=calendar)
+        add_counts(counts, dates, pcts, masks)
     date_axis = primary_cn_dates or cn_dates or all_dates
     rows_by_metric = {
         label: build_rows(counts.get(label, {}), allowed_dates=date_axis)
