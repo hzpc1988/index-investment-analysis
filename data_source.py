@@ -22,6 +22,7 @@ from __future__ import annotations
 import datetime as dt
 import gzip
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -47,21 +48,24 @@ class TokenBucket:
         self.calls = calls
         self.period = period
         self._stamps: deque[float] = deque()
+        self._lock = threading.Lock()
         self.total_slept = 0.0
 
     def acquire(self) -> None:
-        now = time.monotonic()
-        while self._stamps and now - self._stamps[0] >= self.period:
-            self._stamps.popleft()
-        if len(self._stamps) >= self.calls:
-            wait = self.period - (now - self._stamps[0]) + 0.01
-            if wait > 0:
-                time.sleep(wait)
-                self.total_slept += wait
+        # 限流桶是全进程单例；--workers>1 时多线程共享，必须串行判窗+入队。
+        with self._lock:
             now = time.monotonic()
             while self._stamps and now - self._stamps[0] >= self.period:
                 self._stamps.popleft()
-        self._stamps.append(time.monotonic())
+            if len(self._stamps) >= self.calls:
+                wait = self.period - (now - self._stamps[0]) + 0.01
+                if wait > 0:
+                    time.sleep(wait)
+                    self.total_slept += wait
+                now = time.monotonic()
+                while self._stamps and now - self._stamps[0] >= self.period:
+                    self._stamps.popleft()
+            self._stamps.append(time.monotonic())
 
 
 BUCKET = TokenBucket()
@@ -197,6 +201,12 @@ def _row_date(row: dict[str, Any]) -> dt.date | None:
         return None
 
 
+def _meaningful_daily_row(row: dict[str, Any]) -> bool:
+    """至少有一个核心行情/估值字段，才不是 `date+stockCode` 占位行。"""
+    return any(row.get(k) not in (None, "") for k in
+               ("cp", "r_cp", "pe_ttm.mcw", "pb.mcw", "ps_ttm.mcw"))
+
+
 def _merge_daily_rows(old: list[dict[str, Any]],
                       new: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """按日期合并两批日频行：**新行覆盖旧行**，返回按日期升序。
@@ -305,6 +315,16 @@ def _request_with_retry(url: str, body: dict[str, Any]) -> dict[str, Any]:
 
 
 class DataSource:
+    @staticmethod
+    def _trim_rows(rows: list[dict[str, Any]], start: dt.date,
+                   end: dt.date) -> list[dict[str, Any]]:
+        out = []
+        for r in rows:
+            d = _row_date(r)
+            if d is not None and start <= d <= end:
+                out.append(r)
+        return out
+
     """取数门面。所有对理杏仁的访问都必须经过这里。"""
 
     def __init__(self, token: str | None = None, *, use_cache: bool = True,
@@ -458,16 +478,20 @@ class DataSource:
         if self.use_cache:
             cached = _read_cache("fundamental", route.area, code, ttl=float("inf"))
             if cached and isinstance(cached.get("data"), list):
-                cached_rows = [r for r in cached["data"] if isinstance(r, dict)]
+                cached_rows = [r for r in cached["data"] if isinstance(r, dict)
+                               and _meaningful_daily_row(r)]
                 last = max((_row_date(r) for r in cached_rows if _row_date(r)),
                            default=None)
                 if last is not None:
                     if last >= end:
+                        rows = self._trim_rows(cached_rows, start, end)
+                        if not rows:
+                            return res.fail("请求区间内无缓存数据")
                         try:
-                            res.daily = normalize_daily(cached_rows, code=code)
+                            res.daily = normalize_daily(rows, code=code)
                         except ContractError as e:
                             return res.fail(str(e))
-                        res.data = list(cached_rows)
+                        res.data = rows
                         res.ok = True
                         res.from_cache = True
                         res.note_through()
@@ -503,9 +527,14 @@ class DataSource:
             res.chunks.append((cs.isoformat(), ce.isoformat(), len(got)))
 
         rows = _merge_daily_rows(cached_rows, rows)
+        rows = [r for r in rows if _meaningful_daily_row(r)]
         if not rows:
-            return res.fail("接口未返回任何日频数据")
-
+            return res.fail("日频数据全部是占位行（无 cp/估值字段）")
+        # 缓存写全量，返回只给请求区间；--to 不得拿到未来数据，--from 不得提前。
+        full_rows = list(rows)
+        rows = self._trim_rows(full_rows, start, end)
+        if not rows:
+            return res.fail("请求区间内无日频数据")
         try:
             res.daily = normalize_daily(rows, code=code)
         except ContractError as e:
@@ -516,7 +545,7 @@ class DataSource:
         res.note_through()
         if self.use_cache:
             _write_cache("fundamental", route.area, code,
-                         {"saved": dt.datetime.now().isoformat(), "data": rows})
+                         {"saved": dt.datetime.now().isoformat(), "data": full_rows})
         return res
 
     # ---------------------------------------------------------- 财务
@@ -584,8 +613,15 @@ class DataSource:
             # 首选报表类型取空了。不要再武断地写「超出免费额度」——
             # v38 实测：931152 走 hybrid 是空，走 non_financial 有 33 期，
             # 真实原因是**报表类型路由错**，不是额度。这里枚举一次，把真相写进报告。
-            alt, alt_type = self._try_other_fs_types(route, code, start, end,
-                                                     use_metrics, fs_table_type)
+            try:
+                alt, alt_type = self._try_other_fs_types(
+                    route, code, start, end, use_metrics, fs_table_type)
+            except _AuthFailed as e:
+                return self._degrade("fs", route.area, code, res,
+                                     f"401 鉴权失败（枚举报表类型）：{e}")
+            except Exception as e:  # noqa: BLE001
+                return self._degrade("fs", route.area, code, res,
+                                     f"枚举报表类型时网络/接口错误：{type(e).__name__}：{e}")
             if alt is not None:
                 rows = alt
                 res.fs_table_type = alt_type
@@ -644,8 +680,11 @@ class DataSource:
                     self.calls += 1
                 except _AuthFailed:
                     raise                              # 鉴权问题不是「该类型不支持」
-                except Exception:                      # noqa: BLE001
-                    continue                           # 某类型不支持就跳过，不是错误
+                except _NoData:
+                    continue                           # 该类型无数据，换下一个
+                except Exception as e:                 # noqa: BLE001
+                    # 网络/HTTP/解析错误不是「该类型不支持」；继续枚举会白烧配额并误诊。
+                    raise RuntimeError(f"{sub} 取数失败：{type(e).__name__}：{e}") from e
                 data = obj.get("data") or []
                 if isinstance(data, dict):
                     data = [data]
