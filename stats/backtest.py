@@ -32,18 +32,12 @@
 | 起步 | 第 100 个交易日（`MIN_DAYS`）起才有信号 |
 | 边界 | 默认 `L1,L2,L3,L4 = 20,35,65,80`；`[0,L1]` 低区、`(L3,L4]` 次高区 |
 | 卖出 | 卖到持仓=0 为止，不出现负持仓 |
-| 成交 | **T 日收盘信号、T 日收盘成交**（这份回测是**自洽模拟**，不是可执行价； 见下方「已知口径差」） |
+| 成交 | **T 日收盘信号、T+1 日收盘成交**（与持有期统计一致，防未来函数） |
 
 ## 已知口径差（必须写在报告里，不能藏）
 
-本回测用 T 日收盘成交，而方案 §3.6 对「持有期统计」规定 **T+1 收盘**成交（防未来函数）。
-两者不是一回事，不能混着说：
-
-- 持有期统计（`stats_hold`）回答「历史上这个分位买入，N 季后怎样」，要防偷看，故 T+1；
-- 本回测回答「如果每天按纪律操作，账户会怎样」，是**账户模拟**，T 日收盘下单
-  在日频回测里是常见约定，但**不等于实盘可成交**（实盘收盘价只能近似）。
-
-报告里这一行必须出现，否则读者会把模拟收益当成可实现收益。
+本回测与持有期统计统一：**信号用 T 日收盘数据，成交用 T+1 日收盘价**。
+T 日收盘后才知道当日估值，不可能再用当日收盘价成交；T+1 才是不偷看、可执行的模拟。
 
 ## 为什么不在这里做可视化
 
@@ -290,6 +284,8 @@ def run(days: list[dict], metric: str = "PE", *,
     recovered = 0.0
     cur: Trade | None = None
     flows: list[tuple[dt.date, float]] = []
+    # T 日收盘产生信号，T+1 日收盘执行；pending 保存“昨日信号”。
+    pending: dict | None = None
 
     for i, r in enumerate(days):
         d = dt.date.fromisoformat(str(r["date"])[:10])
@@ -297,36 +293,34 @@ def run(days: list[dict], metric: str = "PE", *,
         raw = vals[i]
         pct = pct_by_pos.get(i)
         p50 = p50_by_pos.get(i)
+        action, d_sh, amount = "观望", 0.0, 0.0
+        executed = False
 
-        action, d_sh, amount = "空仓", 0.0, 0.0
-        # 信号从第 MIN_DAYS 个交易日（下标 MIN_DAYS-1）起
-        ready = r.get("zone_ready", True)
-        if (i + 1 >= MIN_DAYS and ready and pct is not None and p50 is not None and raw):
-            # 逆向指标（DYR）的分位已取负算好；P50 与当日值也要在**同一量纲**上比
-            v_now = (-raw) if invert else raw
-            if buy_max is not None and sell_min is not None:
-                act = strategy_action(pct, buy_max=buy_max, sell_min=sell_min)
-            else:
-                act = zone_action(pct, b)
-            if act == "买入":
-                d_sh = p50 / v_now
+        # 先执行**昨日**信号：成交价 = 今日收盘价。
+        if pending is not None and price is not None:
+            sig = pending
+            pending = None
+            if sig["act"] == "买入":
+                d_sh = sig["p50"] / sig["v_now"]
                 amount = d_sh * price
                 if d_sh > 0:
                     shares += d_sh
                     invested += amount
                     flows.append((d, -amount))
                     action = "买入"
+                    executed = True
                     if cur is None:
                         cur = Trade(open_date=d)
                     cur.buy_days += 1
                     cur.bought += amount
-            elif act == "卖出" and shares > 0:
-                d_sh = -min(v_now / p50, shares)
+            elif sig["act"] == "卖出" and shares > 0:
+                d_sh = -min(sig["v_now"] / sig["p50"], shares)
                 amount = abs(d_sh) * price
                 shares += d_sh
                 recovered += amount
                 flows.append((d, amount))
                 action = "卖出"
+                executed = True
                 if cur is not None:
                     cur.sell_days += 1
                     cur.sold += amount
@@ -336,11 +330,27 @@ def run(days: list[dict], metric: str = "PE", *,
                         cur.close_date = d
                         res.trades.append(cur)
                         cur = None
+
+        # 再产生**今日**信号，留给下一交易日执行。
+        ready = r.get("zone_ready", True)
+        if (i + 1 < len(days) and i + 1 >= MIN_DAYS
+                and ready and pct is not None and p50 is not None and raw):
+            v_now = (-raw) if invert else raw
+            if buy_max is not None and sell_min is not None:
+                act = strategy_action(pct, buy_max=buy_max, sell_min=sell_min)
             else:
-                # 中区里「持仓不动」与「空仓观望」是两回事，别合成一个词。
-                # 合成之后「空仓天数 = 全部天数」既可能是「从没触发」也可能是
-                # 「一直在中区没买」——这两种结论完全相反，而屏幕上长得一样。
-                action = "持有" if shares > 0 else "观望"
+                act = zone_action(pct, b)
+            if act in ("买入", "卖出"):
+                pending = {"act": act, "date": d, "pct": pct,
+                           "p50": p50, "v_now": v_now}
+                if not executed:
+                    action = "买入信号" if act == "买入" else "卖出信号"
+
+        if not executed and action in ("观望", "空仓"):
+            if shares > 0:
+                action = "持有"
+            else:
+                action = "观望" if ready else "空仓"
 
         mv = shares * price
         net = invested - recovered
@@ -403,6 +413,6 @@ def summarize(res: MetricResult) -> dict:
         "zero_hold_days": res.zero_hold_days,
         "identity_err": res.identity_err,
         # 口径差必须随摘要一起走，不能只写在文档里
-        "caveat": "T 日收盘成交（账户模拟），与持有期统计的 T+1 口径不同",
+        "caveat": "T 日收盘信号、T+1 日收盘成交（与持有期统计一致）",
         "note": res.note,
     }
