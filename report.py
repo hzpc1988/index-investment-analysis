@@ -416,15 +416,16 @@ def render_scheme(d: ReportData) -> str:
     sc = sx.get("sample_count")
     add("样本数", f"{sc} 只" + (f"（{sx['sample_date']}）" if sx.get("sample_date") else "")
         if sc is not None else (d.meta.get("sampleNumber") or d.meta.get("consNumber")))
-    add("加权方式", sx.get("weighting") or d.meta.get("calculationMethod")
-        or d.meta.get("weightingType") or _uni_val(d.universe, "calculation"))
+    raw_weight = (sx.get("weighting") or d.meta.get("calculationMethod")
+                  or d.meta.get("weightingType") or _uni_val(d.universe, "calculation"))
+    add("加权方式", CALC_TEXT.get(str(raw_weight), raw_weight))
     launch = sx.get("publish_date") or str(d.meta.get("launchDate") or "")[:10] \
         or _uni_val(d.universe, "launch_date")
     add("发布日期", launch)
     add("调样频率", sx.get("rebalance_cn") or _uni_val(d.universe, "rebalancing"))
     add("指数系列", _uni_val(d.universe, "series"))
     add("编制机构", "中证指数有限公司" if sx.get("source") == "中证指数官网"
-        else _uni_val(d.universe, "publisher"))
+        else (_uni_val(d.universe, "source") or _uni_val(d.universe, "publisher")))
     add("基准日", sx.get("base_date") or d.manual_base.get("基准日", ""))
     bp = sx.get("base_point") or d.manual_base.get("基点", "")
     add("基点", f"{bp:g}" if isinstance(bp, float) else bp)
@@ -435,6 +436,9 @@ def render_scheme(d: ReportData) -> str:
     if sx.get("description"):
         desc = ('<div class="sub" style="margin-top:10px">'
                 f'<b>指数简介</b>：{esc(sx["description"])}</div>')
+    if d.universe is None and not sx:
+        desc += ('<div class="sub" style="margin-top:10px">'
+                 '清单缺失：编制字段全部为空，未用推测值填充。</div>')
     return table + desc
 
 
