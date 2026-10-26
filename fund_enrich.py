@@ -46,14 +46,28 @@ def _text(s: str) -> list[str]:
 
 
 def _pct_after(lines: list[str], label: str) -> float | None:
-    """找 `label` 后第一个形如 `0.50%（每年）` 的百分数。"""
+    """只认 `label` 的**紧邻下一行**里的百分数。
+
+    页面是「标签 / 值 / 标签 / 值」的表格；若下一行不是百分数（如 `---`），
+    该费率就是 0/未披露，绝不能继续往后抓——否则会把下一项的
+    「最高认购费率 1.00%」当成销售服务费。
+    """
     for i, ln in enumerate(lines):
-        if ln == label:
-            for nxt in lines[i + 1:i + 4]:
-                m = re.search(r"(\d+(?:\.\d+)?)\s*%", nxt)
-                if m:
-                    return float(m.group(1))
+        if ln == label and i + 1 < len(lines):
+            m = re.search(r"(\d+(?:\.\d+)?)\s*%", lines[i + 1])
+            return float(m.group(1)) if m else None
     return None
+
+
+def _parse_size_line(line: str) -> float | None:
+    """从 `1,068.79亿元（截止至：...）` 解析规模，支持千分位。"""
+    m = re.search(r"([\d,]+(?:\.\d+)?)\s*亿元", line)
+    if not m:
+        return None
+    try:
+        return float(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
 
 
 def _date_after(lines: list[str], label: str) -> str | None:
@@ -77,9 +91,9 @@ def fetch_fund(code: str) -> dict:
     # 净资产规模：标签行 "净资产规模" 的下一行 "0.27亿元（截止至：2026年06月30日）"
     for i, ln in enumerate(lines):
         if ln == "净资产规模" and i + 1 < len(lines):
-            m = re.search(r"([\d.]+)\s*亿元", lines[i + 1])
-            if m:
-                out["size"] = float(m.group(1))
+            size = _parse_size_line(lines[i + 1])
+            if size is not None:
+                out["size"] = size
                 d = re.search(r"截止至[：:]\s*(\d{4})年(\d{1,2})月(\d{1,2})日", lines[i + 1])
                 if d:
                     out["size_date"] = f"{d.group(1)}-{int(d.group(2)):02d}-{int(d.group(3)):02d}"
