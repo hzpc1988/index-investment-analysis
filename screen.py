@@ -25,6 +25,11 @@ import re
 import urllib.request
 import sys
 import threading
+
+
+class FeeUnavailable(RuntimeError):
+    """ETF 实际管理费/托管费取不到：本次筛选不允许放行。"""
+
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, asdict
@@ -200,6 +205,12 @@ def _parse_fee_components(text: str) -> dict[str, float]:
     return parts
 
 
+def _fee_complete(rec: dict[str, Any]) -> bool:
+    """管理费、托管费是 ETF 必备项；缺一即视为费率不可用。"""
+    parts = rec.get("fee_parts") or {}
+    return "管理费率" in parts and "托管费率" in parts
+
+
 def _fetch_fund_info(code: str) -> dict[str, Any]:
     """ETF 规模/费率/跟踪误差多源抓取：东财基金页 → 天天基金 jbgk → 规模变动页。
 
@@ -220,10 +231,11 @@ def _fetch_fund_info(code: str) -> dict[str, Any]:
             if date:
                 rec["date"] = date
         fees = _parse_fee_components(jb_text)
-        if fees:
+        if fees and "管理费率" in fees and "托管费率" in fees:
             rec["fee_parts"] = fees
             rec["fee"] = round(sum(fees.values()), 4)
             rec["fee_source"] = "基金概况页实际分项"
+            rec["fee_complete"] = True
     try:
         got = fund_enrich.fetch_fund(code)
         for k, v in got.items():
@@ -235,6 +247,8 @@ def _fetch_fund_info(code: str) -> dict[str, Any]:
     sources = (
         f"https://fund.eastmoney.com/{code}.html",
         f"https://fundf10.eastmoney.com/jbgk_{code}.html",
+        f"https://fund.eastmoney.com/f10/jbgk_{code}.html",
+        f"https://fundf10.eastmoney.com/jjfl_{code}.html",
         f"https://fundf10.eastmoney.com/gmbd_{code}.html",
     )
     for url in sources:
@@ -248,6 +262,13 @@ def _fetch_fund_info(code: str) -> dict[str, Any]:
             if date:
                 rec["date"] = date
             rec["source"] = "eastmoney-page"
+        fees = _parse_fee_components(text)
+        if fees and "管理费率" in fees and "托管费率" in fees:
+            rec["fee_parts"] = fees
+            rec["fee"] = round(sum(fees.values()), 4)
+            rec["fee_complete"] = True
+            rec["fee_source"] = "基金页面实际分项"
+        if rec.get("size") is not None and rec.get("fee_complete"):
             break
     return rec
 
@@ -290,6 +311,7 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                     rec["fee_source"] = "基金接口汇总（分项未解析）"
                 if rec.get("fee_parts") is None:
                     rec["fee_parts"] = got.get("fee_parts")
+                rec["fee_complete"] = bool(got.get("fee_complete"))
                 rec["tracking_error"] = got.get("tracking_error") or rec.get("tracking_error")
             except Exception as e:  # noqa: BLE001
                 rec["note"] = f"规模取数失败：{type(e).__name__}"
@@ -447,15 +469,15 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         return row
     etf = row.etf or {}
     fee_pct = etf.get("fee")
-    if fee_pct is None:
-        row.status, row.fail_reason = "unjudged", "fee_fetch_failed"
-        row.note = "ETF 实际费率未取到，无法计算净期望"
-        return row
+    if fee_pct is None or not etf.get("fee_complete"):
+        raise FeeUnavailable(
+            f"{info.area}/{info.code} {info.name} 的 ETF {etf.get('code', '')} "
+            f"实际管理费/托管费取不到（已多源重试）；本次筛选不允许放行")
     try:
         annual_fee = float(fee_pct) / 100.0
     except (TypeError, ValueError):
-        row.status, row.fail_reason = "unjudged", "fee_fetch_failed"
-        return row
+        raise FeeUnavailable(
+            f"{info.area}/{info.code} 的 ETF 费率不是数值：{fee_pct!r}")
 
     tests = criteria.summary_for_screen(
         daily, pcts, masks, current,
@@ -790,7 +812,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.workers <= 1:
         for i, info in enumerate(items, 1):
-            row, cached = _one(info, ds)
+            try:
+                row, cached = _one(info, ds)
+            except FeeUnavailable as e:
+                print(f"❌ 费率取不到：{e}", file=sys.stderr)
+                print("本次筛选中止（退出码 4）；请检查网络/数据源后重试。", file=sys.stderr)
+                return 4
             print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  "
                   f"{'cached ' if cached else ''}{row.status}"
                   f"{(' / ' + row.fail_reason) if row.fail_reason else ''}", flush=True)
@@ -817,6 +844,10 @@ def main(argv: list[str] | None = None) -> int:
             for i, (info, fut) in enumerate(zip(items, futs), 1):
                 try:
                     row, cached = fut.result()
+                except FeeUnavailable as e:
+                    print(f"❌ 费率取不到：{e}", file=sys.stderr)
+                    print("本次筛选中止（退出码 4）。", file=sys.stderr)
+                    return 4
                 except Exception as e:  # noqa: BLE001
                     row = Row(area=info.area, code=info.code, name=info.name,
                               status="unjudged", fail_reason=f"{type(e).__name__}: {e}")
