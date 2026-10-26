@@ -171,21 +171,61 @@ def load_one(info: index_universe.IndexInfo,
 def add_counts(counts: dict[str, dict[dt.date, list[int]]],
                dates: list[dt.date],
                pcts: dict[str, list[float | None]],
-               masks: dict[str, list[bool]]) -> None:
+               masks: dict[str, list[bool]],
+               *,
+               calendar: list[dt.date] | None = None,
+               max_stale: int = 5) -> None:
+    """把一只指数计入五区。
+
+    calendar 为 A 股交易日轴：某日该指数没有行情/分位时，用最近一个有效分位
+    顶多沿用 ``max_stale`` 个 A 股交易日（节假日/停牌）；超过则剔除，避免长期空值
+    被当成有效数据。calendar=None 时只按该指数自己的交易日（测试用）。
+    """
+    if calendar is None:
+        for label, _ in METRICS:
+            seq, gate = pcts[label], masks[label]
+            bucket = counts.setdefault(label, defaultdict(lambda: [0, 0, 0, 0, 0]))
+            for d, p, ok in zip(dates, seq, gate):
+                if p is None or not ok:
+                    continue
+                zone = percentile.zone_index(float(p))
+                bucket[d][zone - 1] += 1
+        return
+
+    cal = list(calendar)
+    cal_set = set(cal)
     for label, _ in METRICS:
         seq, gate = pcts[label], masks[label]
-        bucket = counts.setdefault(label, defaultdict(lambda: [0, 0, 0, 0, 0]))
+        actual: dict[dt.date, tuple[float, bool]] = {}
         for d, p, ok in zip(dates, seq, gate):
-            if p is None or not ok:
+            if p is not None and d in cal_set:
+                actual[d] = (float(p), bool(ok))
+        if not actual:
+            continue
+        bucket = counts.setdefault(label, defaultdict(lambda: [0, 0, 0, 0, 0]))
+        last_value: tuple[float, bool] | None = None
+        last_i = -10**9
+        for i, d in enumerate(cal):
+            if d in actual:
+                last_value = actual[d]
+                last_i = i
+            if last_value is None:
                 continue
-            # zone_index 端点归左档：20→1，35→2，65→3，80→4，100→5
-            zone = percentile.zone_index(float(p))
+            if i - last_i > max_stale:
+                continue
+            p, ok = last_value
+            if not ok:
+                continue
+            zone = percentile.zone_index(p)
             bucket[d][zone - 1] += 1
 
 
-def build_rows(counts: dict[dt.date, list[int]]) -> list[dict[str, Any]]:
+def build_rows(counts: dict[dt.date, list[int]],
+               allowed_dates: set[dt.date] | None = None) -> list[dict[str, Any]]:
     rows = []
     for d in sorted(counts):
+        if allowed_dates is not None and d not in allowed_dates:
+            continue
         arr = counts[d]
         denom = sum(arr)
         if denom <= 0:
@@ -580,7 +620,9 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
   {"".join(sections)}
   <div class="foot">
     口径：扩张窗口历史分位（第 100 个交易日起算）；指数只在“有该指标分位 + 已进入估值分区”时计入；
-    不补自然日、不前向填充；某指标当日分母为 0 时不输出该日。占比四舍五入到两位小数，
+    日期轴只取 A 股基准交易日（000001 的交易日；港股/美股单独开市的日期不画）；
+    单个指数在节假日/停牌时沿用最近一个有效分位，最多沿用 5 个 A 股交易日；
+    超过 5 日剔除；不补自然日。某指标当日分母为 0 时不输出该日。占比四舍五入到两位小数，
     原始只数相加等于分母。取数失败指数见 failures.json。功能一、功能二不受影响。
   </div>
 </div>
@@ -646,14 +688,23 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     ds = data_source.DataSource(use_cache=True, allow_degraded=True)
     raw_ds = data_source.DataSource(use_cache=False, allow_degraded=True)
-    counts: dict[str, dict[dt.date, list[int]]] = {}
+    datasets: list[tuple[str, list[dt.date], dict[str, list[float | None]],
+                         dict[str, list[bool]]]] = []
+    cn_dates: set[dt.date] = set()
+    primary_cn_dates: set[dt.date] = set()
+    all_dates: set[dt.date] = set()
     failures: list[dict[str, str]] = []
     t0 = time.time()
 
     for i, info in enumerate(items, 1):
         try:
             dates, pcts, masks = load_one(info, ds, raw_ds)
-            add_counts(counts, dates, pcts, masks)
+            if info.area == "cn":
+                cn_dates.update(dates)
+                if info.code == "000001":
+                    primary_cn_dates.update(dates)
+            all_dates.update(dates)
+            datasets.append((info.area, dates, pcts, masks))
             print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}")
         except Exception as e:  # noqa: BLE001
             failures.append({"area": info.area, "code": info.code,
@@ -661,7 +712,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  跳过：{e}",
                   file=sys.stderr)
 
-    rows_by_metric = {label: build_rows(counts.get(label, {})) for label, _ in METRICS}
+    # 日期轴只取 A 股交易日；港股/美股单独开市的日期不画，避免节假日尖刺。
+    # 单个指数某日没有行情/分位时，节假日/停牌最多沿用最近 5 个 A 股交易日。
+    calendar = sorted(primary_cn_dates or cn_dates or all_dates)
+    counts: dict[str, dict[dt.date, list[int]]] = {}
+    for _area, dates, pcts, masks in datasets:
+        add_counts(counts, dates, pcts, masks, calendar=calendar)
+    date_axis = primary_cn_dates or cn_dates or all_dates
+    rows_by_metric = {
+        label: build_rows(counts.get(label, {}), allowed_dates=date_axis)
+        for label, _ in METRICS
+    }
     if not any(rows_by_metric.values()):
         print("❌ 没有任何有效数据，未输出报告。", file=sys.stderr)
         return 1
