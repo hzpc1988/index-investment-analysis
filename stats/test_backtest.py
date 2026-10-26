@@ -198,8 +198,8 @@ def test_unfinished_round_is_explained_not_left_blank():
     assert res.trades and not any(t.closed for t in res.trades), \
         "构造失败：需要「有轮次但一轮未平」的数据"
     html = view.render_backtest({"PE": res}, (20, 35, 65, 80), caveat="T 日")
-    assert "为什么「胜率」是「—」" in html, "未平轮没有解释，读者会把空白当缺数据"
-    assert "还没有卖光平仓" in html
+    assert "为什么「已平仓胜率」是「—」" in html, "未平轮没有解释，读者会把空白当缺数据"
+    assert "当前轮次尚未卖光平仓" in html
 
 
 def test_verdict_states_who_beat_buy_and_hold():
