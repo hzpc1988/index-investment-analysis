@@ -44,6 +44,7 @@ from stats import criteria, percentile
 
 BASE = pathlib.Path(__file__).resolve().parent
 CACHE_DIR = BASE / "cache" / "screen"
+ETF_CACHE_DIR = BASE / "cache" / "etf"
 
 #: 功能二全部阈值；任何一项改动都会改变 params_hash，旧缓存自动失效
 PARAMS: dict[str, Any] = {
@@ -52,13 +53,12 @@ PARAMS: dict[str, Any] = {
     "zone_gate_high": 0.80,
     "max_quarters": 12,
     "current_window": 0.01,
-    "win_threshold": 0.60,
-    "plr_threshold": 1.5,
     "etf_size_min_yi": 2.0,
     "etf_exchanges": ["sh", "sz"],
-    "min_losses_for_plr": 0,
     "min_low_metrics": 2,
     "trade_cost": 0.001,
+    "rule_version": (BASE / "VERSION").read_text(encoding="utf-8").strip()
+                    if (BASE / "VERSION").is_file() else "—",
 }
 PARAMS_HASH = hashlib.sha256(
     json.dumps(PARAMS, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
@@ -137,17 +137,20 @@ def _pcts(daily: list) -> tuple[dict[str, list[float | None]], dict[str, list[bo
             masks[label] = [False] * len(daily)
             current[label] = None
             continue
-        filled: list[float | None] = []
-        last = None
-        for v in vals:
-            if v is not None:
-                last = v
-            filled.append(last)
-        if any(v is None for v in filled):
+        first = next((v for v in vals if v is not None), None)
+        if first is None:
             pcts[label] = [None] * len(daily)
             masks[label] = [False] * len(daily)
             current[label] = None
             continue
+        # 与功能一 run._forward_fill 一致：前导缺失用第一个有效值回填，
+        # 后续缺失用上一个有效值；不再因开头缺失整条指标作废。
+        filled: list[float | None] = []
+        last = first
+        for v in vals:
+            if v is not None:
+                last = v
+            filled.append(last)
         seq = _expanding_pcts([float(v) for v in filled])
         pcts[label] = seq
         masks[label] = percentile.zone_gate_mask(seq)
@@ -187,19 +190,19 @@ def _http_text(url: str) -> str:
 
 
 def _parse_size_text(text: str) -> tuple[float | None, str | None]:
-    """从基金页面解析规模（亿元）与日期；支持常见两种写法。"""
+    """从基金页面解析规模（亿元）与日期；支持千分位、`<span>` 等标签。"""
+    plain = re.sub(r"<[^>]+>", " ", text)
     pats = (
-        # 东财页面实际是 <a ...>规模</a>：2.16亿元（date）
-        r"规模</a>\s*[：:]\s*([\d.]+)\s*亿元[（(]?\s*(\d{4}-\d{2}-\d{2})?",
-        r"规模[：:]\s*([\d.]+)\s*亿元[（(]?\s*(\d{4}-\d{2}-\d{2})?",
-        r"净资产规模[：:]?\s*([\d.]+)\s*亿元[（(]?\s*(\d{4}-\d{2}-\d{2})?",
-        r"基金规模[：:]?\s*([\d.]+)\s*亿元[（(]?\s*(\d{4}-\d{2}-\d{2})?",
+        r"净资产规模\s*[：:]\s*([\d,]+(?:\.\d+)?)\s*亿元\s*[（(]?\s*(?:截止至[：:])?\s*(\d{4}-\d{2}-\d{2})?",
+        r"基金规模\s*[：:]?\s*([\d,]+(?:\.\d+)?)\s*亿元\s*[（(]?\s*(?:截止至[：:])?\s*(\d{4}-\d{2}-\d{2})?",
+        r"规模\s*[：:]\s*([\d,]+(?:\.\d+)?)\s*亿元\s*[（(]?\s*(?:截止至[：:])?\s*(\d{4}-\d{2}-\d{2})?",
     )
-    for p in pats:
-        m = re.search(p, text)
+    for pat in pats:
+        m = re.search(pat, plain)
         if m:
             try:
-                return float(m.group(1)), (m.group(2) if m.lastindex and m.lastindex >= 2 else None)
+                return float(m.group(1).replace(",", "")), (
+                    m.group(2) if m.lastindex and m.lastindex >= 2 else None)
             except ValueError:
                 pass
     return None, None
@@ -221,11 +224,37 @@ def _fee_complete(rec: dict[str, Any]) -> bool:
     return "管理费率" in parts and "托管费率" in parts
 
 
-def _fetch_fund_info(code: str) -> dict[str, Any]:
-    """ETF 规模/费率/跟踪误差多源抓取：东财基金页 → 天天基金 jbgk → 规模变动页。
+def _read_etf_cache(code: str) -> dict[str, Any] | None:
+    p = ETF_CACHE_DIR / f"{code}.json"
+    try:
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        saved = dt.datetime.fromisoformat(obj["saved"])
+        rec = obj.get("data")
+        if isinstance(rec, dict) and (dt.datetime.now() - saved).days <= 7:
+            return rec
+    except Exception:  # noqa: BLE001
+        pass
+    return None
 
-    取不到就继续重试/换源；仍取不到由上层记“未判定”，不伪造“规模未核实”。
-    """
+
+def _write_etf_cache(code: str, rec: dict[str, Any]) -> None:
+    if not (rec.get("size") is not None and rec.get("fee_complete")):
+        return
+    try:
+        ETF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        p = ETF_CACHE_DIR / f"{code}.json"
+        p.write_text(json.dumps({"saved": dt.datetime.now().isoformat(),
+                                 "data": rec}, ensure_ascii=False),
+                     encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _fetch_fund_info(code: str) -> dict[str, Any]:
+    """ETF 规模/费率多源抓取；7 天内命中磁盘缓存，不重复抓公开页。"""
+    cached = _read_etf_cache(code)
+    if cached is not None:
+        return cached
     rec: dict[str, Any] = {"source": "eastmoney"}
     # 先读 jbgk 页：同一页同时有实际规模与分项费率
     try:
@@ -246,17 +275,17 @@ def _fetch_fund_info(code: str) -> dict[str, Any]:
             rec["fee"] = round(sum(fees.values()), 4)
             rec["fee_source"] = "基金概况页实际分项"
             rec["fee_complete"] = True
-    try:
-        got = fund_enrich.fetch_fund(code)
-        for k, v in got.items():
-            if v is not None and k not in rec:
-                rec[k] = v
-    except Exception:  # noqa: BLE001
-        pass
+    if not (rec.get("size") is not None and rec.get("fee_complete")):
+        try:
+            got = fund_enrich.fetch_fund(code)
+            for k, v in got.items():
+                if v is not None and k not in rec:
+                    rec[k] = v
+        except Exception:  # noqa: BLE001
+            pass
 
     sources = (
         f"https://fund.eastmoney.com/{code}.html",
-        f"https://fundf10.eastmoney.com/jbgk_{code}.html",
         f"https://fund.eastmoney.com/f10/jbgk_{code}.html",
         f"https://fundf10.eastmoney.com/jjfl_{code}.html",
         f"https://fundf10.eastmoney.com/gmbd_{code}.html",
@@ -280,6 +309,7 @@ def _fetch_fund_info(code: str) -> dict[str, Any]:
             rec["fee_source"] = "基金页面实际分项"
         if rec.get("size") is not None and rec.get("fee_complete"):
             break
+    _write_etf_cache(code, rec)
     return rec
 
 
@@ -409,21 +439,15 @@ def _fetch_start(info: index_universe.IndexInfo) -> dt.date:
 
 
 def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
-    """取本机缓存的最后日期；近 7 天则作为 end，避免周末/节假日的空增量请求。"""
-    try:
-        cached = data_source._read_cache("fundamental", info.area, info.code,
-                                         ttl=float("inf"))
-        rows = (cached or {}).get("data") or []
-        dates = [r.get("date", "")[:10] for r in rows
-                 if isinstance(r, dict) and r.get("date")]
-        if dates:
-            d = dt.date.fromisoformat(max(dates))
-            if (dt.date.today() - d).days <= 7:
-                return d
-    except Exception:  # noqa: BLE001 - 缓存不可读就按今天取
-        pass
-    return None
+    """数据请求终点：最近工作日。
 
+    不再把「7 天内缓存」直接当今天——那会让新交易日最多 7 天不刷新。
+    周末回退到周五；A 股节假日由 data_source 的空增量自然处理。
+    """
+    d = dt.date.today()
+    while d.weekday() >= 5:
+        d -= dt.timedelta(days=1)
+    return d
 
 def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Row:
     row = Row(area=info.area, code=info.code, name=info.name)
@@ -602,7 +626,9 @@ def _condition_view(block: dict[str, Any], metric: str) -> dict[str, Any]:
     return {"metric": metric, "pair": f"N={n1}~{n2}",
             "win": _pct_pair("win_rate"), "plr": _num_pair("plr"),
             "sample": f"{q1.get('n', 0)}/{q2.get('n', 0)} 笔",
-            "ev": f"净均值 {_signed_pair('ev_mean_net')}；净中位 {_signed_pair('ev_med_net')}",
+            "ev": (f"净均值 {_signed_pair('ev_mean_net')}；"
+                   f"净中位(胜负中位加权) {_signed_pair('ev_med_net')}；"
+                   f"净中位(真实收益) {_signed_pair('true_median_net')}"),
             "cost": _signed_pair("cost"), "div": _div_pair(),
             "clips": str(d.get("clips", "")), "years": str(d.get("years", "")),
             "flags": "、".join(flags)}
