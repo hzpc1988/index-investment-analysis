@@ -1196,6 +1196,15 @@ def test_criteria_current_window_is_percentile_points():
     assert criteria.current_window(0.99) == pytest.approx((0.98, 1.0))
 
 
+def test_screen_condition3_requires_two_low_metrics():
+    import screen
+
+    assert not screen.c3_ok([])
+    assert not screen.c3_ok(["PB"])
+    assert screen.c3_ok(["PE", "PB"])
+    assert screen.c3_ok(["PE", "PB", "PS"])
+
+
 def test_screen_decides_etf_without_network():
     """条件 2：最大 ETF >2 亿通过；规模缺失不否决；全部≤2 亿才否决。"""
     import screen
