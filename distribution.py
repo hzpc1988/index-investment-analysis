@@ -147,18 +147,29 @@ def load_one(info: index_universe.IndexInfo,
                                                                    dict[str, list[bool]]]:
     launch = _launch_date(info)
     # 功能三要求从最早发布日算起；2000 年前上市的 14 只指数，本地缓存从 2000 开始，
-    # 必须绕过缓存补真实早期数据。只影响功能三，不写回缓存，不改功能一/二行为。
+    # 必须绕过缓存补真实早期数据；独立 raw 缓存会按最近工作日补尾部，不改功能一/二缓存。
     if raw_ds is not None and launch is not None and launch < dt.date(2000, 1, 1):
         try:
             cached = data_source._read_cache("raw_fundamental", info.area,
                                              info.code, ttl=float("inf"))
             rows = (cached or {}).get("data") or []
+            raw_end = _cached_end(info) or dt.date.today()
             if rows:
+                last = max((str(r.get("date", ""))[:10] for r in rows
+                            if r.get("date")), default="")
+                if last and last < raw_end.isoformat():
+                    r2 = raw_ds.fetch_fundamental(
+                        info.code, dt.date.fromisoformat(last) + dt.timedelta(days=1),
+                        raw_end, area=info.area)
+                    if r2.ok and r2.data:
+                        rows = data_source._merge_daily_rows(rows, r2.data)
+                        data_source._write_cache(
+                            "raw_fundamental", info.area, info.code,
+                            {"saved": dt.datetime.now().isoformat(), "data": rows})
                 daily = contracts.normalize_daily(rows, code=info.code)
                 dates = [p.date for p in daily]
                 pcts, masks = _pcts(daily)
                 return dates, pcts, masks
-            raw_end = _cached_end(info) or dt.date.today()
             r = raw_ds.fetch_fundamental(info.code, launch, raw_end, area=info.area)
             if r.ok and r.daily:
                 data_source._write_cache("raw_fundamental", info.area, info.code,
