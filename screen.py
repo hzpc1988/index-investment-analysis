@@ -49,6 +49,7 @@ PARAMS: dict[str, Any] = {
     "plr_threshold": 1.5,
     "etf_size_min_yi": 2.0,
     "etf_exchanges": ["sh", "sz"],
+    "min_losses_for_plr": 5,
 }
 PARAMS_HASH = hashlib.sha256(
     json.dumps(PARAMS, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
@@ -394,10 +395,42 @@ def _fmt_size(x: Any) -> str:
     return "—" if x is None else f"{float(x):.2f} 亿"
 
 
+def _pct_pair(q1: dict, q2: dict, key: str) -> str:
+    a, b = q1.get(key), q2.get(key)
+    return "—" if a is None or b is None else f"{a * 100:.1f}% / {b * 100:.1f}%"
+
+
+def _num_pair(q1: dict, q2: dict, key: str) -> str:
+    a, b = q1.get(key), q2.get(key)
+    return "—" if a is None or b is None else f"{a:.2f} / {b:.2f}"
+
+
+def _condition_view(block: dict[str, Any], metric: str) -> dict[str, Any]:
+    d = (block or {}).get(metric)
+    if not d or not d.get("best_pair"):
+        return {"metric": "", "pair": "", "win": "", "plr": "", "sample": "",
+                "clips": "", "years": "", "flags": ""}
+    qmap = {q["quarter"]: q for q in d.get("quarters") or []}
+    n1, n2 = d["best_pair"]
+    q1, q2 = qmap.get(n1, {}), qmap.get(n2, {})
+    flags = list(d.get("flags") or [])
+    if q1.get("loss_n", 0) < 5 or q2.get("loss_n", 0) < 5:
+        if "pl_insufficient" not in flags:
+            flags.append("pl_insufficient")
+    return {"metric": metric, "pair": f"N={n1}~{n2}",
+            "win": _pct_pair(q1, q2, "win_rate"),
+            "plr": _num_pair(q1, q2, "plr"),
+            "sample": f"{q1.get('n', 0)}/{q2.get('n', 0)} 笔",
+            "clips": str(d.get("clips", "")), "years": str(d.get("years", "")),
+            "flags": "、".join(flags)}
+
+
 def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
     out = []
     for r in sorted(rows, key=lambda x: (x.name or x.code)):
         etf = r.etf or {}
+        c4 = _condition_view(r.c4, r.c4_metrics[0]) if r.c4_metrics else {}
+        c5 = _condition_view(r.c5, r.c5_metrics[0]) if r.c5_metrics else {}
         out.append({
             "area": r.area, "code": r.code, "name": r.name,
             "PE": r.current_pcts.get("PE"), "PB": r.current_pcts.get("PB"),
@@ -405,6 +438,14 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
             "low_metrics": "、".join(r.low_metrics),
             "c4_metrics": "、".join(r.c4_metrics),
             "c5_metrics": "、".join(r.c5_metrics),
+            "c4_metric": c4.get("metric", ""), "c4_pair": c4.get("pair", ""),
+            "c4_win": c4.get("win", ""), "c4_plr": c4.get("plr", ""),
+            "c4_sample": c4.get("sample", ""), "c4_clips": c4.get("clips", ""),
+            "c4_years": c4.get("years", ""), "c4_flags": c4.get("flags", ""),
+            "c5_metric": c5.get("metric", ""), "c5_pair": c5.get("pair", ""),
+            "c5_win": c5.get("win", ""), "c5_plr": c5.get("plr", ""),
+            "c5_sample": c5.get("sample", ""), "c5_clips": c5.get("clips", ""),
+            "c5_years": c5.get("years", ""), "c5_flags": c5.get("flags", ""),
             "etf_code": etf.get("code", ""), "etf_name": etf.get("name", ""),
             "etf_size": etf.get("size"), "etf_date": etf.get("date", ""),
         })
@@ -433,8 +474,12 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
             w.writerows(items)
 
     _csv("selected.csv", _selected_rows(selected),
-         ["area", "code", "name", "PE", "PB", "PS", "low_metrics", "c4_metrics",
-          "c5_metrics", "etf_code", "etf_name", "etf_size", "etf_date"])
+         ["area", "code", "name", "PE", "PB", "PS", "low_metrics",
+          "c4_metrics", "c4_metric", "c4_pair", "c4_win", "c4_plr", "c4_sample",
+          "c4_clips", "c4_years", "c4_flags",
+          "c5_metrics", "c5_metric", "c5_pair", "c5_win", "c5_plr", "c5_sample",
+          "c5_clips", "c5_years", "c5_flags",
+          "etf_code", "etf_name", "etf_size", "etf_date"])
     _csv("rejected.csv", [{"area": r.area, "code": r.code, "name": r.name,
                            "fail_reason": r.fail_reason, "note": r.note} for r in rejected],
          ["area", "code", "name", "fail_reason", "note"])
@@ -460,12 +505,20 @@ def _write_md(out_dir, rows, counts):
     sel = _selected_rows([r for r in rows if r.status == "selected"])
     lines += ["## 入选清单", ""]
     if sel:
-        lines.append("| 指数 | 代码 | PE | PB | PS | 低区指标 | 条件4 | 条件5 | ETF | 规模 |")
+        lines.append("| 指数 | 代码 | PE | PB | PS | 低区 | 条件4（指标/区间/胜率/盈亏比/样本） | 条件5（指标/区间/胜率/盈亏比/样本） | ETF | 规模 |")
         lines.append("|---|---|---|---|---|---|---|---|---|---|")
         for x in sel:
+            c4 = (f"{x['c4_metric']} {x['c4_pair']}：胜率 {x['c4_win']}，"
+                  f"盈亏比 {x['c4_plr']}，样本 {x['c4_sample']}（{x['c4_clips']} 段/{x['c4_years']} 年）")
+            c5 = (f"{x['c5_metric']} {x['c5_pair']}：胜率 {x['c5_win']}，"
+                  f"盈亏比 {x['c5_plr']}，样本 {x['c5_sample']}（{x['c5_clips']} 段/{x['c5_years']} 年）")
+            if x.get("c4_flags"):
+                c4 += f" ⚠️{x['c4_flags']}"
+            if x.get("c5_flags"):
+                c5 += f" ⚠️{x['c5_flags']}"
             lines.append(f"| {x['name']} | {x['code']} | {_fmt_pct(x['PE'])} | {_fmt_pct(x['PB'])} | "
-                         f"{_fmt_pct(x['PS'])} | {x['low_metrics']} | {x['c4_metrics']} | "
-                         f"{x['c5_metrics']} | {x['etf_code']} {x['etf_name']} | {_fmt_size(x['etf_size'])} |")
+                         f"{_fmt_pct(x['PS'])} | {x['low_metrics']} | {c4} | {c5} | "
+                         f"{x['etf_code']} {x['etf_name']} | {_fmt_size(x['etf_size'])} |")
     else:
         lines.append("（本次无入选）")
     for title, st in (("否决清单", "rejected"), ("未判定清单", "unjudged")):
@@ -528,7 +581,7 @@ th{{background:#1e252e;color:#9fb3c8}}.sub{{color:#9aa8b8}}
 <p class="sub">五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>
 <p>本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、
 未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。</p>
-<h2>入选清单</h2>{table(sel, ["name", "code", "PE", "PB", "PS", "low_metrics", "c4_metrics", "c5_metrics", "etf_code", "etf_name", "etf_size", "etf_date"])}
+<h2>入选清单</h2>{table(sel, ["name", "code", "PE", "PB", "PS", "low_metrics", "c4_metric", "c4_pair", "c4_win", "c4_plr", "c4_sample", "c4_flags", "c5_metric", "c5_pair", "c5_win", "c5_plr", "c5_sample", "c5_flags", "etf_code", "etf_name", "etf_size"])}
 <h2>否决清单</h2>{table(rej, ["name", "code", "fail_reason", "note"])}
 <h2>未判定清单</h2>{table(unj, ["name", "code", "reason"])}
 <h2>规模未核实清单</h2>{table(unk, ["name", "code", "etf", "note"])}
