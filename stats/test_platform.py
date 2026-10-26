@@ -1179,7 +1179,9 @@ def test_criteria_quarter_stats_and_best_pair():
            [tr(2, 0.10)] * 8 + [tr(2, -0.05)] * 4
     qs_thin = criteria._quarter_stats(thin)
     assert qs_thin[1].loss_n == 4
-    assert criteria._best_pair(qs_thin, 12) is None
+    # 亏损样本只做展示提示，不阻断通过
+    assert criteria._best_pair(qs_thin, 12) == (1, 2)
+    assert criteria.MIN_LOSSES_FOR_PLR == 0
 
     # 第 2 季不达标 → 无连续
     qs2 = criteria._quarter_stats([tr(1, 0.1), tr(1, 0.1), tr(1, -0.1)])
@@ -1207,7 +1209,8 @@ def test_screen_decides_etf_without_network():
     assert screen._decide_etf(unknown)["status"] == "pass"
 
     only_unknown = [{"code": "1", "size": None}]
-    assert screen._decide_etf(only_unknown)["status"] == "size_unknown"
+    assert screen._decide_etf(only_unknown)["status"] == "unjudged"
+    assert screen._decide_etf(only_unknown)["reason"] == "size_fetch_failed"
 
     small = [{"code": "1", "size": 1.99}, {"code": "2", "size": 0.2}]
     assert screen._decide_etf(small)["status"] == "reject"
@@ -1228,6 +1231,15 @@ def test_screen_fast_pct_matches_feature_one():
     old_all = percentile.expanding_percentiles(vals)
     for i in range(0, 500, 37):
         assert fast[i] == old_all[i]
+
+
+def test_screen_parse_size_from_html_and_fallback_sources():
+    import screen
+
+    html = '<a href="x">规模</a>：2.16亿元（2026-09-07）</td>'
+    size, date = screen._parse_size_text(html)
+    assert size == 2.16 and date == "2026-09-07"
+    assert screen._parse_size_text("没有规模字段") == (None, None)
 
 
 def test_screen_etf_identification_excludes_lof():
