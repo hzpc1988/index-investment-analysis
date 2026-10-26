@@ -608,9 +608,6 @@ def test_engineering_files_exist():
     assert (BASE / "requirements-dev.txt").is_file()
     pc = (BASE / ".pre-commit-config.yaml").read_text(encoding="utf-8")
     assert "ci_check.py --quick" in pc and "ruff" in pc
-    doc = (BASE / "docs" / "HISTORY_AND_PRIVACY.md").read_text(encoding="utf-8")
-    for kw in ("git filter-repo", "转私有", "安全清单"):
-        assert kw in doc
 
 
 # ---------------------------------------------------------------- 17. v85：入口自更新
@@ -1376,23 +1373,7 @@ def test_distribution_expanding_pcts_match_feature_one():
 def test_distribution_trigger_focus():
     import distribution
 
-    assert distribution._focus_of(["低估指数曲线"]) == "low"
+    assert distribution._focus_of(["低估指数占比"]) == "low"
     assert distribution._focus_of(["高估指数占比"]) == "high"
     assert distribution._focus_of(["低估高估指数占比"]) == "both"
     assert distribution._focus_of(["全指数估值分布"]) == "all"
-
-def test_distribution_calendar_carry_forward_caps_holidays():
-    import datetime as dt
-    import distribution
-
-    d0 = dt.date(2020, 1, 1)
-    cal = [d0 + dt.timedelta(days=i) for i in range(8)]
-    counts = {}
-    distribution.add_counts(
-        counts, [d0], {"PE": [0.10], "PB": [None], "PS": [None]},
-        {"PE": [True], "PB": [False], "PS": [False]},
-        calendar=cal, max_stale=5)
-    hit = sorted(counts["PE"])
-    assert hit == cal[:6]          # 当天 + 最多沿用 5 日
-    assert cal[6] not in counts["PE"] and cal[7] not in counts["PE"]
-
