@@ -53,6 +53,7 @@ PARAMS: dict[str, Any] = {
     "etf_exchanges": ["sh", "sz"],
     "min_losses_for_plr": 0,
     "min_low_metrics": 2,
+    "trade_cost": 0.001,
 }
 PARAMS_HASH = hashlib.sha256(
     json.dumps(PARAMS, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
@@ -189,19 +190,47 @@ def _parse_size_text(text: str) -> tuple[float | None, str | None]:
     return None, None
 
 
+def _parse_fee_components(text: str) -> dict[str, float]:
+    """解析实际年费率（百分数）：管理费/托管费/销售服务费/其他费用/税费。"""
+    parts: dict[str, float] = {}
+    for label in ("管理费率", "托管费率", "销售服务费率", "其他费用", "税费"):
+        m = re.search(label + r"</th>\s*<td>\s*([\d.]+)\s*%", text)
+        if m:
+            parts[label] = float(m.group(1))
+    return parts
+
+
 def _fetch_fund_info(code: str) -> dict[str, Any]:
     """ETF 规模/费率/跟踪误差多源抓取：东财基金页 → 天天基金 jbgk → 规模变动页。
 
     取不到就继续重试/换源；仍取不到由上层记“未判定”，不伪造“规模未核实”。
     """
     rec: dict[str, Any] = {"source": "eastmoney"}
+    # 先读 jbgk 页：同一页同时有实际规模与分项费率
+    try:
+        jb_text = _retry(
+            lambda: _http_text(f"https://fundf10.eastmoney.com/jbgk_{code}.html"),
+            attempts=2, base_delay=0.5)
+    except Exception:  # noqa: BLE001
+        jb_text = ""
+    if jb_text:
+        size, date = _parse_size_text(jb_text)
+        if size is not None:
+            rec["size"] = size
+            if date:
+                rec["date"] = date
+        fees = _parse_fee_components(jb_text)
+        if fees:
+            rec["fee_parts"] = fees
+            rec["fee"] = round(sum(fees.values()), 4)
+            rec["fee_source"] = "基金概况页实际分项"
     try:
         got = fund_enrich.fetch_fund(code)
-        rec.update({k: v for k, v in got.items() if v is not None})
+        for k, v in got.items():
+            if v is not None and k not in rec:
+                rec[k] = v
     except Exception:  # noqa: BLE001
         pass
-    if rec.get("size") is not None:
-        return rec
 
     sources = (
         f"https://fund.eastmoney.com/{code}.html",
@@ -256,8 +285,12 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                 if got.get("size") is not None:
                     rec["size"] = float(got["size"])
                 rec["date"] = got.get("date") or got.get("size_date")
-                rec["fee"] = got.get("fee")
-                rec["tracking_error"] = got.get("tracking_error")
+                if rec.get("fee") is None:
+                    rec["fee"] = got.get("fee")
+                    rec["fee_source"] = "基金接口汇总（分项未解析）"
+                if rec.get("fee_parts") is None:
+                    rec["fee_parts"] = got.get("fee_parts")
+                rec["tracking_error"] = got.get("tracking_error") or rec.get("tracking_error")
             except Exception as e:  # noqa: BLE001
                 rec["note"] = f"规模取数失败：{type(e).__name__}"
         if rec["size"] is None:
@@ -395,25 +428,7 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
                     f"要求 ≥{PARAMS['min_low_metrics']} 个")
         return row
 
-    tests = criteria.summary_for_screen(daily, pcts, masks, current,
-                                        max_quarters=PARAMS["max_quarters"])
-    row.c5 = {m: tests[m]["c5"] for m in ("PE", "PB", "PS")}
-    row.c4 = {m: tests[m]["c4"] for m in ("PE", "PB", "PS")}
-    row.c5_metrics = [m for m in ("PE", "PB", "PS") if tests[m]["_c5"].passed]
-    if not row.c5_metrics:
-        row.status, row.fail_reason = "rejected", "c5_no_consecutive"
-        row.note = "全低区历史在 1~12 季中无连续 2 季达标"
-        return row
-
-    c4_metrics = [m for m in low_metrics
-                  if tests[m]["_c4"] is not None and tests[m]["_c4"].passed]
-    row.c4_metrics = c4_metrics
-    if not c4_metrics:
-        row.status, row.fail_reason = "rejected", "c4_no_consecutive"
-        row.note = "当下低区指标的 ±1pp 窄窗无连续 2 季达标"
-        return row
-
-    # 前四条已过，最后查 ETF
+    # 条件4/5 的净期望需要实际 ETF 费率，所以先过 ETF（条件2/规模/费率），再算 EV
     try:
         ej = _etf_judge(info, ds)
     except Exception as e:  # noqa: BLE001
@@ -422,17 +437,47 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     row.etf = ej.get("etf")
     row.etfs = ej.get("etfs") or []
     st = ej.get("status")
-    if st == "pass":
-        row.status = "selected"
-    elif st == "reject":
+    if st == "reject":
         row.status, row.fail_reason = "rejected", ej.get("reason") or "no_etf_listed"
         row.note = ej.get("note") or ""
-    elif st == "size_unknown":
-        # 兼容旧返回值：规模未取到一律记未判定，不再单列“规模未核实”
-        row.status, row.fail_reason = "unjudged", "size_fetch_failed"
-        row.note = ej.get("note") or ""
-    else:
+        return row
+    if st != "pass":
         row.status, row.fail_reason = "unjudged", ej.get("reason") or "ETF 未判定"
+        row.note = ej.get("note") or ""
+        return row
+    etf = row.etf or {}
+    fee_pct = etf.get("fee")
+    if fee_pct is None:
+        row.status, row.fail_reason = "unjudged", "fee_fetch_failed"
+        row.note = "ETF 实际费率未取到，无法计算净期望"
+        return row
+    try:
+        annual_fee = float(fee_pct) / 100.0
+    except (TypeError, ValueError):
+        row.status, row.fail_reason = "unjudged", "fee_fetch_failed"
+        return row
+
+    tests = criteria.summary_for_screen(
+        daily, pcts, masks, current,
+        max_quarters=PARAMS["max_quarters"],
+        annual_fee=annual_fee,
+        trade_cost=PARAMS["trade_cost"])
+    row.c5 = {m: tests[m]["c5"] for m in ("PE", "PB", "PS")}
+    row.c4 = {m: tests[m]["c4"] for m in ("PE", "PB", "PS")}
+    row.c5_metrics = [m for m in ("PE", "PB", "PS") if tests[m]["_c5"].passed]
+    if not row.c5_metrics:
+        row.status, row.fail_reason = "rejected", "c5_ev_not_positive"
+        row.note = "全低区历史无连续 2 季净期望>0（均值与中位口径）"
+        return row
+
+    c4_metrics = [m for m in low_metrics
+                  if tests[m]["_c4"] is not None and tests[m]["_c4"].passed]
+    row.c4_metrics = c4_metrics
+    if not c4_metrics:
+        row.status, row.fail_reason = "rejected", "c4_ev_not_positive"
+        row.note = "当下低区 ±1pp 窄窗无连续 2 季净期望>0（均值与中位口径）"
+        return row
+    row.status = "selected"
     return row
 
 
@@ -493,19 +538,36 @@ def _condition_view(block: dict[str, Any], metric: str) -> dict[str, Any]:
     d = (block or {}).get(metric)
     if not d or not d.get("best_pair"):
         return {"metric": "", "pair": "", "win": "", "plr": "", "sample": "",
-                "clips": "", "years": "", "flags": ""}
+                "ev": "", "cost": "", "div": "", "clips": "", "years": "", "flags": ""}
     qmap = {q["quarter"]: q for q in d.get("quarters") or []}
     n1, n2 = d["best_pair"]
     q1, q2 = qmap.get(n1, {}), qmap.get(n2, {})
+
+    def _pct_pair(key: str) -> str:
+        a, b = q1.get(key), q2.get(key)
+        return "—" if a is None or b is None else f"{a * 100:.1f}% / {b * 100:.1f}%"
+
+    def _num_pair(key: str) -> str:
+        a, b = q1.get(key), q2.get(key)
+        return "—" if a is None or b is None else f"{a:.2f} / {b:.2f}"
+
+    def _signed_pair(key: str) -> str:
+        a, b = q1.get(key), q2.get(key)
+        return "—" if a is None or b is None else f"{a * 100:+.2f}% / {b * 100:+.2f}%"
+
+    def _div_pair() -> str:
+        vals = [q.get("avg_div") for q in (q1, q2)]
+        return "—" if any(v is None for v in vals) else f"{vals[0] * 100:+.2f}% / {vals[1] * 100:+.2f}%"
+
     flags = list(d.get("flags") or [])
     if q1.get("loss_n", 0) < 5 or q2.get("loss_n", 0) < 5:
         if "pl_thin_display" not in flags:
             flags.append("pl_thin_display")
     return {"metric": metric, "pair": f"N={n1}~{n2}",
-            "win": _pct_pair(q1, q2, "win_rate"),
-            "plr": _num_pair(q1, q2, "plr"),
+            "win": _pct_pair("win_rate"), "plr": _num_pair("plr"),
             "sample": f"{q1.get('n', 0)}/{q2.get('n', 0)} 笔",
-            "div": _div_pair(q1, q2),
+            "ev": f"净均值 {_signed_pair('ev_mean_net')}；净中位 {_signed_pair('ev_med_net')}",
+            "cost": _signed_pair("cost"), "div": _div_pair(),
             "clips": str(d.get("clips", "")), "years": str(d.get("years", "")),
             "flags": "、".join(flags)}
 
@@ -525,12 +587,14 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
             "c5_metrics": "、".join(r.c5_metrics),
             "c4_metric": c4.get("metric", ""), "c4_pair": c4.get("pair", ""),
             "c4_win": c4.get("win", ""), "c4_plr": c4.get("plr", ""),
-            "c4_sample": c4.get("sample", ""), "c4_div": c4.get("div", ""),
+            "c4_sample": c4.get("sample", ""), "c4_ev": c4.get("ev", ""),
+            "c4_cost": c4.get("cost", ""), "c4_div": c4.get("div", ""),
             "c4_clips": c4.get("clips", ""),
             "c4_years": c4.get("years", ""), "c4_flags": c4.get("flags", ""),
             "c5_metric": c5.get("metric", ""), "c5_pair": c5.get("pair", ""),
             "c5_win": c5.get("win", ""), "c5_plr": c5.get("plr", ""),
-            "c5_sample": c5.get("sample", ""), "c5_div": c5.get("div", ""),
+            "c5_sample": c5.get("sample", ""), "c5_ev": c5.get("ev", ""),
+            "c5_cost": c5.get("cost", ""), "c5_div": c5.get("div", ""),
             "c5_clips": c5.get("clips", ""),
             "c5_years": c5.get("years", ""), "c5_flags": c5.get("flags", ""),
             "etf_code": etf.get("code", ""), "etf_name": etf.get("name", ""),
@@ -563,9 +627,9 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
     _csv("selected.csv", _selected_rows(selected),
          ["area", "code", "name", "PE", "PB", "PS", "low_metrics",
           "c4_metrics", "c4_metric", "c4_pair", "c4_win", "c4_plr", "c4_sample",
-          "c4_div", "c4_clips", "c4_years", "c4_flags",
+          "c4_ev", "c4_cost", "c4_div", "c4_clips", "c4_years", "c4_flags",
           "c5_metrics", "c5_metric", "c5_pair", "c5_win", "c5_plr", "c5_sample",
-          "c5_div", "c5_clips", "c5_years", "c5_flags",
+          "c5_ev", "c5_cost", "c5_div", "c5_clips", "c5_years", "c5_flags",
           "etf_code", "etf_name", "etf_size", "etf_date"])
     _csv("rejected.csv", [{"area": r.area, "code": r.code, "name": r.name,
                            "fail_reason": r.fail_reason, "note": r.note} for r in rejected],
@@ -668,7 +732,7 @@ th{{background:#1e252e;color:#9fb3c8}}.sub{{color:#9aa8b8}}
 <p class="sub">五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>
 <p>本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、
 未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。</p>
-<h2>入选清单</h2>{table(sel, ["name", "code", "PE", "PB", "PS", "low_metrics", "c4_metric", "c4_pair", "c4_win", "c4_plr", "c4_sample", "c4_div", "c4_flags", "c5_metric", "c5_pair", "c5_win", "c5_plr", "c5_sample", "c5_div", "c5_flags", "etf_code", "etf_name", "etf_size"])}
+<h2>入选清单</h2>{table(sel, ["name", "code", "PE", "PB", "PS", "low_metrics", "c4_metric", "c4_pair", "c4_win", "c4_plr", "c4_sample", "c4_ev", "c4_cost", "c4_div", "c4_flags", "c5_metric", "c5_pair", "c5_win", "c5_plr", "c5_sample", "c5_ev", "c5_cost", "c5_div", "c5_flags", "etf_code", "etf_name", "etf_size"])}
 <h2>否决清单</h2>{table(rej, ["name", "code", "fail_reason", "note"])}
 <h2>未判定清单</h2>{table(unj, ["name", "code", "reason"])}
 <h2>规模未核实清单</h2>{table(unk, ["name", "code", "etf", "note"])}
