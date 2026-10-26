@@ -1188,6 +1188,42 @@ def test_criteria_quarter_stats_and_best_pair():
     assert criteria._best_pair(qs2, 12) is None
 
 
+def test_criteria_ev_net_of_actual_cost():
+    from stats import criteria
+    from stats.stats_hold import Trade
+
+    def tr(q, ret):
+        return Trade(signal_date=datetime.date(2020, 1, 1),
+                     buy_date=datetime.date(2020, 1, 2),
+                     exit_date=datetime.date(2020, 4, 1),
+                     quarters=q, ret_price=math.log1p(ret),
+                     buy_cp=1.0, exit_cp=1.0 + ret)
+
+    trades = []
+    for q in (1, 2):
+        trades += [tr(q, 0.10)] * 8 + [tr(q, -0.05)] * 5
+    # 低费率：净 EV 为正
+    qs = criteria._quarter_stats(trades, annual_fee=0.006, trade_cost=0.001)
+    assert qs[1].ev_mean_net is not None and qs[1].ev_mean_net > 0
+    assert qs[1].ev_med_net is not None and qs[1].ev_med_net > 0
+    assert criteria._best_pair(qs, 12) == (1, 2)
+    # 费率极高：EV 被成本吃掉，条件不通过
+    qs_costly = criteria._quarter_stats(trades, annual_fee=2.0, trade_cost=0.001)
+    assert qs_costly[1].ev_mean_net is not None and qs_costly[1].ev_mean_net < 0
+    assert criteria._best_pair(qs_costly, 12) is None
+
+
+def test_screen_parse_fee_components():
+    import screen
+
+    text = ("<th>管理费率</th><td>0.50%（每年）</td>"
+            "<th>托管费率</th><td>0.10%（每年）</td>"
+            "<th>销售服务费率</th><td>---（每年）</td>")
+    parts = screen._parse_fee_components(text)
+    assert parts["管理费率"] == 0.5 and parts["托管费率"] == 0.1
+    assert "销售服务费率" not in parts
+
+
 def test_criteria_current_window_is_percentile_points():
     from stats import criteria
 
