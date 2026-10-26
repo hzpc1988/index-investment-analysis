@@ -26,6 +26,8 @@ CURRENT_WINDOW = 0.01          # 条件 4：当前分位 ±1 个百分点
 WIN_THRESHOLD = 0.60
 PLR_THRESHOLD = 1.5
 PLR_INF_CAP = 99.0
+#: 盈亏比要可信，至少要有 5 笔亏损样本；否则 99 封顶/无亏损会假性通过
+MIN_LOSSES_FOR_PLR = 5
 SAMPLE_THIN = 100
 SAMPLE_NEGLIGIBLE = 30
 
@@ -38,15 +40,21 @@ class QuarterStat:
     plr: float | None = None
     pl_inf: bool = False
     avg_ret: float | None = None
+    win_n: int = 0
+    loss_n: int = 0
+    zero_n: int = 0
 
     def ok(self) -> bool:
         return (self.win_rate is not None and self.win_rate > WIN_THRESHOLD
-                and self.plr is not None and self.plr > PLR_THRESHOLD)
+                and self.plr is not None and self.plr > PLR_THRESHOLD
+                and self.loss_n >= MIN_LOSSES_FOR_PLR)
 
     def as_dict(self) -> dict[str, Any]:
         return {"quarter": self.quarter, "n": self.n,
                 "win_rate": self.win_rate, "plr": self.plr,
-                "pl_inf": self.pl_inf, "avg_ret": self.avg_ret}
+                "pl_inf": self.pl_inf, "avg_ret": self.avg_ret,
+                "win_n": self.win_n, "loss_n": self.loss_n,
+                "zero_n": self.zero_n}
 
 
 @dataclass
@@ -119,6 +127,7 @@ def _quarter_stats(trades: Sequence[stats_hold.Trade],
         if rs:
             wins = [r for r in rs if r > 0]
             losses = [r for r in rs if r < 0]
+            st.win_n, st.loss_n, st.zero_n = len(wins), len(losses), len(rs) - len(wins) - len(losses)
             st.win_rate = len(wins) / len(rs)
             st.avg_ret = sum(rs) / len(rs)
             win_mean = (sum(wins) / len(wins)) if wins else None
@@ -214,7 +223,22 @@ def test_low_zone(
         res.flags.append("price_only_fallback")
     pair = _best_pair(qs, max_quarters)
     if pair is None:
-        res.reason = "N=1..12 中无连续 2 季同时 胜率>60% 且 盈亏比>1.5"
+        # 区分“统计不达标”与“亏损样本不足，盈亏比不可信”
+        lenient = None
+        for n in range(1, max_quarters):
+            a, b = qs.get(n), qs.get(n + 1)
+            if (a and b and a.win_rate is not None and a.win_rate > WIN_THRESHOLD
+                    and a.plr is not None and a.plr > PLR_THRESHOLD
+                    and b.win_rate is not None and b.win_rate > WIN_THRESHOLD
+                    and b.plr is not None and b.plr > PLR_THRESHOLD):
+                lenient = (n, n + 1)
+                break
+        if lenient is not None:
+            res.flags.append("pl_insufficient")
+            res.reason = (f"N={lenient[0]}~{lenient[1]} 胜率/盈亏比表面达标，"
+                          f"但亏损样本 <{MIN_LOSSES_FOR_PLR} 笔，盈亏比不可信")
+        else:
+            res.reason = "N=1..12 中无连续 2 季同时 胜率>60% 且 盈亏比>1.5"
         return res
     res.passed = True
     res.best_pair = pair
