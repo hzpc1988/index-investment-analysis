@@ -1343,3 +1343,41 @@ def test_screen_trigger_parser_and_outputs():
         assert (d / name).is_file(), name
     shutil.rmtree(d, ignore_errors=True)
 
+# ---------------------------------------------------------------- 24. 功能三：全指数估值分布
+
+def test_distribution_zone_counts_and_percent_sum():
+    import datetime as dt
+    import distribution
+
+    d = dt.date(2020, 1, 1)
+    # 同一天 6 只指数：0,20 -> 低估；35 -> 次低；65 -> 中；80 -> 次高；100 -> 高估
+    counts = {}
+    for p in (0.0, 0.20, 0.35, 0.65, 0.80, 1.0):
+        distribution.add_counts(
+            counts, [d],
+            {"PE": [p], "PB": [None], "PS": [None]},
+            {"PE": [True], "PB": [False], "PS": [False]})
+    rows = distribution.build_rows(counts["PE"])
+    assert len(rows) == 1
+    assert rows[0]["计入指数数"] == 6
+    assert abs(sum(rows[0][z] for z in distribution.ZONES) - 1.0) < 1e-12
+    assert abs(rows[0]["低估"] - 2 / 6) < 1e-12
+    assert abs(rows[0]["高估"] - 1 / 6) < 1e-12
+
+
+def test_distribution_expanding_pcts_match_feature_one():
+    import distribution
+    from stats import percentile
+
+    vals = [1.0, 2.0, 2.0, 0.5, 3.0, 2.5, 4.0, 1.5, 5.0, 2.0, 3.5, 4.5]
+    assert distribution._expanding_pcts(vals) == percentile.expanding_percentiles(vals)
+
+
+def test_distribution_trigger_focus():
+    import distribution
+
+    assert distribution._focus_of(["低估指数曲线"]) == "low"
+    assert distribution._focus_of(["高估指数占比"]) == "high"
+    assert distribution._focus_of(["低估高估指数占比"]) == "both"
+    assert distribution._focus_of(["全指数估值分布"]) == "all"
+
