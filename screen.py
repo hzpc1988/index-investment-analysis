@@ -81,8 +81,18 @@ def _retry(fn, *, attempts: int = RETRIES, base_delay: float = 0.6):
 
 
 def c3_ok(low_metrics: list[str]) -> bool:
-    """条件3：至少 N 个指标在低区（v112 起 N=2）。"""
+    """条件3 的“当下低区”：至少 N 个指标 ≤20%（N=2）。"""
     return len([m for m in low_metrics if m]) >= PARAMS["min_low_metrics"]
+
+
+def c4_all_ok(low_metrics: list[str], passed_metrics: list[str]) -> bool:
+    """条件3 的“窄窗”部分：所有当前低区指标都必须通过。"""
+    return bool(low_metrics) and all(m in passed_metrics for m in low_metrics)
+
+
+def c5_all_ok(passed_metrics: list[str]) -> bool:
+    """条件4：PE/PB/PS 三个指标都必须通过。"""
+    return set(passed_metrics) == {"PE", "PB", "PS"}
 
 
 def _gate_info(seq: list[float | None]) -> dict[str, Any]:
@@ -486,19 +496,23 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         trade_cost=PARAMS["trade_cost"])
     row.c5 = {m: tests[m]["c5"] for m in ("PE", "PB", "PS")}
     row.c4 = {m: tests[m]["c4"] for m in ("PE", "PB", "PS")}
-    row.c5_metrics = [m for m in ("PE", "PB", "PS") if tests[m]["_c5"].passed]
-    if not row.c5_metrics:
+    c5_passed = [m for m in ("PE", "PB", "PS") if tests[m]["_c5"].passed]
+    if not c5_all_ok(c5_passed):
         row.status, row.fail_reason = "rejected", "c5_ev_not_positive"
-        row.note = "全低区历史无连续 2 季净期望>0（均值与中位口径）"
+        row.note = ("条件4：PE/PB/PS 三个指标须全部通过全低区净期望；"
+                    f"当前通过 {('、'.join(c5_passed) or '无')}")
         return row
 
-    c4_metrics = [m for m in low_metrics
-                  if tests[m]["_c4"] is not None and tests[m]["_c4"].passed]
-    row.c4_metrics = c4_metrics
-    if not c4_metrics:
+    c4_passed = [m for m in low_metrics
+                 if tests[m]["_c4"] is not None and tests[m]["_c4"].passed]
+    if not c4_all_ok(low_metrics, c4_passed):
         row.status, row.fail_reason = "rejected", "c4_ev_not_positive"
-        row.note = "当下低区 ±1pp 窄窗无连续 2 季净期望>0（均值与中位口径）"
+        row.note = ("条件3：所有当前 ≤20% 的指标都须通过窄窗净期望；"
+                    f"当前低区 {('、'.join(low_metrics) or '无')}，"
+                    f"通过 {('、'.join(c4_passed) or '无')}")
         return row
+    row.c5_metrics = ["PE", "PB", "PS"]
+    row.c4_metrics = list(low_metrics)
     row.status = "selected"
     return row
 
@@ -671,14 +685,14 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
 
 def _write_md(out_dir, rows, counts):
     lines = ["# 功能二：筛选指数基金ETF", ""]
-    lines += ["**五条同时满足才入选；没有 ETF 一律否决；取不到数据记未判定，不算否决。**", ""]
+    lines += ["**四条同时满足才入选；没有 ETF 一律否决；取不到数据记未判定，不算否决。**", ""]
     lines += [f"- 本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、"
               f"未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。",
               f"- 参数：{json.dumps(PARAMS, ensure_ascii=False)}", ""]
     sel = _selected_rows([r for r in rows if r.status == "selected"])
     lines += ["## 入选清单", ""]
     if sel:
-        lines.append("| 指数 | 代码 | PE | PB | PS | 低区 | 条件4（指标/区间/胜率/盈亏比/样本） | 条件5（指标/区间/胜率/盈亏比/样本） | ETF | 规模 |")
+        lines.append("| 指数 | 代码 | PE | PB | PS | 低区 | 条件3窄窗（指标/区间/胜率/盈亏比/样本） | 条件4全低区（指标/区间/胜率/盈亏比/样本） | ETF | 规模 |")
         lines.append("|---|---|---|---|---|---|---|---|---|---|")
         for x in sel:
             c4 = (f"{x['c4_metric']} {x['c4_pair']}：胜率 {x['c4_win']}，"
@@ -751,7 +765,7 @@ th,td{{border:1px solid #2a333e;padding:7px 8px;text-align:left;vertical-align:t
 th{{background:#1e252e;color:#9fb3c8}}.sub{{color:#9aa8b8}}
 </style></head><body>
 <h1>功能二：筛选指数基金ETF</h1>
-<p class="sub">五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>
+<p class="sub">四条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>
 <p>本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、
 未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。</p>
 <h2>入选清单</h2>{table(sel, ["name", "code", "PE", "PB", "PS", "low_metrics", "c4_metric", "c4_pair", "c4_win", "c4_plr", "c4_sample", "c4_ev", "c4_cost", "c4_div", "c4_flags", "c5_metric", "c5_pair", "c5_win", "c5_plr", "c5_sample", "c5_ev", "c5_cost", "c5_div", "c5_flags", "etf_code", "etf_name", "etf_size"])}
