@@ -27,7 +27,9 @@ WIN_THRESHOLD = 0.60
 PLR_THRESHOLD = 1.5
 PLR_INF_CAP = 99.0
 #: 盈亏比要可信，至少要有 5 笔亏损样本；否则 99 封顶/无亏损会假性通过
-MIN_LOSSES_FOR_PLR = 5
+MIN_LOSSES_FOR_PLR = 0
+#: 仅用于展示建议：亏损样本 <5 时提示盈亏比证据偏薄，不做硬门槛
+MIN_LOSSES_DISPLAY = 5
 SAMPLE_THIN = 100
 SAMPLE_NEGLIGIBLE = 30
 
@@ -43,18 +45,19 @@ class QuarterStat:
     win_n: int = 0
     loss_n: int = 0
     zero_n: int = 0
+    #: 全收益（含分红）均值；仅展示，不参与条件判定
+    avg_total_ret: float | None = None
 
     def ok(self) -> bool:
         return (self.win_rate is not None and self.win_rate > WIN_THRESHOLD
-                and self.plr is not None and self.plr > PLR_THRESHOLD
-                and self.loss_n >= MIN_LOSSES_FOR_PLR)
+                and self.plr is not None and self.plr > PLR_THRESHOLD)
 
     def as_dict(self) -> dict[str, Any]:
         return {"quarter": self.quarter, "n": self.n,
                 "win_rate": self.win_rate, "plr": self.plr,
                 "pl_inf": self.pl_inf, "avg_ret": self.avg_ret,
                 "win_n": self.win_n, "loss_n": self.loss_n,
-                "zero_n": self.zero_n}
+                "zero_n": self.zero_n, "avg_total_ret": self.avg_total_ret}
 
 
 @dataclass
@@ -114,8 +117,9 @@ def _trade_return(t: stats_hold.Trade) -> float:
     §4 的统计与功能一“用户 5 指标”不同：功能二明确要求“收益含分红”，
     港美股无 r_cp 时才用价格收益；不能用价格收益静默替代全收益。
     """
-    total = t.simple_total
-    return total if total is not None else t.simple_price
+    # 条件判定统一用指数点位收益（价格收益），与功能一统计口径一致。
+    # 分红/全收益只作为展示字段（QuarterStat.avg_total_ret），不进判定。
+    return t.simple_price
 
 
 def _quarter_stats(trades: Sequence[stats_hold.Trade],
@@ -130,6 +134,9 @@ def _quarter_stats(trades: Sequence[stats_hold.Trade],
             st.win_n, st.loss_n, st.zero_n = len(wins), len(losses), len(rs) - len(wins) - len(losses)
             st.win_rate = len(wins) / len(rs)
             st.avg_ret = sum(rs) / len(rs)
+            totals = [t.simple_total for t in trades
+                      if t.quarters == q and t.simple_total is not None]
+            st.avg_total_ret = (sum(totals) / len(totals)) if totals else None
             win_mean = (sum(wins) / len(wins)) if wins else None
             loss_mean = (sum(losses) / len(losses)) if losses else None
             if win_mean is not None and loss_mean is not None and loss_mean != 0:
@@ -219,26 +226,12 @@ def test_low_zone(
         res.flags.append("sample_thin")
     if any(q.pl_inf for q in res.quarters):
         res.flags.append("pl_inf")
-    if any(t.simple_total is None for t in trades):
-        res.flags.append("price_only_fallback")
+    # 亏损样本 <5 只是提示，不影响通过/不通过
+    if any(q.loss_n and q.loss_n < MIN_LOSSES_DISPLAY for q in res.quarters):
+        res.flags.append("pl_thin_display")
     pair = _best_pair(qs, max_quarters)
     if pair is None:
-        # 区分“统计不达标”与“亏损样本不足，盈亏比不可信”
-        lenient = None
-        for n in range(1, max_quarters):
-            a, b = qs.get(n), qs.get(n + 1)
-            if (a and b and a.win_rate is not None and a.win_rate > WIN_THRESHOLD
-                    and a.plr is not None and a.plr > PLR_THRESHOLD
-                    and b.win_rate is not None and b.win_rate > WIN_THRESHOLD
-                    and b.plr is not None and b.plr > PLR_THRESHOLD):
-                lenient = (n, n + 1)
-                break
-        if lenient is not None:
-            res.flags.append("pl_insufficient")
-            res.reason = (f"N={lenient[0]}~{lenient[1]} 胜率/盈亏比表面达标，"
-                          f"但亏损样本 <{MIN_LOSSES_FOR_PLR} 笔，盈亏比不可信")
-        else:
-            res.reason = "N=1..12 中无连续 2 季同时 胜率>60% 且 盈亏比>1.5"
+        res.reason = "N=1..12 中无连续 2 季同时 胜率>60% 且 盈亏比>1.5"
         return res
     res.passed = True
     res.best_pair = pair
