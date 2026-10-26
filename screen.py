@@ -21,6 +21,8 @@ import html
 import json
 import math
 import pathlib
+import re
+import urllib.request
 import sys
 import threading
 import time
@@ -49,7 +51,7 @@ PARAMS: dict[str, Any] = {
     "plr_threshold": 1.5,
     "etf_size_min_yi": 2.0,
     "etf_exchanges": ["sh", "sz"],
-    "min_losses_for_plr": 5,
+    "min_losses_for_plr": 0,
 }
 PARAMS_HASH = hashlib.sha256(
     json.dumps(PARAMS, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
@@ -148,6 +150,73 @@ def _is_listed_etf(row: dict[str, Any]) -> bool:
     return ("ETF" in name.upper()) or ("交易型开放式" in name)
 
 
+_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
+
+
+def _http_text(url: str) -> str:
+    req = urllib.request.Request(url, headers={
+        "User-Agent": _UA,
+        "Referer": "https://fund.eastmoney.com/",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+    })
+    raw = urllib.request.urlopen(req, timeout=25).read()
+    return raw.decode("utf-8", "replace")
+
+
+def _parse_size_text(text: str) -> tuple[float | None, str | None]:
+    """从基金页面解析规模（亿元）与日期；支持常见两种写法。"""
+    pats = (
+        # 东财页面实际是 <a ...>规模</a>：2.16亿元（date）
+        r"规模</a>\s*[：:]\s*([\d.]+)\s*亿元[（(]?\s*(\d{4}-\d{2}-\d{2})?",
+        r"规模[：:]\s*([\d.]+)\s*亿元[（(]?\s*(\d{4}-\d{2}-\d{2})?",
+        r"净资产规模[：:]?\s*([\d.]+)\s*亿元[（(]?\s*(\d{4}-\d{2}-\d{2})?",
+        r"基金规模[：:]?\s*([\d.]+)\s*亿元[（(]?\s*(\d{4}-\d{2}-\d{2})?",
+    )
+    for p in pats:
+        m = re.search(p, text)
+        if m:
+            try:
+                return float(m.group(1)), (m.group(2) if m.lastindex and m.lastindex >= 2 else None)
+            except ValueError:
+                pass
+    return None, None
+
+
+def _fetch_fund_info(code: str) -> dict[str, Any]:
+    """ETF 规模/费率/跟踪误差多源抓取：东财基金页 → 天天基金 jbgk → 规模变动页。
+
+    取不到就继续重试/换源；仍取不到由上层记“未判定”，不伪造“规模未核实”。
+    """
+    rec: dict[str, Any] = {"source": "eastmoney"}
+    try:
+        got = fund_enrich.fetch_fund(code)
+        rec.update({k: v for k, v in got.items() if v is not None})
+    except Exception:  # noqa: BLE001
+        pass
+    if rec.get("size") is not None:
+        return rec
+
+    sources = (
+        f"https://fund.eastmoney.com/{code}.html",
+        f"https://fundf10.eastmoney.com/jbgk_{code}.html",
+        f"https://fundf10.eastmoney.com/gmbd_{code}.html",
+    )
+    for url in sources:
+        try:
+            text = _retry(lambda u=url: _http_text(u), attempts=2, base_delay=0.5)
+        except Exception:  # noqa: BLE001
+            continue
+        size, date = _parse_size_text(text)
+        if size is not None:
+            rec["size"] = size
+            if date:
+                rec["date"] = date
+            rec["source"] = "eastmoney-page"
+            break
+    return rec
+
+
 def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> dict[str, Any]:
     """条件 2：返回 {status: pass/reject/size_unknown, reason, etf, etfs, note}。"""
     r = _retry(lambda: ds.fetch_tracking_funds(info.code, area=info.area))
@@ -177,7 +246,7 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                "exchange": str(x.get("exchange") or "").lower(), "size": None, "date": None}
         if len(code) == 6 and code.isdigit():
             try:
-                got = _retry(lambda c=code: fund_enrich.fetch_fund(c), attempts=2, base_delay=0.4)
+                got = _retry(lambda c=code: _fetch_fund_info(c), attempts=3, base_delay=0.6)
                 if got.get("size") is not None:
                     rec["size"] = float(got["size"])
                 rec["date"] = got.get("date") or got.get("size_date")
@@ -211,11 +280,11 @@ def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
             return {"status": "pass", "reason": "", "etf": best, "etfs": etfs,
                     "note": "规模最大 ETF 已超过 2 亿元"}
     if unknown:
-        # 至少一只 ETF 的规模没取到：不能判“不够 2 亿”，单列未核实
-        return {"status": "size_unknown", "reason": "size_unknown",
+        # 规模是硬数据，缺失说明本次取数未完成；不允许用“规模未核实”当结果。
+        return {"status": "unjudged", "reason": "size_fetch_failed",
                 "etf": max(known, key=lambda x: x["size"]) if known else None,
                 "etfs": etfs,
-                "note": f"有 ETF 但 {len(unknown)} 只规模未取到；不否决"}
+                "note": f"有 ETF 但 {len(unknown)} 只规模多源重试仍取不到"}
     if etfs and all(x.get("_stale") for x in etfs):
         return {"status": "reject", "reason": "etf_delisted", "etf": None,
                 "etfs": etfs, "note": "全部 ETF 规模/净值超过 1 年未更新"}
@@ -352,7 +421,8 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         row.status, row.fail_reason = "rejected", ej.get("reason") or "no_etf_listed"
         row.note = ej.get("note") or ""
     elif st == "size_unknown":
-        row.status, row.fail_reason = "size_unknown", "size_unknown"
+        # 兼容旧返回值：规模未取到一律记未判定，不再单列“规模未核实”
+        row.status, row.fail_reason = "unjudged", "size_fetch_failed"
         row.note = ej.get("note") or ""
     else:
         row.status, row.fail_reason = "unjudged", ej.get("reason") or "ETF 未判定"
@@ -415,8 +485,8 @@ def _condition_view(block: dict[str, Any], metric: str) -> dict[str, Any]:
     q1, q2 = qmap.get(n1, {}), qmap.get(n2, {})
     flags = list(d.get("flags") or [])
     if q1.get("loss_n", 0) < 5 or q2.get("loss_n", 0) < 5:
-        if "pl_insufficient" not in flags:
-            flags.append("pl_insufficient")
+        if "pl_thin_display" not in flags:
+            flags.append("pl_thin_display")
     return {"metric": metric, "pair": f"N={n1}~{n2}",
             "win": _pct_pair(q1, q2, "win_rate"),
             "plr": _num_pair(q1, q2, "plr"),
