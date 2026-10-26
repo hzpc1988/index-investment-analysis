@@ -23,14 +23,10 @@ from stats.tradingcal import TradingCalendar
 MAX_QUARTERS = 12
 LOW_ZONE = 0.20
 CURRENT_WINDOW = 0.01          # 条件 4：当前分位 ±1 个百分点
-WIN_THRESHOLD = 0.60
-PLR_THRESHOLD = 1.5
 TRADE_COST = 0.001   # 买卖一次千分之一
 PLR_INF_CAP = 99.0
-#: 盈亏比要可信，至少要有 5 笔亏损样本；否则 99 封顶/无亏损会假性通过
-MIN_LOSSES_FOR_PLR = 0
-#: 仅用于展示建议：亏损样本 <5 时提示盈亏比证据偏薄，不做硬门槛
 MIN_LOSSES_DISPLAY = 5
+#: 盈亏比要可信，至少要有 5 笔亏损样本；否则 99 封顶/无亏损会假性通过
 SAMPLE_THIN = 100
 SAMPLE_NEGLIGIBLE = 30
 
@@ -54,6 +50,8 @@ class QuarterStat:
     ev_med: float | None = None
     ev_mean_net: float | None = None
     ev_med_net: float | None = None
+    #: 全部样本收益的真实中位数 − 成本；只展示，不参与当前判定
+    true_median_net: float | None = None
     #: 逐笔（全收益−点位收益）均值；仅展示分红，不参与判定
     avg_div: float | None = None
 
@@ -70,7 +68,8 @@ class QuarterStat:
                 "zero_n": self.zero_n, "avg_total_ret": self.avg_total_ret,
                 "avg_div": self.avg_div, "cost": self.cost,
                 "ev_mean": self.ev_mean, "ev_med": self.ev_med,
-                "ev_mean_net": self.ev_mean_net, "ev_med_net": self.ev_med_net}
+                "ev_mean_net": self.ev_mean_net, "ev_med_net": self.ev_med_net,
+                "true_median_net": self.true_median_net}
 
 
 @dataclass
@@ -165,6 +164,8 @@ def _quarter_stats(trades: Sequence[stats_hold.Trade],
                 st.ev_mean_net = st.ev_mean - st.cost
             if st.ev_med is not None:
                 st.ev_med_net = st.ev_med - st.cost
+            if rs:
+                st.true_median_net = stats_hold.median(rs) - st.cost
             with_total = [t for t in trades
                           if t.quarters == q and t.simple_total is not None]
             totals = [t.simple_total for t in with_total]
@@ -222,8 +223,9 @@ def test_low_zone(
 
     pct_map = _pct_by_date(n, daily, gated)
     if window is not None:
+        # 窗口上界不卡 20%：p=20% 时 [19%,21%] 里的 21% 近邻也必须取。
         sample_dates = {d for d, p in pct_map.items()
-                        if p <= low and window[0] <= p <= window[1]}
+                        if window[0] <= p <= window[1]}
     else:
         sample_dates = {d for d, p in pct_map.items() if p <= low}
     if not sample_dates:
