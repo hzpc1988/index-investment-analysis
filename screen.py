@@ -475,6 +475,13 @@ def _num_pair(q1: dict, q2: dict, key: str) -> str:
     return "—" if a is None or b is None else f"{a:.2f} / {b:.2f}"
 
 
+def _div_pair(q1: dict, q2: dict) -> str:
+    """分红展示：逐笔（全收益−点位）均值；只展示，不参与条件。"""
+    vals = [q.get("avg_div") for q in (q1, q2)]
+    return ("—" if any(v is None for v in vals)
+            else f"{vals[0] * 100:+.2f}% / {vals[1] * 100:+.2f}%")
+
+
 def _condition_view(block: dict[str, Any], metric: str) -> dict[str, Any]:
     d = (block or {}).get(metric)
     if not d or not d.get("best_pair"):
@@ -491,6 +498,7 @@ def _condition_view(block: dict[str, Any], metric: str) -> dict[str, Any]:
             "win": _pct_pair(q1, q2, "win_rate"),
             "plr": _num_pair(q1, q2, "plr"),
             "sample": f"{q1.get('n', 0)}/{q2.get('n', 0)} 笔",
+            "div": _div_pair(q1, q2),
             "clips": str(d.get("clips", "")), "years": str(d.get("years", "")),
             "flags": "、".join(flags)}
 
@@ -510,11 +518,13 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
             "c5_metrics": "、".join(r.c5_metrics),
             "c4_metric": c4.get("metric", ""), "c4_pair": c4.get("pair", ""),
             "c4_win": c4.get("win", ""), "c4_plr": c4.get("plr", ""),
-            "c4_sample": c4.get("sample", ""), "c4_clips": c4.get("clips", ""),
+            "c4_sample": c4.get("sample", ""), "c4_div": c4.get("div", ""),
+            "c4_clips": c4.get("clips", ""),
             "c4_years": c4.get("years", ""), "c4_flags": c4.get("flags", ""),
             "c5_metric": c5.get("metric", ""), "c5_pair": c5.get("pair", ""),
             "c5_win": c5.get("win", ""), "c5_plr": c5.get("plr", ""),
-            "c5_sample": c5.get("sample", ""), "c5_clips": c5.get("clips", ""),
+            "c5_sample": c5.get("sample", ""), "c5_div": c5.get("div", ""),
+            "c5_clips": c5.get("clips", ""),
             "c5_years": c5.get("years", ""), "c5_flags": c5.get("flags", ""),
             "etf_code": etf.get("code", ""), "etf_name": etf.get("name", ""),
             "etf_size": etf.get("size"), "etf_date": etf.get("date", ""),
@@ -546,9 +556,9 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
     _csv("selected.csv", _selected_rows(selected),
          ["area", "code", "name", "PE", "PB", "PS", "low_metrics",
           "c4_metrics", "c4_metric", "c4_pair", "c4_win", "c4_plr", "c4_sample",
-          "c4_clips", "c4_years", "c4_flags",
+          "c4_div", "c4_clips", "c4_years", "c4_flags",
           "c5_metrics", "c5_metric", "c5_pair", "c5_win", "c5_plr", "c5_sample",
-          "c5_clips", "c5_years", "c5_flags",
+          "c5_div", "c5_clips", "c5_years", "c5_flags",
           "etf_code", "etf_name", "etf_size", "etf_date"])
     _csv("rejected.csv", [{"area": r.area, "code": r.code, "name": r.name,
                            "fail_reason": r.fail_reason, "note": r.note} for r in rejected],
@@ -579,9 +589,9 @@ def _write_md(out_dir, rows, counts):
         lines.append("|---|---|---|---|---|---|---|---|---|---|")
         for x in sel:
             c4 = (f"{x['c4_metric']} {x['c4_pair']}：胜率 {x['c4_win']}，"
-                  f"盈亏比 {x['c4_plr']}，样本 {x['c4_sample']}（{x['c4_clips']} 段/{x['c4_years']} 年）")
+                  f"盈亏比 {x['c4_plr']}，样本 {x['c4_sample']}，分红 {x['c4_div']}（{x['c4_clips']} 段/{x['c4_years']} 年）")
             c5 = (f"{x['c5_metric']} {x['c5_pair']}：胜率 {x['c5_win']}，"
-                  f"盈亏比 {x['c5_plr']}，样本 {x['c5_sample']}（{x['c5_clips']} 段/{x['c5_years']} 年）")
+                  f"盈亏比 {x['c5_plr']}，样本 {x['c5_sample']}，分红 {x['c5_div']}（{x['c5_clips']} 段/{x['c5_years']} 年）")
             if x.get("c4_flags"):
                 c4 += f" ⚠️{x['c4_flags']}"
             if x.get("c5_flags"):
@@ -651,7 +661,7 @@ th{{background:#1e252e;color:#9fb3c8}}.sub{{color:#9aa8b8}}
 <p class="sub">五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>
 <p>本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、
 未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。</p>
-<h2>入选清单</h2>{table(sel, ["name", "code", "PE", "PB", "PS", "low_metrics", "c4_metric", "c4_pair", "c4_win", "c4_plr", "c4_sample", "c4_flags", "c5_metric", "c5_pair", "c5_win", "c5_plr", "c5_sample", "c5_flags", "etf_code", "etf_name", "etf_size"])}
+<h2>入选清单</h2>{table(sel, ["name", "code", "PE", "PB", "PS", "low_metrics", "c4_metric", "c4_pair", "c4_win", "c4_plr", "c4_sample", "c4_div", "c4_flags", "c5_metric", "c5_pair", "c5_win", "c5_plr", "c5_sample", "c5_div", "c5_flags", "etf_code", "etf_name", "etf_size"])}
 <h2>否决清单</h2>{table(rej, ["name", "code", "fail_reason", "note"])}
 <h2>未判定清单</h2>{table(unj, ["name", "code", "reason"])}
 <h2>规模未核实清单</h2>{table(unk, ["name", "code", "etf", "note"])}
