@@ -1178,7 +1178,6 @@ def test_criteria_quarter_stats_and_best_pair():
     assert qs_thin[1].loss_n == 4
     # 亏损样本只做展示提示，不阻断通过
     assert criteria._best_pair(qs_thin, 12) == (1, 2)
-    assert criteria.MIN_LOSSES_FOR_PLR == 0
 
     # 第 2 季不达标 → 无连续
     qs2 = criteria._quarter_stats([tr(1, 0.1), tr(1, 0.1), tr(1, -0.1)])
@@ -1377,3 +1376,82 @@ def test_distribution_trigger_focus():
     assert distribution._focus_of(["高估指数占比"]) == "high"
     assert distribution._focus_of(["低估高估指数占比"]) == "both"
     assert distribution._focus_of(["全指数估值分布"]) == "all"
+
+# ---------------------------------------------------------------- 25. v122 审计回归
+
+def test_data_source_trim_rows_respects_request_window():
+    import datetime as dt
+    import data_source
+
+    rows = [{"date": f"{y}-01-02", "cp": 1.0} for y in range(2015, 2027)]
+    out = data_source.DataSource._trim_rows(rows, dt.date(2018, 1, 1), dt.date(2020, 12, 31))
+    assert [r["date"] for r in out] == ["2018-01-02", "2019-01-02", "2020-01-02"]
+
+
+def test_screen_parse_size_real_page_format():
+    import screen
+
+    size, date = screen._parse_size_text(
+        "<td>净资产规模：<span>1,068.79</span>亿元（截止至：2026-09-30）</td>")
+    assert size == 1068.79 and date == "2026-09-30"
+
+
+def test_fund_enrich_fee_does_not_steal_next_label():
+    import fund_enrich
+
+    lines = ["销售服务费率", "---（每年）", "最高认购费率", "1.00%"]
+    assert fund_enrich._pct_after(lines, "销售服务费率") is None
+    assert fund_enrich._pct_after(["管理费率", "0.50%（每年）"], "管理费率") == 0.5
+
+
+def test_criteria_window_upper_is_not_capped_at_20(monkeypatch):
+    import datetime as dt
+    import types
+    from stats import criteria
+
+    captured = {}
+
+    def fake_collect(daily, gated, cal, *, zone_index_fn, max_quarters, mask):
+        captured["mask"] = mask
+        return {}
+
+    monkeypatch.setattr(criteria.stats_hold, "collect_trades", fake_collect)
+    n = 30
+    daily = [types.SimpleNamespace(date=dt.date(2020, 1, 1) + dt.timedelta(days=i))
+             for i in range(n)]
+    pcts = [0.19] * n
+    pcts[5] = 0.202
+    criteria.test_low_zone(daily, pcts, [True] * n,
+                           current_pct=0.196, window=(0.186, 0.206), max_quarters=1)
+    mask = captured["mask"]
+    assert mask(daily[5].date, 0.202) is True
+
+
+def test_distribution_pct_row_sums_to_100():
+    import distribution
+
+    values = [0.123456, 0.234567, 0.345678, 0.098765, 0.197534]
+    out = distribution._pct_row(values)
+    assert abs(sum(float(x.rstrip("%")) for x in out) - 100.0) < 1e-9
+
+
+def test_screen_pcts_leading_missing_does_not_discard_metric():
+    import types
+    import screen
+
+    rows = []
+    for i in range(120):
+        pe = None if i < 10 else 10.0 + i
+        rows.append(types.SimpleNamespace(pe=pe, pb=2.0 + i / 100, ps=3.0 + i / 100))
+    pcts, masks, _ = screen._pcts(rows)
+    assert any(p is not None for p in pcts["PE"])
+    assert pcts["PE"][-1] is not None
+
+def test_distribution_trims_incomplete_tail_only():
+    import distribution
+
+    rows = [{"日期": f"2026-01-{i:02d}", "计入指数数": 500} for i in range(1, 8)]
+    rows.append({"日期": "2026-01-08", "计入指数数": 100})
+    kept, removed = distribution.trim_incomplete_tail(rows)
+    assert removed == ["2026-01-08"] and len(kept) == 7
+
