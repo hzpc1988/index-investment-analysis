@@ -293,7 +293,7 @@ def render_backtest(results: dict[str, bt.MetricResult],
     parts.append("<h3>5.1 回测规则</h3>")
     parts.append(
         '<div class="banner info" style="margin-bottom:12px">'
-        '<strong>规则（账户模拟，T 日收盘成交）</strong>'
+        '<strong>规则（账户模拟，T 日收盘信号、T+1 日收盘成交）</strong>'
         '<ul style="margin:8px 0 6px 18px;padding:0">'
         f'<li><b>买入</b>：当日分位 ≤{buy_max:g}%（低区）→ 按 '
         '<code>P50 / 当日估值</code> 买入份额。</li>'
@@ -305,7 +305,7 @@ def render_backtest(results: dict[str, bt.MetricResult],
         '<div class="sub">P50 = 该估值指标自数据起点至当日的<b>扩张中位数</b>（只用已知数据）；'
         '分位为扩张窗口分位（≤20% 为低区，&gt;80% 为高区）。</div>'
         '<div class="errtext" style="margin-top:6px"><b>口径差（必读）</b>：'
-        'T 日收盘成交（账户模拟），与持有期统计的 T+1 口径不同；'
+        'T 日收盘信号、T+1 日收盘成交（与持有期统计一致，防未来函数）；'
         '本段是账户模拟，收益不等于实盘可实现收益；未计交易成本、冲击成本、'
         '隔夜跳空与 ETF 跟踪误差。</div></div>')
 
