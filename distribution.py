@@ -26,6 +26,7 @@ import bisect
 import csv
 import datetime as dt
 import html
+import json
 import pathlib
 import sys
 import time
@@ -132,10 +133,32 @@ def _pcts(daily: list) -> tuple[dict[str, list[float | None]], dict[str, list[bo
     return pcts, masks
 
 
+def _launch_date(info: index_universe.IndexInfo) -> dt.date | None:
+    raw = str(getattr(info, "launch_date", "") or "")[:10]
+    try:
+        return dt.date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
 def load_one(info: index_universe.IndexInfo,
-             ds: data_source.DataSource) -> tuple[list[dt.date],
-                                                   dict[str, list[float | None]],
-                                                   dict[str, list[bool]]]:
+             ds: data_source.DataSource,
+             raw_ds: data_source.DataSource | None = None) -> tuple[list[dt.date],
+                                                                   dict[str, list[float | None]],
+                                                                   dict[str, list[bool]]]:
+    launch = _launch_date(info)
+    # 功能三要求从最早发布日算起；2000 年前上市的 14 只指数，本地缓存从 2000 开始，
+    # 必须绕过缓存补真实早期数据。只影响功能三，不写回缓存，不改功能一/二行为。
+    if raw_ds is not None and launch is not None and launch < dt.date(2000, 1, 1):
+        try:
+            raw_end = _cached_end(info) or dt.date.today()
+            r = raw_ds.fetch_fundamental(info.code, launch, raw_end, area=info.area)
+            if r.ok and r.daily:
+                dates = [p.date for p in r.daily]
+                pcts, masks = _pcts(r.daily)
+                return dates, pcts, masks
+        except Exception:  # noqa: BLE001
+            pass
     end = _cached_end(info) or dt.date.today()
     r = ds.fetch_fundamental(info.code, _fetch_start(info), end, area=info.area)
     if not r.ok or not r.daily:
@@ -198,99 +221,371 @@ def write_csv(path: pathlib.Path, rows: list[dict[str, Any]]) -> None:
         w.writerows(_fmt_row(r) for r in rows)
 
 
-def _line_svg(rows: list[dict[str, Any]]) -> str:
-    """低估、高估两条曲线；纯 SVG，不依赖绘图库。"""
-    if not rows:
-        return "<p>（无数据）</p>"
-    w, h = 1100, 320
-    pad_l, pad_r, pad_t, pad_b = 56, 18, 18, 38
-    iw, ih = w - pad_l - pad_r, h - pad_t - pad_b
-    n = len(rows)
-    def x(i: int) -> float:
-        return pad_l + (iw * i / (n - 1) if n > 1 else iw / 2)
-    def y(v: float) -> float:
-        return pad_t + ih * (1 - max(0.0, min(1.0, v)))
-    lows = " ".join(f"{x(i):.1f},{y(r['低估']):.1f}" for i, r in enumerate(rows))
-    highs = " ".join(f"{x(i):.1f},{y(r['高估']):.1f}" for i, r in enumerate(rows))
-    grid = []
-    for cur in (0, 25, 50, 75, 100):
-        yy = y(cur / 100)
-        grid.append(f'<line x1="{pad_l}" y1="{yy:.1f}" x2="{w-pad_r}" y2="{yy:.1f}" '
-                    f'stroke="#263241"/><text x="8" y="{yy+4:.1f}" fill="#8fa3b8" '
-                    f'font-size="12">{cur}%</text>')
-    labels = ""
-    for idx in sorted({0, n - 1, n // 2}):
-        labels += (f'<text x="{x(idx):.1f}" y="{h-14}" fill="#8fa3b8" font-size="12" '
-                   f'text-anchor="middle">{html.escape(str(rows[idx]["日期"]))}</text>')
-    return (f'<svg viewBox="0 0 {w} {h}" width="100%" height="320" role="img">'
-            + "".join(grid)
-            + f'<polyline points="{lows}" fill="none" stroke="#ffb454" stroke-width="2"/>'
-            + f'<polyline points="{highs}" fill="none" stroke="#6fc3ff" stroke-width="2"/>'
-            + labels
-            + '<text x="70" y="14" fill="#ffb454" font-size="13">低估占比</text>'
-            + f'<text x="170" y="14" fill="#6fc3ff" font-size="13">高估占比</text>'
-            + "</svg>")
+def _chart_data(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "dates": [r["日期"] for r in rows],
+        "denom": [r["计入指数数"] for r in rows],
+        "bands": [
+            [round(r[z] * 100, 4) for r in rows] for z in ZONES
+        ],
+    }
 
 
-def _bar_html(latest: dict[str, Any]) -> str:
-    bars = []
-    for z in ZONES:
-        v = float(latest[z])
-        bars.append(
-            f'<div class="barwrap"><div class="bar" style="height:{max(2, v*100):.2f}%">'
-            f'<span>{_pct(v)}</span></div><div class="barlabel">{z}</div></div>')
-    return f'<div class="bars">{"".join(bars)}</div>'
+def _latest_bar(latest: dict[str, Any]) -> str:
+    colors = ("#1f6f43", "#5fae7a", "#b9bdb8", "#e0a05a", "#b23b3b")
+    out = []
+    for z, color in zip(ZONES, colors):
+        v = float(latest[z]) * 100
+        out.append(
+            f'<div class="lbar-item"><div class="lbar-track">'
+            f'<div class="lbar-fill" style="height:{max(v, 0.6):.2f}%;background:{color}">'
+            f'<span>{v:.2f}%</span></div></div>'
+            f'<div class="lbar-name">{z}</div></div>')
+    return '<div class="latest-bars">' + "".join(out) + "</div>"
 
 
-def _table_html(rows: list[dict[str, Any]], max_rows: int = 0) -> str:
-    shown = rows if max_rows <= 0 else rows[-max_rows:]
-    head = "".join(f"<th>{c}</th>" for c in
-                   ["日期"] + [f"{z}占比" for z in ZONES] + ["计入指数数"])
+def _recent_table(rows: list[dict[str, Any]], n: int = 40) -> str:
     body = []
-    for r in shown:
-        body.append("<tr>" + "".join(
-            f"<td>{html.escape(str(v))}</td>" for v in
-            ([r["日期"]] + [_pct(r[z]) for z in ZONES] + [r["计入指数数"]])) + "</tr>")
-    return (f'<div class="scroll"><table><thead><tr>{head}</tr></thead>'
-            f'<tbody>{"".join(body)}</tbody></table></div>')
+    for r in rows[-n:]:
+        body.append("<tr><td>" + r["日期"] + "</td>" + "".join(
+            f"<td>{r[z] * 100:.2f}%</td>" for z in ZONES)
+            + f"<td>{r['计入指数数']}</td></tr>")
+    return ("<table class='recent'><thead><tr><th>日期</th>"
+            + "".join(f"<th>{z}</th>" for z in ZONES)
+            + "<th>计入指数数</th></tr></thead><tbody>"
+            + "".join(body) + "</tbody></table>")
+
+
+
+_CSS = r'''
+:root{
+  --bg:#f7f5ef; --paper:#fffefa; --ink:#1f2622; --muted:#778077;
+  --line:#e2ded2; --soft:#f0ede2;
+  --z1:#1f6f43; --z2:#63ad7c; --z3:#b9bdb8; --z4:#e3a55d; --z5:#b33b3b;
+  --accent:#9a5b2c;
+}
+*{box-sizing:border-box}
+body{margin:0;background:
+  radial-gradient(1200px 600px at 20% -10%, #eef3e6 0%, transparent 55%),
+  radial-gradient(900px 500px at 100% 0%, #f6eadc 0%, transparent 50%), var(--bg);
+  color:var(--ink);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased}
+.wrap{max-width:1280px;margin:0 auto;padding:46px 30px 90px}
+.hero{display:flex;justify-content:space-between;gap:40px;align-items:flex-end;margin:0 0 30px}
+.hero h1{font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif;font-size:46px;line-height:1.12;
+  letter-spacing:-1.2px;margin:0 0 12px;font-weight:600;color:#1d2b23}
+.hero p{color:var(--muted);font-size:15px;margin:0;max-width:760px}
+.eyebrow{font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:var(--accent);font-weight:700;margin-bottom:9px}
+.stamp{font-size:12px;color:#9b9f96;text-align:right;line-height:1.8;white-space:nowrap}
+.meta{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:30px 0 38px}
+.meta .card{background:rgba(255,254,250,.86);border:1px solid var(--line);border-radius:14px;padding:16px 18px;
+  box-shadow:0 1px 0 rgba(0,0,0,.02)}
+.meta b{display:block;font-size:11px;letter-spacing:.1em;color:var(--muted);margin-bottom:6px;font-weight:600}
+.meta span{font-size:21px;font-variant-numeric:tabular-nums;letter-spacing:-.3px}
+section.panel{margin:0 0 54px}
+.panel-head{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;border-top:1px solid var(--line);
+  padding-top:30px;margin-top:10px}
+.panel-head h2{font-family:Georgia,"Songti SC",serif;font-size:30px;margin:0;font-weight:600;letter-spacing:-.5px}
+.panel-head .desc{color:var(--muted);font-size:13px;margin-top:5px}
+.pill{font-size:12px;color:#47513f;background:#eef1e5;border:1px solid #dfe4d3;border-radius:999px;padding:5px 12px;white-space:nowrap}
+.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;background:var(--paper);border:1px solid var(--line);
+  border-radius:12px;margin:20px 0 16px;overflow:hidden}
+.kpi{padding:13px 16px;border-right:1px solid var(--line)}
+.kpi:last-child{border-right:0}
+.kpi b{display:block;font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.04em}
+.kpi span{font-size:19px;font-variant-numeric:tabular-nums}
+.kpi .sw{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;vertical-align:1px}
+.chart-card{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:20px 22px 14px;
+  box-shadow:0 8px 30px rgba(55,45,20,.045);margin:16px 0}
+.chart-top{display:flex;justify-content:space-between;align-items:center;gap:14px;margin:0 0 10px}
+.chart-top h3{font-size:14px;margin:0;font-weight:650;letter-spacing:.01em}
+.chart-top .sub{font-size:12px;color:var(--muted);margin-top:2px}
+.range{display:flex;gap:6px}
+.range button{border:1px solid var(--line);background:#fff;color:#666;border-radius:999px;padding:4px 10px;
+  font-size:11px;cursor:pointer}
+.range button:hover{border-color:#b9b09b}
+.range button.on{background:#233328;color:#fff;border-color:#233328}
+.legend{display:flex;flex-wrap:wrap;gap:14px;margin:4px 0 8px;color:#5f685d;font-size:12px}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:0}
+.canvas-box{position:relative}
+.canvas-box canvas{display:block;width:100%}
+.tip{position:absolute;pointer-events:none;display:none;background:rgba(25,32,25,.94);color:#f2f3ea;
+  border-radius:8px;padding:9px 11px;font-size:12px;line-height:1.65;min-width:170px;z-index:5;box-shadow:0 10px 28px rgba(0,0,0,.2)}
+.tip b{font-weight:650;color:#fff}
+.tip .row{display:flex;justify-content:space-between;gap:18px}
+.denom-label{font-size:11px;color:var(--muted);margin:8px 0 2px;display:flex;justify-content:space-between}
+.latest{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px;margin-top:16px}
+.latest .card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.latest h4{font-size:13px;margin:0 0 12px;color:#4e584d;font-weight:650}
+.latest-bars{display:flex;align-items:flex-end;gap:14px;height:150px}
+.lbar-item{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:6px}
+.lbar-track{width:100%;height:100%;display:flex;align-items:flex-end}
+.lbar-fill{width:100%;border-radius:4px 4px 1px 1px;position:relative;min-height:2px}
+.lbar-fill span{position:absolute;left:50%;transform:translateX(-50%);top:-19px;font-size:11px;color:#485146;white-space:nowrap;font-variant-numeric:tabular-nums}
+.lbar-name{font-size:11px;color:var(--muted)}
+table.recent{border-collapse:collapse;width:100%;font-size:12px;font-variant-numeric:tabular-nums}
+.recent th,.recent td{padding:6px 8px;border-bottom:1px solid #efebe1;text-align:right;white-space:nowrap}
+.recent th{color:var(--muted);font-weight:600;background:#f8f6ef}
+.recent th:first-child,.recent td:first-child{text-align:left}
+details{border-top:1px solid var(--line);margin-top:18px;padding-top:10px;color:var(--muted);font-size:12px}
+summary{cursor:pointer;color:#6c756a}
+.note{font-size:12px;color:var(--muted);line-height:1.8;margin:8px 0 0}
+.foot{margin-top:44px;border-top:1px solid var(--line);padding-top:18px;color:#8e948b;font-size:11.5px;line-height:1.9}
+@media(max-width:900px){
+  .wrap{padding:28px 16px 60px}.hero{display:block}.stamp{text-align:left;margin-top:12px}
+  .meta{grid-template-columns:repeat(2,1fr)}.kpis{grid-template-columns:repeat(3,1fr)}
+  .kpi{border-bottom:1px solid var(--line)}.latest{grid-template-columns:1fr}.hero h1{font-size:34px}
+  .panel-head{display:block}.pill{display:inline-block;margin-top:8px}
+}
+'''
+
+
+_JS = r'''
+const DATA = __DATA__;
+const COLORS = ["#1f6f43","#63ad7c","#b9bdb8","#e3a55d","#b33b3b"];
+const LABELS = ["低区","次低区","中区","次高区","高区"];
+const state = {};
+function parseDate(s){return new Date(s+"T00:00:00").getTime();}
+function filtered(metric, years){
+  const d=DATA[metric];
+  if(!years) return d;
+  const end=parseDate(d.dates[d.dates.length-1]);
+  const cut=end - years*365.25*86400000;
+  let i=d.dates.findIndex(s=>parseDate(s)>=cut);
+  if(i<0) i=0;
+  return {
+    dates:d.dates.slice(i), denom:d.denom.slice(i),
+    bands:d.bands.map(b=>b.slice(i))
+  };
+}
+function fit(cv, h){
+  const r=cv.getBoundingClientRect();
+  const dpr=window.devicePixelRatio||1;
+  cv.width=Math.max(1,Math.floor(r.width*dpr));
+  cv.height=Math.max(1,Math.floor(h*dpr));
+  cv.style.height=h+"px";
+  const ctx=cv.getContext("2d");
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  return {ctx,w:r.width,h};
+}
+function axes(ctx, x0, y0, w, h, maxY, dates, opts){
+  ctx.save();
+  ctx.strokeStyle="#e7e2d6"; ctx.lineWidth=1;
+  ctx.fillStyle="#8b9187"; ctx.font="11px -apple-system,Microsoft YaHei,sans-serif";
+  const steps=4;
+  for(let i=0;i<=steps;i++){
+    const v=maxY*i/steps, y=y0+h-h*i/steps;
+    ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x0+w,y);ctx.stroke();
+    ctx.textAlign="right";ctx.textBaseline="middle";
+    ctx.fillText(opts.fmt?opts.fmt(v):Math.round(v)+(opts.suffix||""),x0-8,y);
+  }
+  const ticks=8;
+  ctx.textAlign="center";ctx.textBaseline="top";
+  for(let i=0;i<=ticks;i++){
+    const idx=Math.min(dates.length-1,Math.round((dates.length-1)*i/ticks));
+    const x=x0+(w*i/ticks);
+    ctx.fillText(dates[idx]?dates[idx].slice(0,4):"",x,y0+h+7);
+  }
+  ctx.restore();
+}
+function drawArea(metric, years){
+  const cv=document.getElementById("area-"+metric);
+  const box=cv.parentElement;
+  const {ctx,w,h}=fit(cv,360);
+  const d=filtered(metric,years);
+  const x0=56,y0=12,pw=w-x0-18,ph=h-42;
+  ctx.clearRect(0,0,w,h);
+  axes(ctx,x0,y0,pw,ph,100,d.dates,{suffix:"%",fmt:v=>v.toFixed(0)});
+  if(!d.dates.length) return;
+  const n=d.dates.length;
+  const xs=i=>x0+(n===1?pw/2:pw*i/(n-1));
+  const ys=v=>y0+ph-ph*v/100;
+  const cumulative=new Array(n).fill(0);
+  for(let k=0;k<5;k++){
+    const band=d.bands[k];
+    ctx.beginPath();
+    for(let i=0;i<n;i++){
+      const top=cumulative[i]+band[i];
+      if(i===0) ctx.moveTo(xs(i),ys(top)); else ctx.lineTo(xs(i),ys(top));
+    }
+    for(let i=n-1;i>=0;i--){
+      ctx.lineTo(xs(i),ys(cumulative[i]));
+    }
+    ctx.closePath();
+    ctx.fillStyle=COLORS[k];
+    ctx.globalAlpha=.92;
+    ctx.fill();
+    ctx.globalAlpha=1;
+    // 细边界线，避免大色块糊在一起
+    ctx.beginPath();
+    for(let i=0;i<n;i++){
+      const top=cumulative[i]+band[i];
+      if(i===0) ctx.moveTo(xs(i),ys(top)); else ctx.lineTo(xs(i),ys(top));
+    }
+    ctx.strokeStyle="rgba(255,254,248,.22)";ctx.lineWidth=.6;ctx.stroke();
+    for(let i=0;i<n;i++) cumulative[i]+=band[i];
+  }
+  // 悬停提示
+  const tip=box.querySelector(".tip");
+  cv.onmousemove=(ev)=>{
+    const rect=cv.getBoundingClientRect();
+    const px=ev.clientX-rect.left;
+    let i=n===1?0:Math.round((px-x0)/pw*(n-1));
+    i=Math.max(0,Math.min(n-1,i));
+    const vals=d.bands.map(b=>b[i].toFixed(2)+"%");
+    tip.innerHTML="<b>"+d.dates[i]+"</b><div class='row'><span>计入指数</span><span>"+d.denom[i]+"</span></div>"+
+      LABELS.map((l,j)=>`<div class='row'><span><i style='display:inline-block;width:7px;height:7px;border-radius:2px;background:${COLORS[j]};margin-right:5px'></i>${l}</span><span>${vals[j]}</span></div>`).join("");
+    tip.style.display="block";
+    tip.style.left=Math.min(Math.max(px+14,8),w-190)+"px";
+    tip.style.top="18px";
+  };
+  cv.onmouseleave=()=>{tip.style.display="none";};
+}
+function drawDenom(metric, years){
+  const cv=document.getElementById("den-"+metric);
+  const {ctx,w,h}=fit(cv,112);
+  const d=filtered(metric,years);
+  const x0=56,y0=6,pw=w-x0-18,ph=h-28;
+  ctx.clearRect(0,0,w,h);
+  const max=Math.max(1,...d.denom);
+  const step=Math.ceil(max/4/10)*10;
+  axes(ctx,x0,y0,pw,ph,step*4,d.dates,{suffix:""});
+  const n=d.dates.length; if(!n) return;
+  const bw=Math.max(.8,pw/n*.82);
+  for(let i=0;i<n;i++){
+    const x=x0+pw*i/(n-1);
+    const bh=ph*d.denom[i]/(step*4);
+    ctx.fillStyle="rgba(122,127,119,.58)";
+    ctx.fillRect(x-bw/2,y0+ph-bh,bw,bh);
+  }
+}
+function drawLines(metric, years){
+  const cv=document.getElementById("lines-"+metric);
+  const {ctx,w,h}=fit(cv,240);
+  const d=filtered(metric,years);
+  const x0=56,y0=10,pw=w-x0-18,ph=h-34;
+  ctx.clearRect(0,0,w,h);
+  axes(ctx,x0,y0,pw,ph,100,d.dates,{suffix:"%"});
+  const n=d.dates.length; if(!n) return;
+  const xs=i=>x0+(n===1?pw/2:pw*i/(n-1)), ys=v=>y0+ph-ph*v/100;
+  const draw=(vals,color)=>{
+    ctx.beginPath();
+    for(let i=0;i<n;i++){const x=xs(i),y=ys(vals[i]);i?ctx.lineTo(x,y):ctx.moveTo(x,y);}
+    ctx.strokeStyle=color;ctx.lineWidth=2.2;ctx.lineJoin="round";ctx.stroke();
+  };
+  draw(d.bands[0],"#1f6f43"); draw(d.bands[4],"#b33b3b");
+}
+function render(metric){
+  const years=state[metric]||0;
+  drawArea(metric,years); drawDenom(metric,years); drawLines(metric,years);
+  document.querySelectorAll(`[data-range="${metric}"] button`).forEach(b=>{
+    b.classList.toggle("on", Number(b.dataset.years)===years);
+  });
+}
+function initMetric(metric){
+  state[metric]=0;
+  document.querySelectorAll(`[data-range="${metric}"] button`).forEach(b=>{
+    b.addEventListener("click",()=>{state[metric]=Number(b.dataset.years);render(metric);});
+  });
+}
+window.addEventListener("resize",()=>{Object.keys(DATA).forEach(render);});
+Object.keys(DATA).forEach(m=>{initMetric(m);render(m);});
+'''
 
 
 def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str, Any]]],
                  meta: dict[str, Any], focus: str) -> None:
     labels = {"all": "全部", "low": "低估", "high": "高估", "both": "低估与高估"}
-    css = """
-body{background:#0f1419;color:#dbe4ee;font:14px/1.6 -apple-system,"Microsoft YaHei",sans-serif;margin:0;padding:28px}
-h1{font-size:24px}h2{font-size:18px;margin-top:28px;color:#8fd3ff}
-table{border-collapse:collapse;width:100%;font-size:13px}
-th,td{border:1px solid #2a333e;padding:6px 8px;text-align:left}
-th{background:#1e252e;color:#9fb3c8}.scroll{max-height:460px;overflow:auto}
-.sub{color:#9aa8b8}.bars{height:240px;display:flex;align-items:flex-end;gap:18px;margin:24px 0;max-width:700px}
-.barwrap{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:6px}
-.bar{width:100%;background:#3c8dbc;border-radius:3px 3px 0 0;display:flex;align-items:flex-start;justify-content:center;min-height:2px}
-.bar span{font-size:12px;color:#e8f2fb;padding-top:3px;white-space:nowrap}.barlabel{color:#9fb3c8;font-size:12px}
-"""
+    data = {label: _chart_data(rows) for label, rows in rows_by_metric.items()}
+
+    cards = []
     sections = []
     for label, _ in METRICS:
         rows = rows_by_metric.get(label) or []
+        latest = rows[-1] if rows else None
+        if latest:
+            cards.append(
+                f'<div class="card"><b>{label}-TTM 最新低估</b>'
+                f'<span>{latest["低估"]*100:.1f}%</span></div>')
         if not rows:
-            sections.append(f"<h2>{label}-TTM</h2><p>（无数据）</p>")
+            sections.append(f'<section class="panel"><div class="panel-head"><h2>{label}-TTM</h2></div>'
+                            f'<p class="note">（无数据）</p></section>')
             continue
-        latest = rows[-1]
-        sections.append(
-            f"<h2>{label}-TTM</h2>"
-            f"<p class='sub'>最新有效交易日：{latest['日期']}，计入指数 {latest['计入指数数']}；"
-            f"低估占比 {_pct(latest['低估'])}，高估占比 {_pct(latest['高估'])}。</p>"
-            + _bar_html(latest)
-            + "<h3>低估 / 高估曲线</h3>" + _line_svg(rows)
-            + "<h3>每日分布</h3>" + _table_html(rows))
-    h = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+        l = latest
+        kpis = []
+        for z, color in zip(ZONES, ("#1f6f43","#63ad7c","#b9bdb8","#e3a55d","#b33b3b")):
+            kpis.append(f'<div class="kpi"><b><i class="sw" style="background:{color}"></i>{z}</b>'
+                        f'<span>{l[z]*100:.2f}%</span></div>')
+        kpis.append(f'<div class="kpi"><b>计入指数</b><span>{l["计入指数数"]}</span></div>')
+        sections.append(f'''
+<section class="panel" id="{label.lower()}">
+  <div class="panel-head">
+    <div><div class="eyebrow">VALUATION DISTRIBUTION · {label}-TTM</div>
+      <h2>{label}-TTM 五分区占比</h2>
+      <div class="desc">每日 100% 堆叠；下方灰柱是当日分母（已进入估值分区且有该指标分位的指数数）。</div>
+    </div>
+    <div class="pill">最新有效日 {l["日期"]}</div>
+  </div>
+  <div class="kpis">{"".join(kpis)}</div>
+  <div class="chart-card">
+    <div class="chart-top"><div><h3>全历史 · 五分区占比</h3>
+      <div class="sub">每只指数等权；五区相加 = 100%</div></div>
+      <div class="range" data-range="{label}">
+        <button data-years="0" class="on">全部</button>
+        <button data-years="10">近 10 年</button>
+        <button data-years="5">近 5 年</button>
+      </div>
+    </div>
+    <div class="legend">{"".join(f'<span><i style="background:{c}"></i>{z}</span>' for z,c in zip(ZONES, ("#1f6f43","#63ad7c","#b9bdb8","#e3a55d","#b33b3b")))}</div>
+    <div class="canvas-box"><canvas id="area-{label}"></canvas><div class="tip"></div></div>
+    <div class="denom-label"><span>当日计入指数（分母）</span><span>最高 {max(r["计入指数数"] for r in rows)}</span></div>
+    <div class="canvas-box"><canvas id="den-{label}"></canvas></div>
+  </div>
+  <div class="chart-card">
+    <div class="chart-top"><div><h3>低估 / 高估曲线</h3>
+      <div class="sub">只保留低估、高估两条曲线，不生成合计曲线</div></div></div>
+    <div class="canvas-box"><canvas id="lines-{label}"></canvas></div>
+  </div>
+  <div class="latest">
+    <div class="card"><h4>最新有效日分布</h4>{_latest_bar(l)}</div>
+    <div class="card"><h4>最近 40 个交易日</h4>{_recent_table(rows)}</div>
+  </div>
+  <details><summary>查看口径与完整数据</summary>
+    <p class="note">每日完整数据见 <a href="distribution_{label}.csv">distribution_{label}.csv</a>；
+    五分区：[0,20%] 低估，(20,35%] 次低，(35,65%] 中，(65,80%] 次高，(80,100%] 高估。
+    取数失败/未进入分区的指数不进分母；不插值、不前向填充。</p>
+  </details>
+</section>''')
+
+    css = _CSS
+    js = _JS.replace("__DATA__", json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+    h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>功能三：全指数估值分布</title><style>{css}</style></head><body>
-<h1>功能三：全指数估值分布</h1>
-<p class="sub">重点：{labels.get(focus, "全部")}。口径：每只指数等权；PE/PB/PS 三套独立统计；五个分区占比加总 100%。</p>
-<p>指数总数 {meta['total']}；成功取数 {meta['loaded']}；取数失败 {len(meta['failures'])}；
-日期范围 {meta.get('start', '—')} 至 {meta.get('end', '—')}；参数：{html.escape(str(meta['params']))}。</p>
-{"".join(sections)}
-</body></html>"""
+<div class="wrap">
+  <div class="hero">
+    <div><div class="eyebrow">INDEX VALUATION ATLAS · 功能三</div>
+      <h1>全指数估值分布</h1>
+      <p>{meta["total"]} 只指数 · 每只等权 · PE/PB/PS 三套独立口径 · 从 {meta.get("start","—")} 到 {meta.get("end","—")}。
+      每个交易日看全市场指数落在五个估值分区的比例；五区相加 = 100%。</p>
+    </div>
+    <div class="stamp">数据截至 {meta.get("end","—")}<br>当前重点：{labels.get(focus,"全部")}<br>版本 {meta.get("version","—")}</div>
+  </div>
+  <div class="meta">
+    <div class="card"><b>指数总数</b><span>{meta["total"]}</span></div>
+    <div class="card"><b>成功取数</b><span>{meta["loaded"]}</span></div>
+    <div class="card"><b>数据起点</b><span>{meta.get("start","—")}</span></div>
+    <div class="card"><b>取数失败</b><span>{len(meta["failures"])}</span></div>
+  </div>
+  {"".join(sections)}
+  <div class="foot">
+    口径：扩张窗口历史分位（第 100 个交易日起算）；指数只在“有该指标分位 + 已进入估值分区”时计入；
+    不补自然日、不前向填充；某指标当日分母为 0 时不输出该日。占比四舍五入到两位小数，
+    原始只数相加等于分母。取数失败指数见 failures.json。功能一、功能二不受影响。
+  </div>
+</div>
+<script>{js}</script>
+</body></html>'''
     (out_dir / "report.html").write_text(h, encoding="utf-8")
 
     lines = ["# 功能三：全指数估值分布", "",
@@ -312,8 +607,10 @@ th{background:#1e252e;color:#9fb3c8}.scroll{max-height:460px;overflow:auto}
         for r in rows[-120:]:
             lines.append(f"| {r['日期']} | {_pct(r['低估'])} | {_pct(r['次低'])} | "
                          f"{_pct(r['中'])} | {_pct(r['次高'])} | {_pct(r['高估'])} | {r['计入指数数']} |")
-        lines += ["", "> 完整每日数据见 CSV；曲线见 HTML 报告。", ""]
+        lines += ["", "> 完整每日数据见 CSV；交互图见 HTML 报告。", ""]
     (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
@@ -348,13 +645,14 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = pathlib.Path(args.out or (DEFAULT_OUT / f"{dt.date.today():%Y%m%d}"))
     out_dir.mkdir(parents=True, exist_ok=True)
     ds = data_source.DataSource(use_cache=True, allow_degraded=True)
+    raw_ds = data_source.DataSource(use_cache=False, allow_degraded=True)
     counts: dict[str, dict[dt.date, list[int]]] = {}
     failures: list[dict[str, str]] = []
     t0 = time.time()
 
     for i, info in enumerate(items, 1):
         try:
-            dates, pcts, masks = load_one(info, ds)
+            dates, pcts, masks = load_one(info, ds, raw_ds)
             add_counts(counts, dates, pcts, masks)
             print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}")
         except Exception as e:  # noqa: BLE001
@@ -376,6 +674,8 @@ def main(argv: list[str] | None = None) -> int:
         "params": {"window": percentile.WINDOW,
                    "bins": [0, 20, 35, 65, 80, 100],
                    "equal_weight": True},
+        "version": (BASE / "VERSION").read_text(encoding="utf-8").strip()
+                   if (BASE / "VERSION").is_file() else "—",
     }
     for label, _ in METRICS:
         write_csv(out_dir / f"distribution_{label}.csv", rows_by_metric[label])
