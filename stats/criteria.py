@@ -47,6 +47,8 @@ class QuarterStat:
     zero_n: int = 0
     #: 全收益（含分红）均值；仅展示，不参与条件判定
     avg_total_ret: float | None = None
+    #: 逐笔（全收益−点位收益）均值；仅展示分红，不参与判定
+    avg_div: float | None = None
 
     def ok(self) -> bool:
         return (self.win_rate is not None and self.win_rate > WIN_THRESHOLD
@@ -57,7 +59,8 @@ class QuarterStat:
                 "win_rate": self.win_rate, "plr": self.plr,
                 "pl_inf": self.pl_inf, "avg_ret": self.avg_ret,
                 "win_n": self.win_n, "loss_n": self.loss_n,
-                "zero_n": self.zero_n, "avg_total_ret": self.avg_total_ret}
+                "zero_n": self.zero_n, "avg_total_ret": self.avg_total_ret,
+                "avg_div": self.avg_div}
 
 
 @dataclass
@@ -134,9 +137,12 @@ def _quarter_stats(trades: Sequence[stats_hold.Trade],
             st.win_n, st.loss_n, st.zero_n = len(wins), len(losses), len(rs) - len(wins) - len(losses)
             st.win_rate = len(wins) / len(rs)
             st.avg_ret = sum(rs) / len(rs)
-            totals = [t.simple_total for t in trades
-                      if t.quarters == q and t.simple_total is not None]
+            with_total = [t for t in trades
+                          if t.quarters == q and t.simple_total is not None]
+            totals = [t.simple_total for t in with_total]
             st.avg_total_ret = (sum(totals) / len(totals)) if totals else None
+            divs = [t.simple_total - t.simple_price for t in with_total]
+            st.avg_div = (sum(divs) / len(divs)) if divs else None
             win_mean = (sum(wins) / len(wins)) if wins else None
             loss_mean = (sum(losses) / len(losses)) if losses else None
             if win_mean is not None and loss_mean is not None and loss_mean != 0:
