@@ -52,6 +52,7 @@ PARAMS: dict[str, Any] = {
     "etf_size_min_yi": 2.0,
     "etf_exchanges": ["sh", "sz"],
     "min_losses_for_plr": 0,
+    "min_low_metrics": 2,
 }
 PARAMS_HASH = hashlib.sha256(
     json.dumps(PARAMS, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
@@ -71,6 +72,11 @@ def _retry(fn, *, attempts: int = RETRIES, base_delay: float = 0.6):
             last = e
             time.sleep(base_delay * (2 ** k))
     raise last if last else RuntimeError("unknown")
+
+
+def c3_ok(low_metrics: list[str]) -> bool:
+    """条件3：至少 N 个指标在低区（v112 起 N=2）。"""
+    return len([m for m in low_metrics if m]) >= PARAMS["min_low_metrics"]
 
 
 def _gate_info(seq: list[float | None]) -> dict[str, Any]:
@@ -383,9 +389,10 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     low_metrics = [m for m in ("PE", "PB", "PS")
                    if current.get(m) is not None and current[m] <= PARAMS["low_zone"]]
     row.low_metrics = low_metrics
-    if not low_metrics:
+    if not c3_ok(low_metrics):
         row.status, row.fail_reason = "rejected", "c3_not_low"
-        row.note = "PE/PB/PS 均不在低区"
+        row.note = (f"低区指标 {len(low_metrics)} 个（{('、'.join(low_metrics) or '无')}），"
+                    f"要求 ≥{PARAMS['min_low_metrics']} 个")
         return row
 
     tests = criteria.summary_for_screen(daily, pcts, masks, current,
