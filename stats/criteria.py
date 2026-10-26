@@ -25,6 +25,7 @@ LOW_ZONE = 0.20
 CURRENT_WINDOW = 0.01          # 条件 4：当前分位 ±1 个百分点
 WIN_THRESHOLD = 0.60
 PLR_THRESHOLD = 1.5
+TRADE_COST = 0.001   # 买卖一次千分之一
 PLR_INF_CAP = 99.0
 #: 盈亏比要可信，至少要有 5 笔亏损样本；否则 99 封顶/无亏损会假性通过
 MIN_LOSSES_FOR_PLR = 0
@@ -47,12 +48,19 @@ class QuarterStat:
     zero_n: int = 0
     #: 全收益（含分红）均值；仅展示，不参与条件判定
     avg_total_ret: float | None = None
+    #: 条件4/5：成本与净期望（净 = 毛 EV − 管理/托管/销售服务/其他费用×N/4 − 0.1% 交易成本）
+    cost: float | None = None
+    ev_mean: float | None = None
+    ev_med: float | None = None
+    ev_mean_net: float | None = None
+    ev_med_net: float | None = None
     #: 逐笔（全收益−点位收益）均值；仅展示分红，不参与判定
     avg_div: float | None = None
 
     def ok(self) -> bool:
-        return (self.win_rate is not None and self.win_rate > WIN_THRESHOLD
-                and self.plr is not None and self.plr > PLR_THRESHOLD)
+        # 条件4/5 通过标准：均值口径与中位数口径的**净期望都 >0**
+        return (self.ev_mean_net is not None and self.ev_mean_net > 0
+                and self.ev_med_net is not None and self.ev_med_net > 0)
 
     def as_dict(self) -> dict[str, Any]:
         return {"quarter": self.quarter, "n": self.n,
@@ -60,7 +68,9 @@ class QuarterStat:
                 "pl_inf": self.pl_inf, "avg_ret": self.avg_ret,
                 "win_n": self.win_n, "loss_n": self.loss_n,
                 "zero_n": self.zero_n, "avg_total_ret": self.avg_total_ret,
-                "avg_div": self.avg_div}
+                "avg_div": self.avg_div, "cost": self.cost,
+                "ev_mean": self.ev_mean, "ev_med": self.ev_med,
+                "ev_mean_net": self.ev_mean_net, "ev_med_net": self.ev_med_net}
 
 
 @dataclass
@@ -126,7 +136,10 @@ def _trade_return(t: stats_hold.Trade) -> float:
 
 
 def _quarter_stats(trades: Sequence[stats_hold.Trade],
-                   max_quarters: int = MAX_QUARTERS) -> dict[int, QuarterStat]:
+                   max_quarters: int = MAX_QUARTERS,
+                   *, annual_fee: float = 0.0,
+                   trade_cost: float = TRADE_COST) -> dict[int, QuarterStat]:
+    """annual_fee 为小数（0.006 = 0.6%/年）；trade_cost 为一次买卖成本。"""
     out: dict[int, QuarterStat] = {}
     for q in range(1, max_quarters + 1):
         rs = [_trade_return(t) for t in trades if t.quarters == q]
@@ -137,6 +150,21 @@ def _quarter_stats(trades: Sequence[stats_hold.Trade],
             st.win_n, st.loss_n, st.zero_n = len(wins), len(losses), len(rs) - len(wins) - len(losses)
             st.win_rate = len(wins) / len(rs)
             st.avg_ret = sum(rs) / len(rs)
+            st.cost = annual_fee * (q / 4.0) + trade_cost
+            p_w = len(wins) / len(rs)
+            p_l = len(losses) / len(rs)
+            w_mean = sum(wins) / len(wins) if wins else None
+            l_mean = sum(losses) / len(losses) if losses else None
+            st.ev_mean = (p_w * w_mean + p_l * l_mean
+                          if w_mean is not None and l_mean is not None else None)
+            w_med = stats_hold.median(wins) if wins else None
+            l_med = stats_hold.median(losses) if losses else None
+            st.ev_med = (p_w * w_med + p_l * l_med
+                         if w_med is not None and l_med is not None else None)
+            if st.ev_mean is not None:
+                st.ev_mean_net = st.ev_mean - st.cost
+            if st.ev_med is not None:
+                st.ev_med_net = st.ev_med - st.cost
             with_total = [t for t in trades
                           if t.quarters == q and t.simple_total is not None]
             totals = [t.simple_total for t in with_total]
@@ -173,6 +201,8 @@ def test_low_zone(
     window: tuple[float, float] | None = None,
     max_quarters: int = MAX_QUARTERS,
     low: float = LOW_ZONE,
+    annual_fee: float = 0.0,
+    trade_cost: float = TRADE_COST,
 ) -> TestResult:
     """条件 4/5：低区样本（可再按当前分位 ±1pp 过滤）的 1~12 季度检验。
 
@@ -214,7 +244,8 @@ def test_low_zone(
         return TestResult(reason="样本存在，但无足够未来数据形成持有期",
                           current_pct=current_pct, window=window,
                           flags=["no_forward"])
-    qs = _quarter_stats(trades, max_quarters=max_quarters)
+    qs = _quarter_stats(trades, max_quarters=max_quarters,
+                        annual_fee=annual_fee, trade_cost=trade_cost)
     dates = sorted({t.signal_date for t in trades})
     all_dates = [p.date for p in daily[:n]]
     res = TestResult(
@@ -235,9 +266,11 @@ def test_low_zone(
     # 亏损样本 <5 只是提示，不影响通过/不通过
     if any(q.loss_n and q.loss_n < MIN_LOSSES_DISPLAY for q in res.quarters):
         res.flags.append("pl_thin_display")
+    if any(q.ev_mean_net is None or q.ev_med_net is None for q in res.quarters):
+        res.flags.append("ev_unestimable")
     pair = _best_pair(qs, max_quarters)
     if pair is None:
-        res.reason = "N=1..12 中无连续 2 季同时 胜率>60% 且 盈亏比>1.5"
+        res.reason = "N=1..12 中无连续 2 季同时满足 净期望(均值)>0 且 净期望(中位)>0"
         return res
     res.passed = True
     res.best_pair = pair
@@ -255,7 +288,9 @@ def summary_for_screen(daily: Sequence[Any],
                        gate_masks: dict[str, Sequence[bool]],
                        current_pcts: dict[str, float | None],
                        *,
-                       max_quarters: int = MAX_QUARTERS) -> dict[str, Any]:
+                       max_quarters: int = MAX_QUARTERS,
+                       annual_fee: float = 0.0,
+                       trade_cost: float = TRADE_COST) -> dict[str, Any]:
     """把 PE/PB/PS 的条件 3/4/5 结果收成一个 dict，供 screen.py 判定。"""
     out: dict[str, Any] = {}
     for m in ("PE", "PB", "PS"):
@@ -263,9 +298,11 @@ def summary_for_screen(daily: Sequence[Any],
         mask = gate_masks.get(m) or []
         cur = current_pcts.get(m)
         low = cur is not None and cur <= LOW_ZONE
-        c5 = test_low_zone(daily, seq, mask, max_quarters=max_quarters)
+        c5 = test_low_zone(daily, seq, mask, max_quarters=max_quarters,
+                           annual_fee=annual_fee, trade_cost=trade_cost)
         c4 = (test_low_zone(daily, seq, mask, current_pct=cur,
-                            window=current_window(cur), max_quarters=max_quarters)
+                            window=current_window(cur), max_quarters=max_quarters,
+                            annual_fee=annual_fee, trade_cost=trade_cost)
               if low else None)
         out[m] = {"current_pct": cur, "low": low,
                   "c4": c4.as_dict() if c4 else None,
