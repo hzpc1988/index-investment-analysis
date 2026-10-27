@@ -719,6 +719,7 @@ def _condition_view(block: dict[str, Any], metric: str) -> dict[str, Any]:
             flags.append("pl_thin_display")
     return {"metric": metric, "pair": f"N={n1}~{n2}",
             "win": _pct_pair("win_rate"), "plr": _num_pair("plr"),
+            "plr_med": _num_pair("plr_med"),
             "sample": f"{q1.get('n', 0)}/{q2.get('n', 0)} 笔",
             "ev_mean": _signed_pair("ev_mean_net"),
             "ev_med": _signed_pair("ev_med_net"),
@@ -734,7 +735,8 @@ def _metric_detail(block: dict[str, Any], metric: str) -> str:
         return f"{metric}：—"
     flags = f"；{v['flags']}" if v.get("flags") else ""
     div = f"；分红 {v['div']}" if v.get("div") not in (None, "", "—") else ""
-    return (f"{metric}：{v['pair']}；胜率 {v['win']}；盈亏比 {v['plr']}；"
+    return (f"{metric}：{v['pair']}；胜率 {v['win']}；"
+            f"盈亏比 均值 {v['plr']}；中位 {v['plr_med']}；"
             f"净期望均值（已扣成本）{v['ev_mean']}；净期望中位 {v['ev_med']}；"
             f"真实收益中位 {v['ev_true']}；样本 {v['sample']}{div}{flags}")
 
@@ -799,7 +801,7 @@ def _condition_html(block: dict[str, Any], metrics: list[str]) -> str:
             f'<div class="cond-ev">净期望 <span>均值 {v["ev_mean"]}</span>'
             f'<span>中位 {v["ev_med"]}</span></div>'
             f'<div class="cond-meta">胜率 {v["win"]} · 样本 {v["sample"]} · '
-            f'盈亏比 {v["plr"]} {div}</div>'
+            f'盈亏比 均值 {v["plr"]}；中位 {v["plr_med"]} {div}</div>'
             f'<details><summary>真实收益中位 / 完整标注</summary>'
             f'<div class="cond-extra">真实收益中位 {v["ev_true"]}{flags}</div></details>'
             f'</div>')
@@ -917,17 +919,18 @@ def _write_md(out_dir, rows, counts):
 
 def _write_html(out_dir, rows, counts):
     esc = html.escape
+    report_date = dt.date.today().isoformat()
 
     def table(items, cols):
         if not items:
-            return "<p>（无）</p>"
-        h = "".join(f"<th>{esc(c)}</th>" for c in cols)
+            return "<p class='empty'>（无）</p>"
+        head = "".join(f"<th>{esc(c)}</th>" for c in cols)
         body = ""
         for x in items:
             body += "<tr>" + "".join(
                 f"<td>{esc(str(x.get(c, ''))).replace(chr(10), '<br>')}</td>"
                 for c in cols) + "</tr>"
-        return f"<table><thead><tr>{h}</tr></thead><tbody>{body}</tbody></table>"
+        return f"<div class='table-wrap'><table class='plain'><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
 
     sel_rows = sorted([r for r in rows if r.status == "selected"],
                       key=lambda x: (x.name or x.code))
@@ -936,59 +939,171 @@ def _write_html(out_dir, rows, counts):
            for r in rows if r.status == "rejected"]
     unj = [{"名称/代码": f"{r.name} {r.code}", "原因": r.fail_reason}
            for r in rows if r.status == "unjudged"]
-    unk = [{"名称/代码": f"{r.name} {r.code}", "已确认ETF": (r.etf or {}).get("code", ""), "说明": r.note}
-           for r in rows if r.status == "size_unknown"]
-    def selected_table(items, raw_rows):
-        cols = ["名称/代码", "当前PE分位/估值", "当前PB分位/估值", "当前PS分位/估值",
-                "低区指标", "条件3明细（窄窗净期望）", "条件4明细（全低区净期望）",
-                "ETF代码/简称", "ETF规模(亿元)"]
-        hh = "".join(f"<th>{esc(c)}</th>" for c in cols)
-        body = ""
-        for x, r in zip(items, raw_rows):
-            cells = []
-            for c in cols:
-                if c == "条件3明细（窄窗净期望）":
-                    cells.append(f"<td class='cond'>{_condition_html(r.c4, r.c4_metrics)}</td>")
-                elif c == "条件4明细（全低区净期望）":
-                    cells.append(f"<td class='cond'>{_condition_html(r.c5, ['PE', 'PB', 'PS'])}</td>")
-                else:
-                    cells.append(f"<td>{esc(str(x.get(c, '')))}</td>")
-            body += "<tr>" + "".join(cells) + "</tr>"
-        return f"<table class='selected'><thead><tr>{hh}</tr></thead><tbody>{body}</tbody></table>"
+    unk = [{"名称/代码": f"{r.name} {r.code}", "已确认ETF": (r.etf or {}).get("code", ""),
+            "说明": r.note} for r in rows if r.status == "size_unknown"]
 
-    h = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<title>功能二：筛选指数基金ETF</title>
-<style>body{{background:#0f1419;color:#dbe4ee;font:14px/1.6 -apple-system,"Microsoft YaHei",sans-serif;margin:0;padding:28px}}
-h1{{font-size:24px}}h2{{font-size:18px;margin-top:28px;color:#8fd3ff}}
-table{{border-collapse:collapse;width:100%;margin:8px 0 20px;font-size:13px}}
-th,td{{border:1px solid #2a333e;padding:7px 8px;text-align:left;vertical-align:top}}
-th{{background:#1e252e;color:#9fb3c8}}.sub{{color:#9aa8b8}}
-.report-date{{color:#8fd3ff;font-size:16px;font-weight:500;margin-left:8px}}
-table.selected td.cond{{min-width:340px;max-width:460px;white-space:normal;vertical-align:top}}
-.cond-item{{padding:7px 0;border-bottom:1px dashed #2a333e}}
-.cond-item:last-child{{border-bottom:0}}
-.cond-top{{display:flex;justify-content:space-between;gap:12px;color:#dbe4ee;font-weight:600}}
-.cond-top span{{color:#9fb3c8;font-weight:400;font-size:12px}}
-.cond-ev{{margin-top:3px;color:#e8eef5;font-size:12.5px}}
-.cond-ev span{{display:inline-block;margin-right:12px;color:#9fc9ff;font-variant-numeric:tabular-nums}}
-.cond-meta{{margin-top:2px;color:#9aa8b8;font-size:12px}}
-.cond-div{{margin-left:8px;color:#8fd3ff}}
-.cond-flag{{margin-top:2px;color:#e0b35a;font-size:11.5px}}
-.cond-extra{{color:#8f9aa8;font-size:12px;margin-top:4px}}
-.cond-na{{color:#6b7885}}
-details summary{{color:#8fd3ff;font-size:11px;cursor:pointer;margin-top:3px}}
-</style></head><body>
-<h1>功能二：筛选指数基金ETF <span class="report-date">{dt.date.today().isoformat()}</span></h1>
-<p class="sub">四条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>
-<p>本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、
-未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。</p>
-<h2>入选清单</h2>
-<p class="sub">口径：N=持有季度区间；条件3=窄窗净期望，条件4=全低区净期望；净期望已扣 ETF 费率与 0.1% 交易成本；ETF 规模=最新交易日总市值（份额×收盘价）；标注为样本/盈亏比提示，不参与硬门槛。</p>
-{selected_table(sel, sel_rows)}
-<h2>否决清单</h2>{table(rej, ["名称/代码", "否决原因", "说明"])}
-<h2>未判定清单</h2>{table(unj, ["名称/代码", "原因"])}
-<h2>规模未核实清单</h2>{table(unk, ["名称/代码", "已确认ETF", "说明"])}
-</body></html>"""
+    def _pct_cell(txt):
+        raw = str(txt or "").strip()
+        if not raw or raw == "—":
+            return "<td class='metric'><div class='metric-pct na'>—</div><div class='metric-val'>—</div></td>"
+        parts = [x.strip() for x in raw.split(" / ", 1)]
+        pct = parts[0]
+        val = parts[1] if len(parts) > 1 else ""
+        try:
+            num = float(pct.rstrip("%"))
+        except ValueError:
+            num = 999
+        cls = "z-low" if num <= 20 else "z-low2" if num <= 35 else "z-mid" if num <= 65 else "z-high2" if num <= 80 else "z-high"
+        return (f"<td class='metric'><div class='metric-pct {cls}'>{esc(pct)}</div>"
+                f"<div class='metric-val'>{esc(val)}×</div></td>")
+
+    def _name_cell(txt):
+        raw = str(txt or "").strip()
+        parts = raw.rsplit(" ", 1)
+        if len(parts) == 2 and any(ch.isdigit() for ch in parts[1]):
+            return (f"<td class='name-cell'><div class='name'>{esc(parts[0])}</div>"
+                    f"<div class='code'>{esc(parts[1])}</div></td>")
+        return f"<td class='name-cell'><div class='name'>{esc(raw)}</div></td>"
+
+    def _etf_cell(txt):
+        raw = str(txt or "").strip()
+        parts = raw.split(" ", 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            return (f"<td class='etf-cell'><span class='etf-code'>{esc(parts[0])}</span>"
+                    f"<div class='etf-name'>{esc(parts[1])}</div></td>")
+        return f"<td class='etf-cell'><div class='etf-name'>{esc(raw)}</div></td>"
+
+    selected_html = ""
+    for x, r in zip(sel, sel_rows):
+        low = "".join(f"<span class='tag low'>{esc(m)}</span>"
+                      for m in str(x.get("低区指标", "")).split("、") if m)
+        selected_html += (
+            "<tr>"
+            + _name_cell(x.get("名称/代码"))
+            + _pct_cell(x.get("当前PE分位/估值"))
+            + _pct_cell(x.get("当前PB分位/估值"))
+            + _pct_cell(x.get("当前PS分位/估值"))
+            + f"<td class='tags'>{low or '—'}</td>"
+            + f"<td class='cond'>{_condition_html(r.c4, r.c4_metrics)}</td>"
+            + f"<td class='cond'>{_condition_html(r.c5, ['PE', 'PB', 'PS'])}</td>"
+            + _etf_cell(x.get("ETF代码/简称"))
+            + f"<td class='size-cell'>{esc(str(x.get('ETF规模(亿元)', '—')))}</td>"
+            + "</tr>")
+
+    if not sel_rows:
+        selected_html = "<tr><td colspan='10' class='empty'>（本次无入选）</td></tr>"
+
+    css = """
+    :root{--bg:#0a1018;--panel:#121c28;--panel2:#162332;--line:#263548;--text:#e7eef7;
+      --muted:#8fa3ba;--accent:#4cc9f0;--good:#4ade80;--warn:#fbbf24;--bad:#f87171}
+    *{box-sizing:border-box}
+    body{margin:0;background:
+      radial-gradient(1000px 600px at 10% -10%,#12304a 0%,transparent 55%),
+      radial-gradient(900px 500px at 100% 0%,#1e2b1e 0%,transparent 45%),var(--bg);
+      color:var(--text);font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+    .wrap{max-width:1800px;margin:0 auto;padding:32px 28px 60px}
+    .top{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;flex-wrap:wrap}
+    h1{font-size:30px;line-height:1.2;margin:0;letter-spacing:.2px}
+    .date{color:var(--accent);font-size:14px;font-weight:600;margin-left:10px;vertical-align:middle;
+      background:rgba(76,201,240,.10);border:1px solid rgba(76,201,240,.28);padding:3px 10px;border-radius:99px}
+    .sub{color:var(--muted);font-size:12.5px}
+    .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:22px 0 26px}
+    .kpi{background:linear-gradient(145deg,var(--panel2),var(--panel));border:1px solid var(--line);
+      border-radius:16px;padding:15px 18px;box-shadow:0 10px 30px rgba(0,0,0,.18)}
+    .kpi b{display:block;color:var(--muted);font-size:12px;font-weight:500;margin-bottom:6px}
+    .kpi strong{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums}
+    .kpi.good strong{color:var(--good)}.kpi.warn strong{color:var(--warn)}
+    .section{margin-top:28px}
+    h2{font-size:18px;letter-spacing:.2px;margin:0 0 4px;color:#dff4ff}
+    .table-wrap{margin-top:14px;background:var(--panel);border:1px solid var(--line);
+      border-radius:18px;overflow:auto;box-shadow:0 16px 40px rgba(0,0,0,.20)}
+    table{border-collapse:separate;border-spacing:0;width:100%;font-size:12.5px;
+      font-variant-numeric:tabular-nums}
+    th,td{padding:10px 10px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}
+    thead th{position:sticky;top:0;z-index:3;background:#172738;color:#a9bfd4;
+      font-size:11.5px;font-weight:600;letter-spacing:.03em;text-transform:none}
+    thead tr:first-child th{border-bottom:1px solid var(--line)}
+    tbody tr:hover{background:rgba(76,201,240,.045)}
+    tbody tr:last-child td{border-bottom:0}
+    table.selected{table-layout:auto;min-width:1500px}
+    table.selected th:nth-child(1){width:130px}
+    table.selected th:nth-child(2),table.selected th:nth-child(3),table.selected th:nth-child(4){width:116px}
+    table.selected th:nth-child(5){width:90px}
+    table.selected th:nth-child(6),table.selected th:nth-child(7){width:340px}
+    table.selected th:nth-child(8){width:190px}
+    table.selected th:nth-child(9){width:96px}
+    .name{font-size:13px;font-weight:650;color:#fff;white-space:nowrap}
+    .code{color:var(--muted);font-size:11px;letter-spacing:.04em;margin-top:2px}
+    .metric-pct{font-size:14px;font-weight:700;line-height:1.3;display:inline-block;
+      padding:2px 7px;border-radius:6px}
+    .metric-val{color:var(--muted);font-size:11px;margin-top:2px}
+    .z-low{color:#052e16;background:#86efac}
+    .z-low2{color:#1a2e05;background:#bef264}
+    .z-mid{color:#e5e7eb;background:#334155}
+    .z-high2{color:#451a03;background:#fcd34d}
+    .z-high{color:#450a0a;background:#fca5a5}
+    .metric .na{color:var(--muted);background:transparent}
+    .tags{white-space:normal}
+    .tag{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;
+      margin:1px 3px 1px 0;border:1px solid transparent;white-space:nowrap}
+    .tag.low{color:#86efac;background:rgba(74,222,128,.10);border-color:rgba(74,222,128,.30)}
+    .etf-code{display:inline-block;color:#9bd8ff;background:rgba(76,201,240,.10);
+      border:1px solid rgba(76,201,240,.28);border-radius:6px;padding:1px 6px;font-size:11px}
+    .etf-name{color:var(--text);font-size:12px;margin-top:4px;line-height:1.4}
+    .size-cell{font-size:14px;font-weight:700;color:#dff4ff;white-space:nowrap}
+    td.cond{white-space:normal;min-width:300px}
+    .cond-item{padding:8px 0;border-bottom:1px dashed rgba(143,163,186,.20)}
+    .cond-item:last-child{border-bottom:0}
+    .cond-top{display:flex;justify-content:space-between;gap:10px;color:#eaf3ff;font-weight:700}
+    .cond-top span{color:var(--muted);font-weight:400;font-size:11px}
+    .cond-ev{margin-top:4px;color:#cfe8ff;font-size:12px}
+    .cond-ev span{display:inline-block;margin-right:10px;color:#8fd3ff;font-variant-numeric:tabular-nums}
+    .cond-meta{margin-top:3px;color:var(--muted);font-size:11.5px}
+    .cond-div{margin-left:7px;color:#9bd8ff}
+    .cond-extra{color:#8fa3ba;font-size:11.5px;margin-top:4px;line-height:1.55}
+    details summary{color:#8fd3ff;font-size:11px;cursor:pointer;margin-top:4px}
+    .cond-na{color:var(--muted)}
+    .empty{color:var(--muted);padding:18px}
+    .foot{margin-top:28px;color:var(--muted);font-size:11.5px;line-height:1.8}
+    table.plain{min-width:760px}
+    table.plain th{position:sticky;top:0;background:#172738}
+    @media(max-width:900px){.wrap{padding:20px 14px}.kpis{grid-template-columns:repeat(2,1fr)}h1{font-size:23px}}
+    """
+
+    h = (
+        "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<title>功能二：筛选指数基金ETF {report_date}</title><style>{css}</style></head><body>"
+        "<div class='wrap'>"
+        "<div class='top'><div>"
+        f"<h1>功能二：筛选指数基金ETF <span class='date'>{report_date}</span></h1>"
+        "<p class='sub'>四条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>"
+        "</div></div>"
+        "<div class='kpis'>"
+        f"<div class='kpi'><b>扫描指数</b><strong>{counts['total']}</strong></div>"
+        f"<div class='kpi good'><b>入选</b><strong>{counts['selected']}</strong></div>"
+        f"<div class='kpi warn'><b>否决</b><strong>{counts['rejected']}</strong></div>"
+        f"<div class='kpi'><b>未判定 / 规模未核实</b><strong>{counts['unjudged']} / {counts['size_unknown']}</strong></div>"
+        "</div>"
+        "<div class='section'><h2>入选清单</h2>"
+        "<p class='sub'>N=持有季度区间；条件3=窄窗净期望，条件4=全低区净期望；净期望已扣 ETF 费率与 0.1% 交易成本；"
+        "ETF 规模=最新交易日总市值（份额×收盘价）。</p>"
+        "<div class='table-wrap'><table class='selected'><thead>"
+        "<tr><th rowspan='2'>指数</th><th colspan='3'>估值分位 / 当前值</th>"
+        "<th rowspan='2'>低区指标</th><th colspan='2'>净期望证据</th>"
+        "<th colspan='2'>ETF</th></tr>"
+        "<tr><th>PE</th><th>PB</th><th>PS</th><th>条件3（窄窗）</th>"
+        "<th>条件4（全低区）</th><th>代码 / 简称</th><th>规模(亿)</th></tr>"
+        f"</thead><tbody>{selected_html}</tbody></table></div></div>"
+        "<div class='section'><h2>否决清单</h2>"
+        + table(rej, ["名称/代码", "否决原因", "说明"]) + "</div>"
+        "<div class='section'><h2>未判定清单</h2>"
+        + table(unj, ["名称/代码", "原因"]) + "</div>"
+        "<div class='section'><h2>规模未核实清单</h2>"
+        + table(unk, ["名称/代码", "已确认ETF", "说明"]) + "</div>"
+        "<div class='foot'>条件判定与历史统计口径见《架构论证方案.md》；本报告为量化筛选工具输出，不构成投资建议。</div>"
+        "</div></body></html>"
+    )
     (out_dir / "report.html").write_text(h, encoding="utf-8")
 
 
