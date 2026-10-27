@@ -299,12 +299,13 @@ def render_header(d: ReportData) -> str:
         val = d.latest_value.get(m)
         vtxt = f"{val:.2f} 倍" if (val is not None and val == val) else "—"
         zone = d.latest_zone.get(m, "")
+        zone_html = _zone_chip(zone) if zone else "<span class='tag warn'>未进入分区</span>"
         cards.append(
             f'<div class="kpi metric"><div class="k">{m}-TTM</div>'
             f'<div class="v">{vtxt}</div>'
             f'<div class="line">分位 <b class="mono">{ratio_pct(d.latest_pct.get(m))}</b>'
             f'　<span class="sub">所在分区</span>　'
-            f'{_zone_chip(zone) if zone else "<span class=\'tag warn\'>未进入分区</span>"}</div></div>')
+            f'{zone_html}</div></div>')
     title = f"{esc(d.name or d.full_name or d.code)} {esc(d.code)} 指数投资分析"
     return (f'<div class="card"><h1 style="font-size:24px;margin-bottom:16px">{title}</h1>'
             f'<div class="headline">{"".join(cards)}</div></div>')
