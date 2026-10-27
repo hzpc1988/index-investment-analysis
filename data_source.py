@@ -229,6 +229,10 @@ class _AuthFailed(Exception):
     """401：token 无效或过期。"""
 
 
+class _Forbidden(Exception):
+    """403：token 有效，但该市场/接口没有订阅额度。"""
+
+
 class _RateLimited(Exception):
     """429。"""
 
@@ -251,6 +255,8 @@ def _post(url: str, body: dict[str, Any], *, timeout: float = config.TIMEOUT_SEC
     except urllib.error.HTTPError as e:
         if e.code == 401:
             raise _AuthFailed(_err_msg(e)) from e
+        if e.code == 403:
+            raise _Forbidden(_err_msg(e)) from e
         if e.code == 429:
             raise _RateLimited(_err_msg(e)) from e
         raise RuntimeError(f"HTTP {e.code}：{_err_msg(e)}") from e
@@ -300,6 +306,8 @@ def _request_with_retry(url: str, body: dict[str, Any]) -> dict[str, Any]:
         try:
             return _post(url, body)
         except _AuthFailed:
+            raise
+        except _Forbidden:
             raise
         except _NoData:
             raise
@@ -415,6 +423,24 @@ class DataSource:
                         f"{e}；且无可换 token（{'；'.join(self.rotate_log[-1:]) or '池为空'}）"
                     ) from e
                 # 换到了，用新 token 重试一次；再 401 会继续走本循环
+            except _Forbidden as e:
+                nxt = self._next_token(tok)
+                if nxt:
+                    self.token = nxt
+                    self.rotate_log.append(
+                        f"403@{url.rsplit('/', 1)[-1]}：无该市场权限，换 token 重试")
+                    continue
+                raise _Forbidden(
+                    f"403 额度/地区权限不足（无其他可用 token）：{e}"
+                ) from e
+
+    def _next_token(self, bad: str) -> str | None:
+        """403 时找一颗不同的 token；不标死（额度问题不是失效）。"""
+        import token_pool
+        for t in token_pool.candidates():
+            if t != bad:
+                return t
+        return None
 
     def health(self, code: str = "000300", area: str = "cn") -> tuple[bool, str]:
         """**真实请求一次**判定 token 是否可用。
