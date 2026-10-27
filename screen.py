@@ -449,8 +449,35 @@ def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
         d -= dt.timedelta(days=1)
     return d
 
+def _tracking_has_etf(info: index_universe.IndexInfo,
+                      ds: data_source.DataSource) -> bool | None:
+    """只查跟踪基金，不抓基金页面：确认有没有场内 ETF。
+
+    返回 True=有 ETF，False=接口明确无 ETF，None=没查成。
+    """
+    try:
+        r = _retry(lambda: ds.fetch_tracking_funds(info.code, area=info.area))
+    except Exception:  # noqa: BLE001
+        return None
+    if not r.ok:
+        if "暂无跟踪基金数据" in (r.reason or ""):
+            return False
+        return None
+    rows = [x for x in (r.data or []) if isinstance(x, dict)]
+    return any(_is_listed_etf(x) for x in rows)
+
+
 def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Row:
     row = Row(area=info.area, code=info.code, name=info.name)
+    # 条件2 的无 ETF 分支先判：没有场内 ETF 的指数不必再取日频/算分位。
+    has_etf = _tracking_has_etf(info, ds)
+    if has_etf is False:
+        row.status, row.fail_reason = "rejected", "no_etf_listed"
+        row.note = "跟踪基金接口明确无场内 ETF"
+        return row
+    if has_etf is None:
+        row.status, row.fail_reason = "unjudged", "跟踪基金取数失败"
+        return row
     end = _cached_end(info) or dt.date.today()
     try:
         r = _retry(lambda: ds.fetch_fundamental(
