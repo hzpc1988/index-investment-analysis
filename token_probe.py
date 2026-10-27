@@ -47,7 +47,7 @@ def probe_one(tok: str, code: str = "000300", area: str = "cn") -> tuple[bool, s
     那样「探测 A」会变成「探测 A 顺便试了 B」，永远数不清哪颗死哪颗活。
     探测必须是一颗一颗、互不干扰的。
     """
-    from data_source import _AuthFailed, _NoData, _post
+    from data_source import _AuthFailed, _Forbidden, _NoData, _post
 
     route = config.route_of(area)
     today = dt.date.today()
@@ -64,6 +64,8 @@ def probe_one(tok: str, code: str = "000300", area: str = "cn") -> tuple[bool, s
         return True, quota_hint(obj)
     except _AuthFailed as e:
         return False, f"401：{e}"
+    except _Forbidden as e:
+        return False, f"403 无该市场额度/权限：{e}"
     except _NoData:
         return True, "鉴权通过（区间无数据）"
     except Exception as e:  # noqa: BLE001
@@ -81,6 +83,14 @@ def quota_hint(obj: dict) -> str:
 
 def scan(code: str = "000300", area: str = "cn") -> dict:
     cands = token_pool.candidates()
+    if not cands:
+        # 单 token 环境（~/.lixinger/token.json）也要能探测；不放进池，避免污染轮换文件。
+        try:
+            tok = config.read_token()
+            if tok:
+                cands = [tok]
+        except Exception:  # noqa: BLE001
+            pass
     dead_before = token_pool.dead_set()
     rows = []
     for t in cands:
