@@ -17,7 +17,9 @@ v93 报告改版要求「必须用理杏仁 API 或指数发布官网补充空�
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
+import pathlib
 import re
 import urllib.error
 import urllib.request
@@ -25,6 +27,8 @@ import urllib.request
 UA = {"User-Agent": "Mozilla/5.0 (compatible; iia-scheme-enrich/1.0)",
       "Referer": "https://www.csindex.com.cn/"}
 URL = "https://www.csindex.com.cn/csindex-home/indexInfo/index-basic-info/{code}"
+BASE = pathlib.Path(__file__).resolve().parent
+CACHE_DIR = BASE / "cache" / "scheme"
 FEATURE_URL = "https://www.csindex.com.cn/csindex-home/indexInfo/index-feature/{code}"
 #: 官方 basic-info 的 weightingType 为空时的兜底（来源：中证指数编制方案/基金招募说明书）。
 #: 只放已核实过的条目，未核实一律留 —（不猜）。
@@ -41,13 +45,40 @@ def _get_json(url: str) -> dict:
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
-def fetch(area: str, code: str) -> dict:
-    if area != "cn" or not re.fullmatch(r"\d{6}", str(code or "")):
+def _cache_path(area: str, code: str) -> pathlib.Path:
+    return CACHE_DIR / area / f"{code}.json"
+
+
+def _read_cache(area: str, code: str) -> dict:
+    try:
+        obj = json.loads(_cache_path(area, code).read_text(encoding="utf-8"))
+        data = obj.get("data")
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
         return {}
+
+
+def _write_cache(area: str, code: str, data: dict) -> None:
+    try:
+        path = _cache_path(area, code)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"saved": dt.datetime.now().isoformat(),
+                                    "data": data}, ensure_ascii=False),
+                        encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def fetch(area: str, code: str, *, allow_network: bool = True) -> dict:
+    if area != "cn" or not re.fullmatch(r"\d{6}", str(code or "")):
+        return _read_cache(area, code)
+    cached = _read_cache(area, code)
+    if not allow_network:
+        return cached
     try:
         obj = _get_json(URL.format(code=code))
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError):
-        return {}
+        return cached
     d = obj.get("data") if isinstance(obj, dict) else None
     if not isinstance(d, dict):
         return {}
@@ -90,4 +121,6 @@ def fetch(area: str, code: str) -> dict:
 
     if out:
         out["source"] = "中证指数官网"
-    return out
+        _write_cache(area, code, out)
+        return out
+    return cached
