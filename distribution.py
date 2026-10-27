@@ -288,19 +288,6 @@ def _chart_data(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _latest_bar(latest: dict[str, Any]) -> str:
-    colors = ("#1f6f43", "#5fae7a", "#b9bdb8", "#e0a05a", "#b23b3b")
-    out = []
-    for z, color in zip(ZONES, colors):
-        v = float(latest[z]) * 100
-        out.append(
-            f'<div class="lbar-item"><div class="lbar-track">'
-            f'<div class="lbar-fill" style="height:{max(v, 0.6):.2f}%;background:{color}">'
-            f'<span>{v:.2f}%</span></div></div>'
-            f'<div class="lbar-name">{z}</div></div>')
-    return '<div class="latest-bars">' + "".join(out) + "</div>"
-
-
 def _recent_table(rows: list[dict[str, Any]], n: int = 40) -> str:
     body = []
     for r in rows[-n:]:
@@ -371,15 +358,9 @@ section.panel{margin:0 0 54px}
 .tip b{font-weight:650;color:#fff}
 .tip .row{display:flex;justify-content:space-between;gap:18px}
 .denom-label{font-size:11px;color:var(--muted);margin:8px 0 2px;display:flex;justify-content:space-between}
-.latest{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px;margin-top:16px}
+.latest{display:grid;grid-template-columns:1fr;gap:16px;margin-top:16px}
 .latest .card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
 .latest h4{font-size:13px;margin:0 0 12px;color:#4e584d;font-weight:650}
-.latest-bars{display:flex;align-items:flex-end;gap:14px;height:150px}
-.lbar-item{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:6px}
-.lbar-track{width:100%;height:100%;display:flex;align-items:flex-end}
-.lbar-fill{width:100%;border-radius:4px 4px 1px 1px;position:relative;min-height:2px}
-.lbar-fill span{position:absolute;left:50%;transform:translateX(-50%);top:-19px;font-size:11px;color:#485146;white-space:nowrap;font-variant-numeric:tabular-nums}
-.lbar-name{font-size:11px;color:var(--muted)}
 table.recent{border-collapse:collapse;width:100%;font-size:12px;font-variant-numeric:tabular-nums}
 .recent th,.recent td{padding:6px 8px;border-bottom:1px solid #efebe1;text-align:right;white-space:nowrap}
 .recent th{color:var(--muted);font-weight:600;background:#f8f6ef}
@@ -583,7 +564,6 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     <div class="canvas-box"><canvas id="den-{label}"></canvas></div>
   </div>
   <div class="latest">
-    <div class="card"><h4>最新有效日分布</h4>{_latest_bar(l)}</div>
     <div class="card"><h4>最近 40 个交易日</h4>{_recent_table(rows)}</div>
   </div>
   <details><summary>查看口径与完整数据</summary>
