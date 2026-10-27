@@ -288,6 +288,211 @@ def _chart_data(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+_CSS = r'''
+:root{
+  --bg:#f7f5ef; --paper:#fffefa; --ink:#1f2622; --muted:#778077;
+  --line:#e2ded2; --soft:#f0ede2;
+  --z1:#1f6f43; --z2:#63ad7c; --z3:#b9bdb8; --z4:#e3a55d; --z5:#b33b3b;
+  --accent:#9a5b2c;
+}
+*{box-sizing:border-box}
+body{margin:0;background:
+  radial-gradient(1200px 600px at 20% -10%, #eef3e6 0%, transparent 55%),
+  radial-gradient(900px 500px at 100% 0%, #f6eadc 0%, transparent 50%), var(--bg);
+  color:var(--ink);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased}
+.wrap{max-width:1280px;margin:0 auto;padding:46px 30px 90px}
+.hero{display:flex;justify-content:space-between;gap:40px;align-items:flex-end;margin:0 0 30px}
+.hero h1{font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif;font-size:46px;line-height:1.12;
+  letter-spacing:-1.2px;margin:0 0 12px;font-weight:600;color:#1d2b23}
+.hero p{color:var(--muted);font-size:15px;margin:0;max-width:760px}
+.eyebrow{font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:var(--accent);font-weight:700;margin-bottom:9px}
+.stamp{font-size:12px;color:#9b9f96;text-align:right;line-height:1.8;white-space:nowrap}
+.meta{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:30px 0 38px}
+.meta .card{background:rgba(255,254,250,.86);border:1px solid var(--line);border-radius:14px;padding:16px 18px;
+  box-shadow:0 1px 0 rgba(0,0,0,.02)}
+.meta b{display:block;font-size:11px;letter-spacing:.1em;color:var(--muted);margin-bottom:6px;font-weight:600}
+.meta span{font-size:21px;font-variant-numeric:tabular-nums;letter-spacing:-.3px}
+section.panel{margin:0 0 54px}
+.panel-head{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;border-top:1px solid var(--line);
+  padding-top:30px;margin-top:10px}
+.panel-head h2{font-family:Georgia,"Songti SC",serif;font-size:30px;margin:0;font-weight:600;letter-spacing:-.5px}
+.panel-head .desc{color:var(--muted);font-size:13px;margin-top:5px}
+.pill{font-size:12px;color:#47513f;background:#eef1e5;border:1px solid #dfe4d3;border-radius:999px;padding:5px 12px;white-space:nowrap}
+.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;background:var(--paper);border:1px solid var(--line);
+  border-radius:12px;margin:20px 0 16px;overflow:hidden}
+.kpi{padding:13px 16px;border-right:1px solid var(--line)}
+.kpi:last-child{border-right:0}
+.kpi b{display:block;font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.04em}
+.kpi span{font-size:19px;font-variant-numeric:tabular-nums}
+.kpi .sw{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;vertical-align:1px}
+.chart-card{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:20px 22px 14px;
+  box-shadow:0 8px 30px rgba(55,45,20,.045);margin:16px 0}
+.chart-top{display:flex;justify-content:space-between;align-items:center;gap:14px;margin:0 0 10px}
+.chart-top h3{font-size:14px;margin:0;font-weight:650;letter-spacing:.01em}
+.chart-top .sub{font-size:12px;color:var(--muted);margin-top:2px}
+.range{display:flex;gap:6px}
+.range button{border:1px solid var(--line);background:#fff;color:#666;border-radius:999px;padding:4px 10px;
+  font-size:11px;cursor:pointer}
+.range button:hover{border-color:#b9b09b}
+.range button.on{background:#233328;color:#fff;border-color:#233328}
+.legend{display:flex;flex-wrap:wrap;gap:14px;margin:4px 0 8px;color:#5f685d;font-size:12px}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:0}
+.canvas-box{position:relative}
+.canvas-box canvas{display:block;width:100%}
+.tip{position:absolute;pointer-events:none;display:none;background:rgba(25,32,25,.94);color:#f2f3ea;
+  border-radius:8px;padding:9px 11px;font-size:12px;line-height:1.65;min-width:170px;z-index:5;box-shadow:0 10px 28px rgba(0,0,0,.2)}
+.tip b{font-weight:650;color:#fff}
+.tip .row{display:flex;justify-content:space-between;gap:18px}
+.denom-label{font-size:11px;color:var(--muted);margin:8px 0 2px;display:flex;justify-content:space-between}
+details{border-top:1px solid var(--line);margin-top:18px;padding-top:10px;color:var(--muted);font-size:12px}
+summary{cursor:pointer;color:#6c756a}
+.note{font-size:12px;color:var(--muted);line-height:1.8;margin:8px 0 0}
+.foot{margin-top:44px;border-top:1px solid var(--line);padding-top:18px;color:#8e948b;font-size:11.5px;line-height:1.9}
+@media(max-width:900px){
+  .wrap{padding:28px 16px 60px}.hero{display:block}.stamp{text-align:left;margin-top:12px}
+  .meta{grid-template-columns:repeat(2,1fr)}.kpis{grid-template-columns:repeat(3,1fr)}
+  .panel-head{display:block}.pill{display:inline-block;margin-top:8px}
+}
+'''
+
+_JS = r'''
+const DATA = __DATA__;
+const COLORS = ["#1f6f43","#63ad7c","#b9bdb8","#e3a55d","#b33b3b"];
+const LABELS = ["低区","次低区","中区","次高区","高区"];
+const state = {};
+function parseDate(s){return new Date(s+"T00:00:00").getTime();}
+function filtered(metric, years){
+  const d=DATA[metric];
+  if(!years) return d;
+  const end=parseDate(d.dates[d.dates.length-1]);
+  const cut=end - years*365.25*86400000;
+  let i=d.dates.findIndex(s=>parseDate(s)>=cut);
+  if(i<0) i=0;
+  return {
+    dates:d.dates.slice(i), denom:d.denom.slice(i),
+    bands:d.bands.map(b=>b.slice(i))
+  };
+}
+function fit(cv, h){
+  const r=cv.getBoundingClientRect();
+  const dpr=window.devicePixelRatio||1;
+  cv.width=Math.max(1,Math.floor(r.width*dpr));
+  cv.height=Math.max(1,Math.floor(h*dpr));
+  cv.style.height=h+"px";
+  const ctx=cv.getContext("2d");
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  return {ctx,w:r.width,h};
+}
+function axes(ctx, x0, y0, w, h, maxY, dates, opts){
+  ctx.save();
+  ctx.strokeStyle="#e7e2d6"; ctx.lineWidth=1;
+  ctx.fillStyle="#8b9187"; ctx.font="11px -apple-system,Microsoft YaHei,sans-serif";
+  const steps=4;
+  for(let i=0;i<=steps;i++){
+    const v=maxY*i/steps, y=y0+h-h*i/steps;
+    ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x0+w,y);ctx.stroke();
+    ctx.textAlign="right";ctx.textBaseline="middle";
+    ctx.fillText(opts.fmt?opts.fmt(v):Math.round(v)+(opts.suffix||""),x0-8,y);
+  }
+  const ticks=8;
+  ctx.textAlign="center";ctx.textBaseline="top";
+  for(let i=0;i<=ticks;i++){
+    const idx=Math.min(dates.length-1,Math.round((dates.length-1)*i/ticks));
+    const x=x0+(w*i/ticks);
+    ctx.fillText(dates[idx]?dates[idx].slice(0,4):"",x,y0+h+7);
+  }
+  ctx.restore();
+}
+function drawArea(metric, years){
+  const cv=document.getElementById("area-"+metric);
+  const box=cv.parentElement;
+  const {ctx,w,h}=fit(cv,360);
+  const d=filtered(metric,years);
+  const x0=56,y0=12,pw=w-x0-18,ph=h-42;
+  ctx.clearRect(0,0,w,h);
+  axes(ctx,x0,y0,pw,ph,100,d.dates,{suffix:"%",fmt:v=>v.toFixed(0)});
+  if(!d.dates.length) return;
+  const n=d.dates.length;
+  const xs=i=>x0+(n===1?pw/2:pw*i/(n-1));
+  const ys=v=>y0+ph-ph*v/100;
+  const cumulative=new Array(n).fill(0);
+  for(let k=0;k<5;k++){
+    const band=d.bands[k];
+    ctx.beginPath();
+    for(let i=0;i<n;i++){
+      const top=cumulative[i]+band[i];
+      if(i===0) ctx.moveTo(xs(i),ys(top)); else ctx.lineTo(xs(i),ys(top));
+    }
+    for(let i=n-1;i>=0;i--){
+      ctx.lineTo(xs(i),ys(cumulative[i]));
+    }
+    ctx.closePath();
+    ctx.fillStyle=COLORS[k];
+    ctx.globalAlpha=.92;
+    ctx.fill();
+    ctx.globalAlpha=1;
+    // 细边界线，避免大色块糊在一起
+    ctx.beginPath();
+    for(let i=0;i<n;i++){
+      const top=cumulative[i]+band[i];
+      if(i===0) ctx.moveTo(xs(i),ys(top)); else ctx.lineTo(xs(i),ys(top));
+    }
+    ctx.strokeStyle="rgba(255,254,248,.22)";ctx.lineWidth=.6;ctx.stroke();
+    for(let i=0;i<n;i++) cumulative[i]+=band[i];
+  }
+  // 悬停提示
+  const tip=box.querySelector(".tip");
+  cv.onmousemove=(ev)=>{
+    const rect=cv.getBoundingClientRect();
+    const px=ev.clientX-rect.left;
+    let i=n===1?0:Math.round((px-x0)/pw*(n-1));
+    i=Math.max(0,Math.min(n-1,i));
+    const vals=d.bands.map(b=>b[i].toFixed(2)+"%");
+    tip.innerHTML="<b>"+d.dates[i]+"</b><div class='row'><span>计入指数</span><span>"+d.denom[i]+"</span></div>"+
+      LABELS.map((l,j)=>`<div class='row'><span><i style='display:inline-block;width:7px;height:7px;border-radius:2px;background:${COLORS[j]};margin-right:5px'></i>${l}</span><span>${vals[j]}</span></div>`).join("");
+    tip.style.display="block";
+    tip.style.left=Math.min(Math.max(px+14,8),w-190)+"px";
+    tip.style.top="18px";
+  };
+  cv.onmouseleave=()=>{tip.style.display="none";};
+}
+function drawDenom(metric, years){
+  const cv=document.getElementById("den-"+metric);
+  const {ctx,w,h}=fit(cv,112);
+  const d=filtered(metric,years);
+  const x0=56,y0=6,pw=w-x0-18,ph=h-28;
+  ctx.clearRect(0,0,w,h);
+  const max=Math.max(1,...d.denom);
+  const step=Math.ceil(max/4/10)*10;
+  axes(ctx,x0,y0,pw,ph,step*4,d.dates,{suffix:""});
+  const n=d.dates.length; if(!n) return;
+  const bw=Math.max(.8,pw/n*.82);
+  for(let i=0;i<n;i++){
+    const x=x0+pw*i/(n-1);
+    const bh=ph*d.denom[i]/(step*4);
+    ctx.fillStyle="rgba(122,127,119,.58)";
+    ctx.fillRect(x-bw/2,y0+ph-bh,bw,bh);
+  }
+}
+function render(metric){
+  const years=state[metric]||0;
+  drawArea(metric,years); drawDenom(metric,years);
+  document.querySelectorAll(`[data-range="${metric}"] button`).forEach(b=>{
+    b.classList.toggle("on", Number(b.dataset.years)===years);
+  });
+}
+function initMetric(metric){
+  state[metric]=0;
+  document.querySelectorAll(`[data-range="${metric}"] button`).forEach(b=>{
+    b.addEventListener("click",()=>{state[metric]=Number(b.dataset.years);render(metric);});
+  });
+}
+window.addEventListener("resize",()=>{Object.keys(DATA).forEach(render);});
+Object.keys(DATA).forEach(m=>{initMetric(m);render(m);});
+'''
+
+
 def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str, Any]]],
                  meta: dict[str, Any], focus: str) -> None:
     labels = {"all": "全部", "low": "低估", "high": "高估", "both": "低估与高估"}
