@@ -1036,10 +1036,10 @@ def _write_html(out_dir, rows, counts):
     thead tr:first-child th{border-bottom:1px solid var(--line)}
     tbody tr:hover{background:rgba(76,201,240,.045)}
     tbody tr:last-child td{border-bottom:0}
-    table.selected{table-layout:auto;min-width:1260px}
-    table.selected th:nth-child(1){width:76px}
-    table.selected th:nth-child(2),table.selected th:nth-child(3),table.selected th:nth-child(4){width:62px}
-    table.selected th:nth-child(5){width:48px}
+    table.selected{table-layout:auto;min-width:1200px}
+    table.selected th:nth-child(1){width:72px}
+    table.selected th:nth-child(2),table.selected th:nth-child(3),table.selected th:nth-child(4){width:58px}
+    table.selected th:nth-child(5){width:44px}
     table.selected th:nth-child(6),table.selected th:nth-child(7){width:350px}
     table.selected th:nth-child(8){width:215px}
     table.selected th:nth-child(-n+5){padding:7px 4px;font-size:10px}
