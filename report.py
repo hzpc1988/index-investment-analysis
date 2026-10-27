@@ -103,7 +103,7 @@ section{margin:28px 0}
 .mono{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
 .sec-head{display:flex;align-items:baseline;gap:12px;margin-bottom:14px;
  border-bottom:1px solid var(--bd);padding-bottom:12px}
-.sec-no{color:var(--acc);font-size:13px;font-weight:600;letter-spacing:.08em}
+.sec-no{color:var(--acc);font-size:20px;font-weight:700;letter-spacing:.06em}
 .tag{display:inline-block;padding:1px 8px;border-radius:20px;font-size:12px;
  background:var(--card2);border:1px solid var(--bd);color:var(--fg2)}
 .tag.warn{color:var(--warn);border-color:#5a4415;background:#221b0c}
@@ -313,15 +313,8 @@ def render_header(d: ReportData) -> str:
 
 def render_declarations(d: ReportData) -> str:
     """v93 必读声明：数据源 + 扩张窗口口径 + 固定声明；不再单列「本次数据状态」。"""
-    cutoff = d.data_through.isoformat() if d.data_through else "—"
-    items = [
-        f"数据来源：理杏仁开放平台（open.lixinger.com）；数据截止 "
-        f"<b>{esc(cutoff)}</b>；绝对值取自最新交易日。",
-        "分位是<b>扩张窗口</b>分位：从数据起点累积、前 100 个交易日暖机后开始输出，"
-        "等价 <code>PERCENTRANK.INC</code>；<b>不是</b>「近 100 日滚动分位」。",
-    ]
-    # 固定声明里已含「扩张窗口」的那条不重复列
-    items += [x for x in config.DECLARATIONS if "扩张窗口" not in x]
+    # 数据来源、扩张窗口口径已从「必读声明」移除；只保留统计口径本身。
+    items = [x for x in config.DECLARATIONS if "扩张窗口" not in x]
     ol = "".join(f"<li>{x}</li>" for x in items)
 
     synth = ""
@@ -361,7 +354,7 @@ UNIVERSE_ROWS = (
 
 #: 字段值 → 人话。接口返回的是英文枚举，直接甩给读者等于没翻译。
 SERIES_TEXT = {"size": "规模", "sector": "行业", "style": "风格",
-               "theme": "主题", "strategy": "策略", "asset": "资产",
+               "theme": "主题", "thematic": "主题", "strategy": "策略", "asset": "资产",
                "composite": "综合", "other": "其他"}
 SOURCE_TEXT = {"csi": "中证指数有限公司", "cni": "深圳证券信息有限公司（国证）",
                "lxri": "理杏仁（自编/整理）", "hsi": "恒生指数有限公司",
