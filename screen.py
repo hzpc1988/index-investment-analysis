@@ -1036,12 +1036,22 @@ def _write_html(out_dir, rows, counts):
     thead tr:first-child th{border-bottom:1px solid var(--line)}
     tbody tr:hover{background:rgba(76,201,240,.045)}
     tbody tr:last-child td{border-bottom:0}
-    table.selected{table-layout:auto;min-width:1500px}
-    table.selected th:nth-child(1){width:130px}
-    table.selected th:nth-child(2),table.selected th:nth-child(3),table.selected th:nth-child(4){width:116px}
-    table.selected th:nth-child(5){width:90px}
-    table.selected th:nth-child(6),table.selected th:nth-child(7){width:340px}
-    table.selected th:nth-child(8){width:220px}
+    table.selected{table-layout:auto;min-width:1400px}
+    table.selected th:nth-child(1){width:108px}
+    table.selected th:nth-child(2),table.selected th:nth-child(3),table.selected th:nth-child(4){width:86px}
+    table.selected th:nth-child(5){width:66px}
+    table.selected th:nth-child(6),table.selected th:nth-child(7){width:338px}
+    table.selected th:nth-child(8){width:205px}
+    table.selected td:nth-child(-n+5){padding:8px 6px}
+    table.selected td:nth-child(1) .name{font-size:12.5px}
+    table.selected td:nth-child(1) .code{font-size:10px}
+    table.selected td:nth-child(2) .metric-pct,
+    table.selected td:nth-child(3) .metric-pct,
+    table.selected td:nth-child(4) .metric-pct{font-size:12.5px;padding:1px 5px}
+    table.selected td:nth-child(2) .metric-val,
+    table.selected td:nth-child(3) .metric-val,
+    table.selected td:nth-child(4) .metric-val{font-size:10.5px}
+    table.selected td:nth-child(5) .tag{font-size:10px;padding:1px 5px;margin:1px 2px 1px 0}
     .name{font-size:13px;font-weight:650;color:#fff;white-space:nowrap}
     .code{color:var(--muted);font-size:11px;letter-spacing:.04em;margin-top:2px}
     .metric-pct{font-size:14px;font-weight:700;line-height:1.3;display:inline-block;
