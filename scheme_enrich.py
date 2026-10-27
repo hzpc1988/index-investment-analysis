@@ -20,6 +20,8 @@ import re
 import urllib.error
 import urllib.request
 
+import scheme_pdf
+
 UA = {"User-Agent": "Mozilla/5.0 (compatible; iia-scheme-enrich/1.0)",
       "Referer": "https://www.csindex.com.cn/"}
 URL = "https://www.csindex.com.cn/csindex-home/indexInfo/index-basic-info/{code}"
@@ -173,16 +175,19 @@ def _fetch_cni(code: str) -> dict:
 def fetch(area: str, code: str, *, allow_network: bool = True,
           source: str | None = None) -> dict:
     """取 1.1 官方字段；成功写缓存，离线只读缓存。"""
-    if area != "cn" or not re.fullmatch(r"\d{6}", str(code or "")):
-        return _read_cache(area, code)
     cached = _read_cache(area, code)
     if not allow_network:
         return cached
     out: dict = {}
-    if source in (None, "", "csi"):
-        out = _fetch_csi(code)
-    if not out and source in (None, "", "cni"):
-        out = _fetch_cni(code)
+    if area == "cn":
+        if source in (None, "", "csi"):
+            out = _fetch_csi(code)
+        if not out and source in (None, "", "cni"):
+            out = _fetch_cni(code)
+    elif area == "hk":
+        out = scheme_pdf.fetch_hsi(code)
+    elif area == "us" and code.upper() == ".INX":
+        out = scheme_pdf.fetch_sp500()
     if out:
         _write_cache(area, code, out)
         return out
