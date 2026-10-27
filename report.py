@@ -364,7 +364,8 @@ SERIES_TEXT = {"size": "规模", "sector": "行业", "style": "风格",
                "theme": "主题", "strategy": "策略", "asset": "资产",
                "composite": "综合", "other": "其他"}
 SOURCE_TEXT = {"csi": "中证指数有限公司", "cni": "深圳证券信息有限公司（国证）",
-               "lxri": "理杏仁（自编/整理）"}
+               "lxri": "理杏仁（自编/整理）", "hsi": "恒生指数有限公司",
+               "usi": "标普道琼斯指数"}
 #: 调样频率。实测返回的是 `semi-annually`（带连字符），不是 `semiannual`，
 #: 词典按**实测值**写，不按猜的写。
 REBAL_TEXT = {"quarterly": "每季度", "semi-annually": "每半年", "semiannually": "每半年",
@@ -425,8 +426,9 @@ def render_scheme(d: ReportData) -> str:
     add("发布日期", launch)
     add("调样频率", sx.get("rebalance_cn") or _uni_val(d.universe, "rebalancing"))
     add("指数系列", _uni_val(d.universe, "series"))
-    add("编制机构", "中证指数有限公司" if sx.get("source") == "中证指数官网"
-        else (_uni_val(d.universe, "source") or _uni_val(d.universe, "publisher")))
+    add("编制机构", sx.get("publisher") or (
+        "中证指数有限公司" if sx.get("source") == "中证指数官网"
+        else (_uni_val(d.universe, "source") or _uni_val(d.universe, "publisher"))))
     add("基准日", sx.get("base_date") or d.manual_base.get("基准日", ""))
     bp = sx.get("base_point") or d.manual_base.get("基点", "")
     add("基点", f"{bp:g}" if isinstance(bp, float) else bp)
