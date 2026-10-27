@@ -793,15 +793,18 @@ def _condition_html(block: dict[str, Any], metrics: list[str]) -> str:
             out.append(f'<div class="cond-item"><b>{m}</b><span class="cond-na">—</span></div>')
             continue
         flags = f'<div class="cond-flag">{v["flags"]}</div>' if v.get("flags") else ""
-        div = (f'<span class="cond-div">分红 {v["div"]}</span>'
-               if v.get("div") not in (None, "", "—") else "")
+        div_line = (f'<div class="cond-line cond-divline"><span class="cond-k">分红</span>'
+                    f'{v["div"]}</div>' if v.get("div") not in (None, "", "—") else "")
         out.append(
             f'<div class="cond-item">'
             f'<div class="cond-top"><b>{m}</b><span>{v["pair"]}</span></div>'
-            f'<div class="cond-ev">净期望 <span>均值 {v["ev_mean"]}</span>'
-            f'<span>中位 {v["ev_med"]}</span></div>'
-            f'<div class="cond-meta">胜率 {v["win"]} · 样本 {v["sample"]} · '
-            f'盈亏比 均值 {v["plr"]}；中位 {v["plr_med"]} {div}</div>'
+            f'<div class="cond-line cond-ev"><span class="cond-k">净期望</span>'
+            f'均值 {v["ev_mean"]}　中位 {v["ev_med"]}</div>'
+            f'<div class="cond-line"><span class="cond-k">胜率</span>{v["win"]}'
+            f'<span class="cond-sep">样本</span>{v["sample"]}</div>'
+            f'<div class="cond-line"><span class="cond-k">盈亏比</span>'
+            f'均值 {v["plr"]}　中位 {v["plr_med"]}</div>'
+            f'{div_line}'
             f'<details><summary>真实收益中位 / 完整标注</summary>'
             f'<div class="cond-extra">真实收益中位 {v["ev_true"]}{flags}</div></details>'
             f'</div>')
@@ -973,6 +976,15 @@ def _write_html(out_dir, rows, counts):
                     f"<div class='etf-name'>{esc(parts[1])}</div></td>")
         return f"<td class='etf-cell'><div class='etf-name'>{esc(raw)}</div></td>"
 
+    def _etf_size_cell(txt, size):
+        raw = str(txt or "").strip()
+        parts = raw.split(" ", 1)
+        code = parts[0] if len(parts) == 2 and parts[0].isdigit() else ""
+        name = parts[1] if code else raw
+        badge = f"<span class='etf-code'>{esc(code)}</span>" if code else ""
+        return (f"<td class='etf-cell'>{badge}<div class='etf-name'>{esc(name)}</div>"
+                f"<div class='etf-size-big'>{esc(str(size or '—'))}</div></td>")
+
     selected_html = ""
     for x, r in zip(sel, sel_rows):
         low = "".join(f"<span class='tag low'>{esc(m)}</span>"
@@ -986,8 +998,7 @@ def _write_html(out_dir, rows, counts):
             + f"<td class='tags'>{low or '—'}</td>"
             + f"<td class='cond'>{_condition_html(r.c4, r.c4_metrics)}</td>"
             + f"<td class='cond'>{_condition_html(r.c5, ['PE', 'PB', 'PS'])}</td>"
-            + _etf_cell(x.get("ETF代码/简称"))
-            + f"<td class='size-cell'>{esc(str(x.get('ETF规模(亿元)', '—')))}</td>"
+            + _etf_size_cell(x.get("ETF代码/简称"), x.get("ETF规模(亿元)"))
             + "</tr>")
 
     if not sel_rows:
@@ -1030,8 +1041,7 @@ def _write_html(out_dir, rows, counts):
     table.selected th:nth-child(2),table.selected th:nth-child(3),table.selected th:nth-child(4){width:116px}
     table.selected th:nth-child(5){width:90px}
     table.selected th:nth-child(6),table.selected th:nth-child(7){width:340px}
-    table.selected th:nth-child(8){width:190px}
-    table.selected th:nth-child(9){width:96px}
+    table.selected th:nth-child(8){width:220px}
     .name{font-size:13px;font-weight:650;color:#fff;white-space:nowrap}
     .code{color:var(--muted);font-size:11px;letter-spacing:.04em;margin-top:2px}
     .metric-pct{font-size:14px;font-weight:700;line-height:1.3;display:inline-block;
@@ -1056,12 +1066,32 @@ def _write_html(out_dir, rows, counts):
     .cond-item:last-child{border-bottom:0}
     .cond-top{display:flex;justify-content:space-between;gap:10px;color:#eaf3ff;font-weight:700}
     .cond-top span{color:var(--muted);font-weight:400;font-size:11px}
-    .cond-ev{margin-top:4px;color:#cfe8ff;font-size:12px}
-    .cond-ev span{display:inline-block;margin-right:10px;color:#8fd3ff;font-variant-numeric:tabular-nums}
-    .cond-meta{margin-top:3px;color:var(--muted);font-size:11.5px}
-    .cond-div{margin-left:7px;color:#9bd8ff}
+    .cond-line{margin-top:4px;color:var(--muted);font-size:11.5px;line-height:1.5;
+      display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+    .cond-k{color:#7f93a9;font-size:10.5px;min-width:34px;letter-spacing:.04em}
+    .cond-ev{color:#cfe8ff;font-size:12px}
+    .cond-ev .cond-k{color:#8fd3ff}
+    .cond-sep{color:#667a90;font-size:10.5px;margin-left:10px}
+    .cond-divline{color:#9bd8ff}
+    .cond-flag{color:#e0b35a;font-size:11px;margin-top:3px}
     .cond-extra{color:#8fa3ba;font-size:11.5px;margin-top:4px;line-height:1.55}
-    details summary{color:#8fd3ff;font-size:11px;cursor:pointer;margin-top:4px}
+    details summary{color:#8fd3ff;font-size:11px;cursor:pointer;margin-top:5px;
+      list-style:none;user-select:none}
+    details summary::-webkit-details-marker{display:none}
+    details summary:before{content:"▸ ";color:#4cc9f0}
+    details[open] summary:before{content:"▾ "}
+    .etf-size-big{margin-top:5px;color:#e8f6ff;font-size:13px;font-weight:700;
+      font-variant-numeric:tabular-nums}
+    table.selected tbody tr:nth-child(even){background:rgba(255,255,255,.018)}
+    table.selected tbody tr:hover{background:rgba(76,201,240,.07)}
+    table.selected td:first-child,table.selected th:first-child{position:sticky;left:0;z-index:2}
+    table.selected td:first-child{background:#121c28}
+    table.selected th:first-child{background:#1b3145;z-index:4}
+    table.selected .cond-item{background:linear-gradient(90deg,rgba(76,201,240,.055),transparent 75%);
+      border-left:2px solid rgba(76,201,240,.38);padding:8px 8px 7px;border-radius:8px;margin:5px 0}
+    .cond-top{font-size:12px}
+    .cond-top b{color:#dff4ff}
+    .cond-top span{color:#7f93a9;background:rgba(143,163,186,.08);padding:1px 6px;border-radius:99px}
     .cond-na{color:var(--muted)}
     .empty{color:var(--muted);padding:18px}
     .foot{margin-top:28px;color:var(--muted);font-size:11.5px;line-height:1.8}
@@ -1091,9 +1121,9 @@ def _write_html(out_dir, rows, counts):
         "<div class='table-wrap'><table class='selected'><thead>"
         "<tr><th rowspan='2'>指数</th><th colspan='3'>估值分位 / 当前值</th>"
         "<th rowspan='2'>低区指标</th><th colspan='2'>净期望证据</th>"
-        "<th colspan='2'>ETF</th></tr>"
+        "<th rowspan='2'>ETF 代码 / 简称 / 规模(亿)</th></tr>"
         "<tr><th>PE</th><th>PB</th><th>PS</th><th>条件3（窄窗）</th>"
-        "<th>条件4（全低区）</th><th>代码 / 简称</th><th>规模(亿)</th></tr>"
+        "<th>条件4（全低区）</th></tr>"
         f"</thead><tbody>{selected_html}</tbody></table></div></div>"
         "<div class='section'><h2>否决清单</h2>"
         + table(rej, ["名称/代码", "否决原因", "说明"]) + "</div>"
