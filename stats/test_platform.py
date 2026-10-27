@@ -1492,3 +1492,34 @@ def test_scheme_table_has_no_blank_when_official_data_present():
     for need in ("股票", "300 只", "2004-12-31", "1000", "中证指数有限公司"):
         assert need in html, need
 
+def test_scheme_enrich_cni_fills_base_and_samples(tmp):
+    import scheme_enrich
+
+    old_dir = scheme_enrich.CACHE_DIR
+    old_get = scheme_enrich._get_json
+    scheme_enrich.CACHE_DIR = tmp
+    try:
+        def fake(url):
+            if "selectIndexByCode" in url:
+                return {"data": {"indexfullcname": "中小企业100指数",
+                                 "indexname": "中小100", "indextype": "100",
+                                 "jr": "2005-06-07"}}
+            if "index-intro" in url:
+                return {"data": {"jsjj": "简介", "jd": 1000,
+                                 "fbrq": "2006-01-24", "typl": 2,
+                                 "jsfs": "自由流通市值"}}
+            if "sample-detail" in url:
+                return {"total": 100}
+            return {}
+        scheme_enrich._get_json = fake
+        got = scheme_enrich.fetch("cn", "399005", source="cni")
+        assert got["full_name"] == "中小企业100指数"
+        assert got["base_date"] == "2005-06-07"
+        assert got["base_point"] == 1000.0
+        assert got["sample_count"] == 100
+        assert got["index_type"] == "stock"
+        assert got["rebalance_cn"] == "每半年"
+    finally:
+        scheme_enrich.CACHE_DIR = old_dir
+        scheme_enrich._get_json = old_get
+
