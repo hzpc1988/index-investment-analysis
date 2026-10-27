@@ -222,7 +222,9 @@ def test_absolute_values_in_header_v93():
     for kw in ("PE-TTM", "PB-TTM", "PS-TTM", "12.34 倍", "1.45 倍", "3.21%"):
         assert kw in html, kw
     decl = report_mod.render_declarations(d)
-    assert "扩张窗口" in decl and "数据来源" in decl and "PERCENTRANK.INC" in decl
+    # v130 用户要求：数据来源/数据截止、扩张窗口说明从必读声明移除
+    assert "扩张窗口" not in decl and "数据来源" not in decl
+    assert "PERCENTRANK.INC" not in decl
 
 
 def test_no_rolling_window_claim():
@@ -357,7 +359,8 @@ def test_technical_status_removed_from_declarations():
                               token_status={"configured": True, "source": "file"},
                               degraded_note="token 轮换：公开密文恢复已禁用")
     html = report_mod.render_declarations(d)
-    assert "数据来源" in html and "扩张窗口" in html
+    assert "数据来源" not in html and "扩张窗口" not in html
+    assert "名义 N" in html and "历史统计不构成任何投资建议" in html
     for banned in ("本次数据状态", "缓存：", "token", "以下段落数据不足"):
         assert banned not in html, banned
 
