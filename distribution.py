@@ -290,77 +290,94 @@ def _chart_data(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 _CSS = r'''
 :root{
-  --bg:#f7f5ef; --paper:#fffefa; --ink:#1f2622; --muted:#778077;
-  --line:#e2ded2; --soft:#f0ede2;
-  --z1:#1f6f43; --z2:#63ad7c; --z3:#b9bdb8; --z4:#e3a55d; --z5:#b33b3b;
-  --accent:#9a5b2c;
+  --bg:#f5f2e9; --paper:#fffdf7; --ink:#1c2a21; --muted:#718076;
+  --line:#e4dece; --soft:#f1ede1; --accent:#8b5a2b; --deep:#16271c;
+  --z1:#2f7d4f; --z2:#7fb98d; --z3:#c3c6bd; --z4:#dfa15c; --z5:#b9423d;
 }
 *{box-sizing:border-box}
 body{margin:0;background:
-  radial-gradient(1200px 600px at 20% -10%, #eef3e6 0%, transparent 55%),
-  radial-gradient(900px 500px at 100% 0%, #f6eadc 0%, transparent 50%), var(--bg);
+  radial-gradient(1200px 650px at 12% -12%,#eaf2df 0%,transparent 58%),
+  radial-gradient(900px 550px at 100% 0%,#f6e8d8 0%,transparent 52%),var(--bg);
   color:var(--ink);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif;
   -webkit-font-smoothing:antialiased}
-.wrap{max-width:1280px;margin:0 auto;padding:46px 30px 90px}
-.hero{display:flex;justify-content:space-between;gap:40px;align-items:flex-end;margin:0 0 30px}
-.hero h1{font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif;font-size:46px;line-height:1.12;
-  letter-spacing:-1.2px;margin:0 0 12px;font-weight:600;color:#1d2b23}
-.hero p{color:var(--muted);font-size:15px;margin:0;max-width:760px}
-.eyebrow{font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:var(--accent);font-weight:700;margin-bottom:9px}
-.stamp{font-size:12px;color:#9b9f96;text-align:right;line-height:1.8;white-space:nowrap}
-.meta{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:30px 0 38px}
-.meta .card{background:rgba(255,254,250,.86);border:1px solid var(--line);border-radius:14px;padding:16px 18px;
-  box-shadow:0 1px 0 rgba(0,0,0,.02)}
-.meta b{display:block;font-size:11px;letter-spacing:.1em;color:var(--muted);margin-bottom:6px;font-weight:600}
-.meta span{font-size:21px;font-variant-numeric:tabular-nums;letter-spacing:-.3px}
+.wrap{max-width:1440px;margin:0 auto;padding:42px 30px 86px}
+.hero{display:flex;justify-content:space-between;gap:36px;align-items:flex-end;margin:0 0 26px}
+.hero h1{font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif;font-size:48px;line-height:1.1;
+  letter-spacing:-1.4px;margin:4px 0 12px;font-weight:600;color:#182a20}
+.hero p{color:var(--muted);font-size:14.5px;margin:0;max-width:810px}
+.eyebrow{font-size:10.5px;letter-spacing:.2em;text-transform:uppercase;color:var(--accent);font-weight:800}
+.stamp{font-size:12px;color:#788076;text-align:right;line-height:1.85;white-space:nowrap;
+  background:rgba(255,253,247,.55);border:1px solid var(--line);border-radius:12px;padding:10px 14px}
+.meta{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:26px 0 38px}
+.meta .card{background:rgba(255,253,247,.80);border:1px solid var(--line);border-radius:14px;
+  padding:15px 17px;box-shadow:0 1px 0 rgba(0,0,0,.025)}
+.meta b{display:block;font-size:10.5px;letter-spacing:.1em;color:var(--muted);margin-bottom:5px;font-weight:700}
+.meta span{font-size:22px;font-variant-numeric:tabular-nums;letter-spacing:-.3px}
 section.panel{margin:0 0 54px}
-.panel-head{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;border-top:1px solid var(--line);
-  padding-top:30px;margin-top:10px}
+.panel-head{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;
+  border-top:1px solid var(--line);padding-top:30px;margin-top:8px}
 .panel-head h2{font-family:Georgia,"Songti SC",serif;font-size:30px;margin:0;font-weight:600;letter-spacing:-.5px}
-.panel-head .desc{color:var(--muted);font-size:13px;margin-top:5px}
-.pill{font-size:12px;color:#47513f;background:#eef1e5;border:1px solid #dfe4d3;border-radius:999px;padding:5px 12px;white-space:nowrap}
-.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;background:var(--paper);border:1px solid var(--line);
-  border-radius:12px;margin:20px 0 16px;overflow:hidden}
-.kpi{padding:13px 16px;border-right:1px solid var(--line)}
+.panel-head .desc{color:var(--muted);font-size:12.5px;margin-top:5px;max-width:900px}
+.pill{font-size:11.5px;color:#47513f;background:#eef1e5;border:1px solid #dce3d1;
+  border-radius:999px;padding:5px 12px;white-space:nowrap}
+.kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:0;background:var(--paper);
+  border:1px solid var(--line);border-radius:14px;margin:18px 0 14px;overflow:hidden}
+.kpi{padding:12px 15px;border-right:1px solid var(--line);min-width:0}
 .kpi:last-child{border-right:0}
-.kpi b{display:block;font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.04em}
-.kpi span{font-size:19px;font-variant-numeric:tabular-nums}
-.kpi .sw{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;vertical-align:1px}
-.chart-card{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:20px 22px 14px;
-  box-shadow:0 8px 30px rgba(55,45,20,.045);margin:16px 0}
-.chart-top{display:flex;justify-content:space-between;align-items:center;gap:14px;margin:0 0 10px}
-.chart-top h3{font-size:14px;margin:0;font-weight:650;letter-spacing:.01em}
-.chart-top .sub{font-size:12px;color:var(--muted);margin-top:2px}
-.range{display:flex;gap:6px}
-.range button{border:1px solid var(--line);background:#fff;color:#666;border-radius:999px;padding:4px 10px;
+.kpi b{display:block;font-size:10.5px;color:var(--muted);font-weight:650;letter-spacing:.03em;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi span{font-size:19px;font-variant-numeric:tabular-nums;letter-spacing:-.2px}
+.kpi .sw{display:inline-block;width:8px;height:8px;border-radius:3px;margin-right:5px;vertical-align:1px}
+.chart-card{background:linear-gradient(180deg,#fffdf8 0%,#fcf9f0 100%);border:1px solid var(--line);
+  border-radius:20px;padding:20px 22px 16px;box-shadow:0 14px 38px rgba(59,48,22,.07);margin:14px 0 0}
+.chart-top{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;margin:0 0 12px}
+.chart-title{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.metric-tag{font-size:10.5px;font-weight:800;letter-spacing:.12em;color:#fff;background:#20352a;
+  border-radius:6px;padding:2px 7px;align-self:center}
+.chart-top h3{font-size:15px;margin:0;font-weight:700;letter-spacing:.01em}
+.chart-top .sub{font-size:12px;color:var(--muted);margin-top:3px}
+.range{display:flex;gap:5px;background:#f4f0e6;border:1px solid var(--line);border-radius:999px;padding:3px}
+.range button{border:0;background:transparent;color:#6b756a;border-radius:999px;padding:4px 11px;
   font-size:11px;cursor:pointer}
-.range button:hover{border-color:#b9b09b}
-.range button.on{background:#233328;color:#fff;border-color:#233328}
-.legend{display:flex;flex-wrap:wrap;gap:14px;margin:4px 0 8px;color:#5f685d;font-size:12px}
-.legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:0}
-.canvas-box{position:relative}
+.range button:hover{color:#273b2d}
+.range button.on{background:#233328;color:#fff;box-shadow:0 2px 8px rgba(20,35,24,.18)}
+.legend{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 9px;color:#525d54;font-size:11.5px}
+.lg{display:inline-flex;align-items:center;gap:5px;background:#f7f3e8;border:1px solid #e8e1d2;
+  border-radius:999px;padding:3px 9px 3px 7px;white-space:nowrap}
+.lg i{display:inline-block;width:8px;height:8px;border-radius:2px}
+.lg b{font-weight:700;color:#2e3c31;font-variant-numeric:tabular-nums}
+.canvas-box{position:relative;margin-top:2px}
 .canvas-box canvas{display:block;width:100%}
-.tip{position:absolute;pointer-events:none;display:none;background:rgba(25,32,25,.94);color:#f2f3ea;
-  border-radius:8px;padding:9px 11px;font-size:12px;line-height:1.65;min-width:170px;z-index:5;box-shadow:0 10px 28px rgba(0,0,0,.2)}
-.tip b{font-weight:650;color:#fff}
+.chart-main{min-height:420px}
+.chart-foot{display:flex;justify-content:space-between;gap:12px;color:#8a9184;font-size:10.5px;
+  margin-top:-2px;padding:0 2px}
+.denom-head{display:flex;justify-content:space-between;gap:12px;color:#6e786d;font-size:10.5px;
+  border-top:1px solid var(--line);margin-top:10px;padding-top:9px}
+.denom-head b{color:#29382d;font-weight:700}
+.chart-denom{min-height:112px}
+.tip{position:absolute;pointer-events:none;display:none;background:rgba(20,34,25,.96);color:#f3f6ed;
+  border:1px solid rgba(185,199,177,.18);border-radius:10px;padding:9px 11px;font-size:11.5px;
+  line-height:1.7;min-width:190px;z-index:8;box-shadow:0 14px 34px rgba(10,20,14,.28)}
+.tip b{font-weight:700;color:#fff}
 .tip .row{display:flex;justify-content:space-between;gap:18px}
-.denom-label{font-size:11px;color:var(--muted);margin:8px 0 2px;display:flex;justify-content:space-between}
-details{border-top:1px solid var(--line);margin-top:18px;padding-top:10px;color:var(--muted);font-size:12px}
-summary{cursor:pointer;color:#6c756a}
-.note{font-size:12px;color:var(--muted);line-height:1.8;margin:8px 0 0}
-.foot{margin-top:44px;border-top:1px solid var(--line);padding-top:18px;color:#8e948b;font-size:11.5px;line-height:1.9}
-@media(max-width:900px){
-  .wrap{padding:28px 16px 60px}.hero{display:block}.stamp{text-align:left;margin-top:12px}
+.tip .row span:first-child{color:#bccbbd}
+.tip i{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:5px}
+details{border-top:1px solid var(--line);margin-top:16px;padding-top:10px;color:var(--muted);font-size:11.5px}
+summary{cursor:pointer;color:#6c7568}
+.note{font-size:11.5px;color:var(--muted);line-height:1.8;margin:8px 0 0}
+.foot{margin-top:42px;border-top:1px solid var(--line);padding-top:18px;color:#8e968a;font-size:11px;line-height:1.9}
+@media(max-width:1050px){.wrap{padding:26px 16px 60px}.hero{display:block}.stamp{text-align:left;margin-top:12px}
   .meta{grid-template-columns:repeat(2,1fr)}.kpis{grid-template-columns:repeat(3,1fr)}
-  .panel-head{display:block}.pill{display:inline-block;margin-top:8px}
-}
+  .panel-head{display:block}.pill{display:inline-block;margin-top:8px}.chart-top{display:block}
+  .range{margin-top:10px;width:max-content}.chart-main{min-height:340px}}
 '''
 
 _JS = r'''
 const DATA = __DATA__;
-const COLORS = ["#1f6f43","#63ad7c","#b9bdb8","#e3a55d","#b33b3b"];
+const COLORS = ["#2f7d4f","#73b783","#c1c5ba","#e0a45f","#b9423d"];
 const LABELS = ["低区","次低区","中区","次高区","高区"];
 const state = {};
+const hover = {};
 function parseDate(s){return new Date(s+"T00:00:00").getTime();}
 function filtered(metric, years){
   const d=DATA[metric];
@@ -369,12 +386,13 @@ function filtered(metric, years){
   const cut=end - years*365.25*86400000;
   let i=d.dates.findIndex(s=>parseDate(s)>=cut);
   if(i<0) i=0;
-  return {
-    dates:d.dates.slice(i), denom:d.denom.slice(i),
-    bands:d.bands.map(b=>b.slice(i))
-  };
+  return {dates:d.dates.slice(i),denom:d.denom.slice(i),bands:d.bands.map(b=>b.slice(i))};
 }
-function fit(cv, h){
+function rgba(hex,a){
+  const h=hex.replace("#","");
+  return `rgba(${parseInt(h.slice(0,2),16)},${parseInt(h.slice(2,4),16)},${parseInt(h.slice(4,6),16)},${a})`;
+}
+function fit(cv,h){
   const r=cv.getBoundingClientRect();
   const dpr=window.devicePixelRatio||1;
   cv.width=Math.max(1,Math.floor(r.width*dpr));
@@ -384,34 +402,38 @@ function fit(cv, h){
   ctx.setTransform(dpr,0,0,dpr,0,0);
   return {ctx,w:r.width,h};
 }
-function axes(ctx, x0, y0, w, h, maxY, dates, opts){
+function axes(ctx,x0,y0,pw,ph,dates,opts){
   ctx.save();
-  ctx.strokeStyle="#e7e2d6"; ctx.lineWidth=1;
-  ctx.fillStyle="#8b9187"; ctx.font="11px -apple-system,Microsoft YaHei,sans-serif";
-  const steps=4;
-  for(let i=0;i<=steps;i++){
-    const v=maxY*i/steps, y=y0+h-h*i/steps;
-    ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x0+w,y);ctx.stroke();
+  const rows=4;
+  for(let i=0;i<=rows;i++){
+    const v=100*i/rows, y=y0+ph-ph*i/rows;
+    ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x0+pw,y);
+    ctx.strokeStyle=i===0?"#d8d2c2":"#eee9dc";ctx.lineWidth=i===0?1:1;ctx.stroke();
+    ctx.fillStyle="#88917f";ctx.font="10px -apple-system,Microsoft YaHei,sans-serif";
     ctx.textAlign="right";ctx.textBaseline="middle";
-    ctx.fillText(opts.fmt?opts.fmt(v):Math.round(v)+(opts.suffix||""),x0-8,y);
+    ctx.fillText(v+"%",x0-9,y);
   }
-  const ticks=8;
+  const ticks=7;
+  ctx.fillStyle="#8d9689";ctx.font="10px -apple-system,Microsoft YaHei,sans-serif";
   ctx.textAlign="center";ctx.textBaseline="top";
+  let last="";
   for(let i=0;i<=ticks;i++){
     const idx=Math.min(dates.length-1,Math.round((dates.length-1)*i/ticks));
-    const x=x0+(w*i/ticks);
-    ctx.fillText(dates[idx]?dates[idx].slice(0,4):"",x,y0+h+7);
+    const year=dates[idx]?dates[idx].slice(0,4):"";
+    if(year===last) continue;
+    last=year;
+    ctx.fillText(year,x0+pw*i/ticks,y0+ph+9);
   }
   ctx.restore();
 }
-function drawArea(metric, years){
+function drawArea(metric, years, hoverIndex){
   const cv=document.getElementById("area-"+metric);
   const box=cv.parentElement;
-  const {ctx,w,h}=fit(cv,360);
+  const {ctx,w,h}=fit(cv,420);
   const d=filtered(metric,years);
-  const x0=56,y0=12,pw=w-x0-18,ph=h-42;
+  const x0=58,y0=14,pw=w-x0-22,ph=h-52;
   ctx.clearRect(0,0,w,h);
-  axes(ctx,x0,y0,pw,ph,100,d.dates,{suffix:"%",fmt:v=>v.toFixed(0)});
+  axes(ctx,x0,y0,pw,ph,d.dates);
   if(!d.dates.length) return;
   const n=d.dates.length;
   const xs=i=>x0+(n===1?pw/2:pw*i/(n-1));
@@ -420,72 +442,98 @@ function drawArea(metric, years){
   for(let k=0;k<5;k++){
     const band=d.bands[k];
     ctx.beginPath();
-    for(let i=0;i<n;i++){
-      const top=cumulative[i]+band[i];
-      if(i===0) ctx.moveTo(xs(i),ys(top)); else ctx.lineTo(xs(i),ys(top));
-    }
-    for(let i=n-1;i>=0;i--){
-      ctx.lineTo(xs(i),ys(cumulative[i]));
-    }
+    for(let i=0;i<n;i++){const top=cumulative[i]+band[i]; if(i===0)ctx.moveTo(xs(i),ys(top));else ctx.lineTo(xs(i),ys(top));}
+    for(let i=n-1;i>=0;i--) ctx.lineTo(xs(i),ys(cumulative[i]));
     ctx.closePath();
-    ctx.fillStyle=COLORS[k];
-    ctx.globalAlpha=.92;
-    ctx.fill();
-    ctx.globalAlpha=1;
-    // 细边界线，避免大色块糊在一起
+    const grad=ctx.createLinearGradient(0,y0,0,y0+ph);
+    grad.addColorStop(0,rgba(COLORS[k],.86));
+    grad.addColorStop(1,rgba(COLORS[k],.98));
+    ctx.fillStyle=grad;ctx.fill();
     ctx.beginPath();
-    for(let i=0;i<n;i++){
-      const top=cumulative[i]+band[i];
-      if(i===0) ctx.moveTo(xs(i),ys(top)); else ctx.lineTo(xs(i),ys(top));
-    }
-    ctx.strokeStyle="rgba(255,254,248,.22)";ctx.lineWidth=.6;ctx.stroke();
+    for(let i=0;i<n;i++){const top=cumulative[i]+band[i]; if(i===0)ctx.moveTo(xs(i),ys(top));else ctx.lineTo(xs(i),ys(top));}
+    ctx.strokeStyle="rgba(255,253,246,.42)";ctx.lineWidth=.7;ctx.stroke();
     for(let i=0;i<n;i++) cumulative[i]+=band[i];
   }
-  // 悬停提示
+  // 最新日标记
+  const lx=xs(n-1);
+  ctx.save();
+  ctx.setLineDash([4,4]);ctx.strokeStyle="rgba(33,54,38,.42)";ctx.lineWidth=1;
+  ctx.beginPath();ctx.moveTo(lx,y0);ctx.lineTo(lx,y0+ph);ctx.stroke();
+  ctx.restore();
+  // 悬停十字线
+  if(hoverIndex!==undefined && hoverIndex!==null && n>1){
+    const hx=xs(hoverIndex);
+    ctx.save();ctx.strokeStyle="rgba(28,45,32,.55)";ctx.lineWidth=1;
+    ctx.beginPath();ctx.moveTo(hx,y0);ctx.lineTo(hx,y0+ph);ctx.stroke();
+    let cum=0;
+    for(let k=0;k<5;k++){
+      cum+=d.bands[k][hoverIndex];
+      ctx.beginPath();ctx.arc(hx,ys(cum),3.2,0,Math.PI*2);
+      ctx.fillStyle="#fffdf7";ctx.fill();ctx.strokeStyle=COLORS[k];ctx.lineWidth=1.8;ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // 提示
   const tip=box.querySelector(".tip");
   cv.onmousemove=(ev)=>{
     const rect=cv.getBoundingClientRect();
     const px=ev.clientX-rect.left;
     let i=n===1?0:Math.round((px-x0)/pw*(n-1));
     i=Math.max(0,Math.min(n-1,i));
+    hover[metric]=i;
     const vals=d.bands.map(b=>b[i].toFixed(2)+"%");
     tip.innerHTML="<b>"+d.dates[i]+"</b><div class='row'><span>计入指数</span><span>"+d.denom[i]+"</span></div>"+
-      LABELS.map((l,j)=>`<div class='row'><span><i style='display:inline-block;width:7px;height:7px;border-radius:2px;background:${COLORS[j]};margin-right:5px'></i>${l}</span><span>${vals[j]}</span></div>`).join("");
+      LABELS.map((l,j)=>`<div class='row'><span><i style='background:${COLORS[j]}'></i>${l}</span><span>${vals[j]}</span></div>`).join("");
     tip.style.display="block";
-    tip.style.left=Math.min(Math.max(px+14,8),w-190)+"px";
+    const boxW=box.getBoundingClientRect().width;
+    tip.style.left=Math.min(Math.max(px+14,8),boxW-200)+"px";
     tip.style.top="18px";
+    drawArea(metric,years,i);
   };
-  cv.onmouseleave=()=>{tip.style.display="none";};
+  cv.onmouseleave=()=>{tip.style.display="none";hover[metric]=null;drawArea(metric,years,null);};
 }
 function drawDenom(metric, years){
   const cv=document.getElementById("den-"+metric);
-  const {ctx,w,h}=fit(cv,112);
+  const {ctx,w,h}=fit(cv,110);
   const d=filtered(metric,years);
-  const x0=56,y0=6,pw=w-x0-18,ph=h-28;
+  const x0=58,y0=4,pw=w-x0-22,ph=h-24;
   ctx.clearRect(0,0,w,h);
+  if(!d.dates.length) return;
   const max=Math.max(1,...d.denom);
-  const step=Math.ceil(max/4/10)*10;
-  axes(ctx,x0,y0,pw,ph,step*4,d.dates,{suffix:""});
-  const n=d.dates.length; if(!n) return;
-  const bw=Math.max(.8,pw/n*.82);
+  const step=Math.max(10,Math.ceil(max/3/10)*10);
+  const top=step*3;
+  for(let i=0;i<=3;i++){
+    const y=y0+ph-ph*i/3;
+    ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x0+pw,y);
+    ctx.strokeStyle=i===0?"#d8d2c2":"#f0ebdf";ctx.lineWidth=1;ctx.stroke();
+    ctx.fillStyle="#8f978b";ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
+    ctx.textAlign="right";ctx.textBaseline="middle";ctx.fillText(Math.round(top*i/3),x0-9,y);
+  }
+  const n=d.dates.length;
+  const bw=Math.max(.7,pw/n*.78);
   for(let i=0;i<n;i++){
-    const x=x0+pw*i/(n-1);
-    const bh=ph*d.denom[i]/(step*4);
-    ctx.fillStyle="rgba(122,127,119,.58)";
+    const x=x0+(n===1?pw/2:pw*i/(n-1));
+    const bh=ph*d.denom[i]/top;
+    const g=ctx.createLinearGradient(0,y0+ph-bh,0,y0+ph);
+    g.addColorStop(0,"#8aa58f");g.addColorStop(1,"#b8c8b9");
+    ctx.fillStyle=g;
     ctx.fillRect(x-bw/2,y0+ph-bh,bw,bh);
   }
+  const lx=x0+pw;
+  ctx.save();ctx.setLineDash([4,4]);ctx.strokeStyle="rgba(33,54,38,.35)";ctx.lineWidth=1;
+  ctx.beginPath();ctx.moveTo(lx,y0);ctx.lineTo(lx,y0+ph);ctx.stroke();ctx.restore();
 }
 function render(metric){
   const years=state[metric]||0;
-  drawArea(metric,years); drawDenom(metric,years);
+  drawArea(metric,years,hover[metric]); drawDenom(metric,years);
   document.querySelectorAll(`[data-range="${metric}"] button`).forEach(b=>{
     b.classList.toggle("on", Number(b.dataset.years)===years);
   });
 }
 function initMetric(metric){
-  state[metric]=0;
+  state[metric]=0;hover[metric]=null;
   document.querySelectorAll(`[data-range="${metric}"] button`).forEach(b=>{
-    b.addEventListener("click",()=>{state[metric]=Number(b.dataset.years);render(metric);});
+    b.addEventListener("click",()=>{state[metric]=Number(b.dataset.years);hover[metric]=null;render(metric);});
   });
 }
 window.addEventListener("resize",()=>{Object.keys(DATA).forEach(render);});
@@ -528,18 +576,21 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
   </div>
   <div class="kpis">{"".join(kpis)}</div>
   <div class="chart-card">
-    <div class="chart-top"><div><h3>全历史 · 五分区占比</h3>
-      <div class="sub">每只指数等权；五区相加 = 100%</div></div>
+    <div class="chart-top">
+      <div class="chart-title"><span class="metric-tag">{label}</span>
+        <h3>全历史 · 五分区占比</h3>
+        <div class="sub">每只指数等权 · 五区相加 = 100% · 悬停查看每日数值</div></div>
       <div class="range" data-range="{label}">
         <button data-years="0" class="on">全部</button>
         <button data-years="10">近 10 年</button>
         <button data-years="5">近 5 年</button>
       </div>
     </div>
-    <div class="legend">{"".join(f'<span><i style="background:{c}"></i>{z}</span>' for z,c in zip(ZONES, ("#1f6f43","#63ad7c","#b9bdb8","#e3a55d","#b33b3b")))}</div>
-    <div class="canvas-box"><canvas id="area-{label}"></canvas><div class="tip"></div></div>
-    <div class="denom-label"><span>当日计入指数（分母）</span><span>最高 {max(r["计入指数数"] for r in rows)}</span></div>
-    <div class="canvas-box"><canvas id="den-{label}"></canvas></div>
+    <div class="legend">{"".join(f'<span class="lg"><i style="background:{c}"></i>{z}<b>{l[z]*100:.1f}%</b></span>' for z,c in zip(ZONES, ("#2f7d4f","#73b783","#c1c5ba","#e0a45f","#b9423d")))}</div>
+    <div class="canvas-box chart-main"><canvas id="area-{label}"></canvas><div class="tip"></div></div>
+    <div class="chart-foot"><span>最新有效日 <b>{l["日期"]}</b></span><span>五区占比合计 100%</span></div>
+    <div class="denom-head"><span>当日计入指数（分母）</span><span>最新 <b>{l["计入指数数"]}</b> / 最高 {max(r["计入指数数"] for r in rows)}</span></div>
+    <div class="canvas-box chart-denom"><canvas id="den-{label}"></canvas></div>
   </div>
   <details><summary>查看口径与完整数据</summary>
     <p class="note">每日完整数据见 <a href="distribution_{label}.csv">distribution_{label}.csv</a>；
