@@ -338,7 +338,9 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
     stale: list[dict[str, Any]] = []
     for x in etfs:
         code = str(x.get("stockCode") or "").strip()
-        rec = {"code": code, "name": str(x.get("name") or x.get("shortName") or ""),
+        rec = {"code": code,
+               "name": str(x.get("shortName") or x.get("name") or ""),
+               "full_name": str(x.get("name") or x.get("shortName") or ""),
                "exchange": str(x.get("exchange") or "").lower(), "size": None, "date": None}
         if len(code) == 6 and code.isdigit():
             try:
@@ -411,6 +413,7 @@ class Row:
     fail_reason: str = ""
     note: str = ""
     current_pcts: dict[str, float | None] = field(default_factory=dict)
+    current_values: dict[str, float | None] = field(default_factory=dict)
     low_metrics: list[str] = field(default_factory=list)
     c4_metrics: list[str] = field(default_factory=list)
     c5_metrics: list[str] = field(default_factory=list)
@@ -495,6 +498,8 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
 
     pcts, masks, current = _pcts(daily)
     row.current_pcts = current
+    last = daily[-1]
+    row.current_values = {"PE": last.pe, "PB": last.pb, "PS": last.ps}
     gates = {m: _gate_info(pcts[m]) for m in ("PE", "PB", "PS")}
     row.gate = gates
     if not any(g.get("ready") for g in gates.values()):
@@ -621,6 +626,17 @@ def _div_pair(q1: dict, q2: dict) -> str:
             else f"{vals[0] * 100:+.2f}% / {vals[1] * 100:+.2f}%")
 
 
+FLAG_TEXT = {
+    "sample_negligible": "样本极少，仅作描述",
+    "sample_thin": "样本偏少",
+    "pl_inf": "盈亏比含无亏损期，已封顶",
+    "pl_thin_display": "亏损样本少，盈亏比不稳定",
+    "ev_unestimable": "净期望不可算",
+    "sample_empty": "无样本",
+    "no_forward": "未来数据不足",
+}
+
+
 def _condition_view(block: dict[str, Any], metric: str) -> dict[str, Any]:
     d = (block or {}).get(metric)
     if not d or not d.get("best_pair"):
@@ -653,12 +669,11 @@ def _condition_view(block: dict[str, Any], metric: str) -> dict[str, Any]:
     return {"metric": metric, "pair": f"N={n1}~{n2}",
             "win": _pct_pair("win_rate"), "plr": _num_pair("plr"),
             "sample": f"{q1.get('n', 0)}/{q2.get('n', 0)} 笔",
-            "ev": (f"净均值 {_signed_pair('ev_mean_net')}；"
-                   f"净中位(胜负中位加权) {_signed_pair('ev_med_net')}；"
-                   f"净中位(真实收益) {_signed_pair('true_median_net')}"),
-            "cost": _signed_pair("cost"), "div": _div_pair(),
-            "clips": str(d.get("clips", "")), "years": str(d.get("years", "")),
-            "flags": "、".join(flags)}
+            "ev_mean": _signed_pair("ev_mean_net"),
+            "ev_med": _signed_pair("ev_med_net"),
+            "ev_true": _signed_pair("true_median_net"),
+            "div": _div_pair(),
+            "flags": "、".join(FLAG_TEXT.get(f, f) for f in flags)}
 
 
 def _metric_detail(block: dict[str, Any], metric: str) -> str:
@@ -666,30 +681,70 @@ def _metric_detail(block: dict[str, Any], metric: str) -> str:
     v = _condition_view(block, metric)
     if not v.get("pair"):
         return f"{metric}：—"
-    flags = f"；标注 {v['flags']}" if v.get("flags") else ""
+    flags = f"；{v['flags']}" if v.get("flags") else ""
+    div = f"；分红 {v['div']}" if v.get("div") not in (None, "", "—") else ""
     return (f"{metric}：{v['pair']}；胜率 {v['win']}；盈亏比 {v['plr']}；"
-            f"{v['ev']}；成本 {v['cost']}；样本 {v['sample']}；"
-            f"分红 {v['div']}；{v['clips']} 段/{v['years']} 年{flags}")
+            f"净期望均值（已扣成本）{v['ev_mean']}；净期望中位 {v['ev_med']}；"
+            f"真实收益中位 {v['ev_true']}；样本 {v['sample']}{div}{flags}")
 
 
 def _condition_details(block: dict[str, Any], metrics: list[str]) -> str:
     return "\n".join(_metric_detail(block, m) for m in metrics)
 
 
+def _current_values(r: Row) -> dict[str, float | None]:
+    """results.json 来自旧版本时也能补出当前估值倍数（只读 fundamental 缓存）。"""
+    if r.current_values:
+        return r.current_values
+    try:
+        p = pathlib.Path("cache/fundamental") / r.area / f"{r.code}.json"
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        rows = obj.get("data") or []
+        if rows:
+            last = rows[-1]
+            return {"PE": last.get("pe_ttm.mcw"), "PB": last.get("pb.mcw"),
+                    "PS": last.get("ps_ttm.mcw")}
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def _pct_value(pct: float | None, value: float | None) -> str:
+    p = _fmt_pct(pct)
+    if value is None:
+        return p
+    return f"{p} / {value:.2f}"
+
+
+def _etf_short(name: str) -> str:
+    """把基金全称压成可读的 ETF 简称。"""
+    s = str(name or "").strip()
+    if not s:
+        return ""
+    for suffix in ("交易型开放式指数证券投资基金", "交易型开放式指数基金",
+                   "交易型开放式指数", "指数证券投资基金", "证券投资基金",
+                   "指数型发起式证券投资基金", "指数型证券投资基金"):
+        if s.endswith(suffix):
+            s = s[:-len(suffix)] + "ETF"
+            break
+    s = s.replace("（LOF）", "").replace("(LOF)", "")
+    return s
+
+
 def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
     out = []
     for r in sorted(rows, key=lambda x: (x.name or x.code)):
         etf = r.etf or {}
+        vals = _current_values(r)
         out.append({
-            "区域": r.area, "代码": r.code, "名称": r.name,
-            "当前PE分位": _fmt_pct(r.current_pcts.get("PE")),
-            "当前PB分位": _fmt_pct(r.current_pcts.get("PB")),
-            "当前PS分位": _fmt_pct(r.current_pcts.get("PS")),
+            "区域": r.area, "名称/代码": f"{r.name} {r.code}",
+            "当前PE分位/估值": _pct_value(r.current_pcts.get("PE"), vals.get("PE")),
+            "当前PB分位/估值": _pct_value(r.current_pcts.get("PB"), vals.get("PB")),
+            "当前PS分位/估值": _pct_value(r.current_pcts.get("PS"), vals.get("PS")),
             "低区指标": "、".join(r.low_metrics),
-            "条件3明细": _condition_details(r.c4, r.c4_metrics),
-            "条件4明细": _condition_details(r.c5, ["PE", "PB", "PS"]),
-            "ETF代码": etf.get("code", ""),
-            "ETF名称": etf.get("name", ""),
+            "条件3明细（窄窗净期望）": _condition_details(r.c4, r.c4_metrics),
+            "条件4明细（全低区净期望）": _condition_details(r.c5, ["PE", "PB", "PS"]),
+            "ETF代码/简称": (f"{etf.get('code', '')} {_etf_short(etf.get('name', ''))}").strip(),
             "ETF规模(亿元)": _fmt_size(etf.get("size")),
             "规模日期": etf.get("date", ""),
         })
@@ -746,14 +801,14 @@ def _write_md(out_dir, rows, counts):
     sel = _selected_rows([r for r in rows if r.status == "selected"])
     lines += ["## 入选清单", ""]
     if sel:
-        lines.append("| 指数 | 代码 | PE分位 | PB分位 | PS分位 | 低区指标 | 条件3明细（所有当前低区指标） | 条件4明细（PE/PB/PS） | ETF | 规模 |")
-        lines.append("|---|---|---|---|---|---|---|---|---|---|")
+        lines.append("| 名称/代码 | PE分位/估值 | PB分位/估值 | PS分位/估值 | 低区指标 | 条件3明细（窄窗净期望） | 条件4明细（全低区净期望） | ETF代码/简称 | 规模(亿) |")
+        lines.append("|---|---|---|---|---|---|---|---|---|")
         for x in sel:
-            c4 = str(x["条件3明细"]).replace("\n", "<br>")
-            c5 = str(x["条件4明细"]).replace("\n", "<br>")
-            lines.append(f"| {x['名称']} | {x['代码']} | {x['当前PE分位']} | {x['当前PB分位']} | "
-                         f"{x['当前PS分位']} | {x['低区指标']} | {c4} | {c5} | "
-                         f"{x['ETF代码']} {x['ETF名称']} | {x['ETF规模(亿元)']} |")
+            c4 = str(x["条件3明细（窄窗净期望）"]).replace("\n", "<br>")
+            c5 = str(x["条件4明细（全低区净期望）"]).replace("\n", "<br>")
+            lines.append(f"| {x['名称/代码']} | {x['当前PE分位/估值']} | {x['当前PB分位/估值']} | "
+                         f"{x['当前PS分位/估值']} | {x['低区指标']} | {c4} | {c5} | "
+                         f"{x['ETF代码/简称']} | {x['ETF规模(亿元)']} |")
     else:
         lines.append("（本次无入选）")
     for title, st in (("否决清单", "rejected"), ("未判定清单", "unjudged")):
@@ -793,11 +848,11 @@ def _write_html(out_dir, rows, counts):
         return f"<table><thead><tr>{h}</tr></thead><tbody>{body}</tbody></table>"
 
     sel = _selected_rows([r for r in rows if r.status == "selected"])
-    rej = [{"名称": r.name, "代码": r.code, "否决原因": r.fail_reason, "说明": r.note}
+    rej = [{"名称/代码": f"{r.name} {r.code}", "否决原因": r.fail_reason, "说明": r.note}
            for r in rows if r.status == "rejected"]
-    unj = [{"名称": r.name, "代码": r.code, "原因": r.fail_reason}
+    unj = [{"名称/代码": f"{r.name} {r.code}", "原因": r.fail_reason}
            for r in rows if r.status == "unjudged"]
-    unk = [{"名称": r.name, "代码": r.code, "已确认ETF": (r.etf or {}).get("code", ""), "说明": r.note}
+    unk = [{"名称/代码": f"{r.name} {r.code}", "已确认ETF": (r.etf or {}).get("code", ""), "说明": r.note}
            for r in rows if r.status == "size_unknown"]
     h = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <title>功能二：筛选指数基金ETF</title>
@@ -811,10 +866,12 @@ th{{background:#1e252e;color:#9fb3c8}}.sub{{color:#9aa8b8}}
 <p class="sub">四条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>
 <p>本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、
 未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。</p>
-<h2>入选清单</h2>{table(sel, ["名称", "代码", "当前PE分位", "当前PB分位", "当前PS分位", "低区指标", "条件3明细", "条件4明细", "ETF代码", "ETF名称", "ETF规模(亿元)", "规模日期"])}
-<h2>否决清单</h2>{table(rej, ["名称", "代码", "否决原因", "说明"])}
-<h2>未判定清单</h2>{table(unj, ["名称", "代码", "原因"])}
-<h2>规模未核实清单</h2>{table(unk, ["名称", "代码", "已确认ETF", "说明"])}
+<h2>入选清单</h2>
+<p class="sub">口径：N=持有季度区间；条件3=窄窗净期望，条件4=全低区净期望；净期望均已扣 ETF 费率与 0.1% 交易成本；标注为样本/盈亏比提示，不参与硬门槛。</p>
+{table(sel, ["名称/代码", "当前PE分位/估值", "当前PB分位/估值", "当前PS分位/估值", "低区指标", "条件3明细（窄窗净期望）", "条件4明细（全低区净期望）", "ETF代码/简称", "ETF规模(亿元)", "规模日期"])}
+<h2>否决清单</h2>{table(rej, ["名称/代码", "否决原因", "说明"])}
+<h2>未判定清单</h2>{table(unj, ["名称/代码", "原因"])}
+<h2>规模未核实清单</h2>{table(unk, ["名称/代码", "已确认ETF", "说明"])}
 </body></html>"""
     (out_dir / "report.html").write_text(h, encoding="utf-8")
 
