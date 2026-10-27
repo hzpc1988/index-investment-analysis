@@ -1455,3 +1455,40 @@ def test_distribution_trims_incomplete_tail_only():
     kept, removed = distribution.trim_incomplete_tail(rows)
     assert removed == ["2026-01-08"] and len(kept) == 7
 
+def test_scheme_enrich_offline_uses_cache(tmp):
+    import scheme_enrich
+
+    old = scheme_enrich.CACHE_DIR
+    scheme_enrich.CACHE_DIR = tmp
+    try:
+        payload = {"data": {"indexFullNameCn": "沪深300指数",
+                            "indexShortNameCn": "沪深300",
+                            "basicDate": "2004-12-31", "basicIndex": "1000",
+                            "publishDate": "2005-04-08", "indexType": "stock",
+                            "adjFreqCn": "每半年"}}
+        scheme_enrich._get_json = lambda url: payload
+        got = scheme_enrich.fetch("cn", "000300")
+        assert got["base_date"] == "2004-12-31" and got["index_type"] == "stock"
+        cached = scheme_enrich.fetch("cn", "000300", allow_network=False)
+        assert cached.get("base_point") == 1000.0
+    finally:
+        scheme_enrich.CACHE_DIR = old
+
+
+def test_scheme_table_has_no_blank_when_official_data_present():
+    from report import render_scheme, ReportData
+    from index_universe import IndexInfo
+
+    uni = IndexInfo(area="cn", code="000300", name="沪深300", market="a",
+                    source="csi", series="size", launch_date="2005-04-08",
+                    rebalancing="semi-annually", calculation="grading_weighted")
+    d = ReportData(meta={"name": "沪深300指数"}, universe=uni, scheme_extra={
+        "full_name": "沪深300指数", "short_name": "沪深300",
+        "index_type": "stock", "sample_count": 300, "sample_date": "2026-10-26",
+        "base_date": "2004-12-31", "base_point": 1000.0,
+        "publish_date": "2005-04-08", "rebalance_cn": "每半年",
+    })
+    html = render_scheme(d)
+    for need in ("股票", "300 只", "2004-12-31", "1000", "中证指数有限公司"):
+        assert need in html, need
+
