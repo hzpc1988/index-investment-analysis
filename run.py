@@ -362,7 +362,7 @@ def run(
         data_through = daily[-1].date if daily else None
         cache_notes = precompute.cache_status(area, code)
         # 离线也要用官方缓存把 1.1 编制方案填满；没有缓存才留 —。
-        scheme_extra = scheme_enrich.fetch(area, code, allow_network=False)
+        scheme_extra = scheme_enrich.fetch(area, code, allow_network=False, source=uinfo.source)
         funds_note = "离线模式：不取跟踪基金"
     else:
         ds = data_source.DataSource(token=token, use_cache=True, allow_degraded=True)
@@ -409,7 +409,7 @@ def run(
         else:
             degraded.append(("指数元数据", r3.reason))
         # v93：方案空白用中证指数官网补（基准日/基点/全称/简介）；取不到就留 —
-        scheme_extra = scheme_enrich.fetch(area, code)
+        scheme_extra = scheme_enrich.fetch(area, code, source=uinfo.source)
 
         r4 = ds.fetch_tracking_funds(code, area=area)
         if r4.ok:
