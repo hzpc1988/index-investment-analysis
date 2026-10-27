@@ -36,7 +36,12 @@ class QuarterStat:
     quarter: int
     n: int = 0
     win_rate: float | None = None
-    plr: float | None = None
+    plr: float | None = None          # 均值口径：平均盈利 / 平均亏损
+    plr_med: float | None = None      # 中位数口径：盈利中位数 / 亏损中位数
+    win_mean: float | None = None
+    loss_mean: float | None = None
+    win_median: float | None = None
+    loss_median: float | None = None
     pl_inf: bool = False
     avg_ret: float | None = None
     win_n: int = 0
@@ -63,7 +68,9 @@ class QuarterStat:
     def as_dict(self) -> dict[str, Any]:
         return {"quarter": self.quarter, "n": self.n,
                 "win_rate": self.win_rate, "plr": self.plr,
-                "pl_inf": self.pl_inf, "avg_ret": self.avg_ret,
+                "plr_med": self.plr_med, "win_mean": self.win_mean,
+                "loss_mean": self.loss_mean, "win_median": self.win_median,
+                "loss_median": self.loss_median, "pl_inf": self.pl_inf, "avg_ret": self.avg_ret,
                 "win_n": self.win_n, "loss_n": self.loss_n,
                 "zero_n": self.zero_n, "avg_total_ret": self.avg_total_ret,
                 "avg_div": self.avg_div, "cost": self.cost,
@@ -174,6 +181,8 @@ def _quarter_stats(trades: Sequence[stats_hold.Trade],
             st.avg_div = (sum(divs) / len(divs)) if divs else None
             win_mean = (sum(wins) / len(wins)) if wins else None
             loss_mean = (sum(losses) / len(losses)) if losses else None
+            st.win_mean, st.loss_mean = win_mean, loss_mean
+            st.win_median, st.loss_median = w_med, l_med
             if win_mean is not None and loss_mean is not None and loss_mean != 0:
                 st.plr = abs(win_mean / loss_mean)
             elif wins and not losses:
@@ -181,6 +190,12 @@ def _quarter_stats(trades: Sequence[stats_hold.Trade],
                 st.pl_inf = True
             elif not wins and losses:
                 st.plr = 0.0
+            if w_med is not None and l_med is not None and l_med != 0:
+                st.plr_med = abs(w_med / l_med)
+            elif wins and not losses:
+                st.plr_med = PLR_INF_CAP
+            elif not wins and losses:
+                st.plr_med = 0.0
         out[q] = st
     return out
 
