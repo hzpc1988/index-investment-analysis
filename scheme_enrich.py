@@ -1,19 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""scheme_enrich.py —— 用中证指数官网补齐编制方案空白（v93）
+"""scheme_enrich.py —— 用编制机构官方接口补齐 1.1 指数编制方案（v126）
 
-理杏仁 `/index/meta` 只给 launchDate/name/stockCode/rebalancingFrequency/series 等，
-方案要求的「基准日 / 基点 / 指数全称 / 构建说明」不在其中（E28）。
-v93 报告改版要求「必须用理杏仁 API 或指数发布官网补充空白」，
-本模块读中证指数官网公开接口（仅 cn 且 6 位代码）：
+数据源（按指数来源路由）：
+  · 中证指数官网（csi）：basic-info + index-feature
+  · 国证指数官网（cni）：selectIndexByCode + index-intro + sample-detail
+返回字段（取到才写，取不到不猜）：
+  full_name / short_name / base_date / base_point / publish_date /
+  rebalance_cn / publisher / description / index_type / sample_count / weighting
 
-    https://www.csindex.com.cn/csindex-home/indexInfo/index-basic-info/{code}
-
-返回字段（取到才写）：
-    full_name / short_name / base_date / base_point / publish_date /
-    rebalance_cn / publisher / description / index_type
-
-失败/非中证指数 → 返回 {}，报告留 `—`，不猜、不硬编码。
+成功结果落盘缓存；离线模式读缓存，避免 `--offline` 时整张 1.1 空白。
 """
 from __future__ import annotations
 
@@ -27,15 +23,21 @@ import urllib.request
 UA = {"User-Agent": "Mozilla/5.0 (compatible; iia-scheme-enrich/1.0)",
       "Referer": "https://www.csindex.com.cn/"}
 URL = "https://www.csindex.com.cn/csindex-home/indexInfo/index-basic-info/{code}"
+FEATURE_URL = "https://www.csindex.com.cn/csindex-home/indexInfo/index-feature/{code}"
+CNI_INFO = "https://www.cnindex.com.cn/index/selectIndexByCode?codeValue={code}"
+CNI_INTRO = "https://www.cnindex.com.cn/index-intro?indexcode={code}"
+CNI_SAMPLE = ("https://www.cnindex.com.cn/sample-detail/detail?"
+              "indexcode={code}&pageNum=1&rows=1")
 BASE = pathlib.Path(__file__).resolve().parent
 CACHE_DIR = BASE / "cache" / "scheme"
-FEATURE_URL = "https://www.csindex.com.cn/csindex-home/indexInfo/index-feature/{code}"
 #: 官方 basic-info 的 weightingType 为空时的兜底（来源：中证指数编制方案/基金招募说明书）。
-#: 只放已核实过的条目，未核实一律留 —（不猜）。
+#: 只放已核实过的条目，未核实一律不填。
 KNOWN_WEIGHTING = {
     "931021": ("调整市值加权（单样本≤15%，前五合计≤60%）",
                "中证指数编制方案/基金招募说明书"),
 }
+CNI_REBAL = {1: "每年", 2: "每半年", 4: "每季度", 12: "每月",
+             24: "每半个月", 0: "不定期"}
 _TIMEOUT = 8.0
 
 
@@ -69,16 +71,11 @@ def _write_cache(area: str, code: str, data: dict) -> None:
         pass
 
 
-def fetch(area: str, code: str, *, allow_network: bool = True) -> dict:
-    if area != "cn" or not re.fullmatch(r"\d{6}", str(code or "")):
-        return _read_cache(area, code)
-    cached = _read_cache(area, code)
-    if not allow_network:
-        return cached
+def _fetch_csi(code: str) -> dict:
     try:
         obj = _get_json(URL.format(code=code))
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError):
-        return cached
+        return {}
     d = obj.get("data") if isinstance(obj, dict) else None
     if not isinstance(d, dict):
         return {}
@@ -99,7 +96,6 @@ def fetch(area: str, code: str, *, allow_network: bool = True) -> dict:
             out["base_point"] = float(bp)
         except (TypeError, ValueError):
             pass
-    # 样本数：中证「指数特征」接口，带交易日期（官方、单次请求、最快）
     try:
         fo = _get_json(FEATURE_URL.format(code=code))
         fd = fo.get("data") if isinstance(fo, dict) else None
@@ -110,17 +106,84 @@ def fetch(area: str, code: str, *, allow_network: bool = True) -> dict:
                 out["sample_date"] = f"{td[:4]}-{td[4:6]}-{td[6:]}"
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError):
         pass
-
-    # 加权方式：basic-info 的 weightingType；官方为空时用已核实兜底（含来源）
     wt = d.get("weightingType") or d.get("weightingTypeEn")
     if wt not in (None, ""):
         out["weighting"] = str(wt).strip()
         out["weighting_source"] = "中证指数官网"
     elif code in KNOWN_WEIGHTING:
         out["weighting"], out["weighting_source"] = KNOWN_WEIGHTING[code]
-
     if out:
         out["source"] = "中证指数官网"
+    return out
+
+
+def _fetch_cni(code: str) -> dict:
+    try:
+        info = _get_json(CNI_INFO.format(code=code)).get("data") or {}
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError):
+        return {}
+    if not isinstance(info, dict) or not info:
+        return {}
+    out: dict = {}
+    if info.get("indexfullcname"):
+        out["full_name"] = str(info["indexfullcname"]).strip()
+    if info.get("indexname"):
+        out["short_name"] = str(info["indexname"]).strip()
+    if info.get("jr"):
+        out["base_date"] = str(info["jr"])[:10]
+    typ = str(info.get("indextype") or "")
+    if typ in ("106", "206"):
+        out["index_type"] = "bond"
+    elif typ == "100":
+        out["index_type"] = "stock"
+    try:
+        intro = _get_json(CNI_INTRO.format(code=code)).get("data") or {}
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError):
+        intro = {}
+    if isinstance(intro, dict):
+        if intro.get("jsjj"):
+            out["description"] = str(intro["jsjj"]).strip()
+        if intro.get("jd") not in (None, ""):
+            try:
+                out["base_point"] = float(intro["jd"])
+            except (TypeError, ValueError):
+                pass
+        if intro.get("fbrq"):
+            out["publish_date"] = str(intro["fbrq"])[:10]
+        if intro.get("jsfs"):
+            out["weighting"] = str(intro["jsfs"]).strip()
+        try:
+            rb = CNI_REBAL.get(int(float(intro.get("typl"))))
+        except (TypeError, ValueError):
+            rb = None
+        if rb:
+            out["rebalance_cn"] = rb
+    try:
+        smp = _get_json(CNI_SAMPLE.format(code=code))
+        if smp.get("total") is not None:
+            out["sample_count"] = int(smp["total"])
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError,
+            TypeError):
+        pass
+    if out:
+        out["source"] = "国证指数官网"
+    return out
+
+
+def fetch(area: str, code: str, *, allow_network: bool = True,
+          source: str | None = None) -> dict:
+    """取 1.1 官方字段；成功写缓存，离线只读缓存。"""
+    if area != "cn" or not re.fullmatch(r"\d{6}", str(code or "")):
+        return _read_cache(area, code)
+    cached = _read_cache(area, code)
+    if not allow_network:
+        return cached
+    out: dict = {}
+    if source in (None, "", "csi"):
+        out = _fetch_csi(code)
+    if not out and source in (None, "", "cni"):
+        out = _fetch_cni(code)
+    if out:
         _write_cache(area, code, out)
         return out
     return cached
