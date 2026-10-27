@@ -250,11 +250,57 @@ def _write_etf_cache(code: str, rec: dict[str, Any]) -> None:
         pass
 
 
+def _latest_etf_size(code: str) -> dict[str, Any] | None:
+    """最新交易日 ETF 总市值（份额×收盘价），返回 {size,date}。
+
+    腾讯行情字段 44/45 = 总市值/流通市值（亿元），字段 30 = 最新行情时间；
+    比基金页的季报净资产更及时。腾讯接口不可用时返回 None，保留基金页规模。
+    """
+    if not (len(code) == 6 and code.isdigit()):
+        return None
+    prefix = "sh" if code[0] in "56" else "sz"
+    u = f"https://qt.gtimg.cn/q={prefix}{code}"
+    try:
+        import urllib.request
+        req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=6) as r:
+            text = r.read().decode("gbk", "replace")
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        payload = text.split('="', 1)[1].rsplit('";', 1)[0]
+        fields = payload.split("~")
+    except (IndexError, ValueError):
+        return None
+    size = None
+    for idx in (44, 45):
+        try:
+            v = float(fields[idx])
+        except (IndexError, TypeError, ValueError):
+            continue
+        if v > 0:
+            size = v
+            break
+    if size is None:
+        return None
+    date = None
+    ts = fields[30] if len(fields) > 30 else ""
+    if len(ts) >= 8 and ts[:8].isdigit():
+        date = f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}"
+    return {"size": round(size, 4), "date": date}
+
+
 def _fetch_fund_info(code: str) -> dict[str, Any]:
     """ETF 规模/费率多源抓取；7 天内命中磁盘缓存，不重复抓公开页。"""
     cached = _read_etf_cache(code)
     if cached is not None:
-        return cached
+        rec = dict(cached)
+        q = _latest_etf_size(code)
+        if q:
+            rec["size"] = q["size"]
+            rec["date"] = q.get("date") or rec.get("date")
+            rec["size_source"] = "eastmoney-quote"
+        return rec
     rec: dict[str, Any] = {"source": "eastmoney"}
     # 先读 jbgk 页：同一页同时有实际规模与分项费率
     try:
@@ -309,6 +355,11 @@ def _fetch_fund_info(code: str) -> dict[str, Any]:
             rec["fee_source"] = "基金页面实际分项"
         if rec.get("size") is not None and rec.get("fee_complete"):
             break
+    q = _latest_etf_size(code)
+    if q:
+        rec["size"] = q["size"]
+        rec["date"] = q.get("date") or rec.get("date")
+        rec["size_source"] = "eastmoney-quote"
     _write_etf_cache(code, rec)
     return rec
 
@@ -731,10 +782,42 @@ def _etf_short(name: str) -> str:
     return s
 
 
+def _condition_html(block: dict[str, Any], metrics: list[str]) -> str:
+    """条件明细的结构化 HTML：每个指标一行，不再是一大段长文。"""
+    out = []
+    for m in metrics:
+        v = _condition_view(block, m)
+        if not v.get("pair"):
+            out.append(f'<div class="cond-item"><b>{m}</b><span class="cond-na">—</span></div>')
+            continue
+        flags = f'<div class="cond-flag">{v["flags"]}</div>' if v.get("flags") else ""
+        div = (f'<span class="cond-div">分红 {v["div"]}</span>'
+               if v.get("div") not in (None, "", "—") else "")
+        out.append(
+            f'<div class="cond-item">'
+            f'<div class="cond-top"><b>{m}</b><span>{v["pair"]}</span></div>'
+            f'<div class="cond-ev">净期望 <span>均值 {v["ev_mean"]}</span>'
+            f'<span>中位 {v["ev_med"]}</span></div>'
+            f'<div class="cond-meta">胜率 {v["win"]} · 样本 {v["sample"]} · '
+            f'盈亏比 {v["plr"]} {div}</div>'
+            f'<details><summary>真实收益中位 / 完整标注</summary>'
+            f'<div class="cond-extra">真实收益中位 {v["ev_true"]}{flags}</div></details>'
+            f'</div>')
+    return "".join(out) or '<span class="cond-na">—</span>'
+
+
 def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
     out = []
     for r in sorted(rows, key=lambda x: (x.name or x.code)):
         etf = r.etf or {}
+        # 报告时再补一次最新交易日总市值（--resume 的旧结果也能更新；只改显示，
+        # 不改变条件2 当时的判定结果）。
+        if etf.get("code"):
+            q = _latest_etf_size(str(etf["code"]))
+            if q:
+                etf = dict(etf)
+                etf["size"] = q["size"]
+                r.etf = etf
         vals = _current_values(r)
         out.append({
             "区域": r.area, "名称/代码": f"{r.name} {r.code}",
@@ -746,7 +829,6 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
             "条件4明细（全低区净期望）": _condition_details(r.c5, ["PE", "PB", "PS"]),
             "ETF代码/简称": (f"{etf.get('code', '')} {_etf_short(etf.get('name', ''))}").strip(),
             "ETF规模(亿元)": _fmt_size(etf.get("size")),
-            "规模日期": etf.get("date", ""),
         })
     return out
 
@@ -773,9 +855,9 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
             w.writerows(items)
 
     _csv("selected.csv", _selected_rows(selected),
-         ["区域", "代码", "名称", "当前PE分位", "当前PB分位", "当前PS分位",
-          "低区指标", "条件3明细", "条件4明细", "ETF代码", "ETF名称",
-          "ETF规模(亿元)", "规模日期"])
+         ["区域", "名称/代码", "当前PE分位/估值", "当前PB分位/估值",
+          "当前PS分位/估值", "低区指标", "条件3明细（窄窗净期望）",
+          "条件4明细（全低区净期望）", "ETF代码/简称", "ETF规模(亿元)"])
     _csv("rejected.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
                            "否决原因": r.fail_reason, "说明": r.note} for r in rejected],
          ["区域", "代码", "名称", "否决原因", "说明"])
@@ -847,13 +929,33 @@ def _write_html(out_dir, rows, counts):
                 for c in cols) + "</tr>"
         return f"<table><thead><tr>{h}</tr></thead><tbody>{body}</tbody></table>"
 
-    sel = _selected_rows([r for r in rows if r.status == "selected"])
+    sel_rows = sorted([r for r in rows if r.status == "selected"],
+                      key=lambda x: (x.name or x.code))
+    sel = _selected_rows(sel_rows)
     rej = [{"名称/代码": f"{r.name} {r.code}", "否决原因": r.fail_reason, "说明": r.note}
            for r in rows if r.status == "rejected"]
     unj = [{"名称/代码": f"{r.name} {r.code}", "原因": r.fail_reason}
            for r in rows if r.status == "unjudged"]
     unk = [{"名称/代码": f"{r.name} {r.code}", "已确认ETF": (r.etf or {}).get("code", ""), "说明": r.note}
            for r in rows if r.status == "size_unknown"]
+    def selected_table(items, raw_rows):
+        cols = ["名称/代码", "当前PE分位/估值", "当前PB分位/估值", "当前PS分位/估值",
+                "低区指标", "条件3明细（窄窗净期望）", "条件4明细（全低区净期望）",
+                "ETF代码/简称", "ETF规模(亿元)"]
+        hh = "".join(f"<th>{esc(c)}</th>" for c in cols)
+        body = ""
+        for x, r in zip(items, raw_rows):
+            cells = []
+            for c in cols:
+                if c == "条件3明细（窄窗净期望）":
+                    cells.append(f"<td class='cond'>{_condition_html(r.c4, r.c4_metrics)}</td>")
+                elif c == "条件4明细（全低区净期望）":
+                    cells.append(f"<td class='cond'>{_condition_html(r.c5, ['PE', 'PB', 'PS'])}</td>")
+                else:
+                    cells.append(f"<td>{esc(str(x.get(c, '')))}</td>")
+            body += "<tr>" + "".join(cells) + "</tr>"
+        return f"<table class='selected'><thead><tr>{hh}</tr></thead><tbody>{body}</tbody></table>"
+
     h = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <title>功能二：筛选指数基金ETF</title>
 <style>body{{background:#0f1419;color:#dbe4ee;font:14px/1.6 -apple-system,"Microsoft YaHei",sans-serif;margin:0;padding:28px}}
@@ -861,14 +963,28 @@ h1{{font-size:24px}}h2{{font-size:18px;margin-top:28px;color:#8fd3ff}}
 table{{border-collapse:collapse;width:100%;margin:8px 0 20px;font-size:13px}}
 th,td{{border:1px solid #2a333e;padding:7px 8px;text-align:left;vertical-align:top}}
 th{{background:#1e252e;color:#9fb3c8}}.sub{{color:#9aa8b8}}
+.report-date{{color:#8fd3ff;font-size:16px;font-weight:500;margin-left:8px}}
+table.selected td.cond{{min-width:340px;max-width:460px;white-space:normal;vertical-align:top}}
+.cond-item{{padding:7px 0;border-bottom:1px dashed #2a333e}}
+.cond-item:last-child{{border-bottom:0}}
+.cond-top{{display:flex;justify-content:space-between;gap:12px;color:#dbe4ee;font-weight:600}}
+.cond-top span{{color:#9fb3c8;font-weight:400;font-size:12px}}
+.cond-ev{{margin-top:3px;color:#e8eef5;font-size:12.5px}}
+.cond-ev span{{display:inline-block;margin-right:12px;color:#9fc9ff;font-variant-numeric:tabular-nums}}
+.cond-meta{{margin-top:2px;color:#9aa8b8;font-size:12px}}
+.cond-div{{margin-left:8px;color:#8fd3ff}}
+.cond-flag{{margin-top:2px;color:#e0b35a;font-size:11.5px}}
+.cond-extra{{color:#8f9aa8;font-size:12px;margin-top:4px}}
+.cond-na{{color:#6b7885}}
+details summary{{color:#8fd3ff;font-size:11px;cursor:pointer;margin-top:3px}}
 </style></head><body>
-<h1>功能二：筛选指数基金ETF</h1>
+<h1>功能二：筛选指数基金ETF <span class="report-date">{dt.date.today().isoformat()}</span></h1>
 <p class="sub">四条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>
 <p>本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、
 未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。</p>
 <h2>入选清单</h2>
-<p class="sub">口径：N=持有季度区间；条件3=窄窗净期望，条件4=全低区净期望；净期望均已扣 ETF 费率与 0.1% 交易成本；标注为样本/盈亏比提示，不参与硬门槛。</p>
-{table(sel, ["名称/代码", "当前PE分位/估值", "当前PB分位/估值", "当前PS分位/估值", "低区指标", "条件3明细（窄窗净期望）", "条件4明细（全低区净期望）", "ETF代码/简称", "ETF规模(亿元)", "规模日期"])}
+<p class="sub">口径：N=持有季度区间；条件3=窄窗净期望，条件4=全低区净期望；净期望已扣 ETF 费率与 0.1% 交易成本；ETF 规模=最新交易日总市值（份额×收盘价）；标注为样本/盈亏比提示，不参与硬门槛。</p>
+{selected_table(sel, sel_rows)}
 <h2>否决清单</h2>{table(rej, ["名称/代码", "否决原因", "说明"])}
 <h2>未判定清单</h2>{table(unj, ["名称/代码", "原因"])}
 <h2>规模未核实清单</h2>{table(unk, ["名称/代码", "已确认ETF", "说明"])}
