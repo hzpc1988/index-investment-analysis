@@ -361,6 +361,8 @@ def run(
                     frows, code=code, allow_us_fallback=not route.has_parent_equity)
         data_through = daily[-1].date if daily else None
         cache_notes = precompute.cache_status(area, code)
+        # 离线也要用官方缓存把 1.1 编制方案填满；没有缓存才留 —。
+        scheme_extra = scheme_enrich.fetch(area, code, allow_network=False)
         funds_note = "离线模式：不取跟踪基金"
     else:
         ds = data_source.DataSource(token=token, use_cache=True, allow_degraded=True)
