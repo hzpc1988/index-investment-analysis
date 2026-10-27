@@ -842,9 +842,11 @@ def test_fund_enrich_parses_public_pages(monkeypatch):
     assert funds[0]["type"] == "ETF联接"
 
 
-def test_scheme_enrich_parses_csi(monkeypatch):
+def test_scheme_enrich_parses_csi(monkeypatch, tmp):
     """编制方案补充：基准日/基点/全称/简介取自中证指数官网。"""
     import scheme_enrich
+
+    monkeypatch.setattr(scheme_enrich, "CACHE_DIR", tmp)
 
     monkeypatch.setattr(scheme_enrich, "_get_json", lambda url: {
         "data": {"indexFullNameCn": "中证家电龙头指数", "indexShortNameCn": "家电龙头",
@@ -855,7 +857,12 @@ def test_scheme_enrich_parses_csi(monkeypatch):
     assert got["full_name"] == "中证家电龙头指数"
     assert got["base_date"] == "2004-12-31" and got["base_point"] == 1000.0
     assert got["description"].startswith("选取家用电器")
-    assert scheme_enrich.fetch("hk", "HSI") == {}
+    import scheme_pdf
+    monkeypatch.setattr(scheme_pdf, "fetch_hsi", lambda code: {
+        "base_date": "1964-07-31", "base_point": 100.0,
+        "sample_count": 95, "source": "恒生指数官网事实表"})
+    hk = scheme_enrich.fetch("hk", "HSI")
+    assert hk["base_date"] == "1964-07-31" and hk["sample_count"] == 95
 
 
 # ---------------------------------------------------------------- 23. v94：同步层跳过日志
@@ -1522,4 +1529,22 @@ def test_scheme_enrich_cni_fills_base_and_samples(tmp):
     finally:
         scheme_enrich.CACHE_DIR = old_dir
         scheme_enrich._get_json = old_get
+
+def test_screen_no_etf_precheck_rejects_before_fundamental(monkeypatch):
+    """无场内 ETF 的指数应在取日频前就否决，不浪费配额。"""
+    import screen
+    from index_universe import IndexInfo
+
+    called = {"fundamental": 0}
+
+    class _DS:
+        def fetch_fundamental(self, *a, **k):
+            called["fundamental"] += 1
+            raise AssertionError("不应取日频")
+
+    monkeypatch.setattr(screen, "_tracking_has_etf", lambda info, ds: False)
+    info = IndexInfo(area="hk", code="HSAHP", name="AH溢价", market="hk")
+    row = screen.screen_one(info, _DS())
+    assert row.status == "rejected" and row.fail_reason == "no_etf_listed"
+    assert called["fundamental"] == 0
 
