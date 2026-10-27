@@ -301,13 +301,15 @@ body{margin:0;background:
   color:var(--ink);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif;
   -webkit-font-smoothing:antialiased}
 .wrap{max-width:1440px;margin:0 auto;padding:42px 30px 86px}
-.hero{display:flex;justify-content:space-between;gap:36px;align-items:flex-end;margin:0 0 26px}
-.hero h1{font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif;font-size:48px;line-height:1.1;
-  letter-spacing:-1.4px;margin:4px 0 12px;font-weight:600;color:#182a20}
-.hero p{color:var(--muted);font-size:14.5px;margin:0;max-width:810px}
-.eyebrow{font-size:10.5px;letter-spacing:.2em;text-transform:uppercase;color:var(--accent);font-weight:800}
-.stamp{font-size:12px;color:#788076;text-align:right;line-height:1.85;white-space:nowrap;
-  background:rgba(255,253,247,.55);border:1px solid var(--line);border-radius:12px;padding:10px 14px}
+.hero{display:flex;justify-content:space-between;gap:36px;align-items:flex-end;margin:0 0 30px}
+.hero-main{position:relative;max-width:1000px}
+.hero h1{font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif;font-size:54px;line-height:1.08;
+  letter-spacing:-1.8px;margin:6px 0 14px;font-weight:600;color:#17291e}
+.hero-date{display:inline-block;vertical-align:middle;margin-left:14px;font-family:-apple-system,
+  "Segoe UI","Microsoft YaHei",sans-serif;font-size:13px;font-weight:700;letter-spacing:.04em;
+  color:#fffdf7;background:#20352a;border-radius:999px;padding:5px 13px;letter-spacing:.02em}
+.hero p{color:var(--muted);font-size:14px;margin:0;max-width:850px}
+.eyebrow{font-size:10.5px;letter-spacing:.22em;text-transform:uppercase;color:var(--accent);font-weight:800}
 .meta{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:26px 0 38px}
 .meta .card{background:rgba(255,253,247,.80);border:1px solid var(--line);border-radius:14px;
   padding:15px 17px;box-shadow:0 1px 0 rgba(0,0,0,.025)}
@@ -341,11 +343,6 @@ section.panel{margin:0 0 54px}
   font-size:11px;cursor:pointer}
 .range button:hover{color:#273b2d}
 .range button.on{background:#233328;color:#fff;box-shadow:0 2px 8px rgba(20,35,24,.18)}
-.legend{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 9px;color:#525d54;font-size:11.5px}
-.lg{display:inline-flex;align-items:center;gap:5px;background:#f7f3e8;border:1px solid #e8e1d2;
-  border-radius:999px;padding:3px 9px 3px 7px;white-space:nowrap}
-.lg i{display:inline-block;width:8px;height:8px;border-radius:2px}
-.lg b{font-weight:700;color:#2e3c31;font-variant-numeric:tabular-nums}
 .canvas-box{position:relative;margin-top:2px}
 .canvas-box canvas{display:block;width:100%}
 .chart-main{min-height:420px}
@@ -365,7 +362,6 @@ section.panel{margin:0 0 54px}
 details{border-top:1px solid var(--line);margin-top:16px;padding-top:10px;color:var(--muted);font-size:11.5px}
 summary{cursor:pointer;color:#6c7568}
 .note{font-size:11.5px;color:var(--muted);line-height:1.8;margin:8px 0 0}
-.foot{margin-top:42px;border-top:1px solid var(--line);padding-top:18px;color:#8e968a;font-size:11px;line-height:1.9}
 @media(max-width:1050px){.wrap{padding:26px 16px 60px}.hero{display:block}.stamp{text-align:left;margin-top:12px}
   .meta{grid-template-columns:repeat(2,1fr)}.kpis{grid-template-columns:repeat(3,1fr)}
   .panel-head{display:block}.pill{display:inline-block;margin-top:8px}.chart-top{display:block}
@@ -544,6 +540,7 @@ Object.keys(DATA).forEach(m=>{initMetric(m);render(m);});
 def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str, Any]]],
                  meta: dict[str, Any], focus: str) -> None:
     labels = {"all": "全部", "low": "低估", "high": "高估", "both": "低估与高估"}
+    report_date = dt.date.today().isoformat()
     data = {label: _chart_data(rows) for label, rows in rows_by_metric.items()}
 
     cards = []
@@ -586,7 +583,6 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         <button data-years="5">近 5 年</button>
       </div>
     </div>
-    <div class="legend">{"".join(f'<span class="lg"><i style="background:{c}"></i>{z}<b>{l[z]*100:.1f}%</b></span>' for z,c in zip(ZONES, ("#2f7d4f","#73b783","#c1c5ba","#e0a45f","#b9423d")))}</div>
     <div class="canvas-box chart-main"><canvas id="area-{label}"></canvas><div class="tip"></div></div>
     <div class="chart-foot"><span>最新有效日 <b>{l["日期"]}</b></span><span>五区占比合计 100%</span></div>
     <div class="denom-head"><span>当日计入指数（分母）</span><span>最新 <b>{l["计入指数数"]}</b> / 最高 {max(r["计入指数数"] for r in rows)}</span></div>
@@ -606,13 +602,12 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
 <title>功能三：全指数估值分布</title><style>{css}</style></head><body>
 <div class="wrap">
   <div class="hero">
-    <div><div class="eyebrow">INDEX VALUATION ATLAS · 功能三</div>
-      <h1>全指数估值分布</h1>
+    <div class="hero-main"><div class="eyebrow">INDEX VALUATION ATLAS · 功能三</div>
+      <h1>全指数估值分布 <span class="hero-date">{report_date}</span></h1>
       <p>{meta["total"]} 只指数 · 每只等权 · PE/PB/PS 三套独立口径 · 从 {meta.get("start","—")} 到 {meta.get("end","—")}。
       每个交易日看全市场指数落在五个估值分区的比例；五区相加 = 100%。</p>
     {('<p class="sub">已剔除尾部未完全更新的日期：' + '、'.join(meta["partial_dates"]) + '</p>') if meta.get("partial_dates") else ''}
     </div>
-    <div class="stamp">数据截至 {meta.get("end","—")}<br>当前重点：{labels.get(focus,"全部")}<br>版本 {meta.get("version","—")}</div>
   </div>
   <div class="meta">
     <div class="card"><b>指数总数</b><span>{meta["total"]}</span></div>
@@ -621,13 +616,6 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     <div class="card"><b>取数失败</b><span>{len(meta["failures"])}</span></div>
   </div>
   {"".join(sections)}
-  <div class="foot">
-    口径：扩张窗口历史分位（第 100 个交易日起算）；指数只在“有该指标分位 + 已进入估值分区”时计入；
-    日期轴只取 A 股基准交易日（000001 的交易日；港股/美股单独开市的日期不画）；
-    某指数当日没有有效分位或未进入估值分区，该日不计入；不沿用停牌值、不补值；
-    某指标当日分母为 0 时不输出该日。占比四舍五入到两位小数，
-    原始只数相加等于分母。取数失败指数见 failures.json。功能一、功能二不受影响。
-  </div>
 </div>
 <script>{js}</script>
 </body></html>'''
