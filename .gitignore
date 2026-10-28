@@ -27,3 +27,5 @@ lixinger_token.txt
 *_token.txt
 reports_*/
 *.log
+.test_tmp/
+pytest-of-*/
