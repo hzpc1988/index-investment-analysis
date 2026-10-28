@@ -67,7 +67,7 @@ def _polyline(xs: Sequence[dt.date], ys: Sequence[float], *,
     return pts
 
 
-def render_equity_svg(res: bt.MetricResult, *, w: int = 1000, h: int = 340) -> str:
+def render_equity_svg(res: bt.MetricResult, *, w: int = 1080, h: int = 390) -> str:
     """**资金占用 + 收益率**双轴图。
 
     第一版画的是「策略净值 vs 买入持有净值」，两条线都从 1.00 起——
@@ -96,7 +96,7 @@ def render_equity_svg(res: bt.MetricResult, *, w: int = 1000, h: int = 340) -> s
                    if r.invested > 0 else None)
     net = [r.net for r in rows]
 
-    pad_l, pad_r, pad_t, pad_b = 58, 62, 16, 34
+    pad_l, pad_r, pad_t, pad_b = 64, 82, 22, 42
     iw, ih = w - pad_l - pad_r, h - pad_t - pad_b
 
     # ---- 按 x 像素抽样（v56 实测：沪深300 合成 5200 天，报告 855KB）
@@ -139,11 +139,24 @@ def render_equity_svg(res: bt.MetricResult, *, w: int = 1000, h: int = 340) -> s
     def py(v: float) -> float:
         return pad_t + ih * (1 - (v - ymin) / (ymax - ymin))
 
-    nz = [x for x in net if x > 0]
-    nmax = max(nz) if nz else 1.0
+    # 右轴必须同时覆盖正/负净投入；只按正数缩放会把“已回本”后的橙线推到轴外。
+    n_lo = min(0.0, min(net) if net else 0.0)
+    n_hi = max(0.0, max(net) if net else 0.0)
+    if n_hi - n_lo < 1e-9:
+        n_hi = n_lo + 1.0
+    _npad = (n_hi - n_lo) * 0.10
+    m_lo, m_hi = n_lo - _npad, n_hi + _npad
 
     def py_money(v: float) -> float:
-        return pad_t + ih * (1 - v / (nmax * 1.15))
+        return pad_t + ih * (1 - (v - m_lo) / (m_hi - m_lo))
+
+    def _money_tick(v: float) -> str:
+        av = abs(v)
+        if av >= 1e8:
+            return f"{v / 1e8:+.2f}亿"
+        if av >= 1e4:
+            return f"{v / 1e4:+.0f}万"
+        return f"{v:+.0f}"
 
     grid = []
     for k in range(5):
@@ -151,15 +164,15 @@ def render_equity_svg(res: bt.MetricResult, *, w: int = 1000, h: int = 340) -> s
         y = py(v)
         grid.append(
             f'<line x1="{pad_l}" y1="{y:.1f}" x2="{w - pad_r}" y2="{y:.1f}" '
-            f'stroke="#2a333e" stroke-width="1"/>'
-            f'<text x="{pad_l - 8}" y="{y + 4:.1f}" text-anchor="end" '
-            f'fill="#6b7885" font-size="11">{v * 100:.0f}%</text>')
+            f'stroke="#e8e1d1" stroke-width="1"/>'
+            f'<text x="{pad_l - 9}" y="{y + 4:.1f}" text-anchor="end" '
+            f'fill="#849087" font-size="11">{v * 100:.0f}%</text>')
     for k in range(3):
-        v = nmax * k / 2
-        y = py_money(v * 1.0)
+        v = m_lo + (m_hi - m_lo) * k / 2
+        y = py_money(v)
         grid.append(
-            f'<text x="{w - pad_r + 8}" y="{y + 4:.1f}" fill="#ffb020" '
-            f'font-size="11">{v / 1e4:.0f}万</text>')
+            f'<text x="{w - pad_r + 9}" y="{y + 4:.1f}" fill="#c2741b" '
+            f'font-size="10.5">{_money_tick(v)}</text>')
 
     # 收益率线要按「连续有定义」的分段画，否则 None 会被连成一条直线
     segs, cur_pts = [], []
@@ -184,35 +197,58 @@ def render_equity_svg(res: bt.MetricResult, *, w: int = 1000, h: int = 340) -> s
     if ymin < 0 < ymax:
         y0 = py(0.0)
         zero = (f'<line x1="{pad_l}" y1="{y0:.1f}" x2="{w - pad_r}" y2="{y0:.1f}" '
-                f'stroke="#6b7885" stroke-width="1" stroke-dasharray="3 3"/>')
+                f'stroke="#8b958b" stroke-width="1" stroke-dasharray="3 3" opacity=".8"/>')
 
     ticks = []
     for k in range(5):
         i = round((len(rows) - 1) * k / 4)
         ticks.append(
-            f'<text x="{px(i):.1f}" y="{h - 12}" text-anchor="middle" '
-            f'fill="#6b7885" font-size="11">{rows[i].date.isoformat()[:7]}</text>')
+            f'<line x1="{px(i):.1f}" y1="{pad_t}" x2="{px(i):.1f}" y2="{h - pad_b}" '
+            f'stroke="#f0ebdf" stroke-width="1"/>'
+            f'<text x="{px(i):.1f}" y="{h - 13}" text-anchor="middle" '
+            f'fill="#849087" font-size="10.5">{rows[i].date.isoformat()[:7]}</text>')
 
     warm = ""
     if len(rows) > bt.MIN_DAYS:
         xw = px(bt.MIN_DAYS - 1)
         warm = (f'<line x1="{xw:.1f}" y1="{pad_t}" x2="{xw:.1f}" y2="{h - pad_b}" '
-                f'stroke="#ffb020" stroke-width="1" stroke-dasharray="4 4" opacity=".55"/>'
-                f'<text x="{xw + 5:.1f}" y="{h - pad_b - 4}" fill="#ffb020" font-size="11">'
+                f'stroke="#c58a2a" stroke-width="1" stroke-dasharray="4 4" opacity=".55"/>'
+                f'<text x="{xw + 5:.1f}" y="{h - pad_b - 5}" fill="#a87424" font-size="10.5">'
                 f'暖机 {bt.MIN_DAYS} 日 →</text>')
 
+    # 最新端点圆点
+    last_ret_i = next((i for i in reversed(keep) if ret[i] is not None), None)
+    last_bh_i = keep[-1] if keep else None
+    last_money_i = keep[-1] if keep else None
+    dots = ""
+    if last_ret_i is not None:
+        dots += (f'<circle cx="{px(last_ret_i):.0f}" cy="{py(ret[last_ret_i]):.0f}" r="3.4" '
+                 f'fill="#fffdf8" stroke="#2563eb" stroke-width="2"/>')
+    if last_bh_i is not None:
+        dots += (f'<circle cx="{px(last_bh_i):.0f}" cy="{py(bh[last_bh_i]):.0f}" r="2.8" '
+                 f'fill="#fffdf8" stroke="#8792a2" stroke-width="1.6"/>')
+    if last_money_i is not None:
+        dots += (f'<circle cx="{px(last_money_i):.0f}" cy="{py_money(net[last_money_i]):.0f}" r="3.0" '
+                 f'fill="#fffdf8" stroke="#d97706" stroke-width="1.8"/>')
+
     seg_svg = "".join(
-        f'<polyline points="{" ".join(seg)}" fill="none" stroke="#4aa8ff" stroke-width="2"/>'
+        f'<polyline points="{" ".join(seg)}" fill="none" stroke="#2563eb" stroke-width="2.4" '
+        f'stroke-linejoin="round" stroke-linecap="round"/>'
         for seg in segs)
 
     return (
         f'<svg viewBox="0 0 {w} {h}" width="100%" style="max-width:{w}px;display:block" '
         f'role="img" aria-label="策略累计收益率、买入持有净值与资金占用">'
-        + "".join(grid) + zero + "".join(ticks) + warm +
-        f'<polyline points="{money_pts}" fill="none" stroke="#ffb020" '
-        f'stroke-width="1.2" opacity=".65"/>'
-        f'<polyline points="{bh_pts}" fill="none" stroke="#6b7885" stroke-width="1.6"/>'
-        + seg_svg + '</svg>')
+        f'<rect x="{pad_l}" y="{pad_t}" width="{iw}" height="{ih}" rx="4" '
+        f'fill="#fdfbf4" stroke="#ece5d5"/>'
+        + "".join(ticks) + "".join(grid) + zero + warm +
+        f'<polyline points="{money_pts}" fill="none" stroke="#d97706" '
+        f'stroke-width="1.8" opacity=".92" stroke-linejoin="round"/>'
+        f'<polyline points="{bh_pts}" fill="none" stroke="#8792a2" stroke-width="1.7" opacity=".9"/>'
+        + seg_svg + dots +
+        f'<text x="{pad_l}" y="{h - 28}" fill="#7b887d" font-size="10">左轴：累计收益率</text>'
+        f'<text x="{w - pad_r + 9}" y="{h - 28}" fill="#c2741b" font-size="10">右轴：净投入</text>'
+        '</svg>')
 
 
 def render_ledger(res: bt.MetricResult) -> str:
@@ -244,8 +280,11 @@ def render_ledger(res: bt.MetricResult) -> str:
 #: 图例样式。用 HTML 而不是 SVG `<text>`：SVG 里的文字会和坐标刻度抢位置，
 #: 第一版就把「策略累计收益率」压在 223% 那个刻度上，两块字叠成一团。
 _LEGEND_CSS = """<style>
-.bt-legend{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;
- color:#9aa8b8;margin:10px 0 4px}
+.bt-legend{display:flex;gap:18px;flex-wrap:wrap;font-size:11.5px;
+ color:#5e6b60;margin:10px 0 4px;background:#fbf8ef;border:1px solid #e6dfd0;
+ border-radius:10px;padding:8px 11px}
+.bt-chart{background:linear-gradient(180deg,#fffdf8,#fbf7ed);border:1px solid #e3dccc;
+ border-radius:14px;padding:8px 6px 4px;margin:8px 0 2px;overflow:auto}
 .bt-legend span{display:inline-flex;align-items:center;gap:6px}
 .bt-legend i{width:14px;height:3px;border-radius:2px;display:inline-block}
 </style>"""
@@ -396,16 +435,16 @@ def render_backtest(results: dict[str, bt.MetricResult],
         parts.append(render_ledger(res))
         parts.append(
             '<div class="bt-legend">'
-            '<span><i style="background:#4aa8ff"></i>策略累计收益率（左轴）</span>'
-            '<span><i style="background:#6b7885"></i>买入持有净值 − 1（左轴）</span>'
-            '<span><i style="background:#ffb020"></i>净投入金额（右轴）</span>'
+            '<span><i style="background:#2563eb"></i>策略累计收益率（左轴）</span>'
+            '<span><i style="background:#8792a2"></i>买入持有净值 − 1（左轴）</span>'
+            '<span><i style="background:#d97706"></i>净投入金额（右轴）</span>'
             '</div>')
-        parts.append(render_equity_svg(res))
+        parts.append('<div class="bt-chart">' + render_equity_svg(res) + '</div>')
         parts.append(
             '<div class="sub" style="margin-top:4px">'
-            '<b style="color:#4aa8ff">蓝线</b>＝策略累计收益率（（回收＋市值−累计买入）÷累计买入）；未投入时断开，不画成 0。'
+            '<b style="color:#2563eb">蓝线</b>＝策略累计收益率（（回收＋市值−累计买入）÷累计买入）；未投入时断开，不画成 0。'
             '<b>灰线</b>＝同期买入持有净值 − 1。'
-            '<b style="color:#ffb020">橙线</b>＝净投入金额。'
+            '<b style="color:#d97706">橙线</b>＝净投入金额。'
             '三条线各回答一个问题：策略赚没赚、机会成本多少、压了多少钱。</div>')
         closed = [x for x in res.trades if x.closed]
         trows = "".join(
