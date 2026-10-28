@@ -681,7 +681,7 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     ds = data_source.DataSource(use_cache=True, allow_degraded=True)
     raw_ds = data_source.DataSource(use_cache=False, allow_degraded=True)
-    datasets: list[tuple[str, list[dt.date], dict[str, list[float | None]],
+    datasets: list[tuple[Any, list[dt.date], dict[str, list[float | None]],
                          dict[str, list[bool]]]] = []
     cn_dates: set[dt.date] = set()
     primary_cn_dates: set[dt.date] = set()
@@ -697,7 +697,7 @@ def main(argv: list[str] | None = None) -> int:
                 if info.code == "000001":
                     primary_cn_dates.update(dates)
             all_dates.update(dates)
-            datasets.append((info.area, dates, pcts, masks))
+            datasets.append((info, dates, pcts, masks))
             print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}")
         except Exception as e:  # noqa: BLE001
             failures.append({"area": info.area, "code": info.code,
@@ -707,7 +707,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # 日期轴只取 A 股交易日；港股/美股单独开市的日期不画，避免节假日尖刺。
     counts: dict[str, dict[dt.date, list[int]]] = {}
-    for _area, dates, pcts, masks in datasets:
+    for info, dates, pcts, masks in datasets:
         add_counts(counts, dates, pcts, masks)
     date_axis = primary_cn_dates or cn_dates or all_dates
     rows_by_metric = {
@@ -734,6 +734,42 @@ def main(argv: list[str] | None = None) -> int:
                    if (BASE / "VERSION").is_file() else "—",
         "partial_dates": sorted(set(partial_dates)),
     }
+    # 数字血缘清单：记录最新日每只指数的分位与落区，供独立审计核对分母/五区。
+    # 报告 CSV 的每个占比都可以回到这里的 index 级原始数字。
+    end_date = meta.get("end", "")
+    manifest_indices = []
+    for info, dates, pcts, masks in datasets:
+        item = {"area": info.area, "code": info.code, "name": info.name,
+                "metrics": {}}
+        for label, _ in METRICS:
+            seq, gate = pcts.get(label) or [], masks.get(label) or []
+            for d, p, ok in zip(dates, seq, gate):
+                if d.isoformat() == end_date and p is not None and ok:
+                    x = float(p) * 100.0
+                    zone = 1 if x <= 20 else 2 if x <= 35 else 3 if x <= 65 else 4 if x <= 80 else 5
+                    item["metrics"][label] = {"date": d.isoformat(),
+                                              "pct": round(x, 6), "zone": zone}
+        manifest_indices.append(item)
+    manifest = {
+        "feature": "功能三",
+        "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "date": end_date,
+        "total": meta["total"], "loaded": meta["loaded"],
+        "failures": meta["failures"],
+        "metrics": {
+            label: {
+                "denom": (rows_by_metric[label][-1]["计入指数数"]
+                          if rows_by_metric[label] else 0),
+                "zones": [round(rows_by_metric[label][-1][z], 6)
+                          for z in ZONES] if rows_by_metric[label] else [],
+            }
+            for label, _ in METRICS
+        },
+        "indices": manifest_indices,
+    }
+    (out_dir / "number_manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
+
     for label, _ in METRICS:
         write_csv(out_dir / f"distribution_{label}.csv", rows_by_metric[label])
     write_report(out_dir, rows_by_metric, meta, focus)
