@@ -1,3 +1,10 @@
+## v150 · 2026-10-28
+
+- 新增 `number_display.py`：解析三功能 HTML，把表格/文本中**每个数字 token**
+  登记到 `display_manifest.json`（行标签、列头、原样文本、单位、是否歧义）；
+- 三功能报告写盘时自动生成 `display_manifest.json`；
+- 数字审计新增：display manifest 存在、非空、ambiguous=0；
+- 当前审计 **59 项，0 失败**。
 ## v149 · 2026-10-28
 
 - 《数字口径与数字审计》同步：审计 50 项、三功能均有 number_manifest；
