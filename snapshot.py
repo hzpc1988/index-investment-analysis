@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""snapshot.py —— 不可变快照 MVP。
-
-MVP 目标不是把 742MB 缓存复制一份，而是先做到：
-  · 记录代码/文档/配置/输入的逐文件 sha256；
-  · 记录当前 VERSION、version_lock、报告目录哈希；
-  · 提供 verify：任何文件被改、回退不完整、缓存漂移，都能检测；
-  · 快照目录只存 manifest，不复制大数据；后续可加 --copy-cache。
+"""snapshot.py —— 不可变快照（MVP + 可选 payload/restore）。
 
 用法：
-  python snapshot.py create --out _snapshots/v157
-  python snapshot.py verify --dir _snapshots/v157
+  python snapshot.py create --out _snapshots/v159
+  python snapshot.py create --out _snapshots/v159 --copy-payload   # 连文件一起复制
+  python snapshot.py verify --dir _snapshots/v159
+  python snapshot.py restore --dir _snapshots/v159 --yes
 """
 from __future__ import annotations
 
@@ -19,12 +15,12 @@ import datetime as dt
 import hashlib
 import json
 import pathlib
-import sys
+import shutil
 
 BASE = pathlib.Path(__file__).resolve().parent
 EXCLUDE = {"cache", "__pycache__", ".test_tmp", "pytest-of-投资部",
            ".pytest_cache", "reports", "reports_screen", "reports_distribution",
-           "_snapshots"}
+           "_snapshots", "_idx"}
 EXCLUDE_FILES = {".tdrive.json", ".gitee_credential", "version_lock.json"}
 
 
@@ -53,11 +49,13 @@ def files(include_cache: bool = True) -> list[pathlib.Path]:
     return sorted(out)
 
 
-def create(out: pathlib.Path, include_cache: bool = True) -> pathlib.Path:
+def create(out: pathlib.Path, include_cache: bool = True,
+           copy_payload: bool = False) -> pathlib.Path:
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     entries = {}
-    for p in files(include_cache):
+    picked = files(include_cache)
+    for p in picked:
         rel = str(p.relative_to(BASE)).replace("\\", "/")
         entries[rel] = {"sha256": sha(p), "size": p.stat().st_size}
     mf = {
@@ -66,24 +64,33 @@ def create(out: pathlib.Path, include_cache: bool = True) -> pathlib.Path:
         "repo": str(BASE),
         "version": (BASE / "VERSION").read_text(encoding="utf-8").strip(),
         "include_cache": include_cache,
+        "payload": "payload/" if copy_payload else None,
         "file_count": len(entries),
         "files": entries,
     }
+    if copy_payload:
+        for p in picked:
+            rel = p.relative_to(BASE)
+            dst = out / "payload" / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, dst)
     (out / "manifest.json").write_text(json.dumps(mf, ensure_ascii=False, indent=1),
                                       encoding="utf-8", newline="\n")
     (out / "README.md").write_text(
         "# 快照\n\n"
         f"- 版本：{mf['version']}\n- 创建：{mf['created_at']}\n"
-        f"- 文件数：{len(entries)}\n- 缓存：{'包含哈希' if include_cache else '未包含'}\n\n"
+        f"- 文件数：{len(entries)}\n- 缓存：{'包含哈希' if include_cache else '未包含'}\n"
+        f"- payload：{'有，可 restore' if copy_payload else '无，只可 verify'}\n\n"
         "验证：`python snapshot.py verify --dir <本目录>`\n"
-        "本 MVP 只记录哈希，不复制大缓存；如需离线还原，后续加 `--copy-cache`。\n",
+        "恢复：`python snapshot.py restore --dir <本目录> --yes`\n",
         encoding="utf-8", newline="\n")
     return out
 
 
 def verify(snapshot_dir: pathlib.Path) -> int:
     mf = json.loads((snapshot_dir / "manifest.json").read_text(encoding="utf-8"))
-    cur = {str(p.relative_to(BASE)).replace("\\", "/"): p for p in files(bool(mf.get("include_cache")))}
+    cur = {str(p.relative_to(BASE)).replace("\\", "/"): p
+           for p in files(bool(mf.get("include_cache")))}
     bad = []
     for rel, meta in (mf.get("files") or {}).items():
         p = BASE / rel
@@ -101,17 +108,46 @@ def verify(snapshot_dir: pathlib.Path) -> int:
     return 0 if not bad else 1
 
 
+def restore(snapshot_dir: pathlib.Path, yes: bool = False) -> int:
+    mf = json.loads((snapshot_dir / "manifest.json").read_text(encoding="utf-8"))
+    if not mf.get("payload"):
+        print("✗ 快照没有 payload，只能 verify，不能 restore")
+        return 1
+    if not yes:
+        print("✗ restore 会覆盖当前仓库文件；加 --yes 才执行")
+        return 1
+    if verify(snapshot_dir) != 0:
+        print("✗ 快照自身校验失败，拒绝恢复")
+        return 1
+    payload = snapshot_dir / "payload"
+    for rel in (mf.get("files") or {}).keys():
+        src = payload / rel
+        if not src.exists():
+            print(f"✗ payload 缺少 {rel}")
+            return 1
+    for rel in (mf.get("files") or {}).keys():
+        dst = BASE / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(payload / rel, dst)
+    print(f"✓ 已从快照恢复 {len(mf.get('files') or {})} 个文件")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=("create", "verify"))
+    ap.add_argument("cmd", choices=("create", "verify", "restore"))
     ap.add_argument("--out", default="_snapshots/latest")
     ap.add_argument("--dir", default="")
     ap.add_argument("--no-cache", action="store_true")
+    ap.add_argument("--copy-payload", action="store_true")
+    ap.add_argument("--yes", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "create":
-        out = create(pathlib.Path(a.out), include_cache=not a.no_cache)
-        print(out)
+        print(create(pathlib.Path(a.out), include_cache=not a.no_cache,
+                     copy_payload=a.copy_payload))
         return 0
+    if a.cmd == "restore":
+        return restore(pathlib.Path(a.dir or a.out), yes=a.yes)
     return verify(pathlib.Path(a.dir or a.out))
 
 
