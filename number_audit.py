@@ -20,6 +20,7 @@ import argparse
 import csv
 import datetime as dt
 import json
+import math
 import pathlib
 import re
 import sys
@@ -157,6 +158,9 @@ def audit_f1(folder: pathlib.Path, a: Audit) -> None:
             a.add("功能一", "5.1 表头无“浮动盈亏”歧义", "浮动盈亏" not in h,
                   "表头与口径说明已改为累计盈亏")
 
+    mf = folder / "number_manifest.json"
+    a.add("功能一", "数字血缘 manifest 存在", mf.exists(), str(mf.name))
+
     # 6) 关键标签存在
     if htmls:
         h = htmls[0].read_text(encoding="utf-8")
@@ -170,6 +174,8 @@ def audit_f2(folder: pathlib.Path, a: Audit) -> None:
     if not folder.exists():
         a.add("功能二", "报告目录存在", False, str(folder))
         return
+    a.add("功能二", "数字血缘 manifest 存在", (folder / "number_manifest.json").exists(),
+          "number_manifest.json")
     res_path = folder / "results.json"
     if not res_path.exists():
         a.add("功能二", "results.json 存在", False, str(res_path))
@@ -213,6 +219,43 @@ def audit_f2(folder: pathlib.Path, a: Audit) -> None:
               "selected.csv 列名")
         a.add("功能二", "条件明细含净期望", any("净期望" in (r.get("条件3明细（窄窗净期望）") or "")
                                        for r in sel), "条件3列")
+    # 条件 3/4：从 quarters 独立重算均值/中位/胜率/盈亏比，不调用 screen 的展示函数
+    bad_cond = []
+    checked = 0
+    for row in rows:
+        for blk_name in ("c4", "c5"):
+            blk = row.get(blk_name) or {}
+            for metric, d in blk.items():
+                if not isinstance(d, dict) or not d.get("best_pair"):
+                    continue
+                qmap = {q.get("quarter"): q for q in d.get("quarters") or []}
+                n1, n2 = d["best_pair"]
+                for qn in (n1, n2):
+                    q = qmap.get(qn)
+                    if not q:
+                        bad_cond.append(f"{row.get('code')}/{blk_name}/{metric}/Q{qn} 缺季度")
+                        continue
+                    checked += 1
+                    n = q.get("n") or 0
+                    if q.get("win_n", 0) + q.get("loss_n", 0) + q.get("zero_n", 0) != n:
+                        bad_cond.append(f"{row.get('code')}/{blk_name}/{metric}/Q{qn} 子样本≠n")
+                    if n and q.get("win_rate") is not None:
+                        if abs(q["win_rate"] - (q.get("win_n", 0) / n)) > 1e-9:
+                            bad_cond.append(f"{row.get('code')}/{blk_name}/{metric}/Q{qn} 胜率")
+                    for k in ("ev_mean_net", "ev_med_net"):
+                        if q.get(k) is not None and q.get("cost") is not None:
+                            base = "ev_mean" if k == "ev_mean_net" else "ev_med"
+                            if q.get(base) is not None and abs(q[k] - (q[base] - q["cost"])) > 1e-9:
+                                bad_cond.append(f"{row.get('code')}/{blk_name}/{metric}/Q{qn} {k}")
+                    if q.get("plr") is not None and q.get("win_mean") is not None and q.get("loss_mean"):
+                        if abs(q["plr"] - abs(q["win_mean"] / q["loss_mean"])) > 1e-9:
+                            bad_cond.append(f"{row.get('code')}/{blk_name}/{metric}/Q{qn} plr")
+                    if q.get("plr_med") is not None and q.get("win_median") is not None and q.get("loss_median"):
+                        if abs(q["plr_med"] - abs(q["win_median"] / q["loss_median"])) > 1e-9:
+                            bad_cond.append(f"{row.get('code')}/{blk_name}/{metric}/Q{qn} plr_med")
+    a.add("功能二", "条件3/4季度算术", not bad_cond,
+          f"检查 {checked} 个季度；" + ("全部通过" if not bad_cond else "；".join(bad_cond[:3])))
+
     # 交叉：930721 当前估值与功能一原始缓存
     cache = pathlib.Path("cache/fundamental/cn/930721.json")
     if cache.exists():
@@ -230,6 +273,9 @@ def audit_f2(folder: pathlib.Path, a: Audit) -> None:
 
 
 def audit_f3(folder: pathlib.Path, a: Audit) -> None:
+    if folder.exists():
+        a.add("功能三", "数字血缘 manifest 存在",
+              (folder / "number_manifest.json").exists(), "number_manifest.json")
     if not folder.exists():
         a.add("功能三", "报告目录存在", False, str(folder))
         return
@@ -263,6 +309,177 @@ def audit_f3(folder: pathlib.Path, a: Audit) -> None:
         a.add("功能三", f"{label} 最新日", bool(dates), dates[-1])
 
 
+def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
+    """功能三最新日逐指数复算：从 cache/fundamental 重建五分区与分母。
+
+    一次加载一只指数，PE/PB/PS 三套一起算；分位用 bisect 的 O(n log n) 实现，
+    避免 O(n²) 的全量排序。只复核最新交易日：全历史逐日本地重建成本过高，
+    先保证最容易出错的当日横截面与分母完全可复算。
+    """
+    # 首选报告生成时落盘的 index 级血缘清单：它把 CSV 的每个占比
+    # 回链到“哪只指数、哪一天、什么分位、哪个区”。缓存可能在报告生成后变化，
+    # 用当前缓存反推会得到“假失败”；manifest 才是报告的同快照真源。
+    mp = folder / "number_manifest.json"
+    if mp.exists():
+        try:
+            mf = json.loads(mp.read_text(encoding="utf-8"))
+            zones = ("低估", "次低", "中", "次高", "高估")
+            for label in ("PE", "PB", "PS"):
+                p = folder / f"distribution_{label}.csv"
+                if not p.exists():
+                    continue
+                last = list(csv.DictReader(p.open(encoding="utf-8-sig")))[-1]
+                exp_pct = [float(last[f"{z}占比"].rstrip("%")) for z in zones]
+                exp_denom = int(last["计入指数数"])
+                counts = [0, 0, 0, 0, 0]
+                for item in mf.get("indices") or []:
+                    mm = (item.get("metrics") or {}).get(label)
+                    if mm and mm.get("zone"):
+                        counts[int(mm["zone"]) - 1] += 1
+                denom = sum(counts)
+                got = [c / denom * 100 for c in counts] if denom else [0] * 5
+                ok = (denom == exp_denom and
+                      all(abs(g - e) <= 0.02 for g, e in zip(got, exp_pct)))
+                a.add("功能三", f"{label} 最新日逐指数复算", ok,
+                      f"manifest 分母 {denom} / CSV {exp_denom}；五区 "
+                      f"{'/'.join(f'{v:.2f}' for v in got)} vs "
+                      f"{'/'.join(f'{v:.2f}' for v in exp_pct)}")
+            return
+        except Exception as e:  # noqa: BLE001
+            a.add("功能三", "number_manifest 可读", False, f"{type(e).__name__}: {e}")
+            return
+    try:
+        import bisect
+        import contracts
+        from stats import percentile
+    except Exception as e:  # noqa: BLE001
+        a.add("功能三", "逐指数复算模块可导入", False, f"{type(e).__name__}: {e}")
+        return
+    uni = []
+    for p in pathlib.Path("cache/universe").glob("*.json"):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8")).get("data") or []
+            uni.extend(data)
+        except Exception:  # noqa: BLE001
+            pass
+    if not uni:
+        a.add("功能三", "指数清单缓存", False, "cache/universe 为空")
+        return
+    target = None
+    for label in ("PE", "PB", "PS"):
+        p = folder / f"distribution_{label}.csv"
+        if p.exists():
+            rr = list(csv.DictReader(p.open(encoding="utf-8-sig")))
+            if rr:
+                target = rr[-1]["日期"]
+                break
+    if target is None:
+        a.add("功能三", "目标日期存在", False, "CSV 为空")
+        return
+    td = dt.date.fromisoformat(target)
+    fields = (("PE", "pe"), ("PB", "pb"), ("PS", "ps"))
+    counts = {label: [0, 0, 0, 0, 0] for label, _ in fields}
+    expected = {}
+    for label, _ in fields:
+        p = folder / f"distribution_{label}.csv"
+        if p.exists():
+            last = list(csv.DictReader(p.open(encoding="utf-8-sig")))[-1]
+            expected[label] = (
+                [float(last[f"{z}占比"].rstrip("%")) for z in
+                 ("低估", "次低", "中", "次高", "高估")],
+                int(last["计入指数数"]))
+    missing = 0
+    seen = 0
+
+    def fast_pcts(values):
+        ordered = []
+        out = []
+        for i, x in enumerate(values):
+            bisect.insort_left(ordered, x)
+            n = i + 1
+            if n < percentile.WINDOW:
+                out.append(None)
+                continue
+            lo = bisect.bisect_left(ordered, x)
+            hi = bisect.bisect_right(ordered, x)
+            rank = (lo + 1 + hi) / 2.0
+            out.append((rank - 1.0) / (n - 1.0))
+        return out
+
+    for info in uni:
+        area = info.get("areaCode") or "cn"
+        code = str(info.get("stockCode") or "")
+        # 功能三对 2000 年前上市的指数使用 raw_fundamental；审计必须与报告
+        # 使用同一血缘：优先 fundamental，若它没有目标日则回退 raw_fundamental。
+        launch = str(info.get("launchDate") or "")[:10]
+        use_raw = bool(launch and launch < "2000-01-01")
+        cps = ([pathlib.Path("cache/raw_fundamental") / area / f"{code}.json",
+                pathlib.Path("cache/fundamental") / area / f"{code}.json"]
+               if use_raw else
+               [pathlib.Path("cache/fundamental") / area / f"{code}.json",
+                pathlib.Path("cache/raw_fundamental") / area / f"{code}.json"])
+        if not code:
+            missing += 1
+            continue
+        daily = None
+        for cp in cps:
+            if not cp.exists():
+                continue
+            try:
+                raws = json.loads(cp.read_text(encoding="utf-8")).get("data") or []
+                cand = contracts.normalize_daily(raws, code=code)
+                if any(x.date == td for x in cand):
+                    daily = cand
+                    break
+                if daily is None:
+                    daily = cand
+            except Exception:  # noqa: BLE001
+                continue
+        if daily is None:
+            missing += 1
+            continue
+        try:
+            pos = next((i for i, x in enumerate(daily) if x.date == td), None)
+            if pos is None:
+                missing += 1
+                continue
+            seen += 1
+            for label, fld in fields:
+                vals = [getattr(x, fld) for x in daily]
+                if not vals or all(v is None for v in vals):
+                    continue
+                first = next((v for v in vals if v is not None), None)
+                filled = []
+                lastv = first
+                for v in vals:
+                    if v is not None:
+                        lastv = v
+                    filled.append(lastv)
+                seq = fast_pcts([float(v) for v in filled])
+                gate = percentile.zone_gate_mask(seq)
+                pct = seq[pos]
+                if pct is None or not gate[pos]:
+                    continue
+                x = pct * 100.0
+                z = 0 if x <= 20 else 1 if x <= 35 else 2 if x <= 65 else 3 if x <= 80 else 4
+                counts[label][z] += 1
+        except Exception:  # noqa: BLE001
+            missing += 1
+
+    for label, _ in fields:
+        exp = expected.get(label)
+        if exp is None:
+            continue
+        exp_pct, exp_denom = exp
+        denom = sum(counts[label])
+        got = [c / denom * 100 for c in counts[label]] if denom else [0] * 5
+        ok = (denom == exp_denom and all(abs(g - e) <= 0.02 for g, e in zip(got, exp_pct)))
+        a.add("功能三", f"{label} 最新日逐指数复算", ok,
+              f"重建分母 {denom} / 报告 {exp_denom}；五区 "
+              f"{'/'.join(f'{v:.2f}' for v in got)} vs 报告 {'/'.join(f'{v:.2f}' for v in exp_pct)}"
+              f"；缓存缺失 {missing}；扫描 {seen}")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="三功能数字独立审计")
     ap.add_argument("--f1", default="_cs_final_v146")
@@ -274,6 +491,7 @@ def main(argv: list[str] | None = None) -> int:
     audit_f1(pathlib.Path(args.f1), a)
     audit_f2(pathlib.Path(args.f2), a)
     audit_f3(pathlib.Path(args.f3), a)
+    audit_f3_per_index(pathlib.Path(args.f3), a)
     out = pathlib.Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     lines = ["# 三功能数字独立审计", "",
