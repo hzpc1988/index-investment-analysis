@@ -192,6 +192,11 @@ def sync_version(new: int) -> None:
         snap[skill] = skill.read_bytes()
     try:
         _sync_version_unsafe(new)
+        try:
+            import version_consistency
+            version_consistency.write_lock()
+        except Exception as e:  # noqa: BLE001
+            print(f"⚠️ version_lock 写入失败：{type(e).__name__}: {e}")
     except Exception:
         for p, data in snap.items():
             try:
