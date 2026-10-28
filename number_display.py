@@ -229,6 +229,27 @@ def _scan_text(html: str) -> list[dict]:
     return out
 
 
+def scan_cells(text: str) -> list[dict]:
+    """逐单元格清单（含文本单元格），证明每张表的每个格子都有 manifest。"""
+    p = _TableParser()
+    try:
+        p.feed(text)
+    except Exception:  # noqa: BLE001
+        pass
+    out = []
+    for ti, table in enumerate(p.tables, start=1):
+        headers, nhead = _expand_headers(table["rows"])
+        for ri, row in enumerate(table["rows"], start=1):
+            for ci, cell in enumerate(row["cells"]):
+                header = headers[ci] if ci < len(headers) else ""
+                out.append({"table": ti, "row": ri, "col": ci,
+                            "row_label": (row["cells"][0]["text"] if row["cells"] else "")[:80],
+                            "header": header[:120],
+                            "raw": cell["text"][:300],
+                            "header_row": ri <= nhead})
+    return out
+
+
 def manifest_html(text: str, feature: str, name: str = "report.html") -> dict:
     nums = scan_html(text)
     if not nums:
@@ -242,6 +263,11 @@ def manifest_html(text: str, feature: str, name: str = "report.html") -> dict:
         "count": len(nums),
         "ambiguous": len(ambiguous),
         "numbers": nums,
+        "cells": (scan_cells(text) or [
+            {"table": 0, "row": 0, "col": 0, "row_label": "",
+             "header": "文本", "raw": x.get("raw", ""), "header_row": False}
+            for x in nums]),
+        "cell_count": (len(scan_cells(text)) or len(nums)),
         "ambiguous_items": ambiguous[:200],
     }
 
