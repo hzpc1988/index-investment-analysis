@@ -350,6 +350,9 @@ table thead tr:nth-child(2) th{background:#f7f2e8}
 table thead tr:nth-child(2) th .sub{font-size:8.5px;line-height:1.2}
 table thead th:first-child{text-align:left}
 table thead tr:first-child th:not(:first-child){text-align:center}
+section:target{background:linear-gradient(180deg,rgba(240,247,236,.65),rgba(255,253,248,0) 70%);
+  border-radius:18px;padding:8px 10px;margin-left:-10px;margin-right:-10px}
+section:target .sec-head h2{color:#1d5b3b}
 """
 
 
@@ -378,6 +381,39 @@ CSS += r"""
 .win-sub{color:#7a877b;font-size:9.5px;letter-spacing:.01em}
 .ret-pos{color:#2f6b4b;font-weight:600}
 .ret-neg{color:#a14b3f;font-weight:600}
+"""
+
+
+# v168：更紧凑的行间距 / 表格节奏（保持可读性）
+CSS += r"""
+body{line-height:1.55}
+.wrap{padding:30px 28px 64px}
+section{margin:24px 0}
+.sec-head{margin-bottom:12px;padding-bottom:10px}
+.sec-head h2{font-size:23px;line-height:1.28}
+h3{font-size:14.5px;margin:17px 0 7px;line-height:1.35}
+.sub{line-height:1.55}
+.banner{padding:11px 14px;font-size:12px;line-height:1.55;border-radius:12px}
+.banner ol,.banner ul{margin:4px 0 0}
+.banner li{margin:2px 0}
+.hero-card{padding:18px 24px 15px}
+.hero-sub{margin-bottom:11px}
+.headline{gap:7px}
+.kpi{padding:9px 11px}
+.toc{margin:10px 0 4px}
+.table-card{padding:7px 7px 5px;margin:8px 0 14px;border-radius:12px}
+.table-top{padding:0 4px 7px;margin-bottom:1px}
+.scroll table{font-size:11.5px}
+.scroll th,.scroll td{padding:5px 8px;line-height:1.38}
+.table-card table tbody td{padding:6px 9px;line-height:1.4}
+table thead tr:first-child th{padding:6px 8px}
+table thead tr:nth-child(2) th{padding:4px 6px}
+table td{line-height:1.4;vertical-align:middle}
+table th{line-height:1.25}
+.winbar{margin:3px 0 2px}
+.win-sub{line-height:1.15}
+details{padding:8px 12px;margin:9px 0}
+.foot{margin-top:34px;padding-top:12px;line-height:1.7}
 """
 
 
@@ -1360,8 +1396,6 @@ def render_buy_window(d: ReportData) -> str:
             f'<div class="sub" style="margin-bottom:8px">最新分位 {ratio_pct(d.latest_pct.get(m))}{_abs_txt} → '
             f'买入区间 [{lo * 100:.1f}%, {hi * 100:.1f}%]</div>'
             f'{_range_div}'
-            f'<div class="sub" style="margin-bottom:8px">'
-            f'落窗交易日 <b>{hits}</b> 个；去重叠后的有效样本见下表。</div>'
             f'<div class="table-card">'
             f'<div class="table-top"><div class="table-title">持有期统计</div>'
             f'<div class="table-legend"><span><i class="lg-p"></i>正收益</span>'
@@ -1758,11 +1792,11 @@ def build_html(d: ReportData) -> str:
     """v93：页头 + 必读声明 + 五章（章内小节 1.1 / 2.1 / …）。"""
     body: list[str] = [render_header(d), render_declarations(d)]
     body.append('<nav class="toc"><b>章节</b>'
-                '<a href="#sec-scheme" onclick="return goSec(&#39;sec-scheme&#39;)">一 编制方案</a>'
-                '<a href="#sec-hold" onclick="return goSec(&#39;sec-hold&#39;)">二 持有期统计</a>'
-                '<a href="#sec-zone" onclick="return goSec(&#39;sec-zone&#39;)">三 五分区统计</a>'
-                '<a href="#sec-attr" onclick="return goSec(&#39;sec-attr&#39;)">四 涨跌归因</a>'
-                '<a href="#sec-backtest" onclick="return goSec(&#39;sec-backtest&#39;)">五 策略回测</a></nav>')
+                '<a href="#sec-scheme" onclick="goSec(&#39;sec-scheme&#39;)">一 编制方案</a>'
+                '<a href="#sec-hold" onclick="goSec(&#39;sec-hold&#39;)">二 持有期统计</a>'
+                '<a href="#sec-zone" onclick="goSec(&#39;sec-zone&#39;)">三 五分区统计</a>'
+                '<a href="#sec-attr" onclick="goSec(&#39;sec-attr&#39;)">四 涨跌归因</a>'
+                '<a href="#sec-backtest" onclick="goSec(&#39;sec-backtest&#39;)">五 策略回测</a></nav>')
     body.append(_section("一", "指数编制方案与跟踪基金",
                          render_scheme(d) + render_funds(d)))
     body.append(_section("二", "统计历史按当下估值买入后持有不同期限的胜率和盈亏",
@@ -1798,7 +1832,7 @@ def build_html(d: ReportData) -> str:
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(d.full_name or d.name or d.code)} · 指数投资分析</title>
 <style>{CSS}</style></head>
-<body><div class="wrap">{''.join(body)}{extra_notes}{foot}</div><script>function goSec(id){{var el=document.getElementById(id);if(el){{el.scrollIntoView({{behavior:"smooth",block:"start"}});try{{history.replaceState(null,"","#"+id)}}catch(e){{}}}}return false;}}</script></body></html>
+<body><div class="wrap">{''.join(body)}{extra_notes}{foot}</div><script>function goSec(id){{var el=document.getElementById(id);if(!el)return;try{{el.scrollIntoView({{behavior:"smooth",block:"start"}});}}catch(e){{try{{el.scrollIntoView();}}catch(_e){{}}}}try{{history.replaceState(null,"","#"+id);}}catch(e){{}}</script></body></html>
 """
 
 
