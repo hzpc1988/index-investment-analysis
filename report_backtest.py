@@ -87,7 +87,7 @@ def render_equity_svg(res: bt.MetricResult, *, w: int = 1080, h: int = 390) -> s
         return ""
 
     p0 = rows[0].price
-    bh = [r.price / p0 for r in rows]
+    bh = [r.price / p0 - 1 for r in rows]
     # 策略累计收益率：未投入时为 None（线段断开），而不是 0——
     # 画成 0 会和「投了但打平」混成一条线。
     ret: list[float | None] = []
@@ -318,10 +318,13 @@ def render_backtest(results: dict[str, bt.MetricResult],
     rows = {m: bt.summarize(r) for m, r in results.items()}
 
     def _cal_days(res: "bt.MetricResult") -> int:
-        return (res.rows[-1].date - res.rows[0].date).days if len(res.rows) >= 2 else 0
+        start = getattr(res, "bh_start_date", None) or (res.rows[0].date if res.rows else None)
+        if start is None or not res.rows:
+            return 0
+        return (res.rows[-1].date - start).days
 
     def _ann_bh(m: str) -> float | None:
-        return annualized_return(rows[m]["bh_return"], _cal_days(results[m]))
+        return annualized_return(rows[m].get("bh_same_start"), _cal_days(results[m]))
 
     def _pct_or_dash(x: float | None, signed: bool = False) -> str:
         return "—" if x is None else _pc(x)
@@ -332,78 +335,64 @@ def render_backtest(results: dict[str, bt.MetricResult],
     parts.append("<h3>5.1 回测规则</h3>")
     parts.append(
         '<div class="banner info" style="margin-bottom:12px">'
-        '<strong>规则（账户模拟，T 日收盘信号、T+1 日收盘成交）</strong>'
+        '<strong>规则（策略模拟，T 日收盘信号、T+1 日收盘成交；非完整账户模型）</strong>'
         '<ul style="margin:8px 0 6px 18px;padding:0">'
         f'<li><b>买入</b>：当日分位 ≤{buy_max:g}%（低区）→ 按 '
-        '<code>P50 / 当日估值</code> 买入份额。</li>'
+        '<code>P50 / 当日估值</code> 买入<b>名义份额</b>（模拟单位：1 名义份额 = 1 个指数点的名义金额；不是 ETF 份额，也不是手数）。</li>'
         f'<li><b>卖出</b>：当日分位 &gt;{sell_min:g}%（高区）→ 按 '
-        '<code>min(当日估值 / P50, 当前持仓)</code> 卖出；卖光即收回本金，本轮结束。</li>'
+        '<code>min(当日估值 / P50, 当前持仓)</code> 卖出名义份额；卖光即收回本金，本轮结束。</li>'
         '<li><b>持有</b>：次低区、中区、次高区不动；不追涨、不补仓。</li>'
         '<li><b>暖机</b>：前 100 个交易日只积累历史；未进入估值分区的交易日不产生信号。</li>'
+        '<li><b>分区门控</b>：只有该指标已进入估值分区时才可能产生买卖信号，'
+        '所以首笔买入可能晚于第 100 个交易日。</li>'
         '</ul>'
         '<div class="sub">P50 = 该估值指标自数据起点至当日的<b>扩张中位数</b>（只用已知数据）；'
         '分位为扩张窗口分位（≤20% 为低区，&gt;80% 为高区）。</div>'
         '<div class="errtext" style="margin-top:6px"><b>口径差（必读）</b>：'
         'T 日收盘信号、T+1 日收盘成交（与持有期统计一致，防未来函数）；'
-        '本段是账户模拟，收益不等于实盘可实现收益；未计交易成本、冲击成本、'
-        '隔夜跳空与 ETF 跟踪误差。</div></div>')
+        '本段用<b>指数点位模拟</b>，不模拟任何 ETF 的份额/价格/规模；'
+        '未计 ETF 管理费、托管费、跟踪误差、折溢价、交易成本、冲击成本与隔夜跳空。'
+        '收益不等于实盘可实现收益；ETF 产品信息见 §1.2。历史回测早于目标 ETF 成立日，且无历史 ETF 价格/份额，因此不把“名义份额”伪装成 ETF 手数。</div></div>')
 
     # ---------------- 汇总表
-    ths = ("指标", "样本交易日", "交易轮次", "已平仓轮次", "已平仓胜率",
-           "策略 XIRR（年化）", "买入持有（累计）", "买入持有（年化）",
-           "累计买入", "累计回收", "期末市值", "浮动盈亏", "空仓交易日")
+    ths = ("指标", "样本交易日", "交易轮次（含未平）", "已平仓轮次", "已平仓胜率（n）",
+           "策略 XIRR（年化）", "买入持有（同起始累计）", "买入持有（同起始年化）",
+           "累计买入流水", "峰值净投入", "累计回收", "期末市值",
+           "累计盈亏（已实现+未实现）", "空仓交易日")
     trs = []
     for m, res in results.items():
         s = rows[m]
-        win = "—" if s["win_rate"] is None else f"{s['win_rate'] * 100:.0f}%"
+        win = ("—" if s["win_rate"] is None
+               else f"{s['win_rate'] * 100:.0f}%（{s['closed_trades']}）")
         cls = ' class="warnrow"' if s["zero_hold_days"] == s["days"] else ""
         trs.append(
             f"<tr{cls}><td><b>{_esc(m)}</b></td><td>{s['days']}</td>"
             f"<td>{s['trades']}</td><td>{s['closed_trades']}</td>"
             f"<td>{win}</td><td class='mono'>{_pct_or_dash(s['xirr'])}</td>"
-            f"<td class='mono'>{_pct_or_dash(s['bh_return'])}</td>"
+            f"<td class='mono'>{_pct_or_dash(s.get('bh_same_start'))}</td>"
             f"<td class='mono'>{_pct_or_dash(_ann_bh(m))}</td>"
-            f"<td>{_f(s['invested'])}</td><td>{_f(s['recovered'])}</td>"
-            f"<td>{_f(s['market_value'])}</td><td>{_f(s['pnl'])}</td>"
-            f"<td>{s['zero_hold_days']}</td></tr>")
+            f"<td>{_f(s['invested'])}</td><td>{_f(s.get('peak_net'))}</td>"
+            f"<td>{_f(s['recovered'])}</td><td>{_f(s['market_value'])}</td>"
+            f"<td>{_f(s['pnl'])}</td><td>{s['zero_hold_days']}</td></tr>")
     parts.append(
         '<div class="scroll"><table><thead><tr>'
         + "".join(f"<th>{_esc(t)}</th>" for t in ths)
         + "</tr></thead><tbody>" + "".join(trs) + "</tbody></table></div>"
         '<div class="sub" style="margin:6px 0 12px">'
         '金额单位：元，按万/亿自动缩写；胜率仅统计<b>已平仓轮次</b>，'
-        '<b>已平仓 &lt;2 轮时仅作记录、不具统计意义</b>；'
+        '<b>已平仓 &lt;5 轮时仅作记录、不具统计意义</b>；'
         'XIRR 为资金流年化内部收益率，与累计收益不可直接比大小；'
-        '资金流恒等式（回收＋市值−累计买入＝浮动盈亏）误差已校验；若某口径为空仓，整行以警示色标出。</div>')
+        '逐笔买卖金额与累计列已交叉核对；“累计买入流水”是毛流水，不是最大本金；若某口径为空仓，整行以警示色标出。</div>')
 
-    # ---------------- 结论
-    all_bh = all(r["bh_return"] is not None for r in rows.values())
-    beat = [m for m in rows if _ann_bh(m) is not None
-            and rows[m]["xirr"] is not None and rows[m]["xirr"] > _ann_bh(m)]
-    verdict = ""
-    if all_bh and rows:
-        first_m = next(iter(rows))
-        bh = rows[first_m]["bh_return"]
-        bh_ann = _ann_bh(first_m)
-        if not beat:
-            verdict = (f"<b>{len(rows)} 套口径全部跑输买入持有</b>"
-                       f"（同期累计 {_pct_or_dash(bh)}，折年化 {_pct_or_dash(bh_ann)}）。"
-                       "这不等于规则无效：低买高卖的策略在单边上涨区间会提前离场，"
-                       "少赚是纪律的成本，需放到完整周期里看。")
-        elif len(beat) == len(rows):
-            verdict = (f"<b>{len(rows)} 套口径全部跑赢买入持有</b>"
-                       f"（同期累计 {_pct_or_dash(bh)}，折年化 {_pct_or_dash(bh_ann)}）。"
-                       "这是单指数、单区间的结果，不能外推为规律。")
-        else:
-            verdict = (f"<b>{len(rows)} 套口径中 {len(beat)} 套跑赢买入持有</b>"
-                       f"（{'、'.join(beat)}；同期累计 {_pct_or_dash(bh)}，"
-                       f"折年化 {_pct_or_dash(bh_ann)}）。其余口径跑输——"
-                       "高估卖出在单边上涨里会少赚，这是规则的结构性代价。")
-        verdict += " 单指数、单区间，不构成策略优劣的裁决。"
-    if verdict:
-        parts.append(f'<div class="banner info" style="margin-bottom:12px">'
-                     f'<strong>先说结论</strong><br><span class="sub">{verdict}</span></div>')
-
+    # ---------------- 口径说明（不做跑赢/跑输裁决）
+    parts.append(
+        '<div class="banner info" style="margin-bottom:12px">'
+        '<strong>5.1 表怎么读</strong><br><span class="sub">'
+        '策略 XIRR 是按买入/卖出资金流计算的 IRR；买入持有是首笔买入日一次性买入、'
+        '持有到期末的时间加权年化。两者起点已对齐，但现金流结构不同，'
+        '不能直接把两个百分数相减得出“跑赢/跑输”。本表并列披露，只作描述；'
+        '要判定策略优劣，应另建同本金、同现金规则的可投资账户模型。'
+        '</span></div>')
     # ---------------- 胜率 — 的解释
     unfinished = [m for m, r in results.items()
                   if r.trades and not any(t.closed for t in r.trades)]
@@ -425,7 +414,7 @@ def render_backtest(results: dict[str, bt.MetricResult],
         ann = _ann_bh(m)
         win = "—" if s["win_rate"] is None else f"{s['win_rate'] * 100:.1f}%"
         line = (f"策略 XIRR <b>{_pct_or_dash(s['xirr'])}</b>（年化），"
-                f"同期买入持有 <b>{_pct_or_dash(s['bh_return'])}</b>"
+                f"同起始买入持有 <b>{_pct_or_dash(s.get('bh_same_start'))}</b>"
                 f"（折年化 {_pct_or_dash(ann)}）；"
                 f"已平仓胜率 <b>{win}</b>"
                 f"（已平仓 {s['closed_trades']} 轮）"
@@ -447,13 +436,28 @@ def render_backtest(results: dict[str, bt.MetricResult],
             '<b style="color:#d97706">橙线</b>＝净投入金额。'
             '三条线各回答一个问题：策略赚没赚、机会成本多少、压了多少钱。</div>')
         closed = [x for x in res.trades if x.closed]
-        trows = "".join(
-            f"<tr><td>{x.open_date.isoformat()}</td>"
-            f"<td>{x.close_date.isoformat() if x.close_date else '未平'}</td>"
-            f"<td>{x.hold_days}</td><td>{x.buy_days}</td><td>{x.sell_days}</td>"
-            f"<td>{_f(x.bought)}</td><td>{_f(x.sold)}</td>"
-            f"<td class='mono'>{_pc(x.ret)}</td></tr>"
-            for x in res.trades[:60])
+        last_date = res.rows[-1].date if res.rows else None
+        last_price = res.rows[-1].price if res.rows else 0.0
+
+        def _trade_row(x):
+            end = x.close_date or last_date or x.open_date
+            hold = (end - x.open_date).days
+            if x.closed and x.ret is not None:
+                ret_txt = _pc(x.ret)
+            elif x.bought > 0:
+                mv = x.shares * last_price
+                r = (x.sold + mv) / x.bought - 1
+                word = "浮盈" if r >= 0 else "浮亏"
+                ret_txt = f"未平（{word} {r * 100:+.2f}%）"
+            else:
+                ret_txt = "—"
+            return (f"<tr><td>{x.open_date.isoformat()}</td>"
+                    f"<td>{x.close_date.isoformat() if x.close_date else '未平'}</td>"
+                    f"<td>{hold}</td><td>{x.buy_days}</td><td>{x.sell_days}</td>"
+                    f"<td>{_f(x.bought)}</td><td>{_f(x.sold)}</td>"
+                    f"<td class='mono'>{ret_txt}</td></tr>")
+
+        trows = "".join(_trade_row(x) for x in res.trades[:60])
         parts.append(
             f'<details style="margin:8px 0 18px"><summary>逐轮明细'
             f'（共 {len(res.trades)} 轮，已平 {len(closed)} 轮；最多显示 60 行，完整见 CSV）'
