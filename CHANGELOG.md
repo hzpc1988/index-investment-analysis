@@ -1,3 +1,17 @@
+## v152 · 2026-10-28
+
+- 新增 `docs/VERSIONING.md`：五处版本载体、`version_lock.json`、正确更新/回退流程；
+- 架构方案版本条款改为五载体 + 版本锁；删除过期 benchmark 文档并合并为
+  `docs/BENCHMARKS.md`；
+- CI 的 GitHub/Gitee 配置同步跑 number 回归；版本锁进入 `ci_check.py`。
+## v151 · 2026-10-28
+
+- 清理：删除过期 benchmark 文档并合并为 `docs/BENCHMARKS.md`；更新架构引用；
+  清理测试临时目录/缓存；CI 同步跑 number 回归；
+- 新增 `version_consistency.py`：VERSION / manifest / SKILL / 方案 / 记录
+  五处版本、文档指纹、代码树哈希统一校验；
+- 新增 `version_lock.json`：更新/回退必须整体恢复；只回退一部分会被 CI 拒绝；
+- `ci_check.py` 增加版本锁检查；`release.sync_version()` 自动写锁。
 ## v150 · 2026-10-28
 
 - 新增 `number_display.py`：解析三功能 HTML，把表格/文本中**每个数字 token**
