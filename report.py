@@ -687,7 +687,6 @@ IND_TAIL_HEADERS = (
     ("名义N/有效N", "名义N/有效N<br><span class='sub'>天数 / 约独立次数</span>"),
     ("σ", "σ"),
     ("95%CI", "95%CI"),
-    ("块长", "块长<br><span class='sub'>交易日</span>"),
     ("子样本", "子样本<br><span class='sub'>胜/败/零</span>"),
     ("标注", "标注"),
 )
@@ -710,7 +709,6 @@ def ind_table_head(first: str) -> str:
         "<th rowspan='2'>名义N/有效N<br><span class='sub'>天数 / 约独立次数</span></th>"
         "<th rowspan='2'>σ</th>"
         "<th rowspan='2'>95%CI</th>"
-        "<th rowspan='2'>块长<br><span class='sub'>交易日</span></th>"
         "<th rowspan='2'>子样本<br><span class='sub'>胜/败/零</span></th>"
         "<th rowspan='2'>标注</th></tr>"
     )
@@ -828,10 +826,10 @@ def _ind_row(label: str, b: IndicatorBlock, *, compact_n: bool = False) -> str:
     #    卡有效N 会放过 99 个「块数<10 却报 CI」的格子（统计复核实测）。
     if b.n_blocks < MIN_BLOCKS_FOR_CI:
         cells = [f"<span class='lowN'>{c}</span>" for c in cells]
-        ci_note = (f"<span class='degraded'>不报"
-                   f"（可重抽块 {b.n_blocks}&lt;{MIN_BLOCKS_FOR_CI}）</span>")
+        ci_note = (f"<span class='degraded' title='可重抽块 {b.n_blocks} &lt; "
+                   f"{MIN_BLOCKS_FOR_CI}'>—</span>")
     elif b.ci_low is None and b.n_nominal > 0:
-        ci_note = "— <span class='sub'>(块不足，不可估)</span>"
+        ci_note = "<span class='sub'>—</span>"
     else:
         ci_note = ci if b.ci_low is not None and b.ci_high is not None else "—"
     tds = "".join(f"<td>{c}</td>" for c in cells)
@@ -841,11 +839,9 @@ def _ind_row(label: str, b: IndicatorBlock, *, compact_n: bool = False) -> str:
     # 盈亏比的**原始比**（未取倒数的均值比）—— 是「盈亏比(均值)」的推导底数，
     # 供复核者反算。v32 及之前它是一格独立的 `<td>` 却没有对应表头，
     # 导致整行比表头多一列、右侧全部错位。现在并进「子样本」格内显示，不占列。
-    plr_raw = ("—" if b.plr_raw_mean is None else f"{b.plr_raw_mean:.3f}")
-    sub_n += f"<br><span class='sub'>原始比 {plr_raw}</span>"
+    # 原始比与「盈亏比(均值)」符号相反、只用于复核推导，主表不再重复展示。
     return (f"<tr><td>{label}</td>{tds}<td>{ncell}</td><td>{sig}</td>"
-            f"<td>{ci_note}</td><td>{b.holding_steps or '—'}</td>"
-            f"<td class='sub'>{sub_n}</td>"
+            f"<td>{ci_note}</td><td class='sub'>{sub_n}</td>"
             f"<td>{flag}</td></tr>")
 
 
@@ -1416,7 +1412,9 @@ def render_buy_window(d: ReportData) -> str:
     note = ('<div class="sub" style="margin-top:12px">'
             '收益率为持有期累计值（非年化）；盈亏比取总和口径（Σ盈利/|Σ亏损|）。'
             '买入区间是<b>分位 ±1 个百分点</b>（20% → [19%, 21%]），不是估值 ±1%。'
-            '样本不足时在「标注」列标出，不做分箱或邻域扩展。</div>')
+            '样本不足时在「标注」列标出，不做分箱或邻域扩展。'
+            '95%CI 列显示「—」表示可重抽块数不足（悬停可看块数）；'
+            '块长/交易日已从主表移出，避免与技术参数混淆，需要时看 CSV。</div>')
     return "".join(parts) + note
 
 
