@@ -77,6 +77,44 @@ def xirr(flows: list[tuple[dt.date, float]]) -> float | None:
     return (lo + hi) / 2
 
 
+def audit_f3_history(folder: pathlib.Path, a: Audit) -> None:
+    """历史逐日：CSV 每一行的分母/五区计数必须能回到 history_manifest。"""
+    hp = folder / "history_manifest.json"
+    a.add("功能三", "全历史计数 manifest 存在", hp.exists(), "history_manifest.json")
+    if not hp.exists():
+        return
+    try:
+        mf = json.loads(hp.read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001
+        a.add("功能三", "全历史计数 manifest 可读", False, f"{type(e).__name__}: {e}")
+        return
+    zones = ("低估占比", "次低占比", "中占比", "次高占比", "高估占比")
+    bad = []
+    checked = 0
+    for label in ("PE", "PB", "PS"):
+        cp = folder / f"distribution_{label}.csv"
+        if not cp.exists():
+            continue
+        rows = list(csv.DictReader(cp.open(encoding="utf-8-sig")))
+        hist = {x["date"]: x for x in (mf.get("history") or {}).get(label) or []}
+        for r in rows:
+            h = hist.get(r["日期"])
+            if not h:
+                bad.append(f"{label} {r['日期']} 缺计数")
+                continue
+            checked += 1
+            if int(h["denom"]) != int(r["计入指数数"]):
+                bad.append(f"{label} {r['日期']} 分母")
+            got = [float(r[z].rstrip("%")) for z in zones]
+            arr = h["zones"]
+            denom = sum(arr) or 1
+            exp = [x / denom * 100 for x in arr]
+            if any(abs(g - e) > 0.02 for g, e in zip(got, exp)):
+                bad.append(f"{label} {r['日期']} 五区")
+    a.add("功能三", "全历史逐日计数复算", not bad,
+          f"检查 {checked} 行" + ("" if not bad else "；" + "；".join(bad[:3])))
+
+
 def audit_display(folder: pathlib.Path, feature: str, a: Audit) -> None:
     """每份报告必须有 display_manifest，且 ambiguous=0。"""
     p = folder / "display_manifest.json"
@@ -91,6 +129,8 @@ def audit_display(folder: pathlib.Path, feature: str, a: Audit) -> None:
               f"ambiguous={m.get('ambiguous', 0)}")
         a.add(feature, "显示数字非空", int(m.get("count", 0)) > 0,
               f"count={m.get('count', 0)}")
+        a.add(feature, "逐单元格清单非空", int(m.get("cell_count", 0)) > 0,
+              f"cell_count={m.get('cell_count', 0)}")
     except Exception as e:  # noqa: BLE001
         a.add(feature, "显示数字 manifest 可读", False, f"{type(e).__name__}: {e}")
 
@@ -509,6 +549,7 @@ def main(argv: list[str] | None = None) -> int:
     audit_f1(pathlib.Path(args.f1), a)
     audit_f2(pathlib.Path(args.f2), a)
     audit_f3(pathlib.Path(args.f3), a)
+    audit_f3_history(pathlib.Path(args.f3), a)
     audit_display(pathlib.Path(args.f1), "功能一", a)
     audit_display(pathlib.Path(args.f2), "功能二", a)
     audit_display(pathlib.Path(args.f3), "功能三", a)
