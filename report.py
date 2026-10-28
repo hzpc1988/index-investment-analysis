@@ -1924,6 +1924,8 @@ def write(path: Path, d: ReportData) -> Path:
     try:
         import number_display
         number_display.write_manifest(path, "功能一")
+        import birth_certificate
+        birth_certificate.write(path.parent, "功能一")
     except Exception:  # noqa: BLE001
         pass
     return path
