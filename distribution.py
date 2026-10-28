@@ -352,12 +352,19 @@ section.panel{margin:0 0 54px}
   border-top:1px solid var(--line);margin-top:10px;padding-top:9px}
 .denom-head b{color:#29382d;font-weight:700}
 .chart-denom{min-height:112px}
-.tip{position:absolute;pointer-events:none;display:none;background:rgba(20,34,25,.96);color:#f3f6ed;
-  border:1px solid rgba(185,199,177,.18);border-radius:10px;padding:9px 11px;font-size:11.5px;
-  line-height:1.7;min-width:190px;z-index:8;box-shadow:0 14px 34px rgba(10,20,14,.28)}
+.tip{position:absolute;pointer-events:none;display:none;
+  background:rgba(18,31,23,.72);color:#f7faf4;
+  -webkit-backdrop-filter:blur(10px) saturate(1.35);
+  backdrop-filter:blur(10px) saturate(1.35);
+  border:1px solid rgba(255,255,255,.20);border-radius:12px;padding:10px 12px;font-size:11.5px;
+  line-height:1.7;min-width:196px;z-index:8;
+  box-shadow:0 16px 40px rgba(10,20,14,.22);opacity:.97;transition:opacity .12s ease}
 .tip b{font-weight:700;color:#fff}
+.tip .tip-date{font-size:11px;color:#d9e8dc;letter-spacing:.03em;margin-bottom:4px;
+  padding-bottom:5px;border-bottom:1px solid rgba(255,255,255,.14)}
 .tip .row{display:flex;justify-content:space-between;gap:18px}
-.tip .row span:first-child{color:#bccbbd}
+.tip .row span:first-child{color:#c9d8cc}
+.tip .row span:last-child{font-variant-numeric:tabular-nums;color:#fff}
 .tip i{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:5px}
 details{border-top:1px solid var(--line);margin-top:16px;padding-top:10px;color:var(--muted);font-size:11.5px}
 summary{cursor:pointer;color:#6c7568}
@@ -402,14 +409,23 @@ function axes(ctx,x0,y0,pw,ph,dates,opts){
   ctx.save();
   // 五分区边界刻度：0/20/35/50/65/80/100，而不是等距 0/25/50/75/100。
   const yTicks=[0,20,35,50,65,80,100];
+  const boundary=new Set([20,35,65,80]);
   for(let i=0;i<yTicks.length;i++){
     const v=yTicks[i], y=y0+ph-ph*v/100;
     ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x0+pw,y);
-    ctx.strokeStyle=(v===0||v===100)?"#d8d2c2":"#eee9dc";ctx.lineWidth=1;ctx.stroke();
-    ctx.fillStyle="#88917f";ctx.font="10px -apple-system,Microsoft YaHei,sans-serif";
+    ctx.strokeStyle=(v===0||v===100)?"#cfc7b5":(boundary.has(v)?"#ddd2bd":"#eee9dc");
+    ctx.lineWidth=1;
+    ctx.setLineDash(boundary.has(v)?[3,3]:[]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle=(v===0||v===100)?"#68766a":"#849087";
+    ctx.font="10px -apple-system,Microsoft YaHei,sans-serif";
     ctx.textAlign="right";ctx.textBaseline="middle";
-    ctx.fillText(v+"%",x0-9,y);
+    ctx.fillText(v+"%",x0-10,y);
   }
+  ctx.fillStyle="#9aa397";ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
+  ctx.textAlign="left";ctx.textBaseline="bottom";
+  ctx.fillText("占比（%）",x0,y0-3);
   const ticks=7;
   ctx.fillStyle="#8d9689";ctx.font="10px -apple-system,Microsoft YaHei,sans-serif";
   ctx.textAlign="center";ctx.textBaseline="top";
@@ -454,9 +470,13 @@ function drawArea(metric, years, hoverIndex){
   // 最新日标记
   const lx=xs(n-1);
   ctx.save();
-  ctx.setLineDash([4,4]);ctx.strokeStyle="rgba(33,54,38,.42)";ctx.lineWidth=1;
+  ctx.setLineDash([4,4]);ctx.strokeStyle="rgba(33,54,38,.38)";ctx.lineWidth=1;
   ctx.beginPath();ctx.moveTo(lx,y0);ctx.lineTo(lx,y0+ph);ctx.stroke();
   ctx.restore();
+  ctx.fillStyle="rgba(47,85,61,.72)";
+  ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
+  ctx.textAlign="right";ctx.textBaseline="top";
+  ctx.fillText("最新",lx-4,y0+2);
   // 悬停十字线
   if(hoverIndex!==undefined && hoverIndex!==null && n>1){
     const hx=xs(hoverIndex);
@@ -479,12 +499,12 @@ function drawArea(metric, years, hoverIndex){
     i=Math.max(0,Math.min(n-1,i));
     hover[metric]=i;
     const vals=d.bands.map(b=>b[i].toFixed(2)+"%");
-    tip.innerHTML="<b>"+d.dates[i]+"</b><div class='row'><span>计入指数</span><span>"+d.denom[i]+"</span></div>"+
+    tip.innerHTML="<div class='tip-date'>"+d.dates[i]+"</div><div class='row'><span>计入指数</span><span>"+d.denom[i]+"</span></div>"+
       LABELS.map((l,j)=>`<div class='row'><span><i style='background:${COLORS[j]}'></i>${l}</span><span>${vals[j]}</span></div>`).join("");
     tip.style.display="block";
     const boxW=box.getBoundingClientRect().width;
     tip.style.left=Math.min(Math.max(px+14,8),boxW-200)+"px";
-    tip.style.top="18px";
+    tip.style.top="22px";
     drawArea(metric,years,i);
   };
   cv.onmouseleave=()=>{tip.style.display="none";hover[metric]=null;drawArea(metric,years,null);};
