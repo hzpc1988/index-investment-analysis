@@ -532,10 +532,6 @@ def render_header(d: ReportData) -> str:
 
 def render_declarations(d: ReportData) -> str:
     """v93 必读声明：数据源 + 扩张窗口口径 + 固定声明；不再单列「本次数据状态」。"""
-    # 数据来源、扩张窗口口径已从「必读声明」移除；只保留统计口径本身。
-    items = [x for x in config.DECLARATIONS if "扩张窗口" not in x]
-    ol = "".join(f"<li>{x}</li>" for x in items)
-
     synth = ""
     if d.synthetic:
         synth = ('<div class="banner miss" style="margin-bottom:12px">'
@@ -546,8 +542,7 @@ def render_declarations(d: ReportData) -> str:
     if d.metric_notes:
         notes = ('<div class="banner warn" style="margin-top:12px"><strong>指标适用性</strong><ul>'
                  + "".join(f"<li>{esc(x)}</li>" for x in d.metric_notes) + '</ul></div>')
-    return (synth + '<div class="banner decl"><strong>必读声明（不可折叠）</strong>'
-            f'<ol>{ol}</ol></div>' + notes)
+    return synth + notes
 
 
 # ---------------------------------------------------------------- 段 2 编制方案
@@ -1224,12 +1219,7 @@ def _render_zone_chart(d: ReportData) -> str:
               '<span><i style="background:#ffb020"></i>估值分位（右轴）</span>'
               '<span style="margin-left:6px">分区：</span>' + zone_legend +
               '<span style="margin-left:6px;color:#9aa8b8">灰色＝尚未进入分区</span></div>')
-    return ('<h3>3.1 各档样本的时间分布</h3>'
-            '<div class="sub" style="margin-bottom:6px">'
-            '同一张图里看两条线：蓝线是点位（左轴），黄线是估值分位（右轴），'
-            '背景横带是五分区；下方色带是每个时点实际落在哪一档——'
-            '表 3.1.1 的「交易日数」就是色带宽度之和；灰色区段＝尚未进入分区的交易日。</div>'
-            + legend + "".join(charts))
+    return '<h3>3.1 各档样本的时间分布</h3>' + legend + "".join(charts)
 def _render_zone_spans(d: ReportData) -> str:
     """3.1.1：每档出现天数、独立行情段数、主要年份——只留读数必需列。"""
     if not d.zone_spans:
@@ -1326,18 +1316,7 @@ def render_matrix(d: ReportData) -> str:
 
     blocks.append(_render_robust_table(d))
 
-    note = ('<div class="banner info" style="margin-top:12px">'
-            '<strong>读表提示</strong><ul>'
-            '<li>收益是<b>该持有期累计</b>，不是年化（2 季 +35% ≠ 每年 +35%）。</li>'
-            '<li>「均值」易被极端样本拉高，<b>典型体验看中位数 / 截尾均值 / 几何均值</b>。</li>'
-            '<li>盈亏比用<b>总和口径</b>（Σ盈利 / |Σ亏损|），不要用均值比。</li>'
-            '<li>同档 12 行<b>共用同一批买入日</b>，不是 12 组独立证据；'
-            '独立事件看每档首行的「几段行情」。</li>'
-            '</ul></div>'
-            '<details style="margin-top:8px"><summary>口径细节（展开）</summary>'
-            '<div class="sub">收益为简单收益 cp₁/cp₀−1；T+1 收盘成交；'
-            '有效 N 用「跨度 ÷ 持有期」折算，稀疏样本不抹平。</div></details>')
-    return "".join(blocks) + _render_low_zone_alert(d) + note
+    return "".join(blocks) + _render_low_zone_alert(d)
 
 
 def render_buy_window(d: ReportData) -> str:
@@ -1390,12 +1369,7 @@ def render_buy_window(d: ReportData) -> str:
             f'<span><i class="lg-w"></i>胜率条</span></div></div>'
             f'<div class="scroll"><table>{head}{rows}</table></div></div>')
 
-    note = ('<div class="sub" style="margin-top:12px">'
-            '收益率为持有期累计值（非年化）；盈亏比取总和口径（Σ盈利/|Σ亏损|）。'
-            '买入区间是<b>分位 ±1 个百分点</b>（20% → [19%, 21%]），不是估值 ±1%。'
-            '样本不足时在「标注」列标出，不做分箱或邻域扩展。'
-            '胜率下方的横条只表示胜率比例，不表示样本量；σ、95%CI、N 等诊断值在 CSV。</div>')
-    return "".join(parts) + note
+    return "".join(parts)
 
 
 # ---------------------------------------------------------------- 段 6 归因
@@ -1427,11 +1401,7 @@ def _attr_summary(d: ReportData) -> str:
     vals = "、".join(f"{m} 平均幅度 {a:.1f}" + (f" / 相关 {c:.2f}" if c is not None else "")
                     for m, a, c in out)
     return ('<div class="banner info" style="margin-bottom:10px">'
-            '<strong>一句话结论</strong>：按估值项对点位涨跌的解释力排序，'
-            f'<b>{best}-TTM 贡献最大</b>（{esc(vals)}；幅度与相关均为 Δln×100 口径）。'
-            '原因：PS 分母（营收TTM）最稳定，点位涨跌几乎原样落在 PS 估值项；'
-            'PE 的盈利项常与点位反向（盈利上行会压 PE），PB 受净资产/分红影响，'
-            '都会抵消一部分价格变化。</div>')
+            f'<b>{best}-TTM 贡献最大</b>（{esc(vals)}；幅度与相关均为 Δln×100 口径）。</div>')
 
 
 def render_attribution(d: ReportData) -> str:
@@ -1504,30 +1474,8 @@ def render_attribution(d: ReportData) -> str:
     if not body:
         return _missing("归因样本不足")
 
-    resid_note = (
-        f'<div class="sub" style="margin-top:6px">'
-        f'全部 {n_cells} 格残差绝对值上界 '
-        f'<b>{max_resid:.2e}</b>（&lt; 1e-12，属浮点量级）。'
-        f'残差按定义恒为 0（第二项由点位除以倍数定义而得），'
-        f'<b>不占表内一列</b>，也不另设交叉校验项。</div>' if n_cells else "")
-    table = resid_note + f'<div class="scroll"><table>{head}{body}</table></div>'
-
-    div = ('<h3>收益侧并列（§3.5.4）</h3>'
-           '<div class="sub">分红贡献 = Δln(r_cp) − Δln(cp)（差额，不是归因项）；'
-           '港美股无 r_cp 时只列价格并标注「未含股息」。</div>')
-    notes = ('<div class="banner info" style="margin-top:12px">'
-             '<strong>口径速览</strong><ul>'
-             '<li>单位是 <code>Δln×100</code>：+28.87 是「对数差 0.2887」，不是 +28.87%。</li>'
-             '<li>残差恒为 0 是<b>数学闭合</b>，不是模型精度。</li>'
-             '<li>除数项（调样/增发/除权/除息）单列，不并入「基本面」。</li>'
-             '<li>样本高度重叠，<b>仅作描述，不做显著性检验</b>。</li>'
-             '</ul>'
-             '<details><summary>口径细节（展开）</summary><div class="sub">'
-             '残差按定义恒为 0（第二项由点位除以倍数定义而得），只能抓浮点误差。'
-             'mc（总市值）增长不等于投资者收益，故不用 mc 做被解释变量。'
-             '分红贡献 = Δln(r_cp) − Δln(cp)，是差额；禁用「股息率×年数」线性近似。'
-             '</div></details></div>')
-    return _attr_summary(d) + alerts + table + div + notes
+    table = f'<div class="scroll"><table>{head}{body}</table></div>'
+    return _attr_summary(d) + alerts + table
 
 
 #: 字段名 → 报告里的中文标签（别把 `tracking_error` 直接甩给读者）
@@ -1577,11 +1525,7 @@ def _corr_summary(d: ReportData) -> str:
     best = order[0][0]
     vals = " / ".join(f"{m} {v:.2f}" for m, v in order)
     return ('<div class="banner info" style="margin-bottom:10px">'
-            '<strong>一句话结论</strong>：变化率口径下，本指数点位与估值的相关性为 '
-            f'<b>{esc(vals)}</b>，<b>{best}-TTM 最同步</b>。'
-            '原因：估值倍数越接近「点位 ÷ 稳定分母」，与点位同步性越高——'
-            '本指数 PS 的分母（营收TTM）最稳定；PE 含盈利波动，PB 含净资产/分红影响，'
-            '所以相关性依次弱一些。水平值低只说明长期趋势不同步，不代表无关。</div>')
+            f'变化率口径：<b>{esc(vals)}</b>；<b>{best}-TTM 最同步</b>。</div>')
 
 
 def render_correlation(d: ReportData) -> str:
@@ -1670,25 +1614,12 @@ def render_correlation(d: ReportData) -> str:
             else:
                 v = "高低各半"
             parts.append(f"<li><b>{m}</b>：{t} 格中 {w} 格 PB 更高（{v}）</li>")
-        concl = ('<p class="sub"><b>分口径看</b>（两个口径方向可以相反，合起来算百分比会抹掉这个信息）：</p>'
-                 f'<ul class="sub">{"".join(parts)}</ul>')
         return ('<h3>PB 与 PE 的相关性对照（P17 形式）</h3>'
                 '<div class="scroll"><table><tr><th>口径</th><th>频率</th>'
                 '<th>cp~PB</th><th>cp~PE</th><th>PB−PE（百分点）</th><th>PB 更高</th></tr>'
-                f'{rows}</table></div>' + concl +
-                '<div class="sub" style="margin-top:8px">'
-                'P17 是 512 只指数的<b>横截面中位数</b>；上表是<b>这一只指数自己的时序</b>，'
-                '只能回答「这一只是否也 PB 更高」，不能与 P17 比大小，也不能据此判断全市场。'
-                '</div>')
+                f'{rows}</table></div>')
 
-    explain = ('<div class="banner info" style="margin-top:12px">'
-               '<strong>两张表怎么读</strong><ul>'
-               '<li><b>水平值低</b>只说明点位与估值的长期趋势不同步，不代表无关；'
-               '<b>变化率高</b>（0.85~0.96）才说明短期涨跌主要由估值涨跌驱动。</li>'
-               '<li>水平值不报显著性（序列带趋势、不平稳）；变化率用 Newey-West 处理自相关。</li>'
-               '<li>本节是「点位 vs 估值」相关性，不涉及持有期样本自相关（那是两件事）。</li>'
-               '</ul></div>')
-    return _corr_summary(d) + grid("水平值") + grid("变化率") + sig_table() + pb_vs_pe() + explain
+    return _corr_summary(d) + grid("水平值") + grid("变化率") + sig_table() + pb_vs_pe()
 
 
 def render_fundamentals(d: ReportData) -> str:
@@ -1696,11 +1627,6 @@ def render_fundamentals(d: ReportData) -> str:
     if not d.fin_summary:
         return _missing(d.fin_warn or "财务数据不可用（可能超出接口可回溯范围）")
 
-    denom_note = ('<div class="banner info" style="margin-bottom:10px">'
-                  '<strong>分位分母是什么</strong>：分位是<b>这只指数自己</b>的财务指标在'
-                  '<b>它自己出过分位的季度</b>中的排名位置——分母是「本指数可用季数」，'
-                  '不是全市场、也不是全部历史；季数少时分位含义会变弱。'
-                  '</div>')
     head = ("<tr><th>指标</th><th>季数<br><span class='sub'>分位分母</span></th>"
             "<th>起</th><th>止</th><th>最新值</th><th>分位</th><th>最新环比</th>"
             "<th>环比均值<br><span class='sub'>正基数</span></th>"
@@ -1741,16 +1667,8 @@ def render_fundamentals(d: ReportData) -> str:
                  f"<td>{qoq_cell}</td><td>{mean_cell}</td><td>{med_cell}</td>"
                  f"<td style='text-align:left'>{esc(desc) if ok else '<span class="tag warn">财务数据不足</span> ' + esc(desc)}</td></tr>")
 
-    note = ('<div class="banner info" style="margin-top:10px">'
-            '<strong>口径速览</strong>：分位按季频计算（不铺成日频）；暖机 20 期；'
-            '环比 =（本季 − 上季）/ |上季|，负基数按倍数看、不与正基数混算；'
-            '可见性按实际披露日（reportDate）。'
-            '<details><summary>展开细节</summary><div class="sub">'
-            '财务 TTM 早期有空洞，各字段出第一个分位的季位不同（见「说明」列）；'
-            '暖机不足标「财务数据不足」，不用短样本硬算。'
-            '</div></details></div>')
-    return (denom_note + f'<div class="scroll"><table>{head}{body}</table></div>'
-            f'{render_fin_distribution(d)}{note}')
+    return (f'<div class="scroll"><table>{head}{body}</table></div>'
+            f'{render_fin_distribution(d)}')
 
 
 def render_fin_distribution(d: ReportData) -> str:
@@ -1798,13 +1716,6 @@ def render_fin_distribution(d: ReportData) -> str:
                 note += (f'<p class="sub" style="color:#b45309">⚠️ 样本仅 {pdist["n"]} 期，'
                          f'七段里平均每段不足 3 期，<b>分段占比不可作结论</b>，'
                          f'只说明这一段历史落在哪些位置。</p>')
-            if fld == "equity":
-                diag = fund_mod.flat_asset_pct_distribution(d.fin_points)
-                if diag["flag"]:
-                    note += (f'<p class="sub">解读：分位分布<b>结构性偏高</b>'
-                             f'（中位 {diag["median"] * 100:.1f}%，&lt;50% 仅占 '
-                             f'{diag["lt50"] * 100:.1f}%），根因为净资产长期单边上滚——'
-                             f'这是资产负债表科目的常态，不代表「贵」。</p>')
             pct_tbl += note
         else:
             pct_tbl = (f'<p class="sub">表{tno}　{esc(label)} · 分位分布：'
@@ -1838,11 +1749,7 @@ def render_fin_distribution(d: ReportData) -> str:
     if not blocks:
         return ""
 
-    head = ('<h3>财务分位与环比分布（本指数自身历史）</h3>'
-            '<div class="sub" style="margin-bottom:8px">'
-            '分母是<b>这一只指数自己</b>的季度数（不是全市场横截面），'
-            '所以这些占比只描述本指数；不能拿来判断「市场贵不贵」。</div>')
-    return head + "".join(blocks)
+    return '<h3>财务分位与环比分布（本指数自身历史）</h3>' + "".join(blocks)
 
 
 # ---------------------------------------------------------------- 组装
@@ -1851,17 +1758,17 @@ def build_html(d: ReportData) -> str:
     """v93：页头 + 必读声明 + 五章（章内小节 1.1 / 2.1 / …）。"""
     body: list[str] = [render_header(d), render_declarations(d)]
     body.append('<nav class="toc"><b>章节</b>'
-                '<a href="#sec-scheme">一 编制方案</a>'
-                '<a href="#sec-hold">二 持有期统计</a>'
-                '<a href="#sec-zone">三 五分区统计</a>'
-                '<a href="#sec-attr">四 涨跌归因</a>'
-                '<a href="#sec-backtest">五 策略回测</a></nav>')
+                '<a href="#sec-scheme" onclick="return goSec(&#39;sec-scheme&#39;)">一 编制方案</a>'
+                '<a href="#sec-hold" onclick="return goSec(&#39;sec-hold&#39;)">二 持有期统计</a>'
+                '<a href="#sec-zone" onclick="return goSec(&#39;sec-zone&#39;)">三 五分区统计</a>'
+                '<a href="#sec-attr" onclick="return goSec(&#39;sec-attr&#39;)">四 涨跌归因</a>'
+                '<a href="#sec-backtest" onclick="return goSec(&#39;sec-backtest&#39;)">五 策略回测</a></nav>')
     body.append(_section("一", "指数编制方案与跟踪基金",
                          render_scheme(d) + render_funds(d)))
     body.append(_section("二", "统计历史按当下估值买入后持有不同期限的胜率和盈亏",
                          render_buy_window(d)))
     body.append(_section("三", "统计历史分别按估值五分区买入后持有不同期限的胜率和盈亏",
-                         _zone_gate_banner(d) + _render_zone_chart(d)
+                         _render_zone_chart(d)
                          + _render_zone_spans(d) + render_matrix(d)))
     body.append(_section("四", "指数点位涨跌归因",
                          "<h3>4.1 指数点位与 PE-TTM/PB-TTM/PS-TTM 相关性</h3>"
@@ -1891,7 +1798,7 @@ def build_html(d: ReportData) -> str:
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(d.full_name or d.name or d.code)} · 指数投资分析</title>
 <style>{CSS}</style></head>
-<body><div class="wrap">{''.join(body)}{extra_notes}{foot}</div></body></html>
+<body><div class="wrap">{''.join(body)}{extra_notes}{foot}</div><script>function goSec(id){{var el=document.getElementById(id);if(el){{el.scrollIntoView({{behavior:"smooth",block:"start"}});try{{history.replaceState(null,"","#"+id)}}catch(e){{}}}}return false;}}</script></body></html>
 """
 
 
