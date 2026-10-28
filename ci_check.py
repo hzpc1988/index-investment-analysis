@@ -82,6 +82,15 @@ def step_version() -> bool:
     return ok
 
 
+def step_version_lock() -> bool:
+    rc, out = _run([sys.executable, "version_consistency.py", "--check"], timeout=120)
+    ok = rc == 0
+    print(("  ✓" if ok else "  ✗") + " 版本/文档/代码锁")
+    if not ok:
+        print(out[-1000:])
+    return ok
+
+
 def step_tests() -> bool:
     rc, out = _run([sys.executable, "-m", "pytest",
                     "stats/test_platform.py", "stats/test_number_contract.py",
@@ -111,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"ci_check（{'quick' if quick else 'full'}）")
     results = [step_compile(), step_version()]
     if not quick:
-        results += [step_tests(), step_secrets()]
+        results += [step_version_lock(), step_tests(), step_secrets()]
     failed = not all(results)
     print("\n" + ("✗ CI 未通过" if failed else "✓ CI 通过"))
     return 1 if failed else 0
