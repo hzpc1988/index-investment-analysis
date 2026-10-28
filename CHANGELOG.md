@@ -1,3 +1,16 @@
+## v160 · 2026-10-28
+
+- 快照排除 repo/_idx（夜间审计临时产物），避免 nightly 自己写入又被 verify 判新增。
+## v159 · 2026-10-28 · 里程碑 2/3
+
+- 新增 `fault_injection.py`：9 类已知错误注入，当前 9/9 被审计抓住；
+- 新增 `formal_proofs.py`：分区边界万分位穷举、Fraction 恒等式、XIRR 回代，
+  6/6 通过；
+- `snapshot.py` 支持 `--copy-payload` 与 `restore`；
+- 新增 `nightly_audit.py`：一次跑 number_audit / 故障注入 / 公式证明 /
+  快照 verify / selfcheck；
+- 逐单元格 manifest、出生证、功能三全历史逐日计数纳入交付；
+- 文档：docs/MILESTONE-2-3.md。
 ## v158 · 2026-10-28
 
 - `_snapshots/` 不纳入版本锁，避免快照生成后反过来把 lock 弄脏；
