@@ -272,6 +272,30 @@ details[open] summary:before{content:"▾ "}
 """
 
 
+
+# v140：表格表头与列间距再优化
+CSS += r"""
+table{font-size:12px}
+table th{padding:10px 12px;font-size:11px;line-height:1.35;white-space:normal;
+  vertical-align:bottom;background:#efe9dc;color:#4d6253;letter-spacing:.015em;
+  border-bottom:2px solid #ddd3c0}
+table td{padding:8px 12px;line-height:1.55;border-bottom:1px solid #eee7d9;vertical-align:top}
+table th+th,table td+td{border-left:1px solid rgba(205,193,169,.28)}
+table td:first-child,table th:first-child{text-align:left;font-weight:600;color:#3a5041}
+table tbody tr:nth-child(even) td{background:#fcfaf5}
+table tbody tr:hover td{background:#f2f7ee}
+.scroll table th:first-child,.scroll table td:first-child{position:sticky;left:0;z-index:2;
+  background:#fcfaf5;box-shadow:1px 0 0 #e8e0d0}
+.scroll table thead th:first-child{z-index:5;background:#efe9dc}
+.scroll{max-height:680px;border-color:#ddd4c2}
+.scroll::-webkit-scrollbar{width:10px;height:10px}
+.scroll::-webkit-scrollbar-thumb{background:#c9bfa9;border-radius:6px;border:2px solid #f8f4e9}
+.scroll::-webkit-scrollbar-track{background:#f8f4e9}
+table .num,table .mono{text-align:right}
+table td.lowN{color:#9aa398}
+"""
+
+
 def _zone_chip(zone: str) -> str:
     return f'<span class="zonechip zone-{esc(zone)}">{esc(zone)}</span>'
 
