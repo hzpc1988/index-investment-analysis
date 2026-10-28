@@ -22,7 +22,10 @@ v93 报告改版要求「必须用理杏仁 API 或权威数据补齐空白」�
 """
 from __future__ import annotations
 
+import datetime as dt
 import html
+import json
+import pathlib
 import re
 import urllib.error
 import urllib.request
@@ -30,6 +33,8 @@ import urllib.request
 UA = {"User-Agent": "Mozilla/5.0 (compatible; iia-fund-enrich/1.0)",
       "Referer": "https://fund.eastmoney.com/"}
 _TIMEOUT = 8.0
+BASE = pathlib.Path(__file__).resolve().parent
+CACHE_DIR = BASE / "cache" / "fund_enrich"
 
 
 def _get(url: str) -> str:
@@ -80,8 +85,39 @@ def _date_after(lines: list[str], label: str) -> str | None:
     return None
 
 
-def fetch_fund(code: str) -> dict:
-    """抓一只基金；返回 {size,size_date,fee,tracking_error,te_date,date,source}。"""
+def _read_cache(code: str) -> dict:
+    try:
+        obj = json.loads((CACHE_DIR / f"{code}.json").read_text(encoding="utf-8"))
+        saved = dt.datetime.fromisoformat(obj.get("saved", ""))
+        data = obj.get("data")
+        if isinstance(data, dict) and (dt.datetime.now() - saved).days <= 30:
+            return data
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def _write_cache(code: str, data: dict) -> None:
+    if not data.get("fee_complete") and data.get("size") is None:
+        return
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        (CACHE_DIR / f"{code}.json").write_text(
+            json.dumps({"saved": dt.datetime.now().isoformat(), "data": data},
+                       ensure_ascii=False), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def fetch_fund(code: str, *, allow_network: bool = True) -> dict:
+    """抓一只基金；返回 {size,size_date,fee,tracking_error,te_date,date,source}。
+
+    成功结果缓存 30 天；`--offline` 或网络失败时读缓存，避免报告出现
+    「离线模式：不取跟踪基金」这种数据不足。
+    """
+    cached = _read_cache(code)
+    if not allow_network:
+        return cached
     out: dict = {"source": "天天基金"}
     try:
         lines = _text(_get(f"https://fundf10.eastmoney.com/jbgk_{code}.html"))
@@ -125,17 +161,20 @@ def fetch_fund(code: str) -> dict:
     dates = [d for d in (out.get("size_date"), out.get("te_date")) if d]
     if dates:
         out["date"] = max(dates)
-    return out
+    if out.get("size") is not None or out.get("fee") is not None:
+        _write_cache(code, out)
+        return out
+    return cached or out
 
 
-def enrich(funds: list[dict]) -> list[dict]:
+def enrich(funds: list[dict], *, allow_network: bool = True) -> list[dict]:
     """原地补字段并返回；单只失败不影响其他只。"""
     for f in funds:
         code = str(f.get("code") or "").strip()
         if not re.fullmatch(r"\d{6}", code):
             continue
         try:
-            got = fetch_fund(code)
+            got = fetch_fund(code, allow_network=allow_network)
         except Exception:  # noqa: BLE001 - 外部站点异常一律降级为 `—`
             continue
         for k in ("size", "fee", "tracking_error", "date"):
