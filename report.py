@@ -296,6 +296,29 @@ table td.lowN{color:#9aa398}
 """
 
 
+
+# v142：页头紧凑 + 目录可点击
+CSS += r"""
+html{scroll-behavior:smooth}
+.hero-card{padding:20px 26px 17px;border-radius:20px;margin-bottom:16px}
+.hero-card h1{font-size:37px;margin:5px 0 5px;letter-spacing:-1px}
+.hero-sub{font-size:12px;margin-bottom:12px;color:#7b887d}
+.headline{gap:8px}
+.kpi{padding:10px 12px;border-radius:12px}
+.kpi .k{font-size:9.5px;letter-spacing:.04em;margin-bottom:3px}
+.kpi .v{font-size:21px;letter-spacing:-.2px;line-height:1.25}
+.kpi.metric .v{font-size:22px}
+.kpi .line{font-size:10.5px;line-height:1.35;margin-top:4px;gap:5px}
+.kpi .line .sub{font-size:10px}
+.hero-card .eyebrow{font-size:9.5px}
+.toc{padding:7px 9px;margin:12px 0 4px;gap:4px}
+.toc b{font-size:9.5px;margin:0 4px 0 2px}
+.toc a{font-size:11px;padding:4px 8px;cursor:pointer;transition:background .15s,color .15s}
+.toc a:hover{background:#e9f0e3;color:#173324;text-decoration:none}
+@media(max-width:1050px){.hero-card h1{font-size:30px}.headline{gap:7px}}
+"""
+
+
 def _zone_chip(zone: str) -> str:
     return f'<span class="zonechip zone-{esc(zone)}">{esc(zone)}</span>'
 
@@ -440,16 +463,9 @@ def render_header(d: ReportData) -> str:
             f'<div class="line">分位 <b class="mono">{ratio_pct(d.latest_pct.get(m))}</b>'
             f'　<span class="sub">所在分区</span> {zone_html}</div></div>')
     title = f"{esc(d.name or d.full_name or d.code)} {esc(d.code)} 指数投资分析"
-    meta = []
-    if d.data_through:
-        meta.append(f"<span class='pillx'>数据截止 <b>{d.data_through.isoformat()}</b></span>")
-    if d.version:
-        meta.append(f"<span class='pillx'>版本 <b>{esc(d.version)}</b></span>")
-    meta.append("<span class='pillx'>数据源 <b>理杏仁开放平台</b></span>")
     sub = "估值分位 · 持有期统计 · 五分区 · 归因 · 回测"
-    return (f'<div class="hero-card"><div class="eyebrow">INDEX INVESTMENT ANALYSIS · 指数投资分析</div>'
+    return (f'<div class="hero-card"><div class="eyebrow">INDEX INVESTMENT ANALYSIS</div>'
             f'<h1>{title}</h1><div class="hero-sub">{sub}</div>'
-            f'<div class="hero-meta">{"".join(meta)}</div>'
             f'<div class="headline">{"".join(cards)}</div></div>')
 
 def render_declarations(d: ReportData) -> str:
