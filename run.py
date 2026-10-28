@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import math
 import random
 import os
@@ -744,6 +745,29 @@ def run(
                     out.csvs.append(tgt)
                 except OSError:
                     out.csvs.append(c)
+
+    # 数字血缘清单：报告页头/回测表的关键数字，供 number_audit 与人工复核。
+    try:
+        (outdir / "number_manifest.json").write_text(json.dumps({
+            "feature": "功能一",
+            "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+            "data_through": daily[-1].date.isoformat() if daily else None,
+            "latest": {"PE": latest_value.get("PE"), "PB": latest_value.get("PB"),
+                       "PS": latest_value.get("PS"), "DYR": latest_value.get("DYR"),
+                       "cp": latest_cp,
+                       "pct": {k: v for k, v in (latest_pct or {}).items()}},
+            "backtest": {m: {"xirr": r.xirr,
+                             "bh_same_start": r.bh_same_start,
+                             "peak_net": r.peak_net,
+                             "invested": r.invested,
+                             "recovered": r.recovered,
+                             "market_value": r.market_value,
+                             "pnl": r.market_value - (r.invested - r.recovered)}
+                         for m, r in bt_results.items()},
+            "files": [x.name for x in ([out.html] + list(out.csvs or [])) if x],
+        }, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
 
     out.ok = out.html is not None
     if not out.ok:
