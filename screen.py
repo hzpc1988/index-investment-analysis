@@ -1045,10 +1045,10 @@ def _write_html(out_dir, rows, counts):
     thead tr:first-child th{border-bottom:1px solid var(--line)}
     tbody tr:hover{background:rgba(76,201,240,.045)}
     tbody tr:last-child td{border-bottom:0}
-    table.selected{table-layout:fixed;width:100%;min-width:1173px}
+    table.selected{table-layout:auto;min-width:1140px}
     table.selected th:nth-child(1){width:70px}
-    table.selected th:nth-child(2),table.selected th:nth-child(3),table.selected th:nth-child(4){width:48px}
-    table.selected th:nth-child(5){width:44px}
+    table.selected th:nth-child(2),table.selected th:nth-child(3),table.selected th:nth-child(4){width:46px}
+    table.selected th:nth-child(5){width:42px}
     table.selected th:nth-child(6),table.selected th:nth-child(7){width:350px}
     table.selected th:nth-child(8){width:215px}
     table.selected th:nth-child(-n+5){padding:6px 3px;font-size:9.5px;line-height:1.2}
@@ -1057,15 +1057,15 @@ def _write_html(out_dir, rows, counts):
     table.selected td:nth-child(1) .code{font-size:9px}
     table.selected td:nth-child(2) .metric-pct,
     table.selected td:nth-child(3) .metric-pct,
-    table.selected td:nth-child(4) .metric-pct{font-size:8.8px;padding:0 1px}
+    table.selected td:nth-child(4) .metric-pct{font-size:9.5px;padding:0 2px}
     table.selected td:nth-child(2) .metric-val,
     table.selected td:nth-child(3) .metric-val,
-    table.selected td:nth-child(4) .metric-val{font-size:8px;margin:0}
+    table.selected td:nth-child(4) .metric-val{font-size:8.5px;margin:0}
     table.selected td.metric.one{white-space:nowrap;padding:4px 2px}
     table.selected td.metric.one .metric-pct{display:inline-block;vertical-align:middle}
     table.selected td.metric.one .metric-val{display:inline-block;vertical-align:middle;margin-left:1px}
     table.selected td.lowcell{font-size:8.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    .lowtext{display:inline-block;max-width:42px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    .lowtext{display:inline-block;max-width:38px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
       color:#86efac;background:rgba(74,222,128,.10);border:1px solid rgba(74,222,128,.30);
       border-radius:4px;padding:0 3px;font-size:8.5px}
     .name{font-size:13px;font-weight:650;color:#fff;white-space:nowrap}
