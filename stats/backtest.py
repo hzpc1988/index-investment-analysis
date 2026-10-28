@@ -136,8 +136,14 @@ class MetricResult:
     recovered: float = 0.0
     market_value: float = 0.0
     xirr: float | None = None
-    #: 指数买入持有（同期，同一区间内首末收盘）
+    #: 指数买入持有（全样本首末收盘）
     bh_return: float | None = None
+    #: 与策略第一条现金流（首笔买入）同起始的买入持有
+    bh_same_start: float | None = None
+    bh_start_date: dt.date | None = None
+    #: 与策略完全相同的买卖日期/金额投入指数，所得的 XIRR（同现金流基准）
+    bh_same_cashflow_xirr: float | None = None
+    peak_net: float = 0.0
     bh_xirr: float | None = None
     zero_hold_days: int = 0
     #: 恒等式自检的最大绝对误差（应 ≤ 1e-6 量级）
@@ -336,10 +342,12 @@ def run(days: list[dict], metric: str = "PE", *,
         if (i + 1 < len(days) and i + 1 >= MIN_DAYS
                 and ready and pct is not None and p50 is not None and raw):
             v_now = (-raw) if invert else raw
-            if buy_max is not None and sell_min is not None:
-                act = strategy_action(pct, buy_max=buy_max, sell_min=sell_min)
-            else:
-                act = zone_action(pct, b)
+            # 方案 §5.1：低区买入、高区卖出，中间持有。
+            # 默认买点=L1、卖点=L4；自定义 --bounds 时也应只改这两个端点，
+            # 不能把「次高区」误当卖出区（历史上就是这样多卖了 65–80 分位段）。
+            _buy = buy_max if buy_max is not None else b[0]
+            _sell = sell_min if sell_min is not None else b[3]
+            act = strategy_action(pct, buy_max=_buy, sell_min=_sell)
             if act in ("买入", "卖出"):
                 pending = {"act": act, "date": d, "pct": pct,
                            "p50": p50, "v_now": v_now}
@@ -375,14 +383,40 @@ def run(days: list[dict], metric: str = "PE", *,
     res.invested = last.invested
     res.recovered = last.recovered
     res.market_value = last.market_value
+    res.peak_net = max((x.net for x in res.rows), default=0.0)
 
     # 期末市值作为最后一笔正现金流（清盘假设），否则 XIRR 不收敛
     if res.market_value > 0:
         flows.append((last.date, res.market_value))
     res.xirr = _xirr(flows)
 
+    # 同现金流指数基准：策略每次买入金额按当日点位买指数、每次卖出金额按当日
+    # 点位卖指数；期末剩余指数市值作为最后现金流。两者都是同一时点、同一金额
+    # 的资金流 IRR，可直接比较，不再拿一次性买入持有年化去和 XIRR 硬比。
+    bh_units = 0.0
+    bh_flows: list[tuple[dt.date, float]] = []
+    for row in res.rows:
+        if row.action == "买入" and row.amount > 0:
+            bh_units += row.amount / row.price
+            bh_flows.append((row.date, -row.amount))
+        elif row.action == "卖出" and row.amount > 0:
+            units = min(row.amount / row.price, bh_units)
+            bh_units -= units
+            bh_flows.append((row.date, units * row.price))
+    if bh_units > 0:
+        bh_flows.append((last.date, bh_units * last.price))
+    res.bh_same_cashflow_xirr = _xirr(bh_flows)
+
     p0, p1 = res.rows[0].price, res.rows[-1].price
     res.bh_return = p1 / p0 - 1
+    # 买入持有必须与策略同起始：策略可能到第 100 个交易日之后才首买，
+    # 用全样本首日做基准会把策略空仓期的指数涨幅算给基准，比较失真。
+    first_buy = next((d for d, f in flows if f < 0), None)
+    if first_buy is not None:
+        start_rows = [x for x in res.rows if x.date == first_buy]
+        if start_rows:
+            res.bh_start_date = first_buy
+            res.bh_same_start = p1 / start_rows[0].price - 1
     # bh_xirr 留空：单笔累计收益不是 XIRR，不能同名混用；报告按年化自行计算。
 
     # 恒等式自检：浮盈必须严格等于 市值 − 净投入；份额必须等于累计买卖之差
@@ -405,6 +439,10 @@ def summarize(res: MetricResult) -> dict:
         "win_rate": (len(wins) / len(closed)) if closed else None,
         "xirr": res.xirr,
         "bh_return": res.bh_return,
+        "bh_same_start": res.bh_same_start,
+        "bh_start_date": res.bh_start_date,
+        "bh_same_cashflow_xirr": res.bh_same_cashflow_xirr,
+        "peak_net": res.peak_net,
         "shares": res.shares,
         "invested": res.invested,
         "recovered": res.recovered,
