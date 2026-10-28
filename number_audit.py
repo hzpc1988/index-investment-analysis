@@ -77,6 +77,24 @@ def xirr(flows: list[tuple[dt.date, float]]) -> float | None:
     return (lo + hi) / 2
 
 
+def audit_display(folder: pathlib.Path, feature: str, a: Audit) -> None:
+    """每份报告必须有 display_manifest，且 ambiguous=0。"""
+    p = folder / "display_manifest.json"
+    if not p.exists():
+        a.add(feature, "显示数字 manifest 存在", False, str(p.name))
+        return
+    try:
+        m = json.loads(p.read_text(encoding="utf-8"))
+        a.add(feature, "显示数字 manifest 可读", True,
+              f"{m.get('count', 0)} 个数字")
+        a.add(feature, "显示数字无歧义", int(m.get("ambiguous", 0)) == 0,
+              f"ambiguous={m.get('ambiguous', 0)}")
+        a.add(feature, "显示数字非空", int(m.get("count", 0)) > 0,
+              f"count={m.get('count', 0)}")
+    except Exception as e:  # noqa: BLE001
+        a.add(feature, "显示数字 manifest 可读", False, f"{type(e).__name__}: {e}")
+
+
 def audit_f1(folder: pathlib.Path, a: Audit) -> None:
     if not folder.exists():
         a.add("功能一", "报告目录存在", False, str(folder))
@@ -491,6 +509,9 @@ def main(argv: list[str] | None = None) -> int:
     audit_f1(pathlib.Path(args.f1), a)
     audit_f2(pathlib.Path(args.f2), a)
     audit_f3(pathlib.Path(args.f3), a)
+    audit_display(pathlib.Path(args.f1), "功能一", a)
+    audit_display(pathlib.Path(args.f2), "功能二", a)
+    audit_display(pathlib.Path(args.f3), "功能三", a)
     audit_f3_per_index(pathlib.Path(args.f3), a)
     out = pathlib.Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
