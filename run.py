@@ -644,8 +644,7 @@ def run(
                 row["zone_ready"] = bool(zone_masks[m][i])
             bt_rows.append(row)
         with _guard(degraded, f"回测（{m}）"):
-            r = bt_mod.run(bt_rows, metric=m, bounds=bt_bounds,
-                           buy_max=20.0, sell_min=80.0)
+            r = bt_mod.run(bt_rows, metric=m, bounds=bt_bounds)
             if r.rows:
                 bt_results[m] = r
                 s = bt_mod.summarize(r)
