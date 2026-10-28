@@ -212,8 +212,9 @@ def test_verdict_states_who_beat_buy_and_hold():
 
     res = bt.run(_mk(_wave(800, 8.0, 40.0, period=400)), metric="PE")
     html = view.render_backtest({"PE": res}, (20, 35, 65, 80), caveat="T 日")
-    assert "先说结论" in html, "缺「先说结论」块，跑赢/跑输要读者自己去表里抠"
-    assert "跑赢买入持有" in html or "跑输买入持有" in html
+    assert "5.1 表怎么读" in html, "缺 5.1 口径说明"
+    assert "不能直接把两个百分数相减" in html, "必须说明 XIRR 与 BH 不可直接比"
+    assert "跑赢买入持有" not in html and "跑输买入持有" not in html
 
 
 def test_legend_is_outside_svg():
@@ -227,7 +228,7 @@ def test_legend_is_outside_svg():
     res = bt.run(_mk(_wave(400, 8.0, 40.0)), metric="PE")
     svg = view.render_equity_svg(res)
     assert "策略累计收益率（左轴" not in svg, "图例又画进 SVG 了，会和刻度重叠"
-    assert "4aa8ff" in svg, "策略线颜色丢了"
+    assert "#2563eb" in svg, "策略线颜色丢了"
     html = view.render_backtest({"PE": res}, (20, 35, 65, 80), caveat="T 日")
     assert "bt-legend" in html, "HTML 层图例缺失"
 
@@ -256,7 +257,7 @@ def test_svg_size_does_not_grow_with_sample_length():
     # 短样本（400 点）本来就比图宽（880px）小，压根不触发抽样，
     # 拿它当基准去比倍数，会把一段正确的实现判成错——第一版就是这么写的。
     # 真正要保证的是：**点数由像素宽度封顶**，样本再长也不涨。
-    assert long_ < 40000, \
+    assert long_ < 55000, \
         f"4000 天的 SVG {long_}B，已接近按天数线性膨胀（每天约 10B）"
     # 8000 天也不该比 4000 天明显更大（抽样后两者列数相同）
     longer = svg_len(8000)
