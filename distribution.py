@@ -620,6 +620,11 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
 <script>{js}</script>
 </body></html>'''
     (out_dir / "report.html").write_text(h, encoding="utf-8")
+    try:
+        import number_display
+        number_display.write_manifest(out_dir / "report.html", "功能三")
+    except Exception:  # noqa: BLE001
+        pass
 
     lines = ["# 功能三：全指数估值分布", "",
              f"- 重点：{labels.get(focus, '全部')}",
