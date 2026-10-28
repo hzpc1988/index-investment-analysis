@@ -687,7 +687,6 @@ IND_TAIL_HEADERS = (
     ("名义N/有效N", "名义N/有效N<br><span class='sub'>天数 / 约独立次数</span>"),
     ("σ", "σ"),
     ("95%CI", "95%CI"),
-    ("子样本", "子样本<br><span class='sub'>胜/败/零</span>"),
     ("标注", "标注"),
 )
 
@@ -695,9 +694,9 @@ IND_TAIL_HEADERS = (
 def ind_table_head(first: str) -> str:
     """指标大表的两级表头：组名在上，均值/中位在下。
 
-    列数与 `_ind_row` 严格一致（1 + 10 + 6 = 17）：
-    季度/胜率/名义N/σ/95%CI/块长/子样本/标注跨两行；
-    收益率、胜时收益率、败时亏损率各 2 列；盈亏比 3 列。
+    列数与 `_ind_row` 严格一致（1 + 10 + 4 = 15）：
+    季度/胜率/名义N/σ/95%CI/标注跨两行；
+    子样本“胜/败/零”放在胜率格下方，不再单独占列。
     """
     top = (
         f"<thead><tr><th rowspan='2' class='first-col'>{first}</th>"
@@ -709,7 +708,6 @@ def ind_table_head(first: str) -> str:
         "<th rowspan='2'>名义N/有效N<br><span class='sub'>天数 / 约独立次数</span></th>"
         "<th rowspan='2'>σ</th>"
         "<th rowspan='2'>95%CI</th>"
-        "<th rowspan='2'>子样本<br><span class='sub'>胜/败/零</span></th>"
         "<th rowspan='2'>标注</th></tr>"
     )
     sub = (
@@ -832,17 +830,13 @@ def _ind_row(label: str, b: IndicatorBlock, *, compact_n: bool = False) -> str:
         ci_note = "<span class='sub'>—</span>"
     else:
         ci_note = ci if b.ci_low is not None and b.ci_high is not None else "—"
-    tds = "".join(f"<td>{c}</td>" for c in cells)
-    # 子样本量 + 块长：不披露会让「胜率 + 败率 ≠ 1」看起来像算错，
-    # 也会让「有效 N 怎么来的」变成黑箱。（评审 ⑤/⑥ 项）
+    # 子样本放在胜率下方：读者看到 54.5% 时，同一格就能看到分母 16/15/0，
+    # 不需要横向再找一列；也避免“胜率+败率≠100%”看起来像算错。
     sub_n = f"胜{b.n_win}/败{b.n_loss}/零{b.n_zero}"
-    # 盈亏比的**原始比**（未取倒数的均值比）—— 是「盈亏比(均值)」的推导底数，
-    # 供复核者反算。v32 及之前它是一格独立的 `<td>` 却没有对应表头，
-    # 导致整行比表头多一列、右侧全部错位。现在并进「子样本」格内显示，不占列。
-    # 原始比与「盈亏比(均值)」符号相反、只用于复核推导，主表不再重复展示。
+    cells[0] = f"{cells[0]}<br><span class='sub'>{sub_n}</span>"
+    tds = "".join(f"<td>{c}</td>" for c in cells)
     return (f"<tr><td>{label}</td>{tds}<td>{ncell}</td><td>{sig}</td>"
-            f"<td>{ci_note}</td><td class='sub'>{sub_n}</td>"
-            f"<td>{flag}</td></tr>")
+            f"<td>{ci_note}</td><td>{flag}</td></tr>")
 
 
 def _render_episode_summary(d: ReportData) -> str:
