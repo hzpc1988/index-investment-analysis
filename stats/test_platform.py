@@ -110,7 +110,9 @@ def test_backtest_verdict_uses_annualized_units():
     assert rb.annualized_return(None, 252) is None
     assert rb.annualized_return(-2.0, 252) is None       # 非法累计亏损
     src = (BASE / "report_backtest.py").read_text(encoding="utf-8")
-    assert 'annualized_return(rows[m]["bh_return"]' in src, "结论比较必须走年化换算"
+    # v146：基准改用“首笔买入日 → 期末”的同起始窗口，不能再用全样本首日
+    assert 'bh_same_start' in src, "基准必须使用同起始窗口"
+    assert "_ann_bh" in src, "年化换算入口缺失"
     # 只查「真代码行」：注释里会引用旧写法作反面教材，不能把注释当违规。
     code = [ln for ln in src.splitlines() if not ln.lstrip().startswith("#")]
     assert not any("r.xirr > r.bh_return" in ln for ln in code), "旧的一年化/累计直接比较又回来了"
