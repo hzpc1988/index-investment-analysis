@@ -775,6 +775,21 @@ def main(argv: list[str] | None = None) -> int:
     (out_dir / "number_manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
 
+    # 全历史逐日计数清单：CSV 每一行都能回链到生成时的 5 区原始计数，
+    # 而不只是校验“占比合计 100%”。
+    history = {}
+    for label, _ in METRICS:
+        hist = []
+        for row in rows_by_metric[label]:
+            d = dt.date.fromisoformat(row["日期"])
+            arr = (counts.get(label) or {}).get(d) or [0, 0, 0, 0, 0]
+            hist.append({"date": row["日期"], "denom": sum(arr), "zones": list(arr)})
+        history[label] = hist
+    (out_dir / "history_manifest.json").write_text(
+        json.dumps({"feature": "功能三", "date": end_date, "history": history},
+                   ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8", newline="\n")
+
     for label, _ in METRICS:
         write_csv(out_dir / f"distribution_{label}.csv", rows_by_metric[label])
     write_report(out_dir, rows_by_metric, meta, focus)
