@@ -362,7 +362,9 @@ def test_technical_status_removed_from_declarations():
                               degraded_note="token 轮换：公开密文恢复已禁用")
     html = report_mod.render_declarations(d)
     assert "数据来源" not in html and "扩张窗口" not in html
-    assert "名义 N" in html and "历史统计不构成任何投资建议" in html
+    # v166：必读声明整段已按用户要求删除；无指标适用性备注时应为空。
+    assert html.strip() == ""
+    assert "名义 N" not in html and "历史统计不构成任何投资建议" not in html
     for banned in ("本次数据状态", "缓存：", "token", "以下段落数据不足"):
         assert banned not in html, banned
 
@@ -792,8 +794,11 @@ def test_report_five_chapters_layout():
                 "指数点位涨跌归因"]
     pos = [h.index(x) for x in chapters]
     assert pos == sorted(pos), "五章必须按顺序出现"
-    for kw in ("PE-TTM", "PB-TTM", "PS-TTM", "必读声明"):
+    for kw in ("PE-TTM", "PB-TTM", "PS-TTM"):
         assert kw in h, kw
+    assert "必读声明" not in h
+    for sid in ("sec-scheme", "sec-hold", "sec-zone", "sec-attr", "sec-backtest"):
+        assert f"goSec(&#39;{sid}&#39;)" in h, sid
     for banned in ("本次数据状态", "接口无此字段", "成分股清单：数据不足",
                    "以上段落数据不足"):
         assert banned not in h, banned
@@ -912,7 +917,8 @@ def test_zone_chart_has_zone_time_strip_and_basis():
                                          "PS": [i / 20 for i in range(20)]},
                               zone_spans={})
     chart = report_mod._render_zone_chart(d)
-    assert "下方色带" in chart, "图上必须标出随时间变化的分区色带"
+    assert "<svg" in chart
+    assert "下方色带" not in chart, "冗余读图说明已按用户要求删除"
     spans = report_mod._render_zone_spans(d)
     assert spans == "" or "按 PE-TTM" in spans
 
@@ -978,7 +984,7 @@ def test_zone_chart_dual_axis_and_five_zone_legend():
     assert html.count("<svg") == 3
     for kw in ("点位（左轴）", "估值分位（右轴）", "低区", "次低区", "中区", "次高区", "高区"):
         assert kw in html, kw
-    assert "下方色带" in html
+    assert "下方色带" not in html, "冗余读图说明已按用户要求删除"
 
 
 # ---------------------------------------------------------------- 27. v98：页头/标题/表注精简
