@@ -764,8 +764,14 @@ def _ind_row(label: str, b: IndicatorBlock, *, compact_n: bool = False) -> str:
     # 不再单列，只在“标注”里提示“约几次独立机会”。
     from stats.stats_hold import VERY_FEW_INDEPENDENT_N
     _independent = min(b.n_effective, b.n_windows) if b.n_windows else b.n_effective
-    _win = b.n_windows or b.n_blocks
-    ind_note = f"约 {_win} 次独立机会" if _win else ""
+    # 不写“约 N 次独立机会”：这个数不是“买了几次”，而是把历史上重叠的
+    # 买入样本按持有期切成互不重叠的窗口。窗口数可直接数出来，去掉“约”。
+    if b.n_windows:
+        ind_note = f"不重叠持有窗口 {b.n_windows} 段"
+    elif b.n_blocks:
+        ind_note = f"最多约 {b.n_blocks} 段不重叠窗口"
+    else:
+        ind_note = ""
     if _independent < VERY_FEW_INDEPENDENT_N:
         flag = f"<span class='degraded'>⚠️ {ind_note}；样本过少，仅作描述</span>"
     elif b.degraded:
