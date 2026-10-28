@@ -1,3 +1,10 @@
+## v153 · 2026-10-28
+
+- `display_manifest.json` 同时记录每个数字 token 与每个表格单元格（`cells`）；
+  功能三无表格时用文本数字兜底；
+- 功能三增加 `history_manifest.json`：全历史逐日五区原始计数；
+  审计逐行核对每一日的分母/五区占比；
+- 审计 64 项，0 失败。
 ## v152 · 2026-10-28
 
 - 新增 `docs/VERSIONING.md`：五处版本载体、`version_lock.json`、正确更新/回退流程；
