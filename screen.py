@@ -1297,6 +1297,8 @@ def _write_html(out_dir, rows, counts):
     try:
         import number_display
         number_display.write_manifest(out_dir / "report.html", "功能二")
+        import birth_certificate
+        birth_certificate.write(out_dir, "功能二")
     except Exception:  # noqa: BLE001
         pass
     try:
