@@ -1294,6 +1294,20 @@ def _write_html(out_dir, rows, counts):
         "</div></body></html>"
     )
     (out_dir / "report.html").write_text(h, encoding="utf-8")
+    try:
+        (out_dir / "number_manifest.json").write_text(json.dumps({
+            "feature": "功能二",
+            "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+            "counts": counts,
+            "selected": [
+                {"name": r.name, "code": r.code, "area": r.area,
+                 "current_pcts": r.current_pcts, "current_values": r.current_values,
+                 "etf": (r.etf or {}).get("code"), "etf_size": (r.etf or {}).get("size")}
+                for r in sorted(rows, key=lambda x: (x.name or x.code))
+                if r.status == "selected"],
+        }, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---------------------------------------------------------------- CLI
