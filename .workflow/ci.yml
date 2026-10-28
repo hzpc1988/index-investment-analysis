@@ -18,10 +18,10 @@ stages:
       steps:
         - step: shell@agent
           name: run_tests
-          displayName: compile + test_platform
+          displayName: compile + tests
           hostGroupID: gitee-go
           script: |
             set -e
             python -V
             python -m compileall -q .
-            python -m pytest stats/test_platform.py -q -p no:cacheprovider
+            python -m pytest stats/test_platform.py stats/test_number_contract.py -q -p no:cacheprovider
