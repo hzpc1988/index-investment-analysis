@@ -168,12 +168,122 @@ summary{cursor:pointer;color:var(--fg2);font-size:13px}
 """
 
 
+
+# ---------------------------------------------------------------- v139 视觉覆盖
+CSS += r"""
+:root{
+  --bg:#f6f3ea; --card:#fffdf8; --card2:#f7f3e9; --bd:#e4ddcd;
+  --fg:#1e2b22; --fg2:#68766b; --fg3:#96a197;
+  --acc:#2f6b47; --up:#b23a34; --dn:#1d7d52; --warn:#a66a18; --err:#b23a34;
+  --low:#2f7d4f; --low2:#73b783; --mid:#aeb5aa; --high2:#d99a55; --high:#b9423d;
+}
+*{box-sizing:border-box}
+body{margin:0;background:
+  radial-gradient(1100px 620px at 8% -10%,#e8f0df 0%,transparent 58%),
+  radial-gradient(900px 520px at 100% 0%,#f7e9d9 0%,transparent 55%),var(--bg);
+  color:var(--fg);font:14.5px/1.68 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased}
+.wrap{max-width:1480px;margin:0 auto;padding:34px 28px 76px}
+.hero-card{background:linear-gradient(150deg,#fffef9 0%,#fbf6eb 100%);
+  border:1px solid var(--bd);border-radius:24px;padding:28px 32px 24px;
+  box-shadow:0 18px 50px rgba(62,52,26,.08);margin-bottom:22px}
+.eyebrow{font-size:10.5px;letter-spacing:.2em;text-transform:uppercase;color:var(--acc);font-weight:800}
+.hero-card h1{font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif;font-size:40px;line-height:1.16;
+  letter-spacing:-1.1px;margin:8px 0 8px;color:#1b2b21;font-weight:600}
+.hero-sub{color:var(--fg2);font-size:13px;margin-bottom:16px}
+.hero-meta{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
+.pillx{display:inline-flex;align-items:center;gap:5px;background:#f3f0e6;border:1px solid #e4ddcd;
+  border-radius:999px;padding:4px 10px;color:#59675c;font-size:11px}
+.pillx b{color:#26382c;font-weight:700}
+.headline{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.kpi{background:#fbf8ef;border:1px solid #e7e1d2;border-radius:14px;padding:14px 16px}
+.kpi .k{color:#7b877c;font-size:10.5px;font-weight:700;letter-spacing:.05em;margin-bottom:5px}
+.kpi .v{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.3px}
+.kpi.metric .v{font-size:28px}
+.kpi .line{color:#7a867b;font-size:11.5px;margin-top:6px;display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.sub{color:var(--fg2);font-size:12.5px}
+.mono{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+.tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;
+  background:#f1eee3;border:1px solid #e3ddcf;color:#68756a}
+.tag.warn{color:#8a5b13;border-color:#e3c58c;background:#fbefd9}
+.tag.err{color:#9b2e29;border-color:#e3b4ae;background:#fbe9e6}
+.tag.ok{color:#1d6c49;border-color:#b5d8c2;background:#e7f3ea}
+.zonechip{display:inline-block;padding:2px 10px;border-radius:999px;font-size:11.5px;color:#fff;font-weight:600}
+.zone-低区{background:#2f7d4f}.zone-次低区{background:#73b783;color:#183d24}
+.zone-中区{background:#aeb5aa;color:#26302a}.zone-次高区{background:#d99a55;color:#43260c}
+.zone-高区{background:#b9423d}
+section{margin:34px 0;scroll-margin-top:18px}
+.sec-head{display:flex;align-items:center;gap:14px;margin-bottom:16px;padding-bottom:13px;
+  border-bottom:1px solid #e6dfd0}
+.sec-no{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;
+  flex:0 0 40px;border-radius:50%;background:#20352a;color:#fff;font-family:Georgia,serif;
+  font-size:20px;font-weight:600;letter-spacing:0}
+.sec-head h2{font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif;font-size:25px;
+  font-weight:600;letter-spacing:-.4px;color:#1c2b22;line-height:1.25;margin:0}
+h3{font-size:15px;color:#334a3b;margin:24px 0 9px;font-weight:700;letter-spacing:.01em}
+.toc{display:flex;flex-wrap:wrap;gap:6px;align-items:center;background:rgba(255,253,248,.75);
+  border:1px solid var(--bd);border-radius:14px;padding:8px 10px;margin:18px 0 8px;
+  position:sticky;top:0;z-index:15;backdrop-filter:blur(10px);box-shadow:0 5px 18px rgba(60,50,25,.05)}
+.toc b{color:#7b877c;font-size:10.5px;letter-spacing:.08em;margin:0 6px 0 4px;font-weight:700}
+.toc a{color:#425548;text-decoration:none;font-size:11.5px;padding:4px 9px;border-radius:999px}
+.toc a:hover{background:#eef3e8;color:#1e3527}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:20px 22px}
+.banner{border-radius:14px;padding:15px 18px;border:1px solid;font-size:12.5px}
+.banner.decl{background:#fdf7e8;border-color:#ead4a0}
+.banner.miss{background:#fdf0ed;border-color:#ecc4bc}
+.banner.info{background:#eef5f1;border-color:#c8ddd0}
+.banner.warn{background:#fdf7e8;border-color:#ead4a0}
+.banner ol,.banner ul{margin:6px 0 0;padding-left:22px}
+.banner li{margin:4px 0}
+table{width:100%;border-collapse:separate;border-spacing:0;font-size:12.5px;
+  font-variant-numeric:tabular-nums;background:var(--card)}
+th,td{padding:8px 10px;text-align:right;border-bottom:1px solid #ece6d8;white-space:nowrap}
+th{color:#56675a;font-weight:700;font-size:11px;background:#f3efe4;position:sticky;top:0;z-index:3;
+  letter-spacing:.01em}
+td:first-child,th:first-child{text-align:left}
+tbody tr:nth-child(even){background:#fbf8f0}
+tbody tr:hover{background:#f2f7ee}
+tbody tr:last-child td{border-bottom:0}
+.scroll{overflow:auto;max-height:620px;border:1px solid #e3dccc;border-radius:14px;
+  background:var(--card);box-shadow:0 8px 24px rgba(60,50,25,.035)}
+.scroll table{font-size:11.5px}
+.scroll th,.scroll td{padding:6px 8px}
+.scroll thead th{background:#f0ece1;z-index:4}
+details{border:1px solid #e3dccc;border-radius:12px;padding:10px 14px;background:#fbf8ef;margin:12px 0}
+summary{cursor:pointer;color:#516556;font-size:12px}
+summary:before{content:"▸ ";color:#7fa886}
+details[open] summary:before{content:"▾ "}
+.lowN{color:#9aa398;opacity:.8}.na{color:#a0a79d}
+.warnrow td{background:#fdf5e4}.errtext{color:#b23a34}.oktext{color:#1d7d52}
+.bar{height:8px;background:#eee8db;border-radius:4px;overflow:hidden;margin-top:8px}
+.bar>i{display:block;height:100%;background:#75a886}
+.chart{background:#fbf8ef;border:1px solid #e3dccc;border-radius:14px;padding:12px 14px;margin:12px 0;overflow:auto}
+.chart .cap{color:#738076;font-size:11px;margin-bottom:6px}
+.chart svg{display:block;width:100%;height:auto;min-width:720px}
+.legend{display:flex;gap:18px;color:#738076;font-size:11px;margin:4px 0 0}
+.legend i{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:5px}
+.foot{color:#8a958b;font-size:10.5px;margin-top:46px;border-top:1px solid #e4ddcd;padding-top:16px;line-height:1.9}
+.degraded{color:#a66a18}
+.cols2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:1050px){.wrap{padding:22px 14px 60px}.hero-card{padding:22px 18px}
+  .hero-card h1{font-size:31px}.headline{grid-template-columns:repeat(2,1fr)}
+  .sec-head h2{font-size:21px}.sec-no{width:34px;height:34px;flex-basis:34px;font-size:17px}
+  .cols2{grid-template-columns:1fr}.toc{position:static}}
+"""
+
+
 def _zone_chip(zone: str) -> str:
     return f'<span class="zonechip zone-{esc(zone)}">{esc(zone)}</span>'
 
 
+SECTION_IDS = {"一": "sec-scheme", "二": "sec-hold", "三": "sec-zone",
+               "四": "sec-attr", "五": "sec-backtest"}
+
+
 def _section(no: str, title: str, body: str, extra: str = "") -> str:
-    return (f'<section><div class="sec-head"><span class="sec-no">{esc(no)}</span>'
+    sid = SECTION_IDS.get(no, "")
+    id_attr = f' id="{sid}"' if sid else ""
+    return (f'<section{id_attr}><div class="sec-head"><span class="sec-no">{esc(no)}</span>'
             f'<h2>{esc(title)}</h2>{extra}</div>{body}</section>')
 
 
@@ -285,7 +395,7 @@ class ReportData:
 # ---------------------------------------------------------------- 段 0 页头
 
 def render_header(d: ReportData) -> str:
-    """v98 页头：标题带代码；第一框=最新交易日/点位/股息率，后三框=PE/PB/PS。"""
+    """页头：标题 + 数据日期/版本徽章 + 四张 KPI 卡。"""
     dy = d.latest_value.get("DYR")
     point_txt = f"{d.latest_cp:.2f}" if d.latest_cp is not None else "—"
     dyr_txt = f"{dy:.2f}%" if (dy is not None and dy == dy) else "—"
@@ -304,12 +414,19 @@ def render_header(d: ReportData) -> str:
             f'<div class="kpi metric"><div class="k">{m}-TTM</div>'
             f'<div class="v">{vtxt}</div>'
             f'<div class="line">分位 <b class="mono">{ratio_pct(d.latest_pct.get(m))}</b>'
-            f'　<span class="sub">所在分区</span>　'
-            f'{zone_html}</div></div>')
+            f'　<span class="sub">所在分区</span> {zone_html}</div></div>')
     title = f"{esc(d.name or d.full_name or d.code)} {esc(d.code)} 指数投资分析"
-    return (f'<div class="card"><h1 style="font-size:24px;margin-bottom:16px">{title}</h1>'
+    meta = []
+    if d.data_through:
+        meta.append(f"<span class='pillx'>数据截止 <b>{d.data_through.isoformat()}</b></span>")
+    if d.version:
+        meta.append(f"<span class='pillx'>版本 <b>{esc(d.version)}</b></span>")
+    meta.append("<span class='pillx'>数据源 <b>理杏仁开放平台</b></span>")
+    sub = "估值分位 · 持有期统计 · 五分区 · 归因 · 回测"
+    return (f'<div class="hero-card"><div class="eyebrow">INDEX INVESTMENT ANALYSIS · 指数投资分析</div>'
+            f'<h1>{title}</h1><div class="hero-sub">{sub}</div>'
+            f'<div class="hero-meta">{"".join(meta)}</div>'
             f'<div class="headline">{"".join(cards)}</div></div>')
-
 
 def render_declarations(d: ReportData) -> str:
     """v93 必读声明：数据源 + 扩张窗口口径 + 固定声明；不再单列「本次数据状态」。"""
@@ -1656,6 +1773,12 @@ def render_fin_distribution(d: ReportData) -> str:
 def build_html(d: ReportData) -> str:
     """v93：页头 + 必读声明 + 五章（章内小节 1.1 / 2.1 / …）。"""
     body: list[str] = [render_header(d), render_declarations(d)]
+    body.append('<nav class="toc"><b>章节</b>'
+                '<a href="#sec-scheme">一 编制方案</a>'
+                '<a href="#sec-hold">二 持有期统计</a>'
+                '<a href="#sec-zone">三 五分区统计</a>'
+                '<a href="#sec-attr">四 涨跌归因</a>'
+                '<a href="#sec-backtest">五 策略回测</a></nav>')
     body.append(_section("一", "指数编制方案与跟踪基金",
                          render_scheme(d) + render_funds(d)))
     body.append(_section("二", "统计历史按当下估值买入后持有不同期限的胜率和盈亏",
