@@ -1027,12 +1027,28 @@ def _write_html(out_dir, rows, counts):
     .date{color:var(--accent);font-size:14px;font-weight:600;margin-left:10px;vertical-align:middle;
       background:rgba(76,201,240,.10);border:1px solid rgba(76,201,240,.28);padding:3px 10px;border-radius:99px}
     .sub{color:var(--muted);font-size:12.5px}
-    .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:22px 0 26px}
-    .kpi{background:linear-gradient(145deg,var(--panel2),var(--panel));border:1px solid var(--line);
-      border-radius:16px;padding:15px 18px;box-shadow:0 10px 30px rgba(0,0,0,.18)}
-    .kpi b{display:block;color:var(--muted);font-size:12px;font-weight:500;margin-bottom:6px}
-    .kpi strong{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums}
-    .kpi.good strong{color:var(--good)}.kpi.warn strong{color:var(--warn)}
+    .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:16px 0 18px}
+    .kpi{display:flex;align-items:baseline;gap:8px;background:var(--panel);border:1px solid var(--line);
+      border-radius:10px;padding:9px 12px}
+    .kpi b{display:inline;color:var(--muted);font-size:10.5px;font-weight:600;white-space:nowrap}
+    .kpi strong{font-size:20px;font-weight:750;font-variant-numeric:tabular-nums;line-height:1.1}
+    .kpi.good{border-left:2px solid var(--good)}.kpi.good strong{color:var(--good)}
+    .kpi.warn{border-left:2px solid var(--warn)}.kpi.warn strong{color:var(--warn)}
+    .count{display:inline-block;margin-left:6px;color:var(--good);font-size:12px;font-weight:700}
+    details.fold{margin-top:20px;border:1px solid var(--line);border-radius:14px;
+      background:var(--panel);overflow:hidden}
+    details.fold>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:9px;
+      padding:11px 15px;color:#dff4ff;font-size:14px;font-weight:650}
+    details.fold>summary::-webkit-details-marker{display:none}
+    details.fold>summary:before{content:"▸";color:var(--accent);font-size:13px;transition:transform .15s}
+    details.fold[open]>summary:before{content:"▾"}
+    details.fold>summary b{color:var(--muted);font-size:12px;font-weight:600}
+    details.fold>summary .fold-hint{margin-left:auto;color:var(--muted);font-size:10.5px}
+    details.fold .fold-body{padding:0 12px 12px}
+    details.fold .table-wrap{margin-top:2px;border:0;box-shadow:none}
+    .empty-line{color:var(--muted);font-size:11.5px;margin-top:14px;padding:8px 12px;
+      background:rgba(255,255,255,.025);border:1px dashed var(--line);border-radius:10px}
+    .empty-line b{color:#dff4ff;font-weight:700}
     .section{margin-top:28px}
     h2{font-size:18px;letter-spacing:.2px;margin:0 0 4px;color:#dff4ff}
     .table-wrap{margin-top:14px;background:var(--panel);border:1px solid var(--line);
@@ -1126,6 +1142,27 @@ def _write_html(out_dir, rows, counts):
     @media(max-width:900px){.wrap{padding:20px 14px}.kpis{grid-template-columns:repeat(2,1fr)}h1{font-size:23px}}
     """
 
+    def fold(title, count, body, cls=""):
+        return (f"<details class='fold {cls}'><summary><span>{title}</span>"
+                f"<b>{count}</b><span class='fold-hint'>点击展开</span></summary>"
+                f"<div class='fold-body'>{body}</div></details>")
+
+    tail = []
+    if rej:
+        tail.append(fold("否决清单", len(rej), table(rej, ["名称/代码", "否决原因", "说明"])))
+    if unj:
+        tail.append(fold("未判定清单", len(unj), table(unj, ["名称/代码", "原因"])))
+    if unk:
+        tail.append(fold("规模未核实清单", len(unk), table(unk, ["名称/代码", "已确认ETF", "说明"])))
+    empty_n = []
+    if not unj:
+        empty_n.append("未判定 <b>0</b>")
+    if not unk:
+        empty_n.append("规模未核实 <b>0</b>")
+    if empty_n:
+        tail.append(f"<div class='empty-line'>{' · '.join(empty_n)}</div>")
+    tail_sections = "".join(tail)
+
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -1141,7 +1178,7 @@ def _write_html(out_dir, rows, counts):
         f"<div class='kpi warn'><b>否决</b><strong>{counts['rejected']}</strong></div>"
         f"<div class='kpi'><b>未判定 / 规模未核实</b><strong>{counts['unjudged']} / {counts['size_unknown']}</strong></div>"
         "</div>"
-        "<div class='section'><h2>入选清单</h2>"
+        f"<div class='section'><h2>入选清单 <span class='count'>{counts['selected']}</span></h2>"
         "<p class='sub'>N=持有季度区间；条件3=窄窗净期望，条件4=全低区净期望；净期望已扣 ETF 费率与 0.1% 交易成本；"
         "ETF 规模=最新交易日总市值（份额×收盘价）。</p>"
         "<div class='table-wrap'><table class='selected'><thead>"
@@ -1151,13 +1188,8 @@ def _write_html(out_dir, rows, counts):
         "<tr><th>PE</th><th>PB</th><th>PS</th><th>条件3（窄窗）</th>"
         "<th>条件4（全低区）</th></tr>"
         f"</thead><tbody>{selected_html}</tbody></table></div></div>"
-        "<div class='section'><h2>否决清单</h2>"
-        + table(rej, ["名称/代码", "否决原因", "说明"]) + "</div>"
-        "<div class='section'><h2>未判定清单</h2>"
-        + table(unj, ["名称/代码", "原因"]) + "</div>"
-        "<div class='section'><h2>规模未核实清单</h2>"
-        + table(unk, ["名称/代码", "已确认ETF", "说明"]) + "</div>"
-        "<div class='foot'>条件判定与历史统计口径见《架构论证方案.md》；本报告为量化筛选工具输出，不构成投资建议。</div>"
+        + tail_sections
+        + "<div class='foot'>条件判定与历史统计口径见《架构论证方案.md》；本报告为量化筛选工具输出，不构成投资建议。</div>"
         "</div></body></html>"
     )
     (out_dir / "report.html").write_text(h, encoding="utf-8")
