@@ -363,7 +363,20 @@ def run(
         cache_notes = precompute.cache_status(area, code)
         # 离线也要用官方缓存把 1.1 编制方案填满；没有缓存才留 —。
         scheme_extra = scheme_enrich.fetch(area, code, allow_network=False, source=uinfo.source)
-        funds_note = "离线模式：不取跟踪基金"
+        # 离线读跟踪基金缓存 + 基金字段缓存；不再整段显示“数据不足”。
+        try:
+            cached_track = data_source._read_cache(
+                "tracking", area, code, ttl=float("inf"))
+        except Exception:  # noqa: BLE001
+            cached_track = {}
+        track_rows = (cached_track or {}).get("data") or []
+        if track_rows:
+            funds = _map_funds(track_rows)
+            with _guard(degraded, "跟踪基金缓存补充"):
+                funds = fund_enrich.enrich(funds, allow_network=False)
+            funds_note = ""
+        else:
+            funds_note = "离线模式：跟踪基金缓存缺失（请先联网跑一次生成缓存）"
     else:
         ds = data_source.DataSource(token=token, use_cache=True, allow_degraded=True)
         print("② 取日频…")
