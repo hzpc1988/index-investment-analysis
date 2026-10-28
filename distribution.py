@@ -649,6 +649,8 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     try:
         import number_display
         number_display.write_manifest(out_dir / "report.html", "功能三")
+        import birth_certificate
+        birth_certificate.write(out_dir, "功能三")
     except Exception:  # noqa: BLE001
         pass
 
