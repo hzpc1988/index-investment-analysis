@@ -27,7 +27,7 @@ import sys
 BASE = pathlib.Path(__file__).resolve().parent
 LOCK = BASE / "version_lock.json"
 EXCLUDE_DIRS = {"cache", "__pycache__", ".test_tmp", "pytest-of-投资部",
-                ".pytest_cache", "reports", "reports_screen", "reports_distribution"}
+                ".pytest_cache", "reports", "reports_screen", "reports_distribution", "_snapshots"}
 EXCLUDE_FILES = {".tdrive.json", ".gitee_credential", "version_lock.json"}
 
 
