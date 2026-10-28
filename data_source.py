@@ -785,6 +785,9 @@ class DataSource:
             return res.fail("暂无跟踪基金数据")
         res.data = list(got)
         res.ok = True
+        if self.use_cache:
+            _write_cache("tracking", route.area, code,
+                         {"saved": dt.datetime.now().isoformat(), "data": got})
         # E38 实测结论（v29）：`/cn/index/tracking-fund` 的响应**只有 6 个字段**——
         #   stockCode / areaCode / exchange / market / name / shortName
         # 规模、综合费率、跟踪误差在开放接口里**根本不存在**。同源佐证：
