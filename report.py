@@ -319,6 +319,25 @@ html{scroll-behavior:smooth}
 """
 
 
+
+# v143：两级表头
+CSS += r"""
+table thead tr:first-child th{background:#e9e2d2;border-bottom:1px solid #d8ccb4;
+  text-align:center;vertical-align:middle;font-size:10.5px;letter-spacing:.03em}
+table thead tr:first-child th.first-col{text-align:left;background:#e4dccb}
+table thead tr:nth-child(2) th{background:#f4efe4;color:#66766a;text-align:center;
+  font-size:10px;font-weight:600;padding:5px 8px;border-bottom:1px solid #d8ccb4}
+table thead tr:nth-child(2) th .sub{display:block;font-size:9px;color:#8a958b;margin-top:1px}
+table th.grp{letter-spacing:.04em;font-weight:700;color:#405746}
+table thead tr:first-child th[rowspan]{vertical-align:middle}
+.scroll thead{position:sticky;top:0;z-index:6}
+.scroll thead th{position:static;top:auto}
+.scroll table thead tr:first-child th:first-child{z-index:8}
+.scroll table thead tr:nth-child(2) th:first-child{z-index:8}
+table tbody td{vertical-align:middle}
+"""
+
+
 def _zone_chip(zone: str) -> str:
     return f'<span class="zonechip zone-{esc(zone)}">{esc(zone)}</span>'
 
@@ -660,10 +679,34 @@ IND_TAIL_HEADERS = (
 
 
 def ind_table_head(first: str) -> str:
-    """指标大表的 `<tr>` 表头。`first` 是首列表头（区/季度 或 季度）。"""
-    hs = [f"<th>{h}</th>" for _, h in IND_HEADERS]
-    hs += [f"<th>{h}</th>" for _, h in IND_TAIL_HEADERS]
-    return f"<tr><th>{first}</th>" + "".join(hs) + "</tr>"
+    """指标大表的两级表头：组名在上，均值/中位在下。
+
+    列数与 `_ind_row` 严格一致（1 + 10 + 6 = 17）：
+    季度/胜率/名义N/σ/95%CI/块长/子样本/标注跨两行；
+    收益率、胜时收益率、败时亏损率各 2 列；盈亏比 3 列。
+    """
+    top = (
+        f"<thead><tr><th rowspan='2' class='first-col'>{first}</th>"
+        "<th rowspan='2'>胜率</th>"
+        "<th colspan='2' class='grp'>收益率</th>"
+        "<th colspan='2' class='grp'>胜时收益率</th>"
+        "<th colspan='2' class='grp'>败时亏损率</th>"
+        "<th colspan='3' class='grp'>盈亏比</th>"
+        "<th rowspan='2'>名义N/有效N</th>"
+        "<th rowspan='2'>σ</th>"
+        "<th rowspan='2'>95%CI</th>"
+        "<th rowspan='2'>块长<br><span class='sub'>交易日</span></th>"
+        "<th rowspan='2'>子样本<br><span class='sub'>胜/败/零</span></th>"
+        "<th rowspan='2'>标注</th></tr>"
+    )
+    sub = (
+        "<tr><th>均值</th><th>中位</th>"
+        "<th>均值</th><th>中位</th>"
+        "<th>均值</th><th>中位</th>"
+        "<th>均值比</th><th>中位比</th>"
+        "<th>总和口径<br><span class='sub'>Σ盈/|Σ亏|</span></th></tr></thead>"
+    )
+    return top + sub
 
 
 #: bootstrap **可重抽块数**低于此值就不报 CI。HTML 与 CSV 共用这一个常量，
