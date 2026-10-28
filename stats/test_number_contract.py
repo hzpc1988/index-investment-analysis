@@ -51,3 +51,24 @@ def test_zone_sum_check_contract():
     assert all(abs(sum(x) - 100) <= na.TOL_PCT
                for x in ((32.15, 21.12, 29.53, 9.91, 7.29),
                          (39.31, 18.30, 25.82, 8.67, 7.90)))
+
+
+def test_display_manifest_scans_units_and_ambiguity():
+    import number_display as nd
+    html = """<html><body>
+    <table><thead><tr><th>指标</th><th>胜率</th><th>规模亿元</th></tr></thead>
+    <tbody><tr><td>PE</td><td>30%</td><td>7.76</td></tr></tbody></table>
+    <div>全市场 557 只；低估 32.15%。</div>
+    </body></html>"""
+    m = nd.manifest_html(html, "test")
+    assert m["count"] >= 2
+    assert m["ambiguous"] == 0
+    assert any(x["kind"] == "percent" for x in m["numbers"])
+
+
+def test_display_manifest_flags_bare_number_without_header():
+    import number_display as nd
+    html = """<table><tr><th>项目</th><th>数值</th></tr>
+    <tr><td>A</td><td>12.3</td></tr></table>"""
+    m = nd.manifest_html(html, "test")
+    assert m["ambiguous"] >= 1
