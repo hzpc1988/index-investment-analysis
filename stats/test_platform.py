@@ -840,7 +840,7 @@ def test_fund_enrich_parses_public_pages(monkeypatch):
     assert got["size"] == 0.27 and got["fee"] == 0.60
     assert got["tracking_error"] == 1.64 and got["date"] == "2026-10-22"
     funds = [{"code": "018646", "name": "某ETF发起式联接基金"}]
-    monkeypatch.setattr(fund_enrich, "fetch_fund", lambda code: got)
+    monkeypatch.setattr(fund_enrich, "fetch_fund", lambda code, **kw: got)
     fund_enrich.enrich(funds)
     assert funds[0]["type"] == "ETF联接"
 
