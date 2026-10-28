@@ -384,7 +384,55 @@ CSS += r"""
 """
 
 
-# v168：更紧凑的行间距 / 表格节奏（保持可读性）
+# v170：五区折叠 + 再收紧的行距
+CSS += r"""
+body{line-height:1.5}
+.wrap{padding:28px 28px 58px}
+section{margin:20px 0}
+.sec-head{margin-bottom:10px;padding-bottom:9px}
+h3{font-size:14px;margin:14px 0 6px;line-height:1.3}
+.sub{line-height:1.5}
+.banner{padding:9px 12px;font-size:11.5px;line-height:1.5}
+.table-card{padding:6px 6px 4px;margin:7px 0 12px}
+.table-top{padding:0 4px 6px}
+.scroll th,.scroll td{padding:4px 8px;line-height:1.32}
+.table-card table tbody td{padding:5px 9px;line-height:1.35}
+table thead tr:first-child th{padding:5px 8px}
+table thead tr:nth-child(2) th{padding:3px 6px}
+.winbar{height:3px;width:68px;margin:2px 0 1px}
+.win-sub{font-size:9px;line-height:1.1}
+.foot{margin-top:28px;padding-top:10px}
+.zone-fold{background:rgba(255,253,248,.72);border:1px solid #e4dccb;border-radius:11px;
+  margin:5px 0;overflow:hidden;transition:border-color .16s ease,box-shadow .16s ease}
+.zone-fold[open]{border-color:#cdd9c7;box-shadow:0 6px 18px rgba(55,70,45,.06)}
+.zone-fold>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;
+  padding:8px 11px;font-size:11.5px;color:#425548;outline:none}
+.zone-fold>summary::-webkit-details-marker{display:none}
+.zone-fold>summary::before{content:"▸";color:#7c907d;font-size:11px;transition:transform .15s}
+.zone-fold[open]>summary::before{content:"▾";color:#2f6b4b}
+.zone-fold>summary:hover{background:#f4f7ed}
+.zone-summary-main{display:inline-flex;align-items:center;gap:7px;min-width:118px}
+.zone-count{color:#7e8b7f;font-size:10px}
+.zone-meta{display:flex;align-items:center;gap:12px;color:#7a877b;font-size:10px}
+.zone-meta span{white-space:nowrap}
+.fold-tip{margin-left:auto;color:#6e8a73;font-size:10px;white-space:nowrap}
+.fold-tip::after{content:"展开明细"}
+.zone-fold[open] .fold-tip::after{content:"收起明细"}
+.zone-fold .scroll{max-height:460px;border:0;border-radius:0;box-shadow:none;
+  border-top:1px solid #eee7d9;padding:0 4px 4px;margin:0}
+.zone-fold table{font-size:11px}
+.zone-fold table thead tr:first-child th{background:#f1ede2}
+.zone-fold.z-low{border-left:3px solid #2f7d4f}
+.zone-fold.z-low2{border-left:3px solid #73b783}
+.zone-fold.z-mid{border-left:3px solid #aeb5aa}
+.zone-fold.z-high2{border-left:3px solid #d99a55}
+.zone-fold.z-high{border-left:3px solid #b9423d}
+.zone-fold.z-low>summary{background:linear-gradient(90deg,rgba(231,243,234,.55),transparent 50%)}
+.zone-fold.z-low2>summary{background:linear-gradient(90deg,rgba(243,248,240,.55),transparent 50%)}
+.zone-fold.z-mid>summary{background:linear-gradient(90deg,rgba(244,245,241,.55),transparent 50%)}
+.zone-fold.z-high2>summary{background:linear-gradient(90deg,rgba(251,245,232,.55),transparent 50%)}
+.zone-fold.z-high>summary{background:linear-gradient(90deg,rgba(251,238,236,.55),transparent 50%)}
+"""
 CSS += r"""
 body{line-height:1.55}
 .wrap{padding:30px 28px 64px}
@@ -1298,49 +1346,55 @@ def _render_zone_spans(d: ReportData) -> str:
 
 
 def render_matrix(d: ReportData) -> str:
-    """§六 段5：3 指标 × 5 区 × 12 期 × 均值/中位 = 360 格。**唯一一张大表，不拆不复制。**"""
+    """3.2/3.3/3.4：按五区折叠，每个区点开才显示 12 档持有期明细。"""
     if not d.matrix:
         return _missing("矩阵未生成（缺少估值序列或持有期数据）")
 
     blocks: list[str] = []
-    head = ind_table_head("区 / 季度")
+    head = ind_table_head("季度")
+    zones = ("低区", "次低区", "中区", "次高区", "高区")
 
     for _mi, m in enumerate(("PE", "PB", "PS"), start=2):
-        zoned: dict[str, list[str]] = {}
+        folds: list[str] = []
         any_row = False
-        # 每档的首行带上「该档样本来自几段行情」。读者翻到这张大表时未必还记得
-        # 上面那张时间分布表；而「高区只有 2 段」这件事，恰恰决定这一档
-        # 12 行数字该怎么读（全部来自同一次行情，不是 12 组独立证据）。
         spans_m = d.zone_spans.get(m) or {}
-        for zone in ("低区", "次低区", "中区", "次高区", "高区"):
+        for zone in zones:
             rows = []
-            sp = spans_m.get(zone)
-            ep = ""
-            if sp is not None and sp.n_days:
-                if sp.dominant is not None:
-                    # 这一档的收益数字讲的就是这一段，直接把区间点出来。
-                    # ⚠️ 不能说「只描述」——dominant 的判据是 share ≥ 0.95，
-                    #    意味着还有最多 5% 落在别处（沪深300 高区就有 2 段，
-                    #    另一段只有 2 天）。绝对化措辞会让读者以为其余日为 0。
-                    ep = (f"<div class='sub'>{sp.n_episodes} 段，"
-                          f"其中 <b>{sp.top_episode_share * 100:.0f}% 来自 "
-                          f"{sp.dominant[0]}~{sp.dominant[1]}</b></div>")
-                else:
-                    ep = (f"<div class='sub'>{sp.n_episodes} 段行情"
-                          f"　最大段 {sp.top_episode_share * 100:.0f}%</div>")
+            blocks_ = []
             for n in range(1, 13):
                 b = d.matrix.get((zone, n, m))
                 if b is None:
                     continue
                 any_row = True
-                rows.append(_ind_row(f"{zone} · {n}季{ep if n == 1 else ''}", b,
-                                      compact_n=True))
-            zoned[zone] = rows
+                blocks_.append(b)
+                rows.append(_ind_row(f"{n}季", b, compact_n=True))
+            if not rows:
+                continue
+            sp = spans_m.get(zone)
+            meta = []
+            if sp is not None and getattr(sp, "n_days", 0):
+                meta.append(f"{sp.n_episodes} 段行情")
+            ns = [b.n_nominal for b in blocks_ if b.n_nominal]
+            if ns:
+                meta.append(f"样本 {min(ns)}–{max(ns)} 天")
+            wr = [b.win_rate for b in blocks_ if b.win_rate is not None]
+            if wr:
+                meta.append(f"胜率 {min(wr) * 100:.0f}%–{max(wr) * 100:.0f}%")
+            meta_html = "".join(f"<span>{esc(x)}</span>" for x in meta)
+            zcls = {"低区": "z-low", "次低区": "z-low2", "中区": "z-mid",
+                    "次高区": "z-high2", "高区": "z-high"}[zone]
+            folds.append(
+                f'<details class="zone-fold {zcls}">'
+                f'<summary><span class="zone-summary-main">{_zone_chip(zone)}'
+                f'<span class="zone-count">{len(rows)} 档持有期</span></span>'
+                f'<span class="zone-meta">{meta_html}</span>'
+                f'<span class="fold-tip"></span></summary>'
+                f'<div class="scroll"><table>{head}{"".join(rows)}</table></div>'
+                f'</details>')
         if not any_row:
             blocks.append(f'<h3>3.{_mi} {m}-TTM 五分区 × 12 期</h3>' + _missing(
                 f"{m} 估值序列缺失或分位样本不足", "该指标矩阵不可用"))
             continue
-        body = "".join("".join(r) for r in zoned.values())
         blocks.append(
             f'<h3>3.{_mi} {m}-TTM 五分区 × 12 期</h3>'
             f'<div class="table-card">'
@@ -1348,10 +1402,9 @@ def render_matrix(d: ReportData) -> str:
             f'<div class="table-legend"><span><i class="lg-p"></i>正收益</span>'
             f'<span><i class="lg-n"></i>负收益</span>'
             f'<span><i class="lg-w"></i>胜率条</span></div></div>'
-            f'<div class="scroll"><table>{head}{body}</table></div></div>')
+            f'{"".join(folds)}</div>')
 
     blocks.append(_render_robust_table(d))
-
     return "".join(blocks) + _render_low_zone_alert(d)
 
 
