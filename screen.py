@@ -1036,23 +1036,23 @@ def _write_html(out_dir, rows, counts):
     thead tr:first-child th{border-bottom:1px solid var(--line)}
     tbody tr:hover{background:rgba(76,201,240,.045)}
     tbody tr:last-child td{border-bottom:0}
-    table.selected{table-layout:auto;min-width:1200px}
-    table.selected th:nth-child(1){width:72px}
-    table.selected th:nth-child(2),table.selected th:nth-child(3),table.selected th:nth-child(4){width:58px}
-    table.selected th:nth-child(5){width:44px}
+    table.selected{table-layout:auto;min-width:1160px}
+    table.selected th:nth-child(1){width:70px}
+    table.selected th:nth-child(2),table.selected th:nth-child(3),table.selected th:nth-child(4){width:52px}
+    table.selected th:nth-child(5){width:38px}
     table.selected th:nth-child(6),table.selected th:nth-child(7){width:350px}
     table.selected th:nth-child(8){width:215px}
-    table.selected th:nth-child(-n+5){padding:7px 4px;font-size:10px}
-    table.selected td:nth-child(-n+5){padding:5px 4px}
-    table.selected td:nth-child(1) .name{font-size:11.5px;white-space:normal;line-height:1.25}
-    table.selected td:nth-child(1) .code{font-size:9.5px}
+    table.selected th:nth-child(-n+5){padding:6px 3px;font-size:9.5px;line-height:1.2}
+    table.selected td:nth-child(-n+5){padding:4px 3px}
+    table.selected td:nth-child(1) .name{font-size:11px;white-space:normal;line-height:1.22}
+    table.selected td:nth-child(1) .code{font-size:9px}
     table.selected td:nth-child(2) .metric-pct,
     table.selected td:nth-child(3) .metric-pct,
-    table.selected td:nth-child(4) .metric-pct{font-size:11.5px;padding:0 4px}
+    table.selected td:nth-child(4) .metric-pct{font-size:10.5px;padding:0 3px}
     table.selected td:nth-child(2) .metric-val,
     table.selected td:nth-child(3) .metric-val,
     table.selected td:nth-child(4) .metric-val{font-size:9.5px}
-    table.selected td:nth-child(5) .tag{font-size:9px;padding:0 3px;margin:1px 1px 1px 0}
+    table.selected td:nth-child(5) .tag{font-size:8.5px;padding:0 2px;margin:1px 0}
     .name{font-size:13px;font-weight:650;color:#fff;white-space:nowrap}
     .code{color:var(--muted);font-size:11px;letter-spacing:.04em;margin-top:2px}
     .metric-pct{font-size:14px;font-weight:700;line-height:1.3;display:inline-block;
