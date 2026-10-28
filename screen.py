@@ -1295,6 +1295,11 @@ def _write_html(out_dir, rows, counts):
     )
     (out_dir / "report.html").write_text(h, encoding="utf-8")
     try:
+        import number_display
+        number_display.write_manifest(out_dir / "report.html", "功能二")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         (out_dir / "number_manifest.json").write_text(json.dumps({
             "feature": "功能二",
             "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
