@@ -965,7 +965,7 @@ def _write_html(out_dir, rows, counts):
             vshow = f"{float(val):.1f}×"
         except Exception:  # noqa: BLE001
             vshow = (val + "×") if val else ""
-        return (f"<td class='metric one' title='{esc(pct)} / {esc(val)}'>"
+        return (f"<td class='metric' title='{esc(pct)} / {esc(val)}'>"
                 f"<span class='metric-pct {cls}'>{esc(pshow)}</span>"
                 f"<span class='metric-val'>{esc(vshow)}</span></td>")
 
@@ -1061,9 +1061,9 @@ def _write_html(out_dir, rows, counts):
     table.selected td:nth-child(2) .metric-val,
     table.selected td:nth-child(3) .metric-val,
     table.selected td:nth-child(4) .metric-val{font-size:8.5px;margin:0}
-    table.selected td.metric.one{white-space:nowrap;padding:4px 2px}
-    table.selected td.metric.one .metric-pct{display:inline-block;vertical-align:middle}
-    table.selected td.metric.one .metric-val{display:inline-block;vertical-align:middle;margin-left:1px}
+    table.selected td.metric{white-space:nowrap;padding:4px 2px;text-align:left}
+    table.selected td.metric .metric-pct{display:block;line-height:1.35}
+    table.selected td.metric .metric-val{display:block;line-height:1.3;margin-top:1px}
     table.selected td.lowcell{font-size:8.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .lowtext{display:inline-block;max-width:38px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
       color:#86efac;background:rgba(74,222,128,.10);border:1px solid rgba(74,222,128,.30);
