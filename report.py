@@ -338,6 +338,21 @@ table tbody td{vertical-align:middle}
 """
 
 
+
+# v144：分组表头再强化
+CSS += r"""
+table thead tr:first-child th{border:1px solid #d6c9b2;padding:8px 10px}
+table thead tr:nth-child(2) th{border:1px solid #e2d8c6;padding:5px 7px}
+table thead tr:first-child th.grp{background:#e5dbc6;color:#314a3b;font-size:11px}
+table thead tr:first-child th[rowspan]{background:#e9e1d1}
+table thead tr:first-child th.first-col{background:#e2d8c5}
+table thead tr:nth-child(2) th{background:#f7f2e8}
+table thead tr:nth-child(2) th .sub{font-size:8.5px;line-height:1.2}
+table thead th:first-child{text-align:left}
+table thead tr:first-child th:not(:first-child){text-align:center}
+"""
+
+
 def _zone_chip(zone: str) -> str:
     return f'<span class="zonechip zone-{esc(zone)}">{esc(zone)}</span>'
 
@@ -1325,7 +1340,8 @@ def render_matrix(d: ReportData) -> str:
                 if b is None:
                     continue
                 any_row = True
-                rows.append(_ind_row(f"{zone} · {n}季{ep if n == 1 else ''}", b))
+                rows.append(_ind_row(f"{zone} · {n}季{ep if n == 1 else ''}", b,
+                                      compact_n=True))
             zoned[zone] = rows
         if not any_row:
             blocks.append(f'<h3>3.{_mi} {m}-TTM 五分区 × 12 期</h3>' + _missing(
