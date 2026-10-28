@@ -353,19 +353,24 @@ section.panel{margin:0 0 54px}
 .denom-head b{color:#29382d;font-weight:700}
 .chart-denom{min-height:112px}
 .tip{position:absolute;pointer-events:none;display:none;
-  background:rgba(18,31,23,.72);color:#f7faf4;
-  -webkit-backdrop-filter:blur(10px) saturate(1.35);
-  backdrop-filter:blur(10px) saturate(1.35);
-  border:1px solid rgba(255,255,255,.20);border-radius:12px;padding:10px 12px;font-size:11.5px;
-  line-height:1.7;min-width:196px;z-index:8;
-  box-shadow:0 16px 40px rgba(10,20,14,.22);opacity:.97;transition:opacity .12s ease}
-.tip b{font-weight:700;color:#fff}
-.tip .tip-date{font-size:11px;color:#d9e8dc;letter-spacing:.03em;margin-bottom:4px;
-  padding-bottom:5px;border-bottom:1px solid rgba(255,255,255,.14)}
-.tip .row{display:flex;justify-content:space-between;gap:18px}
-.tip .row span:first-child{color:#c9d8cc}
-.tip .row span:last-child{font-variant-numeric:tabular-nums;color:#fff}
-.tip i{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:5px}
+  background:linear-gradient(135deg,rgba(24,42,30,.72),rgba(12,25,17,.60));
+  color:#f7faf4;
+  -webkit-backdrop-filter:blur(13px) saturate(1.45);
+  backdrop-filter:blur(13px) saturate(1.45);
+  border:1px solid rgba(255,255,255,.26);border-radius:10px;padding:7px 9px;font-size:10.5px;
+  line-height:1.45;width:176px;z-index:8;
+  box-shadow:0 12px 30px rgba(8,18,12,.20),inset 0 1px 0 rgba(255,255,255,.14);
+  opacity:.98;transition:opacity .1s ease}
+.tip .tip-date{display:flex;align-items:baseline;justify-content:space-between;gap:8px;
+  font-size:9.5px;color:#d9e8dc;letter-spacing:.02em;margin-bottom:4px;
+  padding-bottom:4px;border-bottom:1px solid rgba(255,255,255,.16)}
+.tip .tip-date b{font-size:10.5px;color:#fff;font-weight:700}
+.tip .tip-grid{display:grid;grid-template-columns:1fr 1fr;gap:1px 7px}
+.tip .tip-item{display:flex;align-items:center;justify-content:space-between;gap:3px;min-width:0}
+.tip .tip-item span{display:inline-flex;align-items:center;gap:4px;color:#c9d8cc;white-space:nowrap}
+.tip .tip-item b{color:#fff;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tip i{display:inline-block;width:6px;height:6px;border-radius:2px;flex:0 0 auto}
+
 details{border-top:1px solid var(--line);margin-top:16px;padding-top:10px;color:var(--muted);font-size:11.5px}
 summary{cursor:pointer;color:#6c7568}
 .note{font-size:11.5px;color:var(--muted);line-height:1.8;margin:8px 0 0}
@@ -499,12 +504,12 @@ function drawArea(metric, years, hoverIndex){
     i=Math.max(0,Math.min(n-1,i));
     hover[metric]=i;
     const vals=d.bands.map(b=>b[i].toFixed(2)+"%");
-    tip.innerHTML="<div class='tip-date'>"+d.dates[i]+"</div><div class='row'><span>计入指数</span><span>"+d.denom[i]+"</span></div>"+
-      LABELS.map((l,j)=>`<div class='row'><span><i style='background:${COLORS[j]}'></i>${l}</span><span>${vals[j]}</span></div>`).join("");
+    tip.innerHTML="<div class='tip-date'><b>"+d.dates[i]+"</b><span>"+d.denom[i]+" 只</span></div>"+
+      "<div class='tip-grid'>"+LABELS.map((l,j)=>`<div class='tip-item'><span><i style='background:${COLORS[j]}'></i>${l}</span><b>${vals[j]}</b></div>`).join("")+"</div>";
     tip.style.display="block";
     const boxW=box.getBoundingClientRect().width;
-    tip.style.left=Math.min(Math.max(px+14,8),boxW-200)+"px";
-    tip.style.top="22px";
+    tip.style.left=Math.min(Math.max(px+12,8),boxW-184)+"px";
+    tip.style.top="20px";
     drawArea(metric,years,i);
   };
   cv.onmouseleave=()=>{tip.style.display="none";hover[metric]=null;drawArea(metric,years,null);};
