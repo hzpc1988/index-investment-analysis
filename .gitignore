@@ -29,3 +29,4 @@ reports_*/
 *.log
 .test_tmp/
 pytest-of-*/
+_snapshots/
