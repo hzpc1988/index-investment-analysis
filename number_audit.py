@@ -131,6 +131,13 @@ def audit_display(folder: pathlib.Path, feature: str, a: Audit) -> None:
               f"count={m.get('count', 0)}")
         a.add(feature, "逐单元格清单非空", int(m.get("cell_count", 0)) > 0,
               f"cell_count={m.get('cell_count', 0)}")
+        cp = folder / "birth_certificates.json"
+        if cp.exists():
+            cert = json.loads(cp.read_text(encoding="utf-8"))
+            a.add(feature, "出生证数量=显示数字", int(cert.get("count", 0)) == int(m.get("count", 0)),
+                  f"certs={cert.get('count')} numbers={m.get('count')}")
+        else:
+            a.add(feature, "出生证存在", False, "birth_certificates.json")
     except Exception as e:  # noqa: BLE001
         a.add(feature, "显示数字 manifest 可读", False, f"{type(e).__name__}: {e}")
 
@@ -228,7 +235,7 @@ def audit_f1(folder: pathlib.Path, a: Audit) -> None:
               "XIRR vs BH 口径说明")
 
 
-def audit_f2(folder: pathlib.Path, a: Audit) -> None:
+def audit_f2(folder: pathlib.Path, a: Audit, f1_folder: pathlib.Path | None = None) -> None:
     if not folder.exists():
         a.add("功能二", "报告目录存在", False, str(folder))
         return
@@ -314,20 +321,23 @@ def audit_f2(folder: pathlib.Path, a: Audit) -> None:
     a.add("功能二", "条件3/4季度算术", not bad_cond,
           f"检查 {checked} 个季度；" + ("全部通过" if not bad_cond else "；".join(bad_cond[:3])))
 
-    # 交叉：930721 当前估值与功能一原始缓存
-    cache = pathlib.Path("cache/fundamental/cn/930721.json")
-    if cache.exists():
-        data = json.loads(cache.read_text(encoding="utf-8")).get("data") or []
-        last = data[-1] if data else {}
-        f2 = next((r for r in rows if r.get("code") == "930721"), None)
-        cv = (f2 or {}).get("current_values") or {}
-        pairs = (("PE", last.get("pe_ttm.mcw"), cv.get("PE")),
-                 ("PB", last.get("pb.mcw"), cv.get("PB")),
-                 ("PS", last.get("ps_ttm.mcw"), cv.get("PS")))
-        bad = [f"{k}:{v1}≠{v2}" for k, v1, v2 in pairs
-               if v1 is not None and v2 is not None and abs(float(v1) - float(v2)) > 1e-6]
-        a.add("跨功能", "930721 当前 PE/PB/PS 一致", not bad,
-              "缓存=功能二 results.json" if not bad else "；".join(bad))
+    # 交叉：930721 当前估值与功能一报告的 number_manifest（同一快照），
+    # 不能拿“今天的实时缓存”去比“昨天生成的报告”，否则只是数据日期漂移。
+    f2 = next((r for r in rows if r.get("code") == "930721"), None)
+    cv = (f2 or {}).get("current_values") or {}
+    f1m = (f1_folder / "number_manifest.json") if f1_folder else None
+    if f1m and f1m.exists():
+        try:
+            latest = json.loads(f1m.read_text(encoding="utf-8")).get("latest") or {}
+            pairs = (("PE", latest.get("PE"), cv.get("PE")),
+                     ("PB", latest.get("PB"), cv.get("PB")),
+                     ("PS", latest.get("PS"), cv.get("PS")))
+            bad = [f"{k}:{v1}≠{v2}" for k, v1, v2 in pairs
+                   if v1 is not None and v2 is not None and abs(float(v1) - float(v2)) > 1e-6]
+            a.add("跨功能", "930721 当前 PE/PB/PS 一致", not bad,
+                  "功能一 manifest=功能二 results.json" if not bad else "；".join(bad))
+        except Exception as e:  # noqa: BLE001
+            a.add("跨功能", "930721 当前估值一致", False, f"{type(e).__name__}: {e}")
 
 
 def audit_f3(folder: pathlib.Path, a: Audit) -> None:
@@ -547,7 +557,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     a = Audit()
     audit_f1(pathlib.Path(args.f1), a)
-    audit_f2(pathlib.Path(args.f2), a)
+    audit_f2(pathlib.Path(args.f2), a, pathlib.Path(args.f1))
     audit_f3(pathlib.Path(args.f3), a)
     audit_f3_history(pathlib.Path(args.f3), a)
     audit_display(pathlib.Path(args.f1), "功能一", a)
