@@ -400,11 +400,12 @@ function fit(cv,h){
 }
 function axes(ctx,x0,y0,pw,ph,dates,opts){
   ctx.save();
-  const rows=4;
-  for(let i=0;i<=rows;i++){
-    const v=100*i/rows, y=y0+ph-ph*i/rows;
+  // 五分区边界刻度：0/20/35/50/65/80/100，而不是等距 0/25/50/75/100。
+  const yTicks=[0,20,35,50,65,80,100];
+  for(let i=0;i<yTicks.length;i++){
+    const v=yTicks[i], y=y0+ph-ph*v/100;
     ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x0+pw,y);
-    ctx.strokeStyle=i===0?"#d8d2c2":"#eee9dc";ctx.lineWidth=i===0?1:1;ctx.stroke();
+    ctx.strokeStyle=(v===0||v===100)?"#d8d2c2":"#eee9dc";ctx.lineWidth=1;ctx.stroke();
     ctx.fillStyle="#88917f";ctx.font="10px -apple-system,Microsoft YaHei,sans-serif";
     ctx.textAlign="right";ctx.textBaseline="middle";
     ctx.fillText(v+"%",x0-9,y);
