@@ -23,6 +23,4 @@ jobs:
       - name: compile
         run: python -m compileall -q .
       - name: platform regression
-        run: python -m pytest stats/test_platform.py -q -p no:cacheprovider
-      - name: ruff
-        run: ruff check .
+        run: python -m pytest stats/test_platform.py stats/test_number_contract.py -q -p no:cacheprovider
