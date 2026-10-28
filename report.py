@@ -353,6 +353,34 @@ table thead tr:first-child th:not(:first-child){text-align:center}
 """
 
 
+# v165：功能一指标表视觉增强
+CSS += r"""
+.table-card{background:linear-gradient(180deg,#fffdf8,#fbf8ef);
+  border:1px solid #e3dccc;border-radius:16px;padding:10px 10px 8px;margin:12px 0 18px;
+  box-shadow:0 10px 28px rgba(60,50,25,.05)}
+.table-top{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:2px 6px 9px;border-bottom:1px solid #ece5d6;margin-bottom:2px}
+.table-title{font-size:11px;font-weight:700;color:#405746;letter-spacing:.08em}
+.table-legend{display:flex;align-items:center;gap:12px;color:#7d8a7e;font-size:10px;white-space:nowrap}
+.table-legend span{display:inline-flex;align-items:center;gap:4px}
+.table-legend i{display:inline-block;width:14px;height:3px;border-radius:2px}
+.table-legend .lg-p{background:#2f6b4b}.table-legend .lg-n{background:#a14b3f}
+.table-legend .lg-w{background:linear-gradient(90deg,#2f6b4b 55%,#d9cfbc 55%)}
+.table-card .scroll{border:0;box-shadow:none;border-radius:10px;max-height:680px}
+.table-card .scroll table{background:transparent}
+.table-card table tbody td{padding:9px 12px}
+.table-card table tbody tr:nth-child(even) td{background:rgba(252,250,245,.9)}
+.table-card table tbody tr:hover td{background:#f1f7ec}
+.winbar{height:4px;width:76px;background:#e7e0d2;border-radius:3px;overflow:hidden;
+  margin:5px 0 3px auto;box-shadow:inset 0 1px 1px rgba(0,0,0,.04)}
+.winbar>i{display:block;height:100%;border-radius:3px;
+  background:linear-gradient(90deg,#4f8a64,#2f6b4b)}
+.win-sub{color:#7a877b;font-size:9.5px;letter-spacing:.01em}
+.ret-pos{color:#2f6b4b;font-weight:600}
+.ret-neg{color:#a14b3f;font-weight:600}
+"""
+
+
 def _zone_chip(zone: str) -> str:
     return f'<span class="zonechip zone-{esc(zone)}">{esc(zone)}</span>'
 
@@ -760,30 +788,30 @@ def _ind_row(label: str, b: IndicatorBlock, *, compact_n: bool = False) -> str:
         ratio(b.plr_sum),
     ]
     # 里程碑：主表只保留决策需要的指标。
-    # 名义N 已在胜率格下方（胜/败/零）体现；有效N/独立次数解释成本高，
-    # 不再单列，只在“标注”里提示“约几次独立机会”。
+    # 独立窗口数不再展示：用户明确说“费解，不要”。
+    # 它仍用于审计与降级判断，只是不进主表。
     from stats.stats_hold import VERY_FEW_INDEPENDENT_N
     _independent = min(b.n_effective, b.n_windows) if b.n_windows else b.n_effective
-    # 不写“约 N 次独立机会”：这个数不是“买了几次”，而是把历史上重叠的
-    # 买入样本按持有期切成互不重叠的窗口。窗口数可直接数出来，去掉“约”。
-    if b.n_windows:
-        ind_note = f"不重叠持有窗口 {b.n_windows} 段"
-    elif b.n_blocks:
-        ind_note = f"最多约 {b.n_blocks} 段不重叠窗口"
-    else:
-        ind_note = ""
     if _independent < VERY_FEW_INDEPENDENT_N:
-        flag = f"<span class='degraded'>⚠️ {ind_note}；样本过少，仅作描述</span>"
+        flag = "<span class='degraded'>⚠️ 样本过少，仅作描述</span>"
     elif b.degraded:
-        flag = f"<span class='degraded'>⚠️ {ind_note}；参考方向，不足以定论</span>"
-    elif ind_note:
-        flag = f"<span class='sub'>{ind_note}</span>"
+        flag = "<span class='degraded'>⚠️ 参考方向，不足以定论</span>"
     else:
         flag = ""
-    # 子样本放在胜率下方：读者看到 54.5% 时，同一格就能看到分母 16/15/0，
-    # 不需要横向再找一列；也避免“胜率+败率≠100%”看起来像算错。
+    # 收益列加正负色，扫读时先看到方向。
+    for _i in range(1, 7):
+        _c = str(cells[_i])
+        if _c.startswith("+"):
+            cells[_i] = f"<span class='ret-pos'>{_c}</span>"
+        elif _c.startswith("-"):
+            cells[_i] = f"<span class='ret-neg'>{_c}</span>"
+    # 子样本 + 胜率横条：读者看到 54.5% 时，同一格就能看到分母和视觉比例。
     sub_n = f"胜{b.n_win}/败{b.n_loss}/零{b.n_zero}"
-    cells[0] = f"{cells[0]}<br><span class='sub'>{sub_n}</span>"
+    _bar = ""
+    if b.win_rate is not None:
+        _bar = (f"<div class='winbar' title='胜率 {b.win_rate * 100:.1f}%'>"
+                f"<i style='width:{max(0, min(100, b.win_rate * 100)):.1f}%'></i></div>")
+    cells[0] = f"{cells[0]}{_bar}<div class='win-sub'>{sub_n}</div>"
     tds = "".join(f"<td>{c}</td>" for c in cells)
     return f"<tr><td>{label}</td>{tds}<td>{flag}</td></tr>"
 
@@ -1289,7 +1317,12 @@ def render_matrix(d: ReportData) -> str:
         body = "".join("".join(r) for r in zoned.values())
         blocks.append(
             f'<h3>3.{_mi} {m}-TTM 五分区 × 12 期</h3>'
-            f'<div class="scroll"><table>{head}{body}</table></div>')
+            f'<div class="table-card">'
+            f'<div class="table-top"><div class="table-title">{m} 分区矩阵</div>'
+            f'<div class="table-legend"><span><i class="lg-p"></i>正收益</span>'
+            f'<span><i class="lg-n"></i>负收益</span>'
+            f'<span><i class="lg-w"></i>胜率条</span></div></div>'
+            f'<div class="scroll"><table>{head}{body}</table></div></div>')
 
     blocks.append(_render_robust_table(d))
 
@@ -1350,14 +1383,18 @@ def render_buy_window(d: ReportData) -> str:
             f'{_range_div}'
             f'<div class="sub" style="margin-bottom:8px">'
             f'落窗交易日 <b>{hits}</b> 个；去重叠后的有效样本见下表。</div>'
-            f'<div class="scroll"><table>{head}{rows}</table></div>')
+            f'<div class="table-card">'
+            f'<div class="table-top"><div class="table-title">持有期统计</div>'
+            f'<div class="table-legend"><span><i class="lg-p"></i>正收益</span>'
+            f'<span><i class="lg-n"></i>负收益</span>'
+            f'<span><i class="lg-w"></i>胜率条</span></div></div>'
+            f'<div class="scroll"><table>{head}{rows}</table></div></div>')
 
     note = ('<div class="sub" style="margin-top:12px">'
             '收益率为持有期累计值（非年化）；盈亏比取总和口径（Σ盈利/|Σ亏损|）。'
             '买入区间是<b>分位 ±1 个百分点</b>（20% → [19%, 21%]），不是估值 ±1%。'
             '样本不足时在「标注」列标出，不做分箱或邻域扩展。'
-            '95%CI 列显示「—」表示可重抽块数不足（悬停可看块数）；'
-            '块长/交易日已从主表移出，避免与技术参数混淆，需要时看 CSV。</div>')
+            '胜率下方的横条只表示胜率比例，不表示样本量；σ、95%CI、N 等诊断值在 CSV。</div>')
     return "".join(parts) + note
 
 
