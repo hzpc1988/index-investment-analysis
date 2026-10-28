@@ -707,7 +707,7 @@ def ind_table_head(first: str) -> str:
         "<th colspan='2' class='grp'>胜时收益率</th>"
         "<th colspan='2' class='grp'>败时亏损率</th>"
         "<th colspan='3' class='grp'>盈亏比</th>"
-        "<th rowspan='2'>名义N/有效N</th>"
+        "<th rowspan='2'>名义N/有效N<br><span class='sub'>天数 / 约独立次数</span></th>"
         "<th rowspan='2'>σ</th>"
         "<th rowspan='2'>95%CI</th>"
         "<th rowspan='2'>块长<br><span class='sub'>交易日</span></th>"
