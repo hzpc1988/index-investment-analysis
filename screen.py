@@ -948,7 +948,7 @@ def _write_html(out_dir, rows, counts):
     def _pct_cell(txt):
         raw = str(txt or "").strip()
         if not raw or raw == "—":
-            return "<td class='metric'><div class='metric-pct na'>—</div><div class='metric-val'>—</div></td>"
+            return "<td class='metric one' title='—'><span class='na'>—</span></td>"
         parts = [x.strip() for x in raw.split(" / ", 1)]
         pct = parts[0]
         val = parts[1] if len(parts) > 1 else ""
@@ -957,8 +957,17 @@ def _write_html(out_dir, rows, counts):
         except ValueError:
             num = 999
         cls = "z-low" if num <= 20 else "z-low2" if num <= 35 else "z-mid" if num <= 65 else "z-high2" if num <= 80 else "z-high"
-        return (f"<td class='metric'><div class='metric-pct {cls}'>{esc(pct)}</div>"
-                f"<div class='metric-val'>{esc(val)}×</div></td>")
+        try:
+            pshow = f"{num:.1f}%"
+        except Exception:  # noqa: BLE001
+            pshow = pct
+        try:
+            vshow = f"{float(val):.1f}×"
+        except Exception:  # noqa: BLE001
+            vshow = (val + "×") if val else ""
+        return (f"<td class='metric one' title='{esc(pct)} / {esc(val)}'>"
+                f"<span class='metric-pct {cls}'>{esc(pshow)}</span>"
+                f"<span class='metric-val'>{esc(vshow)}</span></td>")
 
     def _name_cell(txt):
         raw = str(txt or "").strip()
@@ -987,15 +996,15 @@ def _write_html(out_dir, rows, counts):
 
     selected_html = ""
     for x, r in zip(sel, sel_rows):
-        low = "".join(f"<span class='tag low'>{esc(m)}</span>"
-                      for m in str(x.get("低区指标", "")).split("、") if m)
+        low_txt = " / ".join(m for m in str(x.get("低区指标", "")).split("、") if m)
+        low = f"<span class='lowtext' title='{esc(low_txt)}'>{esc(low_txt)}</span>"
         selected_html += (
             "<tr>"
             + _name_cell(x.get("名称/代码"))
             + _pct_cell(x.get("当前PE分位/估值"))
             + _pct_cell(x.get("当前PB分位/估值"))
             + _pct_cell(x.get("当前PS分位/估值"))
-            + f"<td class='tags'>{low or '—'}</td>"
+            + f"<td class='lowcell'>{low or '—'}</td>"
             + f"<td class='cond'>{_condition_html(r.c4, r.c4_metrics)}</td>"
             + f"<td class='cond'>{_condition_html(r.c5, ['PE', 'PB', 'PS'])}</td>"
             + _etf_size_cell(x.get("ETF代码/简称"), x.get("ETF规模(亿元)"))
@@ -1036,10 +1045,10 @@ def _write_html(out_dir, rows, counts):
     thead tr:first-child th{border-bottom:1px solid var(--line)}
     tbody tr:hover{background:rgba(76,201,240,.045)}
     tbody tr:last-child td{border-bottom:0}
-    table.selected{table-layout:auto;min-width:1160px}
+    table.selected{table-layout:fixed;width:100%;min-width:1173px}
     table.selected th:nth-child(1){width:70px}
-    table.selected th:nth-child(2),table.selected th:nth-child(3),table.selected th:nth-child(4){width:52px}
-    table.selected th:nth-child(5){width:38px}
+    table.selected th:nth-child(2),table.selected th:nth-child(3),table.selected th:nth-child(4){width:48px}
+    table.selected th:nth-child(5){width:44px}
     table.selected th:nth-child(6),table.selected th:nth-child(7){width:350px}
     table.selected th:nth-child(8){width:215px}
     table.selected th:nth-child(-n+5){padding:6px 3px;font-size:9.5px;line-height:1.2}
@@ -1048,11 +1057,17 @@ def _write_html(out_dir, rows, counts):
     table.selected td:nth-child(1) .code{font-size:9px}
     table.selected td:nth-child(2) .metric-pct,
     table.selected td:nth-child(3) .metric-pct,
-    table.selected td:nth-child(4) .metric-pct{font-size:10.5px;padding:0 3px}
+    table.selected td:nth-child(4) .metric-pct{font-size:8.8px;padding:0 1px}
     table.selected td:nth-child(2) .metric-val,
     table.selected td:nth-child(3) .metric-val,
-    table.selected td:nth-child(4) .metric-val{font-size:9.5px}
-    table.selected td:nth-child(5) .tag{font-size:8.5px;padding:0 2px;margin:1px 0}
+    table.selected td:nth-child(4) .metric-val{font-size:8px;margin:0}
+    table.selected td.metric.one{white-space:nowrap;padding:4px 2px}
+    table.selected td.metric.one .metric-pct{display:inline-block;vertical-align:middle}
+    table.selected td.metric.one .metric-val{display:inline-block;vertical-align:middle;margin-left:1px}
+    table.selected td.lowcell{font-size:8.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .lowtext{display:inline-block;max-width:42px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+      color:#86efac;background:rgba(74,222,128,.10);border:1px solid rgba(74,222,128,.30);
+      border-radius:4px;padding:0 3px;font-size:8.5px}
     .name{font-size:13px;font-weight:650;color:#fff;white-space:nowrap}
     .code{color:var(--muted);font-size:11px;letter-spacing:.04em;margin-top:2px}
     .metric-pct{font-size:14px;font-weight:700;line-height:1.3;display:inline-block;
