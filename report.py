@@ -1921,6 +1921,11 @@ def build_html(d: ReportData) -> str:
 def write(path: Path, d: ReportData) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(build_html(d), encoding="utf-8")
+    try:
+        import number_display
+        number_display.write_manifest(path, "功能一")
+    except Exception:  # noqa: BLE001
+        pass
     return path
 
 
