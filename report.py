@@ -672,7 +672,7 @@ IND_HEADERS = (
     ("败时亏损率(中位)", "败时亏损率<br><span class='sub'>中位</span>"),
     ("盈亏比(均值)", "盈亏比<br><span class='sub'>均值比</span>"),
     ("盈亏比(中位)", "盈亏比<br><span class='sub'>中位比</span>"),
-    ("盈亏比(总和)", "盈亏比<br><span class='sub'>总和口径 Σ盈/|Σ亏|</span>"),
+    ("盈亏比(总和)", "盈亏比<br><span class='sub'>Σ盈/|Σ亏|</span>"),
 )
 
 #: 指标列之后那些「不算指标」的列。**必须只在一处定义**。
@@ -684,9 +684,6 @@ IND_HEADERS = (
 #: 多出来的那一列会顶掉「标注」。读者看到两列同名、最后一列错位。
 #: 现在只由 `ind_table_head()` 生成，两处共用。
 IND_TAIL_HEADERS = (
-    ("名义N/有效N", "名义N/有效N<br><span class='sub'>天数 / 约独立次数</span>"),
-    ("σ", "σ"),
-    ("95%CI", "95%CI"),
     ("标注", "标注"),
 )
 
@@ -694,9 +691,10 @@ IND_TAIL_HEADERS = (
 def ind_table_head(first: str) -> str:
     """指标大表的两级表头：组名在上，均值/中位在下。
 
-    列数与 `_ind_row` 严格一致（1 + 10 + 4 = 15）：
-    季度/胜率/名义N/σ/95%CI/标注跨两行；
-    子样本“胜/败/零”放在胜率格下方，不再单独占列。
+    列数与 `_ind_row` 严格一致（1 + 10 + 1 = 12）：
+    季度/胜率/标注跨两行；
+    子样本“胜/败/零”放在胜率格下方；
+    独立机会写在标注里，不再单列 N/有效N、σ、95%CI。
     """
     top = (
         f"<thead><tr><th rowspan='2' class='first-col'>{first}</th>"
@@ -705,9 +703,6 @@ def ind_table_head(first: str) -> str:
         "<th colspan='2' class='grp'>胜时收益率</th>"
         "<th colspan='2' class='grp'>败时亏损率</th>"
         "<th colspan='3' class='grp'>盈亏比</th>"
-        "<th rowspan='2'>名义N/有效N<br><span class='sub'>天数 / 约独立次数</span></th>"
-        "<th rowspan='2'>σ</th>"
-        "<th rowspan='2'>95%CI</th>"
         "<th rowspan='2'>标注</th></tr>"
     )
     sub = (
@@ -715,7 +710,7 @@ def ind_table_head(first: str) -> str:
         "<th>均值</th><th>中位</th>"
         "<th>均值</th><th>中位</th>"
         "<th>均值比</th><th>中位比</th>"
-        "<th>总和口径<br><span class='sub'>Σ盈/|Σ亏|</span></th></tr></thead>"
+        "<th>Σ盈/|Σ亏|</th></tr></thead>"
     )
     return top + sub
 
@@ -764,79 +759,27 @@ def _ind_row(label: str, b: IndicatorBlock, *, compact_n: bool = False) -> str:
         ratio(b.plr_mean), ratio(b.plr_median),
         ratio(b.plr_sum),
     ]
-    # N / 有效N 同字号并排（§3.10 / Q14）
-    #
-    # ⚠️ v44：有效 N 的口径从「n/H 块数」改为「覆盖年数」（§3.10 原文「不重叠的年份数」）。
-    #    两者在连续主表里数值贴近，但在**稀疏子集**（买入区间）上差一个量级：
-    #    98 个落窗交易日只切得出 2 个满块，却横跨 21 年。
-    #    只报一个数会让人以为「样本几乎耗尽」，所以并列披露。
-    ncell = f"{b.n_nominal} / {b.n_effective}"
-    if compact_n:
-        _win = b.n_windows or b.n_blocks
-        ncell = f"{b.n_nominal} / {b.n_effective}"
-        if _win:
-            ncell += f"<br><span class='sub'>约 {_win} 次</span>"
-    elif b.n_blocks and b.n_nominal and b.n_blocks * 3 < b.n_effective:
-        # 块数口径显著低于年数口径 → 该格样本是稀疏的（如买入区间子集）。
-        # ⚠️ 措辞用「个持有期」不是「年」：1 季格的 78 是 78 个季度、约 19 年，
-        #    写成「跨 78 年」会被读成数据有 78 年历史（实际只有 21 年）。
-        ncell = (f"{b.n_nominal} / {b.n_effective}"
-                 f"<br><span class='sub'>（{b.n_nominal} 天分布在 {b.n_years} 个年份，"
-                 f"覆盖 {b.n_effective} 个不重叠持有期；连续满块仅 {b.n_blocks} 段）</span>")
-    # v79：有效 N 的跨度口径会被「空窗期」抬高（见 03-fin P0）。同时披露
-    # **实际被样本占用的不重叠持有窗口数**——那才是「历史上出现过几次」的量级。
-    if (not compact_n) and b.n_windows and b.n_windows != b.n_effective:
-        ncell += (f"<br><span class='sub'>实际占用的不重叠持有窗口 "
-                  f"{b.n_windows} 个（v79 新增；跨度口径 ≠ 独立事件数）</span>")
-    if (not compact_n) and getattr(b, "n_effective_exceeds_n", False):
-        # v56：跨度口径会给出大于名义 N 的值（稀疏样本），此时**不封顶、只标注**。
-        # 封顶（min(N,n)）会把 20 压成 10 让数字"看起来合理"，但代价是：
-        # ① 掩盖了样本稀疏这个事实；② 封顶后的数会去卡 MIN_N_FOR_CI 门槛，
-        # 让伪精确 CI 蒙过去（编程复核实测：N=300 的格被封顶成 300 → CI 被披露）。
-        ncell += (f"<br><span class='sub'>⚠️ 跨度口径 {b.n_effective} &gt; 名义 "
-                  f"{b.n_nominal}，说明样本稀疏：这两个数都不等于「独立事件数」，"
-                  f"看上面的行情段数</span>")
-    sig = ("—" if b.sigma is None else f"{b.sigma * 100:.2f}%")
-    ci = (f"[{b.ci_low * 100:+.2f}%, {b.ci_high * 100:+.2f}%]"
-          if b.ci_low is not None and b.ci_high is not None else "—")
-    # 降级分两档（论证过程记录 R3）：单一阈值 <30 对长持有期没区分力，
-    # 1 季（有效N≈19）与 12 季（有效N≈2）打同一个标等于没分级。
-    # 注意：MIN_INDEPENDENT_N=30 本身没动，那是方案给的数；这里只是**披露更细**。
+    # 里程碑：主表只保留决策需要的指标。
+    # 名义N 已在胜率格下方（胜/败/零）体现；有效N/独立次数解释成本高，
+    # 不再单列，只在“标注”里提示“约几次独立机会”。
     from stats.stats_hold import VERY_FEW_INDEPENDENT_N
-    # v79：降级判据取「跨度口径」与「实际独立窗口数」的较小者：
-    # 只看跨度会把稀疏格放行（03-fin 实测 32/60 格有效 N 高于实际窗口数）。
     _independent = min(b.n_effective, b.n_windows) if b.n_windows else b.n_effective
+    _win = b.n_windows or b.n_blocks
+    ind_note = f"约 {_win} 次独立机会" if _win else ""
     if _independent < VERY_FEW_INDEPENDENT_N:
-        flag = "<span class='degraded'>⚠️ 样本过少，仅作描述</span>"
+        flag = f"<span class='degraded'>⚠️ {ind_note}；样本过少，仅作描述</span>"
     elif b.degraded:
-        flag = "<span class='degraded'>⚠️ 参考方向，不足以定论</span>"
+        flag = f"<span class='degraded'>⚠️ {ind_note}；参考方向，不足以定论</span>"
+    elif ind_note:
+        flag = f"<span class='sub'>{ind_note}</span>"
     else:
         flag = ""
-    # CI 空 ≠ 区间窄（P2-1）。空的原因是可重抽的块不足 2 个，
-    # 若与「降级」共用同一个 ⚠️，读者会读成「区间很窄所以不显示」。
-    #
-    # 更严重的一条（统计审计复核意见 B/E）：有效 N 很小时，CI 与点估计**并排**
-    # 会让读者把区间当成可信区间。真实数据高区 1 季 有效N=2、CI 不可估，
-    # 旁边却是主字号的「+20.80%」——警示语会被当成脚注，数字本身被记住。
-    # so 有效 N 过少时，**点估计与 CI 一起降级为灰色小字**，不留一个像样的数字。
-    #
-    # ⚠️ v56 判据改看**块数**而非有效N：bootstrap 的抽样单元是块，
-    #    卡有效N 会放过 99 个「块数<10 却报 CI」的格子（统计复核实测）。
-    if b.n_blocks < MIN_BLOCKS_FOR_CI:
-        cells = [f"<span class='lowN'>{c}</span>" for c in cells]
-        ci_note = (f"<span class='degraded' title='可重抽块 {b.n_blocks} &lt; "
-                   f"{MIN_BLOCKS_FOR_CI}'>—</span>")
-    elif b.ci_low is None and b.n_nominal > 0:
-        ci_note = "<span class='sub'>—</span>"
-    else:
-        ci_note = ci if b.ci_low is not None and b.ci_high is not None else "—"
     # 子样本放在胜率下方：读者看到 54.5% 时，同一格就能看到分母 16/15/0，
     # 不需要横向再找一列；也避免“胜率+败率≠100%”看起来像算错。
     sub_n = f"胜{b.n_win}/败{b.n_loss}/零{b.n_zero}"
     cells[0] = f"{cells[0]}<br><span class='sub'>{sub_n}</span>"
     tds = "".join(f"<td>{c}</td>" for c in cells)
-    return (f"<tr><td>{label}</td>{tds}<td>{ncell}</td><td>{sig}</td>"
-            f"<td>{ci_note}</td><td>{flag}</td></tr>")
+    return f"<tr><td>{label}</td>{tds}<td>{flag}</td></tr>"
 
 
 def _render_episode_summary(d: ReportData) -> str:
