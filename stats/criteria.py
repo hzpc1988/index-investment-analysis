@@ -131,10 +131,10 @@ def _clips(dates: Sequence[dt.date], all_dates: Sequence[dt.date]) -> int:
 
 
 def _trade_return(t: stats_hold.Trade) -> float:
-    """持有期收益：有全收益用全收益（含分红），没有 r_cp 时退回价格收益。
+    """持有期收益：条件判定统一用指数点位收益（与功能一一致）。
 
-    §4 的统计与功能一“用户 5 指标”不同：功能二明确要求“收益含分红”，
-    港美股无 r_cp 时才用价格收益；不能用价格收益静默替代全收益。
+    分红/全收益只作为展示字段（QuarterStat.avg_total_ret），不进入 EV 判定；
+    港美股无 r_cp 时也不会用价格收益静默替代全收益。
     """
     # 条件判定统一用指数点位收益（价格收益），与功能一统计口径一致。
     # 分红/全收益只作为展示字段（QuarterStat.avg_total_ret），不进判定。
