@@ -682,7 +682,7 @@ FLAG_TEXT = {
     "sample_thin": "样本偏少",
     "pl_inf": "盈亏比含无亏损期，已封顶",
     "pl_thin_display": "亏损样本少，盈亏比不稳定",
-    "ev_unestimable": "净期望不可算",
+    "ev_unestimable": "历史旧标记：EV不可算（v173 起不再产生）",
     "sample_empty": "无样本",
     "no_forward": "未来数据不足",
 }
