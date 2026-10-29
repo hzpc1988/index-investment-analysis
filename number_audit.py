@@ -312,6 +312,21 @@ def audit_f2(folder: pathlib.Path, a: Audit, f1_folder: pathlib.Path | None = No
                             base = "ev_mean" if k == "ev_mean_net" else "ev_med"
                             if q.get(base) is not None and abs(q[k] - (q[base] - q["cost"])) > 1e-9:
                                 bad_cond.append(f"{row.get('code')}/{blk_name}/{metric}/Q{qn} {k}")
+                    # 独立重算 EV：全胜/全亏时空集均值按 0 处理；EV = 全样本均值
+                    if n and q.get("ev_mean") is not None:
+                        wn, ln, zn = q.get("win_n", 0), q.get("loss_n", 0), q.get("zero_n", 0)
+                        wm = q.get("win_mean") if wn else 0.0
+                        lm = q.get("loss_mean") if ln else 0.0
+                        expected = ((wn * (wm or 0.0) + ln * (lm or 0.0) + zn * 0.0) / n)
+                        if abs(q["ev_mean"] - expected) > 1e-9:
+                            bad_cond.append(f"{row.get('code')}/{blk_name}/{metric}/Q{qn} ev_mean")
+                    if n and q.get("ev_med") is not None:
+                        wn, ln = q.get("win_n", 0), q.get("loss_n", 0)
+                        wmed = q.get("win_median") if wn else 0.0
+                        lmed = q.get("loss_median") if ln else 0.0
+                        expected_med = (wn * (wmed or 0.0) + ln * (lmed or 0.0)) / n
+                        if abs(q["ev_med"] - expected_med) > 1e-9:
+                            bad_cond.append(f"{row.get('code')}/{blk_name}/{metric}/Q{qn} ev_med")
                     if q.get("plr") is not None and q.get("win_mean") is not None and q.get("loss_mean"):
                         if abs(q["plr"] - abs(q["win_mean"] / q["loss_mean"])) > 1e-9:
                             bad_cond.append(f"{row.get('code')}/{blk_name}/{metric}/Q{qn} plr")
