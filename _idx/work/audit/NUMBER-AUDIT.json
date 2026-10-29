@@ -1,0 +1,404 @@
+[
+  {
+    "feature": "功能一",
+    "check": "报告文件存在",
+    "status": "PASS",
+    "evidence": "C:\\Users\\投资部\\Documents\\deepseek-harness\\default-workspace\\_cs_final_v148"
+  },
+  {
+    "feature": "功能一",
+    "check": "回测明细 CSV 存在",
+    "status": "PASS",
+    "evidence": "3 份"
+  },
+  {
+    "feature": "功能一",
+    "check": "PB 逐行勾稽",
+    "status": "PASS",
+    "evidence": "全部行通过"
+  },
+  {
+    "feature": "功能一",
+    "check": "PB 累计买入=Σ买入",
+    "status": "PASS",
+    "evidence": "3399309.20 vs 3399309.19"
+  },
+  {
+    "feature": "功能一",
+    "check": "PB 累计回收=Σ卖出",
+    "status": "PASS",
+    "evidence": "1236573.41 vs 1236573.41"
+  },
+  {
+    "feature": "功能一",
+    "check": "PB XIRR 可复算",
+    "status": "PASS",
+    "evidence": "+10.85%"
+  },
+  {
+    "feature": "功能一",
+    "check": "PB 同起始买入持有可复算",
+    "status": "PASS",
+    "evidence": "+29.67%"
+  },
+  {
+    "feature": "功能一",
+    "check": "PB 未平仓有实际天数",
+    "status": "PASS",
+    "evidence": "未平仓行在逐轮明细中"
+  },
+  {
+    "feature": "功能一",
+    "check": "5.1 表头无“浮动盈亏”歧义",
+    "status": "PASS",
+    "evidence": "表头与口径说明已改为累计盈亏"
+  },
+  {
+    "feature": "功能一",
+    "check": "PE 逐行勾稽",
+    "status": "PASS",
+    "evidence": "全部行通过"
+  },
+  {
+    "feature": "功能一",
+    "check": "PE 累计买入=Σ买入",
+    "status": "PASS",
+    "evidence": "2304645.05 vs 2304645.21"
+  },
+  {
+    "feature": "功能一",
+    "check": "PE 累计回收=Σ卖出",
+    "status": "PASS",
+    "evidence": "288944.25 vs 288944.25"
+  },
+  {
+    "feature": "功能一",
+    "check": "PE XIRR 可复算",
+    "status": "PASS",
+    "evidence": "-7.57%"
+  },
+  {
+    "feature": "功能一",
+    "check": "PE 同起始买入持有可复算",
+    "status": "PASS",
+    "evidence": "+25.61%"
+  },
+  {
+    "feature": "功能一",
+    "check": "PE 未平仓有实际天数",
+    "status": "PASS",
+    "evidence": "未平仓行在逐轮明细中"
+  },
+  {
+    "feature": "功能一",
+    "check": "5.1 表头无“浮动盈亏”歧义",
+    "status": "PASS",
+    "evidence": "表头与口径说明已改为累计盈亏"
+  },
+  {
+    "feature": "功能一",
+    "check": "PS 逐行勾稽",
+    "status": "PASS",
+    "evidence": "全部行通过"
+  },
+  {
+    "feature": "功能一",
+    "check": "PS 累计买入=Σ买入",
+    "status": "PASS",
+    "evidence": "4623860.65 vs 4623860.64"
+  },
+  {
+    "feature": "功能一",
+    "check": "PS 累计回收=Σ卖出",
+    "status": "PASS",
+    "evidence": "1780279.11 vs 1780279.08"
+  },
+  {
+    "feature": "功能一",
+    "check": "PS XIRR 可复算",
+    "status": "PASS",
+    "evidence": "+14.43%"
+  },
+  {
+    "feature": "功能一",
+    "check": "PS 同起始买入持有可复算",
+    "status": "PASS",
+    "evidence": "+12.09%"
+  },
+  {
+    "feature": "功能一",
+    "check": "PS 未平仓有实际天数",
+    "status": "PASS",
+    "evidence": "未平仓行在逐轮明细中"
+  },
+  {
+    "feature": "功能一",
+    "check": "5.1 表头无“浮动盈亏”歧义",
+    "status": "PASS",
+    "evidence": "表头与口径说明已改为累计盈亏"
+  },
+  {
+    "feature": "功能一",
+    "check": "数字血缘 manifest 存在",
+    "status": "PASS",
+    "evidence": "number_manifest.json"
+  },
+  {
+    "feature": "功能一",
+    "check": "5.1 标出同起始基准",
+    "status": "PASS",
+    "evidence": "买入持有同起始累计/年化"
+  },
+  {
+    "feature": "功能一",
+    "check": "5.1 标出峰值净投入",
+    "status": "PASS",
+    "evidence": "区分本金与毛流水"
+  },
+  {
+    "feature": "功能一",
+    "check": "5.1 不再直接裁决跑赢/跑输",
+    "status": "PASS",
+    "evidence": "XIRR vs BH 口径说明"
+  },
+  {
+    "feature": "功能二",
+    "check": "数字血缘 manifest 存在",
+    "status": "PASS",
+    "evidence": "number_manifest.json"
+  },
+  {
+    "feature": "功能二",
+    "check": "计数自洽",
+    "status": "PASS",
+    "evidence": "counts.total=557 rows=557"
+  },
+  {
+    "feature": "功能二",
+    "check": "selected 行数",
+    "status": "PASS",
+    "evidence": "counts=34 csv=34"
+  },
+  {
+    "feature": "功能二",
+    "check": "rejected 行数",
+    "status": "PASS",
+    "evidence": "counts=523 csv=523"
+  },
+  {
+    "feature": "功能二",
+    "check": "unjudged 行数",
+    "status": "PASS",
+    "evidence": "counts=0 csv=0"
+  },
+  {
+    "feature": "功能二",
+    "check": "入选行分位/ETF规模范围",
+    "status": "PASS",
+    "evidence": "全部通过"
+  },
+  {
+    "feature": "功能二",
+    "check": "ETF规模日期列已删除",
+    "status": "PASS",
+    "evidence": "selected.csv 列名"
+  },
+  {
+    "feature": "功能二",
+    "check": "条件明细含净期望",
+    "status": "PASS",
+    "evidence": "条件3列"
+  },
+  {
+    "feature": "功能二",
+    "check": "条件3/4季度算术",
+    "status": "PASS",
+    "evidence": "检查 566 个季度；全部通过"
+  },
+  {
+    "feature": "跨功能",
+    "check": "930721 当前 PE/PB/PS 一致",
+    "status": "PASS",
+    "evidence": "功能一 manifest=功能二 results.json"
+  },
+  {
+    "feature": "功能三",
+    "check": "数字血缘 manifest 存在",
+    "status": "PASS",
+    "evidence": "number_manifest.json"
+  },
+  {
+    "feature": "功能三",
+    "check": "PE 五区合计=100%",
+    "status": "PASS",
+    "evidence": "全部通过"
+  },
+  {
+    "feature": "功能三",
+    "check": "PE 日期单调",
+    "status": "PASS",
+    "evidence": "1992-05-19→2026-10-27"
+  },
+  {
+    "feature": "功能三",
+    "check": "PE 最新日",
+    "status": "PASS",
+    "evidence": "2026-10-27"
+  },
+  {
+    "feature": "功能三",
+    "check": "PB 五区合计=100%",
+    "status": "PASS",
+    "evidence": "全部通过"
+  },
+  {
+    "feature": "功能三",
+    "check": "PB 日期单调",
+    "status": "PASS",
+    "evidence": "1992-07-01→2026-10-27"
+  },
+  {
+    "feature": "功能三",
+    "check": "PB 最新日",
+    "status": "PASS",
+    "evidence": "2026-10-27"
+  },
+  {
+    "feature": "功能三",
+    "check": "PS 五区合计=100%",
+    "status": "PASS",
+    "evidence": "全部通过"
+  },
+  {
+    "feature": "功能三",
+    "check": "PS 日期单调",
+    "status": "PASS",
+    "evidence": "1994-08-31→2026-10-27"
+  },
+  {
+    "feature": "功能三",
+    "check": "PS 最新日",
+    "status": "PASS",
+    "evidence": "2026-10-27"
+  },
+  {
+    "feature": "功能三",
+    "check": "全历史计数 manifest 存在",
+    "status": "PASS",
+    "evidence": "history_manifest.json"
+  },
+  {
+    "feature": "功能三",
+    "check": "全历史逐日计数复算",
+    "status": "PASS",
+    "evidence": "检查 24558 行"
+  },
+  {
+    "feature": "功能一",
+    "check": "显示数字 manifest 可读",
+    "status": "PASS",
+    "evidence": "5739 个数字"
+  },
+  {
+    "feature": "功能一",
+    "check": "显示数字无歧义",
+    "status": "PASS",
+    "evidence": "ambiguous=0"
+  },
+  {
+    "feature": "功能一",
+    "check": "显示数字非空",
+    "status": "PASS",
+    "evidence": "count=5739"
+  },
+  {
+    "feature": "功能一",
+    "check": "逐单元格清单非空",
+    "status": "PASS",
+    "evidence": "cell_count=5271"
+  },
+  {
+    "feature": "功能一",
+    "check": "出生证数量=显示数字",
+    "status": "PASS",
+    "evidence": "certs=5739 numbers=5739"
+  },
+  {
+    "feature": "功能二",
+    "check": "显示数字 manifest 可读",
+    "status": "PASS",
+    "evidence": "3480 个数字"
+  },
+  {
+    "feature": "功能二",
+    "check": "显示数字无歧义",
+    "status": "PASS",
+    "evidence": "ambiguous=0"
+  },
+  {
+    "feature": "功能二",
+    "check": "显示数字非空",
+    "status": "PASS",
+    "evidence": "count=3480"
+  },
+  {
+    "feature": "功能二",
+    "check": "逐单元格清单非空",
+    "status": "PASS",
+    "evidence": "cell_count=1854"
+  },
+  {
+    "feature": "功能二",
+    "check": "出生证数量=显示数字",
+    "status": "PASS",
+    "evidence": "certs=3480 numbers=3480"
+  },
+  {
+    "feature": "功能三",
+    "check": "显示数字 manifest 可读",
+    "status": "PASS",
+    "evidence": "47 个数字"
+  },
+  {
+    "feature": "功能三",
+    "check": "显示数字无歧义",
+    "status": "PASS",
+    "evidence": "ambiguous=0"
+  },
+  {
+    "feature": "功能三",
+    "check": "显示数字非空",
+    "status": "PASS",
+    "evidence": "count=47"
+  },
+  {
+    "feature": "功能三",
+    "check": "逐单元格清单非空",
+    "status": "PASS",
+    "evidence": "cell_count=47"
+  },
+  {
+    "feature": "功能三",
+    "check": "出生证数量=显示数字",
+    "status": "PASS",
+    "evidence": "certs=47 numbers=47"
+  },
+  {
+    "feature": "功能三",
+    "check": "PE 最新日逐指数复算",
+    "status": "PASS",
+    "evidence": "manifest 分母 536 / CSV 536；五区 32.09/21.08/29.48/10.07/7.28 vs 32.09/21.08/29.48/10.07/7.28"
+  },
+  {
+    "feature": "功能三",
+    "check": "PB 最新日逐指数复算",
+    "status": "PASS",
+    "evidence": "manifest 分母 520 / CSV 520；五区 39.23/18.08/25.96/8.65/8.08 vs 39.23/18.08/25.96/8.65/8.08"
+  },
+  {
+    "feature": "功能三",
+    "check": "PS 最新日逐指数复算",
+    "status": "PASS",
+    "evidence": "manifest 分母 530 / CSV 530；五区 26.04/16.23/25.28/13.58/18.87 vs 26.04/16.23/25.28/13.58/18.87"
+  }
+]
