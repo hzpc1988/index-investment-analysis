@@ -60,7 +60,16 @@ def proof_net_ev_identity():
                 formula = p_w * W + p_l * L - cost
                 if direct != formula:
                     bad.append((n, w, l, direct, formula))
-    return "净期望 = 胜率×W + 亏损概率×L − 成本（Fraction）", not bad, bad[:3]
+                # 全胜/全亏：空集条件均值不存在，但概率为 0，EV 仍可算
+                if w == n:
+                    got = facts.net_ev(1.0, W, None, cost, loss_rate=0.0)
+                    if abs(float(got) - float(W - cost)) > 1e-12:
+                        bad.append((n, w, l, got, W - cost))
+                elif l == n:
+                    got = facts.net_ev(0.0, None, L, cost, loss_rate=1.0)
+                    if abs(float(got) - float(L - cost)) > 1e-12:
+                        bad.append((n, w, l, got, L - cost))
+    return "净期望 = 胜率×W + 亏损概率×L − 成本（Fraction；全胜/全亏可算）", not bad, bad[:3]
 
 
 def proof_plr_identities():
