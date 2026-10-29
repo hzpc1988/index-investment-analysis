@@ -1885,7 +1885,7 @@ def build_html(d: ReportData) -> str:
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(d.full_name or d.name or d.code)} · 指数投资分析</title>
 <style>{CSS}</style></head>
-<body><div class="wrap">{''.join(body)}{extra_notes}{foot}</div><script>function goSec(id){{var el=document.getElementById(id);if(!el)return;try{{el.scrollIntoView({{behavior:"smooth",block:"start"}});}}catch(e){{try{{el.scrollIntoView();}}catch(_e){{}}}}try{{history.replaceState(null,"","#"+id);}}catch(e){{}}</script></body></html>
+<body><div class="wrap">{''.join(body)}{extra_notes}{foot}</div><script>function goSec(id){{var el=document.getElementById(id);if(!el)return;try{{el.scrollIntoView({{behavior:"smooth",block:"start"}});}}catch(e){{try{{el.scrollIntoView();}}catch(_e){{}}}}</script></body></html>
 """
 
 
