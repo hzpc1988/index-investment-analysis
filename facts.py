@@ -47,7 +47,7 @@ FACTS: dict[str, FactSpec] = {
     "hold.ret_median": FactSpec("hold.ret_median", "收益率(中位)", "%", "median(returns)", "持有N季", "facts.hold_stats"),
     "hold.plr_mean": FactSpec("hold.plr_mean", "盈亏比(均值)", "倍", "|mean(wins)/mean(losses)|", "持有N季", "facts.hold_stats"),
     "hold.plr_median": FactSpec("hold.plr_median", "盈亏比(中位)", "倍", "|median(wins)/median(losses)|", "持有N季", "facts.hold_stats"),
-    "hold.net_ev": FactSpec("hold.net_ev", "净期望", "%", "p_w×W+p_l×L−cost", "持有N季", "facts.net_ev"),
+    "hold.net_ev": FactSpec("hold.net_ev", "净期望", "%", "p_w×W+p_l×L+p_z×0−cost ≡ mean(all returns)−cost", "持有N季", "facts.net_ev"),
     "backtest.xirr": FactSpec("backtest.xirr", "策略XIRR", "%", "XIRR(cash_flows)", "首笔买入→期末", "facts.xirr"),
     "backtest.bh": FactSpec("backtest.bh", "买入持有(同起始)", "%", "price_end/price_first_buy−1", "首笔买入→期末", "facts.buy_hold"),
 }
@@ -124,12 +124,29 @@ def hold_stats(returns: Sequence[float]) -> dict[str, float | None]:
 
 
 def net_ev(win_rate: float, win_mean: float | None, loss_mean: float | None,
-           cost: float) -> float | None:
-    """净期望 = p_w×W_mean + p_l×L_mean − cost；损失均值本身为负。"""
-    if win_mean is None or loss_mean is None:
+           cost: float, *, loss_rate: float | None = None,
+           zero_rate: float = 0.0) -> float | None:
+    """净期望 = p_w×W + p_l×L + p_z×0 − cost。
+
+    · p_l 默认 1−p_w−zero_rate；有零收益样本时必须显式传 loss_rate/zero_rate；
+    · 全胜时 W 存在、L 不存在但 p_l=0，L 项按 0 处理，EV = W − cost；
+    · 全亏时 L 存在、W 不存在但 p_w=0，W 项按 0 处理，EV = L − cost；
+    · 只有“有样本却无法构造期望”才返回 None，不再因单边为空误判不可算。
+    """
+    p_w = max(0.0, min(1.0, float(win_rate)))
+    p_l = (max(0.0, min(1.0, float(loss_rate)))
+           if loss_rate is not None else max(0.0, 1.0 - p_w - float(zero_rate)))
+    w = win_mean if win_mean is not None else (0.0 if p_w == 0 else None)
+    l = loss_mean if loss_mean is not None else (0.0 if p_l == 0 else None)
+    if w is None or l is None:
         return None
-    p_l = 1.0 - win_rate
-    return win_rate * win_mean + p_l * loss_mean - cost
+    return p_w * w + p_l * l - cost
+
+
+def net_ev_from_returns(returns: Sequence[float], cost: float) -> float | None:
+    """与 criteria 完全一致的 EV：全部样本平均收益 − 成本。"""
+    rs = [float(x) for x in returns]
+    return (sum(rs) / len(rs) - cost) if rs else None
 
 
 def xirr(flows: Sequence[tuple[dt.date, float]]) -> float | None:
