@@ -1,3 +1,14 @@
+## v173 · 2026-10-29
+
+- EV 口径全仓同步：
+  - `stats/criteria.py`：EV = 全部样本平均收益；全胜/全亏可算；
+  - `facts.py`：`net_ev` 支持 loss_rate/zero_rate，新增 `net_ev_from_returns`；
+  - `number_contract.py`：EV 公式补 `p_z×0 ≡ mean(all returns)`；
+  - `number_audit.py`：从 win/loss/zero 计数独立重算 EV 均值/中位；
+  - `formal_proofs.py`：加入全胜/全亏恒等式；
+  - `架构论证方案.md` §4.4 明确全胜/全亏边界与“不得标不可算”；
+  - `stats/test_properties.py` 增加全胜/全亏/零收益回归。
+- 收益口径澄清：条件判定统一用指数点位收益；分红/全收益仅展示，不进入 EV。
 ## v172 · 2026-10-29
 
 - EV 计算修正：全胜/全亏期限不再标“EV不可算”。
