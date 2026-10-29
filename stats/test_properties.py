@@ -43,6 +43,14 @@ def test_06_net_ev_formula():
     import facts
     # 50% 胜率，赢 +10%，输 -5%，成本 1% → 0.5*.10 + .5*(-.05) - .01 = .015
     assert facts.net_ev(0.5, 0.10, -0.05, 0.01) == pytest.approx(0.015)
+    # 全胜：亏损均值为空，但 p_l=0，EV = 平均盈利 − 成本
+    assert facts.net_ev(1.0, 0.10, None, 0.01) == pytest.approx(0.09)
+    # 全亏：盈利均值为空，但 p_w=0，EV = 平均亏损 − 成本
+    assert facts.net_ev(0.0, None, -0.05, 0.01) == pytest.approx(-0.06)
+    # 有零收益样本：p_l 不能用 1−p_w 代替
+    assert facts.net_ev(0.5, 0.10, -0.05, 0.01, loss_rate=0.25, zero_rate=0.25) == pytest.approx(0.0275)
+    # 与全部样本平均一致
+    assert facts.net_ev_from_returns([0.10, 0.10, -0.05, 0.0], 0.01) == pytest.approx(0.0275)
 
 
 def test_07_xirr_zero_npv():
