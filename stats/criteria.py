@@ -161,12 +161,20 @@ def _quarter_stats(trades: Sequence[stats_hold.Trade],
             p_l = len(losses) / len(rs)
             w_mean = sum(wins) / len(wins) if wins else None
             l_mean = sum(losses) / len(losses) if losses else None
-            st.ev_mean = (p_w * w_mean + p_l * l_mean
-                          if w_mean is not None and l_mean is not None else None)
+            # EV 是“全部样本的平均收益”，不是“必须同时有盈有亏”。
+            # 全胜时没有亏损样本，平均亏损是空集均值（不存在），但它的概率为 0，
+            # 对期望的贡献就是 0；直接用平均收益即可，不能把 EV 标成不可算。
+            st.ev_mean = sum(rs) / len(rs)
             w_med = stats_hold.median(wins) if wins else None
             l_med = stats_hold.median(losses) if losses else None
-            st.ev_med = (p_w * w_med + p_l * l_med
-                         if w_med is not None and l_med is not None else None)
+            if w_med is not None and l_med is not None:
+                st.ev_med = p_w * w_med + p_l * l_med
+            elif w_med is not None:
+                st.ev_med = w_med
+            elif l_med is not None:
+                st.ev_med = l_med
+            else:
+                st.ev_med = 0.0
             if st.ev_mean is not None:
                 st.ev_mean_net = st.ev_mean - st.cost
             if st.ev_med is not None:
@@ -283,8 +291,6 @@ def test_low_zone(
     # 亏损样本 <5 只是提示，不影响通过/不通过
     if any(q.loss_n and q.loss_n < MIN_LOSSES_DISPLAY for q in res.quarters):
         res.flags.append("pl_thin_display")
-    if any(q.ev_mean_net is None or q.ev_med_net is None for q in res.quarters):
-        res.flags.append("ev_unestimable")
     pair = _best_pair(qs, max_quarters)
     if pair is None:
         res.reason = "N=1..12 中无连续 2 季同时满足 净期望(均值)>0 且 净期望(中位)>0"
