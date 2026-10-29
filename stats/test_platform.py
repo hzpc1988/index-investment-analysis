@@ -1227,6 +1227,34 @@ def test_criteria_ev_net_of_actual_cost():
     assert criteria._best_pair(qs_costly, 12) is None
 
 
+def test_criteria_ev_estimable_when_one_side_empty():
+    """全胜/全亏也要能算 EV：空集的条件均值不存在，但概率为 0，贡献为 0。"""
+    import datetime
+    import math
+    from stats import criteria
+    from stats.stats_hold import Trade
+
+    def tr(q, ret):
+        return Trade(signal_date=datetime.date(2020, 1, 1),
+                     buy_date=datetime.date(2020, 1, 2),
+                     exit_date=datetime.date(2020, 4, 1),
+                     quarters=q, ret_price=math.log1p(ret),
+                     buy_cp=1.0, exit_cp=1.0 + ret)
+
+    wins_only = [tr(1, 0.10)] * 6
+    qs = criteria._quarter_stats(wins_only, annual_fee=0.006, trade_cost=0.001)
+    assert qs[1].loss_n == 0
+    assert qs[1].ev_mean_net is not None, "全胜期限的 EV 应该可算"
+    assert abs(qs[1].ev_mean_net - (0.10 - qs[1].cost)) < 1e-12
+    assert qs[1].pl_inf is True
+
+    losses_only = [tr(1, -0.05)] * 6
+    qs2 = criteria._quarter_stats(losses_only, annual_fee=0.006, trade_cost=0.001)
+    assert qs2[1].win_n == 0
+    assert qs2[1].ev_mean_net is not None
+    assert abs(qs2[1].ev_mean_net - (-0.05 - qs2[1].cost)) < 1e-12
+
+
 def test_screen_condition_combinations_after_merge():
     import screen
 
