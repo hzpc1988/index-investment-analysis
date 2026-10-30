@@ -22,7 +22,7 @@ from stats.tradingcal import TradingCalendar
 
 MAX_QUARTERS = 12
 LOW_ZONE = 0.20
-CURRENT_WINDOW = 0.01          # 条件 4：当前分位 ±1 个百分点
+CURRENT_WINDOW = 0.02          # 条件 3：当前分位单边半宽 2 个百分点
 TRADE_COST = 0.001   # 买卖一次千分之一
 PLR_INF_CAP = 99.0
 MIN_LOSSES_DISPLAY = 5
@@ -302,8 +302,14 @@ def test_low_zone(
 
 
 def current_window(pct: float, width: float = CURRENT_WINDOW) -> tuple[float, float]:
-    """条件 4 窗口：当前分位 ±1 个百分点（小数域）。"""
-    return (max(0.0, pct - width), min(1.0, pct + width))
+    """条件 3 窗口：当前分位单边半宽 width，且上界严格卡在 20% 低区。
+
+    例：p=19%, w=2% → (17%, 20%)；p=0.5% → (0%, 2.5%)。
+    边界截断由调用方在结果中标注“单边截断”。
+    """
+    lo = max(0.0, pct - width)
+    hi = min(LOW_ZONE, pct + width)
+    return (lo, hi)
 
 
 def summary_for_screen(daily: Sequence[Any],
