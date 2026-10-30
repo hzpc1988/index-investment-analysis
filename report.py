@@ -1845,19 +1845,19 @@ def build_html(d: ReportData) -> str:
     """v93：页头 + 必读声明 + 五章（章内小节 1.1 / 2.1 / …）。"""
     body: list[str] = [render_header(d), render_declarations(d)]
     body.append('<nav class="toc"><b>章节</b>'
-                '<a href="#sec-scheme" onclick="goSec(&#39;sec-scheme&#39;)">一 编制方案</a>'
-                '<a href="#sec-hold" onclick="goSec(&#39;sec-hold&#39;)">二 持有期统计</a>'
-                '<a href="#sec-zone" onclick="goSec(&#39;sec-zone&#39;)">三 五分区统计</a>'
-                '<a href="#sec-attr" onclick="goSec(&#39;sec-attr&#39;)">四 涨跌归因</a>'
+                '<a href="#sec-scheme" onclick="goSec(&#39;sec-scheme&#39;)">一 编制方案及跟踪基金</a>'
+                '<a href="#sec-hold" onclick="goSec(&#39;sec-hold&#39;)">二 历史当下买入不同持有期统计</a>'
+                '<a href="#sec-zone" onclick="goSec(&#39;sec-zone&#39;)">三 历史估值五分区不同持有期统计</a>'
+                '<a href="#sec-attr" onclick="goSec(&#39;sec-attr&#39;)">四 指数涨跌归因</a>'
                 '<a href="#sec-backtest" onclick="goSec(&#39;sec-backtest&#39;)">五 策略回测</a></nav>')
-    body.append(_section("一", "指数编制方案与跟踪基金",
+    body.append(_section("一", "编制方案及跟踪基金",
                          render_scheme(d) + render_funds(d)))
-    body.append(_section("二", "统计历史按当下估值买入后持有不同期限的胜率和盈亏",
+    body.append(_section("二", "历史当下买入不同持有期统计",
                          render_buy_window(d)))
-    body.append(_section("三", "统计历史分别按估值五分区买入后持有不同期限的胜率和盈亏",
+    body.append(_section("三", "历史估值五分区不同持有期统计",
                          _render_zone_chart(d)
                          + _render_zone_spans(d) + render_matrix(d)))
-    body.append(_section("四", "指数点位涨跌归因",
+    body.append(_section("四", "指数涨跌归因",
                          "<h3>4.1 指数点位与 PE-TTM/PB-TTM/PS-TTM 相关性</h3>"
                          + render_correlation(d)
                          + "<h3>4.2 指数点位涨跌贡献拆解（按 PE-TTM/PB-TTM/PS-TTM 及对应财务指标）</h3>"
@@ -1865,7 +1865,7 @@ def build_html(d: ReportData) -> str:
                          + "<h3>4.3 财务指标分位与季度环比</h3>"
                          + render_fundamentals(d)))
     if d.bt_html:
-        body.append(_section("五", "估值分位策略交易回测", d.bt_html))
+        body.append(_section("五", "策略回测", d.bt_html))
 
     extra_notes = ""
     if d.notes:
