@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""功能二 · 条件 4/5 纯函数（§四 4.5/4.6）。
+"""功能二 · 条件 3/4 纯函数（§四 4.5/4.6）。
 
 只吃「已算好的日频 + 分位 + 分区掩码」，不取数、不做 IO、不写文案。
-条件 4 与条件 5 共用一个底层：按低区分位样本展开 1~12 季度持有期，
+条件 3 与条件 4 共用一个底层：按低区分位样本展开 1~12 季度持有期，
 统计每个 N 的胜率与均值盈亏比，判断是否存在连续 2 个 N 达标。
 
 口径：
@@ -49,7 +49,7 @@ class QuarterStat:
     zero_n: int = 0
     #: 全收益（含分红）均值；仅展示，不参与条件判定
     avg_total_ret: float | None = None
-    #: 条件4/5：成本与净期望（净 = 毛 EV − 管理/托管/销售服务/其他费用×N/4 − 0.1% 交易成本）
+    #: 条件3/4：成本与净期望（净 = 毛 EV − 管理/托管/销售服务/其他费用×N/4 − 0.1% 交易成本）
     cost: float | None = None
     ev_mean: float | None = None
     ev_med: float | None = None
@@ -61,7 +61,7 @@ class QuarterStat:
     avg_div: float | None = None
 
     def ok(self) -> bool:
-        # 条件4/5 通过标准：均值口径与中位数口径的**净期望都 >0**
+        # 条件3/4 通过标准：均值口径与中位数口径的**净期望都 >0**
         return (self.ev_mean_net is not None and self.ev_mean_net > 0
                 and self.ev_med_net is not None and self.ev_med_net > 0)
 
@@ -81,7 +81,7 @@ class QuarterStat:
 
 @dataclass
 class TestResult:
-    """一次条件 4/5 检验的完整事实。"""
+    """一次条件 3/4 检验的完整事实。"""
     passed: bool = False
     reason: str = ""
     quarters: list[QuarterStat] = field(default_factory=list)
@@ -228,10 +228,10 @@ def test_low_zone(
     annual_fee: float = 0.0,
     trade_cost: float = TRADE_COST,
 ) -> TestResult:
-    """条件 4/5：低区样本（可再按当前分位 ±1pp 过滤）的 1~12 季度检验。
+    """条件 3/4：低区样本（可再按当前分位 ±1pp 过滤）的 1~12 季度检验。
 
     `pcts` 为原始扩张分位；`gate_mask` 为 None 时视为全部可用（测试/离线用）。
-    `window=None` → 条件 5（全部低区）；给 `window=(lo,hi)` → 条件 4（按当前分位过滤）。
+    `window=None` → 条件 4（全部低区）；给 `window=(lo,hi)` → 条件 3（按当前分位过滤）。
     """
     if not daily or not pcts:
         return TestResult(reason="无日频或分位数据")
@@ -246,7 +246,7 @@ def test_low_zone(
 
     pct_map = _pct_by_date(n, daily, gated)
     if window is not None:
-        # 窗口上界不卡 20%：p=20% 时 [19%,21%] 里的 21% 近邻也必须取。
+        # 窗口上界严格卡 20%：q_t 必须仍属于低区；上界 20%、下界 0% 截断。
         sample_dates = {d for d, p in pct_map.items()
                         if window[0] <= p <= window[1]}
     else:
@@ -320,7 +320,7 @@ def summary_for_screen(daily: Sequence[Any],
                        max_quarters: int = MAX_QUARTERS,
                        annual_fee: float = 0.0,
                        trade_cost: float = TRADE_COST) -> dict[str, Any]:
-    """把 PE/PB/PS 的条件 3/4/5 结果收成一个 dict，供 screen.py 判定。"""
+    """把 PE/PB/PS 的条件 3/4 结果收成一个 dict，供 screen.py 判定。"""
     out: dict[str, Any] = {}
     for m in ("PE", "PB", "PS"):
         seq = pcts.get(m) or []
