@@ -2,7 +2,7 @@
 """功能二 · 条件 3/4 纯函数（§四 4.5/4.6）。
 
 只吃「已算好的日频 + 分位 + 分区掩码」，不取数、不做 IO、不写文案。
-条件 3 与条件 4 共用一个底层：按低区分位样本展开 1~12 季度持有期，
+条件 3 与条件 4 共用一个底层：按低区分位样本展开 1~8 季度持有期，
 统计每个 N 的胜率与均值盈亏比，判断是否存在连续 2 个 N 达标。
 
 口径：
@@ -20,7 +20,7 @@ from stats import stats_hold
 from stats.percentile import zone_index
 from stats.tradingcal import TradingCalendar
 
-MAX_QUARTERS = 12
+MAX_QUARTERS = 8
 LOW_ZONE = 0.20
 CURRENT_WINDOW = 0.02          # 条件 3：当前分位单边半宽 2 个百分点
 TRADE_COST = 0.001   # 买卖一次千分之一
@@ -228,7 +228,7 @@ def test_low_zone(
     annual_fee: float = 0.0,
     trade_cost: float = TRADE_COST,
 ) -> TestResult:
-    """条件 3/4：低区样本（可再按当前分位 ±1pp 过滤）的 1~12 季度检验。
+    """条件 3/4：低区样本（条件3再按当前分位 w=2pp 窗口过滤）的 1~8 季度检验。
 
     `pcts` 为原始扩张分位；`gate_mask` 为 None 时视为全部可用（测试/离线用）。
     `window=None` → 条件 4（全部低区）；给 `window=(lo,hi)` → 条件 3（按当前分位过滤）。
@@ -293,7 +293,7 @@ def test_low_zone(
         res.flags.append("pl_thin_display")
     pair = _best_pair(qs, max_quarters)
     if pair is None:
-        res.reason = "N=1..12 中无连续 2 季同时满足 净期望(均值)>0 且 净期望(中位)>0"
+        res.reason = "N=1..8 中无连续 2 季同时满足 净期望(均值)>0 且 净期望(中位)>0"
         return res
     res.passed = True
     res.best_pair = pair
