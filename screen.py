@@ -99,8 +99,8 @@ def c5_all_ok(passed_metrics: list[str]) -> bool:
 def c5_financial_growth(fin, low_metrics: list[str], daily=None) -> dict[str, Any]:
     """条件5：每个当前低区指标，对应财务指标最新报告期必须 > 上一报告期。
 
-    海外/跨市场指数有时财报接口不返回 q.bs；PB 的净资产按同一时点的
-    `mc / pb` 反推（mc 与 pb 均为指数口径），避免缺字段直接判未判定。
+    优先归母净资产 q.bs.tetshaoehopc.t；缺失时用总权益 q.bs.toe.t；
+    再无时才按同一时点的指数口径 mc/pb 反推，避免缺字段直接判未判定。
     """
     fields = {"PE": ("np_ttm", "归母净利润TTM"),
               "PB": ("equity", "归母净资产"),
@@ -680,15 +680,19 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     row.c4_metrics = list(low_metrics)
     # 条件5：只对已通过条件1~4的候选取指数财报，避免全量白取。
     try:
+        fin_metrics = list(config.FIN_METRICS) + ["q.bs.toe.t"]
         fr = _retry(lambda: ds.fetch_fs(
-            info.code, _fetch_start(info), _cached_end(info), area=info.area))
+            info.code, _fetch_start(info), _cached_end(info),
+            area=info.area, metrics=fin_metrics))
     except Exception as e:  # noqa: BLE001
         row.status, row.fail_reason = "unjudged", f"c5财务取数失败：{type(e).__name__}: {e}"
         return row
     if not fr.ok or not fr.fin:
         row.status, row.fail_reason = "unjudged", "c5财务取数失败：" + (fr.reason or "无财务数据")
         return row
-    c5f = c5_financial_growth(fr.fin, low_metrics, daily)
+    fin_points, _ = contracts.normalize_fin(
+        fr.data, code=info.code, allow_total_equity_fallback=True)
+    c5f = c5_financial_growth(fin_points, low_metrics, daily)
     row.c6 = c5f
     if c5f["status"] == "unjudged":
         row.status, row.fail_reason = "unjudged", "c5财务字段缺失：" + c5f["reason"]
