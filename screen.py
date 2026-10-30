@@ -799,7 +799,7 @@ def _condition_html(block: dict[str, Any], metrics: list[str]) -> str:
                     f'{v["div"]}</div>' if v.get("div") not in (None, "", "—") else "")
         out.append(
             f'<div class="cond-item">'
-            f'<div class="cond-top"><b>{m}</b><span>{v["pair"]}</span></div>'
+            f'<div class="cond-top"><b>{m}</b><span class="cond-pair">{v["pair"]}</span></div>'
             f'<div class="cond-line cond-ev"><span class="cond-k">净期望</span>'
             f'均值 {v["ev_mean"]}　中位 {v["ev_med"]}</div>'
             f'<div class="cond-line"><span class="cond-k">胜率</span>{v["win"]}'
@@ -1205,21 +1205,25 @@ def _write_html(out_dir, rows, counts):
       border-radius:5px;padding:0 4px;font-size:9.5px}
     .etf-name{color:#4c5d51;font-size:10.5px;margin-top:3px;line-height:1.35}
     .etf-size-big{color:#1e3828;font-size:12px;font-weight:750;margin-top:4px}
-    td.cond{white-space:normal;min-width:300px;padding:6px 8px}
+    table.selected thead th.condcol{width:252px;min-width:252px;max-width:252px}
+    td.cond{white-space:normal;width:252px;min-width:252px;max-width:252px;padding:5px 6px}
     .cond-item{background:#fbf8ef;border:1px solid #ebe3d3;border-left:2px solid #8eb79a;
-      border-radius:8px;padding:7px 8px;margin:4px 0}
-    .cond-top{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:#2c4635}
-    .cond-top b{color:#1e3828}
-    .cond-top span{color:#7c8a7f;font-size:10px;background:#f0ece1;padding:0 5px;border-radius:999px}
-    .cond-line{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;color:#6b796e;
-      font-size:10.5px;line-height:1.5;margin-top:2px}
-    .cond-k{color:#8b978d;font-size:9.5px;min-width:32px}
-    .cond-ev{color:#2d5740;font-size:11px}
+      border-radius:7px;padding:5px 7px 4px;margin:3px 0}
+    .cond-top{display:grid;grid-template-columns:auto minmax(48px,48px) minmax(0,1fr);
+      align-items:center;gap:5px;font-size:11px;color:#2c4635;line-height:1.28}
+    .cond-top b{color:#1e3828;white-space:nowrap}
+    .cond-pair{justify-self:end;text-align:right;white-space:nowrap;
+      color:#5b7162;font-size:10px;font-variant-numeric:tabular-nums;
+      background:#f0ece1;padding:0 5px;border-radius:999px}
+    .cond-line{display:flex;align-items:baseline;gap:5px;flex-wrap:wrap;color:#6b796e;
+      font-size:10.5px;line-height:1.42;margin-top:1px}
+    .cond-k{color:#8b978d;font-size:9px;min-width:30px;flex:0 0 30px}
+    .cond-ev{color:#2d5740;font-size:10.5px}
     .cond-ev .cond-k{color:#397a53}
-    .cond-sep{color:#9aa498;font-size:9px;margin-left:8px}
+    .cond-sep{color:#9aa498;font-size:8.5px;margin-left:6px}
     .cond-divline{color:#397a53}
-    details summary{color:#4b7a5c;font-size:10px;cursor:pointer;margin-top:3px}
-    .cond-extra{color:#7d8b80;font-size:10px;margin-top:3px;line-height:1.5}
+    details summary{color:#4b7a5c;font-size:9.5px;cursor:pointer;margin-top:2px}
+    .cond-extra{color:#7d8b80;font-size:9.5px;margin-top:2px;line-height:1.42}
     .cond-na{color:#9aa498}
     details.fold{margin-top:18px;border:1px solid var(--line);border-radius:14px;
       background:var(--panel);overflow:hidden;box-shadow:0 5px 18px rgba(60,50,25,.035)}
@@ -1288,8 +1292,9 @@ def _write_html(out_dir, rows, counts):
         "<tr><th rowspan='2'>指数</th><th colspan='3'>估值分位 / 当前值</th>"
         "<th rowspan='2'>低区指标</th><th colspan='2'>净期望证据</th>"
         "<th rowspan='2'>ETF 代码 / 简称 / 规模(亿)</th></tr>"
-        "<tr><th>PE</th><th>PB</th><th>PS</th><th>条件3（窄窗）</th>"
-        "<th>条件4（全低区）</th></tr>"
+        "<tr><th>PE</th><th>PB</th><th>PS</th>"
+        "<th class='condcol'>条件3（窄窗）</th>"
+        "<th class='condcol'>条件4（全低区）</th></tr>"
         f"</thead><tbody>{selected_html}</tbody></table></div></div>"
         + tail_sections
         + "<div class='foot'>条件判定与历史统计口径见《架构论证方案.md》；本报告为量化筛选工具输出，不构成投资建议。</div>"
