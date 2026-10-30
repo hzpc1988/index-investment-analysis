@@ -1128,7 +1128,14 @@ def _write_html(out_dir, rows, counts):
                      else "<span class='cond-na'>—</span>")
             cond4 = _condition_html(r.c5, [m])
             c6_text = c6parts.get(m, "—") if m in r.low_metrics else "—"
-            c6_cell = f"<td class='c6cell'>{c6_text}</td>"
+            if c6_text and c6_text != "—" and "：" in c6_text:
+                glabel, _, gval = c6_text.partition("：")
+                gcls = "pos" if gval.startswith("+") else ("neg" if gval.startswith("-") else "")
+                c6_inner = (f"<div class='glabel'>{esc(glabel)}</div>"
+                            f"<div class='gnum {gcls}'>{esc(gval)}</div>")
+            else:
+                c6_inner = "<div class='gna'>—</div>"
+            c6_cell = f"<td class='c6cell'>{c6_inner}</td>"
             cells = (f"<td class='valcell'>{vline}</td>"
                      f"<td class='cond'>{cond3}</td>"
                      f"<td class='cond'>{cond4}</td>"
