@@ -1171,7 +1171,7 @@ import datetime
 import math
 
 def test_criteria_quarter_stats_and_best_pair():
-    """条件 4/5：按 N 汇总胜率/盈亏比，找连续 2 季。"""
+    """条件 3/4：按 N 汇总胜率/盈亏比，找连续 2 季。"""
     from stats import criteria
     from stats.stats_hold import Trade
 
