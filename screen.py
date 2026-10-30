@@ -1431,6 +1431,35 @@ def _write_html(out_dir, rows, counts):
         tail.append(f"<div class='empty-line'>{' · '.join(empty_n)}</div>")
     tail_sections = "".join(tail)
 
+    css += r"""
+    table.selected{min-width:1000px!important;table-layout:fixed!important}
+    table.selected th:nth-child(1){width:150px!important}
+    table.selected th:nth-child(2){width:72px!important}
+    table.selected th:nth-child(3),table.selected th:nth-child(4){width:328px!important}
+    table.selected th:nth-child(5){width:132px!important}
+    table.selected th:nth-child(n+2),table.selected td:nth-child(n+2){text-align:left!important}
+    td.idxcell{width:150px!important;min-width:150px!important;max-width:150px!important;
+      padding:5px 7px!important;vertical-align:middle!important}
+    .idx-head{display:flex;align-items:baseline;gap:5px;flex-wrap:nowrap;line-height:1.15}
+    .idx-name{font-size:11.5px!important;font-weight:800;white-space:nowrap}
+    .idx-code{font-size:8.5px!important;color:#8a978b;margin-left:auto}
+    .idx-etf{display:flex;align-items:baseline;gap:4px;margin-top:2px;line-height:1.2;overflow:hidden}
+    .idx-etfcode{font-size:8.5px!important;padding:0 3px!important}
+    .idx-etfname{font-size:9px!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .idx-size{font-size:11.5px!important;font-weight:800;margin-top:2px;line-height:1.15}
+    td.valcell{width:72px!important;min-width:72px!important;max-width:72px!important;
+      padding:5px 3px!important;text-align:left!important}
+    .vline{display:flex;flex-direction:column;align-items:flex-start;gap:0;line-height:1.02}
+    .vline b{font-size:8px!important;letter-spacing:.06em}
+    .vline .vval{font-size:11px!important;font-weight:800}
+    .vline .pct-low{font-size:9px!important;padding:0 3px!important;margin-top:0}
+    td.cond{width:328px!important;min-width:328px!important;max-width:328px!important;padding:4px 6px!important}
+    td.c6cell{width:132px!important;min-width:132px!important;max-width:132px!important;padding:5px 6px!important;
+      text-align:left!important;vertical-align:middle!important}
+    .glabel{font-size:8px!important;line-height:1.15;white-space:nowrap;color:#7d8b80}
+    .gnum{font-size:11.5px!important;line-height:1.15;margin-top:0}
+    """
+
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
