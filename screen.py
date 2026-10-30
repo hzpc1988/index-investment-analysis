@@ -907,6 +907,20 @@ def _valuation_text(r: Row) -> str:
         lines.append(f"{m} {vs}  {ps}")
     return "\n".join(lines)
 
+
+def _index_etf_lines(x: dict[str, Any]) -> tuple[str, str, str, str, str]:
+    """解析首列多行：名称/代码、ETF代码/简称、规模。"""
+    lines = str(x.get("指数/ETF/规模", "")).splitlines()
+    while len(lines) < 3:
+        lines.append("")
+    raw = lines[0].strip()
+    parts = raw.rsplit(" ", 1)
+    name, code = (parts[0], parts[1]) if len(parts) == 2 and any(c.isdigit() for c in parts[1]) else (raw, "")
+    etf_raw = lines[1].strip()
+    ep = etf_raw.split(" ", 1)
+    ecode, ename = (ep[0], ep[1]) if len(ep) == 2 and ep[0].isdigit() else ("", etf_raw)
+    return name, code, ecode, ename, lines[2].strip()
+
 def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
     out = []
     for r in sorted(rows, key=lambda x: (x.name or x.code)):
@@ -920,14 +934,15 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
                 etf["size"] = q["size"]
                 r.etf = etf
         r.current_values = _current_values(r)
+        etf_code = str(etf.get("code", "") or "")
+        etf_name = _etf_short(etf.get("name", "") or "")
         out.append({
-            "区域": r.area, "名称/代码": f"{r.name} {r.code}",
+            "区域": r.area,
+            "指数/ETF/规模": f"{r.name} {r.code}\n{etf_code} {etf_name}\n{_fmt_size(etf.get('size'))}",
             "当下估值/分位": _valuation_text(r),
             "历史当下估值买入统计": _condition_details(r.c4, r.c4_metrics),
             "历史低估区买入统计": _condition_details(r.c5, ["PE", "PB", "PS"]),
             "业绩增长": (r.c6 or {}).get("detail", ""),
-            "ETF代码/简称": (f"{etf.get('code', '')} {_etf_short(etf.get('name', ''))}").strip(),
-            "ETF规模(亿元)": _fmt_size(etf.get("size")),
         })
     return out
 
@@ -954,9 +969,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
             w.writerows(items)
 
     _csv("selected.csv", _selected_rows(selected),
-         ["区域", "名称/代码", "当下估值/分位",
-          "历史当下估值买入统计", "历史低估区买入统计", "业绩增长",
-          "ETF代码/简称", "ETF规模(亿元)"])
+         ["区域", "指数/ETF/规模", "当下估值/分位",
+          "历史当下估值买入统计", "历史低估区买入统计", "业绩增长"])
     _csv("rejected.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
                            "否决原因": r.fail_reason, "说明": r.note} for r in rejected],
          ["区域", "代码", "名称", "否决原因", "说明"])
@@ -982,15 +996,15 @@ def _write_md(out_dir, rows, counts):
     sel = _selected_rows([r for r in rows if r.status == "selected"])
     lines += ["## 入选清单", ""]
     if sel:
-        lines.append("| 名称/代码 | 当下估值/分位 | 历史当下估值买入统计 | 历史低估区买入统计 | 业绩增长 | ETF代码/简称 | 规模(亿) |")
-        lines.append("|---|---|---|---|---|---|---|")
+        lines.append("| 指数/ETF/规模 | 当下估值/分位 | 历史当下估值买入统计 | 历史低估区买入统计 | 业绩增长 |")
+        lines.append("|---|---|---|---|---|")
         for x in sel:
+            first = str(x["指数/ETF/规模"]).replace("\n", "<br>")
             val = str(x["当下估值/分位"]).replace("\n", "<br>")
             c4 = str(x["历史当下估值买入统计"]).replace("\n", "<br>")
             c5 = str(x["历史低估区买入统计"]).replace("\n", "<br>")
             c6 = str(x.get("业绩增长", "")).replace("\n", "<br>")
-            lines.append(f"| {x['名称/代码']} | {val} | {c4} | {c5} | {c6} | "
-                         f"{x['ETF代码/简称']} | {x['ETF规模(亿元)']} |")
+            lines.append(f"| {first} | {val} | {c4} | {c5} | {c6} |")
     else:
         lines.append("（本次无入选）")
     for title, st in (("否决清单", "rejected"), ("未判定清单", "unjudged")):
@@ -1091,12 +1105,16 @@ def _write_html(out_dir, rows, counts):
 
     selected_html = ""
     for x, r in zip(sel, sel_rows):
-        etf_html = _etf_size_cell(x.get("ETF代码/简称"), x.get("ETF规模(亿元)"))
-        etf_html = etf_html.replace("<td class='etf-cell'>",
-                                    "<td class='etf-cell' rowspan='3'>", 1)
-        name_html = _name_cell(x.get("名称/代码"))
-        name_html = name_html.replace("<td class='name-cell'>",
-                                      "<td class='name-cell' rowspan='3'>", 1)
+        name, code, ecode, ename, size_txt = _index_etf_lines(x)
+        first_html = (
+            f"<td class='idxcell' rowspan='3'>"
+            f"<div class='idx-name'>{esc(name)}</div>"
+            f"<div class='idx-code'>{esc(code)}</div>"
+            f"<div class='idx-etfcode'>{esc(ecode)}</div>"
+            f"<div class='idx-etfname'>{esc(ename)}</div>"
+            f"<div class='idx-size'>{esc(size_txt)}</div>"
+            f"</td>"
+        )
         c6parts = (r.c6 or {}).get("parts", {})
         for k, m in enumerate(("PE", "PB", "PS")):
             pct = r.current_pcts.get(m)
@@ -1116,12 +1134,12 @@ def _write_html(out_dir, rows, counts):
                      f"<td class='cond'>{cond4}</td>"
                      f"{c6_cell}")
             if k == 0:
-                selected_html += "<tr>" + name_html + cells + etf_html + "</tr>"
+                selected_html += "<tr>" + first_html + cells + "</tr>"
             else:
                 selected_html += "<tr>" + cells + "</tr>"
 
     if not sel_rows:
-        selected_html = "<tr><td colspan='6' class='empty'>（本次无入选）</td></tr>"
+        selected_html = "<tr><td colspan='5' class='empty'>（本次无入选）</td></tr>"
 
     css = """
     :root{--bg:#0a1018;--panel:#121c28;--panel2:#162332;--line:#263548;--text:#e7eef7;
@@ -1315,7 +1333,23 @@ def _write_html(out_dir, rows, counts):
     .etf-size-big{color:#1e3828;font-size:12px;font-weight:750;margin-top:4px}
     table.selected thead th.condcol{width:252px;min-width:252px;max-width:252px}
     table.selected thead th.c6col{width:190px;min-width:190px;max-width:190px}
-    td.valcell{width:128px;min-width:128px;max-width:128px;padding:8px 7px;
+    table.selected{min-width:1120px;table-layout:fixed}
+    table.selected th:nth-child(1){width:205px}
+    table.selected th:nth-child(2){width:112px}
+    table.selected th:nth-child(3),table.selected th:nth-child(4){width:335px}
+    table.selected th:nth-child(5){width:165px}
+    td.idxcell{width:205px;min-width:205px;max-width:205px;padding:10px 9px;
+      background:linear-gradient(180deg,#fcfaf4,#f6f1e5)!important;vertical-align:middle}
+    .idx-name{font-size:13px;font-weight:800;color:#1e3828;line-height:1.3}
+    .idx-code{font-size:10px;color:#7c8a7f;letter-spacing:.03em;margin:1px 0 6px}
+    .idx-etfcode{display:inline-block;font-size:10px;font-weight:700;color:#23506b;
+      background:#e8f2f7;border:1px solid #c7dce8;border-radius:5px;padding:0 5px}
+    .idx-etfname{font-size:10.5px;color:#4c5d51;line-height:1.35;margin-top:3px}
+    .idx-size{font-size:13px;font-weight:800;color:#1e3828;margin-top:4px;
+      font-variant-numeric:tabular-nums}
+    td.cond{width:335px;min-width:335px;max-width:335px;padding:6px 7px}
+    td.c6cell{width:165px;min-width:165px;max-width:165px}
+    td.valcell{width:112px;min-width:112px;max-width:112px;padding:8px 7px;
       font-variant-numeric:tabular-nums;vertical-align:middle}
     .vline{display:block;font-size:11px;line-height:1.35;white-space:nowrap}
     .vline b,.vline span{display:block}
@@ -1409,11 +1443,10 @@ def _write_html(out_dir, rows, counts):
         "<p class='sub'>N=持有季度区间；历史当下估值买入统计=窄窗净期望，历史低估区买入统计=全低区净期望，业绩增长=当前低区指标对应财务最新报告期必须上升；净期望已扣 ETF 费率与 0.1% 交易成本；"
         "ETF 规模=最新交易日总市值（份额×收盘价）。</p>"
         "<div class='table-wrap'><table class='selected'><thead>"
-        "<tr><th>指数</th><th>当下估值/分位</th>"
+        "<tr><th>指数/ETF/规模</th><th>当下估值/分位</th>"
         "<th class='condcol'>历史当下估值买入统计</th>"
         "<th class='condcol'>历史低估区买入统计</th>"
-        "<th class='c6col'>业绩增长</th>"
-        "<th>ETF 代码 / 简称 / 规模(亿)</th></tr>"
+        "<th class='c6col'>业绩增长</th></tr>"
         f"</thead><tbody>{selected_html}</tbody></table></div></div>"
         + tail_sections
         + "<div class='foot'>条件判定与历史统计口径见《架构论证方案.md》；本报告为量化筛选工具输出，不构成投资建议。</div>"
