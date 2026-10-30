@@ -333,6 +333,11 @@ def summary_for_screen(daily: Sequence[Any],
                             window=current_window(cur), max_quarters=max_quarters,
                             annual_fee=annual_fee, trade_cost=trade_cost)
               if low else None)
+        if c4 is not None and cur is not None:
+            if cur - CURRENT_WINDOW < 0:
+                c4.flags.append("window_left_truncated")
+            if cur + CURRENT_WINDOW > LOW_ZONE:
+                c4.flags.append("window_right_truncated")
         out[m] = {"current_pct": cur, "low": low,
                   "c4": c4.as_dict() if c4 else None,
                   "c5": c5.as_dict(), "_c4": c4, "_c5": c5}
