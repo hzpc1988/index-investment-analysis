@@ -265,25 +265,39 @@ def audit_f2(folder: pathlib.Path, a: Audit, f1_folder: pathlib.Path | None = No
     sel_path = folder / "selected.csv"
     if sel_path.exists():
         sel = list(csv.DictReader(sel_path.open(encoding="utf-8-sig")))
+        new_layout = bool(sel) and "指数/ETF/规模" in sel[0]
         bad = []
         for r in sel:
-            txt = r.get("ETF规模(亿元)", "")
-            m = re.search(r"([\d.]+)\s*亿", txt)
-            if not m or float(m.group(1)) <= 0:
-                bad.append(r.get("名称/代码", "?"))
-            for col in ("当前PE分位/估值", "当前PB分位/估值", "当前PS分位/估值"):
-                parts = [x.strip() for x in str(r.get(col, "")).split("/")]
-                pct = _num(parts[0].replace("%", "")) if parts else None
-                val = _num(parts[1]) if len(parts) > 1 else None
-                # 第一段才是分位（0–100）；第二段是估值倍数，不是百分数。
-                if pct is None or pct < 0 or pct > 100 or val is None or val <= 0:
-                    bad.append(f"{r.get('名称/代码','?')}:{col}")
+            if new_layout:
+                first = str(r.get("指数/ETF/规模", "")).splitlines()
+                txt = first[-1] if first else ""
+                name = first[0] if first else "?"
+                m = re.search(r"([\d.]+)\s*亿", txt)
+                if not m or float(m.group(1)) <= 0:
+                    bad.append(name)
+                vtext = str(r.get("当下估值/分位", ""))
+                for mname in ("PE", "PB", "PS"):
+                    mm = re.search(rf"{mname}\s+([\d.]+)×\s+([\d.]+)%", vtext)
+                    if not mm or float(mm.group(1)) <= 0 or not (0 <= float(mm.group(2)) <= 100):
+                        bad.append(f"{name}:{mname}")
+            else:
+                txt = r.get("ETF规模(亿元)", "")
+                m = re.search(r"([\d.]+)\s*亿", txt)
+                if not m or float(m.group(1)) <= 0:
+                    bad.append(r.get("名称/代码", "?"))
+                for col in ("当前PE分位/估值", "当前PB分位/估值", "当前PS分位/估值"):
+                    parts = [x.strip() for x in str(r.get(col, "")).split("/")]
+                    pct = _num(parts[0].replace("%", "")) if parts else None
+                    val = _num(parts[1]) if len(parts) > 1 else None
+                    if pct is None or pct < 0 or pct > 100 or val is None or val <= 0:
+                        bad.append(f"{r.get('名称/代码','?')}:{col}")
         a.add("功能二", "入选行分位/ETF规模范围", not bad,
               "全部通过" if not bad else "；".join(bad[:3]))
         a.add("功能二", "ETF规模日期列已删除", "规模日期" not in (sel[0].keys() if sel else []),
               "selected.csv 列名")
-        a.add("功能二", "条件明细含净期望", any("净期望" in (r.get("条件3明细（窄窗净期望）") or "")
-                                       for r in sel), "条件3列")
+        cond_col = "历史当下估值买入统计" if new_layout else "条件3明细（窄窗净期望）"
+        a.add("功能二", "条件明细含净期望", any("净期望" in (r.get(cond_col) or "")
+                                       for r in sel), cond_col)
     # 条件 3/4：从 quarters 独立重算均值/中位/胜率/盈亏比，不调用 screen 的展示函数
     bad_cond = []
     checked = 0
