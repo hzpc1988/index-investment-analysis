@@ -685,6 +685,8 @@ FLAG_TEXT = {
     "ev_unestimable": "历史旧标记：EV不可算（v173 起不再产生）",
     "sample_empty": "无样本",
     "no_forward": "未来数据不足",
+    "window_left_truncated": "窗口下界截断（0%）",
+    "window_right_truncated": "窗口上界截断（20%）",
 }
 
 
