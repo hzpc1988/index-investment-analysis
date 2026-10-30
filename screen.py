@@ -567,7 +567,7 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
                     f"要求 ≥{PARAMS['min_low_metrics']} 个")
         return row
 
-    # 条件4/5 的净期望需要实际 ETF 费率，所以先过 ETF（条件2/规模/费率），再算 EV
+    # 条件3/4 的净期望需要实际 ETF 费率，所以先过 ETF（条件2/规模/费率），再算 EV
     try:
         ej = _etf_judge(info, ds)
     except Exception as e:  # noqa: BLE001
@@ -1067,7 +1067,7 @@ def _write_html(out_dir, rows, counts):
     table.selected th:nth-child(1){width:70px}
     table.selected th:nth-child(2),table.selected th:nth-child(3),table.selected th:nth-child(4){width:46px}
     table.selected th:nth-child(5){width:42px}
-    table.selected th:nth-child(6),table.selected th:nth-child(7){width:350px}
+    table.selected th:nth-child(6),table.selected th:nth-child(7){width:252px}
     table.selected th:nth-child(8){width:215px}
     table.selected th:nth-child(-n+5){padding:6px 3px;font-size:9.5px;line-height:1.2}
     table.selected td:nth-child(-n+5){padding:4px 3px}
@@ -1105,7 +1105,7 @@ def _write_html(out_dir, rows, counts):
       border:1px solid rgba(76,201,240,.28);border-radius:6px;padding:1px 6px;font-size:11px}
     .etf-name{color:var(--text);font-size:12px;margin-top:4px;line-height:1.4}
     .size-cell{font-size:14px;font-weight:700;color:#dff4ff;white-space:nowrap}
-    td.cond{white-space:normal;min-width:300px}
+    td.cond{white-space:normal;min-width:252px}
     .cond-item{padding:8px 0;border-bottom:1px dashed rgba(143,163,186,.20)}
     .cond-item:last-child{border-bottom:0}
     .cond-top{display:flex;justify-content:space-between;gap:10px;color:#eaf3ff;font-weight:700}
