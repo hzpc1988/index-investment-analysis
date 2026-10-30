@@ -1,3 +1,12 @@
+## v176 · 2026-10-30
+
+- 页头字体升级：
+  - 标题改用 Segoe UI Variable Display / Microsoft YaHei UI，不再用 Georgia+宋体混排；
+  - 英文 eyebrow 加宽字距与细线装饰；
+  - KPI/数字改用 Bahnschrift/DIN 风格数字字体；
+  - 页头加顶部细渐变线、右侧柔光与更轻的卡片阴影；
+  - 正文字体统一为 Segoe UI Variable Text / Microsoft YaHei UI。
+- 表格数字启用 tabular-nums，表头字重/字距微调。
 ## v175 · 2026-10-30
 
 - 章节导航与章标题改为：
