@@ -215,7 +215,7 @@ ARCH_REQUIRED = {
     "stats/attribution.py": "⑤ 统计层：归因（P 用 cp）+ 除数项单列 + 残差自检",
     "stats/correlation.py": "⑤ 统计层：(3-5) 点位 vs PE/PB/PS 四频率相关性",
     "stats/fundamentals.py": "⑤ 统计层：财务分位（季频）+ 环比",
-    "stats/criteria.py": "⑤ 统计层：功能二条件 4/5（低区/窄窗/连续 2 季）",
+    "stats/criteria.py": "⑤ 统计层：功能二条件 3/4（当前窄窗/全低区/连续 2 季）",
     "report.py": "⑤ 报告层：单 HTML 报告",
     "run.py": "⑥ 编排层：指数名 → 全报告",
     "screen.py": "功能二：557 只批量筛选 + 四张清单/HTML",
