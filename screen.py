@@ -118,9 +118,9 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None) -> dict[str, An
         return None
     if not fin or len(fin) < 2:
         return {"passed": False, "status": "unjudged", "reason": "财务报告不足两期",
-                "detail": "财务数据不足", "metrics": list(low_metrics)}
+                "detail": "财务数据不足", "metrics": list(low_metrics), "parts": {}}
     prev, latest = fin[-2], fin[-1]
-    parts, bad, missing = [], [], []
+    parts, bad, missing = {}, [], []
     for m in low_metrics:
         fld, label = fields[m]
         if fld == "equity":
@@ -130,25 +130,26 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None) -> dict[str, An
             a, b = getattr(prev, fld, None), getattr(latest, fld, None)
         if a is None or b is None:
             missing.append(m)
-            parts.append(f"{m}/{label}：缺数据")
+            parts[m] = f"{label}：缺数据"
             continue
         chg = (b / a - 1) * 100 if a else None
         if chg is None or b <= a:
             bad.append(m)
-            parts.append(f"{m}/{label}：{chg:+.2f}%" if chg is not None else f"{m}/{label}：未上升")
+            parts[m] = (f"{label}：{chg:+.2f}%" if chg is not None
+                        else f"{label}：未上升")
         else:
-            parts.append(f"{m}/{label}：{chg:+.2f}%")
-    detail = "；".join(parts)
+            parts[m] = f"{label}：{chg:+.2f}%"
+    detail = "；".join(parts.values())
     if missing:
         return {"passed": False, "status": "unjudged", "reason": "财务字段缺失",
-                "detail": detail, "metrics": list(low_metrics),
+                "detail": detail, "metrics": list(low_metrics), "parts": parts,
                 "periods": [str(prev.period), str(latest.period)]}
     if bad:
         return {"passed": False, "status": "rejected", "reason": "c5_financial_decline",
-                "detail": detail, "metrics": bad,
+                "detail": detail, "metrics": bad, "parts": parts,
                 "periods": [str(prev.period), str(latest.period)]}
     return {"passed": True, "status": "pass", "reason": "",
-            "detail": detail, "metrics": list(low_metrics),
+            "detail": detail, "metrics": list(low_metrics), "parts": parts,
             "periods": [str(prev.period), str(latest.period)]}
 
 
@@ -1096,7 +1097,7 @@ def _write_html(out_dir, rows, counts):
         name_html = _name_cell(x.get("名称/代码"))
         name_html = name_html.replace("<td class='name-cell'>",
                                       "<td class='name-cell' rowspan='3'>", 1)
-        c6_html = f"<td class='c6cell' rowspan='3'>{(r.c6 or {}).get('detail', '')}</td>"
+        c6parts = (r.c6 or {}).get("parts", {})
         for k, m in enumerate(("PE", "PB", "PS")):
             pct = r.current_pcts.get(m)
             val = (r.current_values or {}).get(m)
@@ -1108,11 +1109,14 @@ def _write_html(out_dir, rows, counts):
             cond3 = (_condition_html(r.c4, [m]) if m in r.c4_metrics
                      else "<span class='cond-na'>—</span>")
             cond4 = _condition_html(r.c5, [m])
+            c6_text = c6parts.get(m, "—") if m in r.low_metrics else "—"
+            c6_cell = f"<td class='c6cell'>{c6_text}</td>"
             cells = (f"<td class='valcell'>{vline}</td>"
                      f"<td class='cond'>{cond3}</td>"
-                     f"<td class='cond'>{cond4}</td>")
+                     f"<td class='cond'>{cond4}</td>"
+                     f"{c6_cell}")
             if k == 0:
-                selected_html += "<tr>" + name_html + cells + c6_html + etf_html + "</tr>"
+                selected_html += "<tr>" + name_html + cells + etf_html + "</tr>"
             else:
                 selected_html += "<tr>" + cells + "</tr>"
 
@@ -1313,10 +1317,11 @@ def _write_html(out_dir, rows, counts):
     table.selected thead th.c6col{width:190px;min-width:190px;max-width:190px}
     td.valcell{width:128px;min-width:128px;max-width:128px;padding:8px 7px;
       font-variant-numeric:tabular-nums;vertical-align:middle}
-    .vline{display:grid;grid-template-columns:26px 1fr auto;gap:4px;align-items:baseline;
-      font-size:11px;line-height:1.55;white-space:nowrap}
-    .vline b{color:#536656;font-size:10px;font-weight:700}
-    .vline .pct-low{color:#1d7d52;font-weight:800;background:#e7f3ea;border-radius:4px;padding:0 4px}
+    .vline{display:block;font-size:11px;line-height:1.35;white-space:nowrap}
+    .vline b,.vline span{display:block}
+    .vline b{color:#536656;font-size:10px;font-weight:700;line-height:1.2}
+    .vline .vval{color:#1e3828;font-weight:750;font-size:11.5px}
+    .vline .pct-low{color:#1d7d52;font-weight:800;background:#e7f3ea;border-radius:4px;padding:0 4px;width:max-content}
     td.c6cell{white-space:normal;width:190px;min-width:190px;max-width:190px;
       padding:6px 7px;color:#3f6650;font-size:10.5px;line-height:1.45;
       background:#f5f9f2 !important}
