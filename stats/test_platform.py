@@ -788,10 +788,10 @@ def test_report_five_chapters_layout():
         latest_value={"PE": 14.24, "PB": 2.36, "PS": 1.15, "DYR": 0.04},
         latest_cp=14470.96)
     h = report_mod.build_html(d)
-    chapters = ["指数编制方案与跟踪基金",
-                "统计历史按当下估值买入后持有不同期限的胜率和盈亏",
-                "统计历史分别按估值五分区买入后持有不同期限的胜率和盈亏",
-                "指数点位涨跌归因"]
+    chapters = ["编制方案及跟踪基金",
+                "历史当下买入不同持有期统计",
+                "历史估值五分区不同持有期统计",
+                "指数涨跌归因"]
     pos = [h.index(x) for x in chapters]
     assert pos == sorted(pos), "五章必须按顺序出现"
     for kw in ("PE-TTM", "PB-TTM", "PS-TTM"):
