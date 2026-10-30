@@ -96,11 +96,26 @@ def c5_all_ok(passed_metrics: list[str]) -> bool:
     return set(passed_metrics) == {"PE", "PB", "PS"}
 
 
-def c5_financial_growth(fin, low_metrics: list[str]) -> dict[str, Any]:
-    """条件5：每个当前低区指标，对应财务指标最新报告期必须 > 上一报告期。"""
+def c5_financial_growth(fin, low_metrics: list[str], daily=None) -> dict[str, Any]:
+    """条件5：每个当前低区指标，对应财务指标最新报告期必须 > 上一报告期。
+
+    海外/跨市场指数有时财报接口不返回 q.bs；PB 的净资产按同一时点的
+    `mc / pb` 反推（mc 与 pb 均为指数口径），避免缺字段直接判未判定。
+    """
     fields = {"PE": ("np_ttm", "归母净利润TTM"),
               "PB": ("equity", "归母净资产"),
               "PS": ("revenue_ttm", "营业总收入TTM")}
+
+    def equity_of(point):
+        eq = getattr(point, "equity", None)
+        if eq is not None:
+            return eq
+        if not daily:
+            return None
+        for d in daily:
+            if d.date >= point.visible_from and d.mc and d.pb:
+                return d.mc / d.pb
+        return None
     if not fin or len(fin) < 2:
         return {"passed": False, "status": "unjudged", "reason": "财务报告不足两期",
                 "detail": "财务数据不足", "metrics": list(low_metrics)}
@@ -108,7 +123,11 @@ def c5_financial_growth(fin, low_metrics: list[str]) -> dict[str, Any]:
     parts, bad, missing = [], [], []
     for m in low_metrics:
         fld, label = fields[m]
-        a, b = getattr(prev, fld, None), getattr(latest, fld, None)
+        if fld == "equity":
+            a = equity_of(prev)
+            b = equity_of(latest)
+        else:
+            a, b = getattr(prev, fld, None), getattr(latest, fld, None)
         if a is None or b is None:
             missing.append(m)
             parts.append(f"{m}/{label}：缺数据")
@@ -669,7 +688,7 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     if not fr.ok or not fr.fin:
         row.status, row.fail_reason = "unjudged", "c5财务取数失败：" + (fr.reason or "无财务数据")
         return row
-    c5f = c5_financial_growth(fr.fin, low_metrics)
+    c5f = c5_financial_growth(fr.fin, low_metrics, daily)
     row.c6 = c5f
     if c5f["status"] == "unjudged":
         row.status, row.fail_reason = "unjudged", "c5财务字段缺失：" + c5f["reason"]
