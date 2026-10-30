@@ -57,6 +57,7 @@ PARAMS: dict[str, Any] = {
     "etf_exchanges": ["sh", "sz"],
     "min_low_metrics": 2,
     "trade_cost": 0.001,
+    "require_c5_fin_growth": True,
     "rule_version": (BASE / "VERSION").read_text(encoding="utf-8").strip()
                     if (BASE / "VERSION").is_file() else "—",
 }
@@ -93,6 +94,43 @@ def c4_all_ok(low_metrics: list[str], passed_metrics: list[str]) -> bool:
 def c5_all_ok(passed_metrics: list[str]) -> bool:
     """条件4：PE/PB/PS 三个指标都必须通过。"""
     return set(passed_metrics) == {"PE", "PB", "PS"}
+
+
+def c5_financial_growth(fin, low_metrics: list[str]) -> dict[str, Any]:
+    """条件5：每个当前低区指标，对应财务指标最新报告期必须 > 上一报告期。"""
+    fields = {"PE": ("np_ttm", "归母净利润TTM"),
+              "PB": ("equity", "归母净资产"),
+              "PS": ("revenue_ttm", "营业总收入TTM")}
+    if not fin or len(fin) < 2:
+        return {"passed": False, "status": "unjudged", "reason": "财务报告不足两期",
+                "detail": "财务数据不足", "metrics": list(low_metrics)}
+    prev, latest = fin[-2], fin[-1]
+    parts, bad, missing = [], [], []
+    for m in low_metrics:
+        fld, label = fields[m]
+        a, b = getattr(prev, fld, None), getattr(latest, fld, None)
+        if a is None or b is None:
+            missing.append(m)
+            parts.append(f"{m}/{label}：缺数据")
+            continue
+        chg = (b / a - 1) * 100 if a else None
+        if chg is None or b <= a:
+            bad.append(m)
+            parts.append(f"{m}/{label}：{chg:+.2f}%" if chg is not None else f"{m}/{label}：未上升")
+        else:
+            parts.append(f"{m}/{label}：{chg:+.2f}%")
+    detail = "；".join(parts)
+    if missing:
+        return {"passed": False, "status": "unjudged", "reason": "财务字段缺失",
+                "detail": detail, "metrics": list(low_metrics),
+                "periods": [str(prev.period), str(latest.period)]}
+    if bad:
+        return {"passed": False, "status": "rejected", "reason": "c5_financial_decline",
+                "detail": detail, "metrics": bad,
+                "periods": [str(prev.period), str(latest.period)]}
+    return {"passed": True, "status": "pass", "reason": "",
+            "detail": detail, "metrics": list(low_metrics),
+            "periods": [str(prev.period), str(latest.period)]}
 
 
 def _gate_info(seq: list[float | None]) -> dict[str, Any]:
@@ -470,6 +508,7 @@ class Row:
     c5_metrics: list[str] = field(default_factory=list)
     c4: dict[str, Any] = field(default_factory=dict)
     c5: dict[str, Any] = field(default_factory=dict)
+    c6: dict[str, Any] = field(default_factory=dict)
     gate: dict[str, Any] = field(default_factory=dict)
     etf: dict[str, Any] | None = None
     etfs: list[dict[str, Any]] = field(default_factory=list)
@@ -620,6 +659,25 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         return row
     row.c5_metrics = ["PE", "PB", "PS"]
     row.c4_metrics = list(low_metrics)
+    # 条件5：只对已通过条件1~4的候选取指数财报，避免全量白取。
+    try:
+        fr = _retry(lambda: ds.fetch_fs(
+            info.code, _fetch_start(info), _cached_end(info), area=info.area))
+    except Exception as e:  # noqa: BLE001
+        row.status, row.fail_reason = "unjudged", f"c5财务取数失败：{type(e).__name__}: {e}"
+        return row
+    if not fr.ok or not fr.fin:
+        row.status, row.fail_reason = "unjudged", "c5财务取数失败：" + (fr.reason or "无财务数据")
+        return row
+    c5f = c5_financial_growth(fr.fin, low_metrics)
+    row.c6 = c5f
+    if c5f["status"] == "unjudged":
+        row.status, row.fail_reason = "unjudged", "c5财务字段缺失：" + c5f["reason"]
+        return row
+    if not c5f["passed"]:
+        row.status, row.fail_reason = "rejected", "c5_financial_decline"
+        row.note = "条件5：" + c5f["detail"]
+        return row
     row.status = "selected"
     return row
 
@@ -834,6 +892,7 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
             "低区指标": "、".join(r.low_metrics),
             "条件3明细（窄窗净期望）": _condition_details(r.c4, r.c4_metrics),
             "条件4明细（全低区净期望）": _condition_details(r.c5, ["PE", "PB", "PS"]),
+            "条件5（财务增长）": (r.c6 or {}).get("detail", ""),
             "ETF代码/简称": (f"{etf.get('code', '')} {_etf_short(etf.get('name', ''))}").strip(),
             "ETF规模(亿元)": _fmt_size(etf.get("size")),
         })
@@ -864,7 +923,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
     _csv("selected.csv", _selected_rows(selected),
          ["区域", "名称/代码", "当前PE分位/估值", "当前PB分位/估值",
           "当前PS分位/估值", "低区指标", "条件3明细（窄窗净期望）",
-          "条件4明细（全低区净期望）", "ETF代码/简称", "ETF规模(亿元)"])
+          "条件4明细（全低区净期望）", "条件5（财务增长）",
+          "ETF代码/简称", "ETF规模(亿元)"])
     _csv("rejected.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
                            "否决原因": r.fail_reason, "说明": r.note} for r in rejected],
          ["区域", "代码", "名称", "否决原因", "说明"])
@@ -890,13 +950,14 @@ def _write_md(out_dir, rows, counts):
     sel = _selected_rows([r for r in rows if r.status == "selected"])
     lines += ["## 入选清单", ""]
     if sel:
-        lines.append("| 名称/代码 | PE分位/估值 | PB分位/估值 | PS分位/估值 | 低区指标 | 条件3明细（窄窗净期望） | 条件4明细（全低区净期望） | ETF代码/简称 | 规模(亿) |")
-        lines.append("|---|---|---|---|---|---|---|---|---|")
+        lines.append("| 名称/代码 | PE分位/估值 | PB分位/估值 | PS分位/估值 | 低区指标 | 条件3明细（窄窗净期望） | 条件4明细（全低区净期望） | 条件5（财务增长） | ETF代码/简称 | 规模(亿) |")
+        lines.append("|---|---|---|---|---|---|---|---|---|---|")
         for x in sel:
             c4 = str(x["条件3明细（窄窗净期望）"]).replace("\n", "<br>")
             c5 = str(x["条件4明细（全低区净期望）"]).replace("\n", "<br>")
+            c6 = str(x.get("条件5（财务增长）", "")).replace("\n", "<br>")
             lines.append(f"| {x['名称/代码']} | {x['当前PE分位/估值']} | {x['当前PB分位/估值']} | "
-                         f"{x['当前PS分位/估值']} | {x['低区指标']} | {c4} | {c5} | "
+                         f"{x['当前PS分位/估值']} | {x['低区指标']} | {c4} | {c5} | {c6} | "
                          f"{x['ETF代码/简称']} | {x['ETF规模(亿元)']} |")
     else:
         lines.append("（本次无入选）")
@@ -1009,11 +1070,12 @@ def _write_html(out_dir, rows, counts):
             + f"<td class='lowcell'>{low or '—'}</td>"
             + f"<td class='cond'>{_condition_html(r.c4, r.c4_metrics)}</td>"
             + f"<td class='cond'>{_condition_html(r.c5, ['PE', 'PB', 'PS'])}</td>"
+            + f"<td class='c6cell'>{(r.c6 or {}).get('detail', '')}</td>"
             + _etf_size_cell(x.get("ETF代码/简称"), x.get("ETF规模(亿元)"))
             + "</tr>")
 
     if not sel_rows:
-        selected_html = "<tr><td colspan='10' class='empty'>（本次无入选）</td></tr>"
+        selected_html = "<tr><td colspan='11' class='empty'>（本次无入选）</td></tr>"
 
     css = """
     :root{--bg:#0a1018;--panel:#121c28;--panel2:#162332;--line:#263548;--text:#e7eef7;
@@ -1206,6 +1268,11 @@ def _write_html(out_dir, rows, counts):
     .etf-name{color:#4c5d51;font-size:10.5px;margin-top:3px;line-height:1.35}
     .etf-size-big{color:#1e3828;font-size:12px;font-weight:750;margin-top:4px}
     table.selected thead th.condcol{width:252px;min-width:252px;max-width:252px}
+    table.selected thead th.c6col{width:190px;min-width:190px;max-width:190px}
+    td.c6cell{white-space:normal;width:190px;min-width:190px;max-width:190px;
+      padding:6px 7px;color:#3f6650;font-size:10.5px;line-height:1.45;
+      background:#f5f9f2 !important}
+    td.c6cell .na{color:#9aa498}
     td.cond{white-space:normal;width:252px;min-width:252px;max-width:252px;padding:5px 6px}
     .cond-item{background:#fbf8ef;border:1px solid #ebe3d3;border-left:2px solid #8eb79a;
       border-radius:7px;padding:5px 7px 4px;margin:3px 0}
@@ -1286,11 +1353,12 @@ def _write_html(out_dir, rows, counts):
         f"<div class='kpi'><b>未判定 / 规模未核实</b><strong>{counts['unjudged']} / {counts['size_unknown']}</strong></div>"
         "</div>"
         f"<div class='section'><h2>入选清单 <span class='count'>{counts['selected']}</span></h2>"
-        "<p class='sub'>N=持有季度区间；条件3=窄窗净期望，条件4=全低区净期望；净期望已扣 ETF 费率与 0.1% 交易成本；"
+        "<p class='sub'>N=持有季度区间；条件3=窄窗净期望，条件4=全低区净期望，条件5=低区指标对应财务最新报告期必须上升；净期望已扣 ETF 费率与 0.1% 交易成本；"
         "ETF 规模=最新交易日总市值（份额×收盘价）。</p>"
         "<div class='table-wrap'><table class='selected'><thead>"
         "<tr><th rowspan='2'>指数</th><th colspan='3'>估值分位 / 当前值</th>"
         "<th rowspan='2'>低区指标</th><th colspan='2'>净期望证据</th>"
+        "<th rowspan='2' class='c6col'>条件5<br>财务增长</th>"
         "<th rowspan='2'>ETF 代码 / 简称 / 规模(亿)</th></tr>"
         "<tr><th>PE</th><th>PB</th><th>PS</th>"
         "<th class='condcol'>条件3（窄窗）</th>"
