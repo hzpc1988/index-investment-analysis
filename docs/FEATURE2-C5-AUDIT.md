@@ -1,7 +1,7 @@
 # 功能二 条件（5）上线审计报告
 
 - 日期：2026-10-30
-- 版本：v183
+- 版本：v184
 - 范围：功能二「筛选指数基金ETF」条件（5）
 - 变更：新增财务指标最新报告期必须上升
 
@@ -26,12 +26,24 @@
 |---|---|---|
 | `screen.py` | `PARAMS["require_c5_fin_growth"]` | **True** |
 | `screen.py` | `Row.c6` 字段 | 已加入 |
-| `screen.py` | `c5_financial_growth()` | 字段映射、严格大于、缺数据未判定 |
+| `screen.py` | `c5_financial_growth()` | 字段映射、严格大于、归母→总权益→mc/pb 兜底 |
 | `screen.py` | `screen_one()` 末段 | 通过条件1~4后才取 FS |
 | `screen.py` | `selected.csv` | 新增“条件5（财务增长）”列 |
 | `screen.py` | `report.html` | 新增“条件5 财务增长”列 |
 | `screen.py` | `report.md` | 新增条件5列 |
 | `screen.py` | `results.json` | Row 内含 `c6` 明细 |
+
+### 净资产字段根因
+
+不是“净资产缺失”，而是跨市场/海外指数的财报接口返回：
+
+```text
+q.bs.toe.t     总权益（存在）
+q.bs.tetshaoehopc.t  归母净资产（该指数不返回）
+```
+
+原逻辑只请求/接受 `tetshaoehopc.t`，所以误判缺字段。  
+功能二已改为显式请求 `q.bs.toe.t`，按“归母优先、总权益兜底、最后 mc/pb”归一化；`contracts.normalize_fin` 的兜底开关默认关闭，功能一/三不受影响。
 
 ## 三、文字核查
 
@@ -71,7 +83,7 @@ stats/percentile.py
 命令：
 
 ```bash
-python screen.py --workers 8 --out _screen_c5_v183
+python screen.py --workers 8 --out _screen_c5_v184
 ```
 
 参数：
@@ -81,7 +93,7 @@ python screen.py --workers 8 --out _screen_c5_v183
   "max_quarters": 8,
   "current_window": 0.02,
   "require_c5_fin_growth": true,
-  "rule_version": "183"
+  "rule_version": "184"
 }
 ```
 
@@ -95,7 +107,7 @@ python screen.py --workers 8 --out _screen_c5_v183
 | 否决 | **542** |
 | 未判定 | **0** |
 | 规模未核实 | 0 |
-| 用时 | 246 秒 |
+| 用时 | 200 秒 |
 
 ### 15 只入选
 
@@ -125,7 +137,7 @@ CS新能车
 中国互联网50 H30533
 ```
 
-这 3 只已按同一报告可见日的指数口径 mc/pb 反推归母净资产，按条件5实际方向判定；本次未判定 0。
+这 3 只的财报接口返回的是总权益 `q.bs.toe.t`，不是 `q.bs.tetshaoehopc.t`；功能二显式请求 toe，并按“归母→总权益→mc/pb”归一化，按条件5实际方向判定；本次未判定 0。
 
 ## 六、自动测试
 
