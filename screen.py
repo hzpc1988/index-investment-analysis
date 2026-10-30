@@ -894,6 +894,18 @@ def _condition_html(block: dict[str, Any], metrics: list[str]) -> str:
     return "".join(out) or '<span class="cond-na">—</span>'
 
 
+
+def _valuation_text(r: Row) -> str:
+    """当下估值/分位：PE/PB/PS 三行，供 CSV/MD 单列使用。"""
+    lines = []
+    for m in ("PE", "PB", "PS"):
+        pct = r.current_pcts.get(m)
+        val = (r.current_values or {}).get(m)
+        ps = "—" if pct is None else f"{pct * 100:.1f}%"
+        vs = "—" if val is None else f"{val:.1f}×"
+        lines.append(f"{m} {vs}  {ps}")
+    return "\n".join(lines)
+
 def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
     out = []
     for r in sorted(rows, key=lambda x: (x.name or x.code)):
@@ -906,16 +918,13 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
                 etf = dict(etf)
                 etf["size"] = q["size"]
                 r.etf = etf
-        vals = _current_values(r)
+        r.current_values = _current_values(r)
         out.append({
             "区域": r.area, "名称/代码": f"{r.name} {r.code}",
-            "当前PE分位/估值": _pct_value(r.current_pcts.get("PE"), vals.get("PE")),
-            "当前PB分位/估值": _pct_value(r.current_pcts.get("PB"), vals.get("PB")),
-            "当前PS分位/估值": _pct_value(r.current_pcts.get("PS"), vals.get("PS")),
-            "低区指标": "、".join(r.low_metrics),
-            "条件3明细（窄窗净期望）": _condition_details(r.c4, r.c4_metrics),
-            "条件4明细（全低区净期望）": _condition_details(r.c5, ["PE", "PB", "PS"]),
-            "条件5（财务增长）": (r.c6 or {}).get("detail", ""),
+            "当下估值/分位": _valuation_text(r),
+            "历史当下估值买入统计": _condition_details(r.c4, r.c4_metrics),
+            "历史低估区买入统计": _condition_details(r.c5, ["PE", "PB", "PS"]),
+            "业绩增长": (r.c6 or {}).get("detail", ""),
             "ETF代码/简称": (f"{etf.get('code', '')} {_etf_short(etf.get('name', ''))}").strip(),
             "ETF规模(亿元)": _fmt_size(etf.get("size")),
         })
@@ -944,9 +953,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
             w.writerows(items)
 
     _csv("selected.csv", _selected_rows(selected),
-         ["区域", "名称/代码", "当前PE分位/估值", "当前PB分位/估值",
-          "当前PS分位/估值", "低区指标", "条件3明细（窄窗净期望）",
-          "条件4明细（全低区净期望）", "条件5（财务增长）",
+         ["区域", "名称/代码", "当下估值/分位",
+          "历史当下估值买入统计", "历史低估区买入统计", "业绩增长",
           "ETF代码/简称", "ETF规模(亿元)"])
     _csv("rejected.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
                            "否决原因": r.fail_reason, "说明": r.note} for r in rejected],
@@ -973,14 +981,14 @@ def _write_md(out_dir, rows, counts):
     sel = _selected_rows([r for r in rows if r.status == "selected"])
     lines += ["## 入选清单", ""]
     if sel:
-        lines.append("| 名称/代码 | PE分位/估值 | PB分位/估值 | PS分位/估值 | 低区指标 | 条件3明细（窄窗净期望） | 条件4明细（全低区净期望） | 条件5（财务增长） | ETF代码/简称 | 规模(亿) |")
-        lines.append("|---|---|---|---|---|---|---|---|---|---|")
+        lines.append("| 名称/代码 | 当下估值/分位 | 历史当下估值买入统计 | 历史低估区买入统计 | 业绩增长 | ETF代码/简称 | 规模(亿) |")
+        lines.append("|---|---|---|---|---|---|---|")
         for x in sel:
-            c4 = str(x["条件3明细（窄窗净期望）"]).replace("\n", "<br>")
-            c5 = str(x["条件4明细（全低区净期望）"]).replace("\n", "<br>")
-            c6 = str(x.get("条件5（财务增长）", "")).replace("\n", "<br>")
-            lines.append(f"| {x['名称/代码']} | {x['当前PE分位/估值']} | {x['当前PB分位/估值']} | "
-                         f"{x['当前PS分位/估值']} | {x['低区指标']} | {c4} | {c5} | {c6} | "
+            val = str(x["当下估值/分位"]).replace("\n", "<br>")
+            c4 = str(x["历史当下估值买入统计"]).replace("\n", "<br>")
+            c5 = str(x["历史低估区买入统计"]).replace("\n", "<br>")
+            c6 = str(x.get("业绩增长", "")).replace("\n", "<br>")
+            lines.append(f"| {x['名称/代码']} | {val} | {c4} | {c5} | {c6} | "
                          f"{x['ETF代码/简称']} | {x['ETF规模(亿元)']} |")
     else:
         lines.append("（本次无入选）")
@@ -1082,23 +1090,34 @@ def _write_html(out_dir, rows, counts):
 
     selected_html = ""
     for x, r in zip(sel, sel_rows):
-        low_txt = " / ".join(m for m in str(x.get("低区指标", "")).split("、") if m)
-        low = f"<span class='lowtext' title='{esc(low_txt)}'>{esc(low_txt)}</span>"
-        selected_html += (
-            "<tr>"
-            + _name_cell(x.get("名称/代码"))
-            + _pct_cell(x.get("当前PE分位/估值"))
-            + _pct_cell(x.get("当前PB分位/估值"))
-            + _pct_cell(x.get("当前PS分位/估值"))
-            + f"<td class='lowcell'>{low or '—'}</td>"
-            + f"<td class='cond'>{_condition_html(r.c4, r.c4_metrics)}</td>"
-            + f"<td class='cond'>{_condition_html(r.c5, ['PE', 'PB', 'PS'])}</td>"
-            + f"<td class='c6cell'>{(r.c6 or {}).get('detail', '')}</td>"
-            + _etf_size_cell(x.get("ETF代码/简称"), x.get("ETF规模(亿元)"))
-            + "</tr>")
+        etf_html = _etf_size_cell(x.get("ETF代码/简称"), x.get("ETF规模(亿元)"))
+        etf_html = etf_html.replace("<td class='etf-cell'>",
+                                    "<td class='etf-cell' rowspan='3'>", 1)
+        name_html = _name_cell(x.get("名称/代码"))
+        name_html = name_html.replace("<td class='name-cell'>",
+                                      "<td class='name-cell' rowspan='3'>", 1)
+        c6_html = f"<td class='c6cell' rowspan='3'>{(r.c6 or {}).get('detail', '')}</td>"
+        for k, m in enumerate(("PE", "PB", "PS")):
+            pct = r.current_pcts.get(m)
+            val = (r.current_values or {}).get(m)
+            vs = "—" if val is None else f"{val:.1f}×"
+            ps = "—" if pct is None else f"{pct * 100:.1f}%"
+            pcls = "pct-low" if pct is not None and pct <= PARAMS["low_zone"] else ""
+            vline = (f"<div class='vline'><b>{m}</b><span>{vs}</span>"
+                     f"<span class='{pcls}'>{ps}</span></div>")
+            cond3 = (_condition_html(r.c4, [m]) if m in r.c4_metrics
+                     else "<span class='cond-na'>—</span>")
+            cond4 = _condition_html(r.c5, [m])
+            cells = (f"<td class='valcell'>{vline}</td>"
+                     f"<td class='cond'>{cond3}</td>"
+                     f"<td class='cond'>{cond4}</td>")
+            if k == 0:
+                selected_html += "<tr>" + name_html + cells + c6_html + etf_html + "</tr>"
+            else:
+                selected_html += "<tr>" + cells + "</tr>"
 
     if not sel_rows:
-        selected_html = "<tr><td colspan='11' class='empty'>（本次无入选）</td></tr>"
+        selected_html = "<tr><td colspan='6' class='empty'>（本次无入选）</td></tr>"
 
     css = """
     :root{--bg:#0a1018;--panel:#121c28;--panel2:#162332;--line:#263548;--text:#e7eef7;
@@ -1292,6 +1311,12 @@ def _write_html(out_dir, rows, counts):
     .etf-size-big{color:#1e3828;font-size:12px;font-weight:750;margin-top:4px}
     table.selected thead th.condcol{width:252px;min-width:252px;max-width:252px}
     table.selected thead th.c6col{width:190px;min-width:190px;max-width:190px}
+    td.valcell{width:128px;min-width:128px;max-width:128px;padding:8px 7px;
+      font-variant-numeric:tabular-nums;vertical-align:middle}
+    .vline{display:grid;grid-template-columns:26px 1fr auto;gap:4px;align-items:baseline;
+      font-size:11px;line-height:1.55;white-space:nowrap}
+    .vline b{color:#536656;font-size:10px;font-weight:700}
+    .vline .pct-low{color:#1d7d52;font-weight:800;background:#e7f3ea;border-radius:4px;padding:0 4px}
     td.c6cell{white-space:normal;width:190px;min-width:190px;max-width:190px;
       padding:6px 7px;color:#3f6650;font-size:10.5px;line-height:1.45;
       background:#f5f9f2 !important}
@@ -1376,16 +1401,14 @@ def _write_html(out_dir, rows, counts):
         f"<div class='kpi'><b>未判定 / 规模未核实</b><strong>{counts['unjudged']} / {counts['size_unknown']}</strong></div>"
         "</div>"
         f"<div class='section'><h2>入选清单 <span class='count'>{counts['selected']}</span></h2>"
-        "<p class='sub'>N=持有季度区间；条件3=窄窗净期望，条件4=全低区净期望，条件5=低区指标对应财务最新报告期必须上升；净期望已扣 ETF 费率与 0.1% 交易成本；"
+        "<p class='sub'>N=持有季度区间；历史当下估值买入统计=窄窗净期望，历史低估区买入统计=全低区净期望，业绩增长=当前低区指标对应财务最新报告期必须上升；净期望已扣 ETF 费率与 0.1% 交易成本；"
         "ETF 规模=最新交易日总市值（份额×收盘价）。</p>"
         "<div class='table-wrap'><table class='selected'><thead>"
-        "<tr><th rowspan='2'>指数</th><th colspan='3'>估值分位 / 当前值</th>"
-        "<th rowspan='2'>低区指标</th><th colspan='2'>净期望证据</th>"
-        "<th rowspan='2' class='c6col'>条件5<br>财务增长</th>"
-        "<th rowspan='2'>ETF 代码 / 简称 / 规模(亿)</th></tr>"
-        "<tr><th>PE</th><th>PB</th><th>PS</th>"
-        "<th class='condcol'>条件3（窄窗）</th>"
-        "<th class='condcol'>条件4（全低区）</th></tr>"
+        "<tr><th>指数</th><th>当下估值/分位</th>"
+        "<th class='condcol'>历史当下估值买入统计</th>"
+        "<th class='condcol'>历史低估区买入统计</th>"
+        "<th class='c6col'>业绩增长</th>"
+        "<th>ETF 代码 / 简称 / 规模(亿)</th></tr>"
         f"</thead><tbody>{selected_html}</tbody></table></div></div>"
         + tail_sections
         + "<div class='foot'>条件判定与历史统计口径见《架构论证方案.md》；本报告为量化筛选工具输出，不构成投资建议。</div>"
