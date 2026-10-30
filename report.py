@@ -465,6 +465,57 @@ details{padding:8px 12px;margin:9px 0}
 """
 
 
+# v176：字体与页头视觉升级
+CSS += r"""
+:root{
+  --font-ui:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",
+    "PingFang SC","Noto Sans CJK SC","Hiragino Sans GB",sans-serif;
+  --font-display:"Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",
+    "PingFang SC","Noto Sans CJK SC",sans-serif;
+  --font-num:"Bahnschrift","DIN Alternate","Segoe UI","Microsoft YaHei UI",sans-serif;
+}
+html{-webkit-text-size-adjust:100%;text-rendering:optimizeLegibility}
+body{font-family:var(--font-ui);font-size:14px;line-height:1.5;letter-spacing:.004em;
+  font-feature-settings:"kern","liga";color:#1d2b22}
+.hero-card{position:relative;overflow:hidden;padding:30px 34px 24px;border-radius:22px;
+  background:linear-gradient(152deg,#fffef9 0%,#fbf6ea 58%,#f6f1e4 100%);
+  box-shadow:0 20px 54px rgba(56,48,24,.09),inset 0 1px 0 rgba(255,255,255,.8)}
+.hero-card::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;
+  background:linear-gradient(90deg,#24543a 0%,#6f9d79 42%,#d8c7a8 75%,transparent 100%)}
+.hero-card::after{content:"";position:absolute;right:-100px;top:-120px;width:360px;height:360px;
+  border-radius:50%;background:radial-gradient(circle,rgba(183,201,169,.22),transparent 68%);
+  pointer-events:none}
+.eyebrow{display:flex;align-items:center;gap:10px;font-family:var(--font-display);
+  font-size:10px;line-height:1.2;letter-spacing:.28em;font-weight:700;color:#4b6d57}
+.eyebrow::after{content:"";display:inline-block;width:58px;height:1px;
+  background:linear-gradient(90deg,#7ea487,rgba(126,164,135,0))}
+.hero-card h1{font-family:var(--font-display);font-size:42px;font-weight:700;line-height:1.12;
+  letter-spacing:-.9px;color:#17261c;margin:9px 0 7px;text-wrap:balance}
+.hero-sub{font-family:var(--font-ui);font-size:12.5px;letter-spacing:.015em;color:#6b7a6e;
+  margin-bottom:12px}
+.hero-meta{gap:7px;margin-bottom:14px}
+.pillx{background:rgba(255,253,248,.78);border-color:#e5dfd1;font-size:10.5px;
+  letter-spacing:.02em;box-shadow:inset 0 1px 0 rgba(255,255,255,.7)}
+.headline{gap:7px}
+.kpi{background:linear-gradient(180deg,rgba(255,254,250,.96),rgba(249,246,236,.92));
+  border-color:#e8e2d3;box-shadow:inset 0 1px 0 rgba(255,255,255,.75)}
+.kpi .k{font-family:var(--font-ui);font-size:9.5px;letter-spacing:.075em;color:#7a887b}
+.kpi .v{font-family:var(--font-num);font-weight:600;letter-spacing:-.2px;
+  font-variant-numeric:tabular-nums}
+.kpi .line{letter-spacing:.005em}
+.sec-head h2{font-family:var(--font-display);font-size:22px;font-weight:700;letter-spacing:-.25px}
+.sec-no{font-family:var(--font-num);font-weight:600}
+h3{font-family:var(--font-ui);font-weight:650;letter-spacing:.01em}
+.sub{letter-spacing:.005em}
+table{font-family:var(--font-ui);font-feature-settings:"kern","tnum","lnum"}
+table td,table th{font-variant-numeric:tabular-nums}
+table th{font-weight:650;letter-spacing:.02em}
+table td:first-child,table th:first-child{letter-spacing:.01em}
+.toc b,.toc a{font-family:var(--font-ui);letter-spacing:.02em}
+.foot{letter-spacing:.01em}
+"""
+
+
 def _zone_chip(zone: str) -> str:
     return f'<span class="zonechip zone-{esc(zone)}">{esc(zone)}</span>'
 
