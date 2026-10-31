@@ -1471,11 +1471,11 @@ def _write_html(out_dir, rows, counts):
     tail_sections = "".join(tail)
 
     css += r"""
-    table.selected{min-width:936px!important;table-layout:fixed!important}
+    table.selected{min-width:932px!important;table-layout:fixed!important}
     table.selected th:nth-child(1){width:120px!important}
     table.selected th:nth-child(2){width:72px!important}
-    table.selected th:nth-child(3),table.selected th:nth-child(4){width:328px!important}
-    table.selected th:nth-child(5){width:88px!important}
+    table.selected th:nth-child(3),table.selected th:nth-child(4){width:320px!important}
+    table.selected th:nth-child(5){width:100px!important}
     table.selected th:nth-child(n+2),table.selected td:nth-child(n+2){text-align:left!important}
     td.idxcell{width:120px!important;min-width:120px!important;max-width:120px!important;
       padding:5px 6px!important;vertical-align:middle!important}
@@ -1487,18 +1487,26 @@ def _write_html(out_dir, rows, counts):
     .idx-etfname{font-size:8.5px!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .idx-size{font-size:11px!important;font-weight:800;margin-top:2px;line-height:1.15}
     td.valcell{width:72px!important;min-width:72px!important;max-width:72px!important;
-      padding:12px 3px 4px!important;text-align:left!important;vertical-align:top!important}
+      padding:9px 3px 3px!important;text-align:left!important;vertical-align:top!important}
     .vline{display:flex;flex-direction:column;align-items:flex-start;gap:0;line-height:1.12}
     .vline b{font-size:11px!important;letter-spacing:.06em}
     .vline .vval{font-size:13px!important;font-weight:800}
     .vline .pct-low{font-size:11px!important;padding:0 3px!important;margin-top:0}
-    td.cond{width:328px!important;min-width:328px!important;max-width:328px!important;
-      padding:4px 6px!important;vertical-align:top!important}
-    td.c6cell{width:88px!important;min-width:88px!important;max-width:88px!important;
-      padding:12px 5px 4px!important;text-align:left!important;vertical-align:top!important}
-    .glabel{font-size:8px!important;line-height:1.15;white-space:nowrap;color:#7d8b80}
-    .gnum{font-size:11.5px!important;line-height:1.15;margin-top:0}
-    .gstreak{font-size:8px!important;line-height:1.2;color:#6f8f78;margin-top:1px;white-space:nowrap}
+    td.cond{width:320px!important;min-width:320px!important;max-width:320px!important;
+      padding:4px 5px!important;vertical-align:top!important}
+    td.c6cell{width:100px!important;min-width:100px!important;max-width:100px!important;
+      padding:9px 6px 3px!important;text-align:left!important;vertical-align:top!important}
+    .glabel{font-size:9.5px!important;line-height:1.15;white-space:nowrap;color:#7d8b80}
+    .gnum{font-size:13px!important;line-height:1.15;margin-top:0}
+    .gstreak{font-size:9.5px!important;line-height:1.2;color:#6f8f78;margin-top:1px;white-space:nowrap}
+    td.cond .cond-item{padding:3px 5px 2px!important;margin:2px 0!important}
+    td.cond .cond-top{font-size:10px!important;line-height:1.15!important}
+    td.cond .cond-line{font-size:9.5px!important;line-height:1.3!important;margin-top:1px!important;gap:4px!important}
+    td.cond .cond-k{font-size:8.5px!important;min-width:28px!important}
+    td.cond .cond-ev{font-size:10px!important}
+    td.cond details summary{font-size:8.5px!important;margin-top:1px!important}
+    td.cond .cond-extra{font-size:8.5px!important;line-height:1.35!important}
+
     """
 
     h = (
