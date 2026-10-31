@@ -1450,9 +1450,9 @@ def _write_html(out_dir, rows, counts):
     td.valcell{width:72px!important;min-width:72px!important;max-width:72px!important;
       padding:12px 3px 4px!important;text-align:left!important;vertical-align:top!important}
     .vline{display:flex;flex-direction:column;align-items:flex-start;gap:0;line-height:1.12}
-    .vline b{font-size:10px!important;letter-spacing:.06em}
-    .vline .vval{font-size:12.5px!important;font-weight:800}
-    .vline .pct-low{font-size:10px!important;padding:0 3px!important;margin-top:0}
+    .vline b{font-size:11px!important;letter-spacing:.06em}
+    .vline .vval{font-size:13px!important;font-weight:800}
+    .vline .pct-low{font-size:11px!important;padding:0 3px!important;margin-top:0}
     td.cond{width:328px!important;min-width:328px!important;max-width:328px!important;
       padding:4px 6px!important;vertical-align:top!important}
     td.c6cell{width:88px!important;min-width:88px!important;max-width:88px!important;
