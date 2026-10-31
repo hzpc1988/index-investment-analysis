@@ -96,6 +96,41 @@ def c5_all_ok(passed_metrics: list[str]) -> bool:
     return set(passed_metrics) == {"PE", "PB", "PS"}
 
 
+def _quarter_idx(d) -> int:
+    return d.year * 4 + (d.month - 1) // 3
+
+
+def _fin_streak(fin, fld: str, daily=None) -> int:
+    """连续多少个报告期的 TTM/时点值环比上升（严格大于，且报告期连续）。"""
+    def value_of(point):
+        if fld == "equity":
+            eq = getattr(point, "equity", None)
+            if eq is not None:
+                return eq
+            if daily:
+                for d in daily:
+                    if d.date >= point.visible_from and d.mc and d.pb:
+                        return d.mc / d.pb
+            return None
+        return getattr(point, fld, None)
+
+    pts = sorted(fin, key=lambda x: x.period)
+    vals = [(x.period, value_of(x)) for x in pts]
+    vals = [(p, v) for p, v in vals if v is not None]
+    if len(vals) < 2:
+        return 0
+    n = 0
+    j = len(vals) - 1
+    while j > 0:
+        if _quarter_idx(vals[j][0]) - _quarter_idx(vals[j - 1][0]) != 1:
+            break
+        if vals[j][1] <= vals[j - 1][1]:
+            break
+        n += 1
+        j -= 1
+    return n
+
+
 def c5_financial_growth(fin, low_metrics: list[str], daily=None) -> dict[str, Any]:
     """条件5：每个当前低区指标，对应财务指标最新报告期必须 > 上一报告期。
 
@@ -118,9 +153,9 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None) -> dict[str, An
         return None
     if not fin or len(fin) < 2:
         return {"passed": False, "status": "unjudged", "reason": "财务报告不足两期",
-                "detail": "财务数据不足", "metrics": list(low_metrics), "parts": {}}
+                "detail": "财务数据不足", "metrics": list(low_metrics), "parts": {}, "streaks": {}}
     prev, latest = fin[-2], fin[-1]
-    parts, bad, missing = {}, [], []
+    parts, streaks, bad, missing = {}, {}, [], []
     for m in low_metrics:
         fld, label = fields[m]
         if fld == "equity":
@@ -131,7 +166,9 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None) -> dict[str, An
         if a is None or b is None:
             missing.append(m)
             parts[m] = f"{label}：缺数据"
+            streaks[m] = 0
             continue
+        streaks[m] = _fin_streak(fin, fld, daily)
         chg = (b / a - 1) * 100 if a else None
         if chg is None or b <= a:
             bad.append(m)
@@ -139,17 +176,17 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None) -> dict[str, An
                         else f"{label}：未上升")
         else:
             parts[m] = f"{label}：{chg:+.2f}%"
-    detail = "；".join(parts.values())
+    detail = "；".join(f"{parts[m]}（连涨{streaks.get(m, 0)}季）" for m in parts)
     if missing:
         return {"passed": False, "status": "unjudged", "reason": "财务字段缺失",
-                "detail": detail, "metrics": list(low_metrics), "parts": parts,
+                "detail": detail, "metrics": list(low_metrics), "parts": parts, "streaks": streaks,
                 "periods": [str(prev.period), str(latest.period)]}
     if bad:
         return {"passed": False, "status": "rejected", "reason": "c5_financial_decline",
-                "detail": detail, "metrics": bad, "parts": parts,
+                "detail": detail, "metrics": bad, "parts": parts, "streaks": streaks,
                 "periods": [str(prev.period), str(latest.period)]}
     return {"passed": True, "status": "pass", "reason": "",
-            "detail": detail, "metrics": list(low_metrics), "parts": parts,
+            "detail": detail, "metrics": list(low_metrics), "parts": parts, "streaks": streaks,
             "periods": [str(prev.period), str(latest.period)]}
 
 
@@ -1131,8 +1168,10 @@ def _write_html(out_dir, rows, counts):
             if c6_text and c6_text != "—" and "：" in c6_text:
                 glabel, _, gval = c6_text.partition("：")
                 gcls = "pos" if gval.startswith("+") else ("neg" if gval.startswith("-") else "")
+                streak = (r.c6 or {}).get("streaks", {}).get(m, 0)
                 c6_inner = (f"<div class='glabel'>{esc(glabel)}</div>"
-                            f"<div class='gnum {gcls}'>{esc(gval)}</div>")
+                            f"<div class='gnum {gcls}'>{esc(gval)}</div>"
+                            f"<div class='gstreak'>连涨{int(streak)}季</div>")
             else:
                 c6_inner = "<div class='gna'>—</div>"
             c6_cell = f"<td class='c6cell'>{c6_inner}</td>"
@@ -1459,6 +1498,7 @@ def _write_html(out_dir, rows, counts):
       padding:12px 5px 4px!important;text-align:left!important;vertical-align:top!important}
     .glabel{font-size:8px!important;line-height:1.15;white-space:nowrap;color:#7d8b80}
     .gnum{font-size:11.5px!important;line-height:1.15;margin-top:0}
+    .gstreak{font-size:8px!important;line-height:1.2;color:#6f8f78;margin-top:1px;white-space:nowrap}
     """
 
     h = (
