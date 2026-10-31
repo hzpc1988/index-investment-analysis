@@ -1509,6 +1509,15 @@ def _write_html(out_dir, rows, counts):
 
     """
 
+    css += r"""
+    table.selected th:nth-child(n+2),table.selected td:nth-child(n+2){text-align:left!important}
+    table.selected th:nth-child(n+2){padding-left:9px!important}
+    td.valcell{padding-left:9px!important;padding-right:3px!important}
+    td.cond{padding-left:0!important;padding-right:0!important}
+    td.cond .cond-item{padding-left:9px!important;padding-right:7px!important}
+    td.c6cell{padding-left:9px!important;padding-right:4px!important}
+    """
+
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
