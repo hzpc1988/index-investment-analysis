@@ -1051,7 +1051,10 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
 
 def _write_md(out_dir, rows, counts):
     lines = ["# 功能二：筛选指数基金ETF", ""]
-    lines += ["**四条同时满足才入选；没有 ETF 一律否决；取不到数据记未判定，不算否决。**", ""]
+    lines += ["**五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。**", ""]
+    lines += ["N=买入持有N季度净期望大于0；历史当下估值买入统计=当下估值买入持有净期望，"
+              "历史低估区买入统计=全历史低区买入持有净期望，业绩增长=当前低区指标对应财务最新报告期上升；"
+              "净期望已扣 ETF 费率与 0.1% 交易成本；ETF 规模=最新交易日总市值（份额×收盘价）。", ""]
     lines += [f"- 本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、"
               f"未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。",
               f"- 参数：{json.dumps(PARAMS, ensure_ascii=False)}", ""]
@@ -1551,7 +1554,7 @@ def _write_html(out_dir, rows, counts):
         "<div class='wrap'>"
         "<div class='top'><div>"
         f"<h1>功能二：筛选指数基金ETF <span class='date'>{report_date}</span></h1>"
-        "<p class='sub'>四条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>"
+        "<p class='sub'>五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>"
         "</div></div>"
         "<div class='kpis'>"
         f"<div class='kpi'><b>扫描指数</b><strong>{counts['total']}</strong></div>"
@@ -1560,8 +1563,9 @@ def _write_html(out_dir, rows, counts):
         f"<div class='kpi'><b>未判定 / 规模未核实</b><strong>{counts['unjudged']} / {counts['size_unknown']}</strong></div>"
         "</div>"
         f"<div class='section'><h2>入选清单 <span class='count'>{counts['selected']}</span></h2>"
-        "<p class='sub'>N=持有季度区间；历史当下估值买入统计=窄窗净期望，历史低估区买入统计=全低区净期望，业绩增长=当前低区指标对应财务最新报告期必须上升；净期望已扣 ETF 费率与 0.1% 交易成本；"
-        "ETF 规模=最新交易日总市值（份额×收盘价）。</p>"
+        "<p class='sub'>N=买入持有N季度净期望大于0；历史当下估值买入统计=当下估值买入持有净期望，"
+        "历史低估区买入统计=全历史低区买入持有净期望，业绩增长=当前低区指标对应财务最新报告期上升；"
+        "净期望已扣 ETF 费率与 0.1% 交易成本；ETF 规模=最新交易日总市值（份额×收盘价）。</p>"
         "<div class='table-wrap'><table class='selected'><thead>"
         "<tr><th>指数/ETF/规模</th><th>当下估值/分位</th>"
         "<th class='condcol'>历史当下估值买入统计</th>"
