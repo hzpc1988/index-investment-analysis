@@ -1,0 +1,2121 @@
+{
+ "feature": "功能二",
+ "version": "194",
+ "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+ "number_sha256": null,
+ "count": 96,
+ "certs": [
+  {
+   "id": "功能二-000001",
+   "feature": "功能二",
+   "version": "194",
+   "value": 24.5,
+   "raw": "24.5",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 1,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "当下估值/分位",
+    "kind": "number"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000002",
+   "feature": "功能二",
+   "version": "194",
+   "value": 24.6,
+   "raw": "24.6%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 1,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000003",
+   "feature": "功能二",
+   "version": "194",
+   "value": 6.0,
+   "raw": "6",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000004",
+   "feature": "功能二",
+   "version": "194",
+   "value": 7.0,
+   "raw": "7",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000005",
+   "feature": "功能二",
+   "version": "194",
+   "value": 6.54,
+   "raw": "+6.54%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000006",
+   "feature": "功能二",
+   "version": "194",
+   "value": 14.28,
+   "raw": "+14.28%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000007",
+   "feature": "功能二",
+   "version": "194",
+   "value": 4.92,
+   "raw": "+4.92%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000008",
+   "feature": "功能二",
+   "version": "194",
+   "value": 10.26,
+   "raw": "+10.26%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000009",
+   "feature": "功能二",
+   "version": "194",
+   "value": 50.2,
+   "raw": "50.2%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000010",
+   "feature": "功能二",
+   "version": "194",
+   "value": 52.1,
+   "raw": "52.1%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000011",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1093.0,
+   "raw": "1093",
+   "unit": null,
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "code"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000012",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1093.0,
+   "raw": "1093 笔",
+   "unit": "笔",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000013",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.58,
+   "raw": "1.58",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000014",
+   "feature": "功能二",
+   "version": "194",
+   "value": 2.15,
+   "raw": "2.15",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000015",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.43,
+   "raw": "1.43",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000016",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.75,
+   "raw": "1.75",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000017",
+   "feature": "功能二",
+   "version": "194",
+   "value": 2.24,
+   "raw": "+2.24%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000018",
+   "feature": "功能二",
+   "version": "194",
+   "value": 2.76,
+   "raw": "+2.76%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000019",
+   "feature": "功能二",
+   "version": "194",
+   "value": -0.63,
+   "raw": "-0.63%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000020",
+   "feature": "功能二",
+   "version": "194",
+   "value": 4.22,
+   "raw": "+4.22%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 1,
+    "col": 3,
+    "row_label": "中证环保000827512580广发中证环保ETF5.54 亿",
+    "header": "历史低估区买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000021",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.0,
+   "raw": "1",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "count"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000022",
+   "feature": "功能二",
+   "version": "194",
+   "value": 2.0,
+   "raw": "2",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "count"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000023",
+   "feature": "功能二",
+   "version": "194",
+   "value": 7.49,
+   "raw": "+7.49%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000024",
+   "feature": "功能二",
+   "version": "194",
+   "value": 6.33,
+   "raw": "+6.33%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000025",
+   "feature": "功能二",
+   "version": "194",
+   "value": 9.98,
+   "raw": "+9.98%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000026",
+   "feature": "功能二",
+   "version": "194",
+   "value": 2.6,
+   "raw": "+2.60%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000027",
+   "feature": "功能二",
+   "version": "194",
+   "value": 65.8,
+   "raw": "65.8%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000028",
+   "feature": "功能二",
+   "version": "194",
+   "value": 63.1,
+   "raw": "63.1%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000029",
+   "feature": "功能二",
+   "version": "194",
+   "value": 111.0,
+   "raw": "111",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "count"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000030",
+   "feature": "功能二",
+   "version": "194",
+   "value": 111.0,
+   "raw": "111 笔",
+   "unit": "笔",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "count"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000031",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.44,
+   "raw": "1.44",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "count"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000032",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.43,
+   "raw": "1.43",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "count"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000033",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.83,
+   "raw": "1.83",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "count"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000034",
+   "feature": "功能二",
+   "version": "194",
+   "value": 0.93,
+   "raw": "0.93",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "count"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000035",
+   "feature": "功能二",
+   "version": "194",
+   "value": 0.28,
+   "raw": "+0.28%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000036",
+   "feature": "功能二",
+   "version": "194",
+   "value": 0.8,
+   "raw": "+0.80%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000037",
+   "feature": "功能二",
+   "version": "194",
+   "value": 9.65,
+   "raw": "+9.65%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000038",
+   "feature": "功能二",
+   "version": "194",
+   "value": 6.4,
+   "raw": "+6.40%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 1,
+    "row_label": "PB2.1×6.0%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000039",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.0,
+   "raw": "1",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000040",
+   "feature": "功能二",
+   "version": "194",
+   "value": 2.0,
+   "raw": "2",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000041",
+   "feature": "功能二",
+   "version": "194",
+   "value": 2.65,
+   "raw": "+2.65%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000042",
+   "feature": "功能二",
+   "version": "194",
+   "value": 6.06,
+   "raw": "+6.06%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000043",
+   "feature": "功能二",
+   "version": "194",
+   "value": 2.42,
+   "raw": "+2.42%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000044",
+   "feature": "功能二",
+   "version": "194",
+   "value": 3.39,
+   "raw": "+3.39%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000045",
+   "feature": "功能二",
+   "version": "194",
+   "value": 50.8,
+   "raw": "50.8%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000046",
+   "feature": "功能二",
+   "version": "194",
+   "value": 67.8,
+   "raw": "67.8%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000047",
+   "feature": "功能二",
+   "version": "194",
+   "value": 707.0,
+   "raw": "707",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000048",
+   "feature": "功能二",
+   "version": "194",
+   "value": 707.0,
+   "raw": "707 笔",
+   "unit": "笔",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000049",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.63,
+   "raw": "1.63",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000050",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.31,
+   "raw": "1.31",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000051",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.66,
+   "raw": "1.66",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000052",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.09,
+   "raw": "1.09",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000053",
+   "feature": "功能二",
+   "version": "194",
+   "value": 0.43,
+   "raw": "+0.43%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000054",
+   "feature": "功能二",
+   "version": "194",
+   "value": 0.86,
+   "raw": "+0.86%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000055",
+   "feature": "功能二",
+   "version": "194",
+   "value": 0.28,
+   "raw": "+0.28%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000056",
+   "feature": "功能二",
+   "version": "194",
+   "value": 5.63,
+   "raw": "+5.63%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 2,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000057",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.71,
+   "raw": "+1.71%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 3,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史低估区买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000058",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.0,
+   "raw": "1季",
+   "unit": "季",
+   "context": {
+    "table": 1,
+    "row": 2,
+    "col": 3,
+    "row_label": "PB2.1×6.0%",
+    "header": "历史低估区买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000059",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.0,
+   "raw": "1",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "count"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000060",
+   "feature": "功能二",
+   "version": "194",
+   "value": 2.0,
+   "raw": "2",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "count"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000061",
+   "feature": "功能二",
+   "version": "194",
+   "value": 8.75,
+   "raw": "+8.75%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000062",
+   "feature": "功能二",
+   "version": "194",
+   "value": 10.63,
+   "raw": "+10.63%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000063",
+   "feature": "功能二",
+   "version": "194",
+   "value": 9.6,
+   "raw": "+9.60%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000064",
+   "feature": "功能二",
+   "version": "194",
+   "value": 4.62,
+   "raw": "+4.62%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000065",
+   "feature": "功能二",
+   "version": "194",
+   "value": 65.8,
+   "raw": "65.8%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000066",
+   "feature": "功能二",
+   "version": "194",
+   "value": 73.4,
+   "raw": "73.4%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000067",
+   "feature": "功能二",
+   "version": "194",
+   "value": 79.0,
+   "raw": "79",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "count"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000068",
+   "feature": "功能二",
+   "version": "194",
+   "value": 79.0,
+   "raw": "79 笔",
+   "unit": "笔",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "count"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000069",
+   "feature": "功能二",
+   "version": "194",
+   "value": 2.03,
+   "raw": "2.03",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "count"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000070",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.68,
+   "raw": "1.68",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "count"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000071",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.88,
+   "raw": "1.88",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "count"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000072",
+   "feature": "功能二",
+   "version": "194",
+   "value": 0.98,
+   "raw": "0.98",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "count"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000073",
+   "feature": "功能二",
+   "version": "194",
+   "value": 0.36,
+   "raw": "+0.36%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000074",
+   "feature": "功能二",
+   "version": "194",
+   "value": 0.88,
+   "raw": "+0.88%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000075",
+   "feature": "功能二",
+   "version": "194",
+   "value": 10.22,
+   "raw": "+10.22%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000076",
+   "feature": "功能二",
+   "version": "194",
+   "value": 7.72,
+   "raw": "+7.72%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 1,
+    "row_label": "PS2.0×15.6%",
+    "header": "当下估值/分位",
+    "kind": "percent"
+   },
+   "fact": "valuation.pct",
+   "formula": "(rank-1)/(n-1)×100",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000077",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.0,
+   "raw": "1",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000078",
+   "feature": "功能二",
+   "version": "194",
+   "value": 2.0,
+   "raw": "2",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000079",
+   "feature": "功能二",
+   "version": "194",
+   "value": 3.88,
+   "raw": "+3.88%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000080",
+   "feature": "功能二",
+   "version": "194",
+   "value": 6.79,
+   "raw": "+6.79%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000081",
+   "feature": "功能二",
+   "version": "194",
+   "value": 3.56,
+   "raw": "+3.56%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000082",
+   "feature": "功能二",
+   "version": "194",
+   "value": 4.16,
+   "raw": "+4.16%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000083",
+   "feature": "功能二",
+   "version": "194",
+   "value": 55.4,
+   "raw": "55.4%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000084",
+   "feature": "功能二",
+   "version": "194",
+   "value": 72.2,
+   "raw": "72.2%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000085",
+   "feature": "功能二",
+   "version": "194",
+   "value": 598.0,
+   "raw": "598",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000086",
+   "feature": "功能二",
+   "version": "194",
+   "value": 598.0,
+   "raw": "598 笔",
+   "unit": "笔",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000087",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.81,
+   "raw": "1.81",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000088",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.59,
+   "raw": "1.59",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000089",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.72,
+   "raw": "1.72",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000090",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.14,
+   "raw": "1.14",
+   "unit": "笔/只",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000091",
+   "feature": "功能二",
+   "version": "194",
+   "value": 0.35,
+   "raw": "+0.35%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000092",
+   "feature": "功能二",
+   "version": "194",
+   "value": 0.72,
+   "raw": "+0.72%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000093",
+   "feature": "功能二",
+   "version": "194",
+   "value": 1.4,
+   "raw": "+1.40%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000094",
+   "feature": "功能二",
+   "version": "194",
+   "value": 6.49,
+   "raw": "+6.49%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 2,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史当下估值买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000095",
+   "feature": "功能二",
+   "version": "194",
+   "value": 3.92,
+   "raw": "+3.92%",
+   "unit": "%",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 3,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史低估区买入统计",
+    "kind": "percent"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  },
+  {
+   "id": "功能二-000096",
+   "feature": "功能二",
+   "version": "194",
+   "value": 7.0,
+   "raw": "7季",
+   "unit": "季",
+   "context": {
+    "table": 1,
+    "row": 3,
+    "col": 3,
+    "row_label": "PS2.0×15.6%",
+    "header": "历史低估区买入统计",
+    "kind": "count"
+   },
+   "fact": null,
+   "formula": "context-only（仅有列头/单位/来源清单，未匹配事实层公式）",
+   "source_manifests": {
+    "display_sha256": "d9106c036bb3da51f1d29dbeaf324ff5aafd18516034a6929ca180580c0e0588",
+    "number_sha256": null
+   }
+  }
+ ]
+}
