@@ -1,0 +1,216 @@
+{
+ "saved": "2026-11-01T21:55:12",
+ "type": "non_financial",
+ "chunks": [
+  [
+   "2003-01-01",
+   "2012-12-31"
+  ],
+  [
+   "2013-01-01",
+   "2022-12-31"
+  ],
+  [
+   "2023-01-01",
+   "2026-10-31"
+  ]
+ ],
+ "rows": [
+  {
+   "date": "2026-09-30T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2026-10-31T00:00:00+08:00",
+   "reportType": "third_quarterly_report",
+   "standardDate": "2026-09-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 2109891226233
+     },
+     "tetshaoehopc": {
+      "t": 2028630934019
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 1689899785844
+     },
+     "npatshaoehopc": {
+      "ttm": 101807223516
+     }
+    }
+   },
+   "stockCode": "000680"
+  },
+  {
+   "date": "2026-06-30T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2026-08-31T00:00:00+08:00",
+   "reportType": "interim_report",
+   "standardDate": "2026-06-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 2386575249154
+     },
+     "tetshaoehopc": {
+      "t": 2203777407055
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 1706209243555
+     },
+     "npatshaoehopc": {
+      "ttm": 95507546148
+     }
+    }
+   },
+   "stockCode": "000680"
+  },
+  {
+   "date": "2026-03-31T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2026-08-06T00:00:00+08:00",
+   "reportType": "first_quarterly_report",
+   "standardDate": "2026-03-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 2328644960043
+     },
+     "tetshaoehopc": {
+      "t": 2137192573200
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 1621203108229
+     },
+     "npatshaoehopc": {
+      "ttm": 72744464700
+     }
+    }
+   },
+   "stockCode": "000680"
+  },
+  {
+   "date": "2025-12-31T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2026-08-06T00:00:00+08:00",
+   "reportType": "annual_report",
+   "standardDate": "2025-12-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 2243256153566
+     },
+     "tetshaoehopc": {
+      "t": 2058436978645
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 1548617653813
+     },
+     "npatshaoehopc": {
+      "ttm": 57256452285
+     }
+    }
+   },
+   "stockCode": "000680"
+  },
+  {
+   "date": "2025-09-30T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2025-11-14T00:00:00+08:00",
+   "reportType": "third_quarterly_report",
+   "standardDate": "2025-09-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 2191846765763
+     },
+     "tetshaoehopc": {
+      "t": 2020834664293
+     }
+    },
+    "ps": {
+     "toi": {},
+     "npatshaoehopc": {}
+    }
+   },
+   "stockCode": "000680"
+  },
+  {
+   "date": "2025-06-30T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2025-08-30T00:00:00+08:00",
+   "reportType": "interim_report",
+   "standardDate": "2025-06-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 2136999422793
+     },
+     "tetshaoehopc": {
+      "t": 1965639796532
+     }
+    },
+    "ps": {
+     "toi": {},
+     "npatshaoehopc": {}
+    }
+   },
+   "stockCode": "000680"
+  },
+  {
+   "date": "2025-03-31T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2025-05-14T00:00:00+08:00",
+   "reportType": "first_quarterly_report",
+   "standardDate": "2025-03-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 2125782185309
+     },
+     "tetshaoehopc": {
+      "t": 1959475381996
+     }
+    },
+    "ps": {
+     "toi": {},
+     "npatshaoehopc": {}
+    }
+   },
+   "stockCode": "000680"
+  },
+  {
+   "date": "2024-12-31T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2026-02-28T00:00:00+08:00",
+   "reportType": "annual_report",
+   "standardDate": "2024-12-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 2130188522773
+     },
+     "tetshaoehopc": {
+      "t": 1964654948882
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 1411504042446
+     },
+     "npatshaoehopc": {
+      "ttm": 47908799014
+     }
+    }
+   },
+   "stockCode": "000680"
+  }
+ ]
+}
