@@ -5,7 +5,7 @@
     "任何代码改动若与方案冲突，改代码，不改方案（改方案属于口径变更，必须升版本 + 更新记录）。"
   ],
   "project": "指数投资分析技能",
-  "version": 196,
+  "version": 197,
   "date": "2026-11-02",
   "source_of_truth": "架构论证方案.md",
   "version_truth": "VERSION（根目录，纯整数一行；release.py 维护）",
@@ -238,7 +238,7 @@
     "P2：Gitee Go 流水线需在仓库「流水线」页启用一次；GitHub Actions 需镜像仓",
     "待有效 token：E34 字段复核、跟踪基金字段实测、港美股 r_cp 三项仍为「未测出」"
   ],
-  "docs_sha256": "d8e6bc831e8c625cc05ea469e3303ae984d5fa53e269fc56c836af959f09d1f4",
+  "docs_sha256": "5946f2da0ee5a9a10ffd6e27124670bda8a8f9407d60a50f3cbda90c7851bd66",
   "_docs_sha256_说明": "两份交付文档（顺序：方案md/记录md；名字与字节一起进 hash）的合并 sha256。v78 起 HTML 不入库、不计入指纹（由 build_html.py 本地生成）。用途见 precommit_check.py 第①道闸门：指纹一致 = 本次只动了工具，允许同版本重提交。",
   "security_notes_v78": [
     "已删除 vault/lixinger.enc 与公开常量兜底：v67–v77 的设计可被任何人解出 token（2026-10-22 三组复现）。",
