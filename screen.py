@@ -716,30 +716,46 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         return row
     row.c5_metrics = ["PE", "PB", "PS"]
     row.c4_metrics = list(low_metrics)
-    # 条件5（v195）：三个分位都 ≤20% → 直接通过；有且只有两个才取财报检查。
-    if len(low_metrics) == 3:
-        row.c6 = {
-            "passed": True, "status": "pass", "reason": "",
-            "detail": "三个分位均≤20%，条件5直接通过",
-            "metrics": list(low_metrics), "parts": {}, "streaks": {}, "bypass": True,
-        }
-        row.status = "selected"
-        return row
+    three_low_bypass = len(low_metrics) == 3
     # 条件5：只对已通过条件1~4的候选取指数财报，避免全量白取。
+    # 三个分位都 ≤20% 时条件5直接通过，但仍取财报用于“业绩增长”列展示；
+    # 财务取不到/不完整不改变入选结果。
     try:
         fin_metrics = list(config.FIN_METRICS) + ["q.bs.toe.t"]
         fr = _retry(lambda: ds.fetch_fs(
             info.code, _fetch_start(info), _cached_end(info),
             area=info.area, metrics=fin_metrics))
     except Exception as e:  # noqa: BLE001
+        if three_low_bypass:
+            row.c6 = {
+                "passed": True, "status": "pass", "reason": "", "bypass": True,
+                "detail": "三个分位均≤20%，条件5直接通过；财务未取到",
+                "metrics": list(low_metrics), "parts": {}, "streaks": {},
+            }
+            row.status = "selected"
+            return row
         row.status, row.fail_reason = "unjudged", f"c5财务取数失败：{type(e).__name__}: {e}"
         return row
     if not fr.ok or not fr.fin:
+        if three_low_bypass:
+            row.c6 = {
+                "passed": True, "status": "pass", "reason": "", "bypass": True,
+                "detail": "三个分位均≤20%，条件5直接通过；财务未取到",
+                "metrics": list(low_metrics), "parts": {}, "streaks": {},
+            }
+            row.status = "selected"
+            return row
         row.status, row.fail_reason = "unjudged", "c5财务取数失败：" + (fr.reason or "无财务数据")
         return row
     fin_points, _ = contracts.normalize_fin(
         fr.data, code=info.code, allow_total_equity_fallback=True)
     c5f = c5_financial_growth(fin_points, low_metrics, daily)
+    if three_low_bypass:
+        row.c6 = dict(c5f)
+        row.c6.update({"passed": True, "status": "pass", "reason": "", "bypass": True,
+                       "detail": c5f.get("detail") or "三个分位均≤20%，条件5直接通过；财务数据不足"})
+        row.status = "selected"
+        return row
     row.c6 = c5f
     if c5f["status"] == "unjudged":
         row.status, row.fail_reason = "unjudged", "c5财务字段缺失：" + c5f["reason"]
@@ -1174,10 +1190,7 @@ def _write_html(out_dir, rows, counts):
                      else "<span class='cond-na'>—</span>")
             cond4 = _condition_html(r.c5, [m])
             c6_text = c6parts.get(m, "—") if m in r.low_metrics else "—"
-            c6_bypass = bool((r.c6 or {}).get("bypass"))
-            if c6_bypass and m in r.low_metrics:
-                c6_inner = "<div class='gbypass'>直接通过</div>"
-            elif c6_text and c6_text != "—" and "：" in c6_text:
+            if c6_text and c6_text != "—" and "：" in c6_text:
                 glabel, _, gval = c6_text.partition("：")
                 gcls = "pos" if gval.startswith("+") else ("neg" if gval.startswith("-") else "")
                 streak = (r.c6 or {}).get("streaks", {}).get(m, 0)
