@@ -1,0 +1,31 @@
+{
+ "feature": "功能二",
+ "generated_at": "2026-11-02T11:06:22",
+ "counts": {
+  "total": 1,
+  "selected": 1,
+  "rejected": 0,
+  "unjudged": 0,
+  "size_unknown": 0,
+  "judged": 1
+ },
+ "selected": [
+  {
+   "name": "中证环保",
+   "code": "000827",
+   "area": "cn",
+   "current_pcts": {
+    "PE": 0.24627083942673297,
+    "PB": 0.06025153553670664,
+    "PS": 0.15560105293945597
+   },
+   "current_values": {
+    "PE": 24.536166188800117,
+    "PB": 2.079184496836539,
+    "PS": 2.037122271195362
+   },
+   "etf": "512580",
+   "etf_size": 5.54
+  }
+ ]
+}
