@@ -716,6 +716,15 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         return row
     row.c5_metrics = ["PE", "PB", "PS"]
     row.c4_metrics = list(low_metrics)
+    # 条件5（v195）：三个分位都 ≤20% → 直接通过；有且只有两个才取财报检查。
+    if len(low_metrics) == 3:
+        row.c6 = {
+            "passed": True, "status": "pass", "reason": "",
+            "detail": "三个分位均≤20%，条件5直接通过",
+            "metrics": list(low_metrics), "parts": {}, "streaks": {}, "bypass": True,
+        }
+        row.status = "selected"
+        return row
     # 条件5：只对已通过条件1~4的候选取指数财报，避免全量白取。
     try:
         fin_metrics = list(config.FIN_METRICS) + ["q.bs.toe.t"]
@@ -1165,7 +1174,10 @@ def _write_html(out_dir, rows, counts):
                      else "<span class='cond-na'>—</span>")
             cond4 = _condition_html(r.c5, [m])
             c6_text = c6parts.get(m, "—") if m in r.low_metrics else "—"
-            if c6_text and c6_text != "—" and "：" in c6_text:
+            c6_bypass = bool((r.c6 or {}).get("bypass"))
+            if c6_bypass and m in r.low_metrics:
+                c6_inner = "<div class='gbypass'>直接通过</div>"
+            elif c6_text and c6_text != "—" and "：" in c6_text:
                 glabel, _, gval = c6_text.partition("：")
                 gcls = "pos" if gval.startswith("+") else ("neg" if gval.startswith("-") else "")
                 streak = (r.c6 or {}).get("streaks", {}).get(m, 0)
@@ -1499,6 +1511,7 @@ def _write_html(out_dir, rows, counts):
     .glabel{font-size:9.5px!important;line-height:1.15;white-space:nowrap;color:#7d8b80}
     .gnum{font-size:13px!important;line-height:1.15;margin-top:0}
     .gstreak{font-size:9.5px!important;line-height:1.2;color:#6f8f78;margin-top:1px;white-space:nowrap}
+    .gbypass{font-size:9.5px!important;line-height:1.2;color:#1d7d52;font-weight:800;white-space:nowrap}
     td.cond .cond-item{padding:3px 5px 2px!important;margin:2px 0!important}
     td.cond .cond-top{font-size:10px!important;line-height:1.15!important}
     td.cond .cond-line{font-size:9.5px!important;line-height:1.3!important;margin-top:1px!important;gap:4px!important}
