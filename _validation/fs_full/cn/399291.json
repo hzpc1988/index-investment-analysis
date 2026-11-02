@@ -1,0 +1,736 @@
+{
+ "saved": "2026-10-31T21:58:22",
+ "type": "non_financial",
+ "chunks": [
+  [
+   "2003-01-01",
+   "2012-12-31"
+  ],
+  [
+   "2013-01-01",
+   "2022-12-31"
+  ],
+  [
+   "2023-01-01",
+   "2026-10-31"
+  ]
+ ],
+ "rows": [
+  {
+   "date": "2022-12-31T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2023-04-28T00:00:00+08:00",
+   "reportType": "annual_report",
+   "standardDate": "2022-12-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 363879942097
+     },
+     "tetshaoehopc": {
+      "t": 354559781264
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 402715218118
+     },
+     "npatshaoehopc": {
+      "ttm": 22410283532
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "reportType": "third_quarterly_report",
+   "reportDate": "2022-10-28T00:00:00+08:00",
+   "currency": "CNY",
+   "standardDate": "2022-09-30T00:00:00+08:00",
+   "date": "2022-09-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 331178382549
+     },
+     "tetshaoehopc": {
+      "t": 320902276467
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 421168756072
+     },
+     "npatshaoehopc": {
+      "ttm": 27252651253
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "reportType": "interim_report",
+   "reportDate": "2022-08-30T00:00:00+08:00",
+   "currency": "CNY",
+   "standardDate": "2022-06-30T00:00:00+08:00",
+   "date": "2022-06-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 321714309085
+     },
+     "tetshaoehopc": {
+      "t": 311769575315
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 407904734199
+     },
+     "npatshaoehopc": {
+      "ttm": 24788063957
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "reportType": "first_quarterly_report",
+   "reportDate": "2022-04-29T00:00:00+08:00",
+   "currency": "CNY",
+   "standardDate": "2022-03-31T00:00:00+08:00",
+   "date": "2022-03-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 307443431243
+     },
+     "tetshaoehopc": {
+      "t": 299160231572
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 389135271200
+     },
+     "npatshaoehopc": {
+      "ttm": 19600534621
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "reportType": "annual_report",
+   "reportDate": "2022-04-29T00:00:00+08:00",
+   "currency": "CNY",
+   "standardDate": "2021-12-31T00:00:00+08:00",
+   "date": "2021-12-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 297659356415
+     },
+     "tetshaoehopc": {
+      "t": 290122487490
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 365626579314
+     },
+     "npatshaoehopc": {
+      "ttm": 18884974252
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "reportType": "third_quarterly_report",
+   "reportDate": "2021-10-29T00:00:00+08:00",
+   "currency": "CNY",
+   "standardDate": "2021-09-30T00:00:00+08:00",
+   "date": "2021-09-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 269976567305
+     },
+     "tetshaoehopc": {
+      "t": 261271858137
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 355707578571
+     },
+     "npatshaoehopc": {
+      "ttm": 13152787333
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "reportType": "interim_report",
+   "reportDate": "2021-08-31T00:00:00+08:00",
+   "currency": "CNY",
+   "standardDate": "2021-06-30T00:00:00+08:00",
+   "date": "2021-06-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 257680272716
+     },
+     "tetshaoehopc": {
+      "t": 249422182540
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 324947668696
+     },
+     "npatshaoehopc": {
+      "ttm": 13513539526
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "reportType": "first_quarterly_report",
+   "reportDate": "2021-04-30T00:00:00+08:00",
+   "currency": "CNY",
+   "standardDate": "2021-03-31T00:00:00+08:00",
+   "date": "2021-03-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 248319922934
+     },
+     "tetshaoehopc": {
+      "t": 240077788263
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 305119670684
+     },
+     "npatshaoehopc": {
+      "ttm": 14566060222
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "reportType": "annual_report",
+   "reportDate": "2021-04-30T00:00:00+08:00",
+   "currency": "CNY",
+   "standardDate": "2020-12-31T00:00:00+08:00",
+   "date": "2020-12-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 239992175437
+     },
+     "tetshaoehopc": {
+      "t": 232092208046
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 265818639296
+     },
+     "npatshaoehopc": {
+      "ttm": 11848513988
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "reportType": "third_quarterly_report",
+   "reportDate": "2020-10-30T00:00:00+08:00",
+   "currency": "CNY",
+   "standardDate": "2020-09-30T00:00:00+08:00",
+   "date": "2020-09-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 203653220870
+     },
+     "tetshaoehopc": {
+      "t": 199383255992
+     }
+    },
+    "ps": {
+     "toi": {},
+     "npatshaoehopc": {}
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "reportType": "interim_report",
+   "reportDate": "2020-08-28T00:00:00+08:00",
+   "currency": "CNY",
+   "standardDate": "2020-06-30T00:00:00+08:00",
+   "date": "2020-06-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 194907680776
+     },
+     "tetshaoehopc": {
+      "t": 191045964557
+     }
+    },
+    "ps": {
+     "toi": {},
+     "npatshaoehopc": {}
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "reportType": "first_quarterly_report",
+   "reportDate": "2020-04-30T00:00:00+08:00",
+   "currency": "CNY",
+   "standardDate": "2020-03-31T00:00:00+08:00",
+   "date": "2020-03-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 185980073008
+     },
+     "tetshaoehopc": {
+      "t": 181462315482
+     }
+    },
+    "ps": {
+     "toi": {},
+     "npatshaoehopc": {}
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "reportType": "annual_report",
+   "reportDate": "2020-05-28T00:00:00+08:00",
+   "currency": "CNY",
+   "standardDate": "2019-12-31T00:00:00+08:00",
+   "date": "2019-12-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 184643821867
+     },
+     "tetshaoehopc": {
+      "t": 180366959748
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 143650250392
+     },
+     "npatshaoehopc": {
+      "ttm": 12452483916
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "date": "2026-09-30T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2026-10-31T00:00:00+08:00",
+   "reportType": "third_quarterly_report",
+   "standardDate": "2026-09-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 484099651459
+     },
+     "tetshaoehopc": {
+      "t": 469550808001
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 382336037870
+     },
+     "npatshaoehopc": {
+      "ttm": 26566784943
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "date": "2026-06-30T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2026-08-29T00:00:00+08:00",
+   "reportType": "interim_report",
+   "standardDate": "2026-06-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 479249830948
+     },
+     "tetshaoehopc": {
+      "t": 465127422826
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 395075683980
+     },
+     "npatshaoehopc": {
+      "ttm": 28953146232
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "date": "2026-03-31T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2026-04-30T00:00:00+08:00",
+   "reportType": "first_quarterly_report",
+   "standardDate": "2026-03-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 485696780753
+     },
+     "tetshaoehopc": {
+      "t": 467282833634
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 404602654912
+     },
+     "npatshaoehopc": {
+      "ttm": 27703815213
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "date": "2025-12-31T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2026-04-29T00:00:00+08:00",
+   "reportType": "annual_report",
+   "standardDate": "2025-12-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 480239773817
+     },
+     "tetshaoehopc": {
+      "t": 461023700118
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 406687444938
+     },
+     "npatshaoehopc": {
+      "ttm": 25196226859
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "date": "2025-09-30T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2025-10-31T00:00:00+08:00",
+   "reportType": "third_quarterly_report",
+   "standardDate": "2025-09-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 459667422864
+     },
+     "tetshaoehopc": {
+      "t": 444884797832
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 518633057052
+     },
+     "npatshaoehopc": {
+      "ttm": 21837849502
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "date": "2025-06-30T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2025-08-30T00:00:00+08:00",
+   "reportType": "interim_report",
+   "standardDate": "2025-06-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 447219823405
+     },
+     "tetshaoehopc": {
+      "t": 432085008983
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 480886810765
+     },
+     "npatshaoehopc": {
+      "ttm": 17613704780
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "date": "2025-03-31T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2025-04-30T00:00:00+08:00",
+   "reportType": "first_quarterly_report",
+   "standardDate": "2025-03-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 414784520873
+     },
+     "tetshaoehopc": {
+      "t": 402410329743
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 445488978503
+     },
+     "npatshaoehopc": {
+      "ttm": 16344776223
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "date": "2024-12-31T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2025-04-29T00:00:00+08:00",
+   "reportType": "annual_report",
+   "standardDate": "2024-12-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 407479528810
+     },
+     "tetshaoehopc": {
+      "t": 395518121925
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 430691298037
+     },
+     "npatshaoehopc": {
+      "ttm": 16358472030
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "date": "2024-09-30T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2024-10-30T00:00:00+08:00",
+   "reportType": "third_quarterly_report",
+   "standardDate": "2024-09-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 437160952983
+     },
+     "tetshaoehopc": {
+      "t": 422725152762
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 325468255979
+     },
+     "npatshaoehopc": {
+      "ttm": 19192561303
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "date": "2024-06-30T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2024-08-30T00:00:00+08:00",
+   "reportType": "interim_report",
+   "standardDate": "2024-06-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 439342512523
+     },
+     "tetshaoehopc": {
+      "t": 424086487409
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 350982773687
+     },
+     "npatshaoehopc": {
+      "ttm": 20397344378
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "date": "2024-03-31T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2024-04-30T00:00:00+08:00",
+   "reportType": "first_quarterly_report",
+   "standardDate": "2024-03-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 429442634309
+     },
+     "tetshaoehopc": {
+      "t": 414325249534
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 375861739979
+     },
+     "npatshaoehopc": {
+      "ttm": 21451149947
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "date": "2023-12-31T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2024-04-30T00:00:00+08:00",
+   "reportType": "annual_report",
+   "standardDate": "2023-12-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 423907371281
+     },
+     "tetshaoehopc": {
+      "t": 410037016504
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 387131317341
+     },
+     "npatshaoehopc": {
+      "ttm": 21434789376
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "date": "2023-09-30T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2023-10-31T00:00:00+08:00",
+   "reportType": "third_quarterly_report",
+   "standardDate": "2023-09-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 411536493326
+     },
+     "tetshaoehopc": {
+      "t": 398600669865
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 457986456978
+     },
+     "npatshaoehopc": {
+      "ttm": 17886974075
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "date": "2023-06-30T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2023-08-31T00:00:00+08:00",
+   "reportType": "interim_report",
+   "standardDate": "2023-06-30T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 405127055590
+     },
+     "tetshaoehopc": {
+      "t": 392311009128
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 434100374618
+     },
+     "npatshaoehopc": {
+      "ttm": 19262284848
+     }
+    }
+   },
+   "stockCode": "399291"
+  },
+  {
+   "date": "2023-03-31T00:00:00+08:00",
+   "currency": "CNY",
+   "reportDate": "2023-04-29T00:00:00+08:00",
+   "reportType": "first_quarterly_report",
+   "standardDate": "2023-03-31T00:00:00+08:00",
+   "q": {
+    "bs": {
+     "toe": {
+      "t": 371420926349
+     },
+     "tetshaoehopc": {
+      "t": 361454045097
+     }
+    },
+    "ps": {
+     "toi": {
+      "ttm": 412236618960
+     },
+     "npatshaoehopc": {
+      "ttm": 22719348820
+     }
+    }
+   },
+   "stockCode": "399291"
+  }
+ ]
+}
