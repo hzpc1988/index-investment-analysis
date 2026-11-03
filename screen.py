@@ -14,6 +14,7 @@ rejected.csv / unjudged.csv / size_unknown.csv / results.json
 from __future__ import annotations
 
 import argparse
+import bisect
 import csv
 import datetime as dt
 import hashlib
@@ -617,6 +618,36 @@ def _tracking_has_etf(info: index_universe.IndexInfo,
     return any(_is_listed_etf(x) for x in rows)
 
 
+def _fund_lookup(points, field):
+    """日期 -> 当时可见的最新财报值（reportDate <= date）。"""
+    pairs = sorted((p.visible_from, getattr(p, field, None)) for p in points
+                   if getattr(p, field, None) is not None)
+    dates = [x[0] for x in pairs]
+    vals = [x[1] for x in pairs]
+
+    def lookup(d):
+        i = bisect.bisect_right(dates, d) - 1
+        return vals[i] if i >= 0 else None
+    return lookup
+
+
+def _refresh_actual_attribution(row, daily, pcts, masks, current, annual_fee, fin_points):
+    lookups = {
+        "PE": _fund_lookup(fin_points, "np_ttm"),
+        "PB": _fund_lookup(fin_points, "equity"),
+        "PS": _fund_lookup(fin_points, "revenue_ttm"),
+    }
+    tests2 = criteria.summary_for_screen(
+        daily, pcts, masks, current,
+        max_quarters=PARAMS["max_quarters"],
+        annual_fee=annual_fee,
+        trade_cost=PARAMS["trade_cost"],
+        fundamental_lookup=lookups)
+    row.c5 = {m: tests2[m]["c5"] for m in ("PE", "PB", "PS")}
+    row.c4 = {m: tests2[m]["c4"] for m in ("PE", "PB", "PS")}
+
+
+
 def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Row:
     row = Row(area=info.area, code=info.code, name=info.name)
     # 条件2 的无 ETF 分支先判：没有场内 ETF 的指数不必再取日频/算分位。
@@ -754,6 +785,7 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         row.c6 = dict(c5f)
         row.c6.update({"passed": True, "status": "pass", "reason": "", "bypass": True,
                        "detail": c5f.get("detail") or "三个分位均≤20%，条件5直接通过；财务数据不足"})
+        _refresh_actual_attribution(row, daily, pcts, masks, current, annual_fee, fin_points)
         row.status = "selected"
         return row
     row.c6 = c5f
@@ -764,6 +796,7 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         row.status, row.fail_reason = "rejected", "c5_financial_decline"
         row.note = "条件5：" + c5f["detail"]
         return row
+    _refresh_actual_attribution(row, daily, pcts, masks, current, annual_fee, fin_points)
     row.status = "selected"
     return row
 
@@ -849,24 +882,50 @@ def _condition_view(block: dict[str, Any], metric: str) -> dict[str, Any]:
 
     def _num_pair(key: str) -> str:
         a, b = q1.get(key), q2.get(key)
+        if key in ("plr", "plr_med"):
+            def one(q, v):
+                if v is not None:
+                    return f"{v:.2f}"
+                return "∞" if q.get("pl_inf") else "—"
+            return f"{one(q1, a)} / {one(q2, b)}"
         return "—" if a is None or b is None else f"{a:.2f} / {b:.2f}"
 
     def _signed_pair(key: str) -> str:
         a, b = q1.get(key), q2.get(key)
         return "—" if a is None or b is None else f"{a * 100:+.2f}% / {b * 100:+.2f}%"
 
+    def _signed_pair_field(key: str) -> str:
+        a, b = q1.get(key), q2.get(key)
+        return "—" if a is None or b is None else f"{a * 100:+.2f}% / {b * 100:+.2f}%"
+
+    def _diff_pair(k1: str, k2: str) -> str:
+        a, b = q1.get(k1), q1.get(k2)
+        c, d2 = q2.get(k1), q2.get(k2)
+        if None in (a, b, c, d2):
+            return "—"
+        return f"{(a - b) * 100:+.2f}% / {(c - d2) * 100:+.2f}%"
+
     def _div_pair() -> str:
         vals = [q.get("avg_div") for q in (q1, q2)]
         return "—" if any(v is None for v in vals) else f"{vals[0] * 100:+.2f}% / {vals[1] * 100:+.2f}%"
 
-    flags = list(d.get("flags") or [])
-    if q1.get("loss_n", 0) < 5 or q2.get("loss_n", 0) < 5:
-        if "pl_thin_display" not in flags:
-            flags.append("pl_thin_display")
+    flags = [f for f in (d.get("flags") or [])
+             if f not in ("pl_inf", "pl_thin_display")]
+    inf_ns = [str(n) for n, q in ((n1, q1), (n2, q2)) if q.get("pl_inf")]
+    if inf_ns:
+        flags.append("N=" + "、".join(inf_ns) + " 无亏损样本，盈亏比为∞（不封顶）")
+
     return {"metric": metric, "pair": f"N={n1}~{n2}",
             "win": _pct_pair("win_rate"), "plr": _num_pair("plr"),
             "plr_med": _num_pair("plr_med"),
-            "sample": f"{q1.get('n', 0)}/{q2.get('n', 0)} 笔",
+            "val": _signed_pair_field("val_contrib_mean"),
+            "fund": _signed_pair_field("fund_contrib_mean"),
+            "resid": _signed_pair_field("residual_mean"),
+            "price": _signed_pair_field("price_contrib_mean"),
+            "price_actual": _signed_pair_field("actual_price_mean"),
+            "rev": _diff_pair("price_contrib_mean", "val_contrib_mean"),
+            "sample": (f"{q1.get('n', 0)}/{q2.get('n', 0)} 笔"
+                       f"（亏损 {q1.get('loss_n', 0)}/{q2.get('loss_n', 0)} 笔）"),
             "ev_mean": _signed_pair("ev_mean_net"),
             "ev_med": _signed_pair("ev_med_net"),
             "ev_true": _signed_pair("true_median_net"),
@@ -875,16 +934,19 @@ def _condition_view(block: dict[str, Any], metric: str) -> dict[str, Any]:
 
 
 def _metric_detail(block: dict[str, Any], metric: str) -> str:
-    """一个指标的完整明细（所有指标都展示，不只首个）。"""
+    """一个指标的完整明细（CSV/Markdown 用）。"""
     v = _condition_view(block, metric)
     if not v.get("pair"):
         return f"{metric}：—"
-    flags = f"；{v['flags']}" if v.get("flags") else ""
     div = f"；分红 {v['div']}" if v.get("div") not in (None, "", "—") else ""
-    return (f"{metric}：{v['pair']}；胜率 {v['win']}；"
-            f"盈亏比 均值 {v['plr']}；中位 {v['plr_med']}；"
-            f"净期望均值（已扣成本）{v['ev_mean']}；净期望中位 {v['ev_med']}；"
-            f"真实收益中位 {v['ev_true']}；样本 {v['sample']}{div}{flags}")
+    return (f"{metric}：{v['pair']}；样本 {v['sample']}；"
+            f"净期望（扣费后）均值 {v['ev_mean']}；中位 {v['ev_med']}；"
+            f"样本真实收益中位（扣费后） {v['ev_true']}；"
+            f"胜率 {v['win']}；盈亏比 均值 {v['plr']}；中位 {v['plr_med']}；"
+            f"平均实际收益（扣费前） {v['price_actual']}；"
+            f"归因合计Δln {v['price']}；"
+            f"估值贡献 {v['val']}；反推基本面 {v['rev']}；"
+            f"其中真实基本面 {v['fund']}；残差 {v['resid']}{div}")
 
 
 def _condition_details(block: dict[str, Any], metrics: list[str]) -> str:
@@ -931,31 +993,49 @@ def _etf_short(name: str) -> str:
 
 
 def _condition_html(block: dict[str, Any], metrics: list[str]) -> str:
-    """条件明细的结构化 HTML：每个指标一行，不再是一大段长文。"""
+    """条件明细：交易指标在上，归因分解在下，分红最后。"""
     out = []
     for m in metrics:
         v = _condition_view(block, m)
         if not v.get("pair"):
             out.append(f'<div class="cond-item"><b>{m}</b><span class="cond-na">—</span></div>')
             continue
-        flags = f'<div class="cond-flag">{v["flags"]}</div>' if v.get("flags") else ""
+        tip = (f' title="{html.escape(v["flags"], quote=True)}"'
+               if v.get("flags") else "")
+        sample = f'<span class="cond-sample">样本 {v["sample"]}</span>'
         div_line = (f'<div class="cond-line cond-divline"><span class="cond-k">分红</span>'
                     f'{v["div"]}</div>' if v.get("div") not in (None, "", "—") else "")
+        # 真实基本面和残差折叠在“反推基本面”下面，默认不展开。
+        attr_rows = []
+        if v.get("fund") not in (None, "", "—"):
+            attr_rows.append(f'<div class="cond-attr-row"><span class="cond-k">真实基本面</span>'
+                             f'{v["fund"]}</div>')
+        if v.get("resid") not in (None, "", "—"):
+            attr_rows.append(f'<div class="cond-attr-row"><span class="cond-k">残差</span>'
+                             f'{v["resid"]}</div>')
+        attr_detail = (f'<details class="cond-attr"><summary>其中：真实基本面 / 残差</summary>'
+                       + "".join(attr_rows) + '</details>') if attr_rows else ""
         out.append(
             f'<div class="cond-item">'
-            f'<div class="cond-top"><b>{m}</b><span class="cond-pair">{v["pair"]}</span></div>'
-            f'<div class="cond-line cond-ev"><span class="cond-k">净期望</span>'
+            f'<div class="cond-top"><b>{m}</b><span class="cond-pair"{tip}>{v["pair"]}</span>'
+            f'{sample}</div>'
+            f'<div class="cond-line cond-ev cond-nowrap"><span class="cond-k">净期望（扣费后）</span>'
             f'均值 {v["ev_mean"]}　中位 {v["ev_med"]}</div>'
-            f'<div class="cond-line"><span class="cond-k">胜率</span>{v["win"]}'
-            f'<span class="cond-sep">样本</span>{v["sample"]}</div>'
-            f'<div class="cond-line"><span class="cond-k">盈亏比</span>'
-            f'均值 {v["plr"]}　中位 {v["plr_med"]}</div>'
+            f'<div class="cond-line"><span class="cond-k">样本真实收益中位（扣费后）</span>'
+            f'{v["ev_true"]}</div>'
+            f'<div class="cond-line cond-wl">'
+            f'<span class="cond-k">胜率</span>{v["win"]}'
+            f'<span class="cond-sep">盈亏比</span>均值 {v["plr"]}　中位 {v["plr_med"]}</div>'
+            f'<div class="cond-line"><span class="cond-k">平均实际收益（扣费前）</span>'
+            f'{v["price_actual"]}</div>'
+            f'<div class="cond-line"><span class="cond-k">归因合计Δln</span>'
+            f'{v["price"]}</div>'
+            f'<div class="cond-line"><span class="cond-k">估值贡献</span>{v["val"]}</div>'
+            f'<div class="cond-line"><span class="cond-k">反推基本面</span>{v["rev"]}</div>'
+            f'{attr_detail}'
             f'{div_line}'
-            f'<details><summary>真实收益中位 / 完整标注</summary>'
-            f'<div class="cond-extra">真实收益中位 {v["ev_true"]}{flags}</div></details>'
             f'</div>')
     return "".join(out) or '<span class="cond-na">—</span>'
-
 
 
 def _valuation_text(r: Row) -> str:
@@ -1052,9 +1132,7 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
 def _write_md(out_dir, rows, counts):
     lines = ["# 功能二：筛选指数基金ETF", ""]
     lines += ["**五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。**", ""]
-    lines += ["N=买入持有N季度净期望大于0；历史当下估值买入统计=当下估值买入持有净期望，"
-              "历史低估区买入统计=全历史低区买入持有净期望，业绩增长=当前低区指标对应财务最新报告期上升；"
-              "净期望已扣 ETF 费率与 0.1% 交易成本；ETF 规模=最新交易日总市值（份额×收盘价）。", ""]
+    lines += ["第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。ETF规模=份额×收盘价。", ""]
     lines += [f"- 本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、"
               f"未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。",
               f"- 参数：{json.dumps(PARAMS, ensure_ascii=False)}", ""]
@@ -1547,6 +1625,96 @@ def _write_html(out_dir, rows, counts):
     td.c6cell{padding-left:9px!important;padding-right:4px!important}
     """
 
+    css += r"""
+    /* v219: same-line key metrics; fold attribution detail; narrower growth col */
+    table.selected{min-width:900px!important}
+    table.selected th:nth-child(3),table.selected th:nth-child(4){width:312px!important}
+    td.cond{width:312px!important;min-width:312px!important;max-width:312px!important}
+    table.selected th:nth-child(5){width:92px!important}
+    td.c6cell{width:92px!important;min-width:92px!important;max-width:92px!important;
+      padding-left:5px!important;padding-right:2px!important}
+    td.c6cell .glabel{font-size:8px!important}
+    td.c6cell .gnum{font-size:9.5px!important;margin-left:2px!important;font-weight:800!important}
+    td.c6cell .gstreak{font-size:8px!important}
+    td.cond .cond-nowrap{white-space:nowrap!important}
+    td.cond .cond-wl{white-space:nowrap!important;font-size:8px!important;gap:4px!important}
+    td.cond .cond-wl .cond-k{font-size:7.5px!important}
+    td.cond .cond-attr{margin-top:1px!important}
+    td.cond .cond-attr summary{font-size:7.5px!important;color:#8b978d!important;
+      cursor:pointer;line-height:1.2;list-style:none}
+    td.cond .cond-attr summary::-webkit-details-marker{display:none}
+    td.cond .cond-attr summary:before{content:"▸ ";color:#9aa498}
+    td.cond .cond-attr[open] summary:before{content:"▾ "}
+    td.cond .cond-attr-row{padding-left:9px!important;font-size:8px!important;
+      line-height:1.25!important;color:#6b796e!important;white-space:nowrap!important}
+    """
+
+    css += r"""
+    /* v219 final table */
+    table.selected{min-width:908px!important;table-layout:fixed!important}
+    table.selected thead th{font-size:9.5px!important;font-weight:700!important;
+      padding:6px 4px!important;white-space:nowrap!important;line-height:1.2!important;
+      letter-spacing:.02em!important}
+    table.selected th:nth-child(1){width:120px!important}
+    table.selected th:nth-child(2){width:72px!important;font-size:9.5px!important}
+    table.selected th:nth-child(3),table.selected th:nth-child(4){width:312px!important}
+    table.selected th:nth-child(5){width:92px!important}
+    td.idxcell{width:120px!important;min-width:120px!important;max-width:120px!important;
+      padding:5px 6px!important;vertical-align:middle!important}
+    td.valcell{width:72px!important;min-width:72px!important;max-width:72px!important;
+      padding:5px 4px 4px!important;vertical-align:top!important;
+      font-variant-numeric:tabular-nums}
+    td.valcell .vline{display:flex!important;flex-direction:column!important;
+      align-items:flex-start!important;gap:0!important;white-space:nowrap!important;
+      line-height:1.08!important}
+    td.valcell .vline b{display:block!important;font-size:8px!important;font-weight:650!important;
+      color:#8a978b!important;letter-spacing:.13em!important;line-height:1.1!important}
+    td.valcell .vline span{display:block!important}
+    td.valcell .vline span:not(.pct-low){font-size:12px!important;font-weight:800!important;
+      color:#1e3828!important;line-height:1.15!important;margin-top:1px!important}
+    td.valcell .pct-low{display:inline-block!important;font-size:9px!important;font-weight:800!important;
+      color:#1d7d52!important;background:#e9f4ec!important;border-radius:3px!important;
+      padding:0 3px!important;margin-top:1px!important;line-height:1.35!important;
+      width:max-content!important}
+    td.cond{width:312px!important;min-width:312px!important;max-width:312px!important;
+      padding:3px 5px 3px 8px!important;vertical-align:top!important}
+    td.cond .cond-item{background:none!important;border:0!important;border-radius:0!important;
+      box-shadow:none!important;padding:2px 0!important;margin:0!important}
+    td.cond .cond-item + .cond-item{border-top:1px solid #eee7d8!important;
+      margin-top:3px!important;padding-top:3px!important}
+    td.cond .cond-top{display:flex!important;align-items:baseline!important;gap:6px!important;
+      flex-wrap:wrap!important;line-height:1.2!important}
+    td.cond .cond-pair{background:none!important;border:0!important;border-radius:0!important;
+      padding:0!important;color:#5b7162!important}
+    td.cond .cond-sample{font-size:8.5px!important;color:#6f8f78!important;white-space:nowrap!important}
+    td.cond .cond-flags{display:none!important}
+    td.cond .cond-line{display:flex!important;align-items:baseline!important;gap:4px!important;
+      flex-wrap:wrap!important;font-size:9.5px!important;line-height:1.3!important;
+      margin-top:1px!important;color:#6b796e!important}
+    td.cond .cond-k{font-size:8.5px!important;min-width:0!important;flex:0 0 auto!important;
+      white-space:nowrap!important;color:#8b978d!important}
+    td.cond .cond-ev{color:#2d5740!important}
+    td.cond .cond-nowrap{white-space:nowrap!important}
+    td.cond .cond-wl{white-space:nowrap!important;font-size:8px!important;gap:4px!important}
+    td.cond .cond-wl .cond-k{font-size:7.5px!important}
+    td.cond .cond-attr{margin-top:1px!important}
+    td.cond .cond-attr summary{font-size:7.5px!important;color:#8b978d!important;
+      cursor:pointer;line-height:1.2;list-style:none}
+    td.cond .cond-attr summary::-webkit-details-marker{display:none}
+    td.cond .cond-attr summary:before{content:"▸ ";color:#9aa498}
+    td.cond .cond-attr[open] summary:before{content:"▾ "}
+    td.cond .cond-attr-row{padding-left:9px!important;font-size:8px!important;
+      line-height:1.25!important;color:#6b796e!important;white-space:nowrap!important}
+    td.cond .cond-divline{color:#397a53!important}
+    td.c6cell{width:92px!important;min-width:92px!important;max-width:92px!important;
+      padding:6px 2px 4px 5px!important;vertical-align:top!important}
+    td.c6cell .glabel{display:inline!important;font-size:8px!important;white-space:nowrap!important}
+    td.c6cell .gnum{display:inline!important;font-size:9.5px!important;margin-left:2px!important;
+      font-weight:800!important}
+    td.c6cell .gstreak{display:block!important;font-size:8px!important;margin-top:0!important;
+      white-space:nowrap!important}
+    """
+
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -1563,9 +1731,7 @@ def _write_html(out_dir, rows, counts):
         f"<div class='kpi'><b>未判定 / 规模未核实</b><strong>{counts['unjudged']} / {counts['size_unknown']}</strong></div>"
         "</div>"
         f"<div class='section'><h2>入选清单 <span class='count'>{counts['selected']}</span></h2>"
-        "<p class='sub'>N=买入持有N季度净期望大于0；历史当下估值买入统计=当下估值买入持有净期望，"
-        "历史低估区买入统计=全历史低区买入持有净期望，业绩增长=当前低区指标对应财务最新报告期上升；"
-        "净期望已扣 ETF 费率与 0.1% 交易成本；ETF 规模=最新交易日总市值（份额×收盘价）。</p>"
+        "<p class='sub'>第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。ETF规模=份额×收盘价。</p>"
         "<div class='table-wrap'><table class='selected'><thead>"
         "<tr><th>指数/ETF/规模</th><th>当下估值/分位</th>"
         "<th class='condcol'>历史当下估值买入统计</th>"
