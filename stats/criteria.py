@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -59,6 +60,18 @@ class QuarterStat:
     true_median_net: float | None = None
     #: 逐笔（全收益−点位收益）均值；仅展示分红，不参与判定
     avg_div: float | None = None
+    #: 持有期估值倍数对数变化均值；仅展示，不参与判定
+    val_contrib_mean: float | None = None
+    #: 估值对数变化 / 价格对数收益；仅展示，不参与判定
+    val_contrib_share: float | None = None
+    #: 真实财报基本面对数变化均值：归母净利润TTM / 归母净资产 / 营业总收入TTM
+    fund_contrib_mean: float | None = None
+    #: 真实价格对数收益 − 估值贡献 − 真实基本面贡献
+    residual_mean: float | None = None
+    #: 同一归因样本上的平均价格对数收益；用于核对
+    price_contrib_mean: float | None = None
+    #: 同一归因样本上的平均**实际价格收益**（简单收益 cp1/cp0−1）
+    actual_price_mean: float | None = None
 
     def ok(self) -> bool:
         # 条件3/4 通过标准：均值口径与中位数口径的**净期望都 >0**
@@ -73,7 +86,12 @@ class QuarterStat:
                 "loss_median": self.loss_median, "pl_inf": self.pl_inf, "avg_ret": self.avg_ret,
                 "win_n": self.win_n, "loss_n": self.loss_n,
                 "zero_n": self.zero_n, "avg_total_ret": self.avg_total_ret,
-                "avg_div": self.avg_div, "cost": self.cost,
+                "avg_div": self.avg_div, "val_contrib_mean": self.val_contrib_mean,
+                "val_contrib_share": self.val_contrib_share,
+                "fund_contrib_mean": self.fund_contrib_mean,
+                "residual_mean": self.residual_mean,
+                "price_contrib_mean": self.price_contrib_mean,
+                "actual_price_mean": self.actual_price_mean, "cost": self.cost,
                 "ev_mean": self.ev_mean, "ev_med": self.ev_med,
                 "ev_mean_net": self.ev_mean_net, "ev_med_net": self.ev_med_net,
                 "true_median_net": self.true_median_net}
@@ -194,14 +212,16 @@ def _quarter_stats(trades: Sequence[stats_hold.Trade],
             if win_mean is not None and loss_mean is not None and loss_mean != 0:
                 st.plr = abs(win_mean / loss_mean)
             elif wins and not losses:
-                st.plr = PLR_INF_CAP
+                # 无亏损样本时盈亏比分母为 0，数学上是无穷大，不是 99/100；
+                # 保留 None，由展示层写“∞/不适用”，不做魔法封顶。
+                st.plr = None
                 st.pl_inf = True
             elif not wins and losses:
                 st.plr = 0.0
             if w_med is not None and l_med is not None and l_med != 0:
                 st.plr_med = abs(w_med / l_med)
             elif wins and not losses:
-                st.plr_med = PLR_INF_CAP
+                st.plr_med = None
             elif not wins and losses:
                 st.plr_med = 0.0
         out[q] = st
@@ -227,6 +247,8 @@ def test_low_zone(
     low: float = LOW_ZONE,
     annual_fee: float = 0.0,
     trade_cost: float = TRADE_COST,
+    value_field: str | None = None,
+    fundamental_lookup=None,
 ) -> TestResult:
     """条件 3/4：低区样本（条件3再按当前分位 w=2pp 窗口过滤）的 1~8 季度检验。
 
@@ -271,6 +293,56 @@ def test_low_zone(
                           flags=["no_forward"])
     qs = _quarter_stats(trades, max_quarters=max_quarters,
                         annual_fee=annual_fee, trade_cost=trade_cost)
+    if value_field:
+        by_date = {p.date: p for p in daily[:n]}
+        for q, st in qs.items():
+            vals = []
+            sum_v = 0.0
+            gross = 0.0
+            factual_vals = []
+            residual_vals = []
+            common_v = []
+            common_f = []
+            common_r = []
+            common_simple = []
+            for tr in trades:
+                if tr.quarters != q:
+                    continue
+                p0, p1 = by_date.get(tr.buy_date), by_date.get(tr.exit_date)
+                if p0 is None or p1 is None:
+                    continue
+                v0, v1 = getattr(p0, value_field, None), getattr(p1, value_field, None)
+                if v0 and v1 and v0 > 0 and v1 > 0:
+                    v = math.log(v1 / v0)
+                    vals.append(v)
+                    if tr.ret_price is not None and abs(tr.ret_price) > 1e-12:
+                        f = tr.ret_price - v
+                        sum_v += v
+                        gross += abs(v) + abs(f)
+                    # 真实财报：买入/退出日当时可见的最新报告值
+                    if fundamental_lookup is not None:
+                        fv0 = fundamental_lookup(tr.buy_date)
+                        fv1 = fundamental_lookup(tr.exit_date)
+                        if fv0 and fv1 and fv0 > 0 and fv1 > 0:
+                            factual = math.log(fv1 / fv0)
+                            factual_vals.append(factual)
+                            if tr.ret_price is not None:
+                                common_v.append(v)
+                                common_f.append(factual)
+                                common_r.append(tr.ret_price)
+                                common_simple.append(tr.simple_price)
+                                residual_vals.append(tr.ret_price - v - factual)
+            if vals:
+                st.val_contrib_mean = sum(vals) / len(vals)
+            if gross:
+                st.val_contrib_share = sum_v / gross
+            if common_f:
+                n_common = len(common_f)
+                st.val_contrib_mean = sum(common_v) / n_common
+                st.fund_contrib_mean = sum(common_f) / n_common
+                st.price_contrib_mean = sum(common_r) / n_common
+                st.actual_price_mean = sum(common_simple) / n_common
+                st.residual_mean = sum(residual_vals) / n_common
     dates = sorted({t.signal_date for t in trades})
     all_dates = [p.date for p in daily[:n]]
     res = TestResult(
@@ -288,9 +360,6 @@ def test_low_zone(
         res.flags.append("sample_thin")
     if any(q.pl_inf for q in res.quarters):
         res.flags.append("pl_inf")
-    # 亏损样本 <5 只是提示，不影响通过/不通过
-    if any(q.loss_n and q.loss_n < MIN_LOSSES_DISPLAY for q in res.quarters):
-        res.flags.append("pl_thin_display")
     pair = _best_pair(qs, max_quarters)
     if pair is None:
         res.reason = "N=1..8 中无连续 2 季同时满足 净期望(均值)>0 且 净期望(中位)>0"
@@ -319,7 +388,8 @@ def summary_for_screen(daily: Sequence[Any],
                        *,
                        max_quarters: int = MAX_QUARTERS,
                        annual_fee: float = 0.0,
-                       trade_cost: float = TRADE_COST) -> dict[str, Any]:
+                       trade_cost: float = TRADE_COST,
+                       fundamental_lookup: dict[str, Any] | None = None) -> dict[str, Any]:
     """把 PE/PB/PS 的条件 3/4 结果收成一个 dict，供 screen.py 判定。"""
     out: dict[str, Any] = {}
     for m in ("PE", "PB", "PS"):
@@ -328,10 +398,14 @@ def summary_for_screen(daily: Sequence[Any],
         cur = current_pcts.get(m)
         low = cur is not None and cur <= LOW_ZONE
         c5 = test_low_zone(daily, seq, mask, max_quarters=max_quarters,
-                           annual_fee=annual_fee, trade_cost=trade_cost)
+                           annual_fee=annual_fee, trade_cost=trade_cost,
+                           value_field={"PE": "pe", "PB": "pb", "PS": "ps"}[m],
+                           fundamental_lookup=(fundamental_lookup or {}).get(m))
         c4 = (test_low_zone(daily, seq, mask, current_pct=cur,
                             window=current_window(cur), max_quarters=max_quarters,
-                            annual_fee=annual_fee, trade_cost=trade_cost)
+                            annual_fee=annual_fee, trade_cost=trade_cost,
+                            value_field={"PE": "pe", "PB": "pb", "PS": "ps"}[m],
+                            fundamental_lookup=(fundamental_lookup or {}).get(m))
               if low else None)
         if c4 is not None and cur is not None:
             if cur - CURRENT_WINDOW < 0:
