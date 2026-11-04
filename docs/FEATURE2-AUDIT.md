@@ -31,7 +31,7 @@
 **PASS（带口径说明）**
 
 - 文字与代码一致：条件1~5均已在 `架构论证方案.md` 与 `screen.py` 落地。
-- 功能二全量：557 只全部判定，26 入选，531 否决，0 未判定。
+- 功能二全量：557 只全部判定，27 入选，530 否决，0 未判定。
 - 数字输出：results.json / selected.csv / rejected.csv / unjudged.csv / report.html / report.md 同源。
 - 功能一、功能三未改。
 - 已记录通用性边界：条件5财务字段来源与跨市场兜底、财报披露时点。
@@ -78,8 +78,8 @@ PS → q.ps.toi.ttm
 
 ```text
 total=557
-selected=26
-rejected=531
+selected=27
+rejected=530
 unjudged=0
 size_unknown=0
 judged=557
