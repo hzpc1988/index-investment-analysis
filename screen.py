@@ -1701,6 +1701,27 @@ def _write_html(out_dir, rows, counts):
       white-space:nowrap!important}
     """
 
+    css += r"""
+    /* v222: first column 100px; free width to condition columns */
+    table.selected{min-width:908px!important}
+    table.selected thead th:first-child{text-align:left!important;white-space:nowrap!important}
+    table.selected th:nth-child(1){width:100px!important}
+    table.selected th:nth-child(3),table.selected th:nth-child(4){width:322px!important}
+    td.idxcell{width:100px!important;min-width:100px!important;max-width:100px!important;
+      padding:5px 5px!important;text-align:left!important;vertical-align:middle!important}
+    td.idxcell .idx-name{font-size:11px!important;line-height:1.15!important;
+      white-space:nowrap!important;overflow:hidden;text-overflow:ellipsis}
+    td.idxcell .idx-code{font-size:8px!important;line-height:1.1!important;margin:1px 0 3px!important}
+    td.idxcell .idx-etfcode{font-size:8px!important;padding:0 3px!important;line-height:1.25!important}
+    td.idxcell .idx-etfname{font-size:8px!important;line-height:1.15!important;
+      margin-top:2px!important;white-space:normal!important;overflow:hidden!important;
+      text-overflow:clip!important;display:-webkit-box!important;
+      -webkit-line-clamp:2!important;-webkit-box-orient:vertical!important;
+      overflow-wrap:anywhere!important}
+    td.idxcell .idx-size{font-size:11px!important;line-height:1.15!important;margin-top:3px!important}
+    td.cond{width:322px!important;min-width:322px!important;max-width:322px!important}
+    """
+
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
