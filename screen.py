@@ -1756,6 +1756,16 @@ def _write_html(out_dir, rows, counts):
       margin:0!important;padding:0!important}
     """
 
+    css += r"""
+    /* v225: first line fields start immediately after each other */
+    td.cond .cond-top{display:flex!important;justify-content:flex-start!important;
+      align-items:baseline!important;gap:4px!important;column-gap:4px!important;
+      flex-wrap:nowrap!important;white-space:nowrap!important;line-height:1.15!important}
+    td.cond .cond-top > *{flex:0 0 auto!important}
+    td.cond .cond-pair{margin-left:0!important}
+    td.cond .cond-sample{margin-left:0!important}
+    """
+
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
