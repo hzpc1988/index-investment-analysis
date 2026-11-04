@@ -589,12 +589,17 @@ def _fetch_start(info: index_universe.IndexInfo) -> dt.date:
     return max(d, dt.date(2000, 1, 1))
 
 
+RUN_END: dt.date | None = None
+
+
 def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
-    """数据请求终点：最近工作日。
+    """数据请求终点：本次运行统一截止日；未设置时取最近工作日。
 
     不再把「7 天内缓存」直接当今天——那会让新交易日最多 7 天不刷新。
     周末回退到周五；A 股节假日由 data_source 的空增量自然处理。
     """
+    if RUN_END is not None:
+        return RUN_END
     d = dt.date.today()
     while d.weekday() >= 5:
         d -= dt.timedelta(days=1)
@@ -814,6 +819,8 @@ def _read_cache(info: index_universe.IndexInfo) -> dict | None:
         obj = json.loads(p.read_text(encoding="utf-8"))
         if obj.get("params_hash") != PARAMS_HASH:
             return None
+        if obj.get("data_cutoff") != str(_cached_end(info)):
+            return None
         return obj.get("row")
     except Exception:  # noqa: BLE001
         return None
@@ -823,7 +830,9 @@ def _write_cache(info: index_universe.IndexInfo, row: Row) -> None:
     p = _cache_path(info)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"params_hash": PARAMS_HASH, "row": row.as_dict()},
+    tmp.write_text(json.dumps({"params_hash": PARAMS_HASH,
+                              "data_cutoff": str(_cached_end(info)),
+                              "row": row.as_dict()},
                               ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(p)
 
@@ -1098,7 +1107,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
     counts = {"total": len(rows), "selected": len(selected),
               "rejected": len(rejected), "unjudged": len(unjudged),
               "size_unknown": len(size_unknown),
-              "judged": len(selected) + len(rejected)}
+              "judged": len(selected) + len(rejected),
+              "data_cutoff": str(_cached_end(rows[0]) if rows else dt.date.today())}
     (out_dir / "results.json").write_text(json.dumps(
         {"params": PARAMS, "params_hash": PARAMS_HASH, "counts": counts,
          "rows": [r.as_dict() for r in rows]}, ensure_ascii=False, indent=1),
@@ -1131,7 +1141,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
 
 def _write_md(out_dir, rows, counts):
     lines = ["# 功能二：筛选指数基金ETF", ""]
-    lines += ["**五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。**", ""]
+    lines += ["**五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。**",
+              f"**数据截止：{counts.get('data_cutoff', '')}；全部指数使用同一截止日。**", ""]
     lines += ["第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。ETF规模=份额×收盘价。", ""]
     lines += [f"- 本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、"
               f"未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。",
@@ -1721,7 +1732,8 @@ def _write_html(out_dir, rows, counts):
         f"<title>功能二：筛选指数基金ETF {report_date}</title><style>{css}</style></head><body>"
         "<div class='wrap'>"
         "<div class='top'><div>"
-        f"<h1>功能二：筛选指数基金ETF <span class='date'>{report_date}</span></h1>"
+        f"<h1>功能二：筛选指数基金ETF <span class='date'>{report_date}"
+        f" · 数据截止 {counts.get('data_cutoff', '')}</span></h1>"
         "<p class='sub'>五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>"
         "</div></div>"
         "<div class='kpis'>"
@@ -1798,6 +1810,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     if args.limit:
         items = items[:args.limit]
+    global RUN_END
+    RUN_END = _cached_end(items[0]) if items else dt.date.today()
     ds = data_source.DataSource(use_cache=True, allow_degraded=True)
     out_dir = pathlib.Path(args.out or f"reports_screen/{dt.date.today():%Y%m%d}")
     rows: list[Row] = []
