@@ -1722,6 +1722,19 @@ def _write_html(out_dir, rows, counts):
     td.cond{width:322px!important;min-width:322px!important;max-width:322px!important}
     """
 
+    css += r"""
+    /* v223: 净期望与胜率/盈亏比强制单行 */
+    td.cond .cond-ev{display:flex!important;flex-wrap:nowrap!important;
+      white-space:nowrap!important;gap:2px!important;font-size:9px!important;
+      overflow:hidden!important}
+    td.cond .cond-ev .cond-k{font-size:8px!important;flex:0 0 auto!important}
+    td.cond .cond-ev .cond-k + *{flex:0 0 auto!important}
+    td.cond .cond-wl{display:flex!important;flex-wrap:nowrap!important;
+      white-space:nowrap!important;gap:3px!important;font-size:7.8px!important;
+      overflow:hidden!important}
+    td.cond .cond-wl .cond-k{font-size:7.2px!important;flex:0 0 auto!important}
+    """
+
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
