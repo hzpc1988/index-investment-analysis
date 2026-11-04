@@ -1378,8 +1378,10 @@ def test_screen_trigger_parser_and_outputs():
     ]
     d = BASE / ".test_screen_out"
     counts = screen.write_outputs(rows, d)
-    assert counts == {"total": 4, "selected": 1, "rejected": 1,
-                      "unjudged": 1, "size_unknown": 1, "judged": 2}
+    assert {k: v for k, v in counts.items() if k != "data_cutoff"} == {
+        "total": 4, "selected": 1, "rejected": 1,
+        "unjudged": 1, "size_unknown": 1, "judged": 2}
+    assert counts.get("data_cutoff")
     for name in ("report.md", "report.html", "selected.csv", "rejected.csv",
                  "unjudged.csv", "size_unknown.csv", "results.json"):
         assert (d / name).is_file(), name
