@@ -1803,7 +1803,7 @@ def render_fundamentals(d: ReportData) -> str:
                  f"<td>{esc(s.last_period.isoformat()) if s.last_period else '—'}</td>"
                  f"<td>{_big_money(s.latest)}</td><td>{pct_cell}</td>"
                  f"<td>{qoq_cell}</td><td>{mean_cell}</td><td>{med_cell}</td>"
-                 f"<td style='text-align:left'>{esc(desc) if ok else '<span class="tag warn">财务数据不足</span> ' + esc(desc)}</td></tr>")
+                 f"<td style='text-align:left'>" + (esc(desc) if ok else '<span class="tag warn">财务数据不足</span> ' + esc(desc)) + "</td></tr>")
 
     return (f'<div class="scroll"><table>{head}{body}</table></div>'
             f'{render_fin_distribution(d)}')
