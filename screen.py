@@ -1001,7 +1001,8 @@ def _condition_html(block: dict[str, Any], metrics: list[str]) -> str:
                        + "".join(attr_rows) + '</details>') if attr_rows else ""
         out.append(
             f'<div class="cond-item">'
-            f'<div class="cond-top"><b>{m}</b><span class="cond-pair"{tip}>{v["pair"]}</span>'
+            f'<div class="cond-top"><b>{m}</b>&nbsp;&nbsp;'
+            f'<span class="cond-pair"{tip}>{v["pair"]}</span>&nbsp;&nbsp;'
             f'{sample}</div>'
             f'<div class="cond-line cond-ev cond-nowrap"><span class="cond-k">净期望（扣费后）</span>'
             f'均值 {v["ev_mean"]}　中位 {v["ev_med"]}</div>'
@@ -1764,6 +1765,12 @@ def _write_html(out_dir, rows, counts):
     td.cond .cond-top > *{flex:0 0 auto!important}
     td.cond .cond-pair{margin-left:0!important}
     td.cond .cond-sample{margin-left:0!important}
+    """
+
+    css += r"""
+    /* v226: exactly two spaces between the three top fields */
+    td.cond .cond-top{gap:0!important;column-gap:0!important}
+    td.cond .cond-top > *{margin-left:0!important;margin-right:0!important}
     """
 
     h = (
