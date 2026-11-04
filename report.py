@@ -612,7 +612,7 @@ class ReportData:
     # 段 6
     attribution: dict[tuple[str, int], AttributionSet] = field(default_factory=dict)
     attr_alerts: list[str] = field(default_factory=list)
-    #: 归因只报恒等式分解（按点位）。v33 删除了方案之外的「隐含 vs 账本」交叉核对：
+    #: 归因只报恒等式分解（按点位）。v33 删除了方案之外的「反推 vs 账本」交叉核对：
     #: `E ≡ cp/PE` 是方案本意，不需要第二个来源背书；财务只受「不得引入未来函数」
     #: 一条约束，靠 reportDate 可见性已满足。详见 stats/attribution.py 脚注。
 
@@ -1567,11 +1567,11 @@ def render_attribution(d: ReportData) -> str:
     head = ("<tr><th>区 · 季度</th>"
             "<th>Δln(cp)<br><span class='sub'>×100</span></th>"
             "<th>PE 估值项<br><span class='sub'>Δln(PE)×100</span></th>"
-            "<th>PE 基本面项<br><span class='sub'>Δln(E)×100</span></th>"
+            "<th>PE 反推基本面项<br><span class='sub'>Δln(E)×100</span></th>"
             "<th>PB 估值项<br><span class='sub'>Δln(PB)×100</span></th>"
-            "<th>PB 基本面项<br><span class='sub'>Δln(B)×100</span></th>"
+            "<th>PB 反推基本面项<br><span class='sub'>Δln(B)×100</span></th>"
             "<th>PS 估值项<br><span class='sub'>Δln(PS)×100</span></th>"
-            "<th>PS 基本面项<br><span class='sub'>Δln(S)×100</span></th>"
+            "<th>PS 反推基本面项<br><span class='sub'>Δln(S)×100</span></th>"
             "<th>除数项<br><span class='sub'>Δln(cp)−Δln(mc)，×100</span></th></tr>")
 
     def _ln100(x: float | None) -> str:
