@@ -908,8 +908,8 @@ def _condition_view(block: dict[str, Any], metric: str) -> dict[str, Any]:
             "price": _signed_pair_field("price_contrib_mean"),
             "price_actual": _signed_pair_field("actual_price_mean"),
             "rev": _diff_pair("price_contrib_mean", "val_contrib_mean"),
-            "sample": (f"{q1.get('n', 0)}/{q2.get('n', 0)} 笔"
-                       f"（亏损 {q1.get('loss_n', 0)}/{q2.get('loss_n', 0)} 笔）"),
+            "sample": (f"{q1.get('n', 0)}/{q2.get('n', 0)}笔"
+                       f"（亏损 {q1.get('loss_n', 0)}/{q2.get('loss_n', 0)}笔）"),
             "ev_mean": _signed_pair("ev_mean_net"),
             "ev_med": _signed_pair("ev_med_net"),
             "ev_true": _signed_pair("true_median_net"),
@@ -986,7 +986,7 @@ def _condition_html(block: dict[str, Any], metrics: list[str]) -> str:
             continue
         tip = (f' title="{html.escape(v["flags"], quote=True)}"'
                if v.get("flags") else "")
-        sample = f'<span class="cond-sample">样本 {v["sample"]}</span>'
+        sample = f'<span class="cond-sample">样本{v["sample"]}</span>'
         div_line = (f'<div class="cond-line cond-divline"><span class="cond-k">分红</span>'
                     f'{v["div"]}</div>' if v.get("div") not in (None, "", "—") else "")
         # 真实基本面和残差折叠在“反推基本面”下面，默认不展开。
@@ -1735,14 +1735,35 @@ def _write_html(out_dir, rows, counts):
     td.cond .cond-wl .cond-k{font-size:7.2px!important;flex:0 0 auto!important}
     """
 
+    css += r"""
+    /* v224: narrower 2/5 columns; left headers; compact first line */
+    table.selected{min-width:908px!important}
+    table.selected th:nth-child(2),
+    table.selected th:nth-child(5){text-align:left!important;white-space:nowrap!important}
+    table.selected th:nth-child(2){width:70px!important}
+    table.selected th:nth-child(5){width:80px!important}
+    table.selected th:nth-child(3),table.selected th:nth-child(4){width:329px!important}
+    td.valcell{width:70px!important;min-width:70px!important;max-width:70px!important}
+    td.cond{width:329px!important;min-width:329px!important;max-width:329px!important}
+    td.c6cell{width:80px!important;min-width:80px!important;max-width:80px!important}
+    td.cond .cond-top{display:flex!important;align-items:baseline!important;
+      gap:0!important;column-gap:0!important;flex-wrap:nowrap!important;
+      white-space:nowrap!important;line-height:1.15!important}
+    td.cond .cond-top b{font-size:10px!important;flex:0 0 auto!important}
+    td.cond .cond-pair{font-size:8.5px!important;flex:0 0 auto!important;
+      margin:0!important;padding:0!important}
+    td.cond .cond-sample{font-size:8px!important;flex:0 0 auto!important;
+      margin:0!important;padding:0!important}
+    """
+
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
         f"<title>功能二：筛选指数基金ETF {report_date}</title><style>{css}</style></head><body>"
         "<div class='wrap'>"
         "<div class='top'><div>"
-        f"<h1>功能二：筛选指数基金ETF <span class='date'>{report_date}"
-        f" · 数据截止 {counts.get('data_cutoff', '')}</span></h1>"
+        f"<h1>功能二：筛选指数基金ETF <span class='date'>"
+        f"数据截止 {counts.get('data_cutoff', '')}</span></h1>"
         "<p class='sub'>五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>"
         "</div></div>"
         "<div class='kpis'>"
