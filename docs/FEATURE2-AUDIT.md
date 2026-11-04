@@ -44,7 +44,7 @@
 | 条件2 | 有 ETF，最大规模 >2亿 | `_etf_judge` / `_decide_etf` | 一致 |
 | 条件3 | 当前至少2个分位≤20%；w=2pp；上界20%；N=1..8；所有当前低区指标各有相邻N/N+1；均值+中位净EV>0；扣实际费率+0.1% | `PARAMS.current_window=0.02`、`min_low_metrics=2`、`window` 过滤、`stats.criteria.test_low_zone`、`c4_all_ok` | 一致 |
 | 条件4 | 三个指标历史全低区；各存在相邻N/N+1；双口径净EV>0；N=1..8 | `test_low_zone(window=None)` + `c5_all_ok` | 一致 |
-| 条件5 | 当前≤20%的指标（2个或3个）对应财务最新报告期均须严格上升；三低不再直接通过；PE→归母净利润TTM；PB→归母净资产；PS→营业总收入TTM | `c5_financial_growth()`；`q.ps.npatshaoehopc.ttm`、`q.bs.tetshaoehopc.t`、`q.ps.toi.ttm` | 一致 |
+| 条件5 | 当前≤20%的指标（2个或3个）对应财务最新报告期必须同时严格上升；PE→归母净利润TTM；PB→归母净资产；PS→营业总收入TTM | `c5_financial_growth()`；`q.ps.npatshaoehopc.ttm`、`q.bs.tetshaoehopc.t`、`q.ps.toi.ttm` | 一致 |
 | 成本 | 实际管理费/托管费/销售服务费/其他/税费 + 0.1% | `annual_fee` 来自 ETF 页面；`trade_cost=0.001`；`C_N=fee*N/4+0.001` | 一致 |
 | T+1 | 信号日下一交易日收盘 | `stats_hold.collect_trades` | 一致 |
 | N范围 | N=1..8 | `screen.PARAMS.max_quarters=8`；`criteria.MAX_QUARTERS=8` | 一致 |
@@ -60,9 +60,8 @@ PS → q.ps.toi.ttm
 ```
 
 - 财务口径：指数口径，最新已披露两期报告。
-- 当前低分位指标为 2 个或 3 个时，均要求对应财务严格大于上一报告期。
-- 任一当前低分位指标未上升 → 条件5不通过；三低不再直接通过。
-- 缺数据/不足两期 → 未判定。
+- 当前低分位指标（2 个或 3 个）对应财务必须同时严格上升。
+- 任一未上升 → 条件5不通过；缺数据/不足两期 → 未判定。
 - 跨市场兜底仅功能二开启；`contracts.normalize_fin` 默认关闭，功能一/三不受影响。
 
 ### 通用性边界
