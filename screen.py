@@ -752,47 +752,22 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         return row
     row.c5_metrics = ["PE", "PB", "PS"]
     row.c4_metrics = list(low_metrics)
-    three_low_bypass = len(low_metrics) == 3
-    # 条件5：只对已通过条件1~4的候选取指数财报，避免全量白取。
-    # 三个分位都 ≤20% 时条件5直接通过，但仍取财报用于“业绩增长”列展示；
-    # 财务取不到/不完整不改变入选结果。
+    # 条件5：当前低分位指标不论 2 个还是 3 个，对应财务都必须严格上升。
+    # 三个分位均 ≤20% 不再直接通过；缺财报/不足两期记未判定。
     try:
         fin_metrics = list(config.FIN_METRICS) + ["q.bs.toe.t"]
         fr = _retry(lambda: ds.fetch_fs(
             info.code, _fetch_start(info), _cached_end(info),
             area=info.area, metrics=fin_metrics))
     except Exception as e:  # noqa: BLE001
-        if three_low_bypass:
-            row.c6 = {
-                "passed": True, "status": "pass", "reason": "", "bypass": True,
-                "detail": "三个分位均≤20%，条件5直接通过；财务未取到",
-                "metrics": list(low_metrics), "parts": {}, "streaks": {},
-            }
-            row.status = "selected"
-            return row
         row.status, row.fail_reason = "unjudged", f"c5财务取数失败：{type(e).__name__}: {e}"
         return row
     if not fr.ok or not fr.fin:
-        if three_low_bypass:
-            row.c6 = {
-                "passed": True, "status": "pass", "reason": "", "bypass": True,
-                "detail": "三个分位均≤20%，条件5直接通过；财务未取到",
-                "metrics": list(low_metrics), "parts": {}, "streaks": {},
-            }
-            row.status = "selected"
-            return row
         row.status, row.fail_reason = "unjudged", "c5财务取数失败：" + (fr.reason or "无财务数据")
         return row
     fin_points, _ = contracts.normalize_fin(
         fr.data, code=info.code, allow_total_equity_fallback=True)
     c5f = c5_financial_growth(fin_points, low_metrics, daily)
-    if three_low_bypass:
-        row.c6 = dict(c5f)
-        row.c6.update({"passed": True, "status": "pass", "reason": "", "bypass": True,
-                       "detail": c5f.get("detail") or "三个分位均≤20%，条件5直接通过；财务数据不足"})
-        _refresh_actual_attribution(row, daily, pcts, masks, current, annual_fee, fin_points)
-        row.status = "selected"
-        return row
     row.c6 = c5f
     if c5f["status"] == "unjudged":
         row.status, row.fail_reason = "unjudged", "c5财务字段缺失：" + c5f["reason"]
