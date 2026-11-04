@@ -153,7 +153,7 @@ def attribute_one(
     """对单个持有期窗口做三套归因。
 
     恒等式闭合方式（§3.5.1）：第二项 = Δln(cp) − Δln(倍数)，
-    即隐含基本面 E ≡ cp / 倍数。这样残差**数学上必然为 0**（Q32）；
+    即反推基本面 E ≡ cp / 倍数（点位 ÷ 倍数反推）。这样残差**数学上必然为 0**（Q32）；
     若不为 0 只可能是浮点误差或数据缺失，报警阈值 2%。
     """
     out = AttributionSet(zone=zone, quarters=quarters, start=start, end=end)
@@ -172,7 +172,7 @@ def attribute_one(
             row.reason = f"{name} 倍数缺失或非正，该套不可算"
             return row
         row.dln_multiple = dm
-        row.dln_fundamental = dcp - dm              # 隐含基本面，定义式
+        row.dln_fundamental = dcp - dm              # 反推基本面（点位 ÷ 估值倍数），定义式
         row.fundamental0 = (cp0 / m0) if m0 else None
         row.fundamental1 = (cp1 / m1) if m1 else None
         row.residual = dcp - dm - row.dln_fundamental   # 数学上恒为 0
@@ -306,14 +306,14 @@ def _average_sets(items: Sequence[AttributionSet], *, zone: str, quarters: int
 # `E ≡ cp / 倍数` **定义**而来。所以残差恒等于 0 —— 这是数学闭合，
 # 不是经验发现，更不是「模型很准」的证据（Q32）。
 #
-# v27～v32 期间我在方案之外自造过一条「隐含 E vs 账本 E」的交叉核对，
-# 拿 `npatshaoehopc.ttm` 独立复算 Δln(E) 去和隐含值比，差了几百个百分点，
+# v27～v32 期间我在方案之外自造过一条「反推 E vs 账本 E」的交叉核对，
+# 拿 `npatshaoehopc.ttm` 独立复算 Δln(E) 去和反推值比，差了几百个百分点，
 # 然后把它登记成待裁定的疑问项。这是错的：
 #
 #   · 方案要求的是**按点位归因**，`E ≡ cp/PE` 就是方案本意，它不需要第二个来源背书；
 #   · 方案对财务只有一条硬要求——**不许引入未来函数**，靠锚定 `reportDate`
 #     （`visible_from`）而不是 `standardDate` 就已经满足，代码里一直是这么做的；
-#   · 「隐含 E」与「财报口径 E」本来就**不该相等**：前者是全体成分股按指数权重
+#   · 「反推 E」与「财报口径 E」本来就**不该相等**：前者是全体成分股按指数权重
 #     折算出的点位等价物，后者是成分股报表口径合计，两者相差调样、权重、口径
 #     等一系列早已在 §3.5.3 用「除数项」单列过的因素。把它当校验项，
 #     等于拿两个定义不同的量互相证伪——必然永远"不通过"，且毫无诊断力。
