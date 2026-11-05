@@ -87,8 +87,8 @@ judged=557
 文件一致性：
 
 - `results.json` rows=557，counts.total=557
-- `selected.csv`=18 行
-- `rejected.csv`=539 行
+- `selected.csv`=16 行
+- `rejected.csv`=541 行
 - `unjudged.csv`=0 行
 - 报告 HTML / Markdown / CSV 均由同一 `rows` 生成
 
