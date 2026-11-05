@@ -45,8 +45,13 @@ def _parse(argv: list[str] | None) -> tuple[str, pathlib.Path, int]:
 
 def _write_combined(out: pathlib.Path, trigger: str,
                     scr_dir: pathlib.Path, dist_dir: pathlib.Path) -> None:
+    """单文件合并页：两份报告以 srcdoc 内嵌，不依赖相对路径。"""
+    import html as _html
+
     scr_report = scr_dir / "report.html"
     dist_report = dist_dir / "report.html"
+    scr_html = scr_report.read_text(encoding="utf-8") if scr_report.exists() else "<h1>选指报告缺失</h1>"
+    dist_html = dist_report.read_text(encoding="utf-8") if dist_report.exists() else "<h1>估值分布报告缺失</h1>"
     counts = {}
     try:
         counts = json.loads((scr_dir / "results.json").read_text(encoding="utf-8"))["counts"]
@@ -55,39 +60,66 @@ def _write_combined(out: pathlib.Path, trigger: str,
     selected = counts.get("selected", "—")
     total = counts.get("total", "—")
     cutoff = counts.get("data_cutoff", "—")
-    scr_rel = os.path.relpath(scr_report, out).replace(os.sep, "/")
-    dist_rel = os.path.relpath(dist_report, out).replace(os.sep, "/")
+    scr_doc = _html.escape(scr_html, quote=True)
+    dist_doc = _html.escape(dist_html, quote=True)
+    tbl = _html.escape(str(total))
+    sel = _html.escape(str(selected))
+    cut = _html.escape(str(cutoff))
+    scr_link = _html.escape(scr_report.resolve().as_uri(), quote=True)
+    dist_link = _html.escape(dist_report.resolve().as_uri(), quote=True)
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>指数投资 Atlas · 选指 + 估值分布 {cutoff}</title>
+<title>指数投资 Atlas · 选指 + 估值分布 {cut}</title>
 <style>
-:root{{--bg:#f7f3e9;--fg:#1f2d24;--muted:#6d786e;--line:#dcd5c5;--acc:#275b3d}}
-*{{box-sizing:border-box}} body{{margin:0;background:var(--bg);color:var(--fg);
-font-family:-apple-system,"Microsoft YaHei",sans-serif}}
-.wrap{{max-width:1500px;margin:0 auto;padding:18px 18px 34px}}
-header{{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap}}
-h1{{font-size:30px;margin:0 0 4px}} .sub{{color:var(--muted);font-size:12px}}
-.kpis{{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}}
-.kpi{{background:#fffdf8;border:1px solid var(--line);border-radius:9px;padding:6px 11px;
-font-size:11px;color:var(--muted)}} .kpi b{{color:var(--fg);font-size:15px;margin-left:6px}}
-.tabs{{display:flex;gap:6px;margin:12px 0 0}}
-.tab{{border:1px solid var(--line);background:#fffdf8;color:var(--fg);border-radius:999px;
-padding:5px 14px;font-size:12px;cursor:pointer}} .tab.on{{background:#275b3d;color:#fff;border-color:#275b3d}}
-.links{{margin:8px 0}} .links a{{font-size:11px;color:#275b3d;margin-right:14px}}
-iframe{{width:100%;height:calc(100vh - 235px);min-height:640px;border:1px solid var(--line);
-border-radius:10px;background:#fff;display:none}} iframe.on{{display:block}}
+:root{{--paper:#f5f1e7;--ink:#1d2b24;--muted:#6d786e;--line:#dcd3c1;--green:#24583a;--card:#fffdf8}}
+*{{box-sizing:border-box}}
+html,body{{margin:0;background:var(--paper);color:var(--ink)}}
+body{{font:13px/1.45 -apple-system,BlinkMacSystemFont,"Microsoft YaHei",sans-serif}}
+.wrap{{max-width:1600px;margin:0 auto;padding:16px 18px 28px}}
+.hero{{display:flex;justify-content:space-between;align-items:flex-end;gap:20px;flex-wrap:wrap;
+  padding:6px 2px 12px;border-bottom:1px solid var(--line)}}
+.eyebrow{{font-size:10px;letter-spacing:.18em;color:#8a7550;font-weight:800;margin-bottom:3px}}
+h1{{font-family:Georgia,"Songti SC",serif;font-size:30px;line-height:1.05;margin:0;letter-spacing:-.5px}}
+.hero .sub{{color:var(--muted);font-size:11px;margin-top:4px}}
+.stats{{display:flex;gap:7px;flex-wrap:wrap}}
+.stat{{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:6px 10px;
+  font-size:10px;color:var(--muted);line-height:1.2}}
+.stat b{{display:block;color:var(--ink);font-size:17px;line-height:1.1;margin-top:2px;
+  font-variant-numeric:tabular-nums}}
+.toolbar{{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0}}
+.tabs{{display:flex;gap:5px;background:#eee8db;border:1px solid var(--line);border-radius:999px;padding:3px}}
+.tab{{border:0;background:transparent;color:#5f6d62;border-radius:999px;padding:5px 14px;
+  font-size:11.5px;cursor:pointer}}
+.tab.on{{background:var(--green);color:#fff;box-shadow:0 3px 10px rgba(30,55,38,.16)}}
+.open-links{{display:flex;gap:12px;font-size:10.5px}}
+.open-links a{{color:var(--green);text-decoration:none;border-bottom:1px dotted #9eb3a3}}
+.frame-wrap{{position:relative;background:#fff;border:1px solid var(--line);border-radius:12px;
+  overflow:hidden;box-shadow:0 10px 28px rgba(55,45,20,.06)}}
+iframe{{display:none;width:100%;height:calc(100vh - 220px);min-height:720px;border:0;background:#fff}}
+iframe.on{{display:block}}
+.note{{font-size:10px;color:var(--muted);margin:7px 2px 0}}
+@media(max-width:800px){{h1{{font-size:24px}}iframe{{height:calc(100vh - 250px);min-height:560px}}}}
 </style></head><body><div class="wrap">
-<header><div><h1>指数投资 Atlas</h1>
-<div class="sub">选指 + 全指数估值分布 · 数据截止 {html.escape(str(cutoff))} · 触发词：{html.escape(trigger)}</div></div></header>
-<div class="kpis"><div class="kpi">指数总数<b>{total}</b></div>
-<div class="kpi">入选<b>{selected}</b></div>
-<div class="kpi">数据截止<b>{html.escape(str(cutoff))}</b></div></div>
-<div class="links"><a href="{html.escape(scr_rel)}" target="_blank">打开选指报告</a>
-<a href="{html.escape(dist_rel)}" target="_blank">打开估值分布报告</a></div>
-<div class="tabs"><button class="tab on" onclick="showTab('scr',this)">选指结果</button>
-<button class="tab" onclick="showTab('dist',this)">全指数估值分布</button></div>
-<iframe id="scr" class="on" src="{html.escape(scr_rel)}"></iframe>
-<iframe id="dist" src="{html.escape(dist_rel)}"></iframe>
+<div class="hero"><div>
+  <div class="eyebrow">INDEX INVESTMENT ATLAS · 功能二 + 功能三</div>
+  <h1>指数投资 Atlas</h1>
+  <div class="sub">选指 + 全指数估值分布 · 数据截止 {cut} · 触发词：{_html.escape(trigger)}</div>
+</div><div class="stats">
+  <div class="stat">扫描指数<b>{tbl}</b></div>
+  <div class="stat">入选<b>{sel}</b></div>
+  <div class="stat">数据截止<b>{cut}</b></div>
+</div></div>
+<div class="toolbar">
+  <div class="tabs"><button class="tab on" onclick="showTab('scr',this)">选指结果</button>
+  <button class="tab" onclick="showTab('dist',this)">全指数估值分布</button></div>
+  <div class="open-links"><a href="{scr_link}" target="_blank">新窗口打开选指报告</a>
+  <a href="{dist_link}" target="_blank">新窗口打开估值分布</a></div>
+</div>
+<div class="frame-wrap">
+  <iframe id="scr" class="on" srcdoc="{scr_doc}"></iframe>
+  <iframe id="dist" srcdoc="{dist_doc}"></iframe>
+</div>
+<div class="note">本页为单文件合并页；两份子报告已内嵌，可直接切换页签查看。</div>
 <script>
 function showTab(id,btn){{
   document.querySelectorAll('iframe').forEach(x=>x.classList.remove('on'));
