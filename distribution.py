@@ -421,6 +421,30 @@ details{margin-top:9px;padding-top:6px;font-size:10px;line-height:1.5}
 .kpi span{font-size:14px!important;line-height:1.1;white-space:nowrap}
 .kpi .sw{width:6px;height:6px;margin-right:3px}
 
+/* v229: force one line for 4 meta and 6 KPI, smaller fonts */
+.meta{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;
+  gap:6px!important;margin:10px 0 14px!important}
+.meta .card{display:flex!important;flex-wrap:nowrap!important;align-items:baseline!important;
+  justify-content:flex-start!important;gap:5px!important;min-width:0!important;
+  padding:5px 8px!important;white-space:nowrap!important}
+.meta b{display:inline!important;font-size:8px!important;margin:0!important;
+  white-space:nowrap!important;flex:0 0 auto!important;letter-spacing:.02em!important}
+.meta span{font-size:13px!important;line-height:1.1!important;white-space:nowrap!important}
+.kpis{display:grid!important;grid-template-columns:repeat(6,minmax(0,1fr))!important;
+  margin:9px 0 8px!important}
+.kpi{display:flex!important;align-items:baseline!important;justify-content:space-between!important;
+  gap:4px!important;padding:4px 6px!important;min-width:0!important;overflow:visible!important}
+.kpi b{display:inline!important;font-size:7.5px!important;margin:0!important;
+  overflow:visible!important;text-overflow:clip!important;white-space:nowrap!important;
+  flex:0 1 auto!important;letter-spacing:0!important}
+.kpi span{font-size:12px!important;line-height:1.1!important;white-space:nowrap!important;
+  flex:0 0 auto!important}
+.kpi .sw{width:5px;height:5px;margin-right:2px}
+@media(max-width:1050px){
+  .meta{grid-template-columns:repeat(4,minmax(0,1fr))!important}
+  .kpis{grid-template-columns:repeat(6,minmax(0,1fr))!important}
+}
+
 '''
 
 _JS = r'''
