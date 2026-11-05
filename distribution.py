@@ -406,6 +406,21 @@ summary{cursor:pointer;color:#6c7568}
 details{margin-top:9px;padding-top:6px;font-size:10px;line-height:1.5}
 .note{font-size:10px;line-height:1.55;margin:5px 0 0}
 
+/* single-line meta and kpis */
+.meta{align-items:stretch}
+.meta .card{display:flex;align-items:baseline;justify-content:flex-start;gap:8px;
+  padding:7px 10px}
+.meta b{display:inline!important;font-size:9px!important;margin:0!important;
+  white-space:nowrap}
+.meta span{font-size:16px!important;line-height:1.1}
+.kpis{grid-template-columns:repeat(6,minmax(0,1fr))}
+.kpi{display:flex;align-items:baseline;justify-content:space-between;gap:5px;
+  padding:6px 9px}
+.kpi b{display:inline!important;font-size:8.5px!important;margin:0!important;
+  flex:0 1 auto}
+.kpi span{font-size:14px!important;line-height:1.1;white-space:nowrap}
+.kpi .sw{width:6px;height:6px;margin-right:3px}
+
 '''
 
 _JS = r'''
