@@ -378,6 +378,34 @@ summary{cursor:pointer;color:#6c7568}
   .meta{grid-template-columns:repeat(2,1fr)}.kpis{grid-template-columns:repeat(3,1fr)}
   .panel-head{display:block}.pill{display:inline-block;margin-top:8px}.chart-top{display:block}
   .range{margin-top:10px;width:max-content}.chart-main{min-height:340px}}
+/* compact layout */
+.wrap{max-width:1440px;padding:22px 22px 48px}
+.hero{gap:22px;align-items:flex-end;margin:0 0 16px}
+.hero h1{font-size:40px;line-height:1.05}
+.hero p{font-size:12.5px;line-height:1.5}
+.hero-date{margin-left:10px}
+.meta{gap:8px;margin:14px 0 20px}
+.meta .card{padding:8px 10px;border-radius:10px}
+.meta b{font-size:9.5px;margin-bottom:2px}
+.meta span{font-size:17px}
+.kpis{margin-top:10px}
+.kpi{padding:9px 10px}
+.kpi b{font-size:9px;margin-bottom:1px}
+.kpi span{font-size:17px}
+.chart-card{padding:12px 14px 8px;border-radius:12px;margin:8px 0 0}
+.chart-top{gap:10px;margin:0 0 5px}
+.chart-title{gap:7px}
+.chart-top h3{font-size:14px}
+.chart-top .sub{font-size:10px;margin-top:1px;line-height:1.35}
+.range{gap:2px;padding:2px}
+.range button{padding:2px 7px;font-size:9.5px}
+.chart-main{min-height:370px}
+.chart-foot{font-size:9.5px;margin-top:0;padding:0 1px}
+.denom-head{font-size:9.5px;margin-top:5px;padding-top:5px}
+.chart-denom{min-height:90px}
+details{margin-top:9px;padding-top:6px;font-size:10px;line-height:1.5}
+.note{font-size:10px;line-height:1.55;margin:5px 0 0}
+
 '''
 
 _JS = r'''
@@ -447,7 +475,7 @@ function axes(ctx,x0,y0,pw,ph,dates,opts){
 function drawArea(metric, years, hoverIndex){
   const cv=document.getElementById("area-"+metric);
   const box=cv.parentElement;
-  const {ctx,w,h}=fit(cv,420);
+  const {ctx,w,h}=fit(cv,370);
   const d=filtered(metric,years);
   const x0=58,y0=14,pw=w-x0-22,ph=h-52;
   ctx.clearRect(0,0,w,h);
@@ -516,7 +544,7 @@ function drawArea(metric, years, hoverIndex){
 }
 function drawDenom(metric, years){
   const cv=document.getElementById("den-"+metric);
-  const {ctx,w,h}=fit(cv,110);
+  const {ctx,w,h}=fit(cv,90);
   const d=filtered(metric,years);
   const x0=58,y0=4,pw=w-x0-22,ph=h-24;
   ctx.clearRect(0,0,w,h);
@@ -605,6 +633,8 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         <div class="sub">每只指数等权 · 五区相加 = 100% · 悬停查看每日数值</div></div>
       <div class="range" data-range="{label}">
         <button data-years="0" class="on">全部</button>
+        <button data-years="20">近 20 年</button>
+        <button data-years="15">近 15 年</button>
         <button data-years="10">近 10 年</button>
         <button data-years="5">近 5 年</button>
       </div>
