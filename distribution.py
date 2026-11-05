@@ -620,7 +620,7 @@ function render(metric){
   });
 }
 function initMetric(metric){
-  state[metric]=0;hover[metric]=null;
+  state[metric]=20;hover[metric]=null;
   document.querySelectorAll(`[data-range="${metric}"] button`).forEach(b=>{
     b.addEventListener("click",()=>{state[metric]=Number(b.dataset.years);hover[metric]=null;render(metric);});
   });
@@ -670,8 +670,8 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         <h3>全历史 · 五分区占比</h3>
         <div class="sub">悬停查看每日数值</div></div>
       <div class="range" data-range="{label}">
-        <button data-years="0" class="on">全部</button>
-        <button data-years="20">近 20 年</button>
+        <button data-years="0">全部</button>
+        <button data-years="20" class="on">近 20 年</button>
         <button data-years="15">近 15 年</button>
         <button data-years="10">近 10 年</button>
         <button data-years="5">近 5 年</button>
@@ -698,7 +698,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
   <div class="hero">
     <div class="hero-main"><div class="eyebrow">INDEX VALUATION ATLAS · 功能三</div>
       <h1>全指数估值分布 <span class="hero-date">{report_date}</span></h1>
-      <p>自 {meta.get("start","—")} 到 {meta.get("end","—")}，共 {meta["total"]} 只指数；每只指数等权；按 PE/PB/PS 三套独立口径，每个交易日看全市场指数落在五个估值分区的比例；五区相加 = 100%。</p>
+      <p>自 {meta.get("start","—")} 到 {meta.get("end","—")}共 {meta["total"]} 只指数；每只指数等权；按 PE/PB/PS 三套独立口径统计每个交易日全市场指数落在五个估值分区的比例；五区相加 = 100%。</p>
     </div>
   </div>
   <div class="meta">
