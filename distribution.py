@@ -660,7 +660,6 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
   <div class="panel-head">
     <div><div class="eyebrow">VALUATION DISTRIBUTION · {label}-TTM</div>
       <h2>{label}-TTM 五分区占比</h2>
-      <div class="desc">每日 100% 堆叠；下方灰柱是当日分母（已进入估值分区且有该指标分位的指数数）。最新分母 {l["计入指数数"]} / 全市场 {meta["total"]}（差额=未进入分区或当日无有效分位）。</div>
     </div>
     <div class="pill">最新有效日 {l["日期"]}</div>
   </div>
@@ -669,7 +668,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     <div class="chart-top">
       <div class="chart-title"><span class="metric-tag">{label}</span>
         <h3>全历史 · 五分区占比</h3>
-        <div class="sub">每只指数等权 · 五区相加 = 100% · 悬停查看每日数值</div></div>
+        <div class="sub">悬停查看每日数值</div></div>
       <div class="range" data-range="{label}">
         <button data-years="0" class="on">全部</button>
         <button data-years="20">近 20 年</button>
@@ -699,9 +698,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
   <div class="hero">
     <div class="hero-main"><div class="eyebrow">INDEX VALUATION ATLAS · 功能三</div>
       <h1>全指数估值分布 <span class="hero-date">{report_date}</span></h1>
-      <p>{meta["total"]} 只指数 · 每只等权 · PE/PB/PS 三套独立口径 · 从 {meta.get("start","—")} 到 {meta.get("end","—")}。
-      每个交易日看全市场指数落在五个估值分区的比例；五区相加 = 100%。</p>
-    {('<p class="sub">已剔除尾部未完全更新的日期：' + '、'.join(meta["partial_dates"]) + '</p>') if meta.get("partial_dates") else ''}
+      <p>自 {meta.get("start","—")} 到 {meta.get("end","—")}，共 {meta["total"]} 只指数；每只指数等权；按 PE/PB/PS 三套独立口径，每个交易日看全市场指数落在五个估值分区的比例；五区相加 = 100%。</p>
     </div>
   </div>
   <div class="meta">
