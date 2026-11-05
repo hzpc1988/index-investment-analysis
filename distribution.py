@@ -759,6 +759,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] in __import__("atlas").TRIGGERS:
+        return __import__("atlas").main(raw)
     focus = _focus_of(raw)
     args = _parse_args(raw)
     try:
