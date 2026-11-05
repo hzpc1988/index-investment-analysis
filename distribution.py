@@ -754,6 +754,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--codes", default="", help="调试用：逗号分隔代码；默认全量")
     p.add_argument("--limit", type=int, default=0, help="调试用：只跑前 N 只")
     p.add_argument("--out", default="", help="输出目录；默认 reports_distribution/<YYYYMMDD>")
+    p.add_argument("--focus", choices=("all", "low", "high", "both"), default="",
+                   help="合并入口传入的分布重点")
     return p.parse_args(argv)
 
 
@@ -761,8 +763,8 @@ def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw and raw[0] in __import__("atlas").TRIGGERS:
         return __import__("atlas").main(raw)
-    focus = _focus_of(raw)
     args = _parse_args(raw)
+    focus = args.focus or _focus_of(raw)
     try:
         u = index_universe.get_universe()
     except Exception as e:  # noqa: BLE001
