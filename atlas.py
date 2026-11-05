@@ -116,7 +116,14 @@ def main(argv: list[str] | None = None) -> int:
         return rc1
     print(f"=== 功能三：全指数估值分布（{date}）===", flush=True)
     import distribution
-    rc2 = distribution.main(["--out", str(dist_dir)])
+    focus = "all"
+    if "低估高估" in trigger or "高估低估" in trigger:
+        focus = "both"
+    elif "低估" in trigger:
+        focus = "low"
+    elif "高估" in trigger:
+        focus = "high"
+    rc2 = distribution.main(["--out", str(dist_dir), "--focus", focus])
     if rc2 != 0:
         print(f"❌ 估值分布失败，退出码 {rc2}", file=sys.stderr)
         return rc2
