@@ -1794,6 +1794,17 @@ def _write_html(out_dir, rows, counts):
     td.c6cell{width:78px!important;min-width:78px!important;max-width:78px!important}
     """
 
+    css += r"""
+    /* v249: second header left aligned, wrap instead of clip; 64 -> 66px */
+    table.selected thead th:nth-child(2){
+      width:66px!important;min-width:66px!important;max-width:66px!important;
+      text-align:left!important;padding:5px 2px 5px 3px!important;
+      white-space:normal!important;overflow:visible!important;
+      text-overflow:clip!important;font-size:8.8px!important;line-height:1.15!important;
+      letter-spacing:0!important}
+    table.selected td.valcell{width:66px!important;min-width:66px!important;max-width:66px!important}
+    """
+
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
