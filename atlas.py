@@ -160,13 +160,8 @@ iframe.on{{display:block}}
 @media(max-width:800px){{h1{{font-size:24px}}iframe{{height:calc(100vh - 250px);min-height:560px}}}}
 </style></head><body><div class="wrap">
 <div class="hero"><div>
-  <div class="eyebrow">INDEX INVESTMENT ATLAS · 功能一 + 功能二</div>
+  <div class="eyebrow">INDEX INVESTMENT ATLAS</div>
   <h1>指数投资 Atlas</h1>
-  <div class="sub">选指 + 全指数估值分布 · 数据截止 {cut} · 触发词：{_html.escape(trigger)}</div>
-</div><div class="stats">
-  <div class="stat">扫描指数<b>{tbl}</b></div>
-  <div class="stat">入选<b>{sel}</b></div>
-  <div class="stat">数据截止<b>{cut}</b></div>
 </div></div>
 <div class="toolbar">
   <div class="tabs"><button class="tab on" onclick="showTab('dist',this)">全指数估值分布</button>
@@ -178,7 +173,6 @@ iframe.on{{display:block}}
   <iframe id="scr" srcdoc="{scr_doc}"></iframe>
   <iframe id="dist" class="on" srcdoc="{dist_doc}"></iframe>
 </div>
-<div class="note">本页为单文件合并页；两份子报告已内嵌，可直接切换页签查看。</div>
 <script>
 function showTab(id,btn){{
   document.querySelectorAll('iframe').forEach(x=>x.classList.remove('on'));
