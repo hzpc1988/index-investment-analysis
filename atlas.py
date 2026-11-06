@@ -166,8 +166,6 @@ iframe.on{{display:block}}
 <div class="toolbar">
   <div class="tabs"><button class="tab on" onclick="showTab('dist',this)">全指数估值分布</button>
   <button class="tab" onclick="showTab('scr',this)">选指结果</button></div>
-  <div class="open-links"><a href="{scr_link}" target="_blank">新窗口打开选指报告</a>
-  <a href="{dist_link}" target="_blank">新窗口打开估值分布</a></div>
 </div>
 <div class="frame-wrap">
   <iframe id="scr" srcdoc="{scr_doc}"></iframe>
