@@ -140,6 +140,12 @@ def main(argv: list[str] | None = None) -> int:
     scr_dir = BASE / "reports_screen" / date
     dist_dir = BASE / "reports_distribution" / date
     out.mkdir(parents=True, exist_ok=True)
+    print(f"=== 功能二：选指数（{date}）===", flush=True)
+    import screen
+    rc1 = screen.main(["--workers", str(workers), "--out", str(scr_dir)])
+    if rc1 not in (0, 3):
+        print(f"❌ 选指失败，退出码 {rc1}", file=sys.stderr)
+        return rc1
     print(f"=== 功能一：全指数估值分布（{date}）===", flush=True)
     import distribution
     focus = "all"
@@ -153,12 +159,6 @@ def main(argv: list[str] | None = None) -> int:
     if rc2 != 0:
         print(f"❌ 估值分布失败，退出码 {rc2}", file=sys.stderr)
         return rc2
-    print(f"=== 功能二：选指数（{date}）===", flush=True)
-    import screen
-    rc1 = screen.main(["--workers", str(workers), "--out", str(scr_dir)])
-    if rc1 not in (0, 3):
-        print(f"❌ 选指失败，退出码 {rc1}", file=sys.stderr)
-        return rc1
     _write_combined(out, trigger, scr_dir, dist_dir)
     print(f"合并报告：{out / 'report.html'}")
     print(f"选指报告：{scr_dir / 'report.html'}")
