@@ -179,7 +179,9 @@ def tracked_files() -> list[Path]:
             line = line.strip()
             if line:
                 out.append(BASE / line)
-    if not git_ok:
+    # git 可用但清单为空也不能直接放行：目录可能是被忽略的测试目录，
+    # 或 BASE 被指到一个未被 git 跟踪的路径。此时回落到遍历目录。
+    if not git_ok or not out:
         skip_dirs = {".git", "__pycache__", ".pytest_cache", "cache", "reports"}
         for p in BASE.rglob("*"):
             if any(part in skip_dirs for part in p.parts):
