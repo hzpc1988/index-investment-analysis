@@ -11,6 +11,7 @@
 rejected.csv / unjudged.csv / size_unknown.csv / results.json
 入选清单按 A 降序：A=当前 2/3 个低估指标、当前分位 ±2pp 窄窗、实际 N/N+1
 的每季净期望均值/中位等权平均；不含历史全低区 H、胜率、规模、费率。
+报告“入选清单”处提供折叠按钮，展开只展示排名结果表，不展示公式。
 退出码：0 全部判定；3 有未判定（≤5%）；4 中止（未判定 >5%）。
 """
 from __future__ import annotations
@@ -20,6 +21,7 @@ import os
 import bisect
 import csv
 import datetime as dt
+from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import html
 import json
@@ -603,6 +605,46 @@ def _a_speed(r: Row) -> float:
                 if base > 0:
                     vals.append(base ** (1.0 / n) - 1.0)
     return sum(vals) / len(vals) if vals else 0.0
+
+
+def _speed_stats(r: Row, source: str) -> tuple[float, float]:
+    """当前/历史低区：只取低估值指标，实际 N/N+1，每季净期望的均值、中位。"""
+    means: list[float] = []
+    meds: list[float] = []
+    for m in r.low_metrics:
+        c = (getattr(r, source) or {}).get(m) or {}
+        pair = c.get("best_pair") or []
+        qs = {q.get("quarter"): q for q in (c.get("quarters") or [])}
+        for n in pair:
+            q = qs.get(n)
+            if not q:
+                continue
+            for key, out in (("ev_mean_net", means), ("ev_med_net", meds)):
+                ev = q.get(key)
+                if ev is None:
+                    continue
+                base = 1.0 + float(ev)
+                if base > 0:
+                    out.append(base ** (1.0 / n) - 1.0)
+    return (sum(means) / len(means) if means else 0.0,
+            sum(meds) / len(meds) if meds else 0.0)
+
+
+def _pct2(x: float) -> str:
+    d = Decimal(str(x * 100.0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return f"{d:+.2f}%"
+
+
+def _hist_note(cmean: float, cmed: float, hmean: float, hmed: float) -> str:
+    """仅展示用的历史佐证，不参与 A，不影响排序。"""
+    if hmean > cmean * 2 and hmed > cmed * 2:
+        return "历史远强"
+    if hmean > cmean and hmed > cmed:
+        return "历史更强"
+    if cmean > hmean and cmed > hmed:
+        if cmean > hmean * 1.3 and cmed > hmed * 1.3:
+            return "当下更强"
+    return "一致"
 
 
 def _fetch_start(info: index_universe.IndexInfo) -> dt.date:
@@ -1314,6 +1356,31 @@ def _write_html(out_dir, rows, counts):
     if not sel_rows:
         selected_html = "<tr><td colspan='5' class='empty'>（本次无入选）</td></tr>"
 
+    rank_html = ""
+    for i, r in enumerate(sel_rows, 1):
+        cmean, cmed = _speed_stats(r, "c4")
+        hmean, hmed = _speed_stats(r, "c5")
+        cmean_d = Decimal(str(cmean * 100.0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        cmed_d = Decimal(str(cmed * 100.0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        a_d = ((cmean_d + cmed_d) / 2).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        rank_html += (
+            "<tr>"
+            f"<td class='rk'>{i}</td>"
+            f"<td class='rn'>{esc(r.name)} <span class='rc'>{esc(r.code)}</span></td>"
+            f"<td class='rn'>{len(r.low_metrics)}</td>"
+            f"<td>{a_d:+.2f}%</td>"
+            f"<td>{cmean_d:+.2f}%</td><td>{cmed_d:+.2f}%</td>"
+            f"<td>{_pct2(hmean)}</td><td>{_pct2(hmed)}</td>"
+            f"<td class='rh'>{_hist_note(cmean, cmed, hmean, hmed)}</td>"
+            "</tr>"
+        )
+    rank_table = (
+        "<div class='rank-panel' id='rankcalc'><table class='rankcalc'><thead><tr>"
+        "<th>名次</th><th>指数</th><th>低估数</th><th>A 当下/季</th>"
+        "<th>C 均值/季</th><th>C 中位/季</th><th>H 均值/季</th><th>H 中位/季</th>"
+        "<th>历史佐证</th></tr></thead><tbody>" + rank_html + "</tbody></table></div>"
+    )
+
     css = """
     :root{--bg:#0a1018;--panel:#121c28;--panel2:#162332;--line:#263548;--text:#e7eef7;
       --muted:#8fa3ba;--accent:#4cc9f0;--good:#4ade80;--warn:#fbbf24;--bad:#f87171}
@@ -1834,6 +1901,23 @@ def _write_html(out_dir, rows, counts):
     table.selected td.valcell{width:66px!important;min-width:66px!important;max-width:66px!important}
     """
 
+    css += r"""
+    .rank-toggle{display:inline-block;margin-left:10px;border:1px solid #b9c9d8;background:#f7f4ea;
+      color:#24506b;border-radius:99px;padding:3px 10px;font-size:11px;cursor:pointer}
+    .rank-toggle:hover{background:#eef5f8}
+    .rank-panel{display:none;margin-top:10px;background:#fffdf8;border:1px solid var(--line);
+      border-radius:12px;padding:8px;overflow:auto}
+    .rank-panel.on{display:block}
+    table.rankcalc{width:100%;border-collapse:collapse;font-size:11px;font-variant-numeric:tabular-nums}
+    table.rankcalc th,table.rankcalc td{padding:5px 7px;border-bottom:1px solid #ece6d8;text-align:right;white-space:nowrap}
+    table.rankcalc th:first-child,table.rankcalc td:first-child,
+    table.rankcalc th:nth-child(2),table.rankcalc td:nth-child(2),
+    table.rankcalc th:nth-child(3),table.rankcalc td:nth-child(3),
+    table.rankcalc th:last-child,table.rankcalc td:last-child{text-align:left}
+    table.rankcalc thead th{background:#efe9dc;color:#536656;font-weight:700}
+    table.rankcalc .rc{color:#869289;font-size:9px}
+    table.rankcalc .rh{color:#4b7a5c}
+    """
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -1852,14 +1936,16 @@ def _write_html(out_dir, rows, counts):
         "</div>"
         f"<div class='section'><h2>入选清单 <span class='count'>{counts['selected']}</span></h2>"
         "<p class='sub'>第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。ETF规模=份额×收盘价。</p>"
-        "<div class='table-wrap'><table class='selected'><thead>"
+        "<button type='button' class='rank-toggle' onclick='toggleRank(this)'>排名计算过程</button>"
+        + rank_table
+        + "<div class='table-wrap'><table class='selected'><thead>"
         "<tr><th>指数/ETF/规模</th><th>当下估值/分位</th>"
         "<th class='condcol'>历史当下估值买入统计</th>"
         "<th class='condcol'>历史低估区买入统计</th>"
         "<th class='c6col'>业绩增长</th></tr>"
         f"</thead><tbody>{selected_html}</tbody></table></div></div>"
         + tail_sections
-        + "</div></body></html>"
+        + "<script>function toggleRank(b){var p=document.getElementById('rankcalc');p.classList.toggle('on');b.textContent=p.classList.contains('on')?'收起排名计算过程':'排名计算过程';}</script></div></body></html>"
     )
     (out_dir / "report.html").write_text(h, encoding="utf-8")
     try:
