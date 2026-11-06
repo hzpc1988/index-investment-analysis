@@ -356,7 +356,7 @@ section:target .sec-head h2{color:#1d5b3b}
 """
 
 
-# v165：功能一指标表视觉增强
+# v165：功能三指标表视觉增强
 CSS += r"""
 .table-card{background:linear-gradient(180deg,#fffdf8,#fbf8ef);
   border:1px solid #e3dccc;border-radius:16px;padding:10px 10px 8px;margin:12px 0 18px;
@@ -1946,9 +1946,9 @@ def write(path: Path, d: ReportData) -> Path:
     path.write_text(build_html(d), encoding="utf-8")
     try:
         import number_display
-        number_display.write_manifest(path, "功能一")
+        number_display.write_manifest(path, "功能三")
         import birth_certificate
-        birth_certificate.write(path.parent, "功能一")
+        birth_certificate.write(path.parent, "功能三")
     except Exception:  # noqa: BLE001
         pass
     return path
