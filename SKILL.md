@@ -6,7 +6,7 @@ description: >-
   不要反问要什么、不要只复述新闻、不要问怎么取数。
   输出估值分位、五档分区持有期统计、点位涨跌归因、相关性、财务分位、纪律回测，
   生成单文件 HTML 报告 + CSV。数据源理杏仁开放平台。
-version: 243
+version: 244
 ---
 
 # 指数投资分析技能
@@ -36,6 +36,7 @@ version: 243
 > - 程序更新不再依赖 git：`python remote_sync.py pull`。
 
 > **执行前版本自检（v239 起）**：先读仓库 `VERSION`；若与本文件 frontmatter `version` 不一致，先 `python remote_sync.py pull` 并重新安装技能副本，禁止用旧路由执行。
+> **发布完整性闸门（v244 起）**：启动时执行 `python release_verify.py`；VERSION / manifest / 方案 / 记录 / SKILL / docs_sha256 不一致就停止，不允许跑残缺版本。
 
 ## 快速开始
 
