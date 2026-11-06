@@ -1778,6 +1778,22 @@ def _write_html(out_dir, rows, counts):
     td.cond .cond-top > *{margin-left:0!important;margin-right:0!important}
     """
 
+    css += r"""
+    /* v248: selected table fits viewport; no horizontal scrollbar */
+    .table-wrap{overflow-x:hidden!important}
+    table.selected{width:100%!important;min-width:0!important;table-layout:fixed!important}
+    table.selected th:nth-child(1),
+    td.idxcell{width:80px!important;min-width:80px!important;max-width:80px!important;
+      padding-left:5px!important;padding-right:5px!important}
+    table.selected th:nth-child(2),
+    td.valcell{width:64px!important;min-width:64px!important;max-width:64px!important}
+    table.selected th:nth-child(3),
+    table.selected th:nth-child(4),
+    td.cond{width:auto!important;min-width:0!important;max-width:none!important}
+    table.selected th:nth-child(5),
+    td.c6cell{width:78px!important;min-width:78px!important;max-width:78px!important}
+    """
+
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
