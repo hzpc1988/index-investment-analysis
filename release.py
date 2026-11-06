@@ -833,6 +833,23 @@ def main():
         print("     · 'non-fast-forward' / 'rejected' = 远端确实有新提交，先 pull --rebase")
         return 4
     print(f"  ✓ 已推送 v{new}")
+
+    # ⑨ 远端回读校验（v244）
+    # git push 是原子的；但推送成功不等于远端五处版本载体一致。
+    # 任何一项不一致都必须让 release 失败，不能报“发布成功”。
+    try:
+        import release_verify
+        issues = release_verify.verify_remote()
+    except Exception as e:  # noqa: BLE001
+        issues = [f"release_verify 无法执行：{type(e).__name__}: {e}"]
+    if issues:
+        print("\n── ⑨ 远端一致性校验 ──")
+        print("  ✗ 远端发布不完整：")
+        for x in issues:
+            print("   ", x)
+        print("  → 发布不算成功；补齐后重跑 release.py。")
+        return 5
+    print("  ✓ 远端 VERSION/manifest/方案/记录/SKILL/文档指纹一致")
     return 0
 
 
