@@ -665,14 +665,10 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     <div><div class="eyebrow">VALUATION DISTRIBUTION · {label}-TTM</div>
       <h2>{label}-TTM 五分区占比</h2>
     </div>
-    <div class="pill">最新有效日 {l["日期"]}</div>
   </div>
   <div class="kpis">{"".join(kpis)}</div>
   <div class="chart-card">
     <div class="chart-top">
-      <div class="chart-title"><span class="metric-tag">{label}</span>
-        <h3>全历史 · 五分区占比</h3>
-        <div class="sub">悬停查看每日数值</div></div>
       <div class="range" data-range="{label}">
         <button data-years="0">全部</button>
         <button data-years="20" class="on">近 20 年</button>
@@ -682,15 +678,9 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
       </div>
     </div>
     <div class="canvas-box chart-main"><canvas id="area-{label}"></canvas><div class="tip"></div></div>
-    <div class="chart-foot"><span>最新有效日 <b>{l["日期"]}</b></span><span>五区占比合计 100%</span></div>
     <div class="denom-head"><span>当日计入指数（分母）</span><span>最新 <b>{l["计入指数数"]}</b> / 最高 {max(r["计入指数数"] for r in rows)}</span></div>
     <div class="canvas-box chart-denom"><canvas id="den-{label}"></canvas></div>
   </div>
-  <details><summary>查看口径与完整数据</summary>
-    <p class="note">每日完整数据见 <a href="distribution_{label}.csv">distribution_{label}.csv</a>；
-    五分区：[0,20%] 低估，(20,35%] 次低，(35,65%] 中，(65,80%] 次高，(80,100%] 高估。
-    取数失败/未进入分区的指数不进分母；不插值、不前向填充。</p>
-  </details>
 </section>''')
 
     css = _CSS
@@ -701,7 +691,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
 <div class="wrap">
   <div class="hero">
     <div class="hero-main"><div class="eyebrow">INDEX VALUATION ATLAS · 功能一</div>
-      <h1>全指数估值分布 <span class="hero-date">{report_date}</span></h1>
+      <h1>全指数估值分布</h1>
       <p>自 {meta.get("start","—")} 到 {meta.get("end","—")}共 {meta["total"]} 只指数；每只指数等权；按 PE/PB/PS 三套独立口径统计每个交易日全市场指数落在五个估值分区的比例；五区相加 = 100%。</p>
     </div>
   </div>
