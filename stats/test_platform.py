@@ -1639,3 +1639,16 @@ def test_atlas_trigger_union_complete():
     assert atlas.TRIGGERS == expected
     assert len(atlas.TRIGGERS) == 24
 
+
+def test_selected_list_sorted_by_a_speed():
+    """v250：功能二入选清单必须按 A 降序，不是按名称。"""
+    import screen
+
+    rows = [
+        screen.Row(area="cn", code="000001", name="慢", status="selected", a_speed=0.01),
+        screen.Row(area="cn", code="000002", name="快", status="selected", a_speed=0.05),
+        screen.Row(area="cn", code="000003", name="中", status="selected", a_speed=0.03),
+    ]
+    got = [x["指数/ETF/规模"].splitlines()[0] for x in screen._selected_rows(rows)]
+    assert got == ["快 000002", "中 000003", "慢 000001"]
+
