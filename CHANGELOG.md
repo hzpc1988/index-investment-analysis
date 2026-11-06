@@ -1,3 +1,11 @@
+## v244 · 2026-11-06
+
+- release.py 在 git push 成功后新增远端回读校验（release_verify.py）：
+  - 校验远端 VERSION / manifest.version / 方案版本 / 记录版本 / SKILL 版本；
+  - 重算远端两份文档的 docs_sha256；
+  - 任何不一致 → release 返回失败，不再宣布发布成功。
+- SKILL 启动增加“发布完整性闸门”。
+- 发布仍走 git commit/push，保持原生原子性；不再使用单文件 API 作为正式发布路径。
 ## v243 · 2026-11-06
 
 - 修复 v242 远端发布不完整：
