@@ -690,8 +690,8 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
 <title>功能一：全指数估值分布</title><style>{css}</style></head><body>
 <div class="wrap">
   <div class="hero">
-    <div class="hero-main"><div class="eyebrow">INDEX VALUATION ATLAS · 功能一</div>
-      <h1>全指数估值分布</h1>
+    <div class="hero-main"><div class="eyebrow">INDEX VALUATION ATLAS</div>
+      <h1>全指数估值分布 <span class="hero-date">数据截止 {meta.get("end","—")}</span></h1>
       <p>自 {meta.get("start","—")} 到 {meta.get("end","—")}共 {meta["total"]} 只指数；每只指数等权；按 PE/PB/PS 三套独立口径统计每个交易日全市场指数落在五个估值分区的比例；五区相加 = 100%。</p>
     </div>
   </div>
