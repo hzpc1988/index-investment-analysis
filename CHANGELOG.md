@@ -1,3 +1,16 @@
+## v246 · 2026-11-06
+
+- 修复 v245 旧入口重定向缺少 `import os` 导致的 NameError。
+- 验证：`python screen.py --help`、`python distribution.py --help` 恢复正常；
+  无触发词直接调用仍转到 atlas。
+## v245 · 2026-11-06
+
+- 代码层强制统一入口，彻底堵住“旧技能只跑功能二”：
+  - `python screen.py`（无触发词）自动转到 `atlas.py 选指`；
+  - `python distribution.py`（无触发词）自动转到 `atlas.py 估值分布`；
+  - 保留 `--screen-only` / `--distribution-only` 给调试；
+  - atlas 子进程用 IIA_ATLAS_CHILD 防止递归。
+- 即使 WorkBuddy 仍按旧知识调用 screen.py，也会输出功能一 + 功能二 + 合并页。
 ## v244 · 2026-11-06
 
 - release.py 在 git push 成功后新增远端回读校验（release_verify.py）：
