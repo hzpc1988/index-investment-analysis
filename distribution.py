@@ -31,6 +31,7 @@ import json
 import pathlib
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict
 from typing import Any
 
@@ -759,6 +760,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--out", default="", help="输出目录；默认 reports_distribution/<YYYYMMDD>")
     p.add_argument("--focus", choices=("all", "low", "high", "both"), default="",
                    help="合并入口传入的分布重点")
+    p.add_argument("--workers", type=int, default=1,
+                   help="并行取数线程数（默认 1；全量建议 8~16）")
     return p.parse_args(argv)
 
 
@@ -795,9 +798,22 @@ def main(argv: list[str] | None = None) -> int:
     failures: list[dict[str, str]] = []
     t0 = time.time()
 
-    for i, info in enumerate(items, 1):
+    def _load(info: index_universe.IndexInfo):
         try:
-            dates, pcts, masks = load_one(info, ds, raw_ds)
+            return info, load_one(info, ds, raw_ds), None
+        except Exception as e:  # noqa: BLE001
+            return info, None, f"{type(e).__name__}: {e}"
+
+    with ThreadPoolExecutor(max_workers=max(1, args.workers)) as ex:
+        results = ex.map(_load, items)
+        for i, (info, loaded, err) in enumerate(results, 1):
+            if err is not None:
+                failures.append({"area": info.area, "code": info.code,
+                                 "name": info.name, "reason": err})
+                print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  跳过：{err}",
+                      file=sys.stderr)
+                continue
+            dates, pcts, masks = loaded
             if info.area == "cn":
                 cn_dates.update(dates)
                 if info.code == "000001":
@@ -805,11 +821,6 @@ def main(argv: list[str] | None = None) -> int:
             all_dates.update(dates)
             datasets.append((info, dates, pcts, masks))
             print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}")
-        except Exception as e:  # noqa: BLE001
-            failures.append({"area": info.area, "code": info.code,
-                             "name": info.name, "reason": f"{type(e).__name__}: {e}"})
-            print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  跳过：{e}",
-                  file=sys.stderr)
 
     # 日期轴只取 A 股交易日；港股/美股单独开市的日期不画，避免节假日尖刺。
     counts: dict[str, dict[dt.date, list[int]]] = {}
