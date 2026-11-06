@@ -749,7 +749,7 @@ def run(
     # 数字血缘清单：报告页头/回测表的关键数字，供 number_audit 与人工复核。
     try:
         (outdir / "number_manifest.json").write_text(json.dumps({
-            "feature": "功能一",
+            "feature": "功能三",
             "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
             "data_through": daily[-1].date.isoformat() if daily else None,
             "latest": {"PE": latest_value.get("PE"), "PB": latest_value.get("PB"),
