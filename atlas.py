@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import html
 import json
 import os
 import pathlib
 import sys
+import time
 
 BASE = pathlib.Path(__file__).resolve().parent
 if str(BASE) not in sys.path:
@@ -30,7 +32,7 @@ TRIGGERS = {
 }
 
 
-def _parse(argv: list[str] | None) -> tuple[str, pathlib.Path, int]:
+def _parse(argv: list[str] | None) -> tuple[str, pathlib.Path, int, bool]:
     raw = list(sys.argv[1:] if argv is None else argv)
     trigger = raw[0] if raw and raw[0] in TRIGGERS else "选指"
     if raw and raw[0] in TRIGGERS:
@@ -38,9 +40,66 @@ def _parse(argv: list[str] | None) -> tuple[str, pathlib.Path, int]:
     ap = argparse.ArgumentParser(description="功能一+功能二统一入口")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", default="")
+    ap.add_argument("--refresh", action="store_true", help="强制重算，不使用数据指纹快路径")
     ns = ap.parse_args(raw)
     out = pathlib.Path(ns.out or (BASE / "reports_atlas" / f"{dt.date.today():%Y%m%d}"))
-    return trigger, out, ns.workers
+    return trigger, out, ns.workers, ns.refresh
+
+
+def _cache_fingerprint() -> str:
+    """数据快照指纹：只认缓存文件路径/大小/mtime，不依赖业务数字。"""
+    h = hashlib.sha256()
+    roots = [BASE / "cache" / "fundamental", BASE / "cache" / "raw_fundamental",
+             BASE / "cache" / "tracking_fund"]
+    for root in roots:
+        if not root.exists():
+            continue
+        for f in sorted(root.rglob("*")):
+            if not f.is_file() or f.suffix in (".tmp", ".pyc"):
+                continue
+            st = f.stat()
+            h.update((f.relative_to(BASE).as_posix() + "|" +
+                      str(st.st_size) + "|" + str(st.st_mtime_ns)).encode())
+    return h.hexdigest()
+
+
+def _meta_path(out: pathlib.Path) -> pathlib.Path:
+    return out / ".atlas_meta.json"
+
+
+def _cache_can_reuse(out: pathlib.Path, scr_dir: pathlib.Path,
+                     dist_dir: pathlib.Path, trigger: str) -> bool:
+    import json as _json
+    mf = _meta_path(out)
+    if not mf.exists():
+        return False
+    try:
+        meta = _json.loads(mf.read_text(encoding="utf-8"))
+        if meta.get("version") != (BASE / "VERSION").read_text(encoding="utf-8").strip():
+            return False
+        if meta.get("trigger") != trigger:
+            return False
+        if meta.get("fingerprint") != _cache_fingerprint():
+            return False
+        return ((scr_dir / "results.json").exists()
+                and (dist_dir / "report.html").exists()
+                and (scr_dir / "report.html").exists())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _write_meta(out: pathlib.Path, scr_dir: pathlib.Path, dist_dir: pathlib.Path,
+                trigger: str) -> None:
+    import json as _json
+    out.mkdir(parents=True, exist_ok=True)
+    _meta_path(out).write_text(_json.dumps({
+        "version": (BASE / "VERSION").read_text(encoding="utf-8").strip(),
+        "trigger": trigger,
+        "fingerprint": _cache_fingerprint(),
+        "screen": str(scr_dir),
+        "distribution": str(dist_dir),
+        "saved": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def _write_combined(out: pathlib.Path, trigger: str,
@@ -135,11 +194,16 @@ function showTab(id,btn){{
 
 
 def main(argv: list[str] | None = None) -> int:
-    trigger, out, workers = _parse(argv)
+    trigger, out, workers, refresh = _parse(argv)
     date = f"{dt.date.today():%Y%m%d}"
     scr_dir = BASE / "reports_screen" / date
     dist_dir = BASE / "reports_distribution" / date
     out.mkdir(parents=True, exist_ok=True)
+    # 数据快照未变时直接复用子报告，避免重复取数与全历史计算。
+    if not refresh and _cache_can_reuse(out, scr_dir, dist_dir, trigger):
+        _write_combined(out, trigger, scr_dir, dist_dir)
+        print(f"合并报告：{out / 'report.html'}（数据快照未变，复用）")
+        return 0
     print(f"=== 功能二：选指数（{date}）===", flush=True)
     import screen
     rc1 = screen.main(["--workers", str(workers), "--out", str(scr_dir)])
@@ -160,6 +224,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"❌ 估值分布失败，退出码 {rc2}", file=sys.stderr)
         return rc2
     _write_combined(out, trigger, scr_dir, dist_dir)
+    _write_meta(out, scr_dir, dist_dir, trigger)
     print(f"合并报告：{out / 'report.html'}")
     print(f"选指报告：{scr_dir / 'report.html'}")
     print(f"估值分布：{dist_dir / 'report.html'}")
