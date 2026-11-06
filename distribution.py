@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""功能三：全指数估值分布。
+"""功能一：全指数估值分布。
 
 输入（第一个参数可带触发词）：
   全指数估值分布 / 估值分布 / 低估指数占比 / 高估指数占比 /
@@ -15,7 +15,7 @@
   - 日期轴 = 上证指数 000001 的交易日；不补自然日、不补非交易日；
   - 单指数只在“有该指标分位 + 满 100 个交易日 + 已进入估值分区”时计入；
   - PE/PB/PS 三套独立分母；
-  - 五分区与功能一一致：[0,20] 低估，(20,35] 次低，(35,65] 中，
+  - 五分区与功能三一致：[0,20] 低估，(20,35] 次低，(35,65] 中，
     (65,80] 次高，(80,100] 高估；端点归左档。
 """
 
@@ -84,7 +84,7 @@ def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
     return d
 
 def _expanding_pcts(values: list[float]) -> list[float | None]:
-    """快速扩张分位；语义与功能一逐点 avg_rank 一致，不改功能一文件。"""
+    """快速扩张分位；语义与功能三逐点 avg_rank 一致，不改功能三文件。"""
     s = [float(v) for v in values]
     for k, v in enumerate(s):
         if v != v:
@@ -118,7 +118,7 @@ def _pcts(daily: list) -> tuple[dict[str, list[float | None]], dict[str, list[bo
             pcts[label] = [None] * len(daily)
             masks[label] = [False] * len(daily)
             continue
-        # 与功能一 run._forward_fill 一致：前导缺失用第一个有效值回填，
+        # 与功能三 run._forward_fill 一致：前导缺失用第一个有效值回填，
         # 后续缺失用上一个有效值；不再因开头缺失整条指标作废。
         filled: list[float | None] = []
         last = first
@@ -146,8 +146,8 @@ def load_one(info: index_universe.IndexInfo,
                                                                    dict[str, list[float | None]],
                                                                    dict[str, list[bool]]]:
     launch = _launch_date(info)
-    # 功能三要求从最早发布日算起；2000 年前上市的 14 只指数，本地缓存从 2000 开始，
-    # 必须绕过缓存补真实早期数据；独立 raw 缓存会按最近工作日补尾部，不改功能一/二缓存。
+    # 功能一要求从最早发布日算起；2000 年前上市的 14 只指数，本地缓存从 2000 开始，
+    # 必须绕过缓存补真实早期数据；独立 raw 缓存会按最近工作日补尾部，不改功能三/二缓存。
     if raw_ds is not None and launch is not None and launch < dt.date(2000, 1, 1):
         try:
             cached = data_source._read_cache("raw_fundamental", info.area,
@@ -693,10 +693,10 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     js = _JS.replace("__DATA__", json.dumps(data, ensure_ascii=False, separators=(",", ":")))
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>功能三：全指数估值分布</title><style>{css}</style></head><body>
+<title>功能一：全指数估值分布</title><style>{css}</style></head><body>
 <div class="wrap">
   <div class="hero">
-    <div class="hero-main"><div class="eyebrow">INDEX VALUATION ATLAS · 功能三</div>
+    <div class="hero-main"><div class="eyebrow">INDEX VALUATION ATLAS · 功能一</div>
       <h1>全指数估值分布 <span class="hero-date">{report_date}</span></h1>
       <p>自 {meta.get("start","—")} 到 {meta.get("end","—")}共 {meta["total"]} 只指数；每只指数等权；按 PE/PB/PS 三套独立口径统计每个交易日全市场指数落在五个估值分区的比例；五区相加 = 100%。</p>
     </div>
@@ -714,13 +714,13 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     (out_dir / "report.html").write_text(h, encoding="utf-8")
     try:
         import number_display
-        number_display.write_manifest(out_dir / "report.html", "功能三")
+        number_display.write_manifest(out_dir / "report.html", "功能一")
         import birth_certificate
-        birth_certificate.write(out_dir, "功能三")
+        birth_certificate.write(out_dir, "功能一")
     except Exception:  # noqa: BLE001
         pass
 
-    lines = ["# 功能三：全指数估值分布", "",
+    lines = ["# 功能一：全指数估值分布", "",
              f"- 重点：{labels.get(focus, '全部')}",
              f"- 指数总数 {meta['total']}；成功取数 {meta['loaded']}；取数失败 {len(meta['failures'])}",
              f"- 日期范围 {meta.get('start', '—')} 至 {meta.get('end', '—')}",
@@ -750,7 +750,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     if argv and argv[0] in TRIGGERS:
         argv = argv[1:]
-    p = argparse.ArgumentParser(description="功能三：全指数估值分布")
+    p = argparse.ArgumentParser(description="功能一：全指数估值分布")
     p.add_argument("--codes", default="", help="调试用：逗号分隔代码；默认全量")
     p.add_argument("--limit", type=int, default=0, help="调试用：只跑前 N 只")
     p.add_argument("--out", default="", help="输出目录；默认 reports_distribution/<YYYYMMDD>")
@@ -854,7 +854,7 @@ def main(argv: list[str] | None = None) -> int:
                                               "pct": round(x, 6), "zone": zone}
         manifest_indices.append(item)
     manifest = {
-        "feature": "功能三",
+        "feature": "功能一",
         "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
         "date": end_date,
         "total": meta["total"], "loaded": meta["loaded"],
@@ -884,7 +884,7 @@ def main(argv: list[str] | None = None) -> int:
             hist.append({"date": row["日期"], "denom": sum(arr), "zones": list(arr)})
         history[label] = hist
     (out_dir / "history_manifest.json").write_text(
-        json.dumps({"feature": "功能三", "date": end_date, "history": history},
+        json.dumps({"feature": "功能一", "date": end_date, "history": history},
                    ensure_ascii=False, separators=(",", ":")),
         encoding="utf-8", newline="\n")
 
