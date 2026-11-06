@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import bisect
 import csv
 import datetime as dt
@@ -759,6 +760,10 @@ def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw and raw[0] in __import__("atlas").TRIGGERS:
         return __import__("atlas").main(raw)
+    # v245：旧技能直接调用 distribution.py 时同样转到 atlas，保证功能一+功能二都输出。
+    if (os.environ.get("IIA_ATLAS_CHILD") != "1"
+            and not any(a in ("-h", "--help", "--distribution-only") for a in raw)):
+        return __import__("atlas").main(["估值分布"])
     args = _parse_args(raw)
     focus = args.focus or _focus_of(raw)
     try:
