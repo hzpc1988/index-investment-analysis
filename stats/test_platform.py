@@ -1357,6 +1357,11 @@ def test_screen_trigger_parser_and_outputs():
 
     args = screen._parse_args(["选指数", "--codes", "931021", "--limit", "1"])
     assert args.codes == "931021" and args.limit == 1
+    # v235：功能二全部触发词都必须能被解析掉
+    for word in ("选指", "选基金", "选基", "选ETF", "筛选指数", "筛选基金",
+                 "筛选ETF", "可投ETF", "可投指数", "可投基金",
+                 "低估指数", "低估ETF", "低估基金", "低估指数基金"):
+        assert screen._parse_args([word, "--limit", "1"]).limit == 1
 
     rows = [
         screen.Row(area="cn", code="931021", name="家电龙头", status="selected",
@@ -1424,6 +1429,10 @@ def test_distribution_trigger_focus():
     assert distribution._focus_of(["高估指数占比"]) == "high"
     assert distribution._focus_of(["低估高估指数占比"]) == "both"
     assert distribution._focus_of(["全指数估值分布"]) == "all"
+    assert distribution._focus_of(["低估占比"]) == "low"
+    assert distribution._focus_of(["低估分布"]) == "low"
+    assert distribution._focus_of(["高估占比"]) == "high"
+    assert distribution._focus_of(["高估分布"]) == "high"
 
 # ---------------------------------------------------------------- 25. v122 审计回归
 
