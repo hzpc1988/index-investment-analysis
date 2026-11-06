@@ -9,6 +9,8 @@
 
 输出：reports_screen/<日期>/ 下 report.md / report.html / selected.csv /
 rejected.csv / unjudged.csv / size_unknown.csv / results.json
+入选清单按 A 降序：A=当前 2/3 个低估指标、当前分位 ±2pp 窄窗、实际 N/N+1
+的每季净期望均值/中位等权平均；不含历史全低区 H、胜率、规模、费率。
 退出码：0 全部判定；3 有未判定（≤5%）；4 中止（未判定 >5%）。
 """
 from __future__ import annotations
@@ -575,9 +577,32 @@ class Row:
     gate: dict[str, Any] = field(default_factory=dict)
     etf: dict[str, Any] | None = None
     etfs: list[dict[str, Any]] = field(default_factory=list)
+    a_speed: float = 0.0                 # 入选清单排序用；不展示计算过程
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _a_speed(r: Row) -> float:
+    """入选清单排序 A：当前 2/3 低估指标、±2pp 窄窗、实际 N/N+1、
+    每季几何净期望的均值/中位等权平均。无 H、无胜率、无规模费率。"""
+    vals: list[float] = []
+    for m in r.low_metrics:
+        c = (r.c4 or {}).get(m) or {}
+        pair = c.get("best_pair") or []
+        qs = {q.get("quarter"): q for q in (c.get("quarters") or [])}
+        for n in pair:
+            q = qs.get(n)
+            if not q:
+                continue
+            for key in ("ev_mean_net", "ev_med_net"):
+                ev = q.get(key)
+                if ev is None:
+                    continue
+                base = 1.0 + float(ev)
+                if base > 0:
+                    vals.append(base ** (1.0 / n) - 1.0)
+    return sum(vals) / len(vals) if vals else 0.0
 
 
 def _fetch_start(info: index_universe.IndexInfo) -> dt.date:
@@ -1055,7 +1080,7 @@ def _index_etf_lines(x: dict[str, Any]) -> tuple[str, str, str, str, str]:
 
 def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
     out = []
-    for r in sorted(rows, key=lambda x: (x.name or x.code)):
+    for r in sorted(rows, key=lambda x: (-(x.a_speed or _a_speed(x)), x.name or x.code)):
         etf = r.etf or {}
         # 报告时再补一次最新交易日总市值（--resume 的旧结果也能更新；只改显示，
         # 不改变条件2 当时的判定结果）。
@@ -1101,6 +1126,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
             w.writeheader()
             w.writerows(items)
 
+    for r in selected:
+        r.a_speed = _a_speed(r)
     _csv("selected.csv", _selected_rows(selected),
          ["区域", "指数/ETF/规模", "当下估值/分位",
           "历史当下估值买入统计", "历史低估区买入统计", "业绩增长"])
@@ -1179,8 +1206,10 @@ def _write_html(out_dir, rows, counts):
                 for c in cols) + "</tr>"
         return f"<div class='table-wrap'><table class='plain'><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
 
-    sel_rows = sorted([r for r in rows if r.status == "selected"],
-                      key=lambda x: (x.name or x.code))
+    sel_rows = sorted([r for r in rows if r.status in ("selected",)],
+                      key=lambda x: (-(x.a_speed or _a_speed(x)), x.name or x.code))
+    for r in sel_rows:
+        r.a_speed = _a_speed(r)
     sel = _selected_rows(sel_rows)
     rej = [{"名称/代码": f"{r.name} {r.code}", "否决原因": r.fail_reason, "说明": r.note}
            for r in rows if r.status == "rejected"]
