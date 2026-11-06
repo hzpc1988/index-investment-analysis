@@ -1598,3 +1598,44 @@ def test_screen_no_etf_precheck_rejects_before_fundamental(monkeypatch):
     assert row.status == "rejected" and row.fail_reason == "no_etf_listed"
     assert called["fundamental"] == 0
 
+
+def test_legacy_screen_routes_to_atlas(monkeypatch):
+    """v247：旧技能直接调用 screen.py（无触发词）不得只跑功能二。"""
+    import atlas
+    import screen
+
+    called = {}
+    monkeypatch.delenv("IIA_ATLAS_CHILD", raising=False)
+    def _fake(argv):
+        called["argv"] = argv
+        return 0
+    monkeypatch.setattr(atlas, "main", _fake)
+    assert screen.main([]) == 0
+    assert called.get("argv") == ["选指"]
+
+
+def test_legacy_distribution_routes_to_atlas(monkeypatch):
+    """v247：旧技能直接调用 distribution.py（无触发词）也不得漏功能二。"""
+    import atlas
+    import distribution
+
+    called = {}
+    monkeypatch.delenv("IIA_ATLAS_CHILD", raising=False)
+    def _fake(argv):
+        called["argv"] = argv
+        return 0
+    monkeypatch.setattr(atlas, "main", _fake)
+    assert distribution.main([]) == 0
+    assert called.get("argv") == ["估值分布"]
+
+
+def test_atlas_trigger_union_complete():
+    """v247：24 个触发词必须全部进 atlas，不能漏。"""
+    import atlas
+    import distribution
+    import screen
+
+    expected = set(screen.TRIGGERS) | set(distribution.TRIGGERS)
+    assert atlas.TRIGGERS == expected
+    assert len(atlas.TRIGGERS) == 24
+
