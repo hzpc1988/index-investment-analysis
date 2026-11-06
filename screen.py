@@ -65,8 +65,12 @@ PARAMS: dict[str, Any] = {
 PARAMS_HASH = hashlib.sha256(
     json.dumps(PARAMS, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
-TRIGGERS = {"选指数", "选指", "选基金", "选基", "选ETF",
-            "筛选指数", "筛选基金", "筛选ETF"}
+TRIGGERS = {
+    "选指数", "选指", "选基金", "选基", "选ETF",
+    "筛选指数", "筛选基金", "筛选ETF",
+    "可投ETF", "可投指数", "可投基金",
+    "低估指数", "低估ETF", "低估基金", "低估指数基金",
+}
 RETRIES = 3
 
 
