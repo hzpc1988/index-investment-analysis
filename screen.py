@@ -1780,10 +1780,10 @@ def _write_html(out_dir, rows, counts):
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        f"<title>功能二：筛选指数基金ETF {report_date}</title><style>{css}</style></head><body>"
+        f"<title>筛选指数基金ETF {report_date}</title><style>{css}</style></head><body>"
         "<div class='wrap'>"
         "<div class='top'><div>"
-        f"<h1>功能二：筛选指数基金ETF <span class='date'>"
+        f"<h1>筛选指数基金ETF <span class='date'>"
         f"数据截止 {counts.get('data_cutoff', '')}</span></h1>"
         "<p class='sub'>五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>"
         "</div></div>"
