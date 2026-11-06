@@ -1374,11 +1374,13 @@ def _write_html(out_dir, rows, counts):
             f"<td class='rh'>{_hist_note(cmean, cmed, hmean, hmed)}</td>"
             "</tr>"
         )
-    rank_table = (
-        "<div class='rank-panel' id='rankcalc'><table class='rankcalc'><thead><tr>"
+    rank_fold = (
+        f"<details class='fold'><summary><span>入选指数排名</span>"
+        f"<b>{counts['selected']}</b><span class='fold-hint'>点击展开</span></summary>"
+        "<div class='fold-body'><div class='table-wrap'><table class='rankcalc'><thead><tr>"
         "<th>名次</th><th>指数</th><th>低估数</th><th>A 当下/季</th>"
         "<th>C 均值/季</th><th>C 中位/季</th><th>H 均值/季</th><th>H 中位/季</th>"
-        "<th>历史佐证</th></tr></thead><tbody>" + rank_html + "</tbody></table></div>"
+        "<th>历史佐证</th></tr></thead><tbody>" + rank_html + "</tbody></table></div></div></details>"
     )
 
     css = """
@@ -1902,12 +1904,6 @@ def _write_html(out_dir, rows, counts):
     """
 
     css += r"""
-    .rank-toggle{display:inline-block;margin-left:10px;border:1px solid #b9c9d8;background:#f7f4ea;
-      color:#24506b;border-radius:99px;padding:3px 10px;font-size:11px;cursor:pointer}
-    .rank-toggle:hover{background:#eef5f8}
-    .rank-panel{display:none;margin-top:10px;background:#fffdf8;border:1px solid var(--line);
-      border-radius:12px;padding:8px;overflow:auto}
-    .rank-panel.on{display:block}
     table.rankcalc{width:100%;border-collapse:collapse;font-size:11px;font-variant-numeric:tabular-nums}
     table.rankcalc th,table.rankcalc td{padding:5px 7px;border-bottom:1px solid #ece6d8;text-align:right;white-space:nowrap}
     table.rankcalc th:first-child,table.rankcalc td:first-child,
@@ -1934,18 +1930,17 @@ def _write_html(out_dir, rows, counts):
         f"<div class='kpi warn'><b>否决</b><strong>{counts['rejected']}</strong></div>"
         f"<div class='kpi'><b>未判定 / 规模未核实</b><strong>{counts['unjudged']} / {counts['size_unknown']}</strong></div>"
         "</div>"
-        f"<div class='section'><h2>入选清单 <span class='count'>{counts['selected']}</span>"
-        "<button type='button' class='rank-toggle' onclick='toggleRank(this)'>排名计算过程</button></h2>"
+        f"<div class='section'><h2>入选清单 <span class='count'>{counts['selected']}</span></h2>"
         "<p class='sub'>第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。ETF规模=份额×收盘价。</p>"
-        + rank_table
         + "<div class='table-wrap'><table class='selected'><thead>"
         "<tr><th>指数/ETF/规模</th><th>当下估值/分位</th>"
         "<th class='condcol'>历史当下估值买入统计</th>"
         "<th class='condcol'>历史低估区买入统计</th>"
         "<th class='c6col'>业绩增长</th></tr>"
         f"</thead><tbody>{selected_html}</tbody></table></div></div>"
+        + rank_fold
         + tail_sections
-        + "<script>function toggleRank(b){var p=document.getElementById('rankcalc');p.classList.toggle('on');b.textContent=p.classList.contains('on')?'收起排名计算过程':'排名计算过程';}</script></div></body></html>"
+        + "</div></body></html>"
     )
     (out_dir / "report.html").write_text(h, encoding="utf-8")
     try:
