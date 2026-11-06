@@ -1934,9 +1934,9 @@ def _write_html(out_dir, rows, counts):
         f"<div class='kpi warn'><b>否决</b><strong>{counts['rejected']}</strong></div>"
         f"<div class='kpi'><b>未判定 / 规模未核实</b><strong>{counts['unjudged']} / {counts['size_unknown']}</strong></div>"
         "</div>"
-        f"<div class='section'><h2>入选清单 <span class='count'>{counts['selected']}</span></h2>"
+        f"<div class='section'><h2>入选清单 <span class='count'>{counts['selected']}</span>"
+        "<button type='button' class='rank-toggle' onclick='toggleRank(this)'>排名计算过程</button></h2>"
         "<p class='sub'>第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。ETF规模=份额×收盘价。</p>"
-        "<button type='button' class='rank-toggle' onclick='toggleRank(this)'>排名计算过程</button>"
         + rank_table
         + "<div class='table-wrap'><table class='selected'><thead>"
         "<tr><th>指数/ETF/规模</th><th>当下估值/分位</th>"
