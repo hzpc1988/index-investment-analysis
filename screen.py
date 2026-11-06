@@ -1802,8 +1802,7 @@ def _write_html(out_dir, rows, counts):
         "<th class='c6col'>业绩增长</th></tr>"
         f"</thead><tbody>{selected_html}</tbody></table></div></div>"
         + tail_sections
-        + "<div class='foot'>条件判定与历史统计口径见《架构论证方案.md》；本报告为量化筛选工具输出，不构成投资建议。</div>"
-        "</div></body></html>"
+        + "</div></body></html>"
     )
     (out_dir / "report.html").write_text(h, encoding="utf-8")
     try:
