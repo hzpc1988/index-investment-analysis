@@ -198,12 +198,22 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     print(f"=== 功能二：选指数（{date}）===", flush=True)
     import screen
-    rc1 = screen.main(["--workers", str(workers), "--out", str(scr_dir)])
+    _old_child = os.environ.get("IIA_ATLAS_CHILD")
+    os.environ["IIA_ATLAS_CHILD"] = "1"
+    try:
+        rc1 = screen.main(["--workers", str(workers), "--out", str(scr_dir)])
+    finally:
+        if _old_child is None:
+            os.environ.pop("IIA_ATLAS_CHILD", None)
+        else:
+            os.environ["IIA_ATLAS_CHILD"] = _old_child
     if rc1 not in (0, 3):
         print(f"❌ 选指失败，退出码 {rc1}", file=sys.stderr)
         return rc1
     print(f"=== 功能一：全指数估值分布（{date}）===", flush=True)
     import distribution
+    _old_child = os.environ.get("IIA_ATLAS_CHILD")
+    os.environ["IIA_ATLAS_CHILD"] = "1"
     focus = "all"
     if "低估高估" in trigger or "高估低估" in trigger:
         focus = "both"
@@ -211,8 +221,14 @@ def main(argv: list[str] | None = None) -> int:
         focus = "low"
     elif "高估" in trigger:
         focus = "high"
-    rc2 = distribution.main(["--out", str(dist_dir), "--focus", focus,
-                             "--workers", str(workers)])
+    try:
+        rc2 = distribution.main(["--out", str(dist_dir), "--focus", focus,
+                                 "--workers", str(workers)])
+    finally:
+        if _old_child is None:
+            os.environ.pop("IIA_ATLAS_CHILD", None)
+        else:
+            os.environ["IIA_ATLAS_CHILD"] = _old_child
     if rc2 != 0:
         print(f"❌ 估值分布失败，退出码 {rc2}", file=sys.stderr)
         return rc2
