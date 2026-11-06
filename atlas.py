@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""统一入口：功能二（选指）+ 功能三（估值分布）。
+"""统一入口：功能一（估值分布）+ 功能二（选指）。
 
 所有触发词都走同一入口：先跑全市场筛选，再跑全指数估值分布，
 最后生成一个合并页面 reports_atlas/<日期>/report.html（两个页签）。
@@ -35,7 +35,7 @@ def _parse(argv: list[str] | None) -> tuple[str, pathlib.Path, int]:
     trigger = raw[0] if raw and raw[0] in TRIGGERS else "选指"
     if raw and raw[0] in TRIGGERS:
         raw = raw[1:]
-    ap = argparse.ArgumentParser(description="功能二+功能三统一入口")
+    ap = argparse.ArgumentParser(description="功能一+功能二统一入口")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", default="")
     ns = ap.parse_args(raw)
@@ -101,7 +101,7 @@ iframe.on{{display:block}}
 @media(max-width:800px){{h1{{font-size:24px}}iframe{{height:calc(100vh - 250px);min-height:560px}}}}
 </style></head><body><div class="wrap">
 <div class="hero"><div>
-  <div class="eyebrow">INDEX INVESTMENT ATLAS · 功能二 + 功能三</div>
+  <div class="eyebrow">INDEX INVESTMENT ATLAS · 功能一 + 功能二</div>
   <h1>指数投资 Atlas</h1>
   <div class="sub">选指 + 全指数估值分布 · 数据截止 {cut} · 触发词：{_html.escape(trigger)}</div>
 </div><div class="stats">
@@ -110,14 +110,14 @@ iframe.on{{display:block}}
   <div class="stat">数据截止<b>{cut}</b></div>
 </div></div>
 <div class="toolbar">
-  <div class="tabs"><button class="tab on" onclick="showTab('scr',this)">选指结果</button>
-  <button class="tab" onclick="showTab('dist',this)">全指数估值分布</button></div>
+  <div class="tabs"><button class="tab on" onclick="showTab('dist',this)">全指数估值分布</button>
+  <button class="tab" onclick="showTab('scr',this)">选指结果</button></div>
   <div class="open-links"><a href="{scr_link}" target="_blank">新窗口打开选指报告</a>
   <a href="{dist_link}" target="_blank">新窗口打开估值分布</a></div>
 </div>
 <div class="frame-wrap">
-  <iframe id="scr" class="on" srcdoc="{scr_doc}"></iframe>
-  <iframe id="dist" srcdoc="{dist_doc}"></iframe>
+  <iframe id="scr" srcdoc="{scr_doc}"></iframe>
+  <iframe id="dist" class="on" srcdoc="{dist_doc}"></iframe>
 </div>
 <div class="note">本页为单文件合并页；两份子报告已内嵌，可直接切换页签查看。</div>
 <script>
@@ -140,13 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     scr_dir = BASE / "reports_screen" / date
     dist_dir = BASE / "reports_distribution" / date
     out.mkdir(parents=True, exist_ok=True)
-    print(f"=== 功能二：选指数（{date}）===", flush=True)
-    import screen
-    rc1 = screen.main(["--workers", str(workers), "--out", str(scr_dir)])
-    if rc1 not in (0, 3):
-        print(f"❌ 选指失败，退出码 {rc1}", file=sys.stderr)
-        return rc1
-    print(f"=== 功能三：全指数估值分布（{date}）===", flush=True)
+    print(f"=== 功能一：全指数估值分布（{date}）===", flush=True)
     import distribution
     focus = "all"
     if "低估高估" in trigger or "高估低估" in trigger:
@@ -159,6 +153,12 @@ def main(argv: list[str] | None = None) -> int:
     if rc2 != 0:
         print(f"❌ 估值分布失败，退出码 {rc2}", file=sys.stderr)
         return rc2
+    print(f"=== 功能二：选指数（{date}）===", flush=True)
+    import screen
+    rc1 = screen.main(["--workers", str(workers), "--out", str(scr_dir)])
+    if rc1 not in (0, 3):
+        print(f"❌ 选指失败，退出码 {rc1}", file=sys.stderr)
+        return rc1
     _write_combined(out, trigger, scr_dir, dist_dir)
     print(f"合并报告：{out / 'report.html'}")
     print(f"选指报告：{scr_dir / 'report.html'}")
