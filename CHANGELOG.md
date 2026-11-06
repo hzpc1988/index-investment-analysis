@@ -1,3 +1,10 @@
+## v247 · 2026-11-06
+
+- 增加三条回归测试，锁死“旧入口只跑功能二”的回归：
+  - legacy screen.py → atlas 选指；
+  - legacy distribution.py → atlas 估值分布；
+  - atlas 触发词必须等于 screen ∪ distribution 的 24 个。
+- 以后任何版本删掉/改坏统一入口，CI 直接失败。
 ## v246 · 2026-11-06
 
 - 修复 v245 旧入口重定向缺少 `import os` 导致的 NameError。
