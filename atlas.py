@@ -219,7 +219,8 @@ def main(argv: list[str] | None = None) -> int:
         focus = "low"
     elif "高估" in trigger:
         focus = "high"
-    rc2 = distribution.main(["--out", str(dist_dir), "--focus", focus])
+    rc2 = distribution.main(["--out", str(dist_dir), "--focus", focus,
+                             "--workers", str(workers)])
     if rc2 != 0:
         print(f"❌ 估值分布失败，退出码 {rc2}", file=sys.stderr)
         return rc2
