@@ -46,8 +46,8 @@ index-investment-analysis/
 │
 ├── analyze.py               # 分析入口（薄包装 + 多义列候选）
 ├── run.py                   # 编排层：指数名 → 全报告
+├── distribution.py          # 功能一：全指数估值分布（557 只，PE/PB/PS 五分区占比）
 ├── screen.py                # 功能二：557 只批量筛选（四张清单/HTML）
-├── distribution.py          # 功能三：全指数估值分布（557 只，PE/PB/PS 五分区占比）
 ├── config.py                # ① 配置：token / 限流 / 区域路由 / 输出编码
 ├── contracts.py             # ② 契约：schema 校验 + 只暴露 reportDate + 降级
 ├── data_source.py           # ③ 数据：令牌桶 + 10 年分片 + 429 退避 + 401 降级
