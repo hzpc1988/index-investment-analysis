@@ -3,10 +3,10 @@
 """number_audit.py —— 三功能数字独立审计门。
 
 不是“再跑一遍原函数”，而是从**落盘 CSV / results.json / 原始缓存**独立复算：
-  · 功能一：回测现金流、XIRR、同起始买入持有、未平仓展示；
+  · 功能三：回测现金流、XIRR、同起始买入持有、未平仓展示；
   · 功能二：入选/否决计数、当前分位/估值、ETF 规模、条件明细；
-  · 功能三：五分区合计 100%、分母、日期单调；
-  · 跨功能：同一指数同一估值在功能一/二之间一致。
+  · 功能一：五分区合计 100%、分母、日期单调；
+  · 跨功能：同一指数同一估值在功能三/二之间一致。
 
 用法：
   python number_audit.py \
@@ -80,13 +80,13 @@ def xirr(flows: list[tuple[dt.date, float]]) -> float | None:
 def audit_f3_history(folder: pathlib.Path, a: Audit) -> None:
     """历史逐日：CSV 每一行的分母/五区计数必须能回到 history_manifest。"""
     hp = folder / "history_manifest.json"
-    a.add("功能三", "全历史计数 manifest 存在", hp.exists(), "history_manifest.json")
+    a.add("功能一", "全历史计数 manifest 存在", hp.exists(), "history_manifest.json")
     if not hp.exists():
         return
     try:
         mf = json.loads(hp.read_text(encoding="utf-8"))
     except Exception as e:  # noqa: BLE001
-        a.add("功能三", "全历史计数 manifest 可读", False, f"{type(e).__name__}: {e}")
+        a.add("功能一", "全历史计数 manifest 可读", False, f"{type(e).__name__}: {e}")
         return
     zones = ("低估占比", "次低占比", "中占比", "次高占比", "高估占比")
     bad = []
@@ -111,7 +111,7 @@ def audit_f3_history(folder: pathlib.Path, a: Audit) -> None:
             exp = [x / denom * 100 for x in arr]
             if any(abs(g - e) > 0.02 for g, e in zip(got, exp)):
                 bad.append(f"{label} {r['日期']} 五区")
-    a.add("功能三", "全历史逐日计数复算", not bad,
+    a.add("功能一", "全历史逐日计数复算", not bad,
           f"检查 {checked} 行" + ("" if not bad else "；" + "；".join(bad[:3])))
 
 
@@ -144,12 +144,12 @@ def audit_display(folder: pathlib.Path, feature: str, a: Audit) -> None:
 
 def audit_f1(folder: pathlib.Path, a: Audit) -> None:
     if not folder.exists():
-        a.add("功能一", "报告目录存在", False, str(folder))
+        a.add("功能三", "报告目录存在", False, str(folder))
         return
     htmls = list(folder.glob("*分析报告*.html"))
-    a.add("功能一", "报告文件存在", bool(htmls), str(folder))
+    a.add("功能三", "报告文件存在", bool(htmls), str(folder))
     csvs = sorted(folder.glob("*回测明细_*.csv"))
-    a.add("功能一", "回测明细 CSV 存在", bool(csvs), f"{len(csvs)} 份")
+    a.add("功能三", "回测明细 CSV 存在", bool(csvs), f"{len(csvs)} 份")
     if not csvs:
         return
     for path in csvs:
@@ -157,7 +157,7 @@ def audit_f1(folder: pathlib.Path, a: Audit) -> None:
         tag = m.group(1) if m else path.name
         rows = list(csv.DictReader(path.open(encoding="utf-8-sig")))
         if not rows:
-            a.add("功能一", f"{tag} 明细非空", False, "0 行")
+            a.add("功能三", f"{tag} 明细非空", False, "0 行")
             continue
         # 1) 逐行勾稽
         buy = sold = 0.0
@@ -179,15 +179,15 @@ def audit_f1(folder: pathlib.Path, a: Audit) -> None:
                 bad.append(f"第{i}行 累计买入-回收≠净投入")
             if abs(mv - net - pnl) > TOL_MONEY:
                 bad.append(f"第{i}行 市值-净投入≠盈亏")
-        a.add("功能一", f"{tag} 逐行勾稽", not bad,
+        a.add("功能三", f"{tag} 逐行勾稽", not bad,
               "全部行通过" if not bad else "；".join(bad[:3]))
 
         # 2) 累计列 vs 独立加总
         inv_last = _num(rows[-1].get("累计买入")) or 0.0
         rec_last = _num(rows[-1].get("累计回收")) or 0.0
-        a.add("功能一", f"{tag} 累计买入=Σ买入", abs(inv_last - buy) <= TOL_MONEY,
+        a.add("功能三", f"{tag} 累计买入=Σ买入", abs(inv_last - buy) <= TOL_MONEY,
               f"{inv_last:.2f} vs {buy:.2f}")
-        a.add("功能一", f"{tag} 累计回收=Σ卖出", abs(rec_last - sold) <= TOL_MONEY,
+        a.add("功能三", f"{tag} 累计回收=Σ卖出", abs(rec_last - sold) <= TOL_MONEY,
               f"{rec_last:.2f} vs {sold:.2f}")
 
         # 3) 现金流 XIRR 独立复算
@@ -203,7 +203,7 @@ def audit_f1(folder: pathlib.Path, a: Audit) -> None:
         if mv:
             flows.append((dt.date.fromisoformat(rows[-1]["日期"]), mv))
         xi = xirr(flows)
-        a.add("功能一", f"{tag} XIRR 可复算", xi is not None,
+        a.add("功能三", f"{tag} XIRR 可复算", xi is not None,
               "—" if xi is None else f"{xi * 100:+.2f}%")
 
         # 4) 同起始买入持有
@@ -212,26 +212,26 @@ def audit_f1(folder: pathlib.Path, a: Audit) -> None:
             p0 = _num(first_buy.get("点位"))
             p1 = _num(rows[-1].get("点位"))
             bh = (p1 / p0 - 1) if p0 and p1 else None
-            a.add("功能一", f"{tag} 同起始买入持有可复算", bh is not None,
+            a.add("功能三", f"{tag} 同起始买入持有可复算", bh is not None,
                   "—" if bh is None else f"{bh * 100:+.2f}%")
         # 5) 未平仓展示：HTML 不应再出现 0 天/−100% 的未平轮
         if htmls:
             h = htmls[0].read_text(encoding="utf-8")
             if "未平（浮亏" in h or "未平（浮盈" in h or ">未平<" in h:
-                a.add("功能一", f"{tag} 未平仓有实际天数", "本轮收益</th>" in h,
+                a.add("功能三", f"{tag} 未平仓有实际天数", "本轮收益</th>" in h,
                       "未平仓行在逐轮明细中")
-            a.add("功能一", "5.1 表头无“浮动盈亏”歧义", "浮动盈亏" not in h,
+            a.add("功能三", "5.1 表头无“浮动盈亏”歧义", "浮动盈亏" not in h,
                   "表头与口径说明已改为累计盈亏")
 
     mf = folder / "number_manifest.json"
-    a.add("功能一", "数字血缘 manifest 存在", mf.exists(), str(mf.name))
+    a.add("功能三", "数字血缘 manifest 存在", mf.exists(), str(mf.name))
 
     # 6) 关键标签存在
     if htmls:
         h = htmls[0].read_text(encoding="utf-8")
-        a.add("功能一", "5.1 标出同起始基准", "同起始" in h, "买入持有同起始累计/年化")
-        a.add("功能一", "5.1 标出峰值净投入", "峰值净投入" in h, "区分本金与毛流水")
-        a.add("功能一", "5.1 不再直接裁决跑赢/跑输", "不能直接把两个百分数相减" in h,
+        a.add("功能三", "5.1 标出同起始基准", "同起始" in h, "买入持有同起始累计/年化")
+        a.add("功能三", "5.1 标出峰值净投入", "峰值净投入" in h, "区分本金与毛流水")
+        a.add("功能三", "5.1 不再直接裁决跑赢/跑输", "不能直接把两个百分数相减" in h,
               "XIRR vs BH 口径说明")
 
 
@@ -350,7 +350,7 @@ def audit_f2(folder: pathlib.Path, a: Audit, f1_folder: pathlib.Path | None = No
     a.add("功能二", "条件3/4季度算术", not bad_cond,
           f"检查 {checked} 个季度；" + ("全部通过" if not bad_cond else "；".join(bad_cond[:3])))
 
-    # 交叉：930721 当前估值与功能一报告的 number_manifest（同一快照），
+    # 交叉：930721 当前估值与功能三报告的 number_manifest（同一快照），
     # 不能拿“今天的实时缓存”去比“昨天生成的报告”，否则只是数据日期漂移。
     f2 = next((r for r in rows if r.get("code") == "930721"), None)
     cv = (f2 or {}).get("current_values") or {}
@@ -364,26 +364,26 @@ def audit_f2(folder: pathlib.Path, a: Audit, f1_folder: pathlib.Path | None = No
             bad = [f"{k}:{v1}≠{v2}" for k, v1, v2 in pairs
                    if v1 is not None and v2 is not None and abs(float(v1) - float(v2)) > 1e-6]
             a.add("跨功能", "930721 当前 PE/PB/PS 一致", not bad,
-                  "功能一 manifest=功能二 results.json" if not bad else "；".join(bad))
+                  "功能三 manifest=功能二 results.json" if not bad else "；".join(bad))
         except Exception as e:  # noqa: BLE001
             a.add("跨功能", "930721 当前估值一致", False, f"{type(e).__name__}: {e}")
 
 
 def audit_f3(folder: pathlib.Path, a: Audit) -> None:
     if folder.exists():
-        a.add("功能三", "数字血缘 manifest 存在",
+        a.add("功能一", "数字血缘 manifest 存在",
               (folder / "number_manifest.json").exists(), "number_manifest.json")
     if not folder.exists():
-        a.add("功能三", "报告目录存在", False, str(folder))
+        a.add("功能一", "报告目录存在", False, str(folder))
         return
     for label in ("PE", "PB", "PS"):
         p = folder / f"distribution_{label}.csv"
         if not p.exists():
-            a.add("功能三", f"{label} CSV 存在", False, str(p))
+            a.add("功能一", f"{label} CSV 存在", False, str(p))
             continue
         rows = list(csv.DictReader(p.open(encoding="utf-8-sig")))
         if not rows:
-            a.add("功能三", f"{label} 行非空", False, "0 行")
+            a.add("功能一", f"{label} 行非空", False, "0 行")
             continue
         zones = ("低估占比", "次低占比", "中占比", "次高占比", "高估占比")
         bad = []
@@ -398,16 +398,16 @@ def audit_f3(folder: pathlib.Path, a: Audit) -> None:
             d = _num(r.get("计入指数数"))
             if d is None or d <= 0:
                 bad.append(f"{r.get('日期')} 分母非法")
-        a.add("功能三", f"{label} 五区合计=100%", not bad,
+        a.add("功能一", f"{label} 五区合计=100%", not bad,
               "全部通过" if not bad else "；".join(bad[:3]))
         dates = [r["日期"] for r in rows]
-        a.add("功能三", f"{label} 日期单调", dates == sorted(dates),
+        a.add("功能一", f"{label} 日期单调", dates == sorted(dates),
               f"{dates[0]}→{dates[-1]}")
-        a.add("功能三", f"{label} 最新日", bool(dates), dates[-1])
+        a.add("功能一", f"{label} 最新日", bool(dates), dates[-1])
 
 
 def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
-    """功能三最新日逐指数复算：从 cache/fundamental 重建五分区与分母。
+    """功能一最新日逐指数复算：从 cache/fundamental 重建五分区与分母。
 
     一次加载一只指数，PE/PB/PS 三套一起算；分位用 bisect 的 O(n log n) 实现，
     避免 O(n²) 的全量排序。只复核最新交易日：全历史逐日本地重建成本过高，
@@ -437,20 +437,20 @@ def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
                 got = [c / denom * 100 for c in counts] if denom else [0] * 5
                 ok = (denom == exp_denom and
                       all(abs(g - e) <= 0.02 for g, e in zip(got, exp_pct)))
-                a.add("功能三", f"{label} 最新日逐指数复算", ok,
+                a.add("功能一", f"{label} 最新日逐指数复算", ok,
                       f"manifest 分母 {denom} / CSV {exp_denom}；五区 "
                       f"{'/'.join(f'{v:.2f}' for v in got)} vs "
                       f"{'/'.join(f'{v:.2f}' for v in exp_pct)}")
             return
         except Exception as e:  # noqa: BLE001
-            a.add("功能三", "number_manifest 可读", False, f"{type(e).__name__}: {e}")
+            a.add("功能一", "number_manifest 可读", False, f"{type(e).__name__}: {e}")
             return
     try:
         import bisect
         import contracts
         from stats import percentile
     except Exception as e:  # noqa: BLE001
-        a.add("功能三", "逐指数复算模块可导入", False, f"{type(e).__name__}: {e}")
+        a.add("功能一", "逐指数复算模块可导入", False, f"{type(e).__name__}: {e}")
         return
     uni = []
     for p in pathlib.Path("cache/universe").glob("*.json"):
@@ -460,7 +460,7 @@ def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
         except Exception:  # noqa: BLE001
             pass
     if not uni:
-        a.add("功能三", "指数清单缓存", False, "cache/universe 为空")
+        a.add("功能一", "指数清单缓存", False, "cache/universe 为空")
         return
     target = None
     for label in ("PE", "PB", "PS"):
@@ -471,7 +471,7 @@ def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
                 target = rr[-1]["日期"]
                 break
     if target is None:
-        a.add("功能三", "目标日期存在", False, "CSV 为空")
+        a.add("功能一", "目标日期存在", False, "CSV 为空")
         return
     td = dt.date.fromisoformat(target)
     fields = (("PE", "pe"), ("PB", "pb"), ("PS", "ps"))
@@ -506,7 +506,7 @@ def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
     for info in uni:
         area = info.get("areaCode") or "cn"
         code = str(info.get("stockCode") or "")
-        # 功能三对 2000 年前上市的指数使用 raw_fundamental；审计必须与报告
+        # 功能一对 2000 年前上市的指数使用 raw_fundamental；审计必须与报告
         # 使用同一血缘：优先 fundamental，若它没有目标日则回退 raw_fundamental。
         launch = str(info.get("launchDate") or "")[:10]
         use_raw = bool(launch and launch < "2000-01-01")
@@ -571,7 +571,7 @@ def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
         denom = sum(counts[label])
         got = [c / denom * 100 for c in counts[label]] if denom else [0] * 5
         ok = (denom == exp_denom and all(abs(g - e) <= 0.02 for g, e in zip(got, exp_pct)))
-        a.add("功能三", f"{label} 最新日逐指数复算", ok,
+        a.add("功能一", f"{label} 最新日逐指数复算", ok,
               f"重建分母 {denom} / 报告 {exp_denom}；五区 "
               f"{'/'.join(f'{v:.2f}' for v in got)} vs 报告 {'/'.join(f'{v:.2f}' for v in exp_pct)}"
               f"；缓存缺失 {missing}；扫描 {seen}")
@@ -589,9 +589,9 @@ def main(argv: list[str] | None = None) -> int:
     audit_f2(pathlib.Path(args.f2), a, pathlib.Path(args.f1))
     audit_f3(pathlib.Path(args.f3), a)
     audit_f3_history(pathlib.Path(args.f3), a)
-    audit_display(pathlib.Path(args.f1), "功能一", a)
+    audit_display(pathlib.Path(args.f1), "功能三", a)
     audit_display(pathlib.Path(args.f2), "功能二", a)
-    audit_display(pathlib.Path(args.f3), "功能三", a)
+    audit_display(pathlib.Path(args.f3), "功能一", a)
     audit_f3_per_index(pathlib.Path(args.f3), a)
     out = pathlib.Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
