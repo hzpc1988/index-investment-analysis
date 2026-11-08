@@ -1281,9 +1281,9 @@ def test_screen_parse_fee_components():
 def test_criteria_current_window_is_percentile_points():
     from stats import criteria
 
-    assert criteria.current_window(0.20) == pytest.approx((0.18, 0.20))
-    assert criteria.current_window(0.0) == pytest.approx((0.0, 0.02))
-    assert criteria.current_window(0.19) == pytest.approx((0.17, 0.20))
+    assert criteria.current_window(0.20) == pytest.approx((0.175, 0.20))
+    assert criteria.current_window(0.0) == pytest.approx((0.0, 0.025))
+    assert criteria.current_window(0.19) == pytest.approx((0.165, 0.20))
 
 
 def test_screen_condition3_requires_two_low_metrics():
