@@ -58,7 +58,7 @@ PARAMS: dict[str, Any] = {
     "zone_gate_low": 0.20,
     "zone_gate_high": 0.80,
     "max_quarters": 8,
-    "current_window": 0.02,
+    "current_window": 0.025,
     "etf_size_min_yi": 2.0,
     "etf_exchanges": ["sh", "sz"],
     "min_low_metrics": 2,
