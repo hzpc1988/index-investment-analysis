@@ -16,7 +16,7 @@
     算分位（PE/PB/PS 各一遍） stats.percentile.expanding_percentiles
     建日历                   stats.tradingcal.TradingCalendar
     3-(1) 五档×12期           stats.stats_hold.collect_trades + summarize_matrix
-    3-(3) 区间±1pct          同上，加 mask
+    3-(3) 区间±2.5pct          同上，加 mask
     3-(2)(4) 归因             stats.attribution.summarize_attribution
     3-(5) 相关性              stats.correlation.correlate
     3-(6) 财务分位/环比        stats.fundamentals.build + summarize
@@ -560,7 +560,7 @@ def run(
                 window_blocks[(m, n)] = stats_hold.summarize(
                     sub, holding_days=hd, bootstrap_rounds=bootstrap_rounds)
 
-    # v80：把「分位 ±1 个百分点」换算成**历史估值区间**，让买入区间可读。
+    # v80：把「分位 ±2.5 个百分点」换算成**历史估值区间**，让买入区间可读。
     # 注意：这不是价格触发线（价格 = 估值 × 盈利，还要看盈利变化）；
     # 报告里必须写明「估值中枢变化时同一价格对应不同估值」。
     buy_value_range: dict[str, tuple[float | None, float | None]] = {}
