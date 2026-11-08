@@ -682,7 +682,7 @@ def collect_trades(daily: Sequence,
 
     `daily` 需按日期升序，元素至少有 `.date` / `.cp` / `.r_cp`。
     `percentiles` 与 `daily` 一一对应，前 99 个为 None（窗口不足，§1.1-2）。
-    `mask` 可选，用于 3-（3）的「只取落在最新分位 ±1 个百分点窗内的交易日」。
+    `mask` 可选，用于 3-（3）的「只取落在最新分位 ±2.5 个百分点窗内的交易日」。
 
     返回 {"低区": [Trade...], ...}，同一档内含所有 N 的交易（按 quarters 字段区分）。
 
