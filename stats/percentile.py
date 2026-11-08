@@ -196,10 +196,10 @@ def zone_gate_status(
     }
 
 
-def buy_window(pct: float, width: float = 0.01) -> tuple[float, float]:
-    """§3.12 / Q15 / Q31 买入区间：**最新估值分位 ±1 个百分点**。
+def buy_window(pct: float, width: float = 0.025) -> tuple[float, float]:
+    """§3.12 / Q15 / Q31 买入区间：**最新估值分位 ±2.5 个百分点**。
 
-    是分位上的 ±1 个百分点（20% → [19%, 21%]），**不是估值数值的 ±1%**。
+    是分位上的 ±2.5 个百分点（20% → [17.5%, 22.5%]），**不是估值数值的 ±2.5%**。
     端点截断到 [0,1]，并做十进制取整以消除浮点尾差
     （避免 `0.2+0.01 = 0.21000000000000002` 这类值导致边界交易日被漏掉）。
     """
@@ -213,7 +213,7 @@ def buy_window(pct: float, width: float = 0.01) -> tuple[float, float]:
     return lo, hi
 
 
-def in_buy_window(pct: float, center: float, width: float = 0.01) -> bool:
+def in_buy_window(pct: float, center: float, width: float = 0.025) -> bool:
     """`pct` 是否落在以 `center` 为中心的买入区间内（闭区间）。"""
     lo, hi = buy_window(center, width)
     y = round(float(pct), 10)
