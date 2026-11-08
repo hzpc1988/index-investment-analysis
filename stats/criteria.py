@@ -23,7 +23,7 @@ from stats.tradingcal import TradingCalendar
 
 MAX_QUARTERS = 8
 LOW_ZONE = 0.20
-CURRENT_WINDOW = 0.02          # 条件 3：当前分位单边半宽 2 个百分点
+CURRENT_WINDOW = 0.025         # 条件 3：当前分位单边半宽 2.5 个百分点
 TRADE_COST = 0.001   # 买卖一次千分之一
 PLR_INF_CAP = 99.0
 MIN_LOSSES_DISPLAY = 5
@@ -250,7 +250,7 @@ def test_low_zone(
     value_field: str | None = None,
     fundamental_lookup=None,
 ) -> TestResult:
-    """条件 3/4：低区样本（条件3再按当前分位 w=2pp 窗口过滤）的 1~8 季度检验。
+    """条件 3/4：低区样本（条件3再按当前分位 w=2.5pp 窗口过滤）的 1~8 季度检验。
 
     `pcts` 为原始扩张分位；`gate_mask` 为 None 时视为全部可用（测试/离线用）。
     `window=None` → 条件 4（全部低区）；给 `window=(lo,hi)` → 条件 3（按当前分位过滤）。
@@ -373,7 +373,7 @@ def test_low_zone(
 def current_window(pct: float, width: float = CURRENT_WINDOW) -> tuple[float, float]:
     """条件 3 窗口：当前分位单边半宽 width，且上界严格卡在 20% 低区。
 
-    例：p=19%, w=2% → (17%, 20%)；p=0.5% → (0%, 2.5%)。
+    例：p=19%, w=2.5% → (16.5%, 20%)；p=0.5% → (0%, 3.0%)。
     边界截断由调用方在结果中标注“单边截断”。
     """
     lo = max(0.0, pct - width)
