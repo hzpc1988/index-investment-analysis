@@ -237,27 +237,27 @@ def test_bisect_pseudo_code_is_wrong():
 # ---------------------------------------------------------------- 买入区间
 
 def test_buy_window():
-    """§3.12 / Q15：最新分位 ±1 个百分点。"""
-    assert buy_window(0.20) == (0.19, 0.21), buy_window(0.20)
-    assert buy_window(0.50) == (0.49, 0.51), buy_window(0.50)
-    assert buy_window(0.005) == (0.0, 0.015), buy_window(0.005)
-    assert buy_window(0.995) == (0.985, 1.0), buy_window(0.995)
+    """§3.12 / Q15：最新分位 ±2.5 个百分点。"""
+    assert buy_window(0.20) == (0.175, 0.225), buy_window(0.20)
+    assert buy_window(0.50) == (0.475, 0.525), buy_window(0.50)
+    assert buy_window(0.005) == (0.0, 0.03), buy_window(0.005)
+    assert buy_window(0.995) == (0.97, 1.0), buy_window(0.995)
     lo, hi = buy_window(0.20)
-    assert abs((hi - lo) - 0.02) < 1e-12, "区间宽度应为 2 个百分点"
+    assert abs((hi - lo) - 0.05) < 1e-12, "区间宽度应为 5 个百分点"
 
 
 def test_buy_window_no_float_tail():
-    """0.2+0.01 必须等于 0.21，不能是 0.21000000000000002。"""
+    """0.2+0.025 必须等于 0.225，不能出现浮点尾巴。"""
     lo, hi = buy_window(0.2)
-    assert hi == 0.21, f"上界应为 0.21，实际 {hi!r}"
+    assert hi == 0.225, f"上界应为 0.225，实际 {hi!r}"
 
 
 def test_in_buy_window():
     assert in_buy_window(0.19, 0.20)
     assert in_buy_window(0.21, 0.20)
     assert in_buy_window(0.20, 0.20)
-    assert not in_buy_window(0.215, 0.20)
-    assert not in_buy_window(0.185, 0.20)
+    assert not in_buy_window(0.23, 0.20)
+    assert not in_buy_window(0.17, 0.20)
 
 
 def test_buy_window_rejects_bad_input():
@@ -378,7 +378,7 @@ def test_residual_self_check_cannot_be_faked_as_pass():
     是**用第一项定义出来的**。所以「残差 0」不能作为归因正确的证据。
 
     v33 补充：既然闭合检查抓不到口径错误，v27～v32 我又在方案之外造了
-    一条「隐含 E vs 账本 E」的交叉核对来"补"。**那是错的**——方案要求
+    一条「反推 E vs 账本 E」的交叉核对来"补"。**那是错的**——方案要求
     **按点位归因**，`E ≡ cp/PE` 是方案本意，不需要第二个来源背书；
     财务口径只受「不得引入未来函数」一条约束，按 reportDate 取数已满足。
     故本测试改为锁两件事：
