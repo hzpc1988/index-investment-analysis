@@ -10,8 +10,8 @@
 输出：reports_screen/<日期>/ 下 report.md / report.html / selected.csv /
 rejected.csv / unjudged.csv / size_unknown.csv / results.json
 入选清单按 A 降序：A=当前 2/3 个低估指标、当前分位 ±2.5pp 窄窗、实际 N/N+1：
-期望收益分（每季净期望均值/中位等权）与真实中位分（样本真实收益中位逐块折季后平均）的等权平均；
-不含历史全低区 H、胜率、规模、费率。
+每季净期望均值与样本真实收益中位（扣费后，逐块折季后平均）的等权平均；
+不含净期望中位、历史全低区 H、胜率、规模、费率。
 报告“入选清单”处提供折叠按钮，展开只展示排名结果表，不展示公式。
 退出码：0 全部判定；3 有未判定（≤5%）；4 中止（未判定 >5%）。
 """
@@ -606,15 +606,14 @@ def _true_median_stat(r: Row) -> float:
 
 
 def _a_speed(r: Row) -> float:
-    """A = 期望收益分与真实中位分的等权平均。
+    """A = 每季净期望均值与样本真实收益中位的等权平均。
 
-    期望收益分：C 的每季净期望均值/中位等权平均；
-    真实中位分：C 的样本真实收益中位（扣费后）逐块折季后的平均。
-    无 H、无胜率、无规模/费率。
+    净期望均值：C 的每季净期望均值，按 2/3 个指标、N/N+1 全部等权；
+    真实中位：C 的样本真实收益中位（扣费后），逐块折季后平均。
+    不含净期望中位、H、胜率、规模/费率。
     """
-    cmean, cmed = _speed_stats(r, "c4")
-    expected = (cmean + cmed) / 2.0
-    return (expected + _true_median_stat(r)) / 2.0
+    cmean, _ = _speed_stats(r, "c4")
+    return (cmean + _true_median_stat(r)) / 2.0
 
 
 def _speed_stats(r: Row, source: str) -> tuple[float, float]:
@@ -1370,17 +1369,16 @@ def _write_html(out_dir, rows, counts):
     for i, r in enumerate(sel_rows, 1):
         cmean, cmed = _speed_stats(r, "c4")
         hmean, hmed = _speed_stats(r, "c5")
-        expected = (cmean + cmed) / 2.0
         true_med = _true_median_stat(r)
-        a = (expected + true_med) / 2.0
+        a = (cmean + true_med) / 2.0
         rank_html += (
             "<tr>"
             f"<td class='rk'>{i}</td>"
             f"<td class='rn'>{esc(r.name)} <span class='rc'>{esc(r.code)}</span></td>"
             f"<td class='rn'>{len(r.low_metrics)}</td>"
             f"<td><b>{_pct2(a)}</b></td>"
-            f"<td>{_pct2(expected)}</td><td>{_pct2(true_med)}</td>"
-            f"<td>{_pct2(cmean)}</td><td>{_pct2(cmed)}</td>"
+            f"<td>{_pct2(cmean)}</td><td>{_pct2(true_med)}</td>"
+            f"<td>{_pct2(cmed)}</td>"
             f"<td>{_pct2(hmean)}</td><td>{_pct2(hmed)}</td>"
             f"<td class='rh'>{_hist_note(cmean, cmed, hmean, hmed)}</td>"
             "</tr>"
@@ -1389,8 +1387,8 @@ def _write_html(out_dir, rows, counts):
         "<div class='rank-panel' id='rankcalc'><div class='table-wrap'>"
         "<table class='rankcalc'><thead><tr>"
         "<th>名次</th><th>指数</th><th>低估数</th><th>A 综合/季</th>"
-        "<th>期望分/季</th><th>真实中位/季</th>"
-        "<th>C 均值/季</th><th>C 中位/季</th><th>H 均值/季</th><th>H 中位/季</th>"
+        "<th>净期望均值/季</th><th>真实中位/季</th><th>C 中位/季</th>"
+        "<th>H 均值/季</th><th>H 中位/季</th>"
         "<th>历史佐证</th></tr></thead><tbody>" + rank_html + "</tbody></table></div></div>"
     )
 
