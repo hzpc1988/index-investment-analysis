@@ -1930,6 +1930,16 @@ def _write_html(out_dir, rows, counts):
     .rank-panel{display:none;margin-top:10px}
     .rank-panel.on{display:block}
     """
+    css += r"""
+    /* v260: selected table column rebalance
+       第三/第四列各缩 1~2 个汉字，把宽度让给第五列“业绩增长” */
+    table.selected th:nth-child(3),
+    table.selected th:nth-child(4),
+    td.cond{width:310px!important;min-width:310px!important;max-width:310px!important}
+    table.selected th:nth-child(5),
+    td.c6cell{width:225px!important;min-width:225px!important;max-width:225px!important}
+    """
+
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
