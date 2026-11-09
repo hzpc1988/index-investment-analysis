@@ -1652,3 +1652,22 @@ def test_selected_list_sorted_by_a_speed():
     got = [x["指数/ETF/规模"].splitlines()[0] for x in screen._selected_rows(rows)]
     assert got == ["快 000002", "中 000003", "慢 000001"]
 
+
+def test_a_speed_uses_mean_and_true_median_only():
+    """v259：A=(净期望均值折季 + 样本真实中位折季)/2，净期望中位不入 A。"""
+    import screen
+
+    row = screen.Row(
+        area="cn", code="TEST", name="测试",
+        low_metrics=["PE"],
+        c4={"PE": {"best_pair": [1, 2], "quarters": [
+            {"quarter": 1, "ev_mean_net": 0.10, "ev_med_net": 10.0, "true_median_net": 0.20},
+            {"quarter": 2, "ev_mean_net": 0.20, "ev_med_net": 10.0, "true_median_net": 0.30},
+        ]}},
+    )
+    # 净期望均值折季：0.10 与 sqrt(1.20)-1；真实中位折季：0.20 与 sqrt(1.30)-1
+    # 净期望中位故意设成 10.0，若被算入 A，结果会明显偏大
+    expected = (0.10 + ((1.20) ** 0.5 - 1)) / 2
+    true_med = (0.20 + ((1.30) ** 0.5 - 1)) / 2
+    assert screen._a_speed(row) == pytest.approx((expected + true_med) / 2, abs=1e-12)
+
