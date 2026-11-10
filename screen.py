@@ -2270,6 +2270,20 @@ def _write_html(out_dir, rows, counts):
     table.holdtable{min-width:980px}
     """
 
+    css += r"""
+    /* v266: 指数名称不再省略，折行显示 */
+    table.selected td.idxcell .idx-name{
+      white-space:normal!important;
+      overflow:visible!important;
+      text-overflow:clip!important;
+      display:block!important;
+      line-height:1.35!important;
+      overflow-wrap:anywhere!important;
+      word-break:break-word!important;
+      max-width:100%!important;
+    }
+    """
+
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
