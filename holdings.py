@@ -4,7 +4,7 @@
 
 用法：
   python holdings.py 看持仓          # 也可：持仓 / 看持有 / 持有
-  python holdings.py 加 金融科技      # 也可：添加 / 增加 / 赠 / +
+  python holdings.py 加 金融科技      # 也可：添加 / 增加 / 加入 / 增 / +
   python holdings.py 删 金融科技      # 也可：减 / 删除 / 减少 / 剔除 / 剔
   python holdings.py list
   python holdings.py add 930986 --state held --cost 0.566 --shares 4200 --price 0.567
@@ -167,7 +167,7 @@ def cmd_state(args: argparse.Namespace) -> int:
 
 
 VIEW_ALIASES = ("看持仓", "看持有", "持仓", "持有")
-ADD_ALIASES = ("添加", "增加", "加", "赠", "+")
+ADD_ALIASES = ("添加", "增加", "加入", "加", "增", "+")
 REMOVE_ALIASES = ("删除", "减少", "剔除", "删", "剔", "减")
 
 
@@ -175,7 +175,7 @@ def normalize_argv(argv: list[str]) -> list[str]:
     """把简单汉字命令翻译成 argparse 子命令。
 
     看持仓 / 持仓 / 看持有 / 持有 -> list
-    加 / 添加 / 增加 / 赠 / +      -> add
+    加 / 添加 / 增加 / 加入 / 增 / + -> add
     减 / 删 / 删除 / 减少 / 剔除 / 剔 -> remove
     也支持“加金融科技”“删159851”这类无空格写法。
     """
