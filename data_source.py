@@ -758,6 +758,58 @@ class DataSource:
                          {"saved": dt.datetime.now().isoformat(), "data": got})
         return res
 
+    def fetch_index_constituents(
+        self, code: str, *, area: str | None = None, date: str = "latest"
+    ) -> FetchResult:
+        """取指数样本（Lixinger `/cn/index/constituents`）。
+
+        返回样本股票代码列表；失败不抛，调用方按“成分数据不可用”降级。
+        """
+        route = config.route_of(area) if area else config.route_of_code(code)
+        res = FetchResult()
+        cache_kind = "constituents"
+        if self.use_cache:
+            cached = _read_cache(cache_kind, route.area, code, config.CACHE_TTL_DEFAULT)
+            if cached:
+                got = cached.get("data") if isinstance(cached, dict) else cached
+                if isinstance(got, list) and got:
+                    res.data = got
+                    res.ok = True
+                    return res
+        try:
+            obj = self._call(
+                route.constituents_url,
+                lambda t: {"token": t, "stockCodes": [code], "date": date},
+            )
+            self.calls += 1
+        except _NoData:
+            return res.fail("样本接口无此指数")
+        except _AuthFailed as e:
+            return res.fail(f"401 鉴权失败：{e}")
+        except Exception as e:  # noqa: BLE001
+            return res.fail(f"{type(e).__name__}：{e}")
+
+        got = obj.get("data") or []
+        if isinstance(got, dict):
+            got = [got]
+        rows: list[dict[str, Any]] = []
+        for item in got if isinstance(got, list) else []:
+            if not isinstance(item, dict):
+                continue
+            cons = item.get("constituents")
+            if isinstance(cons, list):
+                rows.extend(x for x in cons if isinstance(x, dict))
+            elif item.get("stockCode"):
+                rows.append(item)
+        if not rows:
+            return res.fail("样本为空")
+        res.data = rows
+        res.ok = True
+        if self.use_cache:
+            _write_cache(cache_kind, route.area, code,
+                         {"saved": dt.datetime.now().isoformat(), "date": date, "data": rows})
+        return res
+
     def fetch_tracking_funds(self, code: str, *, area: str | None = None) -> FetchResult:
         """取跟踪基金（§3.14.2）。
 
