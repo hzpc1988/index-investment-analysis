@@ -1521,11 +1521,14 @@ def _write_html(out_dir, rows, counts):
         )
 
     def _sel_tools() -> str:
+        hd = "" if held_codes else " disabled"
+        wd = "" if watch_codes else " disabled"
         return (
             "<div class='sel-tools'><b>筛选</b>"
             "<button type='button' class='sel-filter active' data-kind='all'>全部</button>"
-            "<button type='button' class='sel-filter' data-kind='held'>已持有</button>"
-            "<button type='button' class='sel-filter' data-kind='watch'>已关注</button></div>"
+            f"<button type='button' class='sel-filter' data-kind='held'{hd}>已持有</button>"
+            f"<button type='button' class='sel-filter' data-kind='watch'{wd}>已关注</button>"
+            "</div>"
         )
 
     # 供 JS 使用
@@ -2240,6 +2243,8 @@ def _write_html(out_dir, rows, counts):
     .sel-filter{border:1px solid #304255;background:#15212d;color:#b8c9d8;
       border-radius:999px;padding:3px 10px;font-size:11px;cursor:pointer}
     .sel-filter.active{background:#1f6b4a;border-color:#3b9b6a;color:#fff}
+    .sel-filter:disabled{opacity:.45;cursor:not-allowed}
+    .sel-empty{display:none;padding:18px 12px;color:#9fb2c4;font-size:12px;text-align:center}
     .watch-star{border:0;background:transparent;color:#f0c15a;font-size:15px;cursor:pointer;
       padding:0 2px;vertical-align:middle;line-height:1}
     .watch-badge{display:inline-block;margin-left:5px;padding:1px 6px;border-radius:999px;
@@ -2297,6 +2302,7 @@ def _write_html(out_dir, rows, counts):
         "<th class='condcol'>历史低估区买入统计</th>"
         "<th class='c6col'>业绩增长</th></tr>"
         f"</thead><tbody>{selected_html}</tbody></table></div></div>"
+        + "<div id='sel-empty' class='sel-empty'>当前筛选没有符合条件的指数</div>"
         + hold_section
         + watch_section
         + tail_sections
@@ -2305,10 +2311,15 @@ def _write_html(out_dir, rows, counts):
         "try{const raw=localStorage.getItem('iia_watch_v1');if(raw){for(const c of JSON.parse(raw))watch.add(c)}}catch(e){}"
         "function save(){try{localStorage.setItem('iia_watch_v1',JSON.stringify([...watch]))}catch(e){}}"
         "function paint(){document.querySelectorAll('.watch-star').forEach(b=>{b.textContent=watch.has(b.dataset.code)?'★':'☆'});"
-        "const hc=document.getElementById('hold-watch-count');if(hc)hc.textContent='我的关注 '+watch.size;const a=document.querySelector('.sel-filter.active');if(a)apply(a.dataset.kind);}"
-        "function apply(kind){document.querySelectorAll('tr.sel-row').forEach(tr=>{"
+        "const hc=document.getElementById('hold-watch-count');if(hc)hc.textContent='我的关注 '+watch.size;"
+        "const wb=document.querySelector('.sel-filter[data-kind=watch]');if(wb)wb.disabled=watch.size===0;"
+        "const hb=document.querySelector('.sel-filter[data-kind=held]');if(hb)hb.disabled=held.size===0;"
+        "let a=document.querySelector('.sel-filter.active');if(a&&a.disabled){document.querySelector('.sel-filter[data-kind=all]').classList.add('active');a.classList.remove('active');a=document.querySelector('.sel-filter.active');}"
+        "if(a)apply(a.dataset.kind);}"
+        "function apply(kind){let n=0;document.querySelectorAll('tr.sel-row').forEach(tr=>{"
         "const c=tr.dataset.code;let ok=kind==='all'||(kind==='held'&&held.has(c))||(kind==='watch'&&watch.has(c));"
-        "tr.style.display=ok?'':'none';});}"
+        "tr.style.display=ok?'':'none';if(ok)n++;});"
+        "const e=document.getElementById('sel-empty');if(e)e.style.display=n?'none':'block';}"
         "document.querySelectorAll('.watch-star').forEach(b=>b.addEventListener('click',()=>{"
         "const c=b.dataset.code;if(watch.has(c))watch.delete(c);else watch.add(c);save();paint();}));"
         "document.querySelectorAll('.sel-filter').forEach(b=>b.addEventListener('click',()=>{"
