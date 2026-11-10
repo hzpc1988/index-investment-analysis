@@ -1489,7 +1489,6 @@ def _write_html(out_dir, rows, counts):
                    + "；成分股重叠见下表")
         hold_section = (
             "<div class='section'><h2>我的持仓 <span class='count'>" + str(len(held_items)) + "</span></h2>"
-            "<p class='sub'>状态提示与持仓快照，不构成买卖建议。价格与盈亏来自 holdings.json 的手工快照。</p>"
             + f"<div class='hold-overlap'>{esc(overlap)}</div>"
             "<div class='hold-scroll'><table class='holdtable'><thead><tr>"
             "<th>持仓标的</th><th>跟踪标的</th><th>本次状态</th><th>A 综合/季</th>"
