@@ -3,6 +3,9 @@
 """本机持仓/关注管理（不改排序，只改 holdings.json）。
 
 用法：
+  python holdings.py 看持仓          # 也可：持仓 / 看持有 / 持有
+  python holdings.py 加 金融科技      # 也可：添加 / 增加 / 赠 / +
+  python holdings.py 删 金融科技      # 也可：减 / 删除 / 减少 / 剔除 / 剔
   python holdings.py list
   python holdings.py add 930986 --state held --cost 0.566 --shares 4200 --price 0.567
   python holdings.py add 159851 --state watch       # 也可用 ETF 代码，自动映射到指数
@@ -163,8 +166,44 @@ def cmd_state(args: argparse.Namespace) -> int:
     return 0
 
 
+VIEW_ALIASES = ("看持仓", "看持有", "持仓", "持有")
+ADD_ALIASES = ("添加", "增加", "加", "赠", "+")
+REMOVE_ALIASES = ("删除", "减少", "剔除", "删", "剔", "减")
+
+
+def normalize_argv(argv: list[str]) -> list[str]:
+    """把简单汉字命令翻译成 argparse 子命令。
+
+    看持仓 / 持仓 / 看持有 / 持有 -> list
+    加 / 添加 / 增加 / 赠 / +      -> add
+    减 / 删 / 删除 / 减少 / 剔除 / 剔 -> remove
+    也支持“加金融科技”“删159851”这类无空格写法。
+    """
+    if not argv:
+        return argv
+    head = argv[0]
+    rest = argv[1:]
+    for a in VIEW_ALIASES:
+        if head == a:
+            return ["list"] + rest
+    for a in ADD_ALIASES:
+        if head == a:
+            return ["add"] + rest
+        if head.startswith(a) and len(head) > len(a):
+            return ["add", head[len(a):]] + rest
+    for a in REMOVE_ALIASES:
+        if head == a:
+            return ["remove"] + rest
+        if head.startswith(a) and len(head) > len(a):
+            return ["remove", head[len(a):]] + rest
+    return argv
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="本机持仓/关注管理")
+    if argv is None:
+        argv = sys.argv[1:]
+    ap = argparse.ArgumentParser(
+        description="本机持仓/关注管理；也可直接用汉字：看持仓 / 加 金融科技 / 删 金融科技")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("list", help="列出持仓/关注")
     p.set_defaults(func=cmd_list)
@@ -190,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("target")
     p.add_argument("state", choices=["held", "watch"])
     p.set_defaults(func=cmd_state)
-    args = ap.parse_args(argv)
+    args = ap.parse_args(normalize_argv(argv))
     return int(args.func(args))
 
 
