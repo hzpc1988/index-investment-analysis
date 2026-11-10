@@ -1,3 +1,12 @@
+## v269 · 2026-11-10
+
+- 新增 `holdings.py` 本机持仓/关注管理：
+  - `list` 列出；
+  - `add <指数/ETF> [--state held|watch]` 添加或更新；
+  - `remove <指数/ETF>` 剔除；
+  - `state <指数/ETF> held|watch` 改状态；
+  - 支持 ETF 代码从最近 results.json 映射到指数；
+  - 已有条目 add 默认保留原状态，避免误把已持有降为关注。
 ## v268 · 2026-11-10
 
 - 我的持仓表：
