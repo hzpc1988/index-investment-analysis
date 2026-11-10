@@ -1678,7 +1678,7 @@ def test_holdings_chinese_command_aliases():
 
     for a in ("看持仓", "持仓", "看持有", "持有"):
         assert holdings.normalize_argv([a]) == ["list"], a
-    for a in ("加", "添加", "增加", "赠", "+"):
+    for a in ("加", "添加", "增加", "加入", "增", "+"):
         assert holdings.normalize_argv([a, "金融科技"]) == ["add", "金融科技"], a
     for a in ("减", "删除", "删", "减少", "剔除", "剔"):
         assert holdings.normalize_argv([a, "金融科技"]) == ["remove", "金融科技"], a
