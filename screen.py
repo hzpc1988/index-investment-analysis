@@ -657,6 +657,22 @@ def _hist_note(cmean: float, cmed: float, hmean: float, hmed: float) -> str:
     return "一致"
 
 
+def _load_holdings() -> dict[str, dict]:
+    """本地持仓配置：仓库根目录 holdings.json。文件不入库。"""
+    f = pathlib.Path(__file__).resolve().parent / "holdings.json"
+    try:
+        data = json.loads(f.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    if isinstance(data, dict):
+        data = data.get("holdings") or []
+    out: dict[str, dict] = {}
+    for x in data if isinstance(data, list) else []:
+        if isinstance(x, dict) and x.get("code"):
+            out[str(x["code"])] = x
+    return out
+
+
 def _fetch_start(info: index_universe.IndexInfo) -> dt.date:
     """从指数上市日开始取数，避免为“上市前”白建 10 年分片。
 
@@ -1132,6 +1148,7 @@ def _index_etf_lines(x: dict[str, Any]) -> tuple[str, str, str, str, str]:
 
 def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
     out = []
+    holdings = _load_holdings()
     for r in sorted(rows, key=lambda x: (-(x.a_speed or _a_speed(x)), x.name or x.code)):
         etf = r.etf or {}
         # 报告时再补一次最新交易日总市值（--resume 的旧结果也能更新；只改显示，
@@ -1148,6 +1165,7 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
         out.append({
             "区域": r.area,
             "指数/ETF/规模": f"{r.name} {r.code}\n{etf_code} {etf_name}\n{_fmt_size(etf.get('size'))}",
+            "持有": (holdings.get(r.code, {}) or {}).get("etf", "已持有") if r.code in holdings else "",
             "当下估值/分位": _valuation_text(r),
             "历史当下估值买入统计": _condition_details(r.c4, r.c4_metrics),
             "历史低估区买入统计": _condition_details(r.c5, ["PE", "PB", "PS"]),
@@ -1181,7 +1199,7 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
     for r in selected:
         r.a_speed = _a_speed(r)
     _csv("selected.csv", _selected_rows(selected),
-         ["区域", "指数/ETF/规模", "当下估值/分位",
+         ["区域", "指数/ETF/规模", "持有", "当下估值/分位",
           "历史当下估值买入统计", "历史低估区买入统计", "业绩增长"])
     _csv("rejected.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
                            "否决原因": r.fail_reason, "说明": r.note} for r in rejected],
@@ -1262,6 +1280,49 @@ def _write_html(out_dir, rows, counts):
                       key=lambda x: (-(x.a_speed or _a_speed(x)), x.name or x.code))
     for r in sel_rows:
         r.a_speed = _a_speed(r)
+    holdings = _load_holdings()
+    held_rows = [r for r in rows if r.code in holdings]
+    held_selected = [r for r in held_rows if r.status == "selected"]
+    hold_strip = ""
+    hold_section = ""
+    if holdings:
+        hold_strip = (
+            "<div class='hold-strip'>"
+            f"<b>我的持仓 {len(holdings)}</b>"
+            f"<span>仍在入选 {len(held_selected)}</span>"
+            f"<span>本次掉出 {len(holdings) - len(held_selected)}</span>"
+            "</div>"
+        )
+        hrows = []
+        for code, h in holdings.items():
+            r = next((x for x in rows if x.code == code), None)
+            etf = h.get("etf") or "已持有"
+            if r is None:
+                hrows.append(
+                    "<tr><td class='hname'>" + esc(str(h.get("name", code))) +
+                    f"<span class='hold-badge'>已持有</span></td>"
+                    f"<td>{esc(etf)}</td><td>不在本次清单</td><td>—</td><td>—</td>"
+                    "<td>未扫描</td></tr>")
+                continue
+            selected = r.status == "selected"
+            a = _a_speed(r) if selected else None
+            low = "/".join(r.low_metrics) or "—"
+            state = "仍在入选" if selected else "本次未入选"
+            reason = "—" if selected else (r.fail_reason or r.note or "—")
+            hrows.append(
+                "<tr><td class='hname'>" + esc(r.name) +
+                "<span class='hold-badge'>已持有</span></td>"
+                f"<td>{esc(etf)}</td><td>{state}</td>"
+                f"<td>{_pct2(a) if a is not None else '—'}</td>"
+                f"<td>{esc(low)}</td><td class='hreason'>{esc(reason)}</td></tr>")
+        hold_section = (
+            "<div class='section'><h2>我的持仓 <span class='count'>" + str(len(holdings)) + "</span></h2>"
+            "<p class='sub'>只做状态提示：仍在入选 / 本次未入选；不构成买卖建议。</p>"
+            "<div class='table-wrap'><table class='holdtable'><thead><tr>"
+            "<th>持仓标的</th><th>跟踪标的</th><th>本次状态</th><th>A 综合/季</th>"
+            "<th>低估值指标</th><th>原因 / 说明</th></tr></thead><tbody>"
+            + "".join(hrows) + "</tbody></table></div></div>"
+        )
     sel = _selected_rows(sel_rows)
     rej = [{"名称/代码": f"{r.name} {r.code}", "否决原因": r.fail_reason, "说明": r.note}
            for r in rows if r.status == "rejected"]
@@ -1322,9 +1383,10 @@ def _write_html(out_dir, rows, counts):
     selected_html = ""
     for x, r in zip(sel, sel_rows):
         name, code, ecode, ename, size_txt = _index_etf_lines(x)
+        held_mark = ("<span class='hold-badge'>已持有</span>" if r.code in holdings else "")
         first_html = (
             f"<td class='idxcell' rowspan='3'>"
-            f"<div class='idx-name'>{esc(name)}</div>"
+            f"<div class='idx-name'>{esc(name)}{held_mark}</div>"
             f"<div class='idx-code'>{esc(code)}</div>"
             f"<div class='idx-etfcode'>{esc(ecode)}</div>"
             f"<div class='idx-etfname'>{esc(ename)}</div>"
@@ -1940,6 +2002,22 @@ def _write_html(out_dir, rows, counts):
     td.c6cell{width:225px!important;min-width:225px!important;max-width:225px!important}
     """
 
+    css += r"""
+    .hold-strip{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:10px 0 2px;
+      padding:10px 14px;border:1px solid #c9ddcf;border-radius:10px;background:#f1f8f2;
+      color:#315b42;font-size:12.5px}
+    .hold-strip b{font-size:13px;color:#1e4a31}
+    .hold-strip span{color:#5d7865}
+    .hold-badge{display:inline-block;margin-left:5px;padding:1px 6px;border-radius:999px;
+      background:#e5f2e7;color:#1f6b4a;border:1px solid #b9d8c2;font-size:10px;
+      font-weight:700;vertical-align:middle;white-space:nowrap}
+    table.holdtable{width:100%;border-collapse:collapse;font-size:12px}
+    table.holdtable th,table.holdtable td{padding:8px 9px;border-bottom:1px solid var(--line);text-align:left}
+    table.holdtable th{background:var(--panel2);color:var(--muted);font-size:10.5px}
+    table.holdtable td.hname{font-weight:700;color:#dff4ff;white-space:nowrap}
+    table.holdtable td.hreason{font-size:10.5px;color:#a9bfd4;white-space:normal}
+    """
+
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -1956,7 +2034,8 @@ def _write_html(out_dir, rows, counts):
         f"<div class='kpi warn'><b>否决</b><strong>{counts['rejected']}</strong></div>"
         f"<div class='kpi'><b>未判定 / 规模未核实</b><strong>{counts['unjudged']} / {counts['size_unknown']}</strong></div>"
         "</div>"
-        f"<div class='section'><h2><button type='button' class='list-toggle' onclick='toggleRank(this)'>入选清单 <span class='count'>{counts['selected']}</span></button></h2>"
+        + hold_strip
+        + f"<div class='section'><h2><button type='button' class='list-toggle' onclick='toggleRank(this)'>入选清单 <span class='count'>{counts['selected']}</span></button></h2>"
         "<p class='sub'>第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。ETF规模=份额×收盘价。</p>"
         + rank_panel
         + "<div class='table-wrap'><table class='selected'><thead>"
@@ -1965,6 +2044,7 @@ def _write_html(out_dir, rows, counts):
         "<th class='condcol'>历史低估区买入统计</th>"
         "<th class='c6col'>业绩增长</th></tr>"
         f"</thead><tbody>{selected_html}</tbody></table></div></div>"
+        + hold_section
         + tail_sections
         + "<script>function toggleRank(b){var p=document.getElementById('rankcalc');p.classList.toggle('on');b.classList.toggle('open');}</script></div></body></html>"
     )
