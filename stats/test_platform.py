@@ -1671,3 +1671,17 @@ def test_a_speed_uses_mean_and_true_median_only():
     true_med = (0.20 + ((1.30) ** 0.5 - 1)) / 2
     assert screen._a_speed(row) == pytest.approx((expected + true_med) / 2, abs=1e-12)
 
+
+def test_holdings_chinese_command_aliases():
+    """v270：简单汉字命令映射。"""
+    import holdings
+
+    for a in ("看持仓", "持仓", "看持有", "持有"):
+        assert holdings.normalize_argv([a]) == ["list"], a
+    for a in ("加", "添加", "增加", "赠", "+"):
+        assert holdings.normalize_argv([a, "金融科技"]) == ["add", "金融科技"], a
+    for a in ("减", "删除", "删", "减少", "剔除", "剔"):
+        assert holdings.normalize_argv([a, "金融科技"]) == ["remove", "金融科技"], a
+    assert holdings.normalize_argv(["加金融科技"]) == ["add", "金融科技"]
+    assert holdings.normalize_argv(["删159851"]) == ["remove", "159851"]
+
