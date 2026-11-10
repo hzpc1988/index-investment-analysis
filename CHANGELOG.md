@@ -1,3 +1,10 @@
+## v265 · 2026-11-10
+
+- 接入 Lixinger `/cn/index/constituents`：
+  - 新增 `AreaRoute.constituents_url` 与 `DataSource.fetch_index_constituents`；
+  - 缓存 `constituents`；
+  - 持仓区输出成分股重叠：共同样本数、占 A、占 B；
+  - 接口失败时显示降级原因，不猜数据。
 ## v264 · 2026-11-10
 
 - 持仓摘要的关注数改为可随页面星标实时更新。
