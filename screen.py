@@ -673,6 +673,37 @@ def _load_holdings() -> dict[str, dict]:
     return out
 
 
+def _load_previous_snapshot(out_dir: pathlib.Path) -> tuple[str, list[Row]]:
+    """读取当前输出目录之前最近一次 results.json；没有则返回 ("", [])。"""
+    parent = out_dir.parent
+    if not parent.is_dir():
+        return "", []
+    import re as _re
+    dirs = sorted((d for d in parent.iterdir()
+                   if d.is_dir() and _re.fullmatch(r"\d{8}", d.name)),
+                  key=lambda d: d.name, reverse=True)
+    for d in dirs:
+        if d.name >= out_dir.name:
+            continue
+        f = d / "results.json"
+        if not f.is_file():
+            continue
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        fields = Row.__dataclass_fields__
+        rows = [Row(**{k: v for k, v in x.items() if k in fields})
+                for x in data.get("rows") or [] if isinstance(x, dict)]
+        if rows:
+            return str(data.get("counts", {}).get("data_cutoff") or d.name), rows
+    return "", []
+
+
+def _fmt_money(x: float | None) -> str:
+    return "—" if x is None else f"{x:,.2f}"
+
+
 def _fetch_start(info: index_universe.IndexInfo) -> dt.date:
     """从指数上市日开始取数，避免为“上市前”白建 10 年分片。
 
@@ -1281,48 +1312,185 @@ def _write_html(out_dir, rows, counts):
     for r in sel_rows:
         r.a_speed = _a_speed(r)
     holdings = _load_holdings()
-    held_rows = [r for r in rows if r.code in holdings]
-    held_selected = [r for r in held_rows if r.status == "selected"]
-    hold_strip = ""
-    hold_section = ""
-    if holdings:
-        hold_strip = (
-            "<div class='hold-strip'>"
-            f"<b>我的持仓 {len(holdings)}</b>"
-            f"<span>仍在入选 {len(held_selected)}</span>"
-            f"<span>本次未入选 {len(holdings) - len(held_selected)}</span>"
-            "</div>"
-        )
-        hrows = []
-        for code, h in holdings.items():
-            r = next((x for x in rows if x.code == code), None)
-            etf = h.get("etf") or "已持有"
-            if r is None:
-                hrows.append(
-                    "<tr><td class='hname'>" + esc(str(h.get("name", code))) +
-                    f"<span class='hold-badge'>已持有</span></td>"
-                    f"<td>{esc(etf)}</td><td>不在本次清单</td><td>—</td><td>—</td>"
-                    "<td>未扫描</td></tr>")
+    held_items = [(c, h) for c, h in holdings.items()
+                  if str(h.get("state") or "held") == "held"]
+    watch_items = [(c, h) for c, h in holdings.items()
+                   if str(h.get("state") or "held") == "watch"]
+    held_codes = {c for c, _ in held_items}
+    watch_codes = {c for c, _ in watch_items}
+
+    prev_date, prev_rows = _load_previous_snapshot(out_dir)
+    prev_sel = [r for r in prev_rows if r.status == "selected"]
+    prev_by = {r.code: r for r in prev_rows}
+    curr_codes = {r.code for r in sel_rows}
+    prev_codes = {r.code for r in prev_sel}
+    new_codes = (curr_codes - prev_codes) if prev_date else set()
+    drop_codes = (prev_codes - curr_codes) if prev_date else set()
+    curr_rank = {r.code: i for i, r in enumerate(sel_rows, 1)}
+    prev_rank = {r.code: i for i, r in enumerate(
+        sorted(prev_sel, key=lambda x: -(x.a_speed or _a_speed(x))), 1)}
+
+    def _change_flags(r: Row) -> list[str]:
+        flags: list[str] = []
+        if not prev_date:
+            return flags
+        p = prev_by.get(r.code)
+        if r.code in new_codes:
+            flags.append("本期新进")
+        if p is None:
+            return flags
+        if r.code in prev_rank and r.code in curr_rank and prev_rank[r.code] != curr_rank[r.code]:
+            flags.append(f"A 排名 {prev_rank[r.code]}→{curr_rank[r.code]}")
+        old_low = "/".join(p.low_metrics) or "—"
+        new_low = "/".join(r.low_metrics) or "—"
+        if old_low != new_low:
+            flags.append(f"低估指标 {old_low}→{new_low}")
+        for m in ("PE", "PB", "PS"):
+            a, b = (p.current_pcts or {}).get(m), (r.current_pcts or {}).get(m)
+            if a is None or b is None:
                 continue
-            selected = r.status == "selected"
-            a = _a_speed(r) if selected else None
-            low = "/".join(r.low_metrics) or "—"
-            state = "仍在入选" if selected else "本次未入选"
-            reason = "—" if selected else (r.fail_reason or r.note or "—")
-            hrows.append(
-                "<tr><td class='hname'>" + esc(r.name) +
-                "<span class='hold-badge'>已持有</span></td>"
-                f"<td>{esc(etf)}</td><td>{state}</td>"
-                f"<td>{_pct2(a) if a is not None else '—'}</td>"
-                f"<td>{esc(low)}</td><td class='hreason'>{esc(reason)}</td></tr>")
-        hold_section = (
-            "<div class='section'><h2>我的持仓 <span class='count'>" + str(len(holdings)) + "</span></h2>"
-            "<p class='sub'>只做状态提示：仍在入选 / 本次未入选；不构成买卖建议。</p>"
-            "<div class='table-wrap'><table class='holdtable'><thead><tr>"
-            "<th>持仓标的</th><th>跟踪标的</th><th>本次状态</th><th>A 综合/季</th>"
-            "<th>低估值指标</th><th>原因 / 说明</th></tr></thead><tbody>"
-            + "".join(hrows) + "</tbody></table></div></div>"
+            if abs(float(b) - float(a)) * 100 >= 0.1:
+                flags.append(f"{m}分位 {a*100:.1f}%→{b*100:.1f}%")
+        return flags
+
+    change_rows: list[str] = []
+    for r in sel_rows:
+        flags = _change_flags(r)
+        if not flags:
+            continue
+        kind = "本期新进" if r.code in new_codes else "调整"
+        change_rows.append(
+            "<tr><td class='hname'>" + esc(r.name) + "</td><td>" + esc(r.code) +
+            "</td><td>" + kind + "</td><td>" + esc("；".join(flags)) + "</td></tr>")
+    for code in sorted(drop_codes):
+        r = prev_by.get(code)
+        if r is None:
+            continue
+        change_rows.append(
+            "<tr><td class='hname'>" + esc(r.name) + "</td><td>" + esc(code) +
+            "</td><td>本期掉出</td><td>上期入选，本期未入选</td></tr>")
+
+    change_section = ""
+    if prev_date:
+        change_section = (
+            "<div class='section'><h2>本期变化 <span class='count'>" +
+            str(len(change_rows)) + "</span></h2>"
+            f"<p class='sub'>对比上期：{esc(prev_date)}；新进 {len(new_codes)}，掉出 {len(drop_codes)}。</p>"
+            "<div class='hold-scroll'><table class='holdtable'><thead><tr>"
+            "<th>指数</th><th>代码</th><th>类型</th><th>变化</th></tr></thead><tbody>"
+            + ("".join(change_rows) if change_rows else
+               "<tr><td colspan='4' class='hreason'>本期无变化</td></tr>")
+            + "</tbody></table></div></div>"
         )
+
+    hold_strip = ""
+    if held_items or watch_items:
+        parts = [f"<b>我的持仓 {len(held_items)}</b>",
+                 f"<span>我的关注 {len(watch_items)}</span>",
+                 f"<span>持仓仍在入选 {sum(1 for c, _ in held_items if c in curr_codes)}</span>"]
+        if prev_date:
+            parts.append(f"<span>清单新进 {len(new_codes)}</span>")
+            parts.append(f"<span>清单掉出 {len(drop_codes)}</span>")
+        hold_strip = "<div class='hold-strip'>" + "".join(parts) + "</div>"
+
+    def _status_and_change(code: str) -> tuple[str, str, float | None]:
+        r = next((x for x in rows if x.code == code), None)
+        if r is None:
+            return "不在本次清单", "未扫描", None
+        if r.status != "selected":
+            return "本次未入选", (r.fail_reason or r.note or "未通过"), None
+        a = _a_speed(r)
+        if not prev_date:
+            return "仍在入选", "—", a
+        if code in new_codes:
+            return "仍在入选", "本期新进", a
+        p = prev_by.get(code)
+        if p is not None and code in prev_rank:
+            d = prev_rank[code] - curr_rank.get(code, 0)
+            return "仍在入选", (f"A 排名 {prev_rank[code]}→{curr_rank.get(code, 0)}"
+                               if d else "排名不变"), a
+        return "仍在入选", "—", a
+
+    hrows: list[str] = []
+    total_mv = 0.0
+    for code, h in held_items:
+        r = next((x for x in rows if x.code == code), None)
+        state, change, a = _status_and_change(code)
+        mv = h.get("market_value")
+        if mv is not None:
+            total_mv += float(mv)
+        cost = h.get("cost")
+        price = h.get("price")
+        cp = "—" if cost is None and price is None else f"{cost if cost is not None else '—'} → {price if price is not None else '—'}"
+        pnl = h.get("pnl")
+        pnl_pct = h.get("pnl_pct")
+        pnl_txt = "—" if pnl is None else f"{float(pnl):+,.2f}"
+        if pnl_pct is not None:
+            pnl_txt += f" ({float(pnl_pct):+.3f}%)"
+        low = "/".join(r.low_metrics) if r is not None else "—"
+        note = "；".join(x for x in (str(h.get("note") or ""), str(h.get("review") or "")) if x) or "—"
+        hrows.append(
+            "<tr data-code='" + esc(code) + "'><td class='hname'>" + esc(str(h.get("name") or (r.name if r else code))) +
+            "<span class='hold-badge'>已持有</span></td>"
+            f"<td>{esc(str(h.get('etf') or '—'))}</td><td>{esc(state)}</td>"
+            f"<td>{_pct2(a) if a is not None else '—'}</td>"
+            f"<td>{esc(cp)}</td><td>{_fmt_money(mv)}</td><td>{esc(pnl_txt)}</td>"
+            f"<td>{esc(low)}</td><td class='hreason'>{esc(change + '；' + note if note != '—' else change)}</td></tr>")
+
+    hold_section = ""
+    if held_items:
+        dup = len(held_items) - len({c for c, _ in held_items})
+        overlap = ("指数层面：" + (f"发现 {dup} 个重复" if dup else f"{len(held_items)} 个不同指数，无重复")
+                   + "；未做成分股重叠（缺成分数据）"
+                   + f"；持仓合计市值 {_fmt_money(total_mv)}")
+        hold_section = (
+            "<div class='section'><h2>我的持仓 <span class='count'>" + str(len(held_items)) + "</span></h2>"
+            "<p class='sub'>状态提示与持仓快照，不构成买卖建议。价格与盈亏来自 holdings.json 的手工快照。</p>"
+            + f"<div class='hold-overlap'>{esc(overlap)}</div>"
+            "<div class='hold-scroll'><table class='holdtable'><thead><tr>"
+            "<th>持仓标的</th><th>跟踪标的</th><th>本次状态</th><th>A 综合/季</th>"
+            "<th>成本 → 现价</th><th>市值</th><th>盈亏</th><th>低估值指标</th><th>变化 / 说明</th>"
+            "</tr></thead><tbody>" + "".join(hrows) + "</tbody></table></div></div>"
+        )
+
+    watch_section = ""
+    if watch_items:
+        wrows = []
+        for code, h in watch_items:
+            r = next((x for x in rows if x.code == code), None)
+            selected = bool(r and r.status == "selected")
+            wrows.append(
+                "<tr data-code='" + esc(code) + "'><td class='hname'>" +
+                esc(str(h.get("name") or (r.name if r else code))) +
+                "<span class='watch-badge'>已关注</span></td>"
+                f"<td>{esc(str(h.get('etf') or '—'))}</td>"
+                f"<td>{'本次入选' if selected else '本次未入选'}</td>"
+                f"<td>{_pct2(_a_speed(r)) if selected and r else '—'}</td>"
+                "<td><button type='button' class='watch-remove' data-code='" +
+                esc(code) + "'>移除</button></td></tr>")
+        watch_section = (
+            "<div class='section'><h2>我的关注 <span class='count'>" + str(len(watch_items)) + "</span></h2>"
+            "<p class='sub'>仅观察，不代表持仓。点入选清单星标可临时加入本页关注。</p>"
+            "<div class='hold-scroll'><table class='holdtable'><thead><tr>"
+            "<th>关注标的</th><th>跟踪标的</th><th>本次状态</th><th>A 综合/季</th><th>操作</th>"
+            "</tr></thead><tbody>" + "".join(wrows) + "</tbody></table></div></div>"
+        )
+
+    def _sel_tools() -> str:
+        nw = len(watch_codes)
+        return (
+            "<div class='sel-tools'><b>筛选</b>"
+            "<button type='button' class='sel-filter active' data-kind='all'>全部</button>"
+            "<button type='button' class='sel-filter' data-kind='held'>已持有</button>"
+            "<button type='button' class='sel-filter' data-kind='watch'>已关注</button>"
+            f"<span class='watch-counter' id='watch-count'>关注 {nw}</span>"
+            "<span class='sub'>星标只保存在本浏览器；持久化请编辑 holdings.json</span></div>"
+        )
+
+    # 供 JS 使用
+    watch_json = json.dumps(sorted(watch_codes), ensure_ascii=False)
+    held_json = json.dumps(sorted(held_codes), ensure_ascii=False)
+
     sel = _selected_rows(sel_rows)
     rej = [{"名称/代码": f"{r.name} {r.code}", "否决原因": r.fail_reason, "说明": r.note}
            for r in rows if r.status == "rejected"]
@@ -1383,10 +1551,14 @@ def _write_html(out_dir, rows, counts):
     selected_html = ""
     for x, r in zip(sel, sel_rows):
         name, code, ecode, ename, size_txt = _index_etf_lines(x)
-        held_mark = ("<span class='hold-badge'>已持有</span>" if r.code in holdings else "")
+        held_mark = ("<span class='hold-badge'>已持有</span>" if r.code in held_codes else "")
+        watch_mark = ("<span class='watch-badge'>已关注</span>" if r.code in watch_codes else "")
+        watch_star = (
+            f"<button type='button' class='watch-star' data-code='{esc(r.code)}' "
+            f"title='加入/移除本页关注'>☆</button>")
         first_html = (
             f"<td class='idxcell' rowspan='3'>"
-            f"<div class='idx-name'>{esc(name)}{held_mark}</div>"
+            f"<div class='idx-name'>{esc(name)}{held_mark}{watch_mark}{watch_star}</div>"
             f"<div class='idx-code'>{esc(code)}</div>"
             f"<div class='idx-etfcode'>{esc(ecode)}</div>"
             f"<div class='idx-etfname'>{esc(ename)}</div>"
@@ -1420,10 +1592,11 @@ def _write_html(out_dir, rows, counts):
                      f"<td class='cond'>{cond3}</td>"
                      f"<td class='cond'>{cond4}</td>"
                      f"{c6_cell}")
+            row_attr = f" class='sel-row' data-code='{esc(r.code)}'"
             if k == 0:
-                selected_html += "<tr>" + first_html + cells + "</tr>"
+                selected_html += "<tr" + row_attr + ">" + first_html + cells + "</tr>"
             else:
-                selected_html += "<tr>" + cells + "</tr>"
+                selected_html += "<tr" + row_attr + ">" + cells + "</tr>"
 
     if not sel_rows:
         selected_html = "<tr><td colspan='5' class='empty'>（本次无入选）</td></tr>"
@@ -2018,6 +2191,28 @@ def _write_html(out_dir, rows, counts):
     table.holdtable td.hreason{font-size:10.5px;color:#a9bfd4;white-space:normal}
     """
 
+    css += r"""
+    .sel-tools{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin:8px 0 6px;
+      color:#9fb2c4;font-size:11px}
+    .sel-tools b{font-size:10px;letter-spacing:.08em;color:#7f95a8}
+    .sel-filter{border:1px solid #304255;background:#15212d;color:#b8c9d8;
+      border-radius:999px;padding:3px 10px;font-size:11px;cursor:pointer}
+    .sel-filter.active{background:#1f6b4a;border-color:#3b9b6a;color:#fff}
+    .watch-counter{margin-left:auto;color:#7f95a8}
+    .watch-star{border:0;background:transparent;color:#f0c15a;font-size:15px;cursor:pointer;
+      padding:0 2px;vertical-align:middle;line-height:1}
+    .watch-badge{display:inline-block;margin-left:5px;padding:1px 6px;border-radius:999px;
+      background:#fff4d7;color:#8a611c;border:1px solid #e5c98b;font-size:10px;
+      font-weight:700;vertical-align:middle;white-space:nowrap}
+    .hold-scroll{overflow-x:auto!important;max-height:none;border:1px solid var(--line);
+      border-radius:10px}
+    .hold-overlap{font-size:11.5px;color:#8fa3ba;margin:2px 0 10px;padding:8px 11px;
+      border-left:2px solid #b98a3c;background:rgba(185,138,60,.07)}
+    .watch-remove{border:1px solid #4a5a68;background:#17242f;color:#9fb2c4;
+      border-radius:6px;padding:2px 7px;font-size:10px;cursor:pointer}
+    table.holdtable{min-width:980px}
+    """
+
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -2038,15 +2233,33 @@ def _write_html(out_dir, rows, counts):
         + f"<div class='section'><h2><button type='button' class='list-toggle' onclick='toggleRank(this)'>入选清单 <span class='count'>{counts['selected']}</span></button></h2>"
         "<p class='sub'>第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。ETF规模=份额×收盘价。</p>"
         + rank_panel
+        + _sel_tools()
         + "<div class='table-wrap'><table class='selected'><thead>"
         "<tr><th>指数/ETF/规模</th><th>当下估值/分位</th>"
         "<th class='condcol'>历史当下估值买入统计</th>"
         "<th class='condcol'>历史低估区买入统计</th>"
         "<th class='c6col'>业绩增长</th></tr>"
         f"</thead><tbody>{selected_html}</tbody></table></div></div>"
+        + change_section
         + hold_section
+        + watch_section
         + tail_sections
-        + "<script>function toggleRank(b){var p=document.getElementById('rankcalc');p.classList.toggle('on');b.classList.toggle('open');}</script></div></body></html>"
+        + "<script>function toggleRank(b){var p=document.getElementById('rankcalc');p.classList.toggle('on');b.classList.toggle('open');}</script>"
+        f"<script>(function(){{const held=new Set({held_json});let watch=new Set({watch_json});"
+        "try{const raw=localStorage.getItem('iia_watch_v1');if(raw){for(const c of JSON.parse(raw))watch.add(c)}}catch(e){}"
+        "const counter=document.getElementById('watch-count');"
+        "function save(){try{localStorage.setItem('iia_watch_v1',JSON.stringify([...watch]))}catch(e){}}"
+        "function paint(){document.querySelectorAll('.watch-star').forEach(b=>{b.textContent=watch.has(b.dataset.code)?'★':'☆'});"
+        "if(counter)counter.textContent='关注 '+watch.size;const a=document.querySelector('.sel-filter.active');if(a)apply(a.dataset.kind);}"
+        "function apply(kind){document.querySelectorAll('tr.sel-row').forEach(tr=>{"
+        "const c=tr.dataset.code;let ok=kind==='all'||(kind==='held'&&held.has(c))||(kind==='watch'&&watch.has(c));"
+        "tr.style.display=ok?'':'none';});}"
+        "document.querySelectorAll('.watch-star').forEach(b=>b.addEventListener('click',()=>{"
+        "const c=b.dataset.code;if(watch.has(c))watch.delete(c);else watch.add(c);save();paint();}));"
+        "document.querySelectorAll('.sel-filter').forEach(b=>b.addEventListener('click',()=>{"
+        "document.querySelectorAll('.sel-filter').forEach(x=>x.classList.remove('active'));b.classList.add('active');apply(b.dataset.kind);}));"
+        "document.querySelectorAll('.watch-remove').forEach(b=>b.addEventListener('click',()=>{watch.delete(b.dataset.code);save();"
+        "b.closest('tr').style.display='none';paint();}));paint();})();</script></div></body></html>"
     )
     (out_dir / "report.html").write_text(h, encoding="utf-8")
     try:
