@@ -186,6 +186,10 @@ class AreaRoute:
     def tracking_fund_url(self) -> str:
         return f"{BASE_URL}/api/{self.prefix}/index/tracking-fund"
 
+    @property
+    def constituents_url(self) -> str:
+        return f"{BASE_URL}/api/{self.prefix}/index/constituents"
+
     def fs_url_for(self, fs_table_type: str | None = None) -> str:
         """按**指数自己的**报表类型拼财务接口地址（v38 修正）。
 
