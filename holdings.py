@@ -4,6 +4,8 @@
 
 用法：
   python holdings.py 看持仓          # 也可：持仓 / 看持有 / 持有
+  python holdings.py 关注 金融科技    # 持久化关注
+  python holdings.py 取消关注 金融科技
   python holdings.py 加 金融科技      # 也可：添加 / 增加 / 加入 / 增 / +
   python holdings.py 删 金融科技      # 也可：减 / 删除 / 减少 / 剔除 / 剔
   python holdings.py list
@@ -152,6 +154,19 @@ def cmd_remove(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_unwatch(args: argparse.Namespace) -> int:
+    items = load()
+    rows = latest_results()[1]
+    code = find_index(items, args.target, rows)
+    cur = next((x for x in items if str(x.get("code")) == code), None)
+    if cur is None or str(cur.get("state") or "held") != "watch":
+        print(f"{code} 不是关注状态，未改动")
+        return 0
+    save([x for x in items if str(x.get("code")) != code])
+    print(f"已取消关注：{code}")
+    return 0
+
+
 def cmd_state(args: argparse.Namespace) -> int:
     items = load()
     rows = latest_results()[1]
@@ -196,6 +211,10 @@ def normalize_argv(argv: list[str]) -> list[str]:
             return ["remove"] + rest
         if head.startswith(a) and len(head) > len(a):
             return ["remove", head[len(a):]] + rest
+    if head == "关注":
+        return ["add"] + rest + ["--state", "watch"]
+    if head == "取消关注":
+        return ["unwatch"] + rest
     return argv
 
 
@@ -225,6 +244,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("remove", help="剔除持仓/关注")
     p.add_argument("target")
     p.set_defaults(func=cmd_remove)
+    p = sub.add_parser("unwatch", help="取消关注（只删 watch，不删 held）")
+    p.add_argument("target")
+    p.set_defaults(func=cmd_unwatch)
     p = sub.add_parser("state", help="改状态 held/watch")
     p.add_argument("target")
     p.add_argument("state", choices=["held", "watch"])
