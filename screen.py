@@ -1529,7 +1529,7 @@ def _write_html(out_dir, rows, counts):
             "<button type='button' class='sel-filter' data-kind='held'>已持有</button>"
             "<button type='button' class='sel-filter' data-kind='watch'>已关注</button>"
             f"<span class='watch-counter' id='watch-count'>关注 {nw}</span>"
-            "<span class='sub'>星标只保存在本浏览器；持久化请编辑 holdings.json</span></div>"
+            "<span class='sub'>星标只在本页临时生效；持久化用 python holdings.py 关注 金融科技</span></div>"
         )
 
     # 供 JS 使用
