@@ -2311,7 +2311,6 @@ def _write_html(out_dir, rows, counts):
         "<th class='condcol'>历史低估区买入统计</th>"
         "<th class='c6col'>业绩增长</th></tr>"
         f"</thead><tbody>{selected_html}</tbody></table></div></div>"
-        + change_section
         + hold_section
         + watch_section
         + tail_sections
