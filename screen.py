@@ -1435,14 +1435,6 @@ def _write_html(out_dir, rows, counts):
             total_mv += float(mv)
         if h.get("pnl") is not None:
             total_pnl += float(h["pnl"])
-        cost = h.get("cost")
-        price = h.get("price")
-        cp = "—" if cost is None and price is None else f"{cost if cost is not None else '—'} → {price if price is not None else '—'}"
-        pnl = h.get("pnl")
-        pnl_pct = h.get("pnl_pct")
-        pnl_txt = "—" if pnl is None else f"{float(pnl):+,.2f}"
-        if pnl_pct is not None:
-            pnl_txt += f" ({float(pnl_pct):+.3f}%)"
         low = "/".join(r.low_metrics) if r is not None else "—"
         note = "；".join(x for x in (str(h.get("note") or ""), str(h.get("review") or "")) if x) or "—"
         hrows.append(
@@ -1450,7 +1442,6 @@ def _write_html(out_dir, rows, counts):
             "<span class='hold-badge'>已持有</span></td>"
             f"<td>{esc(str(h.get('etf') or '—'))}</td><td>{esc(state)}</td>"
             f"<td>{_pct2(a) if a is not None else '—'}</td>"
-            f"<td>{esc(cp)}</td><td>{_fmt_money(mv)}</td><td>{esc(pnl_txt)}</td>"
             f"<td>{esc(low)}</td><td class='hreason'>{esc(change + '；' + note if note != '—' else change)}</td></tr>")
 
     overlap_html = ""
@@ -1495,15 +1486,14 @@ def _write_html(out_dir, rows, counts):
     if held_items:
         dup = len(held_items) - len({c for c, _ in held_items})
         overlap = ("指数层面：" + (f"发现 {dup} 个重复" if dup else f"{len(held_items)} 个不同指数，无重复")
-                   + "；成分股重叠见下表"
-                   + f"；持仓合计市值 {_fmt_money(total_mv)}；合计盈亏 {total_pnl:+,.2f}")
+                   + "；成分股重叠见下表")
         hold_section = (
             "<div class='section'><h2>我的持仓 <span class='count'>" + str(len(held_items)) + "</span></h2>"
             "<p class='sub'>状态提示与持仓快照，不构成买卖建议。价格与盈亏来自 holdings.json 的手工快照。</p>"
             + f"<div class='hold-overlap'>{esc(overlap)}</div>"
             "<div class='hold-scroll'><table class='holdtable'><thead><tr>"
             "<th>持仓标的</th><th>跟踪标的</th><th>本次状态</th><th>A 综合/季</th>"
-            "<th>成本 → 现价</th><th>市值</th><th>盈亏</th><th>低估值指标</th><th>变化 / 说明</th>"
+            "<th>低估值指标</th><th>变化 / 说明</th>"
             "</tr></thead><tbody>" + "".join(hrows) + "</tbody></table></div>"
             + overlap_html + "</div>"
         )
@@ -2242,7 +2232,8 @@ def _write_html(out_dir, rows, counts):
     table.holdtable{width:100%;border-collapse:collapse;font-size:12px}
     table.holdtable th,table.holdtable td{padding:8px 9px;border-bottom:1px solid var(--line);text-align:left}
     table.holdtable th{background:var(--panel2);color:var(--muted);font-size:10.5px}
-    table.holdtable td.hname{font-weight:700;color:#dff4ff;white-space:nowrap}
+    table.holdtable td.hname{font-weight:800;color:#1f2d24!important;font-size:13px!important;
+      line-height:1.35;white-space:normal}
     table.holdtable td.hreason{font-size:10.5px;color:#a9bfd4;white-space:normal}
     """
 
@@ -2267,7 +2258,7 @@ def _write_html(out_dir, rows, counts):
       border-left:2px solid #b98a3c;background:rgba(185,138,60,.07)}
     .watch-remove{border:1px solid #4a5a68;background:#17242f;color:#9fb2c4;
       border-radius:6px;padding:2px 7px;font-size:10px;cursor:pointer}
-    table.holdtable{min-width:980px}
+    table.holdtable{min-width:760px}
     """
 
     css += r"""
