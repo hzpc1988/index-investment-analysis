@@ -700,6 +700,19 @@ def _load_previous_snapshot(out_dir: pathlib.Path) -> tuple[str, list[Row]]:
     return "", []
 
 
+def _constituent_set(code: str) -> tuple[set[str], str]:
+    """取指数成分股集合；失败返回空集 + 原因。"""
+    try:
+        ds = data_source.DataSource(use_cache=True, allow_degraded=True)
+        res = ds.fetch_index_constituents(code, date="latest")
+        if not res.ok:
+            return set(), str(getattr(res, "note", "") or "样本不可用")
+        return {str(x.get("stockCode")) for x in (res.data or [])
+                if isinstance(x, dict) and x.get("stockCode")}, ""
+    except Exception as e:  # noqa: BLE001
+        return set(), f"{type(e).__name__}：{e}"
+
+
 def _fmt_money(x: float | None) -> str:
     return "—" if x is None else f"{x:,.2f}"
 
@@ -1440,11 +1453,49 @@ def _write_html(out_dir, rows, counts):
             f"<td>{esc(cp)}</td><td>{_fmt_money(mv)}</td><td>{esc(pnl_txt)}</td>"
             f"<td>{esc(low)}</td><td class='hreason'>{esc(change + '；' + note if note != '—' else change)}</td></tr>")
 
+    overlap_html = ""
+    if held_items:
+        cset: dict[str, set[str]] = {}
+        cerr: list[str] = []
+        for code, _ in held_items:
+            s, err = _constituent_set(code)
+            if s:
+                cset[code] = s
+            elif err:
+                cerr.append(f"{code}: {err}")
+        if len(cset) >= 2:
+            names = {code: str(h.get("name") or code) for code, h in held_items}
+            pairs = []
+            codes = list(cset)
+            for i, a in enumerate(codes):
+                for b in codes[i + 1:]:
+                    inter = cset[a] & cset[b]
+                    if inter:
+                        pairs.append((names.get(a, a), names.get(b, b), len(inter),
+                                      len(inter) / len(cset[a]) * 100,
+                                      len(inter) / len(cset[b]) * 100))
+            if pairs:
+                pair_rows = "".join(
+                    f"<tr><td>{esc(a)}</td><td>{esc(b)}</td><td>{n}</td>"
+                    f"<td>{pa:.1f}%</td><td>{pb:.1f}%</td></tr>"
+                    for a, b, n, pa, pb in pairs)
+                overlap_html = (
+                    "<div class='overlap-title'>成分股重叠</div>"
+                    "<div class='table-wrap'><table class='holdtable'><thead><tr>"
+                    "<th>指数 A</th><th>指数 B</th><th>共同样本</th><th>占 A</th><th>占 B</th>"
+                    "</tr></thead><tbody>" + pair_rows + "</tbody></table></div>")
+            else:
+                overlap_html = "<div class='overlap-title'>成分股重叠：未发现共同样本</div>"
+        elif cerr:
+            overlap_html = "<div class='overlap-title'>成分股重叠：样本不可用（" + esc("；".join(cerr)) + "）</div>"
+        else:
+            overlap_html = "<div class='overlap-title'>成分股重叠：样本不足</div>"
+
     hold_section = ""
     if held_items:
         dup = len(held_items) - len({c for c, _ in held_items})
         overlap = ("指数层面：" + (f"发现 {dup} 个重复" if dup else f"{len(held_items)} 个不同指数，无重复")
-                   + "；未做成分股重叠（缺成分数据）"
+                   + "；成分股重叠见下表"
                    + f"；持仓合计市值 {_fmt_money(total_mv)}；合计盈亏 {total_pnl:+,.2f}")
         hold_section = (
             "<div class='section'><h2>我的持仓 <span class='count'>" + str(len(held_items)) + "</span></h2>"
@@ -1453,7 +1504,8 @@ def _write_html(out_dir, rows, counts):
             "<div class='hold-scroll'><table class='holdtable'><thead><tr>"
             "<th>持仓标的</th><th>跟踪标的</th><th>本次状态</th><th>A 综合/季</th>"
             "<th>成本 → 现价</th><th>市值</th><th>盈亏</th><th>低估值指标</th><th>变化 / 说明</th>"
-            "</tr></thead><tbody>" + "".join(hrows) + "</tbody></table></div></div>"
+            "</tr></thead><tbody>" + "".join(hrows) + "</tbody></table></div>"
+            + overlap_html + "</div>"
         )
 
     watch_section = ""
@@ -2209,6 +2261,8 @@ def _write_html(out_dir, rows, counts):
       font-weight:700;vertical-align:middle;white-space:nowrap}
     .hold-scroll{overflow-x:auto!important;max-height:none;border:1px solid var(--line);
       border-radius:10px}
+    .overlap-title{font-size:11px;font-weight:700;color:#9fb2c4;margin:12px 0 6px;
+      letter-spacing:.04em}
     .hold-overlap{font-size:11.5px;color:#8fa3ba;margin:2px 0 10px;padding:8px 11px;
       border-left:2px solid #b98a3c;background:rgba(185,138,60,.07)}
     .watch-remove{border:1px solid #4a5a68;background:#17242f;color:#9fb2c4;
