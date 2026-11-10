@@ -1290,7 +1290,7 @@ def _write_html(out_dir, rows, counts):
             "<div class='hold-strip'>"
             f"<b>我的持仓 {len(holdings)}</b>"
             f"<span>仍在入选 {len(held_selected)}</span>"
-            f"<span>本次掉出 {len(holdings) - len(held_selected)}</span>"
+            f"<span>本次未入选 {len(holdings) - len(held_selected)}</span>"
             "</div>"
         )
         hrows = []
