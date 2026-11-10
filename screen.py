@@ -1386,7 +1386,7 @@ def _write_html(out_dir, rows, counts):
     hold_strip = ""
     if held_items or watch_items:
         parts = [f"<b>我的持仓 {len(held_items)}</b>",
-                 f"<span>我的关注 {len(watch_items)}</span>",
+                 f"<span id='hold-watch-count'>我的关注 {len(watch_items)}</span>",
                  f"<span>持仓仍在入选 {sum(1 for c, _ in held_items if c in curr_codes)}</span>"]
         if prev_date:
             parts.append(f"<span>清单新进 {len(new_codes)}</span>")
@@ -1413,12 +1413,15 @@ def _write_html(out_dir, rows, counts):
 
     hrows: list[str] = []
     total_mv = 0.0
+    total_pnl = 0.0
     for code, h in held_items:
         r = next((x for x in rows if x.code == code), None)
         state, change, a = _status_and_change(code)
         mv = h.get("market_value")
         if mv is not None:
             total_mv += float(mv)
+        if h.get("pnl") is not None:
+            total_pnl += float(h["pnl"])
         cost = h.get("cost")
         price = h.get("price")
         cp = "—" if cost is None and price is None else f"{cost if cost is not None else '—'} → {price if price is not None else '—'}"
@@ -1442,7 +1445,7 @@ def _write_html(out_dir, rows, counts):
         dup = len(held_items) - len({c for c, _ in held_items})
         overlap = ("指数层面：" + (f"发现 {dup} 个重复" if dup else f"{len(held_items)} 个不同指数，无重复")
                    + "；未做成分股重叠（缺成分数据）"
-                   + f"；持仓合计市值 {_fmt_money(total_mv)}")
+                   + f"；持仓合计市值 {_fmt_money(total_mv)}；合计盈亏 {total_pnl:+,.2f}")
         hold_section = (
             "<div class='section'><h2>我的持仓 <span class='count'>" + str(len(held_items)) + "</span></h2>"
             "<p class='sub'>状态提示与持仓快照，不构成买卖建议。价格与盈亏来自 holdings.json 的手工快照。</p>"
@@ -2250,7 +2253,7 @@ def _write_html(out_dir, rows, counts):
         "const counter=document.getElementById('watch-count');"
         "function save(){try{localStorage.setItem('iia_watch_v1',JSON.stringify([...watch]))}catch(e){}}"
         "function paint(){document.querySelectorAll('.watch-star').forEach(b=>{b.textContent=watch.has(b.dataset.code)?'★':'☆'});"
-        "if(counter)counter.textContent='关注 '+watch.size;const a=document.querySelector('.sel-filter.active');if(a)apply(a.dataset.kind);}"
+        "if(counter)counter.textContent='关注 '+watch.size;const hc=document.getElementById('hold-watch-count');if(hc)hc.textContent='我的关注 '+watch.size;const a=document.querySelector('.sel-filter.active');if(a)apply(a.dataset.kind);}"
         "function apply(kind){document.querySelectorAll('tr.sel-row').forEach(tr=>{"
         "const c=tr.dataset.code;let ok=kind==='all'||(kind==='held'&&held.has(c))||(kind==='watch'&&watch.has(c));"
         "tr.style.display=ok?'':'none';});}"
