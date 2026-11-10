@@ -1,0 +1,18 @@
+﻿[
+  {
+    "code": "000300",
+    "name": "沪深300",
+    "etf": "沪深300ETF",
+    "state": "watch",
+    "cost": null,
+    "shares": null,
+    "price": null,
+    "price_date": null,
+    "market_value": null,
+    "pnl": null,
+    "pnl_pct": null,
+    "entry_date": null,
+    "note": "",
+    "review": ""
+  }
+]
