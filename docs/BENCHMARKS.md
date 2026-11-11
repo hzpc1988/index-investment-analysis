@@ -1,6 +1,6 @@
-# 全量基准（当前）
+# 全量基准（2026-10-30 快照）
 
-> 目的：给功能一、功能二一个**可复跑、可核对**的当前基准，避免使用过期数字。
+> 目的：保留一份可复跑、可核对的历史基准；当前计数以最新 results.json 为准。
 > 历史版本不再保留重复的旧基准文件；历史变化见 `CHANGELOG.md`。
 
 ## 功能一：全指数估值分布
@@ -36,8 +36,8 @@
 ## 复跑与审计
 
 ```bash
-python screen.py --workers 4
-python distribution.py
+python screen.py --screen-only --workers 4
+python distribution.py --distribution-only
 python number_audit.py --f1 <估值分布目录> --f2 <选指目录> --f3 <指数分析目录>
 ```
 
