@@ -2,10 +2,10 @@
 """功能二：全市场「低区 + 高胜率 + 高盈亏比」ETF 筛选（§1.3 / §四）。
 
 用法：
-    python screen.py                    # 全量 557 只
-    python screen.py --codes 931021,000300
-    python screen.py --limit 20 --resume
-    python screen.py 选指数              # 触发词也接受
+    python screen.py --screen-only                     # 单功能调试：全量 557 只
+    python screen.py --screen-only --codes 931021,000300
+    python screen.py --screen-only --limit 20 --resume
+    python screen.py 选基                              # 触发词自动转 atlas（功能一+二）
 
 输出：reports_screen/<日期>/ 下 report.md / report.html / selected.csv /
 rejected.csv / unjudged.csv / size_unknown.csv / results.json
