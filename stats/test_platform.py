@@ -1687,3 +1687,16 @@ def test_holdings_chinese_command_aliases():
     assert holdings.normalize_argv(["取消关注", "金融科技"]) == ["unwatch", "金融科技"]
     assert holdings.normalize_argv(["删159851"]) == ["remove", "159851"]
 
+
+def test_trigger_words_have_one_source():
+    """v278：触发词只能有一份定义，避免文档/入口再次走偏。"""
+    import atlas
+    import distribution
+    import screen
+    import triggers
+
+    assert atlas.TRIGGERS == triggers.ALL
+    assert screen.TRIGGERS == triggers.FEATURE2
+    assert distribution.TRIGGERS == triggers.FEATURE1
+    assert not (triggers.FEATURE1 & triggers.FEATURE2)
+
