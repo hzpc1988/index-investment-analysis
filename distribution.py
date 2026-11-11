@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """功能一：全指数估值分布。
 
-输入（第一个参数可带触发词）：
-  全指数估值分布 / 估值分布 /
-  低估指数占比 / 低估占比 / 低估分布 /
-  高估指数占比 / 高估占比 / 高估分布 / 低估高估指数占比
+输入：
+  触发词 → 自动转 atlas，一次输出功能一+功能二；
+  单功能调试：python distribution.py --distribution-only
 
 输出：
   reports_distribution/<YYYYMMDD>/
