@@ -72,12 +72,7 @@ PARAMS: dict[str, Any] = {
 PARAMS_HASH = hashlib.sha256(
     json.dumps(PARAMS, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
-TRIGGERS = {
-    "选指数", "选指", "选基金", "选基", "选ETF",
-    "筛选指数", "筛选基金", "筛选ETF",
-    "可投ETF", "可投指数", "可投基金",
-    "低估指数", "低估ETF", "低估基金", "低估指数基金",
-}
+from triggers import ALL as ALL_TRIGGERS, FEATURE2 as TRIGGERS
 RETRIES = 3
 
 
@@ -2358,12 +2353,13 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--workers", type=int, default=1,
                    help="并发取数线程数（默认 1；全量建议 8，仍受 36次/2秒 全局限流）")
     p.add_argument("--explain", action="store_true", help="打印每只的判定细节")
+    p.add_argument("--screen-only", action="store_true", help=argparse.SUPPRESS)
     return p.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    if raw and raw[0] in __import__("atlas").TRIGGERS:
+    if raw and raw[0] in ALL_TRIGGERS:
         return __import__("atlas").main(raw)
     # v245：旧技能/旧脚本如果直接调用 screen.py（没有触发词），也统一转到 atlas，
     # 避免 WorkBuddy 只输出功能二。--help / --screen-only 保留原生行为。
