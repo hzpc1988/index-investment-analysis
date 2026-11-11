@@ -44,12 +44,7 @@ from stats import percentile
 
 BASE = pathlib.Path(__file__).resolve().parent
 
-TRIGGERS = (
-    "全指数估值分布", "估值分布",
-    "低估指数占比", "低估占比", "低估分布",
-    "高估指数占比", "高估占比", "高估分布",
-    "低估高估指数占比",
-)
+from triggers import ALL as ALL_TRIGGERS, FEATURE1 as TRIGGERS
 METRICS = (("PE", "pe"), ("PB", "pb"), ("PS", "ps"))
 ZONES = ("低估", "次低", "中", "次高", "高估")
 DEFAULT_OUT = BASE / "reports_distribution"
@@ -753,12 +748,13 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
                    help="合并入口传入的分布重点")
     p.add_argument("--workers", type=int, default=1,
                    help="并行取数线程数（默认 1；全量建议 8~16）")
+    p.add_argument("--distribution-only", action="store_true", help=argparse.SUPPRESS)
     return p.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    if raw and raw[0] in __import__("atlas").TRIGGERS:
+    if raw and raw[0] in ALL_TRIGGERS:
         return __import__("atlas").main(raw)
     # v245：旧技能直接调用 distribution.py 时同样转到 atlas，保证功能一+功能二都输出。
     if (os.environ.get("IIA_ATLAS_CHILD") != "1"
