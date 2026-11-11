@@ -29,6 +29,15 @@ def main() -> int:
     if not word or word.startswith("-") or "/" in word or "\\" in word:
         return 127
     try:
+        from triggers import ALL
+        if word in ALL:
+            target = BASE / "atlas.py"
+            if target.is_file():
+                os.execv(sys.executable, [sys.executable, str(target), *argv])
+            return 127
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         import index_universe as iu
         try:
             iu.get_universe().resolve(word)
