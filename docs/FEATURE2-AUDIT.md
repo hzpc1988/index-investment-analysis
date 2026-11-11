@@ -42,7 +42,7 @@
 |---|---|---|---|
 | 条件1 | 满100交易日，曾≤20%且曾>80% | `_gate_info` + `zone_gate_status` | 一致 |
 | 条件2 | 有 ETF，最大规模 >2亿 | `_etf_judge` / `_decide_etf` | 一致 |
-| 条件3 | 当前至少2个分位≤20%；w=2.5pp；上界20%；N=1..8；所有当前低区指标各有相邻N/N+1；均值+中位净EV>0；扣实际费率+0.1% | `PARAMS.current_window=0.025`、`min_low_metrics=2`、`window` 过滤、`stats.criteria.test_low_zone`、`c4_all_ok` | 一致 |
+| 条件3 | 当前至少2个分位≤20%；w=2.5pp；上界20%；N=1..8；所有当前低区指标各有相邻N/N+1；均值+中位净EV>0；扣实际费率+0.1% | `PARAMS.current_window=0.0255`、`min_low_metrics=2`、`window` 过滤、`stats.criteria.test_low_zone`、`c4_all_ok` | 一致 |
 | 条件4 | 三个指标历史全低区；各存在相邻N/N+1；双口径净EV>0；N=1..8 | `test_low_zone(window=None)` + `c5_all_ok` | 一致 |
 | 条件5 | 当前≤20%的指标（2个或3个）对应财务最新报告期必须同时严格上升；PE→归母净利润TTM；PB→归母净资产；PS→营业总收入TTM | `c5_financial_growth()`；`q.ps.npatshaoehopc.ttm`、`q.bs.tetshaoehopc.t`、`q.ps.toi.ttm` | 一致 |
 | 成本 | 实际管理费/托管费/销售服务费/其他/税费 + 0.1% | `annual_fee` 来自 ETF 页面；`trade_cost=0.001`；`C_N=fee*N/4+0.001` | 一致 |
