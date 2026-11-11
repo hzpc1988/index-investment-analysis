@@ -1392,7 +1392,7 @@ def test_screen_trigger_parser_and_outputs():
         assert (d / name).is_file(), name
     shutil.rmtree(d, ignore_errors=True)
 
-# ---------------------------------------------------------------- 24. 功能三：全指数估值分布
+# ---------------------------------------------------------------- 24. 功能一：全指数估值分布
 
 def test_distribution_zone_counts_and_percent_sum():
     import datetime as dt
@@ -1699,4 +1699,22 @@ def test_trigger_words_have_one_source():
     assert screen.TRIGGERS == triggers.FEATURE2
     assert distribution.TRIGGERS == triggers.FEATURE1
     assert not (triggers.FEATURE1 & triggers.FEATURE2)
+
+
+def test_analyze_routes_trigger_to_atlas(monkeypatch):
+    """v280：任何入口遇到功能一/二触发词都必须转 atlas。"""
+    import sys
+    import analyze
+    import atlas
+
+    seen: list[list[str]] = []
+
+    def fake_main(argv):
+        seen.append(list(argv))
+        return 0
+
+    monkeypatch.setattr(atlas, "main", fake_main)
+    monkeypatch.setattr(sys, "argv", ["analyze.py", "选基"])
+    assert analyze.main() == 0
+    assert seen == [["选基"]]
 
