@@ -1,3 +1,12 @@
+## v278 · 2026-11-11
+
+- 触发词改为单一来源 `triggers.py`：atlas / screen / distribution 共用，不再各写一份。
+- 修复入口不一致：
+  - `analyze.py` 和 shellhook 遇到功能一/二触发词统一转 `atlas.py`；
+  - 架构方案 §0、WORKBUDDY、AGENTS 的功能编号/执行命令同步；
+  - `screen.py --screen-only`、`distribution.py --distribution-only` 变成真实可解析的调试参数。
+- 清理历史日志、备份、旧 _screen_/_atlas_/_probe_ 目录、重复远端脚本与缓存产物。
+- 历史审计文档标注快照日期，不再冒充当前基准。
 ## v277 · 2026-11-10
 
 - 筛选按钮不再禁用，全部可点：
