@@ -1,3 +1,10 @@
+## v279 · 2026-11-11
+
+- 清理收尾：
+  - `screen.py`/`distribution.py` 文档改为单功能调试需加 `--screen-only` / `--distribution-only`；
+  - `manifest.json` I6 从 ±1 修正为 ±2.5；
+  - 历史审计/基准明确标注快照日期；
+  - 触发词路由与功能编号统一到 atlas。
 ## v278 · 2026-11-11
 
 - 触发词改为单一来源 `triggers.py`：atlas / screen / distribution 共用，不再各写一份。
