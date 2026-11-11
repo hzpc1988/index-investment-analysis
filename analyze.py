@@ -140,6 +140,9 @@ def main() -> int:
     """
     argv = sys.argv[1:]
     _maybe_auto_update(argv)
+    if argv and argv[0] in __import__("triggers").ALL:
+        import atlas
+        return atlas.main(argv)
     # 只处理「第一个非选项参数」——选项（--from 等）原样透传
     target = next((a for a in argv if not a.startswith("-")), None)
     if target:
