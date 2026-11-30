@@ -567,6 +567,7 @@ class Row:
     note: str = ""
     current_pcts: dict[str, float | None] = field(default_factory=dict)
     current_values: dict[str, float | None] = field(default_factory=dict)
+    data_end: str = ""                    # 实际最后交易日；不是运行日
     low_metrics: list[str] = field(default_factory=list)
     c4_metrics: list[str] = field(default_factory=list)
     c5_metrics: list[str] = field(default_factory=list)
@@ -819,6 +820,7 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     pcts, masks, current = _pcts(daily)
     row.current_pcts = current
     last = daily[-1]
+    row.data_end = str(getattr(last, "date", "") or "")
     row.current_values = {"PE": last.pe, "PB": last.pb, "PS": last.ps}
     gates = {m: _gate_info(pcts[m]) for m in ("PE", "PB", "PS")}
     row.gate = gates
@@ -1223,7 +1225,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
               "rejected": len(rejected), "unjudged": len(unjudged),
               "size_unknown": len(size_unknown),
               "judged": len(selected) + len(rejected),
-              "data_cutoff": str(_cached_end(rows[0]) if rows else dt.date.today())}
+              "data_cutoff": max((r.data_end for r in rows if r.data_end),
+                                  default=str(dt.date.today()))}
     (out_dir / "results.json").write_text(json.dumps(
         {"params": PARAMS, "params_hash": PARAMS_HASH, "counts": counts,
          "rows": [r.as_dict() for r in rows]}, ensure_ascii=False, indent=1),
