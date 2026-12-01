@@ -22,6 +22,7 @@ from __future__ import annotations
 import datetime as dt
 import gzip
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -174,7 +175,7 @@ def _write_cache(kind: str, area: str, code: str, payload: dict[str, Any]) -> No
     """
     p = _cache_path(kind, area, code)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     tmp.replace(p)
 
