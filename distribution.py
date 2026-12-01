@@ -103,32 +103,10 @@ def _expanding_pcts(values: list[float]) -> list[float | None]:
     return out
 
 
-def _pcts(daily: list) -> tuple[dict[str, list[float | None]], dict[str, list[bool]]]:
-    pcts: dict[str, list[float | None]] = {}
-    masks: dict[str, list[bool]] = {}
-    for label, fld in METRICS:
-        vals = [getattr(p, fld) for p in daily]
-        if all(v is None for v in vals):
-            pcts[label] = [None] * len(daily)
-            masks[label] = [False] * len(daily)
-            continue
-        first = next((v for v in vals if v is not None), None)
-        if first is None:
-            pcts[label] = [None] * len(daily)
-            masks[label] = [False] * len(daily)
-            continue
-        # 与功能三 run._forward_fill 一致：前导缺失用第一个有效值回填，
-        # 后续缺失用上一个有效值；不再因开头缺失整条指标作废。
-        filled: list[float | None] = []
-        last = first
-        for v in vals:
-            if v is not None:
-                last = v
-            filled.append(last)
-        seq = _expanding_pcts([float(v) for v in filled])
-        pcts[label] = seq
-        masks[label] = percentile.zone_gate_mask(seq)
-    return pcts, masks
+def _pcts(daily: list, key: str | None = None
+          ) -> tuple[dict[str, list[float | None]], dict[str, list[bool]]]:
+    from stats import market_data
+    return market_data.cached(daily, key)
 
 
 def _launch_date(info: index_universe.IndexInfo) -> dt.date | None:
@@ -167,7 +145,7 @@ def load_one(info: index_universe.IndexInfo,
                             {"saved": dt.datetime.now().isoformat(), "data": rows})
                 daily = contracts.normalize_daily(rows, code=info.code)
                 dates = [p.date for p in daily]
-                pcts, masks = _pcts(daily)
+                pcts, masks = _pcts(daily, f"{info.area}_{info.code}")
                 return dates, pcts, masks
             r = raw_ds.fetch_fundamental(info.code, launch, raw_end, area=info.area)
             if r.ok and r.daily:
