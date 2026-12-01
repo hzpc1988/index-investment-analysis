@@ -2266,7 +2266,7 @@ def _write_html(out_dir, rows, counts):
     _area_labels = {"cn": "A股", "hk": "港股", "us": "美股"}
     _ends = counts.get("data_end_by_area") or {}
     _area_counts = counts.get("counts_by_area") or {}
-    _date_bits = [f"{_area_labels.get(a, a)}（{_area_counts[a]}只） {_ends.get(a, '—')}"
+    _date_bits = [f"{_area_labels.get(a, a)}（{_area_counts[a]}） {_ends.get(a, '—')}"
                   for a in ("cn", "hk", "us") if a in _area_counts]
     _date_text = " · ".join(_date_bits) or f"数据截止 {counts.get('data_cutoff', '')}"
 
