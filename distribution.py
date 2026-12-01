@@ -137,7 +137,7 @@ def load_one(info: index_universe.IndexInfo,
                 if last and last < raw_end.isoformat():
                     r2 = raw_ds.fetch_fundamental(
                         info.code, dt.date.fromisoformat(last) + dt.timedelta(days=1),
-                        raw_end, area=info.area)
+                        raw_end, area=info.area, need_data=True)
                     if r2.ok and r2.data:
                         rows = data_source._merge_daily_rows(rows, r2.data)
                         data_source._write_cache(
@@ -147,7 +147,8 @@ def load_one(info: index_universe.IndexInfo,
                 dates = [p.date for p in daily]
                 pcts, masks = _pcts(daily, f"{info.area}_{info.code}")
                 return dates, pcts, masks
-            r = raw_ds.fetch_fundamental(info.code, launch, raw_end, area=info.area)
+            r = raw_ds.fetch_fundamental(info.code, launch, raw_end,
+                                         area=info.area, need_data=True)
             if r.ok and r.daily:
                 data_source._write_cache("raw_fundamental", info.area, info.code,
                                          {"saved": dt.datetime.now().isoformat(),
