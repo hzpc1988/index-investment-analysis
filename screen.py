@@ -142,7 +142,8 @@ def _fin_streak(fin, fld: str, daily=None) -> int:
     return n
 
 
-def c5_financial_growth(fin, low_metrics: list[str], daily=None) -> dict[str, Any]:
+def c5_financial_growth(fin, low_metrics: list[str], daily=None,
+                        as_of: dt.date | None = None) -> dict[str, Any]:
     """条件5：每个当前低区指标，对应财务指标最新报告期必须 > 上一报告期。
 
     优先归母净资产 q.bs.tetshaoehopc.t；缺失时用总权益 q.bs.toe.t；
@@ -162,10 +163,17 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None) -> dict[str, An
             if d.date >= point.visible_from and d.mc and d.pb:
                 return d.mc / d.pb
         return None
-    if not fin or len(fin) < 2:
+    if as_of is None and daily:
+        as_of = daily[-1].date
+    # 只用数据截止日前已经披露的报告；visible_from 缺失视为不可用。
+    eligible = [p for p in fin
+                if getattr(p, "visible_from", None) is not None
+                and (as_of is None or p.visible_from <= as_of)]
+    if len(eligible) < 2:
         return {"passed": False, "status": "unjudged", "reason": "财务报告不足两期",
-                "detail": "财务数据不足", "metrics": list(low_metrics), "parts": {}, "streaks": {}}
-    prev, latest = fin[-2], fin[-1]
+                "detail": "财务数据不足（按可见日截断）", "metrics": list(low_metrics),
+                "parts": {}, "streaks": {}}
+    prev, latest = eligible[-2], eligible[-1]
     parts, streaks, bad, missing = {}, {}, [], []
     for m in low_metrics:
         fld, label = fields[m]
@@ -179,7 +187,7 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None) -> dict[str, An
             parts[m] = f"{label}：缺数据"
             streaks[m] = 0
             continue
-        streaks[m] = _fin_streak(fin, fld, daily)
+        streaks[m] = _fin_streak(eligible, fld, daily)
         chg = (b / a - 1) * 100 if a else None
         if chg is None or b <= a:
             bad.append(m)
@@ -238,7 +246,8 @@ def _pcts(daily: list, key: str | None = None) -> tuple[
     pcts, masks = market_data.cached(daily, key)
     current: dict[str, float | None] = {}
     for label in ("PE", "PB", "PS"):
-        current[label] = next((v for v in reversed(pcts[label]) if v is not None), None)
+        seq = pcts[label]
+        current[label] = seq[-1] if seq else None
     return pcts, masks, current
 
 
@@ -445,10 +454,10 @@ def _refresh_etf_sizes(rows: list["Row"]) -> None:
         etf["size_stale"] = not (qdate and qdate >= expected_prev)
         r.etf = etf
         # 条件2 的硬门槛用刷新后的规模重新确认，避免“报告显示新规模、状态还是旧判定”。
-        if etf.get("size") is not None and float(etf["size"]) < PARAMS["etf_size_min_yi"]:
+        if etf.get("size") is not None and float(etf["size"]) <= PARAMS["etf_size_min_yi"]:
             r.status = "rejected"
             r.fail_reason = "etf_size_below"
-            r.note = f"刷新后规模 {etf['size']} 亿 < {PARAMS['etf_size_min_yi']} 亿"
+            r.note = f"刷新后规模 {etf['size']} 亿 <= {PARAMS['etf_size_min_yi']} 亿"
             r.a_speed = 0.0
 
 
@@ -976,7 +985,12 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         return row
     fin_points, _ = contracts.normalize_fin(
         fr.data, code=info.code, allow_total_equity_fallback=True)
-    c5f = c5_financial_growth(fin_points, low_metrics, daily)
+    _as_of = None
+    try:
+        _as_of = dt.date.fromisoformat(str(row.data_end)[:10]) if row.data_end else None
+    except ValueError:
+        _as_of = None
+    c5f = c5_financial_growth(fin_points, low_metrics, daily, as_of=_as_of)
     row.c6 = c5f
     if c5f["status"] == "unjudged":
         row.status, row.fail_reason = "unjudged", "c5财务字段缺失：" + c5f["reason"]
