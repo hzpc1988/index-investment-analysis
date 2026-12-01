@@ -1,3 +1,16 @@
+## v287 · 2026-12-01
+
+- P0 可复现：
+  - A 先算后写，results/CSV/MD 都带 A；
+  - 报告渲染禁止联网（不再重查 ETF 规模；成分股只读缓存）；
+  - 原子写 results/report/csv/md；
+  - `--codes/--limit` 默认写入 `_debug/`，不覆盖正式报告；
+  - atlas meta 补 counts、分市场 data_end、counts_by_area、params_hash；
+  - 缓存指纹纳入 tracking/fs/etf/constituents/universe。
+- P0 分市场：选指 A 按 A股/港股/美股分组，同市场内比较。
+- P1 性能/稳定性：tracking 先读缓存；403 熔断，避免逐只重试。
+- P2 清理：删除 screen 被整段覆盖的深色 CSS；SKILL 死链移除；WORKBUDDY 归档；
+  新增 `docs/BACKLOG.md` 记录未完成事项。
 ## v286 · 2026-12-01
 
 - 标题分市场数量去掉“只”：
