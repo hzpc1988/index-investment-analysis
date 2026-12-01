@@ -2293,7 +2293,6 @@ def _write_html(out_dir, rows, counts):
         f"<h1>筛选指数基金ETF <span class='date'>"
         f"{_date_text}</span></h1>"
         "<p class='sub'>五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>"
-        + _stale_note
         + "</div></div>"
         "<div class='kpis'>"
         f"<div class='kpi'><b>扫描指数</b><strong>{counts['total']}</strong></div>"
