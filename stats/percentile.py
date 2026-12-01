@@ -132,6 +132,28 @@ def zone_of(pct: float) -> str:
     return ZONE_NAMES[zone_index(pct) - 1]
 
 
+def expanding_percentiles_missing(values: Sequence[float | None]) -> List[Optional[float]]:
+    """不做填充的扩张分位；缺失点保持 None，避免未来值前填。"""
+    from bisect import bisect_left, bisect_right, insort_left
+    out: List[Optional[float]] = []
+    ordered: List[float] = []
+    for v in values:
+        if v is None:
+            out.append(None)
+            continue
+        x = float(v)
+        insort_left(ordered, x)
+        n = len(ordered)
+        if n < WINDOW:
+            out.append(None)
+            continue
+        lo = bisect_left(ordered, x)
+        hi = bisect_right(ordered, x)
+        rank = (lo + 1 + hi) / 2.0
+        out.append((rank - 1.0) / (n - 1.0))
+    return out
+
+
 def zone_gate_mask(
     pcts: Sequence[float | None],
     *,
