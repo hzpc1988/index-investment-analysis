@@ -7,7 +7,7 @@
     python screen.py --screen-only --limit 20 --resume
     python screen.py 选基                              # 触发词自动转 atlas（功能一+二）
 
-输出：reports_screen/<日期>/ 下 report.md / report.html / selected.csv /
+输出：reports_screen/<日期>/ 下 选指报告_<日期>.html / report.md / selected.csv /
 rejected.csv / unjudged.csv / size_unknown.csv / results.json
 入选清单按 A 降序：A 只取当前 2/3 个低估指标的 ±2.5pp 窄窗（0/20 截断），
 每个“指标 × 实际 N/N+1”块分别算扣费后净期望均值折季、样本真实收益中位折季；
@@ -779,6 +779,11 @@ def _fmt_money(x: float | None) -> str:
     return "—" if x is None else f"{x:,.2f}"
 
 
+def _report_path(out_dir: pathlib.Path, date: str | None = None) -> pathlib.Path:
+    d = date or dt.date.today().isoformat()
+    return out_dir / f"选指报告_{d}.html"
+
+
 def _atomic_write_text(path: pathlib.Path, text: str, encoding: str = "utf-8") -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(text, encoding=encoding)
@@ -1337,7 +1342,7 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
 
 
 def _write_md(out_dir, rows, counts):
-    lines = ["# 功能二：筛选指数基金ETF", ""]
+    lines = [f"# 选指报告 {dt.date.today().isoformat()}", ""]
     _area_names = {"cn": "A股", "hk": "港股", "us": "美股"}
     _ends = counts.get("data_end_by_area") or {}
     _date_text = " · ".join(f"{_area_names.get(a, a)} {_ends[a]}" for a in ("cn", "hk", "us") if a in _ends)
@@ -2251,12 +2256,12 @@ def _write_html(out_dir, rows, counts):
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        f"<title>筛选指数基金ETF {report_date}</title><style>{css}</style></head><body>"
+        f"<title>选指报告 {report_date}</title><style>{css}</style></head><body>"
         "<div class='wrap'>"
         "<div class='top'><div>"
-        f"<h1>筛选指数基金ETF <span class='date'>"
-        f"{_date_text}</span></h1>"
-        "<p class='sub'>五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>"
+        f"<h1>选指报告 <span class='date'>{report_date}</span></h1>"
+        f"<p class='sub'>数据日期：{_date_text}。五条同时满足才入选；没有 ETF 一律否决；"
+        "取不到数据记“未判定”，不算否决。</p>"
         + "</div></div>"
         "<div class='kpis'>"
         f"<div class='kpi'><b>扫描指数</b><strong>{counts['total']}</strong></div>"
@@ -2298,10 +2303,11 @@ def _write_html(out_dir, rows, counts):
         "document.querySelectorAll('.watch-remove').forEach(b=>b.addEventListener('click',()=>{watch.delete(b.dataset.code);save();"
         "b.closest('tr').style.display='none';paint();}));paint();})();</script></div></body></html>"
     )
-    _atomic_write_text(out_dir / "report.html", h)
+    _report_file = _report_path(out_dir)
+    _atomic_write_text(_report_file, h)
     try:
         import number_display
-        number_display.write_manifest(out_dir / "report.html", "功能二")
+        number_display.write_manifest(_report_file, "功能二")
         import birth_certificate
         birth_certificate.write(out_dir, "功能二")
     except Exception:  # noqa: BLE001
@@ -2441,7 +2447,7 @@ def main(argv: list[str] | None = None) -> int:
     counts = write_outputs(rows, out_dir)
     print(f"\n完成：{counts['total']} 只，判定 {counts['judged']}，未判定 {counts['unjudged']}，"
           f"规模未核实 {counts['size_unknown']}；用时 {time.time() - t0:.0f}s")
-    print(f"报告：{out_dir / 'report.html'}（另见 report.md / selected.csv / rejected.csv）")
+    print(f"报告：{_report_path(out_dir)}（另见 report.md / selected.csv / rejected.csv）")
     if counts["total"] and counts["unjudged"] / counts["total"] > 0.05:
         return 4
     return 3 if counts["unjudged"] else 0
