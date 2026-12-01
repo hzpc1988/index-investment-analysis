@@ -1221,12 +1221,16 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
     rejected = [r for r in rows if r.status == "rejected"]
     unjudged = [r for r in rows if r.status == "unjudged"]
     size_unknown = [r for r in rows if r.status == "size_unknown"]
+    area_end: dict[str, str] = {}
+    for r in rows:
+        if r.data_end:
+            area_end[r.area] = max(area_end.get(r.area, ""), r.data_end)
     counts = {"total": len(rows), "selected": len(selected),
               "rejected": len(rejected), "unjudged": len(unjudged),
               "size_unknown": len(size_unknown),
               "judged": len(selected) + len(rejected),
-              "data_cutoff": max((r.data_end for r in rows if r.data_end),
-                                  default=str(dt.date.today()))}
+              "data_cutoff": max(area_end.values(), default=str(dt.date.today())),
+              "data_end_by_area": area_end}
     (out_dir / "results.json").write_text(json.dumps(
         {"params": PARAMS, "params_hash": PARAMS_HASH, "counts": counts,
          "rows": [r.as_dict() for r in rows]}, ensure_ascii=False, indent=1),
@@ -2256,6 +2260,16 @@ def _write_html(out_dir, rows, counts):
     table.holdtable{min-width:760px}
     """
 
+    _area_labels = {"cn": "A股", "hk": "港股", "us": "美股"}
+    _ends = counts.get("data_end_by_area") or {}
+    _date_bits = [f"{_area_labels.get(a, a)} {_ends[a]}" for a in ("cn", "hk", "us") if a in _ends]
+    _date_text = " · ".join(_date_bits) or f"数据截止 {counts.get('data_cutoff', '')}"
+    _stale_bits = [f"{_area_labels.get(a, a)}仅到 {_ends[a]}" for a in ("hk", "us")
+                   if a in _ends and _ends.get("cn") and _ends[a] < _ends["cn"]]
+    _stale_note = ("<div class='banner warn'><strong>数据新鲜度</strong>："
+                   + "；".join(_stale_bits)
+                   + "。这些市场的数据未更新，不能当作最新行情。</div>") if _stale_bits else ""
+
     css += r"""
     /* v266: 指数名称不再省略，折行显示 */
     table.selected td.idxcell .idx-name{
@@ -2277,9 +2291,10 @@ def _write_html(out_dir, rows, counts):
         "<div class='wrap'>"
         "<div class='top'><div>"
         f"<h1>筛选指数基金ETF <span class='date'>"
-        f"数据截止 {counts.get('data_cutoff', '')}</span></h1>"
+        f"{_date_text}</span></h1>"
         "<p class='sub'>五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。</p>"
-        "</div></div>"
+        + _stale_note
+        + "</div></div>"
         "<div class='kpis'>"
         f"<div class='kpi'><b>扫描指数</b><strong>{counts['total']}</strong></div>"
         f"<div class='kpi good'><b>入选</b><strong>{counts['selected']}</strong></div>"
