@@ -1,3 +1,12 @@
+## v294 · 2026-12-01
+
+- P1 性能最后一批：
+  - DailyPoint 派生缓存，同快照跳过 normalize；
+  - 条件3/4 统计缓存，同数据/费率/参数复用；
+  - `cache_gc.py` 巡检/回收镜像，已回收 50.9MB；
+  - 冷跑约 177s，暖跑约 86s。
+- 批量 `stockCodes` 已验证不可行（接口只接受 1 个）。
+- `need_data=True` 保护 distribution 早期历史回补路径，避免日缓存返回空 rows。
 ## v293 · 2026-12-01
 
 - 新增共享分位派生缓存 `stats/market_data.py`：
