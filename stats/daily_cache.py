@@ -1,0 +1,51 @@
+# -*- coding: utf-8 -*-
+"""DailyPoint 派生缓存：跳过重复 normalize_daily。
+
+键：市场/代码；签名：raw 缓存 mtime/size + start/end。
+只缓存已经规整过的 DailyPoint，原始行仍由 data_source 管。
+"""
+from __future__ import annotations
+
+import os
+import pickle
+from pathlib import Path
+from typing import Any
+
+import config
+
+
+def _path(area: str, code: str) -> Path:
+    safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in f"{area}_{code}")
+    return config.CACHE_DIR / "derived" / "daily" / f"{safe}.pkl"
+
+
+def load(area: str, code: str, start, end, raw_path: Path) -> list[Any] | None:
+    p = _path(area, code)
+    if not p.is_file() or not raw_path.is_file():
+        return None
+    try:
+        st = raw_path.stat()
+        sig = (st.st_mtime_ns, st.st_size, start.isoformat(), end.isoformat())
+        with p.open("rb") as f:
+            obj = pickle.load(f)
+        if isinstance(obj, dict) and obj.get("sig") == sig:
+            return obj.get("daily")
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def save(area: str, code: str, start, end, raw_path: Path, daily: list[Any]) -> None:
+    if not daily or not raw_path.is_file():
+        return
+    p = _path(area, code)
+    try:
+        st = raw_path.stat()
+        sig = (st.st_mtime_ns, st.st_size, start.isoformat(), end.isoformat())
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+        with tmp.open("wb") as f:
+            pickle.dump({"sig": sig, "daily": daily}, f, protocol=4)
+        tmp.replace(p)
+    except OSError:
+        pass
