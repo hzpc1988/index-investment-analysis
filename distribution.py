@@ -683,7 +683,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     _labels = {"cn": "A股", "hk": "港股", "us": "美股"}
     _eb = meta.get("data_end_by_area") or {}
     _ac = meta.get("counts_by_area") or {}
-    _hero_date = " · ".join(f"{_labels.get(a, a)}（{_ac[a]}只） {_eb.get(a, '—')}"
+    _hero_date = " · ".join(f"{_labels.get(a, a)}（{_ac[a]}） {_eb.get(a, '—')}"
                             for a in ("cn", "hk", "us") if a in _ac)
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
