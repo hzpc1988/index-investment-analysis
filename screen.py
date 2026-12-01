@@ -396,6 +396,68 @@ def _latest_etf_size(code: str) -> dict[str, Any] | None:
     return {"size": round(size, 4), "date": date}
 
 
+def _latest_etf_sizes(codes: list[str]) -> dict[str, dict[str, Any]]:
+    """批量取腾讯行情总市值（亿元）+ 行情日期；失败返回空，不猜。"""
+    valid = [c for c in dict.fromkeys(codes) if len(c) == 6 and c.isdigit()]
+    out: dict[str, dict[str, Any]] = {}
+    import re
+    import urllib.request
+    for i in range(0, len(valid), 50):
+        part = valid[i:i + 50]
+        query = ",".join(("sh" if c[0] in "56" else "sz") + c for c in part)
+        try:
+            req = urllib.request.Request("https://qt.gtimg.cn/q=" + query,
+                                         headers={"User-Agent": "Mozilla/5.0"})
+            text = urllib.request.urlopen(req, timeout=8).read().decode("gbk", "replace")
+        except Exception:  # noqa: BLE001
+            continue
+        for m in re.finditer(r'v_([a-z]{2})(\d{6})="([^"]*)"', text):
+            code, payload = m.group(2), m.group(3)
+            fields = payload.split("~")
+            size = None
+            for idx in (44, 45):
+                try:
+                    v = float(fields[idx])
+                except (IndexError, TypeError, ValueError):
+                    continue
+                if v > 0:
+                    size = v
+                    break
+            if size is None:
+                continue
+            ts = fields[30] if len(fields) > 30 else ""
+            date = f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}" if len(ts) >= 8 and ts[:8].isdigit() else ""
+            out[code] = {"size": round(size, 4), "date": date}
+    return out
+
+
+def _refresh_etf_sizes(rows: list["Row"]) -> None:
+    """在写报告前统一刷新一次；报告渲染阶段仍不联网。"""
+    codes = [str((r.etf or {}).get("code") or "") for r in rows]
+    quotes = _latest_etf_sizes(codes)
+    if not quotes:
+        return
+    checked = dt.datetime.now().isoformat(timespec="seconds")
+    for r in rows:
+        etf = r.etf or {}
+        code = str(etf.get("code") or "")
+        q = quotes.get(code)
+        if not q:
+            continue
+        etf = dict(etf)
+        etf["size"] = q["size"]
+        etf["date"] = q.get("date") or etf.get("date") or ""
+        etf["size_source"] = "eastmoney-quote"
+        etf["size_checked_at"] = checked
+        r.etf = etf
+        # 条件2 的硬门槛用刷新后的规模重新确认，避免“报告显示新规模、状态还是旧判定”。
+        if etf.get("size") is not None and float(etf["size"]) < PARAMS["etf_size_min_yi"]:
+            r.status = "rejected"
+            r.fail_reason = "etf_size_below"
+            r.note = f"刷新后规模 {etf['size']} 亿 < {PARAMS['etf_size_min_yi']} 亿"
+            r.a_speed = 0.0
+
+
 def _fetch_fund_info(code: str) -> dict[str, Any]:
     """ETF 规模/费率多源抓取；7 天内命中磁盘缓存，不重复抓公开页。"""
     cached = _read_etf_cache(code)
@@ -1209,7 +1271,9 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
         etf_name = _etf_short(etf.get("name", "") or "")
         out.append({
             "区域": r.area,
-            "指数/ETF/规模": f"{r.name} {r.code}\n{etf_code} {etf_name}\n{_fmt_size(etf.get('size'))}",
+            "指数/ETF/规模": (f"{r.name} {r.code}\n{etf_code} {etf_name}\n"
+                              f"{_fmt_size(etf.get('size'))}"
+                              + (f"（{etf['date']}）" if etf.get("date") else "")),
             "持有": (holdings.get(r.code, {}) or {}).get("etf", "已持有") if r.code in holdings else "",
             "A 综合/季": _pct2(r.a_speed or _a_speed(r)),
             "当下估值/分位": _valuation_text(r),
@@ -2373,6 +2437,7 @@ def main(argv: list[str] | None = None) -> int:
                                              "c5": row.c5_metrics, "etf": row.etf},
                                             ensure_ascii=False)[:1000])
                 rows.append(row)
+    _refresh_etf_sizes([r for r in rows if r.status == "selected"])
     counts = write_outputs(rows, out_dir)
     print(f"\n完成：{counts['total']} 只，判定 {counts['judged']}，未判定 {counts['unjudged']}，"
           f"规模未核实 {counts['size_unknown']}；用时 {time.time() - t0:.0f}s")
