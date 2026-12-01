@@ -28,6 +28,12 @@ import sys
 
 BASE = pathlib.Path(__file__).resolve().parent
 
+try:
+    import config
+    config.ensure_utf8_stdio()
+except Exception:  # noqa: BLE001
+    pass
+
 
 def _run(cmd: list[str], timeout: int = 600) -> tuple[int, str]:
     try:
