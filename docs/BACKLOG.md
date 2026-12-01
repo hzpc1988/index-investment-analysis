@@ -1,0 +1,43 @@
+# 待办与冻结项
+
+> 本文件只记录**尚未完成**的事项，避免再次散落在对话里。完成一项就删一项。
+
+## 本轮已完成（v287）
+
+- 报告渲染阶段禁止联网：不再重查 ETF 规模、成分股只读本地缓存。
+- A 先算后写：`results.json` / `selected.csv` / `report.md` 均带 A。
+- 分市场 A 排名：按 A股/港股/美股分组，同市场内比较。
+- 运行快照：atlas meta 补 counts、分市场 data_end、缓存指纹路径。
+- 原子写：results / csv / md / html 先写临时文件再替换。
+- 调试输出隔离：`--codes/--limit` 默认写 `_debug/`，不覆盖正式报告。
+- tracking 先读缓存，接口失败回退过期缓存并标 degraded。
+- 403 熔断：同一 DataSource 失败后不再逐只重试。
+- 删除 screen 被整段覆盖的深色 CSS 死块。
+
+## P1 性能（未完成）
+
+1. 消除缓存双读双写：`cache/fundamental` 与 `cache/{area}/{code}` 镜像。
+2. 分位增量缓存：`code + metric + last_date + window`。
+3. 共享 `market_data` 层：screen/distribution 共用日频、分位、gate。
+4. criteria 预建交易日历，缓存 c4/c5。
+5. 批量 `stockCodes` 请求每日尾巴，失败回退单只。
+6. atlas 复用 screen 的 `--resume` 缓存（需先修缓存 data_end 语义）。
+7. cache 归档/淘汰；750MB → 约 100MB。
+8. 报告 CSS/主题抽 `report_theme.py`，继续清理 `report.py` 覆盖式样式。
+
+## P2 收尾（未完成）
+
+1. 拆 `screen.py`：先拆报告层，`report.py` 暂不动。
+2. `holdings.json` 与 localStorage 双源合并；本地 `/api/holdings`。
+3. 全链路测试进 CI：触发词→三报告、分市场计数、A 持久化、报告不联网。
+4. `test_stats` / `test_backtest` / `test_publish` 纳入闸门或明确归档。
+5. 文档入口进一步收缩：AGENTS/SKILL 与 triggers 自动生成。
+6. 历史文档统一加“快照，不是当前结果”页脚。
+
+## 明确不做/不在本轮
+
+- 不新增 `n`、`clips`、覆盖年数、是否薄样本、N 构成等展示字段（用户明确要求）。
+- 不直接修改 A 公式。
+- 不把港股/美股滞后数据当最新，不参与跨市场 A 排名。
+- 不恢复逐项 0.1pp 分位变化表。
+- 不为了删一个字单独升版。
