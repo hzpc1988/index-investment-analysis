@@ -1351,9 +1351,10 @@ def test_screen_etf_identification_excludes_lof():
     assert not screen._is_listed_etf({"exchange": "jj", "name": "某ETF"})
 
 
-def test_screen_trigger_parser_and_outputs():
+def test_screen_trigger_parser_and_outputs(monkeypatch):
     import tempfile
     import screen
+    import json
 
     args = screen._parse_args(["选指数", "--codes", "931021", "--limit", "1"])
     assert args.codes == "931021" and args.limit == 1
@@ -1382,6 +1383,9 @@ def test_screen_trigger_parser_and_outputs():
                    fail_reason="size_unknown", note="规模未取到"),
     ]
     d = BASE / ".test_screen_out"
+    def _no_network(code):
+        raise AssertionError(f"报告渲染不得联网: {code}")
+    monkeypatch.setattr(screen, "_latest_etf_size", _no_network)
     counts = screen.write_outputs(rows, d)
     assert {k: v for k, v in counts.items()
             if k not in ("data_cutoff", "data_end_by_area", "counts_by_area")} == {
@@ -1389,6 +1393,11 @@ def test_screen_trigger_parser_and_outputs():
         "unjudged": 1, "size_unknown": 1, "judged": 2}
     assert counts.get("data_cutoff")
     assert sum(counts["counts_by_area"].values()) == counts["total"]
+    data = json.loads((d / "results.json").read_text(encoding="utf-8"))
+    selected = [r for r in data["rows"] if r["status"] == "selected"]
+    assert selected and "a_speed" in selected[0]
+    assert "A 综合/季" in (d / "selected.csv").read_text(encoding="utf-8-sig").splitlines()[0]
+    assert "A 综合/季" in (d / "report.md").read_text(encoding="utf-8")
     for name in ("report.md", "report.html", "selected.csv", "rejected.csv",
                  "unjudged.csv", "size_unknown.csv", "results.json"):
         assert (d / name).is_file(), name
