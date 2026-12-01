@@ -431,6 +431,13 @@ def _latest_etf_sizes(codes: list[str]) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _previous_weekday(d: dt.date) -> dt.date:
+    d -= dt.timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= dt.timedelta(days=1)
+    return d
+
+
 def _refresh_etf_sizes(rows: list["Row"]) -> None:
     """在写报告前统一刷新一次；报告渲染阶段仍不联网。"""
     codes = [str((r.etf or {}).get("code") or "") for r in rows]
@@ -438,6 +445,9 @@ def _refresh_etf_sizes(rows: list["Row"]) -> None:
     if not quotes:
         return
     checked = dt.datetime.now().isoformat(timespec="seconds")
+    from stats.tradingcal import TradingCalendar
+    base = RUN_END or dt.date.today()
+    expected_prev = _previous_weekday(base)
     for r in rows:
         etf = r.etf or {}
         code = str(etf.get("code") or "")
@@ -449,6 +459,12 @@ def _refresh_etf_sizes(rows: list["Row"]) -> None:
         etf["date"] = q.get("date") or etf.get("date") or ""
         etf["size_source"] = "eastmoney-quote"
         etf["size_checked_at"] = checked
+        try:
+            qdate = dt.date.fromisoformat(str(etf.get("date") or "")[:10])
+        except ValueError:
+            qdate = None
+        # 最低要求：至少上一交易日；早于该日只标记，不伪装成最新。
+        etf["size_stale"] = not (qdate and qdate >= expected_prev)
         r.etf = etf
         # 条件2 的硬门槛用刷新后的规模重新确认，避免“报告显示新规模、状态还是旧判定”。
         if etf.get("size") is not None and float(etf["size"]) < PARAMS["etf_size_min_yi"]:
@@ -1278,7 +1294,8 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
             "区域": r.area,
             "指数/ETF/规模": (f"{r.name} {r.code}\n{etf_code} {etf_name}\n"
                               f"{_fmt_size(etf.get('size'))}"
-                              + (f"（{etf['date']}）" if etf.get("date") else "")),
+                              + (f"（{etf['date']}{'，旧' if etf.get('size_stale') else ''}）"
+                                 if etf.get("date") else "（日期未取到）")),
             "持有": (holdings.get(r.code, {}) or {}).get("etf", "已持有") if r.code in holdings else "",
             "A 综合/季": _pct2(r.a_speed or _a_speed(r)),
             "当下估值/分位": _valuation_text(r),
