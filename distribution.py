@@ -680,14 +680,24 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
 
     css = _CSS
     js = _JS.replace("__DATA__", json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+    _labels = {"cn": "A股", "hk": "港股", "us": "美股"}
+    _eb = meta.get("data_end_by_area") or {}
+    _hero_date = " · ".join(f"{_labels.get(a, a)} {_eb[a]}" for a in ("cn", "hk", "us") if a in _eb)
+    _stale = [f"{_labels.get(a, a)}仅到 {_eb[a]}" for a in ("hk", "us")
+              if a in _eb and _eb.get("cn") and _eb[a] < _eb["cn"]]
+    _freshness = (f"<div style='margin:8px 0;padding:8px 11px;border-left:2px solid #b98a3c;"
+                  f"background:rgba(185,138,60,.08);font-size:11px;color:#8a6a36'>"
+                  f"数据新鲜度：{'；'.join(_stale)}。这些市场的数据未更新，不能当作最新行情。</div>"
+                  if _stale else "")
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>功能一：全指数估值分布</title><style>{css}</style></head><body>
 <div class="wrap">
   <div class="hero">
     <div class="hero-main"><div class="eyebrow">INDEX VALUATION ATLAS</div>
-      <h1>全指数估值分布 <span class="hero-date">数据截止 {meta.get("end","—")}</span></h1>
+      <h1>全指数估值分布 <span class="hero-date">{_hero_date or ("数据截止 " + str(meta.get("end","—")))}</span></h1>
       <p>自 {meta.get("start","—")} 到 {meta.get("end","—")}共 {meta["total"]} 只指数；每只指数等权；按 PE/PB/PS 三套独立口径统计每个交易日全市场指数落在五个估值分区的比例；五区相加 = 100%。</p>
+      {_freshness}
     </div>
   </div>
   <div class="meta">
@@ -713,6 +723,8 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
              f"- 重点：{labels.get(focus, '全部')}",
              f"- 指数总数 {meta['total']}；成功取数 {meta['loaded']}；取数失败 {len(meta['failures'])}",
              f"- 日期范围 {meta.get('start', '—')} 至 {meta.get('end', '—')}",
+             (f"- 分区最新数据：{'；'.join(f'{_labels.get(a,a)} {_eb[a]}' for a in ('cn','hk','us') if a in _eb)}"
+              if _eb else ""),
              (f"- 已剔除尾部未完全更新日期：{'、'.join(meta['partial_dates'])}"
               if meta.get("partial_dates") else ""),
              f"- 参数：{meta['params']}", ""]
@@ -830,6 +842,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     all_dates = [r["日期"] for rows in rows_by_metric.values() for r in rows]
+    area_end: dict[str, str] = {}
+    for info, dates, _pcts_, _masks_ in datasets:
+        if dates:
+            area_end[info.area] = max(area_end.get(info.area, ""), str(dates[-1]))
     meta = {
         "total": len(items), "loaded": len(items) - len(failures),
         "failures": failures, "start": min(all_dates) if all_dates else "",
@@ -840,6 +856,7 @@ def main(argv: list[str] | None = None) -> int:
         "version": (BASE / "VERSION").read_text(encoding="utf-8").strip()
                    if (BASE / "VERSION").is_file() else "—",
         "partial_dates": sorted(set(partial_dates)),
+        "data_end_by_area": area_end,
     }
     # 数字血缘清单：记录最新日每只指数的分位与落区，供独立审计核对分母/五区。
     # 报告 CSV 的每个占比都可以回到这里的 index 级原始数字。
