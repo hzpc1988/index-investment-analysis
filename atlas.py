@@ -209,6 +209,7 @@ def _run_parallel(scr_dir: pathlib.Path, dist_dir: pathlib.Path,
     env = os.environ.copy()
     env["IIA_ATLAS_CHILD"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    env["IIA_CACHE_MIRROR"] = "0"
     py = sys.executable
     screen_cmd = [py, "screen.py", "--screen-only", "--workers", str(workers),
                   "--out", str(scr_dir)]
@@ -252,6 +253,7 @@ def main(argv: list[str] | None = None) -> int:
         import screen
         _old_child = os.environ.get("IIA_ATLAS_CHILD")
         os.environ["IIA_ATLAS_CHILD"] = "1"
+        os.environ["IIA_CACHE_MIRROR"] = "0"
         try:
             rc1 = screen.main(["--workers", str(workers), "--out", str(scr_dir)])
         finally:
