@@ -682,7 +682,9 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     js = _JS.replace("__DATA__", json.dumps(data, ensure_ascii=False, separators=(",", ":")))
     _labels = {"cn": "A股", "hk": "港股", "us": "美股"}
     _eb = meta.get("data_end_by_area") or {}
-    _hero_date = " · ".join(f"{_labels.get(a, a)} {_eb[a]}" for a in ("cn", "hk", "us") if a in _eb)
+    _ac = meta.get("counts_by_area") or {}
+    _hero_date = " · ".join(f"{_labels.get(a, a)}（{_ac[a]}只） {_eb.get(a, '—')}"
+                            for a in ("cn", "hk", "us") if a in _ac)
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>功能一：全指数估值分布</title><style>{css}</style></head><body>
@@ -836,6 +838,9 @@ def main(argv: list[str] | None = None) -> int:
 
     all_dates = [r["日期"] for rows in rows_by_metric.values() for r in rows]
     area_end: dict[str, str] = {}
+    area_count: dict[str, int] = {}
+    for info in items:
+        area_count[info.area] = area_count.get(info.area, 0) + 1
     for info, dates, _pcts_, _masks_ in datasets:
         if dates:
             area_end[info.area] = max(area_end.get(info.area, ""), str(dates[-1]))
@@ -850,6 +855,7 @@ def main(argv: list[str] | None = None) -> int:
                    if (BASE / "VERSION").is_file() else "—",
         "partial_dates": sorted(set(partial_dates)),
         "data_end_by_area": area_end,
+        "counts_by_area": area_count,
     }
     # 数字血缘清单：记录最新日每只指数的分位与落区，供独立审计核对分母/五区。
     # 报告 CSV 的每个占比都可以回到这里的 index 级原始数字。
