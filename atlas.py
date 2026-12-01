@@ -41,7 +41,9 @@ def _cache_fingerprint() -> str:
     """数据快照指纹：只认缓存文件路径/大小/mtime，不依赖业务数字。"""
     h = hashlib.sha256()
     roots = [BASE / "cache" / "fundamental", BASE / "cache" / "raw_fundamental",
-             BASE / "cache" / "tracking_fund"]
+             BASE / "cache" / "tracking", BASE / "cache" / "fs",
+             BASE / "cache" / "etf", BASE / "cache" / "constituents",
+             BASE / "cache" / "universe"]
     for root in roots:
         if not root.exists():
             continue
@@ -83,14 +85,27 @@ def _write_meta(out: pathlib.Path, scr_dir: pathlib.Path, dist_dir: pathlib.Path
                 trigger: str) -> None:
     import json as _json
     out.mkdir(parents=True, exist_ok=True)
-    _meta_path(out).write_text(_json.dumps({
+    counts: dict = {}
+    try:
+        _r = _json.loads((scr_dir / "results.json").read_text(encoding="utf-8"))
+        counts = _r.get("counts") or {}
+    except Exception:  # noqa: BLE001
+        pass
+    meta = {
         "version": (BASE / "VERSION").read_text(encoding="utf-8").strip(),
         "trigger": trigger,
         "fingerprint": _cache_fingerprint(),
         "screen": str(scr_dir),
         "distribution": str(dist_dir),
         "saved": time.strftime("%Y-%m-%dT%H:%M:%S"),
-    }, ensure_ascii=False, indent=1), encoding="utf-8")
+        "counts": counts,
+        "params_hash": _r.get("params_hash") if "_r" in locals() else "",
+        "data_end_by_area": counts.get("data_end_by_area") or {},
+        "counts_by_area": counts.get("counts_by_area") or {},
+    }
+    tmp = _meta_path(out).with_name(".atlas_meta.json.tmp")
+    tmp.write_text(_json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(_meta_path(out))
 
 
 def _write_combined(out: pathlib.Path, trigger: str,
