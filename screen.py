@@ -55,6 +55,10 @@ CACHE_DIR = BASE / "cache" / "screen"
 ETF_CACHE_DIR = BASE / "cache" / "etf"
 
 #: 功能二全部阈值；任何一项改动都会改变 params_hash，旧缓存自动失效
+AREA_ORDER = {"cn": 0, "hk": 1, "us": 2}
+AREA_LABEL = {"cn": "A股", "hk": "港股", "us": "美股"}
+
+
 PARAMS: dict[str, Any] = {
     "low_zone": 0.20,
     "zone_gate_low": 0.20,
@@ -696,14 +700,14 @@ def _load_previous_snapshot(out_dir: pathlib.Path) -> tuple[str, list[Row]]:
     return "", []
 
 
-def _constituent_set(code: str) -> tuple[set[str], str]:
-    """取指数成分股集合；失败返回空集 + 原因。"""
+def _constituent_set(code: str, area: str = "cn") -> tuple[set[str], str]:
+    """只读本地成分缓存；报告生成阶段禁止联网。"""
     try:
-        ds = data_source.DataSource(use_cache=True, allow_degraded=True)
-        res = ds.fetch_index_constituents(code, date="latest")
-        if not res.ok:
-            return set(), str(getattr(res, "note", "") or "样本不可用")
-        return {str(x.get("stockCode")) for x in (res.data or [])
+        cached = data_source._read_cache("constituents", area, code, ttl=float("inf"))
+        rows = (cached or {}).get("data") if isinstance(cached, dict) else cached
+        if not rows:
+            return set(), "本地无成分缓存（报告不联网）"
+        return {str(x.get("stockCode")) for x in rows
                 if isinstance(x, dict) and x.get("stockCode")}, ""
     except Exception as e:  # noqa: BLE001
         return set(), f"{type(e).__name__}：{e}"
@@ -711,6 +715,12 @@ def _constituent_set(code: str) -> tuple[set[str], str]:
 
 def _fmt_money(x: float | None) -> str:
     return "—" if x is None else f"{x:,.2f}"
+
+
+def _atomic_write_text(path: pathlib.Path, text: str, encoding: str = "utf-8") -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding=encoding)
+    tmp.replace(path)
 
 
 def _fetch_start(info: index_universe.IndexInfo) -> dt.date:
@@ -1190,16 +1200,10 @@ def _index_etf_lines(x: dict[str, Any]) -> tuple[str, str, str, str, str]:
 def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
     out = []
     holdings = _load_holdings()
-    for r in sorted(rows, key=lambda x: (-(x.a_speed or _a_speed(x)), x.name or x.code)):
+    for r in sorted(rows, key=lambda x: (AREA_ORDER.get(x.area, 9),
+                                          -(x.a_speed or _a_speed(x)), x.name or x.code)):
         etf = r.etf or {}
-        # 报告时再补一次最新交易日总市值（--resume 的旧结果也能更新；只改显示，
-        # 不改变条件2 当时的判定结果）。
-        if etf.get("code"):
-            q = _latest_etf_size(str(etf["code"]))
-            if q:
-                etf = dict(etf)
-                etf["size"] = q["size"]
-                r.etf = etf
+        # 报告只读冻结结果，渲染阶段不再请求 ETF 规模。
         r.current_values = _current_values(r)
         etf_code = str(etf.get("code", "") or "")
         etf_name = _etf_short(etf.get("name", "") or "")
@@ -1207,6 +1211,7 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
             "区域": r.area,
             "指数/ETF/规模": f"{r.name} {r.code}\n{etf_code} {etf_name}\n{_fmt_size(etf.get('size'))}",
             "持有": (holdings.get(r.code, {}) or {}).get("etf", "已持有") if r.code in holdings else "",
+            "A 综合/季": _pct2(r.a_speed or _a_speed(r)),
             "当下估值/分位": _valuation_text(r),
             "历史当下估值买入统计": _condition_details(r.c4, r.c4_metrics),
             "历史低估区买入统计": _condition_details(r.c5, ["PE", "PB", "PS"]),
@@ -1227,6 +1232,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
         area_count[r.area] = area_count.get(r.area, 0) + 1
         if r.data_end:
             area_end[r.area] = max(area_end.get(r.area, ""), r.data_end)
+    for r in selected:
+        r.a_speed = _a_speed(r)
     counts = {"total": len(rows), "selected": len(selected),
               "rejected": len(rejected), "unjudged": len(unjudged),
               "size_unknown": len(size_unknown),
@@ -1234,21 +1241,20 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
               "data_cutoff": max(area_end.values(), default=str(dt.date.today())),
               "data_end_by_area": area_end,
               "counts_by_area": area_count}
-    (out_dir / "results.json").write_text(json.dumps(
+    _atomic_write_text(out_dir / "results.json", json.dumps(
         {"params": PARAMS, "params_hash": PARAMS_HASH, "counts": counts,
-         "rows": [r.as_dict() for r in rows]}, ensure_ascii=False, indent=1),
-        encoding="utf-8")
+         "rows": [r.as_dict() for r in rows]}, ensure_ascii=False, indent=1))
 
     def _csv(name: str, items: list[dict[str, Any]], cols: list[str]) -> None:
-        with open(out_dir / name, "w", newline="", encoding="utf-8-sig") as f:
+        tmp = out_dir / (name + ".tmp")
+        with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
             w.writeheader()
             w.writerows(items)
+        tmp.replace(out_dir / name)
 
-    for r in selected:
-        r.a_speed = _a_speed(r)
     _csv("selected.csv", _selected_rows(selected),
-         ["区域", "指数/ETF/规模", "持有", "当下估值/分位",
+         ["区域", "指数/ETF/规模", "持有", "A 综合/季", "当下估值/分位",
           "历史当下估值买入统计", "历史低估区买入统计", "业绩增长"])
     _csv("rejected.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
                            "否决原因": r.fail_reason, "说明": r.note} for r in rejected],
@@ -1268,8 +1274,11 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
 
 def _write_md(out_dir, rows, counts):
     lines = ["# 功能二：筛选指数基金ETF", ""]
+    _area_names = {"cn": "A股", "hk": "港股", "us": "美股"}
+    _ends = counts.get("data_end_by_area") or {}
+    _date_text = " · ".join(f"{_area_names.get(a, a)} {_ends[a]}" for a in ("cn", "hk", "us") if a in _ends)
     lines += ["**五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。**",
-              f"**数据截止：{counts.get('data_cutoff', '')}；全部指数使用同一截止日。**", ""]
+              f"**数据截止：{_date_text or counts.get('data_cutoff', '')}。**", ""]
     lines += ["第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。ETF规模=份额×收盘价。", ""]
     lines += [f"- 本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、"
               f"未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。",
@@ -1277,15 +1286,16 @@ def _write_md(out_dir, rows, counts):
     sel = _selected_rows([r for r in rows if r.status == "selected"])
     lines += ["## 入选清单", ""]
     if sel:
-        lines.append("| 指数/ETF/规模 | 当下估值/分位 | 历史当下估值买入统计 | 历史低估区买入统计 | 业绩增长 |")
-        lines.append("|---|---|---|---|---|")
+        lines.append("| 指数/ETF/规模 | A 综合/季 | 当下估值/分位 | 历史当下估值买入统计 | 历史低估区买入统计 | 业绩增长 |")
+        lines.append("|---|---:|---|---|---|---|")
         for x in sel:
             first = str(x["指数/ETF/规模"]).replace("\n", "<br>")
+            a = str(x.get("A 综合/季", "")).replace("\n", "<br>")
             val = str(x["当下估值/分位"]).replace("\n", "<br>")
             c4 = str(x["历史当下估值买入统计"]).replace("\n", "<br>")
             c5 = str(x["历史低估区买入统计"]).replace("\n", "<br>")
             c6 = str(x.get("业绩增长", "")).replace("\n", "<br>")
-            lines.append(f"| {first} | {val} | {c4} | {c5} | {c6} |")
+            lines.append(f"| {first} | {a} | {val} | {c4} | {c5} | {c6} |")
     else:
         lines.append("（本次无入选）")
     for title, st in (("否决清单", "rejected"), ("未判定清单", "unjudged")):
@@ -1307,7 +1317,7 @@ def _write_md(out_dir, rows, counts):
             lines.append(f"| {r.name} | {r.code} | {(r.etf or {}).get('code', '')} | {r.note} |")
     else:
         lines.append("（无）")
-    (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _atomic_write_text(out_dir / "report.md", "\n".join(lines) + "\n")
 
 
 def _write_html(out_dir, rows, counts):
@@ -1326,7 +1336,8 @@ def _write_html(out_dir, rows, counts):
         return f"<div class='table-wrap'><table class='plain'><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
 
     sel_rows = sorted([r for r in rows if r.status in ("selected",)],
-                      key=lambda x: (-(x.a_speed or _a_speed(x)), x.name or x.code))
+                      key=lambda x: (AREA_ORDER.get(x.area, 9),
+                                     -(x.a_speed or _a_speed(x)), x.name or x.code))
     for r in sel_rows:
         r.a_speed = _a_speed(r)
     holdings = _load_holdings()
@@ -1344,9 +1355,18 @@ def _write_html(out_dir, rows, counts):
     prev_codes = {r.code for r in prev_sel}
     new_codes = (curr_codes - prev_codes) if prev_date else set()
     drop_codes = (prev_codes - curr_codes) if prev_date else set()
-    curr_rank = {r.code: i for i, r in enumerate(sel_rows, 1)}
-    prev_rank = {r.code: i for i, r in enumerate(
-        sorted(prev_sel, key=lambda x: -(x.a_speed or _a_speed(x))), 1)}
+    def _area_ranks(items):
+        out = {}
+        seq = {}
+        for x in items:
+            seq[x.area] = seq.get(x.area, 0) + 1
+            out[x.code] = (x.area, seq[x.area])
+        return out
+
+    curr_rank = _area_ranks(sel_rows)
+    prev_rank = _area_ranks(sorted(prev_sel, key=lambda x: (AREA_ORDER.get(x.area, 9),
+                                                             -(x.a_speed or _a_speed(x)),
+                                                             x.name or x.code)))
 
     def _change_flags(r: Row) -> list[str]:
         flags: list[str] = []
@@ -1358,7 +1378,10 @@ def _write_html(out_dir, rows, counts):
         if p is None:
             return flags
         if r.code in prev_rank and r.code in curr_rank and prev_rank[r.code] != curr_rank[r.code]:
-            flags.append(f"A 排名 {prev_rank[r.code]}→{curr_rank[r.code]}")
+            pa, pn = prev_rank[r.code]
+            ca, cn = curr_rank[r.code]
+            if pa == ca:
+                flags.append(f"A 排名 {pn}→{cn}")
         old_low = "/".join(p.low_metrics) or "—"
         new_low = "/".join(r.low_metrics) or "—"
         if old_low != new_low:
@@ -1424,9 +1447,10 @@ def _write_html(out_dir, rows, counts):
             return "仍在入选", "本期新进", a
         p = prev_by.get(code)
         if p is not None and code in prev_rank:
-            d = prev_rank[code] - curr_rank.get(code, 0)
-            return "仍在入选", (f"A 排名 {prev_rank[code]}→{curr_rank.get(code, 0)}"
-                               if d else "排名不变"), a
+            pa, pn = prev_rank[code]
+            ca, cn = curr_rank.get(code, (pa, 0))
+            d = pn - cn if pa == ca else 0
+            return "仍在入选", (f"A 排名 {pn}→{cn}" if d else "排名不变"), a
         return "仍在入选", "—", a
 
     hrows: list[str] = []
@@ -1454,7 +1478,8 @@ def _write_html(out_dir, rows, counts):
         cset: dict[str, set[str]] = {}
         cerr: list[str] = []
         for code, _ in held_items:
-            s, err = _constituent_set(code)
+            hr = next((x for x in rows if x.code == code), None)
+            s, err = _constituent_set(code, hr.area if hr else "cn")
             if s:
                 cset[code] = s
             elif err:
@@ -1649,7 +1674,10 @@ def _write_html(out_dir, rows, counts):
         selected_html = "<tr><td colspan='5' class='empty'>（本次无入选）</td></tr>"
 
     rank_html = ""
-    for i, r in enumerate(sel_rows, 1):
+    _area_seq = {}
+    for r in sel_rows:
+        _area_seq[r.area] = _area_seq.get(r.area, 0) + 1
+        i = _area_seq[r.area]
         cmean, cmed = _speed_stats(r, "c4")
         hmean, hmed = _speed_stats(r, "c5")
         true_med = _true_median_stat(r)
@@ -1657,6 +1685,7 @@ def _write_html(out_dir, rows, counts):
         rank_html += (
             "<tr>"
             f"<td class='rk'>{i}</td>"
+            f"<td class='ra'>{esc(AREA_LABEL.get(r.area, r.area))}</td>"
             f"<td class='rn'>{esc(r.name)} <span class='rc'>{esc(r.code)}</span></td>"
             f"<td class='rn'>{len(r.low_metrics)}</td>"
             f"<td><b>{_pct2(a)}</b></td>"
@@ -1669,142 +1698,13 @@ def _write_html(out_dir, rows, counts):
     rank_panel = (
         "<div class='rank-panel' id='rankcalc'><div class='table-wrap'>"
         "<table class='rankcalc'><thead><tr>"
-        "<th>名次</th><th>指数</th><th>低估数</th><th>A 综合/季</th>"
+        "<th>名次</th><th>区域</th><th>指数</th><th>低估数</th><th>A 综合/季</th>"
         "<th>净期望均值/季</th><th>真实中位/季</th><th>C 中位/季</th>"
         "<th>H 均值/季</th><th>H 中位/季</th>"
         "<th>历史佐证</th></tr></thead><tbody>" + rank_html + "</tbody></table></div></div>"
     )
 
-    css = """
-    :root{--bg:#0a1018;--panel:#121c28;--panel2:#162332;--line:#263548;--text:#e7eef7;
-      --muted:#8fa3ba;--accent:#4cc9f0;--good:#4ade80;--warn:#fbbf24;--bad:#f87171}
-    *{box-sizing:border-box}
-    body{margin:0;background:
-      radial-gradient(1000px 600px at 10% -10%,#12304a 0%,transparent 55%),
-      radial-gradient(900px 500px at 100% 0%,#1e2b1e 0%,transparent 45%),var(--bg);
-      color:var(--text);font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
-    .wrap{max-width:1800px;margin:0 auto;padding:32px 28px 60px}
-    .top{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;flex-wrap:wrap}
-    h1{font-size:30px;line-height:1.2;margin:0;letter-spacing:.2px}
-    .date{color:var(--accent);font-size:14px;font-weight:600;margin-left:10px;vertical-align:middle;
-      background:rgba(76,201,240,.10);border:1px solid rgba(76,201,240,.28);padding:3px 10px;border-radius:99px}
-    .sub{color:var(--muted);font-size:12.5px}
-    .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:16px 0 18px}
-    .kpi{display:flex;align-items:baseline;gap:8px;background:var(--panel);border:1px solid var(--line);
-      border-radius:10px;padding:9px 12px}
-    .kpi b{display:inline;color:var(--muted);font-size:10.5px;font-weight:600;white-space:nowrap}
-    .kpi strong{font-size:20px;font-weight:750;font-variant-numeric:tabular-nums;line-height:1.1}
-    .kpi.good{border-left:2px solid var(--good)}.kpi.good strong{color:var(--good)}
-    .kpi.warn{border-left:2px solid var(--warn)}.kpi.warn strong{color:var(--warn)}
-    .count{display:inline-block;margin-left:6px;color:var(--good);font-size:12px;font-weight:700}
-    details.fold{margin-top:20px;border:1px solid var(--line);border-radius:14px;
-      background:var(--panel);overflow:hidden}
-    details.fold>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:9px;
-      padding:11px 15px;color:#dff4ff;font-size:14px;font-weight:650}
-    details.fold>summary::-webkit-details-marker{display:none}
-    details.fold>summary:before{content:"▸";color:var(--accent);font-size:13px;transition:transform .15s}
-    details.fold[open]>summary:before{content:"▾"}
-    details.fold>summary b{color:var(--muted);font-size:12px;font-weight:600}
-    details.fold>summary .fold-hint{margin-left:auto;color:var(--muted);font-size:10.5px}
-    details.fold .fold-body{padding:0 12px 12px}
-    details.fold .table-wrap{margin-top:2px;border:0;box-shadow:none}
-    .empty-line{color:var(--muted);font-size:11.5px;margin-top:14px;padding:8px 12px;
-      background:rgba(255,255,255,.025);border:1px dashed var(--line);border-radius:10px}
-    .empty-line b{color:#dff4ff;font-weight:700}
-    .section{margin-top:28px}
-    h2{font-size:18px;letter-spacing:.2px;margin:0 0 4px;color:#dff4ff}
-    .table-wrap{margin-top:14px;background:var(--panel);border:1px solid var(--line);
-      border-radius:18px;overflow:auto;box-shadow:0 16px 40px rgba(0,0,0,.20)}
-    table{border-collapse:separate;border-spacing:0;width:100%;font-size:12.5px;
-      font-variant-numeric:tabular-nums}
-    th,td{padding:10px 10px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}
-    thead th{position:sticky;top:0;z-index:3;background:#172738;color:#a9bfd4;
-      font-size:11.5px;font-weight:600;letter-spacing:.03em;text-transform:none}
-    thead tr:first-child th{border-bottom:1px solid var(--line)}
-    tbody tr:hover{background:rgba(76,201,240,.045)}
-    tbody tr:last-child td{border-bottom:0}
-    table.selected{table-layout:auto;min-width:1140px}
-    table.selected th:nth-child(1){width:70px}
-    table.selected th:nth-child(2),table.selected th:nth-child(3),table.selected th:nth-child(4){width:46px}
-    table.selected th:nth-child(5){width:42px}
-    table.selected th:nth-child(6),table.selected th:nth-child(7){width:252px}
-    table.selected th:nth-child(8){width:215px}
-    table.selected th:nth-child(-n+5){padding:6px 3px;font-size:9.5px;line-height:1.2}
-    table.selected td:nth-child(-n+5){padding:4px 3px}
-    table.selected td:nth-child(1) .name{font-size:11px;white-space:normal;line-height:1.22}
-    table.selected td:nth-child(1) .code{font-size:9px}
-    table.selected td:nth-child(2) .metric-pct,
-    table.selected td:nth-child(3) .metric-pct,
-    table.selected td:nth-child(4) .metric-pct{font-size:9.5px;padding:0 2px}
-    table.selected td:nth-child(2) .metric-val,
-    table.selected td:nth-child(3) .metric-val,
-    table.selected td:nth-child(4) .metric-val{font-size:8.5px;margin:0}
-    table.selected td.metric{white-space:nowrap;padding:4px 2px;text-align:left}
-    table.selected td.metric .metric-pct{display:block;line-height:1.35}
-    table.selected td.metric .metric-val{display:block;line-height:1.3;margin-top:1px}
-    table.selected td.lowcell{font-size:8.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    .lowtext{display:inline-block;max-width:38px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-      color:#86efac;background:rgba(74,222,128,.10);border:1px solid rgba(74,222,128,.30);
-      border-radius:4px;padding:0 3px;font-size:8.5px}
-    .name{font-size:13px;font-weight:650;color:#fff;white-space:nowrap}
-    .code{color:var(--muted);font-size:11px;letter-spacing:.04em;margin-top:2px}
-    .metric-pct{font-size:14px;font-weight:700;line-height:1.3;display:inline-block;
-      padding:2px 7px;border-radius:6px}
-    .metric-val{color:var(--muted);font-size:11px;margin-top:2px}
-    .z-low{color:#052e16;background:#86efac}
-    .z-low2{color:#1a2e05;background:#bef264}
-    .z-mid{color:#e5e7eb;background:#334155}
-    .z-high2{color:#451a03;background:#fcd34d}
-    .z-high{color:#450a0a;background:#fca5a5}
-    .metric .na{color:var(--muted);background:transparent}
-    .tags{white-space:normal}
-    .tag{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;
-      margin:1px 3px 1px 0;border:1px solid transparent;white-space:nowrap}
-    .tag.low{color:#86efac;background:rgba(74,222,128,.10);border-color:rgba(74,222,128,.30)}
-    .etf-code{display:inline-block;color:#9bd8ff;background:rgba(76,201,240,.10);
-      border:1px solid rgba(76,201,240,.28);border-radius:6px;padding:1px 6px;font-size:11px}
-    .etf-name{color:var(--text);font-size:12px;margin-top:4px;line-height:1.4}
-    .size-cell{font-size:14px;font-weight:700;color:#dff4ff;white-space:nowrap}
-    td.cond{white-space:normal;min-width:252px}
-    .cond-item{padding:8px 0;border-bottom:1px dashed rgba(143,163,186,.20)}
-    .cond-item:last-child{border-bottom:0}
-    .cond-top{display:flex;justify-content:space-between;gap:10px;color:#eaf3ff;font-weight:700}
-    .cond-top span{color:var(--muted);font-weight:400;font-size:11px}
-    .cond-line{margin-top:4px;color:var(--muted);font-size:11.5px;line-height:1.5;
-      display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
-    .cond-k{color:#7f93a9;font-size:10.5px;min-width:34px;letter-spacing:.04em}
-    .cond-ev{color:#cfe8ff;font-size:12px}
-    .cond-ev .cond-k{color:#8fd3ff}
-    .cond-sep{color:#667a90;font-size:10.5px;margin-left:10px}
-    .cond-divline{color:#9bd8ff}
-    .cond-flag{color:#e0b35a;font-size:11px;margin-top:3px}
-    .cond-extra{color:#8fa3ba;font-size:11.5px;margin-top:4px;line-height:1.55}
-    details summary{color:#8fd3ff;font-size:11px;cursor:pointer;margin-top:5px;
-      list-style:none;user-select:none}
-    details summary::-webkit-details-marker{display:none}
-    details summary:before{content:"▸ ";color:#4cc9f0}
-    details[open] summary:before{content:"▾ "}
-    .etf-size-big{margin-top:5px;color:#e8f6ff;font-size:13px;font-weight:700;
-      font-variant-numeric:tabular-nums}
-    table.selected tbody tr:nth-child(even){background:rgba(255,255,255,.018)}
-    table.selected tbody tr:hover{background:rgba(76,201,240,.07)}
-    table.selected td:first-child,table.selected th:first-child{position:sticky;left:0;z-index:2}
-    table.selected td:first-child{background:#121c28}
-    table.selected th:first-child{background:#1b3145;z-index:4}
-    table.selected .cond-item{background:linear-gradient(90deg,rgba(76,201,240,.055),transparent 75%);
-      border-left:2px solid rgba(76,201,240,.38);padding:8px 8px 7px;border-radius:8px;margin:5px 0}
-    .cond-top{font-size:12px}
-    .cond-top b{color:#dff4ff}
-    .cond-top span{color:#7f93a9;background:rgba(143,163,186,.08);padding:1px 6px;border-radius:99px}
-    .cond-na{color:var(--muted)}
-    .empty{color:var(--muted);padding:18px}
-    .foot{margin-top:28px;color:var(--muted);font-size:11.5px;line-height:1.8}
-    table.plain{min-width:760px}
-    table.plain th{position:sticky;top:0;background:#172738}
-    @media(max-width:900px){.wrap{padding:20px 14px}.kpis{grid-template-columns:repeat(2,1fr)}h1{font-size:23px}}
-    """
-
-    css += r"""
+    css = r"""
     :root{--bg:#f6f3ea;--panel:#fffdf8;--panel2:#f7f3e9;--line:#e4ddcd;
       --text:#1e2b22;--muted:#6d7a6e;--accent:#2f6b47;--good:#1d7d52;
       --warn:#a66a18;--bad:#b23a34}
@@ -2334,7 +2234,7 @@ def _write_html(out_dir, rows, counts):
         "document.querySelectorAll('.watch-remove').forEach(b=>b.addEventListener('click',()=>{watch.delete(b.dataset.code);save();"
         "b.closest('tr').style.display='none';paint();}));paint();})();</script></div></body></html>"
     )
-    (out_dir / "report.html").write_text(h, encoding="utf-8")
+    _atomic_write_text(out_dir / "report.html", h)
     try:
         import number_display
         number_display.write_manifest(out_dir / "report.html", "功能二")
@@ -2402,7 +2302,12 @@ def main(argv: list[str] | None = None) -> int:
     global RUN_END
     RUN_END = _cached_end(items[0]) if items else dt.date.today()
     ds = data_source.DataSource(use_cache=True, allow_degraded=True)
-    out_dir = pathlib.Path(args.out or f"reports_screen/{dt.date.today():%Y%m%d}")
+    if args.out:
+        out_dir = pathlib.Path(args.out)
+    elif args.codes or args.limit:
+        out_dir = pathlib.Path(f"reports_screen/{dt.date.today():%Y%m%d}/_debug")
+    else:
+        out_dir = pathlib.Path(f"reports_screen/{dt.date.today():%Y%m%d}")
     rows: list[Row] = []
     t0 = time.time()
 
