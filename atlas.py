@@ -2,7 +2,7 @@
 """统一入口：功能一（估值分布）+ 功能二（选指）。
 
 所有触发词都走同一入口：先跑全市场筛选，再跑全指数估值分布，
-最后生成一个合并页面 reports_atlas/<日期>/report.html（两个页签）。
+最后生成一个合并页面 reports_atlas/<日期>/估值分布与选指报告_<日期>.html（两个页签）。
 """
 from __future__ import annotations
 
@@ -56,6 +56,15 @@ def _cache_fingerprint() -> str:
     return h.hexdigest()
 
 
+def _dated_report(dir_path: pathlib.Path, prefix: str) -> pathlib.Path:
+    raw = dir_path.name
+    if len(raw) == 8 and raw.isdigit():
+        d = f"{raw[:4]}-{raw[4:6]}-{raw[6:]}"
+    else:
+        d = dt.date.today().isoformat()
+    return dir_path / f"{prefix}_{d}.html"
+
+
 def _meta_path(out: pathlib.Path) -> pathlib.Path:
     return out / ".atlas_meta.json"
 
@@ -75,8 +84,8 @@ def _cache_can_reuse(out: pathlib.Path, scr_dir: pathlib.Path,
         if meta.get("fingerprint") != _cache_fingerprint():
             return False
         return ((scr_dir / "results.json").exists()
-                and (dist_dir / "report.html").exists()
-                and (scr_dir / "report.html").exists())
+                and _dated_report(dist_dir, "估值分布").exists()
+                and _dated_report(scr_dir, "选指报告").exists())
     except Exception:  # noqa: BLE001
         return False
 
@@ -113,8 +122,8 @@ def _write_combined(out: pathlib.Path, trigger: str,
     """单文件合并页：两份报告以 srcdoc 内嵌，不依赖相对路径。"""
     import html as _html
 
-    scr_report = scr_dir / "report.html"
-    dist_report = dist_dir / "report.html"
+    scr_report = _dated_report(scr_dir, "选指报告")
+    dist_report = _dated_report(dist_dir, "估值分布")
     scr_html = scr_report.read_text(encoding="utf-8") if scr_report.exists() else "<h1>选指报告缺失</h1>"
     dist_html = dist_report.read_text(encoding="utf-8") if dist_report.exists() else "<h1>估值分布报告缺失</h1>"
     counts = {}
@@ -130,11 +139,12 @@ def _write_combined(out: pathlib.Path, trigger: str,
     tbl = _html.escape(str(total))
     sel = _html.escape(str(selected))
     cut = _html.escape(str(cutoff))
+    report_date = _html.escape(dt.date.today().isoformat())
     scr_link = _html.escape(scr_report.resolve().as_uri(), quote=True)
     dist_link = _html.escape(dist_report.resolve().as_uri(), quote=True)
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>指数投资 Atlas · 选指 + 估值分布 {cut}</title>
+<title>估值分布与选指报告 {report_date}</title>
 <style>
 :root{{--paper:#f5f1e7;--ink:#1d2b24;--muted:#6d786e;--line:#dcd3c1;--green:#24583a;--card:#fffdf8}}
 *{{box-sizing:border-box}}
@@ -167,11 +177,11 @@ iframe.on{{display:block}}
 </style></head><body><div class="wrap">
 <div class="hero"><div>
   <div class="eyebrow">INDEX INVESTMENT ATLAS</div>
-  <h1>指数投资 Atlas</h1>
+  <h1>估值分布与选指报告 {report_date}</h1>
 </div></div>
 <div class="toolbar">
-  <div class="tabs"><button class="tab on" onclick="showTab('dist',this)">全指数估值分布</button>
-  <button class="tab" onclick="showTab('scr',this)">选指结果</button></div>
+  <div class="tabs"><button class="tab on" onclick="showTab('dist',this)">估值分布</button>
+  <button class="tab" onclick="showTab('scr',this)">选指报告</button></div>
 </div>
 <div class="frame-wrap">
   <iframe id="scr" srcdoc="{scr_doc}"></iframe>
@@ -185,9 +195,10 @@ function showTab(id,btn){{
 }}
 </script></div></body></html>'''
     out.mkdir(parents=True, exist_ok=True)
-    (out / "report.html").write_text(h, encoding="utf-8")
+    report_file = _dated_report(out, "估值分布与选指报告")
+    report_file.write_text(h, encoding="utf-8")
     (out / "README.txt").write_text(
-        "选指报告: " + str(scr_report) + "\n估值分布报告: " + str(dist_report) + "\n",
+        "选指报告: " + str(scr_report) + "\n估值分布: " + str(dist_report) + "\n",
         encoding="utf-8")
 
 
@@ -227,7 +238,7 @@ def main(argv: list[str] | None = None) -> int:
     # 数据快照未变时直接复用子报告，避免重复取数与全历史计算。
     if not refresh and _cache_can_reuse(out, scr_dir, dist_dir, trigger):
         _write_combined(out, trigger, scr_dir, dist_dir)
-        print(f"合并报告：{out / 'report.html'}（数据快照未变，复用）")
+        print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}（数据快照未变，复用）")
         return 0
     focus = "all"
     if "低估高估" in trigger or "高估低估" in trigger:
@@ -274,9 +285,9 @@ def main(argv: list[str] | None = None) -> int:
             return rc1 if rc1 not in (0, 3) else rc2
     _write_combined(out, trigger, scr_dir, dist_dir)
     _write_meta(out, scr_dir, dist_dir, trigger)
-    print(f"合并报告：{out / 'report.html'}")
-    print(f"选指报告：{scr_dir / 'report.html'}")
-    print(f"估值分布：{dist_dir / 'report.html'}")
+    print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}")
+    print(f"选指报告：{_dated_report(scr_dir, '选指报告')}")
+    print(f"估值分布：{_dated_report(dist_dir, '估值分布')}")
     return 0
 
 
