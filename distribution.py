@@ -7,7 +7,7 @@
 
 输出：
   reports_distribution/<YYYYMMDD>/
-    report.html / report.md
+    估值分布_<日期>.html / report.md
     distribution_PE.csv / distribution_PB.csv / distribution_PS.csv
 
 口径：
@@ -243,6 +243,11 @@ def trim_incomplete_tail(rows: list[dict[str, Any]], *, lookback: int = 5,
         else:
             break
     return rows, removed
+
+
+def _report_path(out_dir: pathlib.Path, date: str | None = None) -> pathlib.Path:
+    d = date or dt.date.today().isoformat()
+    return out_dir / f"估值分布_{d}.html"
 
 
 def _pct(v: float) -> str:
@@ -685,14 +690,16 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     _ac = meta.get("counts_by_area") or {}
     _hero_date = " · ".join(f"{_labels.get(a, a)}（{_ac[a]}） {_eb.get(a, '—')}"
                             for a in ("cn", "hk", "us") if a in _ac)
+    _report_date = dt.date.today().isoformat()
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>功能一：全指数估值分布</title><style>{css}</style></head><body>
+<title>估值分布 {_report_date}</title><style>{css}</style></head><body>
 <div class="wrap">
   <div class="hero">
     <div class="hero-main"><div class="eyebrow">INDEX VALUATION ATLAS</div>
-      <h1>全指数估值分布 <span class="hero-date">{_hero_date or ("数据截止 " + str(meta.get("end","—")))}</span></h1>
+      <h1>估值分布 <span class="hero-date">{_report_date}</span></h1>
       <p>自 {meta.get("start","—")} 到 {meta.get("end","—")}共 {meta["total"]} 只指数；每只指数等权；按 PE/PB/PS 三套独立口径统计每个交易日全市场指数落在五个估值分区的比例；五区相加 = 100%。</p>
+      <p class="hero-date">{_hero_date or ("数据截止 " + str(meta.get("end","—")))}</p>
     </div>
   </div>
   <div class="meta">
@@ -705,16 +712,17 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
 </div>
 <script>{js}</script>
 </body></html>'''
-    (out_dir / "report.html").write_text(h, encoding="utf-8")
+    _report_file = _report_path(out_dir)
+    _report_file.write_text(h, encoding="utf-8")
     try:
         import number_display
-        number_display.write_manifest(out_dir / "report.html", "功能一")
+        number_display.write_manifest(_report_file, "功能一")
         import birth_certificate
         birth_certificate.write(out_dir, "功能一")
     except Exception:  # noqa: BLE001
         pass
 
-    lines = ["# 功能一：全指数估值分布", "",
+    lines = [f"# 估值分布 {dt.date.today().isoformat()}", "",
              f"- 重点：{labels.get(focus, '全部')}",
              f"- 指数总数 {meta['total']}；成功取数 {meta['loaded']}；取数失败 {len(meta['failures'])}",
              f"- 日期范围 {meta.get('start', '—')} 至 {meta.get('end', '—')}",
@@ -916,7 +924,7 @@ def main(argv: list[str] | None = None) -> int:
     elapsed = time.time() - t0
     print(f"\n完成：{len(items)} 只，成功 {meta['loaded']}，失败 {len(failures)}；"
           f"用时 {elapsed:.0f}s")
-    print(f"报告：{out_dir / 'report.html'}（另见 report.md / distribution_PE/PB/PS.csv）")
+    print(f"报告：{_report_path(out_dir)}（另见 report.md / distribution_PE/PB/PS.csv）")
     return 0
 
 
