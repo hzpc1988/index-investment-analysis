@@ -19,13 +19,26 @@ def _path(area: str, code: str) -> Path:
     return config.CACHE_DIR / "derived" / "daily" / f"{safe}.pkl"
 
 
+def _raw_meta(raw_path: Path) -> tuple[str, str]:
+    meta = raw_path.with_name(raw_path.name + ".meta.json")
+    try:
+        import json
+        obj = json.loads(meta.read_text(encoding="utf-8"))
+        return (str(obj.get("last_data_date") or ""),
+                str(obj.get("rows_hash") or ""))
+    except Exception:  # noqa: BLE001
+        return "", ""
+
+
 def load(area: str, code: str, start, end, raw_path: Path) -> list[Any] | None:
     p = _path(area, code)
     if not p.is_file() or not raw_path.is_file():
         return None
     try:
         st = raw_path.stat()
-        sig = (st.st_mtime_ns, st.st_size, start.isoformat(), end.isoformat())
+        last, rows_hash = _raw_meta(raw_path)
+        sig = (st.st_mtime_ns, st.st_size, start.isoformat(), end.isoformat(),
+               last, rows_hash)
         with p.open("rb") as f:
             obj = pickle.load(f)
         if isinstance(obj, dict) and obj.get("sig") == sig:
@@ -41,7 +54,9 @@ def save(area: str, code: str, start, end, raw_path: Path, daily: list[Any]) -> 
     p = _path(area, code)
     try:
         st = raw_path.stat()
-        sig = (st.st_mtime_ns, st.st_size, start.isoformat(), end.isoformat())
+        last, rows_hash = _raw_meta(raw_path)
+        sig = (st.st_mtime_ns, st.st_size, start.isoformat(), end.isoformat(),
+               last, rows_hash)
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
         with tmp.open("wb") as f:
