@@ -683,12 +683,6 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     _labels = {"cn": "A股", "hk": "港股", "us": "美股"}
     _eb = meta.get("data_end_by_area") or {}
     _hero_date = " · ".join(f"{_labels.get(a, a)} {_eb[a]}" for a in ("cn", "hk", "us") if a in _eb)
-    _stale = [f"{_labels.get(a, a)}仅到 {_eb[a]}" for a in ("hk", "us")
-              if a in _eb and _eb.get("cn") and _eb[a] < _eb["cn"]]
-    _freshness = (f"<div style='margin:8px 0;padding:8px 11px;border-left:2px solid #b98a3c;"
-                  f"background:rgba(185,138,60,.08);font-size:11px;color:#8a6a36'>"
-                  f"数据新鲜度：{'；'.join(_stale)}。这些市场的数据未更新，不能当作最新行情。</div>"
-                  if _stale else "")
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>功能一：全指数估值分布</title><style>{css}</style></head><body>
