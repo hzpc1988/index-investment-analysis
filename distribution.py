@@ -154,7 +154,7 @@ def load_one(info: index_universe.IndexInfo,
                                          {"saved": dt.datetime.now().isoformat(),
                                           "data": r.data})
                 dates = [p.date for p in r.daily]
-                pcts, masks = _pcts(r.daily)
+                pcts, masks = _pcts(r.daily, f"{info.area}_{info.code}")
                 return dates, pcts, masks
         except Exception:  # noqa: BLE001
             pass
@@ -163,7 +163,7 @@ def load_one(info: index_universe.IndexInfo,
     if not r.ok or not r.daily:
         raise RuntimeError(r.reason or "无日频数据")
     dates = [p.date for p in r.daily]
-    pcts, masks = _pcts(r.daily)
+    pcts, masks = _pcts(r.daily, f"{info.area}_{info.code}")
     return dates, pcts, masks
 
 
@@ -692,7 +692,9 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
 <script>{js}</script>
 </body></html>'''
     _report_file = _report_path(out_dir)
-    _report_file.write_text(h, encoding="utf-8")
+    _tmp = _report_file.with_name(_report_file.name + ".tmp")
+    _tmp.write_text(h, encoding="utf-8")
+    _tmp.replace(_report_file)
     try:
         import number_display
         number_display.write_manifest(_report_file, "功能一")
@@ -725,7 +727,10 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
             lines.append(f"| {r['日期']} | {_pct(r['低估'])} | {_pct(r['次低'])} | "
                          f"{_pct(r['中'])} | {_pct(r['次高'])} | {_pct(r['高估'])} | {r['计入指数数']} |")
         lines += ["", "> 完整每日数据见 CSV；交互图见 HTML 报告。", ""]
-    (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _md = out_dir / "report.md"
+    _mtmp = _md.with_name("report.md.tmp")
+    _mtmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _mtmp.replace(_md)
 
 
 
