@@ -1730,3 +1730,35 @@ def test_analyze_routes_trigger_to_atlas(monkeypatch):
     assert analyze.main() == 0
     assert seen == [["选基"]]
 
+
+def test_market_data_never_fills_future_values():
+    import datetime as dt
+    from types import SimpleNamespace
+    from stats import market_data
+
+    start = dt.date(2020, 1, 1)
+    daily = [SimpleNamespace(date=start + dt.timedelta(days=i),
+                             pe=None, pb=None, ps=None) for i in range(150)]
+    daily[-1].pe = 10.0
+    pcts, masks = market_data.compute(daily)
+    assert all(v is None for v in pcts["PE"])
+    assert not any(masks["PE"])
+
+
+def test_condition5_ignores_future_financial_reports():
+    import datetime as dt
+    from types import SimpleNamespace
+    import screen
+
+    def point(period, visible, value):
+        return SimpleNamespace(period=period, visible_from=visible,
+                               np_ttm=value, equity=value, revenue_ttm=value)
+
+    fin = [
+        point(dt.date(2026, 9, 30), dt.date(2026, 10, 30), 100.0),
+        point(dt.date(2026, 12, 31), dt.date(2027, 4, 1), 200.0),
+    ]
+    got = screen.c5_financial_growth(fin, ["PE"], as_of=dt.date(2026, 12, 1))
+    assert got["status"] == "unjudged"
+    assert "可见日截断" in got["detail"]
+
