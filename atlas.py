@@ -196,7 +196,9 @@ function showTab(id,btn){{
 </script></div></body></html>'''
     out.mkdir(parents=True, exist_ok=True)
     report_file = _dated_report(out, "估值分布与选指报告")
-    report_file.write_text(h, encoding="utf-8")
+    _tmp = report_file.with_name(report_file.name + ".tmp")
+    _tmp.write_text(h, encoding="utf-8")
+    _tmp.replace(report_file)
     (out / "README.txt").write_text(
         "选指报告: " + str(scr_report) + "\n估值分布: " + str(dist_report) + "\n",
         encoding="utf-8")
