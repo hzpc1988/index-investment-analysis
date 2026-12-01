@@ -349,6 +349,7 @@ class DataSource:
         #: 一开始就明确指定的 token（构造参数）不参与轮换——
         #: 调用方既然点名用这一颗，就说明它要的就是这一颗的行为
         self._pinned = bool(token)
+        self._hard_forbidden = ""
 
     # ---------------------------------------------------------- token
 
@@ -409,6 +410,8 @@ class DataSource:
         这个签名是刻意的：如果传现成 body，换 token 就成了「换了个变量但请求里还是旧的」，
         这种错误不会报错，只会在日志里显示「换了」而服务端仍然 401。
         """
+        if self._hard_forbidden:
+            raise _Forbidden(self._hard_forbidden)
         while True:
             tok = self._tok()
             try:
@@ -430,9 +433,8 @@ class DataSource:
                     self.rotate_log.append(
                         f"403@{url.rsplit('/', 1)[-1]}：无该市场权限，换 token 重试")
                     continue
-                raise _Forbidden(
-                    f"403 额度/地区权限不足（无其他可用 token）：{e}"
-                ) from e
+                self._hard_forbidden = f"403 额度/地区权限不足（无其他可用 token）：{e}"
+                raise _Forbidden(self._hard_forbidden) from e
 
     def _next_token(self, bad: str) -> str | None:
         """403 时找一颗不同的 token；不标死（额度问题不是失效）。"""
@@ -811,14 +813,30 @@ class DataSource:
         return res
 
     def fetch_tracking_funds(self, code: str, *, area: str | None = None) -> FetchResult:
-        """取跟踪基金（§3.14.2）。
-
-        ⚠️ 参数名是**单数 `stockCode`**（Q19），与指数接口的复数 `stockCodes` 不同。
-        规模/费率/跟踪误差的字段名方案标注「待 P1 实测」，此处**不硬编码猜测**：
-        拿到什么字段就报什么字段，缺的留 `—`。
-        """
+        """取跟踪基金（§3.14.2）。优先读缓存；接口 403/失败时回退过期缓存并标 degraded。"""
         route = config.route_of(area) if area else config.route_of_code(code)
         res = FetchResult()
+
+        def _pack(got, *, from_cache=False, degraded=False):
+            res.data = list(got)
+            res.ok = True
+            res.from_cache = from_cache
+            res.degraded = degraded
+            have = set().union(*(set(r) for r in got if isinstance(r, dict))) if got else set()
+            res.missing_fields = [
+                f for f in config.TRACKING_FUND_EXTRA_FIELDS
+                if not (set(config.TRACKING_FUND_FIELDS.get(f, (f,))) & have)]
+            res.fields_present = sorted(have)
+            return res
+
+        if self.use_cache:
+            cached = _read_cache("tracking", route.area, code,
+                                 ttl=float(config.CACHE_TTL_SECONDS.get(
+                                     "tracking", config.CACHE_TTL_DEFAULT)))
+            got = (cached or {}).get("data") if isinstance(cached, dict) else None
+            if isinstance(got, list) and got:
+                return _pack(got, from_cache=True)
+
         try:
             obj = self._call(route.tracking_fund_url,
                              lambda t: {"token": t, "stockCode": code})
@@ -828,6 +846,11 @@ class DataSource:
         except _AuthFailed as e:
             return res.fail(f"401 鉴权失败：{e}")
         except Exception as e:  # noqa: BLE001
+            cached = _read_cache("tracking", route.area, code, ttl=float("inf"))
+            got = (cached or {}).get("data") if isinstance(cached, dict) else None
+            if isinstance(got, list) and got:
+                res.reason = f"{type(e).__name__}：{e}；使用本地缓存"
+                return _pack(got, from_cache=True, degraded=True)
             return res.fail(f"{type(e).__name__}：{e}")
 
         got = obj.get("data") or []
@@ -835,25 +858,10 @@ class DataSource:
             got = [got]
         if not got:
             return res.fail("暂无跟踪基金数据")
-        res.data = list(got)
-        res.ok = True
         if self.use_cache:
             _write_cache("tracking", route.area, code,
                          {"saved": dt.datetime.now().isoformat(), "data": got})
-        # E38 实测结论（v29）：`/cn/index/tracking-fund` 的响应**只有 6 个字段**——
-        #   stockCode / areaCode / exchange / market / name / shortName
-        # 规模、综合费率、跟踪误差在开放接口里**根本不存在**。同源佐证：
-        #   `/cn/fund` 只补得到 inceptionDate；`/cn/fund/fundamental`、
-        #   `/cn/fund/detail` 均返回 404。
-        # 所以报告必须如实写「接口无此字段」，不能挂一堆 `—` 让人以为是取数失败。
-        have = set().union(*(set(r) for r in got if isinstance(r, dict))) if got else set()
-        # 判定用**契约层的别名表**：只要某个字段的任一别名出现在返回里，
-        # 就不能说「接口无此字段」。以前直接拿字段名比，接口改名就误报。
-        res.missing_fields = [
-            f for f in config.TRACKING_FUND_EXTRA_FIELDS
-            if not (set(config.TRACKING_FUND_FIELDS.get(f, (f,))) & have)]
-        res.fields_present = sorted(have)
-        return res
+        return _pack(got)
 
     # ---------------------------------------------------------- 降级
 
