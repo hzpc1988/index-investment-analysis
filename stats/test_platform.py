@@ -1398,9 +1398,10 @@ def test_screen_trigger_parser_and_outputs(monkeypatch):
     assert selected and "a_speed" in selected[0]
     assert "A 综合/季" in (d / "selected.csv").read_text(encoding="utf-8-sig").splitlines()[0]
     assert "A 综合/季" in (d / "report.md").read_text(encoding="utf-8")
-    for name in ("report.md", "report.html", "selected.csv", "rejected.csv",
+    for name in ("report.md", "selected.csv", "rejected.csv",
                  "unjudged.csv", "size_unknown.csv", "results.json"):
         assert (d / name).is_file(), name
+    assert screen._report_path(d).is_file()
     shutil.rmtree(d, ignore_errors=True)
 
 # ---------------------------------------------------------------- 24. 功能一：全指数估值分布
