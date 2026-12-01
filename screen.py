@@ -232,35 +232,13 @@ def _expanding_pcts(values: list[float]) -> list[float | None]:
     return out
 
 
-def _pcts(daily: list) -> tuple[dict[str, list[float | None]], dict[str, list[bool]], dict[str, float | None]]:
-    pcts: dict[str, list[float | None]] = {}
-    masks: dict[str, list[bool]] = {}
+def _pcts(daily: list, key: str | None = None) -> tuple[
+        dict[str, list[float | None]], dict[str, list[bool]], dict[str, float | None]]:
+    from stats import market_data
+    pcts, masks = market_data.cached(daily, key)
     current: dict[str, float | None] = {}
-    for label, fld in (("PE", "pe"), ("PB", "pb"), ("PS", "ps")):
-        vals = [getattr(p, fld) for p in daily]
-        if all(v is None for v in vals):
-            pcts[label] = [None] * len(daily)
-            masks[label] = [False] * len(daily)
-            current[label] = None
-            continue
-        first = next((v for v in vals if v is not None), None)
-        if first is None:
-            pcts[label] = [None] * len(daily)
-            masks[label] = [False] * len(daily)
-            current[label] = None
-            continue
-        # 与功能一 run._forward_fill 一致：前导缺失用第一个有效值回填，
-        # 后续缺失用上一个有效值；不再因开头缺失整条指标作废。
-        filled: list[float | None] = []
-        last = first
-        for v in vals:
-            if v is not None:
-                last = v
-            filled.append(last)
-        seq = _expanding_pcts([float(v) for v in filled])
-        pcts[label] = seq
-        masks[label] = percentile.zone_gate_mask(seq)
-        current[label] = next((v for v in reversed(seq) if v is not None), None)
+    for label in ("PE", "PB", "PS"):
+        current[label] = next((v for v in reversed(pcts[label]) if v is not None), None)
     return pcts, masks, current
 
 
@@ -910,7 +888,7 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         row.status, row.fail_reason = "unjudged", f"历史不足（{len(daily)} 个交易日）"
         return row
 
-    pcts, masks, current = _pcts(daily)
+    pcts, masks, current = _pcts(daily, f"{info.area}_{info.code}")
     row.current_pcts = current
     last = daily[-1]
     row.data_end = str(getattr(last, "date", "") or "")
