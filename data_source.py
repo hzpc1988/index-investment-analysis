@@ -487,6 +487,7 @@ class DataSource:
         metrics: Sequence[str] = config.DAILY_METRICS,
         *,
         area: str | None = None,
+        need_data: bool = False,
     ) -> FetchResult:
         """取日频行情+估值（§2.1）。
 
@@ -500,6 +501,19 @@ class DataSource:
         # 港股无 r_cp（§3.5.4），剔除避免接口报错
         use_metrics = [m for m in metrics
                        if route.has_total_return or m not in ("r_cp",)]
+        raw_path = _cache_path("fundamental", route.area, code)
+        if self.use_cache and not need_data:
+            try:
+                from stats import daily_cache
+                _daily = daily_cache.load(route.area, code, start, end, raw_path)
+                if _daily:
+                    res.daily = _daily
+                    res.ok = True
+                    res.from_cache = True
+                    res.note_through()
+                    return res
+            except Exception:  # noqa: BLE001
+                pass
 
         # v81：增量缓存。读本机缓存，只补 last+1..end；已覆盖到 end 时 0 次调用。
         cached_rows: list[dict[str, Any]] = []
@@ -526,6 +540,11 @@ class DataSource:
                         res.ok = True
                         res.from_cache = True
                         res.note_through()
+                        try:
+                            from stats import daily_cache
+                            daily_cache.save(route.area, code, start, end, raw_path, res.daily)
+                        except Exception:  # noqa: BLE001
+                            pass
                         return res
                     if front_gap:
                         fetch_start = start
@@ -579,6 +598,11 @@ class DataSource:
         if self.use_cache:
             _write_cache("fundamental", route.area, code,
                          {"saved": dt.datetime.now().isoformat(), "data": full_rows})
+            try:
+                from stats import daily_cache
+                daily_cache.save(route.area, code, start, end, raw_path, res.daily)
+            except Exception:  # noqa: BLE001
+                pass
         return res
 
     # ---------------------------------------------------------- 财务
