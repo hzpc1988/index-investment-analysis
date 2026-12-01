@@ -1,3 +1,16 @@
+## v295 · 2026-12-01
+
+- P0 未来函数修复（核心）：
+  - 分位不再前向填充未来值；缺失日 pcts=None/mask=False；
+  - run.py 改用 expanding_percentiles_missing；
+  - 条件5 只用 visible_from <= data_end 的财报；
+  - 评分类 current 取最后一日分位，不再回退到更早的旧值。
+- 缓存：
+  - daily sidecar 记录 last_data_date/rows_hash；
+  - 缓存签名包含实际最后数据日与行内容。
+- 报告：distribution 报告/估值分布/合并页改为原子写。
+- ETF 2 亿门槛统一为 `<=` 不通过。
+- 当前全量：557/20/531/6；分布 557 成功。
 ## v294 · 2026-12-01
 
 - P1 性能最后一批：
