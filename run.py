@@ -480,15 +480,8 @@ def run(
     for m, key in (("PE", "pe"), ("PB", "pb"), ("PS", "ps")):
         vals = [getattr(p, key) for p in daily]
         with _guard(degraded, f"{m} 分位"):
-            if all(v is None for v in vals):
-                pcts[m] = [None] * len(daily)
-            else:
-                # 缺失点用 None 占位：percentile 会报错，所以先做前向填充再记 None
-                filled = _forward_fill(vals)
-                if filled is None:
-                    pcts[m] = [None] * len(daily)
-                else:
-                    pcts[m] = pct_mod.expanding_percentiles(filled)
+            # 不填充：缺失日分位为 None，禁止未来值前填。
+            pcts[m] = pct_mod.expanding_percentiles_missing(vals)
     if not pcts:
         pcts = {"PE": [None] * len(daily)}
 
@@ -793,26 +786,6 @@ def _safe_label(name: str) -> str:
     while "__" in s:
         s = s.replace("__", "_")
     return s.strip("_")[:24]
-
-
-def _forward_fill(vals: Sequence[float | None]) -> list[float] | None:
-    """缺失点用上一个有效值填充（保证分位序列长度与日期对齐）。
-
-    为什么要填而不是丢：丢点会让「第 100 个交易日」错位，分位窗口跟着错。
-    填的理由：停牌/字段缺失当天，市场看到的就是上一个已知值。
-    若开头就缺，向后找第一个有效值；全缺返回 None。
-    """
-    xs = list(vals)
-    first = next((v for v in xs if v is not None), None)
-    if first is None:
-        return None
-    last = first
-    out: list[float] = []
-    for v in xs:
-        if v is not None:
-            last = v
-        out.append(float(last))
-    return out
 
 
 def _map_funds(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
