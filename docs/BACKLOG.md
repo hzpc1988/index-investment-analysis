@@ -2,7 +2,7 @@
 
 > 本文件只记录**尚未完成**的事项，避免再次散落在对话里。完成一项就删一项。
 
-## 本轮已完成（v292）
+## 本轮已完成（v293）
 
 - 报告渲染阶段禁止联网：不再重查 ETF 规模、成分股只读本地缓存。
 - A 先算后写：`results.json` / `selected.csv` / `report.md` 均带 A。
@@ -20,6 +20,8 @@
   - `估值分布_2026-12-01.html`
   - `估值分布与选指报告_2026-12-01.html`
 - ETF 规模日期低于上一交易日时标记“旧”，不伪装成最新。
+- 共享分位派生缓存 `stats/market_data.py`：签名失效、原子写入。
+- 全量 atlas 子进程关闭缓存镜像双写（`IIA_CACHE_MIRROR=0`）。
 
 ## P1 性能（未完成）
 
@@ -27,7 +29,7 @@
 2. 分位增量缓存：`code + metric + last_date + window`。
 3. 共享 `market_data` 层：screen/distribution 共用日频、分位、gate。
 4. criteria 预建交易日历，缓存 c4/c5。
-5. 批量 `stockCodes` 请求每日尾巴，失败回退单只。
+5. ~~批量 `stockCodes` 请求每日尾巴~~：接口实测 `stockCodes` 只接受 1 个，当前不可批量；保留单只回退。
 6. atlas 复用 screen 的 `--resume` 缓存（需先修缓存 data_end 语义）。
 7. cache 归档/淘汰；750MB → 约 100MB。
 8. 报告 CSS/主题抽 `report_theme.py`，继续清理 `report.py` 覆盖式样式。
