@@ -180,7 +180,7 @@ def _write_cache(kind: str, area: str, code: str, payload: dict[str, Any]) -> No
     tmp.replace(p)
 
     rows = payload.get("data") if isinstance(payload, dict) else payload
-    if isinstance(rows, list) and rows:
+    if isinstance(rows, list) and rows and os.environ.get("IIA_CACHE_MIRROR", "1") != "0":
         # 交给预计算层自己的写函数，**格式只有一处定义**（parquet/json 都能写）。
         # 这里若自己序列化，就会出现第三份「行列表长什么样」的定义。
         from precompute import write_rows_for
