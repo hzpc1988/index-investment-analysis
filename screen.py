@@ -1222,7 +1222,9 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
     unjudged = [r for r in rows if r.status == "unjudged"]
     size_unknown = [r for r in rows if r.status == "size_unknown"]
     area_end: dict[str, str] = {}
+    area_count: dict[str, int] = {}
     for r in rows:
+        area_count[r.area] = area_count.get(r.area, 0) + 1
         if r.data_end:
             area_end[r.area] = max(area_end.get(r.area, ""), r.data_end)
     counts = {"total": len(rows), "selected": len(selected),
@@ -1230,7 +1232,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
               "size_unknown": len(size_unknown),
               "judged": len(selected) + len(rejected),
               "data_cutoff": max(area_end.values(), default=str(dt.date.today())),
-              "data_end_by_area": area_end}
+              "data_end_by_area": area_end,
+              "counts_by_area": area_count}
     (out_dir / "results.json").write_text(json.dumps(
         {"params": PARAMS, "params_hash": PARAMS_HASH, "counts": counts,
          "rows": [r.as_dict() for r in rows]}, ensure_ascii=False, indent=1),
@@ -2262,7 +2265,9 @@ def _write_html(out_dir, rows, counts):
 
     _area_labels = {"cn": "A股", "hk": "港股", "us": "美股"}
     _ends = counts.get("data_end_by_area") or {}
-    _date_bits = [f"{_area_labels.get(a, a)} {_ends[a]}" for a in ("cn", "hk", "us") if a in _ends]
+    _area_counts = counts.get("counts_by_area") or {}
+    _date_bits = [f"{_area_labels.get(a, a)}（{_area_counts[a]}只） {_ends.get(a, '—')}"
+                  for a in ("cn", "hk", "us") if a in _area_counts]
     _date_text = " · ".join(_date_bits) or f"数据截止 {counts.get('data_cutoff', '')}"
 
     css += r"""
