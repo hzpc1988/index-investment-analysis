@@ -938,11 +938,10 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         raise FeeUnavailable(
             f"{info.area}/{info.code} 的 ETF 费率不是数值：{fee_pct!r}")
 
-    tests = criteria.summary_for_screen(
-        daily, pcts, masks, current,
-        max_quarters=PARAMS["max_quarters"],
-        annual_fee=annual_fee,
-        trade_cost=PARAMS["trade_cost"])
+    from stats import criteria_cache
+    tests = criteria_cache.get_or_compute(
+        info.area, info.code, daily, pcts, masks, current,
+        annual_fee, PARAMS)
     row.c5 = {m: tests[m]["c5"] for m in ("PE", "PB", "PS")}
     row.c4 = {m: tests[m]["c4"] for m in ("PE", "PB", "PS")}
     c5_passed = [m for m in ("PE", "PB", "PS") if tests[m]["_c5"].passed]
