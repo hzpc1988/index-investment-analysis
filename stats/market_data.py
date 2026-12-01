@@ -22,7 +22,7 @@ _FIELDS = (("PE", "pe"), ("PB", "pb"), ("PS", "ps"))
 
 
 def _signature(daily: list[Any]) -> str:
-    h = hashlib.sha256()
+    h = hashlib.sha256(b"no-fill-v1\n")
     for p in daily:
         h.update(str(getattr(p, "date", ""))[:10].encode())
         for _, fld in _FIELDS:
@@ -53,27 +53,33 @@ def _expanding(values: list[float]) -> list[float | None]:
     return out
 
 
+def _expanding_missing(vals: list[float | None]) -> list[float | None]:
+    """不做任何前向/后向填充；缺失日分位直接 None。"""
+    out: list[float | None] = []
+    ordered: list[float] = []
+    for v in vals:
+        if v is None:
+            out.append(None)
+            continue
+        x = float(v)
+        insort_left(ordered, x)
+        n = len(ordered)
+        if n < percentile.WINDOW:
+            out.append(None)
+            continue
+        lo = bisect_left(ordered, x)
+        hi = bisect_right(ordered, x)
+        rank = (lo + 1 + hi) / 2.0
+        out.append((rank - 1.0) / (n - 1.0))
+    return out
+
+
 def compute(daily: list[Any]) -> tuple[dict[str, list[float | None]], dict[str, list[bool]]]:
     pcts: dict[str, list[float | None]] = {}
     masks: dict[str, list[bool]] = {}
     for label, fld in _FIELDS:
-        vals = [getattr(p, fld) for p in daily]
-        if all(v is None for v in vals):
-            pcts[label] = [None] * len(daily)
-            masks[label] = [False] * len(daily)
-            continue
-        first = next((v for v in vals if v is not None), None)
-        if first is None:
-            pcts[label] = [None] * len(daily)
-            masks[label] = [False] * len(daily)
-            continue
-        filled = []
-        last = first
-        for v in vals:
-            if v is not None:
-                last = v
-            filled.append(last)
-        seq = _expanding([float(v) for v in filled])
+        vals = [getattr(p, fld, None) for p in daily]
+        seq = _expanding_missing(vals)
         pcts[label] = seq
         masks[label] = percentile.zone_gate_mask(seq)
     return pcts, masks
