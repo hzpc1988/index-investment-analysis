@@ -191,6 +191,33 @@ function showTab(id,btn){{
         encoding="utf-8")
 
 
+def _run_parallel(scr_dir: pathlib.Path, dist_dir: pathlib.Path,
+                  workers: int, focus: str) -> tuple[int, int]:
+    """两个子进程并行；各自写自己的报告目录，互不覆盖。"""
+    import subprocess
+    env = os.environ.copy()
+    env["IIA_ATLAS_CHILD"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    py = sys.executable
+    screen_cmd = [py, "screen.py", "--screen-only", "--workers", str(workers),
+                  "--out", str(scr_dir)]
+    dist_cmd = [py, "distribution.py", "--distribution-only", "--workers", str(workers),
+                "--out", str(dist_dir), "--focus", focus]
+    p1 = subprocess.Popen(screen_cmd, cwd=str(BASE), env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, encoding="utf-8", errors="replace")
+    p2 = subprocess.Popen(dist_cmd, cwd=str(BASE), env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, encoding="utf-8", errors="replace")
+    out1, _ = p1.communicate()
+    out2, _ = p2.communicate()
+    if out1:
+        print(out1, end="", flush=True)
+    if out2:
+        print(out2, end="", flush=True)
+    return p1.returncode, p2.returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     trigger, out, workers, refresh = _parse(argv)
     date = f"{dt.date.today():%Y%m%d}"
@@ -202,24 +229,6 @@ def main(argv: list[str] | None = None) -> int:
         _write_combined(out, trigger, scr_dir, dist_dir)
         print(f"合并报告：{out / 'report.html'}（数据快照未变，复用）")
         return 0
-    print(f"=== 功能二：选指数（{date}）===", flush=True)
-    import screen
-    _old_child = os.environ.get("IIA_ATLAS_CHILD")
-    os.environ["IIA_ATLAS_CHILD"] = "1"
-    try:
-        rc1 = screen.main(["--workers", str(workers), "--out", str(scr_dir)])
-    finally:
-        if _old_child is None:
-            os.environ.pop("IIA_ATLAS_CHILD", None)
-        else:
-            os.environ["IIA_ATLAS_CHILD"] = _old_child
-    if rc1 not in (0, 3):
-        print(f"❌ 选指失败，退出码 {rc1}", file=sys.stderr)
-        return rc1
-    print(f"=== 功能一：全指数估值分布（{date}）===", flush=True)
-    import distribution
-    _old_child = os.environ.get("IIA_ATLAS_CHILD")
-    os.environ["IIA_ATLAS_CHILD"] = "1"
     focus = "all"
     if "低估高估" in trigger or "高估低估" in trigger:
         focus = "both"
@@ -227,17 +236,42 @@ def main(argv: list[str] | None = None) -> int:
         focus = "low"
     elif "高估" in trigger:
         focus = "high"
-    try:
-        rc2 = distribution.main(["--out", str(dist_dir), "--focus", focus,
-                                 "--workers", str(workers)])
-    finally:
-        if _old_child is None:
-            os.environ.pop("IIA_ATLAS_CHILD", None)
-        else:
-            os.environ["IIA_ATLAS_CHILD"] = _old_child
-    if rc2 != 0:
-        print(f"❌ 估值分布失败，退出码 {rc2}", file=sys.stderr)
-        return rc2
+    if os.environ.get("IIA_ATLAS_SEQUENTIAL") == "1":
+        print(f"=== 功能二：选指数（{date}）===", flush=True)
+        import screen
+        _old_child = os.environ.get("IIA_ATLAS_CHILD")
+        os.environ["IIA_ATLAS_CHILD"] = "1"
+        try:
+            rc1 = screen.main(["--workers", str(workers), "--out", str(scr_dir)])
+        finally:
+            if _old_child is None:
+                os.environ.pop("IIA_ATLAS_CHILD", None)
+            else:
+                os.environ["IIA_ATLAS_CHILD"] = _old_child
+        if rc1 not in (0, 3):
+            print(f"❌ 选指失败，退出码 {rc1}", file=sys.stderr)
+            return rc1
+        print(f"=== 功能一：全指数估值分布（{date}）===", flush=True)
+        import distribution
+        _old_child = os.environ.get("IIA_ATLAS_CHILD")
+        os.environ["IIA_ATLAS_CHILD"] = "1"
+        try:
+            rc2 = distribution.main(["--out", str(dist_dir), "--focus", focus,
+                                     "--workers", str(workers)])
+        finally:
+            if _old_child is None:
+                os.environ.pop("IIA_ATLAS_CHILD", None)
+            else:
+                os.environ["IIA_ATLAS_CHILD"] = _old_child
+        if rc2 != 0:
+            print(f"❌ 估值分布失败，退出码 {rc2}", file=sys.stderr)
+            return rc2
+    else:
+        print(f"=== 功能二 + 功能一并行（{date}）===", flush=True)
+        rc1, rc2 = _run_parallel(scr_dir, dist_dir, workers, focus)
+        if rc1 not in (0, 3) or rc2 != 0:
+            print(f"❌ 子任务失败：screen={rc1} distribution={rc2}", file=sys.stderr)
+            return rc1 if rc1 not in (0, 3) else rc2
     _write_combined(out, trigger, scr_dir, dist_dir)
     _write_meta(out, scr_dir, dist_dir, trigger)
     print(f"合并报告：{out / 'report.html'}")
