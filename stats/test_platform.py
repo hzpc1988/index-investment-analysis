@@ -1384,10 +1384,11 @@ def test_screen_trigger_parser_and_outputs():
     d = BASE / ".test_screen_out"
     counts = screen.write_outputs(rows, d)
     assert {k: v for k, v in counts.items()
-            if k not in ("data_cutoff", "data_end_by_area")} == {
+            if k not in ("data_cutoff", "data_end_by_area", "counts_by_area")} == {
         "total": 4, "selected": 1, "rejected": 1,
         "unjudged": 1, "size_unknown": 1, "judged": 2}
     assert counts.get("data_cutoff")
+    assert sum(counts["counts_by_area"].values()) == counts["total"]
     for name in ("report.md", "report.html", "selected.csv", "rejected.csv",
                  "unjudged.csv", "size_unknown.csv", "results.json"):
         assert (d / name).is_file(), name
