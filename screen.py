@@ -2264,11 +2264,6 @@ def _write_html(out_dir, rows, counts):
     _ends = counts.get("data_end_by_area") or {}
     _date_bits = [f"{_area_labels.get(a, a)} {_ends[a]}" for a in ("cn", "hk", "us") if a in _ends]
     _date_text = " · ".join(_date_bits) or f"数据截止 {counts.get('data_cutoff', '')}"
-    _stale_bits = [f"{_area_labels.get(a, a)}仅到 {_ends[a]}" for a in ("hk", "us")
-                   if a in _ends and _ends.get("cn") and _ends[a] < _ends["cn"]]
-    _stale_note = ("<div class='banner warn'><strong>数据新鲜度</strong>："
-                   + "；".join(_stale_bits)
-                   + "。这些市场的数据未更新，不能当作最新行情。</div>") if _stale_bits else ""
 
     css += r"""
     /* v266: 指数名称不再省略，折行显示 */
