@@ -21,7 +21,6 @@ if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
 from triggers import ALL as TRIGGERS
-import report_theme
 
 
 def _parse(argv: list[str] | None) -> tuple[str, pathlib.Path, int, bool]:
@@ -175,7 +174,6 @@ iframe{{display:none;width:100%;height:calc(100vh - 220px);min-height:720px;bord
 iframe.on{{display:block}}
 .note{{font-size:10px;color:var(--muted);margin:7px 2px 0}}
 @media(max-width:800px){{h1{{font-size:24px}}iframe{{height:calc(100vh - 250px);min-height:560px}}}}
-{report_theme.CSS}
 </style></head><body><div class="wrap">
 <div class="hero"><div>
   <div class="eyebrow">INDEX INVESTMENT ATLAS</div>
@@ -201,7 +199,7 @@ function showTab(id,btn){{
   document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));
   document.getElementById(id).classList.add('on'); btn.classList.add('on');
 }}
-</script><script>{report_theme.JS}</script></div></body></html>'''
+</script></div></body></html>'''
     out.mkdir(parents=True, exist_ok=True)
     report_file = _dated_report(out, "估值分布与选指报告")
     _tmp = report_file.with_name(report_file.name + ".tmp")
