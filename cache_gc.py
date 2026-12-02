@@ -1,57 +1,834 @@
 # -*- coding: utf-8 -*-
-"""缓存巡检/清理。默认只报告；--prune-mirror 才删除可安全回收的镜像。
+"""缓存分层治理：默认只读巡检；--apply 才按安全规则清扫。
 
-镜像路径：cache/{area}/{code}/{kind}.json
-主缓存：  cache/{kind}/{area}/{code}.json
-仅当主缓存存在且不旧于镜像时才删除镜像。
+缓存分层（`cache/` 下）
+======================
+
+========  ==================================  ==================================
+分层      路径                                 处置
+========  ==================================  ==================================
+main      主缓存 `cache/{kind}/{area}/{code}.json`  数据层/业务层真源，**永不自动删**
+mirror    镜像   `cache/{area}/{code}/{kind}.json`  预计算层 §四 分区副本，可安全回收
+derived   派生   `cache/derived/**`                签名键纯缓存，可由 raw 重算
+tmp       残留   `cache/**/*.tmp`                   中断的原子写（`*.tmp`），可清
+========  ==================================  ==================================
+
+安全规则（删任何文件之前都要满足）
+----------------------------------
+
+1. **不碰主缓存。** `cache/{kind}/...` 是数据层/业务层写的真源；本工具只回收
+   镜像、派生缓存和中断残留，主缓存一个都不删。
+2. **镜像要有替代。** 镜像只有在「同内容主缓存存在，且主缓存 mtime 不早于镜像
+   （允许 `--mirror-grace-seconds` 的写入时差）」时才回收。没有主缓存的镜像是
+   唯一副本，一律保留；镜像比主缓存新（可能是后来补抓的最新数据）也保留。
+   数据层 `_write_cache()` 是「先写主缓存、再镜像」的，所以正常写入的镜像会比
+   主缓存晚 0.1–2 秒——这就是需要 grace 的原因，不能拿 `mtime >=` 硬比。
+   `--apply` 默认还会对「镜像比主缓存新」的候选逐对比对行内容：内容不同（可能
+   是别的进程补写的最新副本）就保留；内容相同才删除，排除并发写入的极端情况。
+3. **删镜像不伤离线读。** `precompute.load()` 在镜像缺失时回落数据层主缓存
+   （`cache/{kind}/{area}/{code}.json` 的 `data` 行列表），`--offline` 仍读得到，
+   不会读空。这一点由 `stats/test_cache_gc.py` 的真实链路测试锁住。
+4. **派生缓存可重算。** `cache/derived/**` 只是「签名命中就复用」的纯缓存，
+   删掉后由已落盘的 raw 重算，不需要联网；按 TTL + LRU 清到目标容量。
+5. **默认不动手。** 不加 `--apply` 只做巡检并打印计划；`--apply --dry-run` 同样
+   只报告。每次真正清扫都往 `cache/.gc/manifest-*.json` 落审计清单（删了哪些、
+   多大、为什么、前后大小），事后可查、可复核。
+
+用法
+====
+
+    python cache_gc.py                       # 只读巡检 + 清扫计划
+    python cache_gc.py --apply               # 按默认目标 390MB 清扫（验收线 400）
+    python cache_gc.py --apply --target-mb 300
+    python cache_gc.py --apply --keep-derived      # 只清镜像/残留，保住派生缓存
+    python cache_gc.py --apply --archive-dir ../_cache_archive   # 回收=移走而非删除
+    python cache_gc.py --prune-mirror        # 兼容旧参数（只清镜像/残留，清派生）
+
+退出码：0 = 已达标 / 只读巡检；2 = `--apply` 后仍高于目标（或参数/目录错误）。
 """
+
 from __future__ import annotations
 
 import argparse
-import pathlib
+import datetime as dt
+import json
 import shutil
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable, Sequence
 
-BASE = pathlib.Path(__file__).resolve().parent
-CACHE = BASE / "cache"
+import config
+
+#: 仓库根（保留给旧引用；实际缓存根以 ``config.CACHE_DIR`` 为准，便于测试替换）
+BASE = Path(__file__).resolve().parent
+#: 兼容旧版本的模块级常量；运行期用 :func:`default_cache_dir` 取当前值
+CACHE = config.CACHE_DIR
+
+#: 镜像区：`cache/{area}/...` 的第一层，预计算层 §四 分区路径
 MIRROR_AREAS = ("cn", "hk", "us")
+#: 派生缓存目录
+DERIVED_DIR = "derived"
+#: 本工具自己的审计目录（不算缓存分层、不参与清理）
+GC_DIR = ".gc"
+#: 默认目标容量（MB）。验收线是 400MB；这里默认 390，留 10MB 余量给审计清单
+#: （`cache/.gc/`）与清扫期间的临时写入，避免「报 399.9、实际测 400.x」擦线。
+DEFAULT_TARGET_MB = 390.0
+#: 默认残留年龄（小时）
+DEFAULT_TMP_AGE_HOURS = 1.0
+#: 默认镜像写入时差容忍（秒）：主缓存 + grace >= 镜像 mtime 即可回收
+DEFAULT_MIRROR_GRACE_SECONDS = 300.0
+#: 默认派生缓存 TTL（天）
+DEFAULT_DERIVED_TTL_DAYS = 7.0
+#: 审计清单保留份数
+KEEP_MANIFESTS = 10
+
+LAYER_MAIN = "main"
+LAYER_MIRROR = "mirror"
+LAYER_DERIVED = "derived"
+LAYER_TMP = "tmp"
+LAYER_ORDER = (LAYER_MAIN, LAYER_MIRROR, LAYER_DERIVED, LAYER_TMP)
+LAYER_LABELS = {
+    LAYER_MAIN: "主缓存（数据层真源，永不自动删）",
+    LAYER_MIRROR: "镜像（预计算分区副本，可回收）",
+    LAYER_DERIVED: "派生缓存（签名键纯缓存，可重算）",
+    LAYER_TMP: "写入残留（.tmp，中断的原子写）",
+}
 
 
-def _size(p: pathlib.Path) -> int:
+# ---------------------------------------------------------------- 基础工具
+
+def default_cache_dir() -> Path:
+    """当前缓存根。读 ``config.CACHE_DIR``，测试替换 config 即生效。"""
+    return Path(config.CACHE_DIR)
+
+
+def _mb(n: int | float) -> str:
+    return f"{n / 1024 / 1024:.1f} MB"
+
+
+def _is_relative_to(path: Path, parent: Path) -> bool:
+    """Python 3.9 起有 Path.is_relative_to，这里显式实现一份，行为一致。"""
     try:
-        return sum(x.stat().st_size for x in p.rglob("*") if x.is_file())
+        path.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def _stat_size_mtime(p: Path) -> tuple[int, float] | None:
+    try:
+        st = p.stat()
     except OSError:
+        return None
+    return st.st_size, st.st_mtime
+
+
+def _iter_files(root: Path) -> Iterable[Path]:
+    """遍历缓存文件；跳过 ``cache/.gc/``（本工具自己的审计清单）。"""
+    if not root.is_dir():
+        return
+    for p in root.rglob("*"):
+        try:
+            if not p.is_file():
+                continue
+            rel = p.relative_to(root)
+        except (OSError, ValueError):
+            continue
+        if rel.parts and rel.parts[0] == GC_DIR:
+            continue
+        yield p
+
+
+def layer_of(rel: Path) -> str:
+    """按相对路径判断分层：tmp > mirror / derived > main。"""
+    if rel.suffix == ".tmp":
+        return LAYER_TMP
+    first = rel.parts[0] if rel.parts else ""
+    if first in MIRROR_AREAS:
+        return LAYER_MIRROR
+    if first == DERIVED_DIR:
+        return LAYER_DERIVED
+    return LAYER_MAIN
+
+
+# ---------------------------------------------------------------- 快照
+
+@dataclass
+class CacheSnapshot:
+    """某一时刻缓存的大小/文件数（按分层）。"""
+
+    root: Path
+    total: int = 0
+    files: int = 0
+    by_layer: dict[str, int] = field(default_factory=dict)
+    by_layer_files: dict[str, int] = field(default_factory=dict)
+
+    def layer_bytes(self, layer: str) -> int:
+        return self.by_layer.get(layer, 0)
+
+    def layer_files(self, layer: str) -> int:
+        return self.by_layer_files.get(layer, 0)
+
+
+def scan(root: Path | None = None) -> CacheSnapshot:
+    """只读扫描缓存，返回分层快照。"""
+    root = Path(root) if root is not None else default_cache_dir()
+    snap = CacheSnapshot(root=root)
+    for p in _iter_files(root):
+        got = _stat_size_mtime(p)
+        if got is None:
+            continue
+        size, _mtime = got
+        rel = p.relative_to(root)
+        layer = layer_of(rel)
+        snap.total += size
+        snap.files += 1
+        snap.by_layer[layer] = snap.by_layer.get(layer, 0) + size
+        snap.by_layer_files[layer] = snap.by_layer_files.get(layer, 0) + 1
+    return snap
+
+
+# ---------------------------------------------------------------- 回收项
+
+@dataclass(frozen=True)
+class Reclaim:
+    """一个可回收项（镜像 / 派生缓存 / tmp / 镜像元数据）。"""
+
+    path: Path
+    size: int
+    layer: str
+    reason: str
+
+
+@dataclass
+class MirrorScan:
+    """镜像区的判定结果。"""
+
+    candidates: list[Reclaim] = field(default_factory=list)   # 可安全回收
+    no_main: list[Reclaim] = field(default_factory=list)      # 没有主缓存（唯一副本）
+    newer: list[Reclaim] = field(default_factory=list)        # 镜像比主缓存新（可能是最新）
+    meta: list[Reclaim] = field(default_factory=list)         # 随镜像回收的元数据 sidecar
+    unexpected: list[Path] = field(default_factory=list)      # 结构不符合约定的文件（不碰）
+    content_conflict: list[Reclaim] = field(default_factory=list)  # 较新且内容不同（保留）
+
+    @property
+    def candidate_bytes(self) -> int:
+        return sum(r.size for r in self.candidates + self.meta)
+
+    @property
+    def candidate_files(self) -> int:
+        return len(self.candidates) + len(self.meta)
+
+    @property
+    def kept_bytes(self) -> int:
+        return sum(r.size for r in self.no_main + self.newer + self.content_conflict)
+
+
+def _json_rows(path: Path) -> list | None:
+    """把镜像/主缓存 JSON 读成行列表（仅内容校验用；读不出返回 None，保守保留）。"""
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(obj, dict):
+        rows = obj.get("data")
+        return rows if isinstance(rows, list) else None
+    return obj if isinstance(obj, list) else None
+
+
+def _mirror_main_path(root: Path, mirror: Path) -> Path | None:
+    """镜像文件 -> 对应主缓存路径；结构不符合 ``cache/{area}/{code}/{kind}.json`` 返回 None。"""
+    try:
+        rel = mirror.relative_to(root)
+    except ValueError:
+        return None
+    parts = rel.parts
+    if len(parts) != 3:
+        return None
+    area, code_dir, name = parts
+    if not name.endswith(".json"):
+        return None
+    kind = name[:-len(".json")]
+    return root / kind / area / f"{code_dir}.json"
+
+
+def scan_mirrors(root: Path, *, grace_seconds: float = DEFAULT_MIRROR_GRACE_SECONDS,
+                 verify_content: bool = False) -> MirrorScan:
+    """判定镜像能否安全回收。
+
+    可回收 = 主缓存存在 且 ``主缓存 mtime + grace >= 镜像 mtime``。
+    主缓存是数据层真源，镜像只是它的行列表副本；满足该条件时镜像里的数据
+    主缓存都有（或更新），回收后 ``precompute.load`` 回落主缓存仍读得到。
+
+    ``verify_content=True`` 时，对「镜像 mtime 比主缓存还新」的候选额外比对行内容：
+    内容不同说明有并发/外部写入把镜像当成了最新副本，保留镜像更安全（--apply 默认）。
+    """
+    out = MirrorScan()
+    if not root.is_dir():
+        return out
+
+    data_files: list[Path] = []
+    meta_files: dict[Path, Path] = {}       # data_path -> meta_path
+    for area in MIRROR_AREAS:
+        aroot = root / area
+        if not aroot.is_dir():
+            continue
+        for p in aroot.rglob("*"):
+            try:
+                if not p.is_file():
+                    continue
+            except OSError:
+                continue
+            if p.name.endswith(".json.meta.json"):
+                data_path = p.with_name(p.name[:-len(".meta.json")])
+                meta_files[data_path] = p
+                continue
+            if p.suffix != ".json":
+                out.unexpected.append(p)
+                continue
+            data_files.append(p)
+
+    for mirror in sorted(data_files):
+        got = _stat_size_mtime(mirror)
+        if got is None:
+            out.unexpected.append(mirror)
+            continue
+        size, mirror_mtime = got
+        main = _mirror_main_path(root, mirror)
+        if main is None or not main.is_file():
+            out.no_main.append(Reclaim(
+                mirror, size, LAYER_MIRROR, "没有主缓存副本（唯一数据，保留）"))
+            continue
+        main_st = _stat_size_mtime(main)
+        if main_st is None:
+            out.no_main.append(Reclaim(
+                mirror, size, LAYER_MIRROR, "主缓存不可读（保守保留镜像）"))
+            continue
+        delta = main_st[1] - mirror_mtime
+        if delta + grace_seconds >= 0:
+            if verify_content and mirror_mtime > main_st[1]:
+                mrows = _json_rows(mirror)
+                drow = _json_rows(main)
+                if mrows is None or drow is None or mrows != drow:
+                    out.content_conflict.append(Reclaim(
+                        mirror, size, LAYER_MIRROR,
+                        "镜像比主缓存新且内容不同（可能是最新副本，保留）"))
+                    continue
+            out.candidates.append(Reclaim(
+                mirror, size, LAYER_MIRROR,
+                f"主缓存不早于镜像（差 {delta:+.1f}s，grace {grace_seconds:.0f}s）"))
+        else:
+            out.newer.append(Reclaim(
+                mirror, size, LAYER_MIRROR,
+                f"镜像比主缓存新 {-delta:.1f}s（可能是最新数据，保留）"))
+
+    # 元数据 sidecar：镜像被回收 / 镜像已不存在 → 一并回收；否则保留
+    candidate_paths = {r.path for r in out.candidates}
+    for data_path, meta_path in sorted(meta_files.items()):
+        got = _stat_size_mtime(meta_path)
+        if got is None:
+            continue
+        if data_path in candidate_paths:
+            out.meta.append(Reclaim(
+                meta_path, got[0], LAYER_MIRROR, "随镜像回收的元数据 sidecar"))
+        elif not data_path.is_file():
+            out.meta.append(Reclaim(
+                meta_path, got[0], LAYER_MIRROR, "镜像已不存在，元数据残留"))
+    return out
+
+
+def scan_tmp(root: Path, *, age_hours: float = DEFAULT_TMP_AGE_HOURS,
+             now: float | None = None) -> list[Reclaim]:
+    """回收中断的 ``*.tmp``：只清「足够旧」的，避免误删正在写的文件。"""
+    now = time.time() if now is None else now
+    limit = max(0.0, age_hours) * 3600.0
+    out: list[Reclaim] = []
+    for p in _iter_files(root):
+        if p.suffix != ".tmp":
+            continue
+        got = _stat_size_mtime(p)
+        if got is None:
+            continue
+        if now - got[1] > limit:
+            out.append(Reclaim(p, got[0], LAYER_TMP,
+                               f"中断写入残留（>{age_hours:g}h）"))
+    out.sort(key=lambda r: str(r.path))
+    return out
+
+
+def _derived_candidates(root: Path) -> list[tuple[float, int, Path]]:
+    droot = root / DERIVED_DIR
+    if not droot.is_dir():
+        return []
+    out: list[tuple[float, int, Path]] = []
+    for p in droot.rglob("*"):
+        try:
+            if not p.is_file() or p.suffix == ".tmp":
+                continue
+        except OSError:
+            continue
+        got = _stat_size_mtime(p)
+        if got is not None:
+            out.append((got[1], got[0], p))
+    out.sort(key=lambda t: (t[0], str(t[2])))
+    return out
+
+
+def plan_derived(root: Path, *, base_total: int, target_bytes: int, ttl_days: float,
+                 keep_derived: bool, now: float | None = None
+                 ) -> tuple[list[Reclaim], int, int]:
+    """为派生缓存生成回收计划：先按 TTL，再按 LRU 清到目标容量。
+
+    返回 ``(回收项, 派生缓存总字节, 派生缓存文件数)``。
+    """
+    now = time.time() if now is None else now
+    files = _derived_candidates(root)
+    total = sum(size for _m, size, _p in files)
+    if keep_derived or not files:
+        return [], total, len(files)
+
+    selected: list[Reclaim] = []
+    chosen: set[Path] = set()
+    projected = base_total
+    if ttl_days and ttl_days > 0:
+        cutoff = now - ttl_days * 86400.0
+        for mtime, size, path in files:
+            if mtime < cutoff:
+                selected.append(Reclaim(
+                    path, size, LAYER_DERIVED, f"派生缓存超过 TTL {ttl_days:g} 天"))
+                chosen.add(path)
+                projected -= size
+
+    if target_bytes > 0 and projected > target_bytes:
+        for _mtime, size, path in files:
+            if projected <= target_bytes:
+                break
+            if path in chosen:
+                continue
+            selected.append(Reclaim(
+                path, size, LAYER_DERIVED, "LRU：超过目标容量，可从 raw 重算"))
+            chosen.add(path)
+            projected -= size
+    return selected, total, len(files)
+
+
+# ---------------------------------------------------------------- 计划
+
+@dataclass
+class Plan:
+    root: Path
+    snapshot: CacheSnapshot
+    tmp: list[Reclaim]
+    mirrors: MirrorScan
+    derived_selected: list[Reclaim]
+    derived_total_bytes: int
+    derived_total_files: int
+    target_mb: float
+    tmp_age_hours: float
+    mirror_grace_seconds: float
+    derived_ttl_days: float
+    keep_derived: bool
+    verify_content: bool
+    projected_after: int
+    created_at: float = field(default_factory=time.time)
+
+    @property
+    def target_bytes(self) -> int:
+        return max(0, int(self.target_mb * 1024 * 1024))
+
+    @property
+    def reclaim_items(self) -> list[Reclaim]:
+        """主流程回收项（tmp + 镜像 + 元数据 + 派生）。"""
+        return list(self.tmp) + list(self.mirrors.candidates) + list(self.mirrors.meta) \
+            + list(self.derived_selected)
+
+    @property
+    def reclaim_bytes(self) -> int:
+        return sum(r.size for r in self.reclaim_items)
+
+    @property
+    def ok(self) -> bool:
+        return self.target_mb <= 0 or self.projected_after <= self.target_bytes
+
+
+def build_plan(root: Path | None = None, *,
+               target_mb: float = DEFAULT_TARGET_MB,
+               tmp_age_hours: float = DEFAULT_TMP_AGE_HOURS,
+               mirror_grace_seconds: float = DEFAULT_MIRROR_GRACE_SECONDS,
+               derived_ttl_days: float = DEFAULT_DERIVED_TTL_DAYS,
+               keep_derived: bool = False,
+               verify_content: bool = False,
+               now: float | None = None) -> Plan:
+    """只读扫描 + 生成清扫计划（不修改任何文件）。"""
+    root = Path(root) if root is not None else default_cache_dir()
+    now = time.time() if now is None else now
+    snap = scan(root)
+    tmp = scan_tmp(root, age_hours=tmp_age_hours, now=now)
+    mirrors = scan_mirrors(root, grace_seconds=mirror_grace_seconds,
+                           verify_content=verify_content)
+    prefix_reclaim = sum(r.size for r in tmp + mirrors.candidates + mirrors.meta)
+    base_total = snap.total - prefix_reclaim
+    target_bytes = max(0, int(target_mb * 1024 * 1024))
+    derived_selected, derived_total, derived_files = plan_derived(
+        root, base_total=base_total, target_bytes=target_bytes,
+        ttl_days=derived_ttl_days, keep_derived=keep_derived, now=now)
+    projected = base_total - sum(r.size for r in derived_selected)
+    return Plan(
+        root=root, snapshot=snap, tmp=tmp, mirrors=mirrors,
+        derived_selected=derived_selected,
+        derived_total_bytes=derived_total, derived_total_files=derived_files,
+        target_mb=target_mb, tmp_age_hours=tmp_age_hours,
+        mirror_grace_seconds=mirror_grace_seconds,
+        derived_ttl_days=derived_ttl_days, keep_derived=keep_derived,
+        verify_content=verify_content,
+        projected_after=projected, created_at=now)
+
+
+# ---------------------------------------------------------------- 输出
+
+def _layer_line(snap: CacheSnapshot, layer: str) -> str:
+    size = snap.layer_bytes(layer)
+    files = snap.layer_files(layer)
+    return f"  {LAYER_LABELS[layer]:<22}{_mb(size):>12}  （{files} 个文件）"
+
+
+def render_plan(plan: Plan) -> list[str]:
+    """把计划渲染成人类可读的多行文本（便于测试断言/复用）。"""
+    lines = [f"缓存根：{plan.root}",
+             f"当前大小：{_mb(plan.snapshot.total)} / {plan.snapshot.files} 个文件"
+             f"（不含 .gc 审计清单）",
+             "分层："]
+    for layer in LAYER_ORDER:
+        lines.append(_layer_line(plan.snapshot, layer))
+
+    lines.append("清扫计划：")
+    if plan.tmp:
+        lines.append(f"  [tmp]     回收 {len(plan.tmp)} 个 / {_mb(sum(r.size for r in plan.tmp))}"
+                     f"（中断写入残留，>{plan.tmp_age_hours:g}h）")
+    if plan.mirrors.candidates:
+        lines.append(f"  [mirror]  回收 {len(plan.mirrors.candidates)} 个 / "
+                     f"{_mb(sum(r.size for r in plan.mirrors.candidates))}"
+                     f"（主缓存存在且不旧于镜像，grace {plan.mirror_grace_seconds:g}s）")
+        if plan.mirrors.meta:
+            lines.append(f"            附带元数据 {len(plan.mirrors.meta)} 个 / "
+                         f"{_mb(sum(r.size for r in plan.mirrors.meta))}")
+    kept_parts: list[str] = []
+    if plan.mirrors.no_main:
+        kept_parts.append(f"无主缓存 {len(plan.mirrors.no_main)}")
+    if plan.mirrors.newer:
+        kept_parts.append(f"镜像更新 {len(plan.mirrors.newer)}")
+    if plan.mirrors.content_conflict:
+        kept_parts.append(f"较新且内容不同 {len(plan.mirrors.content_conflict)}")
+    if kept_parts:
+        lines.append(f"  [mirror]  保留 {len(plan.mirrors.no_main) + len(plan.mirrors.newer) + len(plan.mirrors.content_conflict)} 个 / "
+                     f"{_mb(plan.mirrors.kept_bytes)}（{'，'.join(kept_parts)}）")
+    if plan.mirrors.candidates and not plan.verify_content:
+        lines.append("            内容校验：dry-run 跳过（--apply 默认对「镜像更新」候选逐对校验）")
+    if plan.mirrors.unexpected:
+        lines.append(f"  [mirror]  结构异常 {len(plan.mirrors.unexpected)} 个（不处理）")
+    if plan.keep_derived:
+        lines.append(f"  [derived] 按 --keep-derived 跳过（共 {_mb(plan.derived_total_bytes)}，"
+                     f"{plan.derived_total_files} 个文件）")
+    elif plan.derived_selected:
+        ttl_n = sum(1 for r in plan.derived_selected if "TTL" in r.reason)
+        lru_n = len(plan.derived_selected) - ttl_n
+        lines.append(f"  [derived] 回收 {len(plan.derived_selected)} 个 / "
+                     f"{_mb(sum(r.size for r in plan.derived_selected))}"
+                     f"（TTL 超期 {ttl_n}，LRU 至目标 {lru_n}；共 {plan.derived_total_files} 个）")
+    else:
+        lines.append(f"  [derived] 无需回收（共 {_mb(plan.derived_total_bytes)}）")
+
+    if not plan.reclaim_items:
+        lines.append("  （没有可回收项）")
+    lines.append(f"预计清扫后：{_mb(plan.projected_after)}"
+                 + (f"（目标 <= {plan.target_mb:g} MB）：{'达标' if plan.ok else '仍超出目标'}"
+                    if plan.target_mb > 0 else "（未设容量目标）"))
+    return lines
+
+
+# ---------------------------------------------------------------- 执行
+
+@dataclass
+class AppliedItem:
+    path: Path
+    size: int
+    layer: str
+    reason: str
+    action: str                      # deleted / archived
+    archive_path: Path | None = None
+
+
+@dataclass
+class ApplyReport:
+    before: CacheSnapshot
+    after: CacheSnapshot
+    items: list[AppliedItem]
+    warnings: list[str]
+    manifest: Path | None
+    target_mb: float
+
+    @property
+    def reclaimed(self) -> int:
+        return sum(i.size for i in self.items)
+
+    @property
+    def ok(self) -> bool:
+        return self.target_mb <= 0 or self.after.total <= int(self.target_mb * 1024 * 1024)
+
+
+def _unique_path(dest: Path) -> Path:
+    """归档目标已存在时加序号，绝不覆盖已有归档。"""
+    if not dest.exists():
+        return dest
+    stem, suffix = dest.stem, dest.suffix
+    for i in range(1, 10000):
+        cand = dest.with_name(f"{stem}.{i}{suffix}")
+        if not cand.exists():
+            return cand
+    raise OSError(f"归档目标重名过多：{dest}")
+
+
+def _execute(items: Sequence[Reclaim], root: Path, archive_dir: Path | None,
+             warnings: list[str]) -> list[AppliedItem]:
+    done: list[AppliedItem] = []
+    for item in items:
+        try:
+            if archive_dir is not None:
+                rel = item.path.relative_to(root)
+                dest = _unique_path(archive_dir / rel)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(item.path), str(dest))
+                done.append(AppliedItem(item.path, item.size, item.layer,
+                                        item.reason, "archived", dest))
+            else:
+                item.path.unlink(missing_ok=True)
+                done.append(AppliedItem(item.path, item.size, item.layer,
+                                        item.reason, "deleted"))
+        except OSError as e:                       # noqa: BLE001 - 单个失败不拖垮整次清扫
+            warnings.append(f"回收失败 {item.path}：{type(e).__name__} {e}")
+    return done
+
+
+def _prune_empty_dirs(root: Path) -> None:
+    """删完文件后清掉空目录（镜像 code 目录 / 空 area / derived 子目录）。"""
+    bases: list[Path] = [root / area for area in MIRROR_AREAS]
+    bases.append(root / DERIVED_DIR)
+    for base in bases:
+        if not base.is_dir():
+            continue
+        dirs = sorted((p for p in base.rglob("*") if p.is_dir()),
+                      key=lambda p: len(p.parts), reverse=True)
+        for d in dirs:
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+        try:
+            base.rmdir()          # area / derived 整体空了就收掉
+        except OSError:
+            pass
+
+
+def _write_manifest(root: Path, payload: dict) -> Path:
+    gc_dir = root / GC_DIR
+    gc_dir.mkdir(parents=True, exist_ok=True)
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    out = gc_dir / f"manifest-{stamp}.json"
+    text = json.dumps(payload, ensure_ascii=False, indent=1)
+    end = out.with_name(out.name + ".tmp")
+    end.write_text(text, encoding="utf-8")
+    end.replace(out)
+    manifests = sorted(gc_dir.glob("manifest-*.json"),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in manifests[KEEP_MANIFESTS:]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return out
+
+
+def apply_plan(plan: Plan, *, archive_dir: Path | None = None) -> ApplyReport:
+    """执行计划。删除/归档失败只记 warning，不中断其余回收。"""
+    root = plan.root
+    warnings: list[str] = []
+
+    # 1) tmp + 镜像 + 镜像元数据
+    items = _execute(plan.tmp + plan.mirrors.candidates + plan.mirrors.meta,
+                     root, archive_dir, warnings)
+
+    # 2) 重新扫描后再按「实际剩余大小」清派生缓存（计划期与执行期之间存在别的进程写入，
+    #    所以派生阶段必须基于刚扫到的真实大小，而不是预测值）
+    mid = scan(root)
+    target_bytes = plan.target_bytes
+    derived_selected, _total, _files = plan_derived(
+        root, base_total=mid.total, target_bytes=target_bytes,
+        ttl_days=plan.derived_ttl_days, keep_derived=plan.keep_derived,
+        now=time.time())
+    items += _execute(derived_selected, root, archive_dir, warnings)
+
+    _prune_empty_dirs(root)
+    after = scan(root)
+
+    record = {
+        "created_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "cache_root": str(root),
+        "target_mb": plan.target_mb,
+        "before_bytes": plan.snapshot.total,
+        "after_bytes": after.total,
+        "reclaimed_bytes": plan.snapshot.total - after.total,
+        "archive_dir": str(archive_dir) if archive_dir else None,
+        "layers_before": plan.snapshot.by_layer,
+        "layers_after": after.by_layer,
+        "kept_mirror": {
+            "no_main": [str(r.path.relative_to(root)) for r in plan.mirrors.no_main],
+            "newer": [str(r.path.relative_to(root)) for r in plan.mirrors.newer],
+        },
+        "warnings": warnings,
+        "items": [
+            {"path": str(i.path.relative_to(root)), "bytes": i.size,
+             "layer": i.layer, "reason": i.reason, "action": i.action,
+             "archive_path": str(i.archive_path) if i.archive_path else None}
+            for i in items
+        ],
+    }
+    try:
+        manifest: Path | None = _write_manifest(root, record)
+    except OSError as e:                            # 审计写不了也不回滚已回收空间
+        warnings.append(f"审计清单写入失败：{type(e).__name__} {e}")
+        manifest = None
+    return ApplyReport(before=plan.snapshot, after=after, items=items,
+                       warnings=warnings, manifest=manifest, target_mb=plan.target_mb)
+
+
+def render_result(rep: ApplyReport, archive_dir: Path | None = None) -> list[str]:
+    lines = [f"清扫完成：{_mb(rep.before.total)} -> {_mb(rep.after.total)}"
+             f"（回收 {_mb(rep.reclaimed)}）"]
+    deleted = sum(1 for i in rep.items if i.action == "deleted")
+    archived = len(rep.items) - deleted
+    lines.append(f"  删除 {deleted} 个文件"
+                 + (f"，归档 {archived} 个到 {archive_dir}" if archived else ""))
+    if rep.target_mb > 0:
+        if rep.ok:
+            lines.append(f"  [OK] 已低于目标 {rep.target_mb:g} MB")
+        else:
+            lines.append(f"  [!] 仍高于目标 {rep.target_mb:g} MB（主缓存是数据真源，不自动删；"
+                         f"可加 --keep-derived 之外的手段需人工确认）")
+    for w in rep.warnings:
+        lines.append(f"  [!] {w}")
+    if rep.manifest is not None:
+        lines.append(f"  审计清单：{rep.manifest}")
+    return lines
+
+
+# ---------------------------------------------------------------- CLI
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="cache_gc.py",
+        description="缓存分层巡检/清扫（默认只读；--apply 才动手）")
+    ap.add_argument("--apply", action="store_true",
+                    help="按安全规则执行清扫（不加则只读/dry-run）")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="即使给了 --apply 也只报告、不改文件")
+    ap.add_argument("--target-mb", type=float, default=DEFAULT_TARGET_MB,
+                    help=f"目标缓存容量 MB，默认 {DEFAULT_TARGET_MB:g}；0=不按容量清派生")
+    ap.add_argument("--tmp-age-hours", type=float, default=DEFAULT_TMP_AGE_HOURS,
+                    help=f"只清超过该时长的 .tmp 残留，默认 {DEFAULT_TMP_AGE_HOURS:g} 小时")
+    ap.add_argument("--mirror-grace-seconds", type=float,
+                    default=DEFAULT_MIRROR_GRACE_SECONDS,
+                    help="主缓存比镜像旧多少秒以内仍可回收（写入时差），默认 300")
+    ap.add_argument("--derived-ttl-days", type=float, default=DEFAULT_DERIVED_TTL_DAYS,
+                    help=f"派生缓存 TTL（天），默认 {DEFAULT_DERIVED_TTL_DAYS:g}")
+    ap.add_argument("--keep-derived", action="store_true", help="不回收派生缓存")
+    ap.add_argument("--verify-content", action="store_true",
+                    help="dry-run 也做镜像/主缓存行内容比对（较慢；--apply 默认已做）")
+    ap.add_argument("--no-verify-content", action="store_true",
+                    help="--apply 时跳过「镜像更新」候选的内容比对（更快，但少一层保险）")
+    ap.add_argument("--archive-dir", type=Path, default=None,
+                    help="回收=移动到该目录（默认直接删除）；不能位于 cache 内")
+    ap.add_argument("--cache-dir", type=Path, default=None,
+                    help="缓存根（默认 config.CACHE_DIR，仅供测试/排查）")
+    ap.add_argument("--prune-mirror", action="store_true",
+                    help="兼容旧参数：等价于 --apply --keep-derived（仍清 .tmp 残留）")
+    ap.add_argument("--json", action="store_true", help="额外输出一行机器可读汇总")
+    return ap
+
+
+def _json_summary(*, root: Path, apply: bool, target_mb: float, before_mb: float,
+                  after_mb: float, reclaimed_mb: float, tmp_files: int,
+                  mirror_files: int, derived_files: int, ok: bool) -> str:
+    return json.dumps({
+        "cache_root": str(root), "apply": apply, "target_mb": target_mb,
+        "before_mb": round(before_mb, 1), "after_mb": round(after_mb, 1),
+        "reclaimed_mb": round(reclaimed_mb, 1),
+        "tmp_files": tmp_files, "mirror_files": mirror_files,
+        "derived_files": derived_files, "ok": ok,
+    }, ensure_ascii=False)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = build_parser()
+    args = ap.parse_args(argv)
+
+    if args.target_mb < 0 or args.tmp_age_hours < 0 or args.mirror_grace_seconds < 0 \
+            or args.derived_ttl_days < 0:
+        print("参数错误：--target-mb / --tmp-age-hours / --mirror-grace-seconds / "
+              "--derived-ttl-days 都不能为负")
+        return 2
+
+    root = Path(args.cache_dir).expanduser().resolve() if args.cache_dir \
+        else default_cache_dir()
+    if not root.is_dir():
+        print(f"cache 目录不存在：{root}")
+        return 2
+
+    archive_dir = Path(args.archive_dir).expanduser().resolve() if args.archive_dir else None
+    if archive_dir is not None and _is_relative_to(archive_dir, root):
+        print(f"参数错误：--archive-dir 不能位于 cache 内（{archive_dir}）")
+        return 2
+
+    do_apply = (args.apply or args.prune_mirror) and not args.dry_run
+    keep_derived = args.keep_derived or args.prune_mirror
+    # --apply 默认做内容校验（只校验「镜像比主缓存新」的候选，约占候选的六成）；
+    # dry-run 为保持快速默认只按 mtime 预判，可用 --verify-content 强制比对。
+    verify_content = args.verify_content or (do_apply and not args.no_verify_content)
+
+    plan = build_plan(
+        root, target_mb=args.target_mb, tmp_age_hours=args.tmp_age_hours,
+        mirror_grace_seconds=args.mirror_grace_seconds,
+        derived_ttl_days=args.derived_ttl_days, keep_derived=keep_derived,
+        verify_content=verify_content)
+
+    print("\n".join(render_plan(plan)))
+    if not do_apply:
+        target_note = ""
+        if plan.target_mb > 0:
+            target_note = "（预估达标）" if plan.ok else "（预估仍超目标）"
+        print(f"\n只读巡检：未改动任何文件{target_note}。执行清扫请加 --apply。")
+        if args.json:
+            print(_json_summary(
+                root=root, apply=False, target_mb=plan.target_mb,
+                before_mb=plan.snapshot.total / 1024 / 1024,
+                after_mb=plan.projected_after / 1024 / 1024,
+                reclaimed_mb=plan.reclaim_bytes / 1024 / 1024,
+                tmp_files=len(plan.tmp), mirror_files=plan.mirrors.candidate_files,
+                derived_files=len(plan.derived_selected), ok=plan.ok))
         return 0
 
-
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="缓存巡检（默认只读）")
-    ap.add_argument("--prune-mirror", action="store_true", help="删除可安全回收的镜像")
-    a = ap.parse_args(argv)
-    total = _size(CACHE)
-    print(f"cache 总大小：{total / 1024 / 1024:.1f} MB")
-    reclaimed = 0
-    for area in MIRROR_AREAS:
-        root = CACHE / area
-        if not root.is_dir():
-            continue
-        for code_dir in root.iterdir():
-            if not code_dir.is_dir():
-                continue
-            for f in code_dir.glob("*.json"):
-                main = CACHE / f.stem / area / f"{code_dir.name}.json"
-                if main.is_file() and main.stat().st_mtime >= f.stat().st_mtime:
-                    reclaimed += f.stat().st_size
-                    if a.prune_mirror:
-                        f.unlink(missing_ok=True)
-            if a.prune_mirror:
-                try:
-                    code_dir.rmdir()
-                except OSError:
-                    pass
-    print(f"可回收镜像：{reclaimed / 1024 / 1024:.1f} MB")
-    if a.prune_mirror:
-        print("已删除可回收镜像。")
-    return 0
+    rep = apply_plan(plan, archive_dir=archive_dir)
+    print()
+    print("\n".join(render_result(rep, archive_dir)))
+    if args.json:
+        print(_json_summary(
+            root=root, apply=True, target_mb=rep.target_mb,
+            before_mb=rep.before.total / 1024 / 1024,
+            after_mb=rep.after.total / 1024 / 1024,
+            reclaimed_mb=rep.reclaimed / 1024 / 1024,
+            tmp_files=len(plan.tmp), mirror_files=plan.mirrors.candidate_files,
+            derived_files=len(plan.derived_selected), ok=rep.ok))
+    return 0 if rep.ok else 2
 
 
 if __name__ == "__main__":
