@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
+import gzip
 import json
 import math
 import pathlib
@@ -523,7 +524,10 @@ def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
             if not cp.exists():
                 continue
             try:
-                raws = json.loads(cp.read_text(encoding="utf-8")).get("data") or []
+                _raw = cp.read_bytes()
+                if _raw[:2] == b"\x1f\x8b":
+                    _raw = gzip.decompress(_raw)
+                raws = json.loads(_raw.decode("utf-8")).get("data") or []
                 cand = contracts.normalize_daily(raws, code=code)
                 if any(x.date == td for x in cand):
                     daily = cand
