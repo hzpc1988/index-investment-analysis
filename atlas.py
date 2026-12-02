@@ -245,6 +245,9 @@ def main(argv: list[str] | None = None) -> int:
         _write_combined(out, trigger, scr_dir, dist_dir)
         print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}（数据快照未变，复用）")
         return 0
+    print(f"=== 单快照预取（{date}）===", flush=True)
+    import snapshot
+    snapshot.warm_daily(workers)
     focus = "all"
     if "低估高估" in trigger or "高估低估" in trigger:
         focus = "both"
