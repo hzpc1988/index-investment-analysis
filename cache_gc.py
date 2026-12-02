@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import gzip
 import json
 import shutil
 import time
@@ -228,7 +229,10 @@ class MirrorScan:
 def _json_rows(path: Path) -> list | None:
     """把镜像/主缓存 JSON 读成行列表（仅内容校验用；读不出返回 None，保守保留）。"""
     try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_bytes()
+        if raw[:2] == b"\x1f\x8b":
+            raw = gzip.decompress(raw)
+        obj = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError):
         return None
     if isinstance(obj, dict):
