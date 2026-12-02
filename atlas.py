@@ -205,7 +205,7 @@ function showTab(id,btn){{
 
 
 def _run_parallel(scr_dir: pathlib.Path, dist_dir: pathlib.Path,
-                  workers: int, focus: str) -> tuple[int, int]:
+                  workers: int, focus: str, resume: bool = False) -> tuple[int, int]:
     """两个子进程并行；各自写自己的报告目录，互不覆盖。"""
     import subprocess
     env = os.environ.copy()
@@ -215,6 +215,8 @@ def _run_parallel(scr_dir: pathlib.Path, dist_dir: pathlib.Path,
     py = sys.executable
     screen_cmd = [py, "screen.py", "--screen-only", "--workers", str(workers),
                   "--out", str(scr_dir)]
+    if resume:
+        screen_cmd.append("--resume")
     dist_cmd = [py, "distribution.py", "--distribution-only", "--workers", str(workers),
                 "--out", str(dist_dir), "--focus", focus]
     p1 = subprocess.Popen(screen_cmd, cwd=str(BASE), env=env,
@@ -257,7 +259,10 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["IIA_ATLAS_CHILD"] = "1"
         os.environ["IIA_CACHE_MIRROR"] = "0"
         try:
-            rc1 = screen.main(["--workers", str(workers), "--out", str(scr_dir)])
+            _scr_args = ["--workers", str(workers), "--out", str(scr_dir)]
+            if not refresh:
+                _scr_args.append("--resume")
+            rc1 = screen.main(_scr_args)
         finally:
             if _old_child is None:
                 os.environ.pop("IIA_ATLAS_CHILD", None)
@@ -283,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
             return rc2
     else:
         print(f"=== 功能二 + 功能一并行（{date}）===", flush=True)
-        rc1, rc2 = _run_parallel(scr_dir, dist_dir, workers, focus)
+        rc1, rc2 = _run_parallel(scr_dir, dist_dir, workers, focus, resume=not refresh)
         if rc1 not in (0, 3) or rc2 != 0:
             print(f"❌ 子任务失败：screen={rc1} distribution={rc2}", file=sys.stderr)
             return rc1 if rc1 not in (0, 3) else rc2
