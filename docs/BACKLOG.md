@@ -2,7 +2,7 @@
 
 > 本文件只记录**尚未完成**的事项，避免再次散落在对话里。完成一项就删一项。
 
-## 本轮已完成（v296）
+## 本轮已完成（v297）
 
 - 报告渲染阶段禁止联网：不再重查 ETF 规模、成分股只读本地缓存。
 - A 先算后写：`results.json` / `selected.csv` / `report.md` 均带 A。
@@ -29,6 +29,9 @@
 - 条件5 财务按 visible_from <= data_end 截断。
 - daily 缓存 sidecar 带 last_data_date + rows_hash；报告写盘原子化。
 - 并发落盘前校验 daily 最后日期与 sidecar 一致，拒绝旧结果覆盖新签名。
+- ETF 旧规模不再参与：实时/上一交易日不可用则未判定。
+- 403 熔断按 URL 隔离，港股失败不误伤 A 股/美股。
+- screen 缓存改用实际 data_end；atlas 非 refresh 启用 --resume。
 
 ## P1 性能（未完成）
 
