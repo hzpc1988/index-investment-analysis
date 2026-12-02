@@ -247,7 +247,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     print(f"=== 单快照预取（{date}）===", flush=True)
     import snapshot
-    snapshot.warm_daily(workers)
+    # v299：预取阶段关闭镜像双写。主缓存已足够 screen/distribution 复用，
+    # 镜像可由 cache_gc 的离线回落路径替代；否则每只指数要序列化/写两份全量。
+    _prev_mirror = os.environ.get("IIA_CACHE_MIRROR")
+    os.environ["IIA_CACHE_MIRROR"] = "0"
+    try:
+        snapshot.warm_daily(workers)
+    finally:
+        if _prev_mirror is None:
+            os.environ.pop("IIA_CACHE_MIRROR", None)
+        else:
+            os.environ["IIA_CACHE_MIRROR"] = _prev_mirror
     focus = "all"
     if "低估高估" in trigger or "高估低估" in trigger:
         focus = "both"
