@@ -300,6 +300,14 @@ def load(area: str, code: str, kind: str) -> list[dict[str, Any]]:
         return _read_rows(pq_path)     # 抛带修法的 RuntimeError（见 _read_rows）
     if js_path.is_file():
         return _read_rows(js_path)
+    # v298：镜像已关闭/被 GC 删除时，回落 data_source 主缓存。
+    try:
+        import data_source
+        cached = data_source._read_cache(kind, area, code, ttl=float("inf"))
+        if cached and isinstance(cached.get("data"), list):
+            return cached["data"]
+    except Exception:  # noqa: BLE001
+        pass
     return []
 
 
