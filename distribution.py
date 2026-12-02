@@ -36,6 +36,7 @@ from collections import defaultdict
 from typing import Any
 
 import config
+import report_theme
 import contracts
 import data_source
 import index_universe
@@ -662,7 +663,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
   </div>
 </section>''')
 
-    css = _CSS
+    css = _CSS + report_theme.CSS
     js = _JS.replace("__DATA__", json.dumps(data, ensure_ascii=False, separators=(",", ":")))
     _labels = {"cn": "A股", "hk": "港股", "us": "美股"}
     _eb = meta.get("data_end_by_area") or {}
@@ -691,6 +692,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
 </div>
 <script>{js}</script>
 </body></html>'''
+    h = h.replace("</body></html>", "<script>" + report_theme.JS + "</script></body></html>")
     _report_file = _report_path(out_dir)
     _tmp = _report_file.with_name(_report_file.name + ".tmp")
     _tmp.write_text(h, encoding="utf-8")
