@@ -440,6 +440,16 @@ def _refresh_etf_sizes(rows: list["Row"]) -> None:
         code = str(etf.get("code") or "")
         q = quotes.get(code)
         if not q:
+            etf = dict(etf)
+            etf["size"] = None
+            etf["date"] = ""
+            etf["size_stale"] = True
+            etf["size_source"] = "quote-unavailable"
+            r.etf = etf
+            r.status = "unjudged"
+            r.fail_reason = "ETF实时规模未取到"
+            r.note = "实时行情不可用；不使用旧规模"
+            r.a_speed = 0.0
             continue
         etf = dict(etf)
         etf["size"] = q["size"]
@@ -453,6 +463,12 @@ def _refresh_etf_sizes(rows: list["Row"]) -> None:
         # 最低要求：至少上一交易日；早于该日只标记，不伪装成最新。
         etf["size_stale"] = not (qdate and qdate >= expected_prev)
         r.etf = etf
+        if etf["size_stale"]:
+            r.status = "unjudged"
+            r.fail_reason = "ETF规模行情早于上一交易日"
+            r.note = f"行情日期 {etf.get('date') or '缺失'}；不使用旧规模"
+            r.a_speed = 0.0
+            continue
         # 条件2 的硬门槛用刷新后的规模重新确认，避免“报告显示新规模、状态还是旧判定”。
         if etf.get("size") is not None and float(etf["size"]) <= PARAMS["etf_size_min_yi"]:
             r.status = "rejected"
@@ -471,6 +487,11 @@ def _fetch_fund_info(code: str) -> dict[str, Any]:
             rec["size"] = q["size"]
             rec["date"] = q.get("date") or rec.get("date")
             rec["size_source"] = "eastmoney-quote"
+        else:
+            # 实时行情不可用：不拿基金页/旧缓存的规模冒充当前规模。
+            rec["size"] = None
+            rec["date"] = ""
+            rec["size_source"] = "quote-unavailable"
         return rec
     rec: dict[str, Any] = {"source": "eastmoney"}
     # 先读 jbgk 页：同一页同时有实际规模与分项费率
