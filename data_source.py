@@ -160,7 +160,10 @@ def _read_cache(kind: str, area: str, code: str,
         age = time.time() - p.stat().st_mtime
         if age > ttl:
             return None
-        return json.loads(p.read_text(encoding="utf-8"))
+        raw = p.read_bytes()
+        if raw[:2] == b"\x1f\x8b":
+            raw = gzip.decompress(raw)
+        return json.loads(raw.decode("utf-8"))
     except (OSError, ValueError):
         return None
 
@@ -177,7 +180,12 @@ def _write_cache(kind: str, area: str, code: str, payload: dict[str, Any]) -> No
     p = _cache_path(kind, area, code)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    blob = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if kind in ("fundamental", "raw_fundamental"):
+        with gzip.open(tmp, "wb", compresslevel=1) as f:
+            f.write(blob)
+    else:
+        tmp.write_bytes(blob)
     tmp.replace(p)
 
     rows = payload.get("data") if isinstance(payload, dict) else payload
