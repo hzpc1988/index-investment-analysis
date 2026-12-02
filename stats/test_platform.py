@@ -1762,3 +1762,533 @@ def test_condition5_ignores_future_financial_reports():
     assert got["status"] == "unjudged"
     assert "可见日截断" in got["detail"]
 
+
+# ---------------------------------------------------------------- v298 新缓存 / 快照 / 并行
+# 说明：统一用本文件的自定义 tmp fixture（仓库内 .test_tmp/<uuid>），
+# 不用 pytest tmp_path——本仓库的 DSH/Windows 沙箱会拒绝 mkdtemp 目录。
+# 所有缓存目录都被 monkeypatch 到 tmp，绝不读写仓库真实 cache。
+
+def _v298_day(d, *, pe=None, pb=None, ps=None):
+    from types import SimpleNamespace
+    return SimpleNamespace(date=d, pe=pe, pb=pb, ps=ps)
+
+
+def _v298_daily(n=160, *, pb_mode="linear"):
+    import datetime as dt
+    start = dt.date(2020, 1, 1)
+    out = []
+    for i in range(n):
+        if pb_mode == "linear":
+            pb = 1.0 + i * 0.001
+        elif pb_mode == "zigzag":
+            pb = 1.0 if i % 2 else 3.0
+        else:
+            pb = None
+        out.append(_v298_day(start + dt.timedelta(days=i),
+                             pe=10.0 + i * 0.01, pb=pb, ps=2.0 + i * 0.002))
+    return out
+
+
+def _v298_write_raw(raw, last, rows_hash="h1", payload=b"raw"):
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    raw.write_bytes(payload)
+    meta = raw.with_name(raw.name + ".meta.json")
+    meta.write_text(json.dumps({"last_data_date": last, "rows": 1,
+                                "rows_hash": rows_hash}), encoding="utf-8")
+    return meta
+
+
+def test_market_data_cache_hit_miss_and_signature(tmp, monkeypatch):
+    """market_data：同数据命中、值/日期变化失效，缓存写到 tmp。"""
+    import datetime as dt
+    from stats import market_data
+
+    monkeypatch.setattr(market_data, "_CACHE_ROOT", tmp / "pcts")
+    orig = market_data.compute
+    calls = {"n": 0}
+
+    def counted(daily):
+        calls["n"] += 1
+        return orig(daily)
+
+    monkeypatch.setattr(market_data, "compute", counted)
+    daily = _v298_daily()
+    p1, m1 = market_data.cached(daily, "cn_TEST")
+    assert calls["n"] == 1
+    assert (tmp / "pcts" / "cn_TEST.pkl").is_file()
+
+    p2, m2 = market_data.cached(daily, "cn_TEST")
+    assert calls["n"] == 1 and p2 == p1 and m2 == m1  # 命中，不再算
+
+    daily[0].pe = 999.0
+    p3, _ = market_data.cached(daily, "cn_TEST")
+    assert calls["n"] == 2 and p3["PE"] != p2["PE"]
+
+    daily[5].date = dt.date(2020, 1, 1) + dt.timedelta(days=1000)
+    market_data.cached(daily, "cn_TEST")
+    assert calls["n"] == 3  # 日期参与签名
+
+
+def test_market_data_no_key_and_corrupt_cache(tmp, monkeypatch):
+    """无 key 不落盘；坏 pickle 必须重算而不是抛错。"""
+    from stats import market_data
+
+    monkeypatch.setattr(market_data, "_CACHE_ROOT", tmp / "pcts")
+    daily = _v298_daily(20)
+    pcts, masks = market_data.cached(daily, None)
+    assert set(pcts) == {"PE", "PB", "PS"} and set(masks) == {"PE", "PB", "PS"}
+    assert not (tmp / "pcts").exists() or not any((tmp / "pcts").iterdir())
+
+    path = market_data._path("cn_bad")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"not-a-pickle")
+    pcts2, _ = market_data.cached(daily, "cn_bad")
+    assert pcts2 == pcts
+    assert path.is_file()
+
+
+def test_market_data_missing_days_stay_none_and_no_future_leak():
+    """缺失日分位必须是 None；某日分位不得受未来值影响（前缀不变）。"""
+    from stats import market_data
+
+    daily = _v298_daily(170, pb_mode="zigzag")
+    daily[120].pb = None
+    for p in daily:  # PE/PS 整条缺失：必须保持 None，不做任何填充
+        p.pe = None
+        p.ps = None
+    pcts, masks = market_data.compute(daily)
+    assert pcts["PB"][120] is None
+    assert all(v is None for v in pcts["PB"][:99])
+    # PE/PS 全缺失：整条 None，不填充
+    assert all(v is None for v in pcts["PE"])
+    assert not any(masks["PE"])
+
+    j = 140
+    sub_pcts, sub_masks = market_data.compute(daily[:j + 1])
+    assert sub_pcts["PB"][j] == pcts["PB"][j]
+    assert sub_masks["PB"] == masks["PB"][:j + 1]
+
+
+def test_daily_cache_roundtrip_and_signature(tmp, monkeypatch):
+    """daily_cache：sidecar 的截止日/内容哈希/raw 尺寸任一变化都失效。"""
+    import datetime as dt
+    import config
+    from stats import daily_cache
+
+    monkeypatch.setattr(config, "CACHE_DIR", tmp / "cache")
+    raw = tmp / "cache" / "fundamental" / "cn" / "000300.json"
+    _v298_write_raw(raw, "2026-12-01", "hash-a")
+    daily = [_v298_day(dt.date(2026, 11, 30)), _v298_day(dt.date(2026, 12, 1))]
+    start, end = dt.date(2026, 11, 30), dt.date(2026, 12, 1)
+    daily_cache.save("cn", "000300", start, end, raw, daily)
+    pkl = tmp / "cache" / "derived" / "daily" / "cn_000300.pkl"
+    assert pkl.is_file()
+
+    got = daily_cache.load("cn", "000300", start, end, raw)
+    assert [p.date for p in got] == [p.date for p in daily]
+
+    _v298_write_raw(raw, "2026-12-01", "hash-b", payload=b"raw")
+    assert daily_cache.load("cn", "000300", start, end, raw) is None  # 内容哈希变
+
+    _v298_write_raw(raw, "2026-12-01", "hash-b", payload=b"raw-changed-size")
+    assert daily_cache.load("cn", "000300", start, end, raw) is None  # raw 尺寸变
+
+    assert daily_cache.load("cn", "000300", start, end + dt.timedelta(days=1), raw) is None
+
+
+def test_daily_cache_refuses_mismatched_last_date(tmp, monkeypatch):
+    """daily 最后日期与 raw sidecar 截止日不一致时拒绝落盘（并发写保护）。"""
+    import datetime as dt
+    import config
+    from stats import daily_cache
+
+    monkeypatch.setattr(config, "CACHE_DIR", tmp / "cache")
+    raw = tmp / "cache" / "fundamental" / "cn" / "000300.json"
+    _v298_write_raw(raw, "2026-12-01")
+    stale = [_v298_day(dt.date(2026, 11, 30))]  # 比 sidecar 旧
+    daily_cache.save("cn", "000300", dt.date(2026, 11, 1),
+                     dt.date(2026, 12, 1), raw, stale)
+    assert not (tmp / "cache" / "derived" / "daily" / "cn_000300.pkl").exists()
+    assert daily_cache.load("cn", "000300", dt.date(2026, 11, 1),
+                            dt.date(2026, 12, 1), raw) is None
+
+
+def test_daily_cache_missing_or_corrupt(tmp, monkeypatch):
+    import datetime as dt
+    import config
+    from stats import daily_cache
+
+    monkeypatch.setattr(config, "CACHE_DIR", tmp / "cache")
+    raw = tmp / "cache" / "fundamental" / "cn" / "000300.json"
+    assert daily_cache.load("cn", "000300", dt.date(2026, 1, 1),
+                            dt.date(2026, 1, 2), raw) is None
+    daily_cache.save("cn", "000300", dt.date(2026, 1, 1),
+                     dt.date(2026, 1, 2), raw, [])  # 无 raw：静默 no-op
+    _v298_write_raw(raw, "2026-01-02")
+    daily = [_v298_day(dt.date(2026, 1, 2))]
+    daily_cache.save("cn", "000300", dt.date(2026, 1, 1),
+                     dt.date(2026, 1, 2), raw, daily)
+    pkl = tmp / "cache" / "derived" / "daily" / "cn_000300.pkl"
+    pkl.write_bytes(b"broken")
+    assert daily_cache.load("cn", "000300", dt.date(2026, 1, 1),
+                            dt.date(2026, 1, 2), raw) is None
+
+
+def test_data_source_meta_sidecar_contracts_with_daily_cache(tmp, monkeypatch):
+    """data_source 写 fundamental 时必须写 sidecar；daily_cache 能直接消费它。"""
+    import datetime as dt
+    import config
+    import data_source
+    from stats import daily_cache
+
+    monkeypatch.setattr(config, "CACHE_DIR", tmp / "cache")
+    monkeypatch.setenv("IIA_CACHE_MIRROR", "0")
+    rows = [
+        {"date": "2026-11-28", "cp": 1.0, "pe_ttm.mcw": 10.0,
+         "pb.mcw": 1.0, "ps_ttm.mcw": 2.0},
+        {"date": "2026-11-29", "cp": 1.1, "pe_ttm.mcw": 10.5,
+         "pb.mcw": 1.1, "ps_ttm.mcw": 2.1},
+        {"date": "2026-11-30", "cp": 1.2, "pe_ttm.mcw": 11.0,
+         "pb.mcw": 1.2, "ps_ttm.mcw": 2.2},
+    ]
+    data_source._write_cache("fundamental", "cn", "000300",
+                             {"saved": "2026-12-01T00:00:00", "data": rows})
+    raw = data_source._cache_path("fundamental", "cn", "000300")
+    assert raw.is_file()
+    meta = json.loads((raw.with_name(raw.name + ".meta.json")).read_text(
+        encoding="utf-8"))
+    assert meta["last_data_date"] == "2026-11-30"
+    assert meta["rows"] == 3 and len(meta["rows_hash"]) == 64
+    assert not (tmp / "cache" / "cn" / "000300").exists()  # 镜像已关
+
+    daily = [_v298_day(dt.date(2026, 11, 28)), _v298_day(dt.date(2026, 11, 29)),
+             _v298_day(dt.date(2026, 11, 30))]
+    daily_cache.save("cn", "000300", dt.date(2026, 11, 28),
+                     dt.date(2026, 11, 30), raw, daily)
+    got = daily_cache.load("cn", "000300", dt.date(2026, 11, 28),
+                           dt.date(2026, 11, 30), raw)
+    assert [p.date for p in got] == [p.date for p in daily]
+
+
+def test_criteria_cache_hit_miss_and_invalidation(tmp, monkeypatch):
+    """criteria_cache：同输入只算一次；费率/参数/日频任一变化都重算。"""
+    import datetime as dt
+    import config
+    from stats import criteria_cache
+
+    monkeypatch.setattr(config, "CACHE_DIR", tmp / "cache")
+    calls = {"n": 0}
+
+    def fake_summary(daily, pcts, masks, current, *, max_quarters,
+                     annual_fee, trade_cost, **kwargs):
+        calls["n"] += 1
+        return {"fee": annual_fee, "kw": dict(kwargs)}
+
+    monkeypatch.setattr(criteria_cache.criteria, "summary_for_screen", fake_summary)
+    daily = [_v298_day(dt.date(2026, 11, 1) + dt.timedelta(days=i),
+                       pe=10.0 + i, pb=1.0, ps=2.0) for i in range(5)]
+    pcts = {m: [0.1] * 5 for m in ("PE", "PB", "PS")}
+    masks = {m: [True] * 5 for m in ("PE", "PB", "PS")}
+    current = {m: 0.1 for m in ("PE", "PB", "PS")}
+    params = {"max_quarters": 8, "trade_cost": 0.001, "rule_version": "v-test"}
+    args = ("cn", "TEST", daily, pcts, masks, current)
+
+    got = criteria_cache.get_or_compute(*args, 0.005, params,
+                                        fundamental_lookup={"PE": 1})
+    assert got["fee"] == 0.005 and got["kw"] == {"fundamental_lookup": {"PE": 1}}
+    assert calls["n"] == 1
+    assert criteria_cache.get_or_compute(*args, 0.005, params) is not None
+    assert calls["n"] == 1  # 命中
+
+    criteria_cache.get_or_compute(*args, 0.006, params)
+    assert calls["n"] == 2  # 费率参与签名
+    criteria_cache.get_or_compute(*args, 0.006, {**params, "rule_version": "v2"})
+    assert calls["n"] == 3  # 参数参与签名
+    daily[0].pe = 123.0
+    criteria_cache.get_or_compute(*args, 0.006, params)
+    assert calls["n"] == 4  # 日频参与签名
+    pdir = tmp / "cache" / "derived" / "criteria"
+    assert not list(pdir.glob("*.tmp"))
+
+
+def test_criteria_cache_corrupt_pickle_recomputes(tmp, monkeypatch):
+    import datetime as dt
+    import config
+    from stats import criteria_cache
+
+    monkeypatch.setattr(config, "CACHE_DIR", tmp / "cache")
+    calls = {"n": 0}
+
+    def fake_summary(*a, **k):
+        calls["n"] += 1
+        return {"ok": True}
+
+    monkeypatch.setattr(criteria_cache.criteria, "summary_for_screen", fake_summary)
+    daily = [_v298_day(dt.date(2026, 11, 1))]
+    pcts = {m: [0.1] for m in ("PE", "PB", "PS")}
+    masks = {m: [True] for m in ("PE", "PB", "PS")}
+    current = {m: 0.1 for m in ("PE", "PB", "PS")}
+    params = {"max_quarters": 8, "trade_cost": 0.001}
+    args = ("cn", "TEST", daily, pcts, masks, current)
+    criteria_cache.get_or_compute(*args, 0.005, params)
+    pkl = tmp / "cache" / "derived" / "criteria" / "cn_TEST.pkl"
+    pkl.write_bytes(b"broken")
+    got = criteria_cache.get_or_compute(*args, 0.005, params)
+    assert got == {"ok": True} and calls["n"] == 2
+
+
+def _v298_tree_state(root):
+    if not root.exists():
+        return {}
+    return {str(p.relative_to(root)): (p.stat().st_size, p.stat().st_mtime_ns)
+            for p in root.rglob("*") if p.is_file()}
+
+
+def test_cache_gc_default_is_read_only(tmp, monkeypatch, capsys):
+    """cache_gc：默认只读巡检，一个文件都不删（主缓存/镜像都不动）。"""
+    import time
+    import config
+    import cache_gc
+
+    monkeypatch.setattr(config, "CACHE_DIR", tmp / "cache")
+    root = tmp / "cache"
+    mirror = root / "cn" / "000001" / "fundamental.json"
+    main = root / "fundamental" / "cn" / "000001.json"
+    mirror.parent.mkdir(parents=True)
+    main.parent.mkdir(parents=True)
+    mirror.write_bytes(b"mirror")
+    main.write_bytes(b"main")
+    os.utime(main, (time.time() + 10, time.time() + 10))
+
+    before = _v298_tree_state(root)
+    assert cache_gc.main([]) == 0
+    out = capsys.readouterr().out
+    assert "只读巡检" in out and "未改动任何文件" in out
+    assert _v298_tree_state(root) == before
+
+
+def test_cache_gc_apply_reclaims_safe_mirror_only(tmp, monkeypatch, capsys):
+    """cache_gc --apply：可回收镜像才删；raw 主缓存与无主镜像必须保留。"""
+    import time
+    import config
+    import cache_gc
+
+    monkeypatch.setattr(config, "CACHE_DIR", tmp / "cache")
+    root = tmp / "cache"
+    safe_mirror = root / "cn" / "000001" / "fundamental.json"
+    main = root / "fundamental" / "cn" / "000001.json"
+    orphan = root / "cn" / "000002" / "fundamental.json"
+    for p in (safe_mirror, main, orphan):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+    os.utime(main, (time.time() + 10, time.time() + 10))
+
+    assert cache_gc.main(["--apply", "--keep-derived", "--target-mb", "0"]) == 0
+    assert "回收" in capsys.readouterr().out
+    assert main.is_file()                     # 主缓存永不删
+    assert not safe_mirror.exists()           # 有替代的镜像可回收
+    assert orphan.is_file()                   # 唯一副本保留
+
+
+def test_atlas_dated_report_names():
+    import atlas
+
+    p = atlas._dated_report(pathlib.Path("x") / "20261201", "选指报告")
+    assert p.name == "选指报告_2026-12-01.html"
+
+
+def test_atlas_cache_fingerprint_stable_and_mtime_sensitive(tmp, monkeypatch):
+    import atlas
+
+    monkeypatch.setattr(atlas, "BASE", tmp)
+    f = tmp / "cache" / "fundamental" / "cn" / "000300.json"
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b"a")
+    fp1 = atlas._cache_fingerprint()
+    assert fp1 == atlas._cache_fingerprint()
+    (tmp / "cache" / "fundamental" / "cn" / "x.tmp").write_bytes(b"ignored")
+    assert atlas._cache_fingerprint() == fp1  # .tmp 不参与
+    f.write_bytes(b"changed-size")
+    assert atlas._cache_fingerprint() != fp1
+
+
+def test_atlas_cache_can_reuse_requires_full_snapshot(tmp, monkeypatch):
+    import atlas
+
+    monkeypatch.setattr(atlas, "BASE", tmp)
+    monkeypatch.setattr(atlas, "_cache_fingerprint", lambda: "fp-fixed")
+    (tmp / "VERSION").write_text("298", encoding="utf-8")
+    out = tmp / "atlas"
+    scr = tmp / "reports_screen" / "20261201"
+    dist = tmp / "reports_distribution" / "20261201"
+    out.mkdir(parents=True)
+    scr.mkdir(parents=True)
+    dist.mkdir(parents=True)
+    (scr / "results.json").write_text('{"counts": {}, "params_hash": "p"}',
+                                      encoding="utf-8")
+    (scr / "选指报告_2026-12-01.html").write_text("s", encoding="utf-8")
+    (dist / "估值分布_2026-12-01.html").write_text("d", encoding="utf-8")
+    meta = {"version": "298", "trigger": "选指", "fingerprint": "fp-fixed"}
+    (out / ".atlas_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert atlas._cache_can_reuse(out, scr, dist, "选指")
+    assert not atlas._cache_can_reuse(out, scr, dist, "选基")
+    meta["version"] = "297"
+    (out / ".atlas_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert not atlas._cache_can_reuse(out, scr, dist, "选指")
+    meta["version"] = "298"
+    meta["fingerprint"] = "other"
+    (out / ".atlas_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert not atlas._cache_can_reuse(out, scr, dist, "选指")
+    meta["fingerprint"] = "fp-fixed"
+    (out / ".atlas_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    (dist / "估值分布_2026-12-01.html").unlink()
+    assert not atlas._cache_can_reuse(out, scr, dist, "选指")
+
+
+def test_atlas_write_meta_carries_snapshot_fields(tmp, monkeypatch):
+    import atlas
+
+    monkeypatch.setattr(atlas, "BASE", tmp)
+    monkeypatch.setattr(atlas, "_cache_fingerprint", lambda: "fp-fixed")
+    (tmp / "VERSION").write_text("298", encoding="utf-8")
+    out = tmp / "atlas"
+    scr = tmp / "reports_screen" / "20261201"
+    dist = tmp / "reports_distribution" / "20261201"
+    scr.mkdir(parents=True)
+    dist.mkdir(parents=True)
+    counts = {"total": 557, "selected": 20, "unjudged": 6,
+              "data_cutoff": "2026-12-01",
+              "data_end_by_area": {"cn": "2026-12-01"},
+              "counts_by_area": {"cn": 520, "hk": 36, "us": 1}}
+    (scr / "results.json").write_text(
+        json.dumps({"counts": counts, "params_hash": "abc123"}), encoding="utf-8")
+    atlas._write_meta(out, scr, dist, "选指")
+    meta = json.loads((out / ".atlas_meta.json").read_text(encoding="utf-8"))
+    assert meta["version"] == "298" and meta["trigger"] == "选指"
+    assert meta["fingerprint"] == "fp-fixed"
+    assert meta["counts"] == counts and meta["params_hash"] == "abc123"
+    assert meta["data_end_by_area"] == {"cn": "2026-12-01"}
+    assert meta["counts_by_area"]["hk"] == 36
+    assert not list(out.glob("*.tmp"))
+
+
+def test_atlas_run_parallel_commands_env_and_resume(tmp, monkeypatch):
+    """不启动真实子进程：只验证并行命令、环境与 --resume 传递。"""
+    import subprocess
+    import atlas
+
+    procs = []
+
+    class FakePopen:
+        def __init__(self, cmd, **kw):
+            self.cmd = list(cmd)
+            self.kw = kw
+            self.returncode = 0
+            procs.append(self)
+
+        def communicate(self):
+            return "", None
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    rc = atlas._run_parallel(tmp / "scr", tmp / "dist", 4, "low", resume=True)
+    assert rc == (0, 0) and len(procs) == 2
+    screen_cmd, dist_cmd = procs[0].cmd, procs[1].cmd
+    assert screen_cmd[1] == "screen.py" and "--screen-only" in screen_cmd
+    assert "--resume" in screen_cmd and "--workers" in screen_cmd
+    assert dist_cmd[1] == "distribution.py" and "--distribution-only" in dist_cmd
+    assert "--resume" not in dist_cmd
+    for p in procs:
+        assert p.kw["env"]["IIA_ATLAS_CHILD"] == "1"
+        assert p.kw["env"]["IIA_CACHE_MIRROR"] == "0"
+        assert p.kw["env"]["PYTHONIOENCODING"] == "utf-8"
+        assert p.kw["cwd"] == str(atlas.BASE)
+
+    procs.clear()
+    atlas._run_parallel(tmp / "scr", tmp / "dist", 2, "all", resume=False)
+    assert all("--resume" not in p.cmd for p in procs)
+
+
+def test_atlas_main_snapshot_reuse_and_parallel_wiring(tmp, monkeypatch):
+    """atlas.main：复用快照时不出子进程；重算时先预取再并行/顺序，--refresh 不传 resume。"""
+    import atlas
+    import snapshot
+    import screen
+    import distribution
+
+    monkeypatch.setattr(atlas, "BASE", tmp)
+    (tmp / "VERSION").write_text("298", encoding="utf-8")
+    monkeypatch.setattr(atlas, "_write_combined", lambda *a, **k: None)
+    monkeypatch.setattr(atlas, "_write_meta", lambda *a, **k: None)
+    calls = {}
+
+    def warm(workers=8):
+        calls["warm"] = workers
+
+    monkeypatch.setattr(snapshot, "warm_daily", warm)
+
+    monkeypatch.setattr(atlas, "_cache_can_reuse", lambda *a, **k: True)
+    assert atlas.main(["选指", "--out", str(tmp / "out-reuse")]) == 0
+    assert "warm" not in calls  # 命中快照，不应预取
+
+    monkeypatch.setattr(atlas, "_cache_can_reuse", lambda *a, **k: False)
+    monkeypatch.setattr(screen, "main",
+                        lambda argv: calls.setdefault("screen", list(argv)) and 0)
+    monkeypatch.setattr(distribution, "main",
+                        lambda argv: calls.setdefault("dist", list(argv)) and 0)
+    monkeypatch.setenv("IIA_ATLAS_SEQUENTIAL", "1")
+    assert atlas.main(["选指", "--out", str(tmp / "out-seq"), "--workers", "3"]) == 0
+    assert calls["warm"] == 3
+    assert "--resume" in calls["screen"]
+    assert "--focus" in calls["dist"]
+
+    calls.clear()
+    seen = {}
+
+    def fake_parallel(scr, dist, workers, focus, resume=False):
+        seen.update(workers=workers, focus=focus, resume=resume, scr=scr, dist=dist)
+        return (0, 0)
+
+    monkeypatch.setattr(atlas, "_run_parallel", fake_parallel)
+    monkeypatch.delenv("IIA_ATLAS_SEQUENTIAL", raising=False)
+    assert atlas.main(["低估高估指数占比", "--out", str(tmp / "out-par"),
+                       "--workers", "2", "--refresh"]) == 0
+    assert calls["warm"] == 2 and seen["resume"] is False
+    assert seen["focus"] == "both" and seen["workers"] == 2
+
+
+def test_snapshot_warm_daily_counts_args_and_isolation(monkeypatch, capsys):
+    """snapshot.warm_daily：不联网、逐只按 area 取数、失败不吞、统一截止日。"""
+    import datetime as dt
+    from types import SimpleNamespace
+    import snapshot
+
+    infos = [
+        SimpleNamespace(area="cn", code="000300", name="沪深300",
+                        launch_date="2005-04-08"),
+        SimpleNamespace(area="hk", code="HSI", name="恒生指数",
+                        launch_date="1990-01-01"),
+    ]
+    monkeypatch.setattr(snapshot.index_universe, "get_universe",
+                        lambda: SimpleNamespace(items=infos))
+    calls = []
+
+    class FakeDS:
+        def __init__(self, *a, **k):
+            pass
+
+        def fetch_fundamental(self, code, start, end, area=None):
+            calls.append((code, start, end, area))
+            if code == "HSI":
+                raise RuntimeError("boom")
+            return SimpleNamespace(ok=True, reason="")
+
+    monkeypatch.setattr(snapshot.data_source, "DataSource", FakeDS)
+    got = snapshot.warm_daily(workers=2)
+    assert got["total"] == 2 and got["ok"] == 1 and len(got["failed"]) == 1
+    assert any(c[0] == "000300" and c[1] == dt.date(2005, 4, 8)
+               and c[2] == dt.date.today() and c[3] == "cn" for c in calls)
+    assert any(c[0] == "HSI" and c[1] == dt.date(2000, 1, 1) and c[3] == "hk"
+               for c in calls)
+    out = capsys.readouterr().out
+    assert "快照预取：1/2" in out and "失败 1" in out
+
