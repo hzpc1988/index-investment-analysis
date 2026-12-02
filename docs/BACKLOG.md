@@ -2,7 +2,7 @@
 
 > 本文件只记录**尚未完成**的事项，避免再次散落在对话里。完成一项就删一项。
 
-## 本轮已完成（v298）
+## 本轮已完成（v299）
 
 - 报告渲染阶段禁止联网：不再重查 ETF 规模、成分股只读本地缓存。
 - A 先算后写：`results.json` / `selected.csv` / `report.md` 均带 A。
@@ -34,6 +34,9 @@
 - screen 缓存改用实际 data_end；atlas 非 refresh 启用 --resume。
 - 单快照预取 `snapshot.py`：先写日频主缓存，再并行两个功能。
 - precompute 回落 data_source 主缓存，镜像关闭后离线可用。
+- snapshot 预取改为 4 子进程分片，暖预取约 7.3s；冷重算实测 86–96s。
+- cache_gc 重写为分层 GC；cache 389.7MB；离线回落验证通过。
+- 新增 31 条缓存/快照/并行测试；CI 纳入 test_cache_gc.py。
 
 ## P1 性能（未完成）
 
