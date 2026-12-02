@@ -129,7 +129,11 @@ def verify_cache(area: str, code: str, kind: str) -> tuple[bool | None, str]:
 
 
 def cache_status(area: str, code: str) -> list[str]:
-    """给报告用的一句话缓存状态（含篡改告警）。"""
+    """给报告用的一句话缓存状态（含篡改告警）。
+
+    v299：镜像被缓存治理回收后，本层没有可校验的 sidecar 了；此时若数据层主缓存
+    还在，报告要说清「镜像不在，离线读主缓存」——否则一次正常回收看起来像缓存丢失。
+    """
     out: list[str] = []
     for kind in ("fundamental", "fs"):
         ok, msg = verify_cache(area, code, kind)
@@ -139,6 +143,10 @@ def cache_status(area: str, code: str) -> list[str]:
             out.append(msg)
         elif _paths(area, code, kind)[0].is_file():
             out.append(msg)          # 有旧缓存但无元数据：如实说无法校验
+        else:
+            note = main_cache_status(area, code, kind)
+            if note:
+                out.append(note)     # 镜像不在但主缓存还在：交代离线数据来源
     return out
 
 
@@ -288,6 +296,10 @@ def load(area: str, code: str, kind: str) -> list[dict[str, Any]]:
       · 否则数据层以后换一次路径，预计算层要跟着改一次，边界就烂了。
     现改为 `data_source._write_cache` 同时写一份到本层约定的**行列表**路径，
     本函数回到「单一路径、单一格式」。
+
+    v299（P1-b 缓存治理）：镜像会被 `cache_gc.py` 安全回收（主缓存已覆盖时才删），
+    所以镜像缺失时**必须**回落数据层主缓存，否则离线复核会读空、把正常回收误报成
+    数据丢失。回落逻辑见 :func:`load_from_main_cache`。
     """
     d = partition_dir(area, code)
     pq_path = d / f"{kind}.parquet"
@@ -300,15 +312,86 @@ def load(area: str, code: str, kind: str) -> list[dict[str, Any]]:
         return _read_rows(pq_path)     # 抛带修法的 RuntimeError（见 _read_rows）
     if js_path.is_file():
         return _read_rows(js_path)
-    # v298：镜像已关闭/被 GC 删除时，回落 data_source 主缓存。
+    return load_from_main_cache(area, code, kind)
+
+
+# ---------------------------------------------------------------- 主缓存回落
+#
+# v299（P1-b）：镜像 `cache/{area}/{code}/{kind}.json` 与数据层主缓存
+# `cache/{kind}/{area}/{code}.json` 在正常写入时是同一批行（数据层先写主缓存、
+# 再镜像）。缓存治理只回收「主缓存已覆盖」的镜像，删除后离线读必须走主缓存。
+
+def main_cache_path(area: str, code: str, kind: str) -> Path:
+    """数据层主缓存路径：`cache/{kind}/{area}/{code}.json`。
+
+    路径约定由数据层 `data_source._cache_path()` 定义；这里只作为「镜像被回收后
+    离线回落」的只读兜底副本，不重复实现取数逻辑（正常优先走 data_source）。
+    """
+    safe = code.replace("/", "_").replace(".", "_dot_")
+    return config.CACHE_DIR / kind / area / f"{safe}.json"
+
+
+def _rows_from_payload(payload: Any) -> list[dict[str, Any]] | None:
+    """主缓存 payload -> 行列表。返回 None 表示「不是可识别的缓存结构」。"""
+    if isinstance(payload, dict):
+        rows = payload.get("data")
+        return rows if isinstance(rows, list) else None
+    if isinstance(payload, list):
+        return payload
+    return None
+
+
+def _main_cache_meta(path: Path) -> dict[str, Any] | None:
+    """数据层主缓存 sidecar（`<name>.json.meta.json`）：rows / last_data_date。"""
+    p = path.with_name(path.name + ".meta.json")
+    if not p.is_file():
+        return None
+    try:
+        obj = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def load_from_main_cache(area: str, code: str, kind: str) -> list[dict[str, Any]]:
+    """从数据层主缓存读行列表；镜像被缓存治理回收后离线靠它「不读空」。
+
+    顺序：
+      ① 优先 `data_source._read_cache(ttl=inf)`——路径/结构定义的唯一真源在数据层；
+      ② 数据层不可用（导入失败等）时按约定路径直接只读 JSON 兜底；
+      ③ 仍读不到才返回 []（真的没有缓存，不猜、不伪造）。
+    """
+    cached: Any = None
     try:
         import data_source
         cached = data_source._read_cache(kind, area, code, ttl=float("inf"))
-        if cached and isinstance(cached.get("data"), list):
-            return cached["data"]
-    except Exception:  # noqa: BLE001
-        pass
-    return []
+    except Exception:                              # noqa: BLE001
+        cached = None
+    rows = _rows_from_payload(cached)
+    if rows is not None:
+        return rows
+
+    path = main_cache_path(area, code, kind)
+    if not path.is_file():
+        return []
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return _rows_from_payload(payload) or []
+
+
+def main_cache_status(area: str, code: str, kind: str) -> str | None:
+    """镜像不在时，用主缓存 sidecar 给报告一句「离线数据从哪来」。没有主缓存返回 None。"""
+    path = main_cache_path(area, code, kind)
+    if not path.is_file():
+        return None
+    meta = _main_cache_meta(path) or {}
+    last = meta.get("last_data_date") or "?"
+    rows = meta.get("rows")
+    count = f"{rows} 行" if rows is not None else "行数未知"
+    return f"{kind}：镜像不在，离线读主缓存（最新 {last}，{count}）"
+
 
 
 def is_done(area: str, code: str, kind: str) -> bool:
