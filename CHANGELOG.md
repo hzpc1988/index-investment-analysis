@@ -1,3 +1,12 @@
+## v300 · 2026-12-02
+
+- 缓存格式压缩：
+  - raw fundamental/raw_fundamental gzip；
+  - derived daily/pcts/criteria gzip；
+  - `cache_gc`/`precompute`/`number_audit` 兼容 gzip；
+  - cache 202.5MB，自动低于 400MB，不再依赖手工 GC。
+- 全量实测：冷跑约 130s，暖跑约 2s，557/20/537/0。
+- Codex/Claude 子智能体后端在本机不可调用（探测失败）；P1 由代码专家 + fallback 完成。
 ## v299 · 2026-12-02
 
 - P1 完成：
