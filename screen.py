@@ -44,6 +44,7 @@ from dataclasses import dataclass, field, asdict
 from typing import Any
 
 import config
+import report_theme
 import contracts
 import data_source
 import fund_enrich
@@ -2282,6 +2283,7 @@ def _write_html(out_dir, rows, counts):
     }
     """
 
+    css += report_theme.CSS
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -2332,6 +2334,7 @@ def _write_html(out_dir, rows, counts):
         "document.querySelectorAll('.watch-remove').forEach(b=>b.addEventListener('click',()=>{watch.delete(b.dataset.code);save();"
         "b.closest('tr').style.display='none';paint();}));paint();})();</script></div></body></html>"
     )
+    h = h.replace("</body></html>", "<script>" + report_theme.JS + "</script></body></html>")
     _report_file = _report_path(out_dir)
     _atomic_write_text(_report_file, h)
     try:
