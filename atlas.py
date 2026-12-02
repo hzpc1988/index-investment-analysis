@@ -178,13 +178,7 @@ iframe.on{{display:block}}
 <div class="hero"><div>
   <div class="eyebrow">INDEX INVESTMENT ATLAS</div>
   <h1>估值分布与选指报告 {report_date}</h1>
-</div>
-<div class="stats">
-  <div class="stat">扫描指数<b>{tbl}</b></div>
-  <div class="stat">入选<b>{sel}</b></div>
-  <div class="stat">数据截止<b>{cut}</b></div>
-</div>
-</div>
+</div></div>
 <div class="toolbar">
   <div class="tabs"><button class="tab on" onclick="showTab('dist',this)">估值分布</button>
   <button class="tab" onclick="showTab('scr',this)">选指报告</button></div>
