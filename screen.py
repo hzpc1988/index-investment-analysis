@@ -1305,9 +1305,7 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
         out.append({
             "区域": r.area,
             "指数/ETF/规模": (f"{r.name} {r.code}\n{etf_code} {etf_name}\n"
-                              f"{_fmt_size(etf.get('size'))}"
-                              + (f"（{etf['date']}{'，旧' if etf.get('size_stale') else ''}）"
-                                 if etf.get("date") else "（日期未取到）")),
+                              f"{_fmt_size(etf.get('size'))}"),
             "持有": (holdings.get(r.code, {}) or {}).get("etf", "已持有") if r.code in holdings else "",
             "A 综合/季": _pct2(r.a_speed or _a_speed(r)),
             "当下估值/分位": _valuation_text(r),
@@ -2280,6 +2278,27 @@ def _write_html(out_dir, rows, counts):
       word-break:break-word!important;
       max-width:100%!important;
     }
+    """
+
+    # v304：取消第一列固定宽度；第五列不再被 hidden overflow 裁掉。
+    css += r"""
+    .table-wrap{overflow-x:auto!important;overflow-y:auto!important}
+    table.selected{width:100%!important;min-width:0!important;table-layout:auto!important}
+    table.selected th:nth-child(1),
+    table.selected td.idxcell{
+      width:auto!important;min-width:0!important;max-width:none!important;
+      white-space:normal!important;overflow:visible!important;text-overflow:clip!important;
+    }
+    table.selected th:nth-child(3),
+    table.selected th:nth-child(4),
+    table.selected th:nth-child(5),
+    table.selected td.cond,
+    table.selected td.c6cell{
+      width:auto!important;min-width:0!important;max-width:none!important;
+      white-space:normal!important;overflow:visible!important;text-overflow:clip!important;
+    }
+    table.selected th:nth-child(5){white-space:normal!important;line-height:1.25!important}
+    table.selected td.c6cell{word-break:break-word!important;overflow-wrap:anywhere!important}
     """
 
     h = (
