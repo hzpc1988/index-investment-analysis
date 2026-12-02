@@ -55,6 +55,10 @@ def save(area: str, code: str, start, end, raw_path: Path, daily: list[Any]) -> 
     try:
         st = raw_path.stat()
         last, rows_hash = _raw_meta(raw_path)
+        # 并发下 A 可能拿着旧 daily、看到 B 的新 sidecar：最后日期不一致就拒绝落盘。
+        got_last = str(getattr(daily[-1], "date", ""))[:10]
+        if last and got_last != last:
+            return
         sig = (st.st_mtime_ns, st.st_size, start.isoformat(), end.isoformat(),
                last, rows_hash)
         p.parent.mkdir(parents=True, exist_ok=True)
