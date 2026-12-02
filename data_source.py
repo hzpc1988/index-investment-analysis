@@ -370,7 +370,7 @@ class DataSource:
         #: 一开始就明确指定的 token（构造参数）不参与轮换——
         #: 调用方既然点名用这一颗，就说明它要的就是这一颗的行为
         self._pinned = bool(token)
-        self._hard_forbidden = ""
+        self._forbidden_urls: set[str] = set()
 
     # ---------------------------------------------------------- token
 
@@ -431,8 +431,8 @@ class DataSource:
         这个签名是刻意的：如果传现成 body，换 token 就成了「换了个变量但请求里还是旧的」，
         这种错误不会报错，只会在日志里显示「换了」而服务端仍然 401。
         """
-        if self._hard_forbidden:
-            raise _Forbidden(self._hard_forbidden)
+        if url in self._forbidden_urls:
+            raise _Forbidden("403 已在本次运行熔断；跳过重复请求")
         while True:
             tok = self._tok()
             try:
@@ -454,8 +454,8 @@ class DataSource:
                     self.rotate_log.append(
                         f"403@{url.rsplit('/', 1)[-1]}：无该市场权限，换 token 重试")
                     continue
-                self._hard_forbidden = f"403 额度/地区权限不足（无其他可用 token）：{e}"
-                raise _Forbidden(self._hard_forbidden) from e
+                self._forbidden_urls.add(url)
+                raise _Forbidden(f"403 额度/地区权限不足（无其他可用 token）：{e}") from e
 
     def _next_token(self, bad: str) -> str | None:
         """403 时找一颗不同的 token；不标死（额度问题不是失效）。"""
