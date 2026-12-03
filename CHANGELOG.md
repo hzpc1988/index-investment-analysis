@@ -1,3 +1,14 @@
+## v306 · 2026-12-03
+
+- 仓库结构清理：
+  - 历史审计/里程碑/旧基准移入 `docs/history/`；
+  - `docs/history/README.md` 明确“历史快照，不是当前结果”；
+  - 修复 ACL 后删除 `.test_tmp`、`pytest-cache-files-*`。
+- 同步脚本复核结论：
+  - sync.py（TDrive 发布闸门）、gsync.py（git→Gitee）、
+    remote_sync.py（无 git Gitee API）、verify_remote.py（TDrive 落库核对）、
+    publish.py（git 推送+核对）职责不同；
+  - 强行合并会增加发布风险，故不做无差别合并。
 ## v305 · 2026-12-03
 
 - 仓库清理：
