@@ -123,12 +123,14 @@ class DayRow:
     #: 与 `value` 在行内不是同一量纲——不标出来，读者拿 CSV 去算会得到负的
     #: 股息率中位数，然后以为数据坏了。放最后是因为 dataclass 要求默认值在后。
     inverted: bool = False
+    p50_status: str = ""
 
 
 @dataclass
 class MetricResult:
     metric: str
     rows: list[DayRow] = field(default_factory=list)
+    p50_blocked: int = 0
     trades: list[Trade] = field(default_factory=list)
     #: 期末快照
     shares: float = 0.0
@@ -280,11 +282,13 @@ def run(days: list[dict], metric: str = "PE", *,
             pct_by_pos[i] = p * 100.0
 
     p50_by_pos: dict[int, float] = {}
+    p50_status: dict[int, str] = {}
     for pos, i in enumerate(eff_idx):
         window = eff_vals[: pos + 1]
         med = P.median(window) if invert else P.valuation_median(window)
-        if med is not None and (invert or med > 0):
+        if med is not None:
             p50_by_pos[i] = med
+            p50_status[i] = "可比" if (invert or med > 0) else "P50≤0 不可比"
 
     shares = 0.0
     invested = 0.0
@@ -349,11 +353,16 @@ def run(days: list[dict], metric: str = "PE", *,
             _buy = buy_max if buy_max is not None else b[0]
             _sell = sell_min if sell_min is not None else b[3]
             act = strategy_action(pct, buy_max=_buy, sell_min=_sell)
-            if act in ("买入", "卖出") and p50 * v_now > 0:
-                pending = {"act": act, "date": d, "pct": pct,
-                           "p50": p50, "v_now": v_now}
-                if not executed:
-                    action = "买入信号" if act == "买入" else "卖出信号"
+            if act in ("买入", "卖出"):
+                if p50 * v_now > 0:
+                    pending = {"act": act, "date": d, "pct": pct,
+                               "p50": p50, "v_now": v_now}
+                    if not executed:
+                        action = "买入信号" if act == "买入" else "卖出信号"
+                else:
+                    res.p50_blocked += 1
+                    if not executed:
+                        action = "暂停（P50不可比）"
 
         if not executed and action in ("观望", "空仓"):
             if shares > 0:
@@ -365,7 +374,7 @@ def run(days: list[dict], metric: str = "PE", *,
         net = invested - recovered
         res.rows.append(DayRow(
             date=d, price=price, value=raw, pct=pct, p50=p50,
-            inverted=invert, action=action,
+            inverted=invert, p50_status=p50_status.get(i, "缺失"), action=action,
             d_shares=d_sh, amount=amount, shares=shares,
             invested=invested, recovered=recovered, net=net,
             market_value=mv, pnl=mv - net,
