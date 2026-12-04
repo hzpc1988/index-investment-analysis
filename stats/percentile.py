@@ -144,6 +144,27 @@ def expanding_percentiles_natural(values: Iterable[float]) -> List[Optional[floa
     return [percentile_inc(s, i) for i in range(len(s))]
 
 
+def expanding_percentiles_natural_missing(values: Sequence[float | None]) -> List[Optional[float]]:
+    """自然升序 + 缺失不填充；仅 DYR 等越大越便宜的指标使用。"""
+    out: List[Optional[float]] = []
+    ordered: List[float] = []
+    for day, v in enumerate(values):
+        if v is None:
+            out.append(None)
+            continue
+        x = float(v)
+        insort_left(ordered, x)
+        n = len(ordered)
+        if day + 1 < WINDOW or n < 2:
+            out.append(None)
+            continue
+        lo = bisect_left(ordered, x)
+        hi = bisect_right(ordered, x)
+        rank = (lo + 1 + hi) / 2.0
+        out.append((rank - 1.0) / (n - 1.0))
+    return out
+
+
 def valuation_median(values: Sequence[float]) -> Optional[float]:
     """B 序中位；偶数取中间偏低。"""
     xs = sorted((float(v) for v in values if v is not None),
