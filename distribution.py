@@ -477,12 +477,14 @@ function rgba(hex,a){
 }
 function fit(cv,h){
   const r=cv.getBoundingClientRect();
-  const dpr=window.devicePixelRatio||1;
-  cv.width=Math.max(1,Math.floor(r.width*dpr));
-  cv.height=Math.max(1,Math.floor(h*dpr));
+  const dpr=Math.min(window.devicePixelRatio||1,2);
+  const w=Math.max(1,Math.round(r.width*dpr));
+  const hh=Math.max(1,Math.round(h*dpr));
+  if(cv.width!==w||cv.height!==hh){cv.width=w;cv.height=hh;}
   cv.style.height=h+"px";
   const ctx=cv.getContext("2d");
-  ctx.setTransform(dpr,0,0,dpr,0,0);
+  // 只在尺寸变化时重设位图，再用实际缩放，避免每次 hover 触发整图重采样。
+  ctx.setTransform(w/Math.max(1,r.width),0,0,hh/Math.max(1,h),0,0);
   return {ctx,w:r.width,h};
 }
 function axes(ctx,x0,y0,pw,ph,dates,opts){
