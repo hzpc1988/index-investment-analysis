@@ -133,19 +133,24 @@ def normalize_daily(rows: Iterable[Mapping[str, Any]], *, code: str = "") -> lis
                 f = float(v)
             except (TypeError, ValueError):
                 return None
-            # 理杏仁对不可得数据可能返回 0 或 -1 之类哨兵；百分位计算里 0 会污染序列，
-            # 但方案未定义哨兵值，因此**原样保留**，只过滤 NaN/inf。
+            # 理杏仁对不可得数据可能返回 0 或 -1 之类哨兵；PE/PB/PS 的 0 在
+            # valuation_num 中转为缺失，-1 作为真实负值保留（不得静默删除）。
             if f != f or f in (float("inf"), float("-inf")):
                 return None
             return f
+
+        def valuation_num(k: str) -> float | None:
+            v = num(k)
+            # PE/PB/PS=0 在数学上不可能，数据源把它当缺失哨兵；负值保留为事实。
+            return None if v == 0 else v
 
         out[d] = DailyPoint(
             date=d,
             cp=num("cp"),
             r_cp=num("r_cp"),
-            pe=num("pe_ttm.mcw"),
-            pb=num("pb.mcw"),
-            ps=num("ps_ttm.mcw"),
+            pe=valuation_num("pe_ttm.mcw"),
+            pb=valuation_num("pb.mcw"),
+            ps=valuation_num("ps_ttm.mcw"),
             dyr=num("dyr.mcw"),
             mc=num("mc"),
         )
