@@ -1,3 +1,21 @@
+## v323 · 2026-12-04
+
+- 测试环境闭环：
+  - conftest 使用 `.pytest_tmp`，session 结束清理；
+  - check_no_secret 只按相对仓库路径跳过生成目录；
+  - test_backtest 改仓库内显式临时目录，18 项全量通过；
+  - test_backtest 进入 ci_check 与 GitHub CI。
+- contracts 删除“厂商可能返回 0/-1 哨兵”的无来源注释；
+  仅保留“0 对估值倍数无经济含义→缺失，负值保留”。
+## v322 · 2026-12-04
+
+- 清理无来源表述：
+  - 删除 contracts.py 中“理杏仁可能返回 0/-1 哨兵”的臆测注释；
+  - 0 仅按估值倍数无经济含义处理为缺失；负值原样保留。
+- 测试环境闭环：
+  - test_backtest 改用仓库内可写临时目录，不再受 .test_tmp ACL 影响；
+  - test_backtest 纳入 ci_check 与 GitHub CI。
+- P50 异号阻断状态、计数、CSV 状态列保留。
 ## v321 · 2026-12-04
 
 - 三图减噪（文字/结构/数据不变）：
