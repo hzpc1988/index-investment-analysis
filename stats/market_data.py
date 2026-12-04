@@ -8,10 +8,10 @@
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
 import os
 import pickle
-from bisect import bisect_left, bisect_right, insort_left
 from typing import Any
 
 import config
@@ -22,7 +22,7 @@ _FIELDS = (("PE", "pe"), ("PB", "pb"), ("PS", "ps"))
 
 
 def _signature(daily: list[Any]) -> str:
-    h = hashlib.sha256(b"no-fill-v1\n")
+    h = hashlib.sha256(b"valuation-order-v1\n")
     for p in daily:
         h.update(str(getattr(p, "date", ""))[:10].encode())
         for _, fld in _FIELDS:
@@ -38,40 +38,12 @@ def _path(key: str):
 
 
 def _expanding(values: list[float]) -> list[float | None]:
-    out: list[float | None] = []
-    ordered: list[float] = []
-    for i, x in enumerate(values):
-        insort_left(ordered, x)
-        n = i + 1
-        if n < percentile.WINDOW:
-            out.append(None)
-            continue
-        lo = bisect_left(ordered, x)
-        hi = bisect_right(ordered, x)
-        rank = (lo + 1 + hi) / 2.0
-        out.append((rank - 1.0) / (n - 1.0))
-    return out
+    return percentile.expanding_percentiles(values)
 
 
 def _expanding_missing(vals: list[float | None]) -> list[float | None]:
-    """不做任何前向/后向填充；缺失日分位直接 None。"""
-    out: list[float | None] = []
-    ordered: list[float] = []
-    for v in vals:
-        if v is None:
-            out.append(None)
-            continue
-        x = float(v)
-        insort_left(ordered, x)
-        n = len(ordered)
-        if n < percentile.WINDOW:
-            out.append(None)
-            continue
-        lo = bisect_left(ordered, x)
-        hi = bisect_right(ordered, x)
-        rank = (lo + 1 + hi) / 2.0
-        out.append((rank - 1.0) / (n - 1.0))
-    return out
+    """不做任何填充；缺失日分位 None。"""
+    return percentile.expanding_percentiles_missing(vals)
 
 
 def compute(daily: list[Any]) -> tuple[dict[str, list[float | None]], dict[str, list[bool]]]:
@@ -93,8 +65,12 @@ def cached(daily: list[Any], key: str | None = None
     path = _path(key)
     try:
         if path.is_file():
-            with path.open("rb") as f:
-                obj = pickle.load(f)
+            try:
+                with gzip.open(path, "rb") as f:
+                    obj = pickle.load(f)
+            except OSError:
+                with path.open("rb") as f:
+                    obj = pickle.load(f)
             if isinstance(obj, dict) and obj.get("sig") == sig:
                 return obj["pcts"], obj["masks"]
     except Exception:  # noqa: BLE001
@@ -103,7 +79,7 @@ def cached(daily: list[Any], key: str | None = None
     try:
         _CACHE_ROOT.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        with tmp.open("wb") as f:
+        with gzip.open(tmp, "wb") as f:
             pickle.dump({"sig": sig, "pcts": pcts, "masks": masks}, f, protocol=4)
         tmp.replace(path)
     except OSError:
