@@ -121,7 +121,7 @@ def test_ties_avg_rank():
 
 
 def test_bounds():
-    """最小值 → 0.0，最大值 → 1.0（等价 PERCENTRANK.INC 端点）。"""
+    """最小值 → 0.0，最大值 → 1.0（自然序下等价 PERCENTRANK.INC 端点（估值 B 序不适用））。"""
     import stats.percentile as P
 
     saved = P.WINDOW
