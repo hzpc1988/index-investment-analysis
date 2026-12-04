@@ -2,7 +2,7 @@
 
 > 本文件只记录**尚未完成**的事项，避免再次散落在对话里。完成一项就删一项。
 
-## 本轮已完成（v326）
+## 本轮已完成（v329）
 
 - 报告渲染阶段禁止联网：不再重查 ETF 规模、成分股只读本地缓存。
 - A 先算后写：`results.json` / `selected.csv` / `report.md` 均带 A。
@@ -67,6 +67,10 @@
 - v324：五区色改为 绿/淡绿/黄/淡红/红。
 - v325：Canvas DPR 取整与按实际缩放，避免 hover 重采样发虚。
 - v326：检查点同步 sync_checkpoint：只读对账、CI 后推送、
+- v327：无差异时 checkpoint 不再空推；历史文本统一 LF。
+- v328：checkpoint 本机私有凭据回退；Task Scheduler 失败时
+- v329：checkpoint 将本机 token 传入 push 子进程，自动同步真正可执行。
+  安装用户 Startup 登录只读对账。
   受控删除、回读校验；session_start 只读、release 自动同步。
   test_backtest 全量通过并纳入完整 CI。
   P50 异号阻断状态显式化。
