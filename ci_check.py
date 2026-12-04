@@ -100,7 +100,7 @@ def step_version_lock() -> bool:
 def step_tests() -> bool:
     rc, out = _run([sys.executable, "-m", "pytest",
                     "stats/test_platform.py", "stats/test_number_contract.py", "stats/test_properties.py",
-                    "stats/test_cache_gc.py", "stats/test_hygiene.py",
+                    "stats/test_cache_gc.py", "stats/test_hygiene.py", "stats/test_distribution_median.py",
                     "-q", "-p", "no:cacheprovider", "-p", "no:tmpdir"], timeout=600)
     ok = rc == 0
     print(("  ✓" if ok else "  ✗") + " 平台回归（test_platform）")
