@@ -2307,7 +2307,7 @@ def _write_html(out_dir, rows, counts):
         f"<title>选指报告 {report_date}</title><style>{css}</style></head><body>"
         "<div class='wrap'>"
         "<div class='top'><div>"
-        f"<h1>选指报告 <span class='date'>{report_date}</span></h1>"
+        "<h1>选指报告</h1>"
         f"<p class='sub'>数据日期：{_date_text}。五条同时满足才入选；没有 ETF 一律否决；"
         "取不到数据记“未判定”，不算否决。</p>"
         + "</div></div>"
