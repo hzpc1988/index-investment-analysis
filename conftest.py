@@ -8,6 +8,16 @@ DSH/Windows 沙箱里 `tempfile.mkdtemp()` 的默认基目录不可写，会让�
 import pathlib
 import tempfile
 
-_BASE = pathlib.Path(__file__).resolve().parent / ".test_tmp"
+_BASE = pathlib.Path(__file__).resolve().parent / ".pytest_tmp"
 _BASE.mkdir(parents=True, exist_ok=True)
 tempfile.tempdir = str(_BASE)
+
+
+import pytest as _pytest
+import shutil as _shutil
+
+
+@_pytest.fixture(scope="session", autouse=True)
+def _clean_pytest_tmp():
+    yield
+    _shutil.rmtree(_BASE, ignore_errors=True)
