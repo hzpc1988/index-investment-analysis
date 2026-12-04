@@ -8,6 +8,8 @@
   - 窗口 = 100 个交易日（当日计入），**第 100 个交易日出第一个分位**
   - 等价 Excel `PERCENTRANK.INC`
   - 绝不用未来数据：第 i 个点的分位只用 series[0..i]
+  - §1.1 v313 估值序：非负值在前、负值在后，同号内数值升序；
+    `5 < 10 < -20 < -5`。负值不删、按更高估值处理。
 
 ⚠️ 关于实现方式与 §3.2 伪码的关系
 ---------------------------------
@@ -39,6 +41,17 @@ DOMAIN = (0.0, 1.0)
 
 # ---------------------------------------------------------------- 秩与分位
 
+def valuation_key(value: float) -> tuple[bool, float]:
+    """§1.1 v313 估值序：非负在前、负值在后；同号内数值升序。
+
+    即 5 < 10 < -20 < -5。负值不剔除，按更高估值处理。
+    """
+    x = float(value)
+    if x != x:
+        raise ValueError("估值排序不接受 NaN")
+    return (x < 0, x)
+
+
 def avg_rank(series: Sequence[float], i: int) -> float:
     """`series[i]` 在 `series[:i+1]` 中的**平均秩**（1 起，并列取平均）。
 
@@ -66,6 +79,27 @@ def avg_rank(series: Sequence[float], i: int) -> float:
     return less + (equal + 1) / 2.0
 
 
+def valuation_avg_rank(series: Sequence[float], i: int) -> float:
+    """按 §1.1 v313 估值序（非负在前、负值在后）计算平均秩。"""
+    if i < 0 or i >= len(series):
+        raise IndexError(f"下标越界：i={i}, len={len(series)}")
+    x = float(series[i])
+    if x != x:
+        raise ValueError(f"series[{i}] 是 NaN，请在数据层过滤后再算分位")
+    kx = valuation_key(x)
+    less = equal = 0
+    for j in range(i + 1):
+        y = float(series[j])
+        if y != y:
+            raise ValueError(f"series[{j}] 是 NaN（计算第 {i} 个点的分位时遇到），请先在数据层过滤")
+        ky = valuation_key(y)
+        if ky < kx:
+            less += 1
+        elif ky == kx:
+            equal += 1
+    return less + (equal + 1) / 2.0
+
+
 def percentile_inc(series: Sequence[float], i: int) -> Optional[float]:
     """第 i 个点在其扩张窗口 `series[0..i]` 内的分位，返回 [0,1]。
 
@@ -80,6 +114,14 @@ def percentile_inc(series: Sequence[float], i: int) -> Optional[float]:
     return (avg_rank(series, i) - 1) / (n - 1)
 
 
+def valuation_percentile_inc(series: Sequence[float], i: int) -> Optional[float]:
+    """按 §1.1 v313 估值序计算单点分位；与 percentile_inc 同样 100 日暖机。"""
+    if i + 1 < WINDOW:
+        return None
+    n = i + 1
+    return (valuation_avg_rank(series, i) - 1) / (n - 1)
+
+
 def expanding_percentiles(values: Iterable[float]) -> List[Optional[float]]:
     """全序列的扩张分位。
 
@@ -90,7 +132,7 @@ def expanding_percentiles(values: Iterable[float]) -> List[Optional[float]]:
     for k, v in enumerate(s):
         if v != v:
             raise ValueError(f"序列第 {k} 个值是 NaN；分位不接受缺失值，请在数据层处理")
-    return [percentile_inc(s, i) for i in range(len(s))]
+    return [valuation_percentile_inc(s, i) for i in range(len(s))]
 
 
 # ---------------------------------------------------------------- 五档分区
@@ -136,19 +178,19 @@ def expanding_percentiles_missing(values: Sequence[float | None]) -> List[Option
     """不做填充的扩张分位；缺失点保持 None，避免未来值前填。"""
     from bisect import bisect_left, bisect_right, insort_left
     out: List[Optional[float]] = []
-    ordered: List[float] = []
+    ordered: List[tuple[bool, float]] = []
     for v in values:
         if v is None:
             out.append(None)
             continue
-        x = float(v)
-        insort_left(ordered, x)
+        k = valuation_key(float(v))
+        insort_left(ordered, k)
         n = len(ordered)
         if n < WINDOW:
             out.append(None)
             continue
-        lo = bisect_left(ordered, x)
-        hi = bisect_right(ordered, x)
+        lo = bisect_left(ordered, k)
+        hi = bisect_right(ordered, k)
         rank = (lo + 1 + hi) / 2.0
         out.append((rank - 1.0) / (n - 1.0))
     return out
