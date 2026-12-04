@@ -474,7 +474,7 @@ def write_csv(out_dir, results: dict[str, bt.MetricResult]) -> list:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     written = []
-    cols = ["日期", "点位", "估值", "分位(%)", "P50", "P50口径注", "动作", "Δ份额",
+    cols = ["日期", "点位", "估值", "分位(%)", "P50", "P50口径注", "P50状态", "动作", "Δ份额",
             "发生金额", "持仓份额", "累计买入", "累计回收", "净投入",
             "市值", "浮盈"]
     for m, res in results.items():
@@ -492,6 +492,7 @@ def write_csv(out_dir, results: dict[str, bt.MetricResult]) -> list:
                 # DYR 是「越大越便宜」，算分位前取负。P50 存的是取负后的值，
                 # 与左列「估值」不同号，不注释读者会以为表坏了。
                 ("取负后(越大越便宜)" if r.inverted else ""),
+                r.p50_status,
                 r.action,
                 f"{r.d_shares:.6f}", f"{r.amount:.2f}", f"{r.shares:.6f}",
                 f"{r.invested:.2f}", f"{r.recovered:.2f}", f"{r.net:.2f}",
