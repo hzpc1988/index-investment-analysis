@@ -307,7 +307,7 @@ def _chart_data(rows: list[dict[str, Any]]) -> dict[str, Any]:
 _CSS = r'''
 :root{
   --bg:#f5f2e9; --paper:#fffdf7; --ink:#1c2a21; --muted:#718076;
-  --line:#e4dece; --soft:#f1ede1; --accent:#8b5a2b; --deep:#16271c;
+  --line:#e4dece; --soft:#f1ede1; --accent:#2f5d8a; --deep:#16271c;
   --z1:#2f7d4f; --z2:#7fb98d; --z3:#c3c6bd; --z4:#dfa15c; --z5:#b9423d;
 }
 *{box-sizing:border-box}
@@ -540,7 +540,7 @@ function showTip(metric, years, i, px){
   const mtext=(mv===null||mv===undefined||!Number.isFinite(mv))?"—":mv.toFixed(2)+" 倍";
   tip.innerHTML="<div class='tip-date'><b>"+d.dates[i]+"</b><span>"+d.denom[i]+" 只</span></div>"+
     "<div class='tip-grid'>"+LABELS.map((l,j)=>`<div class='tip-item'><span><i style='background:${COLORS[j]}'></i>${l}</span><b>${vals[j]}</b></div>`).join("")+
-    `<div class='tip-item tip-med'><span><i style='background:#8b5a2b'></i>中位${metric}</span><b>${mtext}</b></div>`+
+    `<div class='tip-item tip-med'><span><i style='background:#2f5d8a'></i>中位${metric}</span><b>${mtext}</b></div>`+
     "</div>";
   tip.style.display="block";
   const boxW=box.getBoundingClientRect().width;
@@ -594,12 +594,12 @@ function drawArea(metric, years, hoverIndex){
     for(let i=0;i<=4;i++){
       const v=rmin+(rmax-rmin)*i/4, y=ry(v);
       ctx.beginPath();ctx.moveTo(x0+pw,y);ctx.lineTo(x0+pw+4,y);ctx.stroke();
-      ctx.fillStyle="#7d6a50";ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
+      ctx.fillStyle="#536b82";ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
       ctx.textAlign="left";ctx.textBaseline="middle";
       ctx.fillText(v.toFixed(1),x0+pw+7,y);
     }
     ctx.setLineDash([]);
-    ctx.fillStyle="#8b5a2b";ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
+    ctx.fillStyle="#2f5d8a";ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
     ctx.textAlign="right";ctx.textBaseline="bottom";
     ctx.fillText("中位"+metric+"（右轴）",x0+pw,y0-3);
     ctx.restore();
@@ -611,7 +611,16 @@ function drawArea(metric, years, hoverIndex){
       const x=xs(i),y=ry(v);
       if(!started){ctx.moveTo(x,y);started=true;}else ctx.lineTo(x,y);
     }
-    ctx.strokeStyle="#8b5a2b";ctx.lineWidth=1.6;ctx.lineJoin="round";ctx.stroke();
+    ctx.strokeStyle="#2f5d8a";ctx.lineWidth=1.9;ctx.lineJoin="round";
+    ctx.shadowColor="rgba(47,93,138,.28)";ctx.shadowBlur=5;
+    ctx.stroke();
+    ctx.shadowBlur=0;
+    // 最新中位点
+    const last=n-1, lv=med[last];
+    if(lv!==null&&lv!==undefined&&Number.isFinite(lv)){
+      ctx.beginPath();ctx.arc(xs(last),ry(lv),3.8,0,Math.PI*2);
+      ctx.fillStyle="#fffdf8";ctx.fill();ctx.strokeStyle="#2f5d8a";ctx.lineWidth=1.8;ctx.stroke();
+    }
     ctx.restore();
   }
   // 最新日标记
@@ -638,7 +647,7 @@ function drawArea(metric, years, hoverIndex){
     const mv=med[hoverIndex];
     if(mv!==null&&mv!==undefined&&Number.isFinite(mv)){
       ctx.beginPath();ctx.arc(hx,ry(mv),3.4,0,Math.PI*2);
-      ctx.fillStyle="#fffdf7";ctx.fill();ctx.strokeStyle="#8b5a2b";ctx.lineWidth=1.8;ctx.stroke();
+      ctx.fillStyle="#fffdf7";ctx.fill();ctx.strokeStyle="#2f5d8a";ctx.lineWidth=1.8;ctx.stroke();
     }
     ctx.restore();
   }
@@ -772,7 +781,6 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
       </div>
     </div>
     <div class="canvas-box chart-main"><canvas id="area-{label}"></canvas><div class="tip"></div></div>
-    <div class="chart-foot"><span>面积：五分区占比（左轴）</span><span>线：中位 {label}（右轴，随区间自适应）</span></div>
     <div class="denom-head"><span>当日计入指数（分母）</span><span>最新 <b>{l["计入指数数"]}</b> / 最高 {max(r["计入指数数"] for r in rows)}</span></div>
     <div class="canvas-box chart-denom"><canvas id="den-{label}"></canvas></div>
   </div>
