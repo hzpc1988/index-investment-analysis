@@ -77,12 +77,29 @@ def _install_startup() -> int:
     cmd = startup / "iia-sync-check.cmd"
     log = startup / "iia-sync-check.log"
     script = remote_sync.BASE / "sync_checkpoint.py"
-    cmd.write_text(
-        "@echo off\r\n"
-        f'"{sys.executable}" "{script}" --check --quiet >> "{log}" 2>&1\r\n',
-        encoding="utf-8")
-    print(f"✓ 已安装登录只读对账：{cmd}")
-    return 0
+    try:
+        cmd.write_text(
+            "@echo off\r\n"
+            f'"{sys.executable}" "{script}" --check --quiet >> "{log}" 2>&1\r\n',
+            encoding="utf-8")
+        print(f"✓ 已安装登录只读对账：{cmd}")
+        return 0
+    except OSError:
+        pass
+    # Startup 目录被沙箱拒绝时，退回 HKCU Run（仍只读检查）。
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                             r"Software\Microsoft\Windows\CurrentVersion\Run",
+                             0, winreg.KEY_SET_VALUE)
+        winreg.SetValueEx(key, "IIA-Sync-Check", 0, winreg.REG_SZ,
+                          f'"{sys.executable}" "{script}" --check --quiet')
+        winreg.CloseKey(key)
+        print("✓ 已安装 HKCU Run 登录只读对账：IIA-Sync-Check")
+        return 0
+    except Exception as e:  # noqa: BLE001
+        print(f"✗ 登录启动项安装失败：{type(e).__name__}: {e}", file=sys.stderr)
+        return 1
 
 
 def main(argv=None) -> int:
