@@ -298,7 +298,7 @@ _CSS = r'''
 :root{
   --bg:#f5f2e9; --paper:#fffdf7; --ink:#1c2a21; --muted:#718076;
   --line:#e4dece; --soft:#f1ede1; --accent:#2f5d8a; --deep:#16271c;
-  --z1:#2E6B4E; --z2:#8FB39A; --z3:#D8C7A8; --z4:#D39A63; --z5:#B24A3F;
+  --z1:#2E7D4F; --z2:#A7CDB0; --z3:#E6C46C; --z4:#E8A79E; --z5:#C6534C;
 }
 *{box-sizing:border-box}
 body{margin:0;background:
@@ -456,7 +456,7 @@ details{margin-top:9px;padding-top:6px;font-size:10px;line-height:1.5}
 
 _JS = r'''
 const DATA = __DATA__;
-const COLORS = ["#2E6B4E","#8FB39A","#D8C7A8","#D39A63","#B24A3F"];
+const COLORS = ["#2E7D4F","#A7CDB0","#E6C46C","#E8A79E","#C6534C"];
 const LABELS = ["低区","次低区","中区","次高区","高区"];
 const state = {};
 const hover = {};
@@ -741,7 +741,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
             continue
         l = latest
         kpis = []
-        for z, color in zip(ZONES, ("#2E6B4E","#8FB39A","#D8C7A8","#D39A63","#B24A3F")):
+        for z, color in zip(ZONES, ("#2E7D4F","#A7CDB0","#E6C46C","#E8A79E","#C6534C")):
             kpis.append(f'<div class="kpi"><b><i class="sw" style="background:{color}"></i>{z}</b>'
                         f'<span>{l[z]*100:.2f}%</span></div>')
         kpis.append(f'<div class="kpi"><b>计入指数</b><span>{l["计入指数数"]}</span></div>')
