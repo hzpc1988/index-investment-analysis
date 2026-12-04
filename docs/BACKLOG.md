@@ -2,7 +2,7 @@
 
 > 本文件只记录**尚未完成**的事项，避免再次散落在对话里。完成一项就删一项。
 
-## 本轮已完成（v306）
+## 本轮已完成（v307）
 
 - 报告渲染阶段禁止联网：不再重查 ETF 规模、成分股只读本地缓存。
 - A 先算后写：`results.json` / `selected.csv` / `report.md` 均带 A。
@@ -45,6 +45,8 @@
 - 删除旧报告 107.3MB、临时主题目录、未使用的 report_theme.py。
 - 历史审计文档移入 docs/history/，并加“非当前结果”说明。
 - 修复 ACL 后删除 .test_tmp / pytest-cache 临时目录。
+- 新增 hygiene.py --check（只读）：报告组完整性、旧组、cache、敏感文件检查。
+- atlas 成功收尾 / session_start 事件触发只读检查；CI 纳入 test_hygiene。
 - sync/gsync/remote_sync/verify_remote/publish 经复核职责不同，未强行合并。
 
 ## P1 性能（未完成）
