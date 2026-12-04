@@ -1,3 +1,9 @@
+## v330 · 2026-12-04
+
+- 自动机制收口：
+  - release_verify 的 raw 回退路径补 URL 编码，修复中文路径 UnicodeEncodeError；
+  - sync_checkpoint 登录启动项先写 Startup，失败回退 HKCU Run；
+  - 登录只读检查、发布后自动 checkpoint 同步不变。
 ## v329 · 2026-12-04
 
 - 修复 checkpoint 自动同步的最后一段：
