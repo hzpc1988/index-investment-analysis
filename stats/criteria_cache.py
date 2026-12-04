@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
 import os
 import pickle
@@ -45,8 +46,12 @@ def load(area: str, code: str, daily: list[Any], pcts: dict, masks: dict,
         if not p.is_file():
             return None
         sig = _sig(daily, pcts, masks, current, annual_fee, params)
-        with p.open("rb") as f:
-            obj = pickle.load(f)
+        try:
+            with gzip.open(p, "rb") as f:
+                obj = pickle.load(f)
+        except OSError:
+            with p.open("rb") as f:
+                obj = pickle.load(f)
         if isinstance(obj, dict) and obj.get("sig") == sig:
             return obj.get("tests")
     except Exception:  # noqa: BLE001
@@ -61,7 +66,7 @@ def save(area: str, code: str, daily: list[Any], pcts: dict, masks: dict,
         p.parent.mkdir(parents=True, exist_ok=True)
         sig = _sig(daily, pcts, masks, current, annual_fee, params)
         tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-        with tmp.open("wb") as f:
+        with gzip.open(tmp, "wb") as f:
             pickle.dump({"sig": sig, "tests": tests}, f, protocol=4)
         tmp.replace(p)
     except Exception:  # noqa: BLE001
