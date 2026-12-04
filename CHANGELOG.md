@@ -1,3 +1,11 @@
+## v307 · 2026-12-04
+
+- 自动清洁第一阶段：只读检查器。
+  - `hygiene.py --check`：不删除、不移动、不写文件；
+  - 识别最新完整报告组、旧组、cache 体积、临时目录、敏感文件；
+  - atlas 成功后和 session_start 时只读检查，不影响主流程；
+  - `stats/test_hygiene.py` 纳入 CI。
+- 本阶段不开放 --archive/--apply/--delete。
 ## v306 · 2026-12-03
 
 - 仓库结构清理：
