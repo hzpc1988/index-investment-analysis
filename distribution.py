@@ -794,8 +794,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
   <div class="hero">
     <div class="hero-main"><div class="eyebrow">INDEX VALUATION ATLAS</div>
       <h1>估值分布</h1>
-      <p>自 {meta.get("start","—")} 到 {meta.get("end","—")}共 {meta["total"]} 只指数；每只指数等权；按 PE/PB/PS 三套独立口径统计每个交易日全市场指数落在五个估值分区的比例；五区相加 = 100%。估值分位按 §1.1：非负值在前、负值在后，负值按更高估值处理。</p>
-      <p class="hero-date">{_hero_date or ("数据截止 " + str(meta.get("end","—")))}</p>
+      <p>数据日期：{_hero_date or ("数据截止 " + str(meta.get("end","—")))}。</p>
     </div>
   </div>
   <div class="meta">
