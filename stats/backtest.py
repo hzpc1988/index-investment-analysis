@@ -283,7 +283,7 @@ def run(days: list[dict], metric: str = "PE", *,
     for pos, i in enumerate(eff_idx):
         window = eff_vals[: pos + 1]
         med = P.median(window) if invert else P.valuation_median(window)
-        if med is not None:
+        if med is not None and (invert or med > 0):
             p50_by_pos[i] = med
 
     shares = 0.0
