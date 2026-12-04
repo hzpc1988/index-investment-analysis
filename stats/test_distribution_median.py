@@ -8,7 +8,7 @@ import distribution
 
 
 def test_median_value_user_pe_order():
-    # 用户序：正值升序，再负值升序；5 < 10 < -20 < -5
+    # 用户序：非负值升序，再负值升序；5 < 10 < -20 < -5
     assert distribution.median_value([5.0, 10.0, -20.0, -5.0]) == 10.0
     assert distribution.median_value([5.0, 7.0, 10.0, -20.0, -5.0]) == 10.0
     # 偶数取中间偏低
