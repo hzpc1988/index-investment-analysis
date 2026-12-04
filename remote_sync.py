@@ -74,7 +74,7 @@ DEFAULT_USER = os.environ.get("GITEE_USER", "rising-of-the-dragon")
 
 SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", "pytest-cache-files", "reports",
              "cache", "publish_cache", ".mypy_cache", "node_modules",
-             ".test_tmp", "_test_tmp"}
+             ".test_tmp", "_test_tmp", ".pytest_tmp", ".workflow", "_idx", "_screen_20261030"}
 
 
 # ---------------------------------------------------------------- 基础
@@ -91,7 +91,7 @@ def _skip(path: pathlib.Path) -> bool:
         return True
     if any(part.startswith(("_v", "analysis_")) and part.endswith(".log") for part in rel.parts):
         return True
-    if path.name in (".gitee_credential", ".iia_sync.json") or path.suffix in (".pyc", ".tmp", ".log"):
+    if path.name in (".gitee_credential", ".iia_sync.json", "holdings.json") or path.suffix in (".pyc", ".tmp", ".log"):
         return True
     return False
 
