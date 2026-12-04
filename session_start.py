@@ -179,6 +179,12 @@ def main(argv: list[str] | None = None) -> int:
     version = "skipped" if args.no_version_check else step_version_check()
     token = step_token(args.token_file)
     pre_rc = step_preflight(not args.no_preflight)
+    # 只读检查点对账：有漂移只告警，不在会话启动时自动改远端。
+    try:
+        subprocess.run([sys.executable, str(BASE / "sync_checkpoint.py"), "--check", "--quiet"],
+                       cwd=str(BASE), timeout=30, check=False)
+    except Exception:
+        pass
     # 事件触发：只读卫生检查；不删除、不改变任何文件。
     try:
         import hygiene
