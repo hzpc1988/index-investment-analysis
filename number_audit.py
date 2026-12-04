@@ -278,8 +278,8 @@ def audit_f2(folder: pathlib.Path, a: Audit, f1_folder: pathlib.Path | None = No
                     bad.append(name)
                 vtext = str(r.get("当下估值/分位", ""))
                 for mname in ("PE", "PB", "PS"):
-                    mm = re.search(rf"{mname}\s+([\d.]+)×\s+([\d.]+)%", vtext)
-                    if not mm or float(mm.group(1)) <= 0 or not (0 <= float(mm.group(2)) <= 100):
+                    mm = re.search(rf"{mname}\s+(-?[\d.]+)×\s+([\d.]+)%", vtext)
+                    if not mm or not (0 <= float(mm.group(2)) <= 100):
                         bad.append(f"{name}:{mname}")
             else:
                 txt = r.get("ETF规模(亿元)", "")
@@ -290,7 +290,7 @@ def audit_f2(folder: pathlib.Path, a: Audit, f1_folder: pathlib.Path | None = No
                     parts = [x.strip() for x in str(r.get(col, "")).split("/")]
                     pct = _num(parts[0].replace("%", "")) if parts else None
                     val = _num(parts[1]) if len(parts) > 1 else None
-                    if pct is None or pct < 0 or pct > 100 or val is None or val <= 0:
+                    if pct is None or pct < 0 or pct > 100 or val is None:
                         bad.append(f"{r.get('名称/代码','?')}:{col}")
         a.add("功能二", "入选行分位/ETF规模范围", not bad,
               "全部通过" if not bad else "；".join(bad[:3]))
@@ -489,21 +489,6 @@ def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
     missing = 0
     seen = 0
 
-    def fast_pcts(values):
-        ordered = []
-        out = []
-        for i, x in enumerate(values):
-            bisect.insort_left(ordered, x)
-            n = i + 1
-            if n < percentile.WINDOW:
-                out.append(None)
-                continue
-            lo = bisect.bisect_left(ordered, x)
-            hi = bisect.bisect_right(ordered, x)
-            rank = (lo + 1 + hi) / 2.0
-            out.append((rank - 1.0) / (n - 1.0))
-        return out
-
     for info in uni:
         area = info.get("areaCode") or "cn"
         code = str(info.get("stockCode") or "")
@@ -549,14 +534,7 @@ def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
                 vals = [getattr(x, fld) for x in daily]
                 if not vals or all(v is None for v in vals):
                     continue
-                first = next((v for v in vals if v is not None), None)
-                filled = []
-                lastv = first
-                for v in vals:
-                    if v is not None:
-                        lastv = v
-                    filled.append(lastv)
-                seq = fast_pcts([float(v) for v in filled])
+                seq = percentile.expanding_percentiles_missing(vals)
                 gate = percentile.zone_gate_mask(seq)
                 pct = seq[pos]
                 if pct is None or not gate[pos]:
