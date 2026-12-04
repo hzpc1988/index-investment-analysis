@@ -2,7 +2,7 @@
 
 > 本文件只记录**尚未完成**的事项，避免再次散落在对话里。完成一项就删一项。
 
-## 本轮已完成（v308）
+## 本轮已完成（v309）
 
 - 报告渲染阶段禁止联网：不再重查 ETF 规模、成分股只读本地缓存。
 - A 先算后写：`results.json` / `selected.csv` / `report.md` 均带 A。
@@ -48,6 +48,8 @@
 - 新增 hygiene.py --check（只读）：报告组完整性、旧组、cache、敏感文件检查。
 - atlas 成功收尾 / session_start 事件触发只读检查；CI 纳入 test_hygiene。
 - 删除选指/估值分布 H1 后的日期；文件名与浏览器标题保留日期。
+- 估值分布三个图新增右轴中位 PE/PB/PS：同分母、负值参与、
+  正段升序后负段升序、偶数取中间偏低；tooltip 复用现有分母。
 - sync/gsync/remote_sync/verify_remote/publish 经复核职责不同，未强行合并。
 
 ## P1 性能（未完成）
