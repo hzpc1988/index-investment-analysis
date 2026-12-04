@@ -1,3 +1,13 @@
+## v326 · 2026-12-04
+
+- 检查点同步机制：
+  - 新增 sync_checkpoint.py：默认只读对账；--apply 先过 ci_check；
+  - 使用 remote_sync 全树 push，上传变更并删除远端多余受管文件；
+  - 推后重新对账，仍有差异即失败；
+  - session_start 做只读漂移检查；
+  - release 成功后自动检查点同步（IIA_AUTO_SYNC=0 可关）。
+- remote_sync 跳过 holdings.json、.pytest_tmp、.workflow 等本地/生成物。
+- Windows 任务计划在本机沙箱无法创建，保留 --install-task 命令但不声称已安装。
 ## v325 · 2026-12-04
 
 - 图表显示层流畅度：
