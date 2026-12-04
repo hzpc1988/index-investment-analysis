@@ -214,30 +214,12 @@ def _gate_info(seq: list[float | None]) -> dict[str, Any]:
 
 
 def _expanding_pcts(values: list[float]) -> list[float | None]:
-    """功能二专用快速扩张分位：有序插入 + bisect，语义与功能一逐点 avg_rank 一致。
-
-    功能二每只要算 3 条长序列，逐点重扫是主要 CPU；此函数只在本文件使用，
-    不修改功能一共用的 stats/percentile.py（功能一零改动）。
-    """
-    from bisect import bisect_left, bisect_right, insort_left
-
+    """单指数分位；排序键集中在 stats.percentile.valuation_key。"""
     s = [float(v) for v in values]
     for k, v in enumerate(s):
         if v != v:
             raise ValueError(f"序列第 {k} 个值是 NaN")
-    out: list[float | None] = []
-    ordered: list[float] = []
-    for i, x in enumerate(s):
-        insort_left(ordered, x)
-        n = i + 1
-        if n < percentile.WINDOW:
-            out.append(None)
-            continue
-        lo = bisect_left(ordered, x)
-        hi = bisect_right(ordered, x)
-        rank = (lo + 1 + hi) / 2.0
-        out.append((rank - 1.0) / (n - 1.0))
-    return out
+    return percentile.expanding_percentiles(s)
 
 
 def _pcts(daily: list, key: str | None = None) -> tuple[
@@ -2309,7 +2291,7 @@ def _write_html(out_dir, rows, counts):
         "<div class='top'><div>"
         "<h1>选指报告</h1>"
         f"<p class='sub'>数据日期：{_date_text}。五条同时满足才入选；没有 ETF 一律否决；"
-        "取不到数据记“未判定”，不算否决。</p>"
+        "取不到数据记“未判定”，不算否决。估值分位：非负值在前、负值在后，负值按更高估值处理。</p>"
         + "</div></div>"
         "<div class='kpis'>"
         f"<div class='kpi'><b>扫描指数</b><strong>{counts['total']}</strong></div>"
