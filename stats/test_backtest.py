@@ -27,6 +27,14 @@ import math
 import os
 import pathlib
 import sys
+import uuid
+
+
+def _local_tmp() -> pathlib.Path:
+    """沙箱内 tempfile.mkdtemp 会生成不可访问目录；用仓库内显式路径。"""
+    p = pathlib.Path(__file__).resolve().parent.parent / ".pytest_tmp" / uuid.uuid4().hex
+    p.mkdir(parents=True, exist_ok=True)
+    return p
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
@@ -356,7 +364,7 @@ def test_stale_cache_falls_back_instead_of_empty():
 
     saved_cache = iu.CACHE_DIR
     saved_req = ds._request_with_retry
-    tmp = Path(tempfile.mkdtemp())
+    tmp = _local_tmp()
     try:
         iu.CACHE_DIR = tmp
         iu._UNI = None
@@ -416,7 +424,7 @@ def test_location_file_exemption_is_narrow():
     import tempfile
     from pathlib import Path
 
-    tmp = Path(tempfile.mkdtemp())
+    tmp = _local_tmp()
     loc = tmp / ".tdrive.json"
     loc.write_text('{"dir_id": "AAAAAAAquGxmrjhogQbJabcWy13adf", '
                    '"token": "abcdefghijklmn"}', encoding="utf-8")
