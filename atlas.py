@@ -307,6 +307,14 @@ def main(argv: list[str] | None = None) -> int:
             return rc1 if rc1 not in (0, 3) else rc2
     _write_combined(out, trigger, scr_dir, dist_dir)
     _write_meta(out, scr_dir, dist_dir, trigger)
+    # 事件触发：只读检查，不删除任何东西；失败不影响本次报告。
+    try:
+        import hygiene
+        _h = hygiene.check(quiet=True)
+        if _h.errors:
+            print("⚠️ hygiene 检查发现安全风险：" + "；".join(_h.errors[:3]))
+    except Exception:
+        pass
     print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}")
     print(f"选指报告：{_dated_report(scr_dir, '选指报告')}")
     print(f"估值分布：{_dated_report(dist_dir, '估值分布')}")
