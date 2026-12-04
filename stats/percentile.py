@@ -29,7 +29,7 @@
 from __future__ import annotations
 
 import math
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left, bisect_right, insort_left
 from typing import Iterable, List, Optional, Sequence
 
 #: Q2：窗口 100 交易日。本方案自定义口径，报告须标注
