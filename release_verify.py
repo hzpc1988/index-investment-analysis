@@ -32,7 +32,7 @@ def _remote_text(path: str) -> str:
         data = json.loads(urllib.request.urlopen(url, timeout=30).read())
         return base64.b64decode(data["content"]).decode("utf-8")
     except Exception:  # noqa: BLE001
-        return urllib.request.urlopen(RAW + path, timeout=30).read().decode("utf-8")
+        return urllib.request.urlopen(RAW + urllib.parse.quote(path), timeout=30).read().decode("utf-8")
 
 
 def _ver_from_text(text: str) -> str:
