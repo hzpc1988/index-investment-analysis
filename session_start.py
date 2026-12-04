@@ -179,6 +179,14 @@ def main(argv: list[str] | None = None) -> int:
     version = "skipped" if args.no_version_check else step_version_check()
     token = step_token(args.token_file)
     pre_rc = step_preflight(not args.no_preflight)
+    # 事件触发：只读卫生检查；不删除、不改变任何文件。
+    try:
+        import hygiene
+        _h = hygiene.check(quiet=True)
+        if _h.errors:
+            _out("⚠️ 仓库卫生检查发现安全风险：" + "；".join(_h.errors[:3]))
+    except Exception:
+        pass
 
     ready = ready_state(token, pre_rc)
     _out("")
