@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import gzip
 import os
 import pickle
 from pathlib import Path
@@ -39,8 +40,12 @@ def load(area: str, code: str, start, end, raw_path: Path) -> list[Any] | None:
         last, rows_hash = _raw_meta(raw_path)
         sig = (st.st_mtime_ns, st.st_size, start.isoformat(), end.isoformat(),
                last, rows_hash)
-        with p.open("rb") as f:
-            obj = pickle.load(f)
+        try:
+            with gzip.open(p, "rb") as f:
+                obj = pickle.load(f)
+        except OSError:
+            with p.open("rb") as f:
+                obj = pickle.load(f)
         if isinstance(obj, dict) and obj.get("sig") == sig:
             return obj.get("daily")
     except Exception:  # noqa: BLE001
@@ -63,7 +68,7 @@ def save(area: str, code: str, start, end, raw_path: Path, daily: list[Any]) -> 
                last, rows_hash)
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-        with tmp.open("wb") as f:
+        with gzip.open(tmp, "wb") as f:
             pickle.dump({"sig": sig, "daily": daily}, f, protocol=4)
         tmp.replace(p)
     except OSError:
