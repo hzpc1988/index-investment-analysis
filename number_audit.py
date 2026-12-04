@@ -442,6 +442,16 @@ def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
                       f"manifest 分母 {denom} / CSV {exp_denom}；五区 "
                       f"{'/'.join(f'{v:.2f}' for v in got)} vs "
                       f"{'/'.join(f'{v:.2f}' for v in exp_pct)}")
+                metric = (mf.get("metrics") or {}).get(label) or {}
+                hpath = folder / "history_manifest.json"
+                if hpath.exists():
+                    hm = json.loads(hpath.read_text(encoding="utf-8"))
+                    hist = ((hm.get("history") or {}).get(label) or [])
+                    last_hist = hist[-1] if hist else {}
+                    a.add("功能一", f"{label} 中位/中位历史分位血缘",
+                          metric.get("median") == last_hist.get("median")
+                          and metric.get("median_pct") == last_hist.get("median_pct"),
+                          f"manifest median={metric.get('median')} median_pct={metric.get('median_pct')}")
             return
         except Exception as e:  # noqa: BLE001
             a.add("功能一", "number_manifest 可读", False, f"{type(e).__name__}: {e}")
