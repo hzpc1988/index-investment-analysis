@@ -8,14 +8,35 @@
 from __future__ import annotations
 
 import argparse
+import pathlib
 import subprocess
 import sys
 
 import remote_sync
 
 
+def _token() -> str:
+    tok = remote_sync.read_token()
+    if tok:
+        return tok
+    # 本机工作区的私有凭据（不写入仓库、不进 tar）。
+    for p in (remote_sync.BASE.parent / "_secrets" / "gitee_credential.txt",
+              remote_sync.BASE / "_secrets" / "gitee_credential.txt"):
+        try:
+            raw = p.read_text(encoding="utf-8").strip()
+            if raw:
+                from urllib.parse import urlparse
+                u = urlparse(raw if raw.startswith("http") else "https://" + raw)
+                if u.password:
+                    return u.password
+        except OSError:
+            pass
+    return ""
+
+
 def _sets():
-    _, remote = remote_sync.remote_snapshot("main", include_skipped=False)
+    token = _token() or None
+    _, remote = remote_sync.remote_snapshot("main", include_skipped=False, token=token)
     local = remote_sync.local_files(remote_sync.BASE)
     changed = sorted(p for p, h in local.items() if p in remote and remote[p]["sha"] != h)
     added = sorted(p for p in local if p not in remote)
@@ -38,9 +59,29 @@ def _install_tasks() -> int:
     for cmd in cmds:
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
-            print(f"✗ 任务安装失败：{' '.join(cmd[:4])}：{r.stderr.strip()[:300]}", file=sys.stderr)
-            return 1
+            print(f"⚠️ schtasks 安装失败：{r.stderr.strip()[:200]}", file=sys.stderr)
+            return _install_startup()
         print(f"✓ 已安装 {cmd[4]}")
+    return 0
+
+
+def _install_startup() -> int:
+    """无 Task Scheduler 权限时，退回用户 Startup 文件夹做登录只读对账。"""
+    import os
+    appdata = os.environ.get("APPDATA", "")
+    if not appdata:
+        print("✗ 无 APPDATA，无法安装启动项", file=sys.stderr)
+        return 1
+    startup = pathlib.Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+    startup.mkdir(parents=True, exist_ok=True)
+    cmd = startup / "iia-sync-check.cmd"
+    log = startup / "iia-sync-check.log"
+    script = remote_sync.BASE / "sync_checkpoint.py"
+    cmd.write_text(
+        "@echo off\r\n"
+        f'"{sys.executable}" "{script}" --check --quiet >> "{log}" 2>&1\r\n',
+        encoding="utf-8")
+    print(f"✓ 已安装登录只读对账：{cmd}")
     return 0
 
 
@@ -66,6 +107,9 @@ def main(argv=None) -> int:
             print("  ", p)
     if not a.apply:
         return 0
+    if not changed and not added and not deleted:
+        print("✓ 无差异，无需同步。")
+        return 0
     if deleted and not a.allow_delete:
         print("✗ 有远端多余文件；需显式 --allow-delete。", file=sys.stderr)
         return 3
@@ -76,7 +120,11 @@ def main(argv=None) -> int:
         return 4
     cmd = [sys.executable, "remote_sync.py", "push", "-m", "checkpoint: sync",
            "--branch", "main"]
-    rc = subprocess.run(cmd, cwd=str(remote_sync.BASE)).returncode
+    env = dict(__import__("os").environ)
+    tok = _token()
+    if tok:
+        env["GITEE_TOKEN"] = tok
+    rc = subprocess.run(cmd, cwd=str(remote_sync.BASE), env=env).returncode
     if rc != 0:
         print(f"✗ 同步失败，remote_sync 退出码 {rc}", file=sys.stderr)
         return rc
