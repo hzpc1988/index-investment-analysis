@@ -83,24 +83,12 @@ def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
     return d
 
 def _expanding_pcts(values: list[float]) -> list[float | None]:
-    """快速扩张分位；语义与功能三逐点 avg_rank 一致，不改功能三文件。"""
+    """单指数分位；排序键集中在 stats.percentile.valuation_key。"""
     s = [float(v) for v in values]
     for k, v in enumerate(s):
         if v != v:
             raise ValueError(f"序列第 {k} 个值是 NaN")
-    out: list[float | None] = []
-    ordered: list[float] = []
-    for i, x in enumerate(s):
-        bisect.insort_left(ordered, x)
-        n = i + 1
-        if n < percentile.WINDOW:
-            out.append(None)
-            continue
-        lo = bisect.bisect_left(ordered, x)
-        hi = bisect.bisect_right(ordered, x)
-        rank = (lo + 1 + hi) / 2.0
-        out.append((rank - 1.0) / (n - 1.0))
-    return out
+    return percentile.expanding_percentiles(s)
 
 
 def _pcts(daily: list, key: str | None = None
@@ -110,7 +98,6 @@ def _pcts(daily: list, key: str | None = None
 
 
 def _metric_values(daily: list) -> dict[str, list[float | None]]:
-    """原始 PE/PB/PS 序列；中位数与分区使用同一批指数、同一日期。"""
     return {label: [getattr(p, key, None) for p in daily] for label, key in METRICS}
 
 
@@ -233,6 +220,11 @@ def build_rows(counts: dict[dt.date, list[int]],
             "计入指数数": denom,
             "中位数": median_value((medians or {}).get(d, [])),
         })
+    if medians is not None:
+        seq = [r.get("中位数") for r in rows]
+        pcts = percentile.expanding_percentiles_missing(seq)
+        for r, p in zip(rows, pcts):
+            r["中位分位"] = p
     return rows
 
 
@@ -301,6 +293,7 @@ def _chart_data(rows: list[dict[str, Any]]) -> dict[str, Any]:
             [round(r[z] * 100, 4) for r in rows] for z in ZONES
         ],
         "median": [None if r.get("中位数") is None else round(r["中位数"], 6) for r in rows],
+        "median_pct": [None if r.get("中位分位") is None else round(r["中位分位"], 8) for r in rows],
     }
 
 
@@ -479,7 +472,7 @@ function filtered(metric, years){
   let i=d.dates.findIndex(s=>parseDate(s)>=cut);
   if(i<0) i=0;
   return {dates:d.dates.slice(i),denom:d.denom.slice(i),bands:d.bands.map(b=>b.slice(i)),
-          median:(d.median||[]).slice(i)};
+          median:(d.median||[]).slice(i),median_pct:(d.median_pct||[]).slice(i)};
 }
 function rgba(hex,a){
   const h=hex.replace("#","");
@@ -538,9 +531,12 @@ function showTip(metric, years, i, px){
   const vals=d.bands.map(b=>b[i].toFixed(2)+"%");
   const mv=(d.median||[])[i];
   const mtext=(mv===null||mv===undefined||!Number.isFinite(mv))?"—":mv.toFixed(2)+" 倍";
+  const mp=(d.median_pct||[])[i];
+  const mptext=(mp===null||mp===undefined||!Number.isFinite(mp))?"—":(mp*100).toFixed(1)+"%";
   tip.innerHTML="<div class='tip-date'><b>"+d.dates[i]+"</b><span>"+d.denom[i]+" 只</span></div>"+
     "<div class='tip-grid'>"+LABELS.map((l,j)=>`<div class='tip-item'><span><i style='background:${COLORS[j]}'></i>${l}</span><b>${vals[j]}</b></div>`).join("")+
     `<div class='tip-item tip-med'><span><i style='background:#2f5d8a'></i>中位${metric}</span><b>${mtext}</b></div>`+
+    `<div class='tip-item tip-med'><span>中位${metric}历史分位</span><b>${mptext}</b></div>`+
     "</div>";
   tip.style.display="block";
   const boxW=box.getBoundingClientRect().width;
@@ -801,7 +797,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
   <div class="hero">
     <div class="hero-main"><div class="eyebrow">INDEX VALUATION ATLAS</div>
       <h1>估值分布</h1>
-      <p>自 {meta.get("start","—")} 到 {meta.get("end","—")}共 {meta["total"]} 只指数；每只指数等权；按 PE/PB/PS 三套独立口径统计每个交易日全市场指数落在五个估值分区的比例；五区相加 = 100%。</p>
+      <p>自 {meta.get("start","—")} 到 {meta.get("end","—")}共 {meta["total"]} 只指数；每只指数等权；按 PE/PB/PS 三套独立口径统计每个交易日全市场指数落在五个估值分区的比例；五区相加 = 100%。估值分位按 §1.1：非负值在前、负值在后，负值按更高估值处理。</p>
       <p class="hero-date">{_hero_date or ("数据截止 " + str(meta.get("end","—")))}</p>
     </div>
   </div>
