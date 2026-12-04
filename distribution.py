@@ -109,6 +109,11 @@ def _pcts(daily: list, key: str | None = None
     return market_data.cached(daily, key)
 
 
+def _metric_values(daily: list) -> dict[str, list[float | None]]:
+    """原始 PE/PB/PS 序列；中位数与分区使用同一批指数、同一日期。"""
+    return {label: [getattr(p, key, None) for p in daily] for label, key in METRICS}
+
+
 def _launch_date(info: index_universe.IndexInfo) -> dt.date | None:
     raw = str(getattr(info, "launch_date", "") or "")[:10]
     try:
@@ -121,7 +126,8 @@ def load_one(info: index_universe.IndexInfo,
              ds: data_source.DataSource,
              raw_ds: data_source.DataSource | None = None) -> tuple[list[dt.date],
                                                                    dict[str, list[float | None]],
-                                                                   dict[str, list[bool]]]:
+                                                                   dict[str, list[bool]],
+                                                                   dict[str, list[float | None]]]:
     launch = _launch_date(info)
     # 功能一要求从最早发布日算起；2000 年前上市的 14 只指数，本地缓存从 2000 开始，
     # 必须绕过缓存补真实早期数据；独立 raw 缓存会按最近工作日补尾部，不改功能三/二缓存。
@@ -146,7 +152,7 @@ def load_one(info: index_universe.IndexInfo,
                 daily = contracts.normalize_daily(rows, code=info.code)
                 dates = [p.date for p in daily]
                 pcts, masks = _pcts(daily, f"{info.area}_{info.code}")
-                return dates, pcts, masks
+                return dates, pcts, masks, _metric_values(daily)
             r = raw_ds.fetch_fundamental(info.code, launch, raw_end,
                                          area=info.area, need_data=True)
             if r.ok and r.daily:
@@ -155,7 +161,7 @@ def load_one(info: index_universe.IndexInfo,
                                           "data": r.data})
                 dates = [p.date for p in r.daily]
                 pcts, masks = _pcts(r.daily, f"{info.area}_{info.code}")
-                return dates, pcts, masks
+                return dates, pcts, masks, _metric_values(r.daily)
         except Exception:  # noqa: BLE001
             pass
     end = _cached_end(info) or dt.date.today()
@@ -164,7 +170,7 @@ def load_one(info: index_universe.IndexInfo,
         raise RuntimeError(r.reason or "无日频数据")
     dates = [p.date for p in r.daily]
     pcts, masks = _pcts(r.daily, f"{info.area}_{info.code}")
-    return dates, pcts, masks
+    return dates, pcts, masks, _metric_values(r.daily)
 
 
 def add_counts(counts: dict[str, dict[dt.date, list[int]]],
@@ -183,7 +189,31 @@ def add_counts(counts: dict[str, dict[dt.date, list[int]]],
             bucket[d][zone - 1] += 1
 
 
+def add_medians(medians: dict[str, dict[dt.date, list[float]]],
+                 dates: list[dt.date],
+                 values: dict[str, list[float | None]],
+                 pcts: dict[str, list[float | None]],
+                 masks: dict[str, list[bool]]) -> None:
+    """收集中位数样本：与五分区完全相同的计入集合。"""
+    for label, _ in METRICS:
+        seq, gate, vals = pcts[label], masks[label], values[label]
+        bucket = medians.setdefault(label, defaultdict(list))
+        for d, p, ok, v in zip(dates, seq, gate, vals):
+            if p is None or not ok or v is None:
+                continue
+            bucket[d].append(float(v))
+
+
+def median_value(vals: list[float]) -> float | None:
+    """用户序：正 PE 升序，然后负 PE 升序；偶数取中间偏低。"""
+    if not vals:
+        return None
+    ordered = sorted(vals, key=lambda x: (x < 0, x))
+    return ordered[(len(ordered) - 1) // 2]
+
+
 def build_rows(counts: dict[dt.date, list[int]],
+               medians: dict[dt.date, list[float]] | None = None,
                allowed_dates: set[dt.date] | None = None) -> list[dict[str, Any]]:
     rows = []
     for d in sorted(counts):
@@ -201,6 +231,7 @@ def build_rows(counts: dict[dt.date, list[int]],
             "次高": arr[3] / denom,
             "高估": arr[4] / denom,
             "计入指数数": denom,
+            "中位数": median_value((medians or {}).get(d, [])),
         })
     return rows
 
@@ -247,14 +278,15 @@ def _pct_row(values: list[float]) -> list[str]:
 
 
 def _fmt_row(r: dict[str, Any]) -> dict[str, Any]:
-    out = {"日期": r["日期"], "计入指数数": r["计入指数数"]}
+    out = {"日期": r["日期"], "计入指数数": r["计入指数数"],
+           "中位数": "" if r.get("中位数") is None else f"{r['中位数']:.4f}"}
     for z, pct in zip(ZONES, _pct_row([r[z] for z in ZONES])):
         out[f"{z}占比"] = pct
     return out
 
 
 def write_csv(path: pathlib.Path, rows: list[dict[str, Any]]) -> None:
-    cols = ["日期"] + [f"{z}占比" for z in ZONES] + ["计入指数数"]
+    cols = ["日期"] + [f"{z}占比" for z in ZONES] + ["计入指数数", "中位数"]
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=cols)
         w.writeheader()
@@ -268,6 +300,7 @@ def _chart_data(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "bands": [
             [round(r[z] * 100, 4) for r in rows] for z in ZONES
         ],
+        "median": [None if r.get("中位数") is None else round(r["中位数"], 6) for r in rows],
     }
 
 
@@ -353,6 +386,7 @@ section.panel{margin:0 0 54px}
 .tip .tip-item span{display:inline-flex;align-items:center;gap:4px;color:#c9d8cc;white-space:nowrap}
 .tip .tip-item b{color:#fff;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 .tip i{display:inline-block;width:6px;height:6px;border-radius:2px;flex:0 0 auto}
+.tip .tip-med{grid-column:1/-1;border-top:1px solid rgba(255,255,255,.14);padding-top:3px;margin-top:2px}
 
 details{border-top:1px solid var(--line);margin-top:16px;padding-top:10px;color:var(--muted);font-size:11.5px}
 summary{cursor:pointer;color:#6c7568}
@@ -444,7 +478,8 @@ function filtered(metric, years){
   const cut=end - years*365.25*86400000;
   let i=d.dates.findIndex(s=>parseDate(s)>=cut);
   if(i<0) i=0;
-  return {dates:d.dates.slice(i),denom:d.denom.slice(i),bands:d.bands.map(b=>b.slice(i))};
+  return {dates:d.dates.slice(i),denom:d.denom.slice(i),bands:d.bands.map(b=>b.slice(i)),
+          median:(d.median||[]).slice(i)};
 }
 function rgba(hex,a){
   const h=hex.replace("#","");
@@ -499,13 +534,25 @@ function drawArea(metric, years, hoverIndex){
   const box=cv.parentElement;
   const {ctx,w,h}=fit(cv,370);
   const d=filtered(metric,years);
-  const x0=58,y0=14,pw=w-x0-22,ph=h-52;
+  const x0=58,y0=14,padR=58,pw=w-x0-padR,ph=h-52;
   ctx.clearRect(0,0,w,h);
   axes(ctx,x0,y0,pw,ph,d.dates);
   if(!d.dates.length) return;
   const n=d.dates.length;
   const xs=i=>x0+(n===1?pw/2:pw*i/(n-1));
   const ys=v=>y0+ph-ph*v/100;
+  const med=(d.median||[]);
+  const mvals=med.filter(v=>v!==null&&Number.isFinite(v));
+  let rmin=0,rmax=1;
+  if(mvals.length){
+    const lo=Math.min(...mvals),hi=Math.max(...mvals);
+    if(lo>0){rmin=0;rmax=hi;}
+    else if(hi<0){rmin=lo;rmax=0;}
+    else {rmin=lo;rmax=hi;}
+    let span=rmax-rmin; if(span<=1e-9)span=Math.max(1,Math.abs(rmax)||1);
+    rmin-=span*.06;rmax+=span*.06;
+  }
+  const ry=v=>y0+ph-ph*(v-rmin)/(rmax-rmin||1);
   const cumulative=new Array(n).fill(0);
   for(let k=0;k<5;k++){
     const band=d.bands[k];
@@ -521,6 +568,33 @@ function drawArea(metric, years, hoverIndex){
     for(let i=0;i<n;i++){const top=cumulative[i]+band[i]; if(i===0)ctx.moveTo(xs(i),ys(top));else ctx.lineTo(xs(i),ys(top));}
     ctx.strokeStyle="rgba(255,253,246,.42)";ctx.lineWidth=.7;ctx.stroke();
     for(let i=0;i<n;i++) cumulative[i]+=band[i];
+  }
+  // 右轴：中位估值倍数
+  if(mvals.length){
+    ctx.save();
+    ctx.strokeStyle="#d9d2c2";ctx.lineWidth=.8;ctx.setLineDash([2,3]);
+    for(let i=0;i<=4;i++){
+      const v=rmin+(rmax-rmin)*i/4, y=ry(v);
+      ctx.beginPath();ctx.moveTo(x0+pw,y);ctx.lineTo(x0+pw+4,y);ctx.stroke();
+      ctx.fillStyle="#7d6a50";ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
+      ctx.textAlign="left";ctx.textBaseline="middle";
+      ctx.fillText(v.toFixed(1),x0+pw+7,y);
+    }
+    ctx.setLineDash([]);
+    ctx.fillStyle="#8b5a2b";ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
+    ctx.textAlign="right";ctx.textBaseline="bottom";
+    ctx.fillText("中位"+metric+"（右轴）",x0+pw,y0-3);
+    ctx.restore();
+    ctx.save();
+    ctx.beginPath();let started=false;
+    for(let i=0;i<n;i++){
+      const v=med[i];
+      if(v===null||v===undefined||!Number.isFinite(v)){started=false;continue;}
+      const x=xs(i),y=ry(v);
+      if(!started){ctx.moveTo(x,y);started=true;}else ctx.lineTo(x,y);
+    }
+    ctx.strokeStyle="#8b5a2b";ctx.lineWidth=1.6;ctx.lineJoin="round";ctx.stroke();
+    ctx.restore();
   }
   // 最新日标记
   const lx=xs(n-1);
@@ -543,6 +617,11 @@ function drawArea(metric, years, hoverIndex){
       ctx.beginPath();ctx.arc(hx,ys(cum),3.2,0,Math.PI*2);
       ctx.fillStyle="#fffdf7";ctx.fill();ctx.strokeStyle=COLORS[k];ctx.lineWidth=1.8;ctx.stroke();
     }
+    const mv=med[hoverIndex];
+    if(mv!==null&&mv!==undefined&&Number.isFinite(mv)){
+      ctx.beginPath();ctx.arc(hx,ry(mv),3.4,0,Math.PI*2);
+      ctx.fillStyle="#fffdf7";ctx.fill();ctx.strokeStyle="#8b5a2b";ctx.lineWidth=1.8;ctx.stroke();
+    }
     ctx.restore();
   }
   // 提示
@@ -554,8 +633,12 @@ function drawArea(metric, years, hoverIndex){
     i=Math.max(0,Math.min(n-1,i));
     hover[metric]=i;
     const vals=d.bands.map(b=>b[i].toFixed(2)+"%");
+    const mv=med[i];
+    const mtext=(mv===null||mv===undefined||!Number.isFinite(mv))?"—":mv.toFixed(2)+" 倍";
     tip.innerHTML="<div class='tip-date'><b>"+d.dates[i]+"</b><span>"+d.denom[i]+" 只</span></div>"+
-      "<div class='tip-grid'>"+LABELS.map((l,j)=>`<div class='tip-item'><span><i style='background:${COLORS[j]}'></i>${l}</span><b>${vals[j]}</b></div>`).join("")+"</div>";
+      "<div class='tip-grid'>"+LABELS.map((l,j)=>`<div class='tip-item'><span><i style='background:${COLORS[j]}'></i>${l}</span><b>${vals[j]}</b></div>`).join("")+
+      `<div class='tip-item tip-med'><span><i style='background:#8b5a2b'></i>中位${metric}</span><b>${mtext}</b></div>`+
+      "</div>";
     tip.style.display="block";
     const boxW=box.getBoundingClientRect().width;
     tip.style.left=Math.min(Math.max(px+12,8),boxW-184)+"px";
@@ -657,6 +740,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
       </div>
     </div>
     <div class="canvas-box chart-main"><canvas id="area-{label}"></canvas><div class="tip"></div></div>
+    <div class="chart-foot"><span>面积：五分区占比（左轴）</span><span>线：中位 {label}（右轴）</span></div>
     <div class="denom-head"><span>当日计入指数（分母）</span><span>最新 <b>{l["计入指数数"]}</b> / 最高 {max(r["计入指数数"] for r in rows)}</span></div>
     <div class="canvas-box chart-denom"><canvas id="den-{label}"></canvas></div>
   </div>
@@ -719,13 +803,19 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
             lines += ["（无数据）", ""]
             continue
         latest = rows[-1]
+        _med = latest.get("中位数")
+        _med_txt = "—" if _med is None else f"{_med:.2f}"
         lines += [f"最新有效交易日：{latest['日期']}；计入指数 {latest['计入指数数']}；"
+                  f"中位 {label} {_med_txt}；"
                   f"低估 {_pct(latest['低估'])}；高估 {_pct(latest['高估'])}。", "",
-                  "| 日期 | 低估 | 次低 | 中 | 次高 | 高估 | 计入指数数 |",
-                  "|---|---:|---:|---:|---:|---:|---:|"]
+                  "| 日期 | 低估 | 次低 | 中 | 次高 | 高估 | 计入指数数 | 中位数 |",
+                  "|---|---:|---:|---:|---:|---:|---:|---:|"]
         for r in rows[-120:]:
+            _mv = r.get("中位数")
+            _mvt = "—" if _mv is None else f"{_mv:.2f}"
             lines.append(f"| {r['日期']} | {_pct(r['低估'])} | {_pct(r['次低'])} | "
-                         f"{_pct(r['中'])} | {_pct(r['次高'])} | {_pct(r['高估'])} | {r['计入指数数']} |")
+                         f"{_pct(r['中'])} | {_pct(r['次高'])} | {_pct(r['高估'])} | "
+                         f"{r['计入指数数']} | {_mvt} |")
         lines += ["", "> 完整每日数据见 CSV；交互图见 HTML 报告。", ""]
     _md = out_dir / "report.md"
     _mtmp = _md.with_name("report.md.tmp")
@@ -780,7 +870,7 @@ def main(argv: list[str] | None = None) -> int:
     ds = data_source.DataSource(use_cache=True, allow_degraded=True)
     raw_ds = data_source.DataSource(use_cache=False, allow_degraded=True)
     datasets: list[tuple[Any, list[dt.date], dict[str, list[float | None]],
-                         dict[str, list[bool]]]] = []
+                         dict[str, list[bool]], dict[str, list[float | None]]]] = []
     cn_dates: set[dt.date] = set()
     primary_cn_dates: set[dt.date] = set()
     all_dates: set[dt.date] = set()
@@ -802,22 +892,24 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  跳过：{err}",
                       file=sys.stderr)
                 continue
-            dates, pcts, masks = loaded
+            dates, pcts, masks, values = loaded
             if info.area == "cn":
                 cn_dates.update(dates)
                 if info.code == "000001":
                     primary_cn_dates.update(dates)
             all_dates.update(dates)
-            datasets.append((info, dates, pcts, masks))
+            datasets.append((info, dates, pcts, masks, values))
             print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}")
 
     # 日期轴只取 A 股交易日；港股/美股单独开市的日期不画，避免节假日尖刺。
     counts: dict[str, dict[dt.date, list[int]]] = {}
-    for info, dates, pcts, masks in datasets:
+    medians: dict[str, dict[dt.date, list[float]]] = {}
+    for info, dates, pcts, masks, values in datasets:
         add_counts(counts, dates, pcts, masks)
+        add_medians(medians, dates, values, pcts, masks)
     date_axis = primary_cn_dates or cn_dates or all_dates
     rows_by_metric = {
-        label: build_rows(counts.get(label, {}), allowed_dates=date_axis)
+        label: build_rows(counts.get(label, {}), medians.get(label), allowed_dates=date_axis)
         for label, _ in METRICS
     }
     partial_dates: list[str] = []
@@ -833,7 +925,7 @@ def main(argv: list[str] | None = None) -> int:
     area_count: dict[str, int] = {}
     for info in items:
         area_count[info.area] = area_count.get(info.area, 0) + 1
-    for info, dates, _pcts_, _masks_ in datasets:
+    for info, dates, _pcts_, _masks_, _values_ in datasets:
         if dates:
             area_end[info.area] = max(area_end.get(info.area, ""), str(dates[-1]))
     meta = {
@@ -853,7 +945,7 @@ def main(argv: list[str] | None = None) -> int:
     # 报告 CSV 的每个占比都可以回到这里的 index 级原始数字。
     end_date = meta.get("end", "")
     manifest_indices = []
-    for info, dates, pcts, masks in datasets:
+    for info, dates, pcts, masks, values in datasets:
         item = {"area": info.area, "code": info.code, "name": info.name,
                 "metrics": {}}
         for label, _ in METRICS:
