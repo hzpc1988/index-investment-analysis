@@ -565,7 +565,7 @@ def run(
             if pv is None or not (lo <= pv <= hi):
                 continue
             v = getattr(pt, _val_attr.get(m, "pe"), None)
-            if v is not None and v > 0:
+            if v is not None:
                 vals.append(float(v))
         if vals:
             buy_value_range[m] = (min(vals), max(vals))
