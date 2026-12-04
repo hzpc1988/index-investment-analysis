@@ -25,3 +25,11 @@ def test_build_rows_median_same_denominator():
     assert rows[0]["中位数"] == 10.0
     data = distribution._chart_data(rows)
     assert data["median"] == [10.0]
+
+
+def test_median_value_edges():
+    assert distribution.median_value([20.0]) == 20.0
+    assert distribution.median_value([5.0, 10.0, 20.0]) == 10.0
+    assert distribution.median_value([-20.0, -5.0]) == -20.0
+    assert distribution.median_value([0.0, 5.0]) == 0.0
+    assert distribution.median_value([]) is None
