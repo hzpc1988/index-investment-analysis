@@ -564,11 +564,11 @@ function drawArea(metric, years, hoverIndex){
   let rmin=0,rmax=1;
   if(mvals.length){
     const lo=Math.min(...mvals),hi=Math.max(...mvals);
-    if(lo>0){rmin=0;rmax=hi;}
-    else if(hi<0){rmin=lo;rmax=0;}
-    else {rmin=lo;rmax=hi;}
-    let span=rmax-rmin; if(span<=1e-9)span=Math.max(1,Math.abs(rmax)||1);
-    rmin-=span*.06;rmax+=span*.06;
+    // 右轴只贴合当前时间窗的中位线，不强行从 0 起，避免曲线被压扁。
+    rmin=lo;rmax=hi;
+    let span=rmax-rmin;
+    if(span<=1e-9)span=Math.max(1,Math.abs(rmax)||1);
+    rmin-=span*.08;rmax+=span*.08;
   }
   const ry=v=>y0+ph-ph*(v-rmin)/(rmax-rmin||1);
   const cumulative=new Array(n).fill(0);
@@ -772,7 +772,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
       </div>
     </div>
     <div class="canvas-box chart-main"><canvas id="area-{label}"></canvas><div class="tip"></div></div>
-    <div class="chart-foot"><span>面积：五分区占比（左轴）</span><span>线：中位 {label}（右轴）</span></div>
+    <div class="chart-foot"><span>面积：五分区占比（左轴）</span><span>线：中位 {label}（右轴，随区间自适应）</span></div>
     <div class="denom-head"><span>当日计入指数（分母）</span><span>最新 <b>{l["计入指数数"]}</b> / 最高 {max(r["计入指数数"] for r in rows)}</span></div>
     <div class="canvas-box chart-denom"><canvas id="den-{label}"></canvas></div>
   </div>
