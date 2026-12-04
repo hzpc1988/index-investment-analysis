@@ -529,6 +529,24 @@ function axes(ctx,x0,y0,pw,ph,dates,opts){
   }
   ctx.restore();
 }
+function showTip(metric, years, i, px){
+  const d=filtered(metric,years);
+  if(!d.dates.length) return;
+  const box=document.getElementById("area-"+metric).parentElement;
+  const tip=box.querySelector(".tip");
+  if(!tip) return;
+  const vals=d.bands.map(b=>b[i].toFixed(2)+"%");
+  const mv=(d.median||[])[i];
+  const mtext=(mv===null||mv===undefined||!Number.isFinite(mv))?"—":mv.toFixed(2)+" 倍";
+  tip.innerHTML="<div class='tip-date'><b>"+d.dates[i]+"</b><span>"+d.denom[i]+" 只</span></div>"+
+    "<div class='tip-grid'>"+LABELS.map((l,j)=>`<div class='tip-item'><span><i style='background:${COLORS[j]}'></i>${l}</span><b>${vals[j]}</b></div>`).join("")+
+    `<div class='tip-item tip-med'><span><i style='background:#8b5a2b'></i>中位${metric}</span><b>${mtext}</b></div>`+
+    "</div>";
+  tip.style.display="block";
+  const boxW=box.getBoundingClientRect().width;
+  tip.style.left=Math.min(Math.max(px+12,8),boxW-184)+"px";
+  tip.style.top="20px";
+}
 function drawArea(metric, years, hoverIndex){
   const cv=document.getElementById("area-"+metric);
   const box=cv.parentElement;
@@ -625,33 +643,26 @@ function drawArea(metric, years, hoverIndex){
     ctx.restore();
   }
   // 提示
-  const tip=box.querySelector(".tip");
   cv.onmousemove=(ev)=>{
     const rect=cv.getBoundingClientRect();
     const px=ev.clientX-rect.left;
     let i=n===1?0:Math.round((px-x0)/pw*(n-1));
     i=Math.max(0,Math.min(n-1,i));
     hover[metric]=i;
-    const vals=d.bands.map(b=>b[i].toFixed(2)+"%");
-    const mv=med[i];
-    const mtext=(mv===null||mv===undefined||!Number.isFinite(mv))?"—":mv.toFixed(2)+" 倍";
-    tip.innerHTML="<div class='tip-date'><b>"+d.dates[i]+"</b><span>"+d.denom[i]+" 只</span></div>"+
-      "<div class='tip-grid'>"+LABELS.map((l,j)=>`<div class='tip-item'><span><i style='background:${COLORS[j]}'></i>${l}</span><b>${vals[j]}</b></div>`).join("")+
-      `<div class='tip-item tip-med'><span><i style='background:#8b5a2b'></i>中位${metric}</span><b>${mtext}</b></div>`+
-      "</div>";
-    tip.style.display="block";
-    const boxW=box.getBoundingClientRect().width;
-    tip.style.left=Math.min(Math.max(px+12,8),boxW-184)+"px";
-    tip.style.top="20px";
+    showTip(metric,years,i,px);
     drawArea(metric,years,i);
+    drawDenom(metric,years,i);
   };
-  cv.onmouseleave=()=>{tip.style.display="none";hover[metric]=null;drawArea(metric,years,null);};
+  cv.onmouseleave=()=>{
+    const tip=box.querySelector(".tip"); if(tip) tip.style.display="none";
+    hover[metric]=null; drawArea(metric,years,null); drawDenom(metric,years,null);
+  };
 }
-function drawDenom(metric, years){
+function drawDenom(metric, years, hoverIndex){
   const cv=document.getElementById("den-"+metric);
   const {ctx,w,h}=fit(cv,90);
   const d=filtered(metric,years);
-  const x0=58,y0=4,pw=w-x0-22,ph=h-24;
+  const x0=58,y0=4,padR=58,pw=w-x0-padR,ph=h-24;
   ctx.clearRect(0,0,w,h);
   if(!d.dates.length) return;
   const max=Math.max(1,...d.denom);
@@ -674,9 +685,30 @@ function drawDenom(metric, years){
     ctx.fillStyle=g;
     ctx.fillRect(x-bw/2,y0+ph-bh,bw,bh);
   }
+  if(hoverIndex!==undefined && hoverIndex!==null && n>1){
+    const hx=x0+pw*hoverIndex/(n-1);
+    ctx.save();ctx.strokeStyle="rgba(33,54,38,.42)";ctx.lineWidth=1;
+    ctx.beginPath();ctx.moveTo(hx,y0);ctx.lineTo(hx,y0+ph);ctx.stroke();
+    ctx.restore();
+  }
   const lx=x0+pw;
-  ctx.save();ctx.setLineDash([4,4]);ctx.strokeStyle="rgba(33,54,38,.35)";ctx.lineWidth=1;
+  ctx.save();ctx.setLineDash([4,4]);ctx.strokeStyle="rgba(33,54,38,.28)";ctx.lineWidth=1;
   ctx.beginPath();ctx.moveTo(lx,y0);ctx.lineTo(lx,y0+ph);ctx.stroke();ctx.restore();
+  cv.onmousemove=(ev)=>{
+    const rect=cv.getBoundingClientRect();
+    const px=ev.clientX-rect.left;
+    let i=n===1?0:Math.round((px-x0)/pw*(n-1));
+    i=Math.max(0,Math.min(n-1,i));
+    hover[metric]=i;
+    showTip(metric,years,i,px);
+    drawArea(metric,years,i);
+    drawDenom(metric,years,i);
+  };
+  cv.onmouseleave=()=>{
+    const tip=document.getElementById("area-"+metric).parentElement.querySelector(".tip");
+    if(tip) tip.style.display="none";
+    hover[metric]=null; drawArea(metric,years,null); drawDenom(metric,years,null);
+  };
 }
 function render(metric){
   const years=state[metric]||0;
