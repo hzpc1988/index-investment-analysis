@@ -262,13 +262,15 @@ def run(days: list[dict], metric: str = "PE", *,
     vals: list[float | None] = []
     for r in days:
         v = r.get(fld)
-        vals.append((float(v) if v not in (None, 0) else None))
+        # 估值倍数 0 视为无效哨兵；DYR 的 0 是合法零股息。
+        vals.append(None if v is None or (not invert and v == 0) else float(v))
 
     # 分位：扩张窗口，取到当日为止（含）。
     # 用「有效值序列」算，再映射回原位置——否则一次缺值会让后续窗口全错位。
     eff_idx = [i for i, v in enumerate(vals) if v is not None]
     eff_vals = [(-vals[i] if invert else vals[i]) for i in eff_idx]
-    eff_pct = P.expanding_percentiles(eff_vals)
+    eff_pct = (P.expanding_percentiles_natural(eff_vals) if invert
+               else P.expanding_percentiles(eff_vals))
     # ⚠️ 量纲：`expanding_percentiles` 返回 **0–1**，而边界是 **0–100**。
     # v56 第一版直接拿 0–1 去比 20/35/65/80，结果「全部落在低区」→ 天天满仓买入，
     # 而屏幕上一切正常（没有报错，只有收益率离谱）。这里统一乘 100，
@@ -281,7 +283,7 @@ def run(days: list[dict], metric: str = "PE", *,
     p50_by_pos: dict[int, float] = {}
     for pos, i in enumerate(eff_idx):
         window = eff_vals[: pos + 1]
-        med = P.median(window)
+        med = P.median(window) if invert else P.valuation_median(window)
         if med is not None:
             p50_by_pos[i] = med
 
