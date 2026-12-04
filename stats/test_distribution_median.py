@@ -17,10 +17,10 @@ def test_median_value_user_pe_order():
 
 def test_build_rows_median_same_denominator():
     d = dt.date(2026, 12, 3)
-    counts = {"PE": {d: [1, 0, 1, 0, 1]}}
+    counts = {"PE": {d: [1, 1, 1, 0, 1]}}
     medians = {"PE": {d: [5.0, 10.0, -20.0, -5.0]}}
     rows = distribution.build_rows(counts["PE"], medians["PE"])
-    assert rows[0]["计入指数数"] == 3
+    assert rows[0]["计入指数数"] == 4
     # 中位数样本 4 个，取中间偏低：10
     assert rows[0]["中位数"] == 10.0
     data = distribution._chart_data(rows)
