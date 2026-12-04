@@ -6,7 +6,7 @@
 
   - 分位 = (秩 − 1) / (n − 1)，**并列取平均秩、不删数据**
   - 窗口 = 100 个交易日（当日计入），**第 100 个交易日出第一个分位**
-  - 等价 Excel `PERCENTRANK.INC`
+  - 估值序 B 下不等价于 Excel `PERCENTRANK.INC`；仅全非负序列的端点形式相似
   - 绝不用未来数据：第 i 个点的分位只用 series[0..i]
   - §1.1 v313 估值序：非负值在前、负值在后，同号内数值升序；
     `5 < 10 < -20 < -5`。负值不删、按更高估值处理。
@@ -53,7 +53,7 @@ def valuation_key(value: float) -> tuple[bool, float]:
 
 
 def avg_rank(series: Sequence[float], i: int) -> float:
-    """`series[i]` 在 `series[:i+1]` 中的**平均秩**（1 起，并列取平均）。
+    """自然升序的**平均秩**（1 起，并列取平均）；仅财务分位/兼容使用。
 
     并列占据秩位 `less+1 … less+equal`，其平均 = `less + (equal+1)/2`。
 
@@ -101,7 +101,7 @@ def valuation_avg_rank(series: Sequence[float], i: int) -> float:
 
 
 def percentile_inc(series: Sequence[float], i: int) -> Optional[float]:
-    """第 i 个点在其扩张窗口 `series[0..i]` 内的分位，返回 [0,1]。
+    """自然升序分位；仅财务指标使用。估值分位用 valuation_percentile_inc。
 
     前 `WINDOW-1` 个点（窗口不足 100 个交易日）返回 None。
 
@@ -133,6 +133,24 @@ def expanding_percentiles(values: Iterable[float]) -> List[Optional[float]]:
         if v != v:
             raise ValueError(f"序列第 {k} 个值是 NaN；分位不接受缺失值，请在数据层处理")
     return [valuation_percentile_inc(s, i) for i in range(len(s))]
+
+
+def expanding_percentiles_natural(values: Iterable[float]) -> List[Optional[float]]:
+    """自然升序分位；仅用于 DYR 等“越大越便宜”的非估值指标。"""
+    s = [float(v) for v in values]
+    for k, v in enumerate(s):
+        if v != v:
+            raise ValueError(f"序列第 {k} 个值是 NaN；分位不接受缺失值")
+    return [percentile_inc(s, i) for i in range(len(s))]
+
+
+def valuation_median(values: Sequence[float]) -> Optional[float]:
+    """B 序中位；偶数取中间偏低。"""
+    xs = sorted((float(v) for v in values if v is not None),
+                key=valuation_key)
+    if not xs:
+        return None
+    return xs[(len(xs) - 1) // 2]
 
 
 # ---------------------------------------------------------------- 五档分区
@@ -179,14 +197,16 @@ def expanding_percentiles_missing(values: Sequence[float | None]) -> List[Option
     from bisect import bisect_left, bisect_right, insort_left
     out: List[Optional[float]] = []
     ordered: List[tuple[bool, float]] = []
-    for v in values:
+    for day, v in enumerate(values):
         if v is None:
             out.append(None)
             continue
         k = valuation_key(float(v))
         insort_left(ordered, k)
         n = len(ordered)
-        if n < WINDOW:
+        # §1.1 按交易日暖机：第 100 个交易日才出第一个分位；
+        # 若前 99 天有缺失，有效观测 n 可能不足 100，仍按当天可得的有效历史排。
+        if day + 1 < WINDOW or n < 2:
             out.append(None)
             continue
         lo = bisect_left(ordered, k)
