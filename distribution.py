@@ -192,11 +192,8 @@ def add_medians(medians: dict[str, dict[dt.date, list[float]]],
 
 
 def median_value(vals: list[float]) -> float | None:
-    """用户序：正 PE 升序，然后负 PE 升序；偶数取中间偏低。"""
-    if not vals:
-        return None
-    ordered = sorted(vals, key=lambda x: (x < 0, x))
-    return ordered[(len(ordered) - 1) // 2]
+    """非负段在前、负值段在后，同号内升序；偶数取中间偏低。"""
+    return percentile.valuation_median(vals)
 
 
 def build_rows(counts: dict[dt.date, list[int]],
@@ -1005,6 +1002,8 @@ def main(argv: list[str] | None = None) -> int:
                           if rows_by_metric[label] else 0),
                 "zones": [round(rows_by_metric[label][-1][z], 6)
                           for z in ZONES] if rows_by_metric[label] else [],
+                "median": rows_by_metric[label][-1].get("中位数") if rows_by_metric[label] else None,
+                "median_pct": rows_by_metric[label][-1].get("中位分位") if rows_by_metric[label] else None,
             }
             for label, _ in METRICS
         },
