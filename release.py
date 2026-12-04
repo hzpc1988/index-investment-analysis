@@ -850,6 +850,16 @@ def main():
         print("  → 发布不算成功；补齐后重跑 release.py。")
         return 5
     print("  ✓ 远端 VERSION/manifest/方案/记录/SKILL/文档指纹一致")
+    # 检查点自动同步：可用 IIA_AUTO_SYNC=0 关闭；失败只告警，不把已发布版本判失败。
+    try:
+        if os.environ.get("IIA_AUTO_SYNC", "1") != "0":
+            r = subprocess.run([sys.executable, str(BASE / "sync_checkpoint.py"),
+                                "--apply", "--allow-delete", "--quiet"],
+                               cwd=str(BASE), timeout=600)
+            if r.returncode != 0:
+                print("  ⚠️ 检查点同步未完成，请运行 python sync_checkpoint.py --check")
+    except Exception as e:  # noqa: BLE001
+        print(f"  ⚠️ 检查点同步异常：{type(e).__name__}: {e}")
     return 0
 
 
