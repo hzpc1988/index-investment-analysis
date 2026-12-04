@@ -22,7 +22,7 @@ _FIELDS = (("PE", "pe"), ("PB", "pb"), ("PS", "ps"))
 
 
 def _signature(daily: list[Any]) -> str:
-    h = hashlib.sha256(b"valuation-order-v1\n")
+    h = hashlib.sha256(b"valuation-order-v2-day-window\n")
     for p in daily:
         h.update(str(getattr(p, "date", ""))[:10].encode())
         for _, fld in _FIELDS:
