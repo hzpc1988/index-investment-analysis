@@ -35,11 +35,11 @@ class NumberSpec:
 SPECS: tuple[NumberSpec, ...] = (
     # ---- 功能一：估值页头 / 持有期
     NumberSpec("f1.latest.pe", "功能一", "PE-TTM", "倍", "时点值", "最新交易日",
-               "pe_ttm.mcw", "cache/fundamental", 0, None, "{value:.2f} 倍"),
+               "pe_ttm.mcw", "cache/fundamental", None, None, "{value:.2f} 倍"),
     NumberSpec("f1.latest.pb", "功能一", "PB-TTM", "倍", "时点值", "最新交易日",
-               "pb.mcw", "cache/fundamental", 0, None, "{value:.2f} 倍"),
+               "pb.mcw", "cache/fundamental", None, None, "{value:.2f} 倍"),
     NumberSpec("f1.latest.ps", "功能一", "PS-TTM", "倍", "时点值", "最新交易日",
-               "ps_ttm.mcw", "cache/fundamental", 0, None, "{value:.2f} 倍"),
+               "ps_ttm.mcw", "cache/fundamental", None, None, "{value:.2f} 倍"),
     NumberSpec("f1.latest.pct", "功能一", "估值分位", "%", "扩张窗口分位（0–100）", "最新交易日",
                "(rank-1)/(n-1)*100", "stats/percentile", 0, 100, "{value:.1f}%"),
     NumberSpec("f1.hold.win", "功能一", "胜率", "%", "样本比例", "持有 N 季",
@@ -75,9 +75,9 @@ SPECS: tuple[NumberSpec, ...] = (
                "recovered+mv-invested", "stats/backtest", None, None, "{value:.2f}"),
     # ---- 功能二
     NumberSpec("f2.current.pct", "功能二", "当前估值分位", "%", "扩张窗口分位", "最新交易日",
-               "percentile_inc", "fundamental cache", 0, 100, "{value:.2f}%"),
+               "valuation_percentile_inc", "fundamental cache", 0, 100, "{value:.2f}%"),
     NumberSpec("f2.current.value", "功能二", "当前估值", "倍", "时点值", "最新交易日",
-               "pe/pb/ps", "fundamental cache", 0, None, "{value:.2f} 倍"),
+               "pe/pb/ps", "fundamental cache", None, None, "{value:.2f} 倍"),
     NumberSpec("f2.cond.net_ev_mean", "功能二", "净期望均值", "%", "扣费后期望", "持有 N 季",
                "p_w*W_mean+p_l*L_mean+p_z*0-cost ≡ mean(all returns)-cost", "screen/criteria", None, None, "{value:+.2f}%"),
     NumberSpec("f2.cond.net_ev_median", "功能二", "净期望中位", "%", "扣费后中位", "持有 N 季",
