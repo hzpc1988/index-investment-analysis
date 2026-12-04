@@ -298,7 +298,7 @@ _CSS = r'''
 :root{
   --bg:#f5f2e9; --paper:#fffdf7; --ink:#1c2a21; --muted:#718076;
   --line:#e4dece; --soft:#f1ede1; --accent:#2f5d8a; --deep:#16271c;
-  --z1:#2E6B4E; --z2:#89AA8E; --z3:#CDB995; --z4:#C98A55; --z5:#A8463B;
+  --z1:#2E6B4E; --z2:#8FB39A; --z3:#D8C7A8; --z4:#D39A63; --z5:#B24A3F;
 }
 *{box-sizing:border-box}
 body{margin:0;background:
@@ -456,7 +456,7 @@ details{margin-top:9px;padding-top:6px;font-size:10px;line-height:1.5}
 
 _JS = r'''
 const DATA = __DATA__;
-const COLORS = ["#2E6B4E","#89AA8E","#CDB995","#C98A55","#A8463B"];
+const COLORS = ["#2E6B4E","#8FB39A","#D8C7A8","#D39A63","#B24A3F"];
 const LABELS = ["低区","次低区","中区","次高区","高区"];
 const state = {};
 const hover = {};
@@ -492,12 +492,7 @@ function axes(ctx,x0,y0,pw,ph,dates,opts){
   const boundary=new Set([20,35,65,80]);
   for(let i=0;i<yTicks.length;i++){
     const v=yTicks[i], y=y0+ph-ph*v/100;
-    ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x0+pw,y);
-    ctx.strokeStyle=(v===0||v===100)?"#cfc7b5":(boundary.has(v)?"#ddd2bd":"#eee9dc");
-    ctx.lineWidth=1;
-    ctx.setLineDash(boundary.has(v)?[3,3]:[]);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    // 只保留刻度文字，不画横网格。
     ctx.fillStyle=(v===0||v===100)?"#4E6156":"#5B6A5E";
     ctx.font="10px -apple-system,Microsoft YaHei,sans-serif";
     ctx.textAlign="right";ctx.textBaseline="middle";
@@ -573,7 +568,7 @@ function drawArea(metric, years, hoverIndex){
     ctx.fillStyle=rgba(COLORS[k],.90);ctx.fill();
     ctx.beginPath();
     for(let i=0;i<n;i++){const top=cumulative[i]+band[i]; if(i===0)ctx.moveTo(xs(i),ys(top));else ctx.lineTo(xs(i),ys(top));}
-    ctx.strokeStyle="rgba(255,252,244,.52)";ctx.lineWidth=1;ctx.stroke();
+    ctx.strokeStyle="rgba(255,252,244,.32)";ctx.lineWidth=.8;ctx.stroke();
     for(let i=0;i<n;i++) cumulative[i]+=band[i];
   }
   // 网格/轴字最后叠到面积上，保证可见
@@ -602,8 +597,7 @@ function drawArea(metric, years, hoverIndex){
       const x=xs(i),y=ry(v);
       if(!started){ctx.moveTo(x,y);started=true;}else ctx.lineTo(x,y);
     }
-    ctx.strokeStyle="rgba(255,252,244,.92)";ctx.lineWidth=3.6;ctx.lineJoin="round";ctx.stroke();
-    ctx.strokeStyle="#2A5472";ctx.lineWidth=1.8;ctx.lineJoin="round";ctx.stroke();
+    ctx.strokeStyle="#2A5472";ctx.lineWidth=2;ctx.lineJoin="round";ctx.stroke();
     // 最新中位点
     const last=n-1, lv=med[last];
     if(lv!==null&&lv!==undefined&&Number.isFinite(lv)){
@@ -747,7 +741,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
             continue
         l = latest
         kpis = []
-        for z, color in zip(ZONES, ("#2E6B4E","#89AA8E","#CDB995","#C98A55","#A8463B")):
+        for z, color in zip(ZONES, ("#2E6B4E","#8FB39A","#D8C7A8","#D39A63","#B24A3F")):
             kpis.append(f'<div class="kpi"><b><i class="sw" style="background:{color}"></i>{z}</b>'
                         f'<span>{l[z]*100:.2f}%</span></div>')
         kpis.append(f'<div class="kpi"><b>计入指数</b><span>{l["计入指数数"]}</span></div>')
