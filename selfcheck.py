@@ -209,7 +209,7 @@ ARCH_REQUIRED = {
     "data_source.py": "③ 数据层：令牌桶(36/2s) + 10年分片 + 429退避 + 401降级",
     "index_universe.py": "③′ 指数清单：名称/简称/代码 → (area, code)",
     "precompute.py": "④ 预计算层：全量落 Parquet + 断点续传",
-    "stats/percentile.py": "⑤ 统计层：扩张窗口分位（官方 INC 公式）",
+    "stats/percentile.py": "⑤ 统计层：扩张窗口分位（v313 估值序 B）",
     "stats/tradingcal.py": "⑤ 统计层：分市场交易日历 + 自然月对齐",
     "stats/stats_hold.py": "⑤ 统计层：持有期统计（含有效样本 N、block bootstrap）",
     "stats/attribution.py": "⑤ 统计层：归因（P 用 cp）+ 除数项单列 + 残差自检",
@@ -227,7 +227,7 @@ ARCH_ANCHORS = {
     # 清单解析必须「多义就报错」——v32 硬编码 22 条别名时「沪深」被错解成沪深300，
     # 就是因为它默认猜了。这两个痕记在，就说明降级链还在。
     "index_universe.py": ("CORE_FALLBACK", "SPOKEN_ALIASES", "无法确定是哪一个"),
-    "stats/percentile.py": ("(avg_rank(series, i) - 1) / (n - 1)", "WINDOW", "DOMAIN"),
+    "stats/percentile.py": ("valuation_avg_rank", "valuation_key", "WINDOW", "DOMAIN"),
     "stats/stats_hold.py": ("block_bootstrap_ci", "MIN_INDEPENDENT_N"),
     "stats/attribution.py": ("RESIDUAL_ALERT", "divisor_term"),
     "stats/correlation.py": ("newey_west_se",),
