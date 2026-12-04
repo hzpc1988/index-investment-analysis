@@ -1020,7 +1020,8 @@ def main(argv: list[str] | None = None) -> int:
         for row in rows_by_metric[label]:
             d = dt.date.fromisoformat(row["日期"])
             arr = (counts.get(label) or {}).get(d) or [0, 0, 0, 0, 0]
-            hist.append({"date": row["日期"], "denom": sum(arr), "zones": list(arr)})
+            hist.append({"date": row["日期"], "denom": sum(arr), "zones": list(arr),
+                         "median": row.get("中位数"), "median_pct": row.get("中位分位")})
         history[label] = hist
     (out_dir / "history_manifest.json").write_text(
         json.dumps({"feature": "功能一", "date": end_date, "history": history},
