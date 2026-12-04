@@ -2073,6 +2073,9 @@ def render_fin_distribution(d: ReportData) -> str:
 def build_html(d: ReportData) -> str:
     """v93：页头 + 必读声明 + 五章（章内小节 1.1 / 2.1 / …）。"""
     body: list[str] = [render_header(d), render_declarations(d)]
+    body.append('<div class="banner"><strong>估值序</strong><span class="sub">'
+                'PE/PB/PS 非负值在前、负值在后，同号内数值升序；'
+                '负值按更高估值处理，不删除。财务分位仍按自然升序。</span></div>')
     body.append('<nav class="toc"><b>章节</b>'
                 '<a href="#sec-scheme" onclick="goSec(&#39;sec-scheme&#39;)">一 编制方案及跟踪基金</a>'
                 '<a href="#sec-hold" onclick="goSec(&#39;sec-hold&#39;)">二 历史当下买入不同持有期统计</a>'
