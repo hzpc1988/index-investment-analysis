@@ -118,7 +118,8 @@ def qoq_change(prev: float | None, cur: float | None) -> tuple[float | None, int
 def quarterly_percentiles(points: Sequence[QuarterPoint]) -> None:
     """就地写入季频分位（§3.8）。
 
-    · 公式与估值一致：`(rank−1)/(n−1)`，最低 0%、最高 100%
+    · 公式形式与估值一致：`(rank−1)/(n−1)`，最低 0%、最高 100%；
+      财务分位仍按自然升序，不沿用 §1.1 估值序 B。
     · **扩张窗口 + 20 季暖机**：第 21 季（下标 20）出第一个分位
     · 窗口是**从起点到当期的全部季度**，不是滚动 100 季
       （§3.8 只说「第 20 季度暖机，第 21 季起出分位」，没设滚动窗口）
