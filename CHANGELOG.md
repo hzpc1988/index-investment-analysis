@@ -1,3 +1,16 @@
+## v314 · 2026-12-04
+
+- v313 B 序全仓审计修补：
+  - §5.1 伪码改为 valuation_key，撤销“等价 PERCENTRANK.INC”的误述；
+  - §5.8 明确财务分位仍自然升序；
+  - number_audit 允许负估值、移除自然序/前向填充兜底；
+  - backtest P50 与估值分位同序，DYR 单独走自然序；
+  - expanding_percentiles_missing 按交易日暖机，不按有效值个数；
+  - number_contract 估值下限允许负值；
+  - selfcheck 锚定 valuation_key/valuation_avg_rank；
+  - 分布 manifest 增加 median/median_pct；
+  - stats/test_valuation_order 补齐全负/并列/暖机。
+- pcts 缓存签名升级为 valuation-order-v2-day-window。
 ## v313 · 2026-12-04
 
 - §1.1 估值序统一为 B：
