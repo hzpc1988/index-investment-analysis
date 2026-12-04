@@ -265,20 +265,19 @@ def run(days: list[dict], metric: str = "PE", *,
         # 估值倍数 0 视为无效哨兵；DYR 的 0 是合法零股息。
         vals.append(None if v is None or (not invert and v == 0) else float(v))
 
-    # 分位：扩张窗口，取到当日为止（含）。
-    # 用「有效值序列」算，再映射回原位置——否则一次缺值会让后续窗口全错位。
+    # 分位：完整交易日序列（缺失保留 None），按交易日暖机。
     eff_idx = [i for i, v in enumerate(vals) if v is not None]
     eff_vals = [(-vals[i] if invert else vals[i]) for i in eff_idx]
-    eff_pct = (P.expanding_percentiles_natural(eff_vals) if invert
-               else P.expanding_percentiles(eff_vals))
+    pct_seq = (P.expanding_percentiles_natural_missing(vals) if invert
+               else P.expanding_percentiles_missing(vals))
     # ⚠️ 量纲：`expanding_percentiles` 返回 **0–1**，而边界是 **0–100**。
     # v56 第一版直接拿 0–1 去比 20/35/65/80，结果「全部落在低区」→ 天天满仓买入，
     # 而屏幕上一切正常（没有报错，只有收益率离谱）。这里统一乘 100，
     # 并在测试里锁死「分位 0.5 ↔ 边界 50」这条对应关系。
     pct_by_pos: dict[int, float] = {}
-    for pos, i in enumerate(eff_idx):
-        if eff_pct[pos] is not None:
-            pct_by_pos[i] = eff_pct[pos] * 100.0
+    for i, p in enumerate(pct_seq):
+        if p is not None:
+            pct_by_pos[i] = p * 100.0
 
     p50_by_pos: dict[int, float] = {}
     for pos, i in enumerate(eff_idx):
@@ -308,7 +307,7 @@ def run(days: list[dict], metric: str = "PE", *,
         if pending is not None and price is not None:
             sig = pending
             pending = None
-            if sig["act"] == "买入":
+            if sig["act"] == "买入" and sig["p50"] * sig["v_now"] > 0:
                 d_sh = sig["p50"] / sig["v_now"]
                 amount = d_sh * price
                 if d_sh > 0:
@@ -321,7 +320,7 @@ def run(days: list[dict], metric: str = "PE", *,
                         cur = Trade(open_date=d)
                     cur.buy_days += 1
                     cur.bought += amount
-            elif sig["act"] == "卖出" and shares > 0:
+            elif sig["act"] == "卖出" and shares > 0 and sig["p50"] * sig["v_now"] > 0:
                 d_sh = -min(sig["v_now"] / sig["p50"], shares)
                 amount = abs(d_sh) * price
                 shares += d_sh
@@ -342,7 +341,7 @@ def run(days: list[dict], metric: str = "PE", *,
         # 再产生**今日**信号，留给下一交易日执行。
         ready = r.get("zone_ready", True)
         if (i + 1 < len(days) and i + 1 >= MIN_DAYS
-                and ready and pct is not None and p50 is not None and raw):
+                and ready and pct is not None and p50 is not None and raw is not None):
             v_now = (-raw) if invert else raw
             # 方案 §5.1：低区买入、高区卖出，中间持有。
             # 默认买点=L1、卖点=L4；自定义 --bounds 时也应只改这两个端点，
@@ -350,7 +349,7 @@ def run(days: list[dict], metric: str = "PE", *,
             _buy = buy_max if buy_max is not None else b[0]
             _sell = sell_min if sell_min is not None else b[3]
             act = strategy_action(pct, buy_max=_buy, sell_min=_sell)
-            if act in ("买入", "卖出"):
+            if act in ("买入", "卖出") and p50 * v_now > 0:
                 pending = {"act": act, "date": d, "pct": pct,
                            "p50": p50, "v_now": v_now}
                 if not executed:
