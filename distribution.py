@@ -298,7 +298,7 @@ _CSS = r'''
 :root{
   --bg:#f5f2e9; --paper:#fffdf7; --ink:#1c2a21; --muted:#718076;
   --line:#e4dece; --soft:#f1ede1; --accent:#2f5d8a; --deep:#16271c;
-  --z1:#2f7d4f; --z2:#7fb98d; --z3:#c3c6bd; --z4:#dfa15c; --z5:#b9423d;
+  --z1:#2E6B4E; --z2:#89AA8E; --z3:#CDB995; --z4:#C98A55; --z5:#A8463B;
 }
 *{box-sizing:border-box}
 body{margin:0;background:
@@ -337,7 +337,7 @@ section.panel{margin:0 0 54px}
 .kpi span{font-size:19px;font-variant-numeric:tabular-nums;letter-spacing:-.2px}
 .kpi .sw{display:inline-block;width:8px;height:8px;border-radius:3px;margin-right:5px;vertical-align:1px}
 .chart-card{background:linear-gradient(180deg,#fffdf8 0%,#fcf9f0 100%);border:1px solid var(--line);
-  border-radius:20px;padding:20px 22px 16px;box-shadow:0 14px 38px rgba(59,48,22,.07);margin:14px 0 0}
+  border-radius:20px;padding:20px 22px 16px;box-shadow:0 4px 14px rgba(59,48,22,.045);margin:14px 0 0}
 .chart-top{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;margin:0 0 12px}
 .chart-title{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
 .metric-tag{font-size:10.5px;font-weight:800;letter-spacing:.12em;color:#fff;background:#20352a;
@@ -456,7 +456,7 @@ details{margin-top:9px;padding-top:6px;font-size:10px;line-height:1.5}
 
 _JS = r'''
 const DATA = __DATA__;
-const COLORS = ["#2f7d4f","#73b783","#c1c5ba","#e0a45f","#b9423d"];
+const COLORS = ["#2E6B4E","#89AA8E","#CDB995","#C98A55","#A8463B"];
 const LABELS = ["低区","次低区","中区","次高区","高区"];
 const state = {};
 const hover = {};
@@ -498,7 +498,7 @@ function axes(ctx,x0,y0,pw,ph,dates,opts){
     ctx.setLineDash(boundary.has(v)?[3,3]:[]);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.fillStyle=(v===0||v===100)?"#68766a":"#849087";
+    ctx.fillStyle=(v===0||v===100)?"#4E6156":"#5B6A5E";
     ctx.font="10px -apple-system,Microsoft YaHei,sans-serif";
     ctx.textAlign="right";ctx.textBaseline="middle";
     ctx.fillText(v+"%",x0-10,y);
@@ -532,7 +532,7 @@ function showTip(metric, years, i, px){
   const mptext=(mp===null||mp===undefined||!Number.isFinite(mp))?"—":(mp*100).toFixed(1)+"%";
   tip.innerHTML="<div class='tip-date'><b>"+d.dates[i]+"</b><span>"+d.denom[i]+" 只</span></div>"+
     "<div class='tip-grid'>"+LABELS.map((l,j)=>`<div class='tip-item'><span><i style='background:${COLORS[j]}'></i>${l}</span><b>${vals[j]}</b></div>`).join("")+
-    `<div class='tip-item tip-med'><span><i style='background:#2f5d8a'></i>中位${metric}</span><b>${mtext}</b></div>`+
+    `<div class='tip-item tip-med'><span><i style='background:#2A5472'></i>中位${metric}</span><b>${mtext}</b></div>`+
     `<div class='tip-item tip-med'><span>中位${metric}历史分位</span><b>${mptext}</b></div>`+
     "</div>";
   tip.style.display="block";
@@ -547,7 +547,6 @@ function drawArea(metric, years, hoverIndex){
   const d=filtered(metric,years);
   const x0=58,y0=14,padR=58,pw=w-x0-padR,ph=h-52;
   ctx.clearRect(0,0,w,h);
-  axes(ctx,x0,y0,pw,ph,d.dates);
   if(!d.dates.length) return;
   const n=d.dates.length;
   const xs=i=>x0+(n===1?pw/2:pw*i/(n-1));
@@ -571,15 +570,14 @@ function drawArea(metric, years, hoverIndex){
     for(let i=0;i<n;i++){const top=cumulative[i]+band[i]; if(i===0)ctx.moveTo(xs(i),ys(top));else ctx.lineTo(xs(i),ys(top));}
     for(let i=n-1;i>=0;i--) ctx.lineTo(xs(i),ys(cumulative[i]));
     ctx.closePath();
-    const grad=ctx.createLinearGradient(0,y0,0,y0+ph);
-    grad.addColorStop(0,rgba(COLORS[k],.86));
-    grad.addColorStop(1,rgba(COLORS[k],.98));
-    ctx.fillStyle=grad;ctx.fill();
+    ctx.fillStyle=rgba(COLORS[k],.90);ctx.fill();
     ctx.beginPath();
     for(let i=0;i<n;i++){const top=cumulative[i]+band[i]; if(i===0)ctx.moveTo(xs(i),ys(top));else ctx.lineTo(xs(i),ys(top));}
-    ctx.strokeStyle="rgba(255,253,246,.42)";ctx.lineWidth=.7;ctx.stroke();
+    ctx.strokeStyle="rgba(255,252,244,.52)";ctx.lineWidth=1;ctx.stroke();
     for(let i=0;i<n;i++) cumulative[i]+=band[i];
   }
+  // 网格/轴字最后叠到面积上，保证可见
+  axes(ctx,x0,y0,pw,ph,d.dates);
   // 右轴：中位估值倍数
   if(mvals.length){
     ctx.save();
@@ -604,22 +602,20 @@ function drawArea(metric, years, hoverIndex){
       const x=xs(i),y=ry(v);
       if(!started){ctx.moveTo(x,y);started=true;}else ctx.lineTo(x,y);
     }
-    ctx.strokeStyle="#2f5d8a";ctx.lineWidth=1.9;ctx.lineJoin="round";
-    ctx.shadowColor="rgba(47,93,138,.28)";ctx.shadowBlur=5;
-    ctx.stroke();
-    ctx.shadowBlur=0;
+    ctx.strokeStyle="rgba(255,252,244,.92)";ctx.lineWidth=3.6;ctx.lineJoin="round";ctx.stroke();
+    ctx.strokeStyle="#2A5472";ctx.lineWidth=1.8;ctx.lineJoin="round";ctx.stroke();
     // 最新中位点
     const last=n-1, lv=med[last];
     if(lv!==null&&lv!==undefined&&Number.isFinite(lv)){
       ctx.beginPath();ctx.arc(xs(last),ry(lv),3.8,0,Math.PI*2);
-      ctx.fillStyle="#fffdf8";ctx.fill();ctx.strokeStyle="#2f5d8a";ctx.lineWidth=1.8;ctx.stroke();
+      ctx.fillStyle="#fffdf8";ctx.fill();ctx.strokeStyle="#2A5472";ctx.lineWidth=1.6;ctx.stroke();
     }
     ctx.restore();
   }
   // 最新日标记
   const lx=xs(n-1);
   ctx.save();
-  ctx.setLineDash([4,4]);ctx.strokeStyle="rgba(33,54,38,.38)";ctx.lineWidth=1;
+  ctx.setLineDash([4,4]);ctx.strokeStyle="rgba(33,54,38,.15)";ctx.lineWidth=1;
   ctx.beginPath();ctx.moveTo(lx,y0);ctx.lineTo(lx,y0+ph);ctx.stroke();
   ctx.restore();
   ctx.fillStyle="rgba(47,85,61,.72)";
@@ -640,7 +636,7 @@ function drawArea(metric, years, hoverIndex){
     const mv=med[hoverIndex];
     if(mv!==null&&mv!==undefined&&Number.isFinite(mv)){
       ctx.beginPath();ctx.arc(hx,ry(mv),3.4,0,Math.PI*2);
-      ctx.fillStyle="#fffdf7";ctx.fill();ctx.strokeStyle="#2f5d8a";ctx.lineWidth=1.8;ctx.stroke();
+      ctx.fillStyle="#fffdf7";ctx.fill();ctx.strokeStyle="#2A5472";ctx.lineWidth=1.6;ctx.stroke();
     }
     ctx.restore();
   }
@@ -683,7 +679,7 @@ function drawDenom(metric, years, hoverIndex){
     const x=x0+(n===1?pw/2:pw*i/(n-1));
     const bh=ph*d.denom[i]/top;
     const g=ctx.createLinearGradient(0,y0+ph-bh,0,y0+ph);
-    g.addColorStop(0,"#8aa58f");g.addColorStop(1,"#b8c8b9");
+    g.addColorStop(0,"#c8d8ca");g.addColorStop(1,"#dbe5d9");
     ctx.fillStyle=g;
     ctx.fillRect(x-bw/2,y0+ph-bh,bw,bh);
   }
@@ -751,7 +747,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
             continue
         l = latest
         kpis = []
-        for z, color in zip(ZONES, ("#1f6f43","#63ad7c","#b9bdb8","#e3a55d","#b33b3b")):
+        for z, color in zip(ZONES, ("#2E6B4E","#89AA8E","#CDB995","#C98A55","#A8463B")):
             kpis.append(f'<div class="kpi"><b><i class="sw" style="background:{color}"></i>{z}</b>'
                         f'<span>{l[z]*100:.2f}%</span></div>')
         kpis.append(f'<div class="kpi"><b>计入指数</b><span>{l["计入指数数"]}</span></div>')
