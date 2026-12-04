@@ -133,15 +133,14 @@ def normalize_daily(rows: Iterable[Mapping[str, Any]], *, code: str = "") -> lis
                 f = float(v)
             except (TypeError, ValueError):
                 return None
-            # 理杏仁对不可得数据可能返回 0 或 -1 之类哨兵；PE/PB/PS 的 0 在
-            # valuation_num 中转为缺失，-1 作为真实负值保留（不得静默删除）。
+            # 只过滤 NaN/inf；不臆测厂商哨兵。
             if f != f or f in (float("inf"), float("-inf")):
                 return None
             return f
 
         def valuation_num(k: str) -> float | None:
             v = num(k)
-            # PE/PB/PS=0 在数学上不可能，数据源把它当缺失哨兵；负值保留为事实。
+            # PE/PB/PS=0 对估值倍数无经济含义，按缺失处理；负值原样保留。
             return None if v == 0 else v
 
         out[d] = DailyPoint(
