@@ -135,6 +135,13 @@ def main(argv=None) -> int:
     if rc != 0:
         print("✗ CI 未通过，拒绝同步。", file=sys.stderr)
         return 4
+    # 同文件差异先做规则裁决；输家已备份到 _sync_conflicts。
+    try:
+        import sync_resolve
+        sync_resolve.resolve(apply=True, prefer="local")
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠️ 冲突裁决未完成：{type(e).__name__}: {e}", file=sys.stderr)
+        return 6
     cmd = [sys.executable, "remote_sync.py", "push", "-m", "checkpoint: sync",
            "--branch", "main"]
     env = dict(__import__("os").environ)
