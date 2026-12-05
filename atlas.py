@@ -90,6 +90,21 @@ def _cache_can_reuse(out: pathlib.Path, scr_dir: pathlib.Path,
         return False
 
 
+def _targets_ok(out: pathlib.Path, targets: dict | None) -> bool:
+    """报告数据截止日是否已覆盖探测目标日。"""
+    if not targets:
+        return True
+    try:
+        meta = json.loads(_meta_path(out).read_text(encoding="utf-8"))
+        ends = meta.get("data_end_by_area") or {}
+        for area, target in targets.items():
+            if str(target) > str(ends.get(area, "")):
+                return False
+        return True
+    except Exception:
+        return True
+
+
 def _write_meta(out: pathlib.Path, scr_dir: pathlib.Path, dist_dir: pathlib.Path,
                 trigger: str) -> None:
     import json as _json
@@ -240,19 +255,25 @@ def main(argv: list[str] | None = None) -> int:
     scr_dir = BASE / "reports_screen" / date
     dist_dir = BASE / "reports_distribution" / date
     out.mkdir(parents=True, exist_ok=True)
-    # 数据快照未变时直接复用子报告，避免重复取数与全历史计算。
-    if not refresh and _cache_can_reuse(out, scr_dir, dist_dir, trigger):
+    import snapshot
+    targets = None
+    if not refresh:
+        try:
+            targets = snapshot.detect_targets()
+        except Exception as e:  # noqa: BLE001
+            print(f"⚠️ 目标日探测失败：{type(e).__name__}: {e}", flush=True)
+    # 数据快照未变且报告已覆盖目标日时，才复用。
+    if not refresh and _cache_can_reuse(out, scr_dir, dist_dir, trigger) and _targets_ok(out, targets):
         _write_combined(out, trigger, scr_dir, dist_dir)
         print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}（数据快照未变，复用）")
         return 0
     print(f"=== 单快照预取（{date}）===", flush=True)
-    import snapshot
     # v299：预取阶段关闭镜像双写。主缓存已足够 screen/distribution 复用，
     # 镜像可由 cache_gc 的离线回落路径替代；否则每只指数要序列化/写两份全量。
     _prev_mirror = os.environ.get("IIA_CACHE_MIRROR")
     os.environ["IIA_CACHE_MIRROR"] = "0"
     try:
-        snapshot.warm_daily(workers)
+        snapshot.warm_daily(workers, targets=targets)
     finally:
         if _prev_mirror is None:
             os.environ.pop("IIA_CACHE_MIRROR", None)
