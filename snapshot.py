@@ -197,11 +197,103 @@ def _warm(items, end: dt.date, workers: int) -> dict:
         return _warm_threads(items, end, workers)
 
 
-def warm_daily(workers: int = 8) -> dict:
+#: 每个市场固定代表性探测，不随机；不足则用实际可用。
+_PROBE_CODES = {
+    "cn": ("000001", "000300", "399001"),
+    "hk": ("HSI", "HSTECH", "1000015"),
+    "us": (".INX",),
+}
+
+
+def _meta_path(area: str, code: str) -> pathlib.Path:
+    return config.CACHE_DIR / "fundamental" / area / f"{code}.json.meta.json"
+
+
+def last_data_date(area: str, code: str) -> dt.date | None:
+    for base in (config.CACHE_DIR / "fundamental",
+                 config.CACHE_DIR / "raw_fundamental"):
+        p = base / area / f"{code}.json.meta.json"
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            s = str(raw.get("last_data_date") or "")[:10]
+            return dt.date.fromisoformat(s) if s else None
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _target_for(area: str, dates: list[dt.date | None], probe_dates: list[dt.date],
+                end: dt.date) -> dt.date:
+    cache_max = max([d for d in dates if d], default=None)
+    new = [d for d in probe_dates if cache_max is None or d > cache_max]
+    if new:
+        return max(new)
+    return cache_max or end
+
+
+def detect_targets(items=None, end: dt.date | None = None) -> dict[str, dt.date]:
+    """缓存最新日 + 每市场最多 3 只探测；探测不到新数据就停留在缓存日。
+
+    探测失败不会把目标推到 today，否则又会退化成 557 只空补。
+    """
+    end = end or dt.date.today()
+    if items is None:
+        items = list(index_universe.get_universe().items)
+    by_area: dict[str, list] = {}
+    for info in items:
+        by_area.setdefault(info.area, []).append(info)
+    ds = data_source.DataSource(use_cache=True, allow_degraded=True)
+    out: dict[str, dt.date] = {}
+    for area, group in by_area.items():
+        dates = [last_data_date(area, x.code) for x in group]
+        code_map = {x.code: x for x in group}
+        probes = [code_map[c] for c in _PROBE_CODES.get(area, ()) if c in code_map]
+        if not probes:
+            probes = group[:3]
+        probe_dates: list[dt.date] = []
+        for info in probes:
+            try:
+                start = max(_start(info), end - dt.timedelta(days=10))
+                r = ds.fetch_fundamental(info.code, start, end, area=area)
+                if r.ok and r.daily:
+                    probe_dates.append(max(p.date for p in r.daily))
+            except Exception:
+                continue
+        out[area] = _target_for(area, dates, probe_dates, end)
+        print(f"目标日期 {area}：{out[area]}（缓存 {max([d for d in dates if d], default='—')}，"
+              f"探测 {max(probe_dates) if probe_dates else '—'}）", flush=True)
+    return out
+
+
+def _stale_items(items, targets):
+    stale = []
+    skipped = 0
+    for info in items:
+        last = last_data_date(info.area, info.code)
+        target = targets.get(info.area)
+        if target and last and last >= target:
+            skipped += 1
+        else:
+            stale.append(info)
+    return stale, skipped
+
+
+def warm_daily(workers: int = 8, targets: dict[str, dt.date] | None = None) -> dict:
     """单快照预取日频；每个指数只取一次，写完主缓存后由两个功能只读复用。"""
     u = index_universe.get_universe()
     items = list(u.items)
     end = dt.date.today()
-    r = _warm(items, end, workers)
-    print(f"快照预取：{r['ok']}/{r['total']} 成功；失败 {len(r['failed'])}", flush=True)
-    return r
+    targets = targets or detect_targets(items, end)
+    stale, skipped = _stale_items(items, targets)
+    print(f"快照计划：目标 {targets}；跳过 {skipped}/{len(items)}；待补 {len(stale)}", flush=True)
+    total_ok = 0
+    failed = []
+    for area, group in __import__("itertools").groupby(
+            sorted(stale, key=lambda x: x.area), key=lambda x: x.area):
+        group = list(group)
+        r = _warm(group, targets.get(area, end), workers)
+        total_ok += r["ok"]
+        failed.extend(r["failed"])
+    print(f"快照预取：{total_ok}/{len(stale)} 成功；失败 {len(failed)}", flush=True)
+    return {"total": len(stale), "ok": total_ok, "failed": failed,
+            "skipped": skipped, "targets": {k: str(v) for k, v in targets.items()}}
