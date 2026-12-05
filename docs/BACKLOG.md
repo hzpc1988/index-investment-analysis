@@ -2,7 +2,7 @@
 
 > 本文件只记录**尚未完成**的事项，避免再次散落在对话里。完成一项就删一项。
 
-## 本轮已完成（v331）
+## 本轮已完成（v333）
 
 - 报告渲染阶段禁止联网：不再重查 ETF 规模、成分股只读本地缓存。
 - A 先算后写：`results.json` / `selected.csv` / `report.md` 均带 A。
@@ -72,6 +72,9 @@
 - v329：checkpoint 将本机 token 传入 push 子进程，自动同步真正可执行。
 - v330：release_verify raw 中文路径编码；登录启动项失败时回退 HKCU Run。
 - v331：新增 sync_resolve：编译门禁 + 版本优先 + 任务意图兜底；
+- v332：目标日探测（A/HK最多3只、US 1只）+ 按 last_data_date 跳过；
+- v333：测试对齐目标日/预热签名；全量验证目标 12-04 跳过 556/557。
+  atlas 复用前先确认报告已覆盖目标日。
   冲突输家备份到 _sync_conflicts；checkpoint apply 自动调用。
   安装用户 Startup 登录只读对账。
   受控删除、回读校验；session_start 只读、release 自动同步。
