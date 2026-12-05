@@ -210,10 +210,10 @@ def _meta_path(area: str, code: str) -> pathlib.Path:
 
 
 def last_data_date(area: str, code: str) -> dt.date | None:
-    for base in (config.CACHE_DIR / "fundamental",
-                 config.CACHE_DIR / "raw_fundamental"):
-        p = base / area / f"{code}.json.meta.json"
+    # 必须走 data_source 的同一套文件名清洗（.INX -> _dot_INX）。
+    for kind in ("fundamental", "raw_fundamental"):
         try:
+            p = pathlib.Path(str(data_source._cache_path(kind, area, code)) + ".meta.json")
             raw = json.loads(p.read_text(encoding="utf-8"))
             s = str(raw.get("last_data_date") or "")[:10]
             return dt.date.fromisoformat(s) if s else None
