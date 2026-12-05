@@ -33,3 +33,5 @@ _snapshots/
 holdings.json
 
 .pytest_tmp/
+
+_sync_conflicts/
