@@ -74,7 +74,7 @@ DEFAULT_USER = os.environ.get("GITEE_USER", "rising-of-the-dragon")
 
 SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", "pytest-cache-files", "reports",
              "cache", "publish_cache", ".mypy_cache", "node_modules",
-             ".test_tmp", "_test_tmp", ".pytest_tmp", ".workflow", "_idx", "_screen_20261030"}
+             ".test_tmp", "_test_tmp", ".pytest_tmp", ".workflow", "_idx", "_screen_20261030", "_sync_conflicts"}
 
 
 # ---------------------------------------------------------------- 基础
