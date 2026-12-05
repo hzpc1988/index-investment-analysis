@@ -2221,10 +2221,13 @@ def test_atlas_main_snapshot_reuse_and_parallel_wiring(tmp, monkeypatch):
     monkeypatch.setattr(atlas, "_write_meta", lambda *a, **k: None)
     calls = {}
 
-    def warm(workers=8):
+    def warm(workers=8, targets=None):
         calls["warm"] = workers
+        calls["targets"] = targets
 
     monkeypatch.setattr(snapshot, "warm_daily", warm)
+    monkeypatch.setattr(snapshot, "detect_targets",
+                        lambda *a, **k: {"cn": __import__("datetime").date.today()})
 
     monkeypatch.setattr(atlas, "_cache_can_reuse", lambda *a, **k: True)
     assert atlas.main(["选指", "--out", str(tmp / "out-reuse")]) == 0
@@ -2283,6 +2286,8 @@ def test_snapshot_warm_daily_counts_args_and_isolation(monkeypatch, capsys):
             return SimpleNamespace(ok=True, reason="")
 
     monkeypatch.setattr(snapshot.data_source, "DataSource", FakeDS)
+    monkeypatch.setattr(snapshot, "detect_targets",
+                        lambda *a, **k: {"cn": dt.date.today(), "hk": dt.date.today()})
     got = snapshot.warm_daily(workers=2)
     assert got["total"] == 2 and got["ok"] == 1 and len(got["failed"]) == 1
     assert any(c[0] == "000300" and c[1] == dt.date(2005, 4, 8)
