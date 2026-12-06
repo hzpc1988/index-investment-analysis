@@ -2,7 +2,7 @@
 
 > 本文件只记录**尚未完成**的事项，避免再次散落在对话里。完成一项就删一项。
 
-## 本轮已完成（v341）
+## 本轮已完成（v342）
 
 - 报告渲染阶段禁止联网：不再重查 ETF 规模、成分股只读本地缓存。
 - A 先算后写：`results.json` / `selected.csv` / `report.md` 均带 A。
@@ -82,6 +82,8 @@
 - v339：功能一逐指数数据集缓存；源缓存 rows_hash 签名；
 - v340：number_manifest 去掉生成时间戳；缓存签名加入计算函数源码 hash。
 - v341：screen/distribution 缓存改为全文件源码 hash；
+- v342：恢复确定性 generated_at；真实构建时间写 build_info；
+  缓存源 stat/meta 新鲜度 + payload sha256 校验。
   不再依赖手工规则版本。
   实测 distribution 84s → 46s，CSV/历史清单一致。
   行缓存不再被无关版本号清空。
