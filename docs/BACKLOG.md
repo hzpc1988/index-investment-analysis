@@ -2,7 +2,7 @@
 
 > 本文件只记录**尚未完成**的事项，避免再次散落在对话里。完成一项就删一项。
 
-## 本轮已完成（v336）
+## 本轮已完成（v338）
 
 - 报告渲染阶段禁止联网：不再重查 ETF 规模、成分股只读本地缓存。
 - A 先算后写：`results.json` / `selected.csv` / `report.md` 均带 A。
@@ -77,6 +77,10 @@
 - v334：last_data_date 走 data_source 文件名清洗；修复 .INX 永远被判缺失。
 - v335：冲突备份 _sync_conflicts 不参与凭据扫描，避免测试假 token 误报。
 - v336：目标探测改为直连接口、不写缓存；避免探测自己把指纹改掉。
+- v337：目标日通过 IIA_DATA_END 传给 screen/distribution；
+- v338：screen 规则版本与程序 VERSION 解耦；
+  行缓存不再被无关版本号清空。
+  屏幕行缓存命中，实测 screen 从 197s 降到 9s。
   atlas 复用前先确认报告已覆盖目标日。
   冲突输家备份到 _sync_conflicts；checkpoint apply 自动调用。
   安装用户 Startup 登录只读对账。
