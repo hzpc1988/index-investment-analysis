@@ -268,6 +268,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}（数据快照未变，复用）")
         return 0
     print(f"=== 单快照预取（{date}）===", flush=True)
+    _old_end = os.environ.get("IIA_DATA_END")
+    if targets:
+        os.environ["IIA_DATA_END"] = max(targets.values()).isoformat()
     # v299：预取阶段关闭镜像双写。主缓存已足够 screen/distribution 复用，
     # 镜像可由 cache_gc 的离线回落路径替代；否则每只指数要序列化/写两份全量。
     _prev_mirror = os.environ.get("IIA_CACHE_MIRROR")
@@ -328,6 +331,10 @@ def main(argv: list[str] | None = None) -> int:
             return rc1 if rc1 not in (0, 3) else rc2
     _write_combined(out, trigger, scr_dir, dist_dir)
     _write_meta(out, scr_dir, dist_dir, trigger)
+    if _old_end is None:
+        os.environ.pop("IIA_DATA_END", None)
+    else:
+        os.environ["IIA_DATA_END"] = _old_end
     # 事件触发：只读检查，不删除任何东西；失败不影响本次报告。
     try:
         import hygiene
