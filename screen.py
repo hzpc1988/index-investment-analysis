@@ -59,6 +59,10 @@ AREA_ORDER = {"cn": 0, "hk": 1, "us": 2}
 AREA_LABEL = {"cn": "A股", "hk": "港股", "us": "美股"}
 
 
+#: 功能二规则版本：只在判定规则/算法变化时手工递增。
+#: 不能直接用 VERSION，否则每次发布都会清空 557 只行缓存。
+SCREEN_RULE_VERSION = "337"
+
 PARAMS: dict[str, Any] = {
     "low_zone": 0.20,
     "zone_gate_low": 0.20,
@@ -70,8 +74,7 @@ PARAMS: dict[str, Any] = {
     "min_low_metrics": 2,
     "trade_cost": 0.001,
     "require_c5_fin_growth": True,
-    "rule_version": (BASE / "VERSION").read_text(encoding="utf-8").strip()
-                    if (BASE / "VERSION").is_file() else "—",
+    "rule_version": SCREEN_RULE_VERSION,
 }
 PARAMS_HASH = hashlib.sha256(
     json.dumps(PARAMS, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
@@ -821,6 +824,12 @@ def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
     """
     if RUN_END is not None:
         return RUN_END
+    raw = os.environ.get("IIA_DATA_END") or ""
+    if raw:
+        try:
+            return dt.date.fromisoformat(raw[:10])
+        except ValueError:
+            pass
     d = dt.date.today()
     while d.weekday() >= 5:
         d -= dt.timedelta(days=1)
