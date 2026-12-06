@@ -122,6 +122,18 @@ def load_one(info: index_universe.IndexInfo,
                                                                    dict[str, list[bool]],
                                                                    dict[str, list[float | None]]]:
     launch = _launch_date(info)
+    from stats import distribution_cache
+    _sig = distribution_cache.signature(
+        info.area, info.code, launch.isoformat() if launch else None,
+        [label for label, _ in METRICS], str(_cached_end(info) or ""))
+    _hit = distribution_cache.load(info.area, info.code, _sig)
+    if _hit is not None:
+        return _hit
+
+    def _ret(value):
+        distribution_cache.save(info.area, info.code, _sig, value)
+        return value
+
     # 功能一要求从最早发布日算起；2000 年前上市的 14 只指数，本地缓存从 2000 开始，
     # 必须绕过缓存补真实早期数据；独立 raw 缓存会按最近工作日补尾部，不改功能三/二缓存。
     if raw_ds is not None and launch is not None and launch < dt.date(2000, 1, 1):
@@ -145,7 +157,7 @@ def load_one(info: index_universe.IndexInfo,
                 daily = contracts.normalize_daily(rows, code=info.code)
                 dates = [p.date for p in daily]
                 pcts, masks = _pcts(daily, f"{info.area}_{info.code}")
-                return dates, pcts, masks, _metric_values(daily)
+                return _ret((dates, pcts, masks, _metric_values(daily)))
             r = raw_ds.fetch_fundamental(info.code, launch, raw_end,
                                          area=info.area, need_data=True)
             if r.ok and r.daily:
@@ -154,7 +166,7 @@ def load_one(info: index_universe.IndexInfo,
                                           "data": r.data})
                 dates = [p.date for p in r.daily]
                 pcts, masks = _pcts(r.daily, f"{info.area}_{info.code}")
-                return dates, pcts, masks, _metric_values(r.daily)
+                return _ret((dates, pcts, masks, _metric_values(r.daily)))
         except Exception:  # noqa: BLE001
             pass
     end = _cached_end(info) or dt.date.today()
@@ -163,7 +175,7 @@ def load_one(info: index_universe.IndexInfo,
         raise RuntimeError(r.reason or "无日频数据")
     dates = [p.date for p in r.daily]
     pcts, masks = _pcts(r.daily, f"{info.area}_{info.code}")
-    return dates, pcts, masks, _metric_values(r.daily)
+    return _ret((dates, pcts, masks, _metric_values(r.daily)))
 
 
 def add_counts(counts: dict[str, dict[dt.date, list[int]]],
