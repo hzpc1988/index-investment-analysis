@@ -1,3 +1,11 @@
+## v342 · 2026-12-06
+
+- 最后两项风险收口：
+  - `number_manifest.generated_at` 恢复为确定性数据日时间戳，
+    真实构建时间写入 `build_info.json`，兼容旧消费方且重复生成字节一致；
+  - 缓存源签名加入 source size/mtime/meta 新鲜度；
+  - 缓存 payload 写入 sha256，读取校验，损坏即回退；
+  - 实测 manifest 重复生成完全一致，distribution 30 秒。
 ## v341 · 2026-12-06
 
 - 缓存失效收口：
