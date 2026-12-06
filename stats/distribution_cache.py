@@ -45,9 +45,25 @@ def _source(area: str, code: str, kind: str) -> dict[str, Any]:
             return {"kind": kind, "missing": True}
 
 
+def _logic_hash() -> str:
+    """相关计算函数源码变化时自动失效，避免漏升 DIST_RULE_VERSION。"""
+    import inspect
+    try:
+        import distribution
+        names = ("load_one", "_pcts", "_metric_values", "add_counts", "add_medians",
+                 "build_rows", "trim_incomplete_tail")
+        h = hashlib.sha256()
+        for name in names:
+            h.update(inspect.getsource(getattr(distribution, name)).encode("utf-8"))
+        return h.hexdigest()
+    except Exception:
+        return DIST_RULE_VERSION
+
+
 def signature(area: str, code: str, launch: str | None, metrics: list[str],
               end: str | None) -> str:
     payload = {
+        "logic": _logic_hash(),
         "rule": DIST_RULE_VERSION,
         "area": area,
         "code": code,
