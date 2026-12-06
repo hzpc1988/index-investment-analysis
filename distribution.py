@@ -1001,7 +1001,6 @@ def main(argv: list[str] | None = None) -> int:
         manifest_indices.append(item)
     manifest = {
         "feature": "功能一",
-        "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
         "date": end_date,
         "total": meta["total"], "loaded": meta["loaded"],
         "failures": meta["failures"],
