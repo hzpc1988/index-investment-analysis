@@ -1,3 +1,10 @@
+## v341 · 2026-12-06
+
+- 缓存失效收口：
+  - screen 的 rule_version 改为 screen.py 全文件源码 hash；
+  - distribution 缓存签名改为 distribution.py 全文件源码 hash；
+  - 任何相关代码变化都自动失效，不再依赖手工版本；
+  - number_manifest 已无 generated_at，同数据字节一致。
 ## v340 · 2026-12-06
 
 - 确定性收口：
