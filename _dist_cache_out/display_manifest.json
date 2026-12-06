@@ -1,0 +1,554 @@
+{
+ "feature": "功能一",
+ "html": "估值分布_2026-12-06.html",
+ "html_sha256": "190a4c177a93eddc7a3b0d142145868f4b018b95a7f5e8b371c8cd17f75978af",
+ "generated_at": "2026-12-06T10:49:55",
+ "count": 27,
+ "ambiguous": 0,
+ "numbers": [
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "33.15%",
+   "kind": "percent",
+   "unit": "%",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "16.57%",
+   "kind": "percent",
+   "unit": "%",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "26.82%",
+   "kind": "percent",
+   "unit": "%",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "11.92%",
+   "kind": "percent",
+   "unit": "%",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "11.55%",
+   "kind": "percent",
+   "unit": "%",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "20 年",
+   "kind": "count",
+   "unit": "年",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "15 年",
+   "kind": "count",
+   "unit": "年",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "10 年",
+   "kind": "count",
+   "unit": "年",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "5 年",
+   "kind": "count",
+   "unit": "年",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "46.76%",
+   "kind": "percent",
+   "unit": "%",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "16.03%",
+   "kind": "percent",
+   "unit": "%",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "23.09%",
+   "kind": "percent",
+   "unit": "%",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "8.21%",
+   "kind": "percent",
+   "unit": "%",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "5.92%",
+   "kind": "percent",
+   "unit": "%",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "20 年",
+   "kind": "count",
+   "unit": "年",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "15 年",
+   "kind": "count",
+   "unit": "年",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "10 年",
+   "kind": "count",
+   "unit": "年",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "5 年",
+   "kind": "count",
+   "unit": "年",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "27.15%",
+   "kind": "percent",
+   "unit": "%",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "16.48%",
+   "kind": "percent",
+   "unit": "%",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "24.34%",
+   "kind": "percent",
+   "unit": "%",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "12.55%",
+   "kind": "percent",
+   "unit": "%",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "19.48%",
+   "kind": "percent",
+   "unit": "%",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "20 年",
+   "kind": "count",
+   "unit": "年",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "15 年",
+   "kind": "count",
+   "unit": "年",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "10 年",
+   "kind": "count",
+   "unit": "年",
+   "problem": null
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "5 年",
+   "kind": "count",
+   "unit": "年",
+   "problem": null
+  }
+ ],
+ "cells": [
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "33.15%",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "16.57%",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "26.82%",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "11.92%",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "11.55%",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "20 年",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "15 年",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "10 年",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "5 年",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "46.76%",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "16.03%",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "23.09%",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "8.21%",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "5.92%",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "20 年",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "15 年",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "10 年",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "5 年",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "27.15%",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "16.48%",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "24.34%",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "12.55%",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "19.48%",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "20 年",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "15 年",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "10 年",
+   "header_row": false
+  },
+  {
+   "table": 0,
+   "row": 0,
+   "col": 0,
+   "row_label": "",
+   "header": "文本",
+   "raw": "5 年",
+   "header_row": false
+  }
+ ],
+ "cell_count": 27,
+ "ambiguous_items": []
+}
