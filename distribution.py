@@ -26,6 +26,7 @@ import os
 import bisect
 import csv
 import datetime as dt
+import hashlib
 import html
 import json
 import pathlib
@@ -1001,6 +1002,8 @@ def main(argv: list[str] | None = None) -> int:
         manifest_indices.append(item)
     manifest = {
         "feature": "功能一",
+        "generated_at": f"{end_date}T00:00:00",
+        "generated_at_note": "deterministic data-date timestamp; actual build time in build_info.json",
         "date": end_date,
         "total": meta["total"], "loaded": meta["loaded"],
         "failures": meta["failures"],
@@ -1017,8 +1020,15 @@ def main(argv: list[str] | None = None) -> int:
         },
         "indices": manifest_indices,
     }
-    (out_dir / "number_manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
+    manifest_path = out_dir / "number_manifest.json"
+    manifest_text = json.dumps(manifest, ensure_ascii=False, indent=1)
+    manifest_path.write_text(manifest_text, encoding="utf-8", newline="\n")
+    build_info = {
+        "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "number_manifest_sha256": hashlib.sha256(manifest_text.encode("utf-8")).hexdigest(),
+    }
+    (out_dir / "build_info.json").write_text(
+        json.dumps(build_info, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
 
     # 全历史逐日计数清单：CSV 每一行都能回链到生成时的 5 区原始计数，
     # 而不只是校验“占比合计 100%”。
