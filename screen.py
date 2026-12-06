@@ -59,9 +59,9 @@ AREA_ORDER = {"cn": 0, "hk": 1, "us": 2}
 AREA_LABEL = {"cn": "A股", "hk": "港股", "us": "美股"}
 
 
-#: 功能二规则版本：只在判定规则/算法变化时手工递增。
-#: 不能直接用 VERSION，否则每次发布都会清空 557 只行缓存。
-SCREEN_RULE_VERSION = "337"
+#: 功能二缓存规则指纹：取 screen.py 全文件源码 hash。
+#: 任何判定/展示/缓存代码变化都会自动失效，避免忘升手工版本。
+SCREEN_SOURCE_HASH = hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()[:16]
 
 PARAMS: dict[str, Any] = {
     "low_zone": 0.20,
@@ -74,7 +74,7 @@ PARAMS: dict[str, Any] = {
     "min_low_metrics": 2,
     "trade_cost": 0.001,
     "require_c5_fin_growth": True,
-    "rule_version": SCREEN_RULE_VERSION,
+    "rule_version": "src-" + SCREEN_SOURCE_HASH,
 }
 PARAMS_HASH = hashlib.sha256(
     json.dumps(PARAMS, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
