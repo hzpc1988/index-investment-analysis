@@ -1,3 +1,9 @@
+## v340 · 2026-12-06
+
+- 确定性收口：
+  - `number_manifest.json` 去掉 `generated_at`，同数据重复生成字节一致；
+  - distribution 缓存签名加入相关计算函数源码 hash，规则代码变更自动失效；
+  - 实测重复 distribution：76s → 30s，manifest 完全一致。
 ## v339 · 2026-12-06
 
 - 功能一报告级增量：
