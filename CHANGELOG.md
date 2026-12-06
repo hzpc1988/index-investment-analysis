@@ -1,3 +1,11 @@
+## v339 · 2026-12-06
+
+- 功能一报告级增量：
+  - 新增 `stats/distribution_cache.py`，缓存 per-index dates/pcts/masks/values；
+  - 签名用源缓存 meta 的 rows_hash/last_data_date，缺失时退回 size/mtime；
+  - 缓存损坏自动回退；
+  - 实测 distribution 84s → 46s；
+  - CSV、history_manifest、number_manifest 数字一致（仅 generated_at 时间戳不同）。
 ## v338 · 2026-12-06
 
 - 报告级增量关键修复：
