@@ -77,6 +77,12 @@ def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
     不再把「7 天内缓存」直接当今天——那会让新交易日最多 7 天不刷新。
     周末回退到周五；A 股节假日由 data_source 的空增量自然处理。
     """
+    raw = os.environ.get("IIA_DATA_END") or ""
+    if raw:
+        try:
+            return dt.date.fromisoformat(raw[:10])
+        except ValueError:
+            pass
     d = dt.date.today()
     while d.weekday() >= 5:
         d -= dt.timedelta(days=1)
