@@ -30,19 +30,22 @@ def _path(area: str, code: str) -> pathlib.Path:
 def _source(area: str, code: str, kind: str) -> dict[str, Any]:
     try:
         p = pathlib.Path(data_source._cache_path(kind, area, code))
+        st = p.stat()
     except Exception:
         return {"kind": kind, "missing": True}
+    base = {"kind": kind, "size": st.st_size, "mtime": st.st_mtime_ns}
     meta = pathlib.Path(str(p) + ".meta.json")
     try:
         m = json.loads(meta.read_text(encoding="utf-8"))
-        return {"kind": kind, "hash": str(m.get("rows_hash") or ""),
-                "last": str(m.get("last_data_date") or "")}
+        mt = meta.stat().st_mtime_ns
+        # meta 比数据旧 => 上次写入中断，meta 不可信，只认 stat。
+        if mt < st.st_mtime_ns:
+            return {**base, "meta_stale": True}
+        return {**base, "hash": str(m.get("rows_hash") or ""),
+                "last": str(m.get("last_data_date") or ""),
+                "meta_mtime": mt}
     except (OSError, ValueError):
-        try:
-            st = p.stat()
-            return {"kind": kind, "size": st.st_size, "mtime": st.st_mtime_ns}
-        except OSError:
-            return {"kind": kind, "missing": True}
+        return base
 
 
 def _logic_hash() -> str:
@@ -77,8 +80,15 @@ def load(area: str, code: str, sig: str):
         p = _path(area, code)
         with gzip.open(p, "rb") as f:
             obj = pickle.load(f)
-        if isinstance(obj, dict) and obj.get("sig") == sig:
-            return obj.get("value")
+        if not isinstance(obj, dict) or obj.get("sig") != sig:
+            return None
+        payload = obj.get("payload")
+        if payload is not None:
+            if hashlib.sha256(payload).hexdigest() != obj.get("sha256"):
+                return None
+            return pickle.loads(payload)
+        # 兼容 v341 及更早的 value 格式。
+        return obj.get("value")
     except Exception:  # noqa: BLE001
         pass
     return None
@@ -88,9 +98,11 @@ def save(area: str, code: str, sig: str, value) -> None:
     try:
         p = _path(area, code)
         p.parent.mkdir(parents=True, exist_ok=True)
+        payload = pickle.dumps(value, protocol=5)
         tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
         with gzip.open(tmp, "wb") as f:
-            pickle.dump({"sig": sig, "value": value}, f, protocol=5)
+            pickle.dump({"sig": sig, "sha256": hashlib.sha256(payload).hexdigest(),
+                         "payload": payload}, f, protocol=5)
         tmp.replace(p)
     except Exception:  # noqa: BLE001
         pass
