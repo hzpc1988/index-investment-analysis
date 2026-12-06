@@ -231,6 +231,30 @@ def _target_for(area: str, dates: list[dt.date | None], probe_dates: list[dt.dat
     return cache_max or end
 
 
+def _probe_date(info, end: dt.date) -> dt.date | None:
+    """只读探测：直接走接口，不写缓存，避免改变 cache 指纹。"""
+    try:
+        ds = data_source.DataSource(use_cache=True, allow_degraded=True)
+        route = config.route_of(info.area)
+        start = end - dt.timedelta(days=10)
+        obj = ds._call(route.fundamental_url, lambda t: {
+            "token": t,
+            "stockCodes": [info.code],
+            "startDate": start.isoformat(),
+            "endDate": end.isoformat(),
+            "metricsList": [m for m in ("cp",)
+                            if route.has_total_return or m != "r_cp"],
+        })
+        rows = obj.get("data") or []
+        if isinstance(rows, dict):
+            rows = [rows]
+        dates = [str(r.get("date") or "")[:10] for r in rows if isinstance(r, dict)]
+        dates = [dt.date.fromisoformat(x) for x in dates if len(x) == 10]
+        return max(dates) if dates else None
+    except Exception:
+        return None
+
+
 def detect_targets(items=None, end: dt.date | None = None) -> dict[str, dt.date]:
     """缓存最新日 + 每市场最多 3 只探测；探测不到新数据就停留在缓存日。
 
@@ -252,13 +276,9 @@ def detect_targets(items=None, end: dt.date | None = None) -> dict[str, dt.date]
             probes = group[:3]
         probe_dates: list[dt.date] = []
         for info in probes:
-            try:
-                start = max(_start(info), end - dt.timedelta(days=10))
-                r = ds.fetch_fundamental(info.code, start, end, area=area)
-                if r.ok and r.daily:
-                    probe_dates.append(max(p.date for p in r.daily))
-            except Exception:
-                continue
+            d = _probe_date(info, end)
+            if d:
+                probe_dates.append(d)
         out[area] = _target_for(area, dates, probe_dates, end)
         print(f"目标日期 {area}：{out[area]}（缓存 {max([d for d in dates if d], default='—')}，"
               f"探测 {max(probe_dates) if probe_dates else '—'}）", flush=True)
