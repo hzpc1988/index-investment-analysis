@@ -1,3 +1,17 @@
+## v338 · 2026-12-06
+
+- 报告级增量关键修复：
+  - screen 的 `rule_version` 从程序 `VERSION` 改为固定规则版本 `337`；
+  - 程序版本升级不再清空 557 只行缓存；
+  - 只有判定规则变化时才手工递增 `SCREEN_RULE_VERSION`；
+  - 实测 screen 行缓存命中约 9 秒。
+## v337 · 2026-12-06
+
+- 报告级增量的第一段：
+  - atlas 把目标数据日通过 `IIA_DATA_END` 传给 screen/distribution；
+  - screen 的 `_cached_end` 不再回落到 today，行缓存可命中；
+  - 实测 screen 从 197s 降到 9s（557/557 全部 cached）。
+- distribution 仍约 79s，尚未做行级数据集缓存。
 ## v336 · 2026-12-06
 
 - 复用收口：
