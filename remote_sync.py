@@ -161,6 +161,8 @@ def remote_snapshot(ref: str = "main", *, include_skipped: bool = False,
     info = _get(f"{API}/branches/{urllib.parse.quote(ref)}", token)
     sha = info["commit"]["sha"]
     tree = _get(f"{API}/git/trees/{sha}?recursive=1&per_page=1000", token)
+    if tree.get("truncated"):
+        raise RuntimeError("Gitee tree 被截断，拒绝在残缺清单上同步/删除")
     out = {}
     for t in tree.get("tree", []):
         if t.get("type") != "blob":
@@ -173,6 +175,17 @@ def remote_snapshot(ref: str = "main", *, include_skipped: bool = False,
                 continue
         out[path] = {"sha": t["sha"], "size": t.get("size", 0)}
     return sha, out
+
+
+def _deletable(path: str) -> bool:
+    """只允许删除受管源码/文档路径；临时、报告、cache、下划线目录永不自动删。"""
+    if not path or path.startswith((".", "_")):
+        return False
+    parts = path.split("/")
+    if any(p in SKIP_DIRS or p.startswith(("reports", "pytest-")) for p in parts):
+        return False
+    return (len(parts) == 1
+            or path.startswith(("docs/", "stats/", "iia/", ".github/", "githooks/")))
 
 
 def _atomic_write(dest: pathlib.Path, data: bytes) -> None:
@@ -329,18 +342,19 @@ def cmd_push(args) -> int:
             body = e.read()[:200].decode("utf-8", "replace")
             if e.code not in (400, 409) or ("already" not in body and "存在" not in body):
                 print(f"  分支创建返回 {e.code}：{body!r}（若已存在则继续）")
-    sha, remote = remote_snapshot(args.branch or args.ref, include_skipped=True, token=token)
+    sha, remote = remote_snapshot(args.branch or args.ref, include_skipped=False, token=token)
     local = local_files(BASE)
     changed = sorted(p for p, h in local.items()
                      if p in remote and remote[p]["sha"] != h)
     added = sorted(p for p in local if p not in remote)
-    deleted = sorted(p for p in remote if p not in local)
+    deleted = sorted(p for p in remote if p not in local and _deletable(p))
     if args.dry_run:
         print(f"将提交 {len(changed)} 改 / {len(added)} 增 / {len(deleted)} 删 到 {branch}")
         for p in (changed + added + deleted)[:50]:
             print("  ", p)
         return 0
     ok = 0
+    failed: list[str] = []
     for p in changed + added:
         data = (BASE / p).read_bytes()
         try:
@@ -362,6 +376,7 @@ def cmd_push(args) -> int:
         except Exception as e:  # noqa: BLE001
             code = getattr(e, "code", "?")
             print(f"  ✗ {p}：HTTP {code} {str(e)[:160]}", file=sys.stderr)
+            failed.append(p)
         time.sleep(0.4)
     for p in deleted:
         try:
@@ -379,9 +394,13 @@ def cmd_push(args) -> int:
         except Exception as e:  # noqa: BLE001
             code = getattr(e, "code", "?")
             print(f"  ✗ 删除 {p}：HTTP {code} {str(e)[:160]}", file=sys.stderr)
+            failed.append(p)
         time.sleep(0.4)
     new_sha, _ = remote_snapshot(branch, token=token)
     print(f"✓ 已提交 {ok} 个文件到 {branch}；分支 HEAD = {new_sha[:10]}")
+    if failed:
+        print(f"✗ {len(failed)} 个文件提交/删除失败，不能视为同步成功", file=sys.stderr)
+        return 1
     if not forward:
         print("  提示：直接推 main 前，建议先推一个 review-fix 分支人工核验。")
     return 0
