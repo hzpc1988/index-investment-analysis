@@ -944,6 +944,15 @@ def main(argv: list[str] | None = None) -> int:
             datasets.append((info, dates, pcts, masks, values))
             print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}")
 
+    # 港股相关必须全量进入估值分布；此处只校验，不做筛选。
+    hk_related = [it for it in items if index_universe.is_hk_related(it)]
+    hk_missing = [it for it in hk_related
+                  if not any(x.code == it.code and x.area == it.area for x, *_ in datasets)]
+    if hk_missing:
+        print(f"⚠️ 港股相关指数缺失 {len(hk_missing)} 只：" +
+              "、".join(f"{x.area}:{x.code}" for x in hk_missing[:8]), file=sys.stderr)
+    else:
+        print(f"港股相关覆盖：{len(hk_related)}/{len(hk_related)}")
     # 日期轴只取 A 股交易日；港股/美股单独开市的日期不画，避免节假日尖刺。
     counts: dict[str, dict[dt.date, list[int]]] = {}
     medians: dict[str, dict[dt.date, list[float]]] = {}
