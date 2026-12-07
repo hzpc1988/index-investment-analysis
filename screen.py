@@ -46,6 +46,7 @@ from typing import Any
 import config
 import contracts
 import data_source
+import etf_data
 import fund_enrich
 import index_universe
 from stats import criteria, percentile
@@ -581,6 +582,29 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                "full_name": str(x.get("name") or x.get("shortName") or ""),
                "exchange": str(x.get("exchange") or "").lower(), "size": None, "date": None}
         if len(code) == 6 and code.isdigit():
+            # 理杏仁基金接口：规模/管托费/成交额/净值优先。
+            try:
+                m = etf_data.fetch(code)
+                rec["size_yi"] = m.get("size_yi")
+                rec["size_date"] = m.get("size_date")
+                rec["trade_date"] = m.get("trade_date")
+                rec["volume"] = m.get("volume")
+                rec["amount"] = m.get("amount")
+                rec["close"] = m.get("close")
+                rec["nav"] = m.get("nav")
+                rec["nav_date"] = m.get("nav_date")
+                rec["premium_pct"] = m.get("premium_pct")
+                rec["manage_fee"] = m.get("manage_fee")
+                rec["custody_fee"] = m.get("custody_fee")
+                rec["sales_fee"] = m.get("sales_fee")
+                rec["fee_complete"] = bool(m.get("fee_complete"))
+                rec["tier"] = m.get("tier")
+                if rec["size_yi"] is not None:
+                    rec["size"] = rec["size_yi"]
+                    rec["date"] = rec.get("size_date") or ""
+                    rec["size_source"] = "lixinger-fund"
+            except Exception:
+                pass
             try:
                 got = _retry(lambda c=code: _fetch_fund_info(c), attempts=3, base_delay=0.6)
                 if got.get("size") is not None:
@@ -615,6 +639,15 @@ def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
     """
     known = [x for x in etfs if x.get("size") is not None]
     unknown = [x for x in etfs if x.get("size") is None and not x.get("_stale")]
+    l4 = [x for x in known if x.get("tier") == "L4"]
+    if l4:
+        best = max(l4, key=lambda x: x["size"])
+        return {"status": "pass", "reason": "", "etf": best, "etfs": etfs,
+                "note": "L4：有成交、折溢价≤5%、规模≥2亿、管托费完整"}
+    if any(x.get("tier") == "L3.5" for x in etfs):
+        return {"status": "unjudged", "reason": "liquidity_unverified",
+                "etf": max(known, key=lambda x: x["size"]) if known else None,
+                "etfs": etfs, "note": "净值未同日/折溢价未知，未达到 L4"}
     if known:
         best = max(known, key=lambda x: x["size"])
         if best["size"] > PARAMS["etf_size_min_yi"]:
@@ -963,7 +996,22 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         row.note = ej.get("note") or ""
         return row
     etf = row.etf or {}
+    tier = str(etf.get("tier") or "")
+    if tier == "L1":
+        row.status, row.fail_reason = "rejected", "etf_not_tradable"
+        row.note = "ETF 停牌/无成交（L1）"
+        return row
+    if tier == "L2":
+        row.status, row.fail_reason = "rejected", "etf_premium_over_5"
+        row.note = "ETF 折溢价绝对值超过 5%（L2）"
+        return row
+    if etf.get("fee_complete") and etf.get("fee") is None and not etf.get("manage_fee"):
+        etf["fee_complete"] = False
     fee_pct = etf.get("fee")
+    if fee_pct is None and etf.get("manage_fee") is not None and etf.get("custody_fee") is not None:
+        fee_pct = (float(etf["manage_fee"]) + float(etf["custody_fee"])) * 100.0
+        etf["fee"] = round(fee_pct, 4)
+        etf["fee_source"] = "理杏仁 fees（管+托）"
     if fee_pct is None or not etf.get("fee_complete"):
         raise FeeUnavailable(
             f"{info.area}/{info.code} {info.name} 的 ETF {etf.get('code', '')} "
