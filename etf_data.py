@@ -89,6 +89,7 @@ def fetch(code: str, *, force: bool = False) -> dict:
         latest = max(rows, key=lambda r: str(r.get("date") or "")) if rows else {}
         out["nav_date"] = str(latest.get("date") or "")[:10]
         out["nav"] = latest.get("netValue")
+        out["nav_source"] = "lixinger-net-value"
     except Exception:
         pass
     # 理杏仁净值可能滞后；以东财最新公布净值为准补同日。
@@ -124,10 +125,13 @@ def fetch(code: str, *, force: bool = False) -> dict:
     out["fee_complete"] = mf is not None and cf is not None
     out["sales_fee"] = None  # 理杏仁 fees 不提供销售服务费
     close, nav = out.get("close"), out.get("nav")
-    if (close and nav and out.get("trade_date") and out.get("trade_date") == out.get("nav_date")):
+    if close and nav and out.get("trade_date") and out.get("trade_date") == out.get("nav_date"):
         out["premium_pct"] = (close / nav - 1.0) * 100.0
+        out["premium_reason"] = "same_day"
     else:
         out["premium_pct"] = None
+        out["premium_reason"] = ("nav_missing" if not nav
+                                 else "nav_not_same_day")
     out["tier"] = tier(out)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
