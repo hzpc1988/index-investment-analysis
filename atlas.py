@@ -169,7 +169,8 @@ body{{font:13px/1.45 -apple-system,BlinkMacSystemFont,"Microsoft YaHei",sans-ser
 .hero{{display:flex;justify-content:space-between;align-items:flex-end;gap:20px;flex-wrap:wrap;
   padding:6px 2px 12px;border-bottom:1px solid var(--line)}}
 .eyebrow{{font-size:10px;letter-spacing:.18em;color:#8a7550;font-weight:800;margin-bottom:3px}}
-h1{{font-family:Georgia,"Songti SC",serif;font-size:30px;line-height:1.05;margin:0;letter-spacing:-.5px}}
+h1{{font-family:"Songti SC","Noto Serif CJK SC","SimSun",serif;font-size:30px;line-height:1.05;margin:0;letter-spacing:-.5px}}
+h1 .date{{font:inherit;color:inherit;letter-spacing:inherit;white-space:nowrap}}
 .hero .sub{{color:var(--muted);font-size:11px;margin-top:4px}}
 .stats{{display:flex;gap:7px;flex-wrap:wrap}}
 .stat{{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:6px 10px;
@@ -192,7 +193,7 @@ iframe.on{{display:block}}
 </style></head><body><div class="wrap">
 <div class="hero"><div>
   <div class="eyebrow">INDEX INVESTMENT ATLAS</div>
-  <h1>估值分布与选指报告 {report_date}</h1>
+  <h1>估值分布与选指报告 <span class="date">{report_date}</span></h1>
 </div></div>
 <div class="toolbar">
   <div class="tabs"><button class="tab on" onclick="showTab('dist',this)">估值分布</button>
