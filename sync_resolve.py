@@ -32,6 +32,16 @@ def _remote_bytes(path: str) -> bytes | None:
         return None
 
 
+def _compile_bytes(name: str, data: bytes) -> bool:
+    if not name.lower().endswith(".py"):
+        return True
+    try:
+        compile(data, name, "exec")
+        return True
+    except Exception:
+        return False
+
+
 def choose(local_ok: bool, remote_ok: bool, local_ver: str,
            remote_ver: str, prefer: str = "local") -> str:
     """可测试的裁决核心：门禁 > 版本 > 任务意图。"""
@@ -64,14 +74,15 @@ def resolve(*, apply: bool = False, prefer: str = "local") -> list[dict]:
         if remote is None:
             print(f"⚠️ 无法读取远端 {rel}，保留本地")
             continue
-        remote_path = root / "remote" / rel
-        local_backup = root / "local" / rel
-        remote_path.parent.mkdir(parents=True, exist_ok=True)
-        local_backup.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(local_path, local_backup)
-        remote_path.write_bytes(remote)
         local_ok = _compile_ok(local_path)
-        remote_ok = _compile_ok(remote_path)
+        remote_ok = _compile_bytes(rel, remote)
+        if apply:
+            remote_path = root / "remote" / rel
+            local_backup = root / "local" / rel
+            remote_path.parent.mkdir(parents=True, exist_ok=True)
+            local_backup.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(local_path, local_backup)
+            remote_path.write_bytes(remote)
         lv = (BASE / "VERSION").read_text(encoding="utf-8").strip()
         # 远端版本从 manifest 取；取不到按本地版本。
         try:
@@ -85,9 +96,10 @@ def resolve(*, apply: bool = False, prefer: str = "local") -> list[dict]:
         if apply and winner == "remote":
             local_path.write_bytes(remote)
         print(f"{'APPLY' if apply else 'DRY'} {rel}: {winner}")
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "decision.json").write_text(json.dumps(records, ensure_ascii=False, indent=2),
-                                        encoding="utf-8", newline="\n")
+    if apply:
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "decision.json").write_text(json.dumps(records, ensure_ascii=False, indent=2),
+                                            encoding="utf-8", newline="\n")
     return records
 
 
