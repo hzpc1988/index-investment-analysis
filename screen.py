@@ -898,8 +898,13 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     # 条件2 的无 ETF 分支先判：没有场内 ETF 的指数不必再取日频/算分位。
     has_etf = _tracking_has_etf(info, ds)
     if has_etf is False:
-        row.status, row.fail_reason = "rejected", "no_etf_listed"
-        row.note = "跟踪基金接口明确无场内 ETF"
+        row.status = "rejected"
+        if index_universe.is_hk_related(info):
+            row.fail_reason = "hk_etf_out_of_scope"
+            row.note = "仅境外账户 ETF 或接口未覆盖；本报告选指暂不纳入，不等于无 ETF"
+        else:
+            row.fail_reason = "no_etf_listed"
+            row.note = "跟踪基金接口未返回沪深场内 ETF"
         return row
     if has_etf is None:
         row.status, row.fail_reason = "unjudged", "跟踪基金取数失败"
