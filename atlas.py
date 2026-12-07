@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import build_id
 import hashlib
 import html
 import json
@@ -106,7 +107,7 @@ def _targets_ok(out: pathlib.Path, targets: dict | None) -> bool:
 
 
 def _write_meta(out: pathlib.Path, scr_dir: pathlib.Path, dist_dir: pathlib.Path,
-                trigger: str) -> None:
+                trigger: str, build_id: str = "") -> None:
     import json as _json
     out.mkdir(parents=True, exist_ok=True)
     counts: dict = {}
@@ -117,6 +118,7 @@ def _write_meta(out: pathlib.Path, scr_dir: pathlib.Path, dist_dir: pathlib.Path
         pass
     meta = {
         "version": (BASE / "VERSION").read_text(encoding="utf-8").strip(),
+        "build_id": build_id,
         "trigger": trigger,
         "fingerprint": _cache_fingerprint(),
         "screen": str(scr_dir),
@@ -133,7 +135,8 @@ def _write_meta(out: pathlib.Path, scr_dir: pathlib.Path, dist_dir: pathlib.Path
 
 
 def _write_combined(out: pathlib.Path, trigger: str,
-                    scr_dir: pathlib.Path, dist_dir: pathlib.Path) -> None:
+                    scr_dir: pathlib.Path, dist_dir: pathlib.Path,
+                    build_id: str = "") -> None:
     """单文件合并页：两份报告以 srcdoc 内嵌，不依赖相对路径。"""
     import html as _html
 
@@ -159,6 +162,7 @@ def _write_combined(out: pathlib.Path, trigger: str,
     dist_link = _html.escape(dist_report.resolve().as_uri(), quote=True)
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="build-id" content="{build_id}">
 <title>估值分布与选指报告 {report_date}</title>
 <style>
 :root{{--paper:#f5f1e7;--ink:#1d2b24;--muted:#6d786e;--line:#dcd3c1;--green:#24583a;--card:#fffdf8}}
@@ -263,15 +267,21 @@ def main(argv: list[str] | None = None) -> int:
             targets = snapshot.detect_targets()
         except Exception as e:  # noqa: BLE001
             print(f"⚠️ 目标日探测失败：{type(e).__name__}: {e}", flush=True)
+    _bid = build_id.compute(targets, _cache_fingerprint())
     # 数据快照未变且报告已覆盖目标日时，才复用。
     if not refresh and _cache_can_reuse(out, scr_dir, dist_dir, trigger) and _targets_ok(out, targets):
-        _write_combined(out, trigger, scr_dir, dist_dir)
+        _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid)
         print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}（数据快照未变，复用）")
         return 0
     print(f"=== 单快照预取（{date}）===", flush=True)
+    _old_bid = os.environ.get("IIA_BUILD_ID")
+    os.environ["IIA_BUILD_ID"] = _bid
     _old_end = os.environ.get("IIA_DATA_END")
+    _old_area_ends = {a: os.environ.get(f"IIA_DATA_END_{a.upper()}") for a in ("cn", "hk", "us")}
     if targets:
         os.environ["IIA_DATA_END"] = max(targets.values()).isoformat()
+        for _a, _d in targets.items():
+            os.environ[f"IIA_DATA_END_{_a.upper()}"] = _d.isoformat()
     # v299：预取阶段关闭镜像双写。主缓存已足够 screen/distribution 复用，
     # 镜像可由 cache_gc 的离线回落路径替代；否则每只指数要序列化/写两份全量。
     _prev_mirror = os.environ.get("IIA_CACHE_MIRROR")
@@ -330,12 +340,31 @@ def main(argv: list[str] | None = None) -> int:
         if rc1 not in (0, 3) or rc2 != 0:
             print(f"❌ 子任务失败：screen={rc1} distribution={rc2}", file=sys.stderr)
             return rc1 if rc1 not in (0, 3) else rc2
-    _write_combined(out, trigger, scr_dir, dist_dir)
-    _write_meta(out, scr_dir, dist_dir, trigger)
+    _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid)
+    _write_meta(out, scr_dir, dist_dir, trigger, build_id=_bid)
     if _old_end is None:
         os.environ.pop("IIA_DATA_END", None)
     else:
         os.environ["IIA_DATA_END"] = _old_end
+    for _a, _v in _old_area_ends.items():
+        if _v is None:
+            os.environ.pop(f"IIA_DATA_END_{_a.upper()}", None)
+        else:
+            os.environ[f"IIA_DATA_END_{_a.upper()}"] = _v
+    if _old_bid is None:
+        os.environ.pop("IIA_BUILD_ID", None)
+    else:
+        os.environ["IIA_BUILD_ID"] = _old_bid
+    try:
+        (out / "build_info.json").write_text(json.dumps({
+            "build_id": _bid,
+            "version": (BASE / "VERSION").read_text(encoding="utf-8").strip(),
+            "targets": {k: str(v) for k, v in (targets or {}).items()},
+            "cache_fingerprint": _cache_fingerprint(),
+            "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        }, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
+    except Exception:
+        pass
     # 事件触发：只读检查，不删除任何东西；失败不影响本次报告。
     try:
         import hygiene
