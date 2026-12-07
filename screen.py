@@ -61,7 +61,17 @@ AREA_LABEL = {"cn": "A股", "hk": "港股", "us": "美股"}
 
 #: 功能二缓存规则指纹：取 screen.py 全文件源码 hash。
 #: 任何判定/展示/缓存代码变化都会自动失效，避免忘升手工版本。
-SCREEN_SOURCE_HASH = hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()[:16]
+def _screen_source_hash() -> str:
+    h = hashlib.sha256(pathlib.Path(__file__).read_bytes())
+    for rel in ("contracts.py", "config.py", "data_source.py", "stats/percentile.py",
+                "stats/market_data.py", "stats/criteria.py", "stats/stats_hold.py"):
+        fp = BASE / rel
+        if fp.is_file():
+            h.update(rel.encode()); h.update(fp.read_bytes())
+    return h.hexdigest()[:16]
+
+
+SCREEN_SOURCE_HASH = _screen_source_hash()
 
 PARAMS: dict[str, Any] = {
     "low_zone": 0.20,
@@ -824,7 +834,7 @@ def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
     """
     if RUN_END is not None:
         return RUN_END
-    raw = os.environ.get("IIA_DATA_END") or ""
+    raw = os.environ.get(f"IIA_DATA_END_{info.area.upper()}") or os.environ.get("IIA_DATA_END") or ""
     if raw:
         try:
             return dt.date.fromisoformat(raw[:10])
@@ -1329,7 +1339,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
               "data_end_by_area": area_end,
               "counts_by_area": area_count}
     _atomic_write_text(out_dir / "results.json", json.dumps(
-        {"params": PARAMS, "params_hash": PARAMS_HASH, "counts": counts,
+        {"params": PARAMS, "params_hash": PARAMS_HASH,
+         "build_id": os.environ.get("IIA_BUILD_ID", ""), "counts": counts,
          "rows": [r.as_dict() for r in rows]}, ensure_ascii=False, indent=1))
 
     def _csv(name: str, items: list[dict[str, Any]], cols: list[str]) -> None:
@@ -1346,6 +1357,14 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
     _csv("rejected.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
                            "否决原因": r.fail_reason, "说明": r.note} for r in rejected],
          ["区域", "代码", "名称", "否决原因", "说明"])
+    try:
+        (out_dir / "build_info.json").write_text(json.dumps({
+            "build_id": os.environ.get("IIA_BUILD_ID", ""),
+            "version": (BASE / "VERSION").read_text(encoding="utf-8").strip(),
+            "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        }, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
+    except Exception:
+        pass
     _csv("unjudged.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
                            "原因": r.fail_reason} for r in unjudged],
          ["区域", "代码", "名称", "原因"])
@@ -2408,7 +2427,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.limit:
         items = items[:args.limit]
     global RUN_END
-    RUN_END = _cached_end(items[0]) if items else dt.date.today()
+    RUN_END = None if any(os.environ.get(f"IIA_DATA_END_{a.upper()}")
+                          for a in ("cn", "hk", "us")) else (
+        _cached_end(items[0]) if items else dt.date.today())
     ds = data_source.DataSource(use_cache=True, allow_degraded=True)
     if args.out:
         out_dir = pathlib.Path(args.out)
