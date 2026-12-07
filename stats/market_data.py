@@ -19,10 +19,15 @@ from stats import percentile
 
 _CACHE_ROOT = config.CACHE_DIR / "derived" / "pcts"
 _FIELDS = (("PE", "pe"), ("PB", "pb"), ("PS", "ps"))
+_DEP_HASH = hashlib.sha256()
+for _rel in ("contracts.py", "stats/percentile.py", "stats/market_data.py"):
+    _fp = config.BASE_DIR / _rel
+    if _fp.is_file():
+        _DEP_HASH.update(_rel.encode()); _DEP_HASH.update(_fp.read_bytes())
 
 
 def _signature(daily: list[Any]) -> str:
-    h = hashlib.sha256(b"valuation-order-v2-day-window\n")
+    h = hashlib.sha256(b"valuation-order-v3-day-window\n" + _DEP_HASH.hexdigest().encode())
     for p in daily:
         h.update(str(getattr(p, "date", ""))[:10].encode())
         for _, fld in _FIELDS:
