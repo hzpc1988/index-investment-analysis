@@ -53,6 +53,13 @@ TTL_DAYS = 7
 #: 三个市场的清单接口（都是 POST，只传 token 即可拿全量）
 AREA_ENDPOINTS = {"cn": "cn/index", "hk": "hk/index", "us": "us/index"}
 
+_HK_RE = re.compile("港股|香港|沪港深|沪深港|沪港通|深港通|大湾区|恒生")
+
+
+def is_hk_related(info: "IndexInfo") -> bool:
+    """港股相关：港交所指数，或沪深上市但标的明确含港股/跨市场的指数。"""
+    return getattr(info, "area", "") == "hk" or bool(_HK_RE.search(getattr(info, "name", "")))
+
 
 @dataclass
 class IndexInfo:
