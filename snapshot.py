@@ -223,7 +223,9 @@ def last_data_date(area: str, code: str) -> dt.date | None:
 
 
 def _target_for(area: str, dates: list[dt.date | None], probe_dates: list[dt.date],
-                end: dt.date) -> dt.date:
+                end: dt.date, probe_ok: bool = True) -> dt.date:
+    if not probe_ok:
+        return end
     cache_max = max([d for d in dates if d], default=None)
     new = [d for d in probe_dates if cache_max is None or d > cache_max]
     if new:
@@ -231,7 +233,7 @@ def _target_for(area: str, dates: list[dt.date | None], probe_dates: list[dt.dat
     return cache_max or end
 
 
-def _probe_date(info, end: dt.date) -> dt.date | None:
+def _probe_date(info, end: dt.date) -> tuple[dt.date | None, bool]:
     """只读探测：直接走接口，不写缓存，避免改变 cache 指纹。"""
     try:
         ds = data_source.DataSource(use_cache=True, allow_degraded=True)
@@ -250,9 +252,9 @@ def _probe_date(info, end: dt.date) -> dt.date | None:
             rows = [rows]
         dates = [str(r.get("date") or "")[:10] for r in rows if isinstance(r, dict)]
         dates = [dt.date.fromisoformat(x) for x in dates if len(x) == 10]
-        return max(dates) if dates else None
+        return (max(dates) if dates else None), True
     except Exception:
-        return None
+        return None, False
 
 
 def detect_targets(items=None, end: dt.date | None = None) -> dict[str, dt.date]:
@@ -275,11 +277,13 @@ def detect_targets(items=None, end: dt.date | None = None) -> dict[str, dt.date]
         if not probes:
             probes = group[:3]
         probe_dates: list[dt.date] = []
+        probe_ok = False
         for info in probes:
-            d = _probe_date(info, end)
+            d, ok = _probe_date(info, end)
+            probe_ok = probe_ok or ok
             if d:
                 probe_dates.append(d)
-        out[area] = _target_for(area, dates, probe_dates, end)
+        out[area] = _target_for(area, dates, probe_dates, end, probe_ok)
         print(f"目标日期 {area}：{out[area]}（缓存 {max([d for d in dates if d], default='—')}，"
               f"探测 {max(probe_dates) if probe_dates else '—'}）", flush=True)
     return out
