@@ -46,6 +46,9 @@ def _sets():
 
 def _install_tasks() -> int:
     """安装每日只读对账 + 每周检查点同步。失败显式返回，不静默。"""
+    if sys.platform != "win32":
+        print("✗ 当前平台不支持 schtasks；请用 cron/launchd 调用 --check", file=sys.stderr)
+        return 1
     base = str(remote_sync.BASE)
     py = sys.executable
     check = f'"{py}" "{base}\\sync_checkpoint.py" --check'
@@ -130,7 +133,7 @@ def main(argv=None) -> int:
     if deleted and not a.allow_delete:
         print("✗ 有远端多余文件；需显式 --allow-delete。", file=sys.stderr)
         return 3
-    rc = subprocess.run([sys.executable, "ci_check.py", "--quick"],
+    rc = subprocess.run([sys.executable, "ci_check.py"],
                         cwd=str(remote_sync.BASE)).returncode
     if rc != 0:
         print("✗ CI 未通过，拒绝同步。", file=sys.stderr)
