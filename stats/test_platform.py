@@ -1607,7 +1607,7 @@ def test_screen_no_etf_precheck_rejects_before_fundamental(monkeypatch):
     monkeypatch.setattr(screen, "_tracking_has_etf", lambda info, ds: False)
     info = IndexInfo(area="hk", code="HSAHP", name="AH溢价", market="hk")
     row = screen.screen_one(info, _DS())
-    assert row.status == "rejected" and row.fail_reason == "no_etf_listed"
+    assert row.status == "rejected" and row.fail_reason == "hk_etf_out_of_scope"
     assert called["fundamental"] == 0
 
 
@@ -2286,6 +2286,7 @@ def test_snapshot_warm_daily_counts_args_and_isolation(monkeypatch, capsys):
             return SimpleNamespace(ok=True, reason="")
 
     monkeypatch.setattr(snapshot.data_source, "DataSource", FakeDS)
+    monkeypatch.setattr(snapshot, "last_data_date", lambda area, code: None)
     monkeypatch.setattr(snapshot, "detect_targets",
                         lambda *a, **k: {"cn": dt.date.today(), "hk": dt.date.today()})
     got = snapshot.warm_daily(workers=2)
