@@ -49,12 +49,18 @@ def _source(area: str, code: str, kind: str) -> dict[str, Any]:
 
 
 def _logic_hash() -> str:
-    """distribution.py 全文件源码变化时自动失效，避免漏覆盖函数。"""
+    """distribution + 共享统计模块任一变化即失效。"""
     try:
         import inspect
         import distribution
-        src = pathlib.Path(inspect.getsourcefile(distribution)).read_bytes()
-        return hashlib.sha256(src).hexdigest()
+        base = pathlib.Path(inspect.getsourcefile(distribution)).resolve().parent
+        h = hashlib.sha256(pathlib.Path(inspect.getsourcefile(distribution)).read_bytes())
+        for rel in ("contracts.py", "config.py", "data_source.py", "stats/percentile.py",
+                    "stats/market_data.py", "stats/criteria.py", "stats/stats_hold.py"):
+            fp = base / rel
+            if fp.is_file():
+                h.update(rel.encode()); h.update(fp.read_bytes())
+        return h.hexdigest()
     except Exception:
         return DIST_RULE_VERSION
 
