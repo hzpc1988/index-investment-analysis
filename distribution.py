@@ -78,7 +78,7 @@ def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
     不再把「7 天内缓存」直接当今天——那会让新交易日最多 7 天不刷新。
     周末回退到周五；A 股节假日由 data_source 的空增量自然处理。
     """
-    raw = os.environ.get("IIA_DATA_END") or ""
+    raw = os.environ.get(f"IIA_DATA_END_{info.area.upper()}") or os.environ.get("IIA_DATA_END") or ""
     if raw:
         try:
             return dt.date.fromisoformat(raw[:10])
@@ -1002,6 +1002,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest_indices.append(item)
     manifest = {
         "feature": "功能一",
+        "build_id": os.environ.get("IIA_BUILD_ID", ""),
         "generated_at": f"{end_date}T00:00:00",
         "generated_at_note": "deterministic data-date timestamp; actual build time in build_info.json",
         "date": end_date,
@@ -1024,6 +1025,7 @@ def main(argv: list[str] | None = None) -> int:
     manifest_text = json.dumps(manifest, ensure_ascii=False, indent=1)
     manifest_path.write_text(manifest_text, encoding="utf-8", newline="\n")
     build_info = {
+        "build_id": os.environ.get("IIA_BUILD_ID", ""),
         "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
         "number_manifest_sha256": hashlib.sha256(manifest_text.encode("utf-8")).hexdigest(),
     }
