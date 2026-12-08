@@ -1,3 +1,11 @@
+## v369 · 2026-12-08
+
+- 估值分布流畅性：
+  - mousemove 不再重绘面积图和分母柱；
+  - 十字线改为 CSS overlay；
+  - 分母渐变只创建一次；
+  - mousemove 用 requestAnimationFrame 合并；
+  - canvas-box 加 contain:layout paint。
 ## v368 · 2026-12-08
 
 - 清单结构：
