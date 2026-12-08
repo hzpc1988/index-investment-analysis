@@ -622,6 +622,19 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                 rec["tracking_error"] = got.get("tracking_error") or rec.get("tracking_error")
             except Exception as e:  # noqa: BLE001
                 rec["note"] = f"规模取数失败：{type(e).__name__}"
+            if not rec.get("trade_date"):
+                try:
+                    m = etf_data.fetch(code, force=True)
+                    for k in ("trade_date", "close", "volume", "amount", "nav", "nav_date",
+                              "premium_pct", "premium_basis", "premium_reason",
+                              "premium_date", "size_yi", "size_date"):
+                        if m.get(k) is not None:
+                            rec[k] = m[k]
+                    if m.get("size_yi") is not None:
+                        rec["size"] = m["size_yi"]
+                    rec["tier"] = m.get("tier") or rec.get("tier")
+                except Exception:
+                    pass
             if rec.get("size") is not None and rec.get("size_yi") is None:
                 rec["size_yi"] = float(rec["size"])
                 rec["size_source"] = rec.get("size_source") or "eastmoney-size"
