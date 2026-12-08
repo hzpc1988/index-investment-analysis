@@ -2595,12 +2595,6 @@ def main(argv: list[str] | None = None) -> int:
                                              "c5": row.c5_metrics, "etf": row.etf},
                                             ensure_ascii=False)[:1000])
                 rows.append(row)
-    # 对外只输出“可投/不可投”：取数失败的指数不得留在未判定，
-    # 统一归不可投并保留原始原因，避免报告出现悬空结论。
-    for r in rows:
-        if r.status == "unjudged":
-            r.status = "rejected"
-            r.fail_reason = "data_unavailable：" + (r.fail_reason or "unknown")
     _refresh_etf_sizes([r for r in rows if r.status == "selected"])
     counts = write_outputs(rows, out_dir)
     print(f"\n完成：{counts['total']} 只，判定 {counts['judged']}，未判定 {counts['unjudged']}，"
