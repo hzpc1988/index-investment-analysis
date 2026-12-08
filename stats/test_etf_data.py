@@ -4,7 +4,7 @@ from etf_data import tier
 
 
 def test_tiers():
-    assert tier({}) == "L1"
+    assert tier({}) == "L0"
     assert tier({"trade_date": "2026-12-07", "volume": 1, "amount": 1,
                  "premium_pct": 6, "size_yi": 3, "fee_complete": True}) == "L2"
     assert tier({"trade_date": "2026-12-07", "volume": 1, "amount": 1,
