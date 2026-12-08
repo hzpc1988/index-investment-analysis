@@ -368,10 +368,12 @@ section.panel{margin:0 0 54px}
   font-size:11px;cursor:pointer}
 .range button:hover{color:#273b2d}
 .range button.on{background:#233328;color:#fff;box-shadow:0 2px 8px rgba(20,35,24,.18)}
+.chart-stack{position:relative}
 .canvas-box{position:relative;margin-top:2px;contain:layout paint}
 .canvas-box canvas{display:block;width:100%}
-.hover-line{position:absolute;top:14px;bottom:52px;width:1px;background:rgba(28,45,32,.45);
-  pointer-events:none;display:none;z-index:2}
+.hover-line{position:absolute;top:14px;bottom:24px;width:1px;background:rgba(28,45,32,.45);
+  pointer-events:none;display:none;z-index:5}
+.denom-live{color:#2A5472;font-variant-numeric:tabular-nums}
 .chart-main{min-height:420px}
 .chart-foot{display:flex;justify-content:space-between;gap:12px;color:#8a9184;font-size:10.5px;
   margin-top:-2px;padding:0 2px}
@@ -667,14 +669,24 @@ function drawArea(metric, years, hoverIndex){
       i=Math.max(0,Math.min(n-1,i));
       hover[metric]=i;
       showTip(metric,years,i,px);
-      const line=box.querySelector(".hover-line");
-      if(line){line.style.left=Math.max(0,Math.min(px,rect.width))+"px";line.style.display="block";}
+      const stack=box.closest(".chart-stack");
+      const line=stack?stack.querySelector(".hover-line"):null;
+      if(line){
+        const sr=stack.getBoundingClientRect();
+        line.style.left=Math.max(0,Math.min(rect.left-sr.left+px,rect.width))+"px";
+        line.style.display="block";
+      }
+      const live=document.getElementById("den-live-"+metric);
+      if(live) live.innerHTML=d.dates[i]+"：<b>"+d.denom[i]+" 只</b>";
     });
   };
   cv.onmouseleave=()=>{
     if(cv._raf){cancelAnimationFrame(cv._raf);cv._raf=null;}
     const tip=box.querySelector(".tip"); if(tip) tip.style.display="none";
-    const line=box.querySelector(".hover-line"); if(line) line.style.display="none";
+    const stack=box.closest(".chart-stack");
+    const line=stack?stack.querySelector(".hover-line"):null; if(line) line.style.display="none";
+    const live=document.getElementById("den-live-"+metric);
+    if(live) live.innerHTML="最新 <b>"+(d.denom[n-1])+"</b> / 最高 "+Math.max(...d.denom);
     hover[metric]=null;
   };
 }
@@ -717,7 +729,7 @@ function drawDenom(metric, years, hoverIndex){
 }
 function render(metric){
   const years=state[metric]||0;
-  const _line=document.querySelector("#area-"+metric)?.parentElement.querySelector(".hover-line");
+  const _line=document.querySelector("#area-"+metric)?.closest(".chart-stack")?.querySelector(".hover-line");
   if(_line)_line.style.display="none";
   drawArea(metric,years,hover[metric]); drawDenom(metric,years);
   document.querySelectorAll(`[data-range="${metric}"] button`).forEach(b=>{
@@ -778,9 +790,12 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         <button data-years="5">近 5 年</button>
       </div>
     </div>
-    <div class="canvas-box chart-main"><canvas id="area-{label}"></canvas><div class="tip"></div><div class="hover-line"></div></div>
-    <div class="denom-head"><span>当日计入指数（分母）</span><span>最新 <b>{l["计入指数数"]}</b> / 最高 {max(r["计入指数数"] for r in rows)}</span></div>
+    <div class="chart-stack">
+    <div class="canvas-box chart-main"><canvas id="area-{label}"></canvas><div class="tip"></div></div>
+    <div class="denom-head"><span>当日计入指数（分母）</span><span class="denom-live" id="den-live-{label}">最新 <b>{l["计入指数数"]}</b> / 最高 {max(r["计入指数数"] for r in rows)}</span></div>
     <div class="canvas-box chart-denom"><canvas id="den-{label}"></canvas></div>
+    <div class="hover-line"></div>
+    </div>
   </div>
 </section>''')
 
