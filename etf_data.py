@@ -16,8 +16,12 @@ import urllib.request
 import config
 
 API = "https://open.lixinger.com/api"
-CACHE = config.CACHE_DIR / "etf_metrics"
+CACHE = config.CACHE_DIR / "etf_metrics" / "v356"
 TTL_HOURS = 12
+try:
+    CACHE.mkdir(parents=True, exist_ok=True)
+except Exception:
+    pass
 
 
 def _post(path: str, payload: dict):
@@ -71,8 +75,10 @@ def fetch(code: str, *, force: bool = False) -> dict:
         out["fee_date"] = str(latest.get("date") or "")[:10]
     except Exception:
         pass
+    bars = []
+    navs = []
     try:
-        rows = _post("/cn/fund/candlestick", {"stockCode": code,
+        rows = bars = _post("/cn/fund/candlestick", {"stockCode": code,
                                               "startDate": (today - dt.timedelta(days=15)).isoformat(),
                                               "endDate": today.isoformat()}) or []
         latest = max(rows, key=lambda r: str(r.get("date") or "")) if rows else {}
@@ -83,7 +89,7 @@ def fetch(code: str, *, force: bool = False) -> dict:
     except Exception:
         pass
     try:
-        rows = _post("/cn/fund/net-value", {"stockCode": code,
+        rows = navs = _post("/cn/fund/net-value", {"stockCode": code,
                                              "startDate": (today - dt.timedelta(days=15)).isoformat(),
                                              "endDate": today.isoformat()}) or []
         latest = max(rows, key=lambda r: str(r.get("date") or "")) if rows else {}
@@ -128,10 +134,32 @@ def fetch(code: str, *, force: bool = False) -> dict:
     if close and nav and out.get("trade_date") and out.get("trade_date") == out.get("nav_date"):
         out["premium_pct"] = (close / nav - 1.0) * 100.0
         out["premium_reason"] = "same_day"
+        out["premium_basis"] = "same_day_nav"
+        out["premium_date"] = out.get("trade_date")
     else:
-        out["premium_pct"] = None
-        out["premium_reason"] = ("nav_missing" if not nav
-                                 else "nav_not_same_day")
+        # 同日净值未出：用最近一个价格/净值同日的对子，明示为参考。
+        pair = {}
+        bmap = {str(b.get("date") or "")[:10]: b for b in bars if b.get("date")}
+        nmap = {str(n.get("date") or "")[:10]: n for n in navs if n.get("date")}
+        for d in sorted(set(bmap) & set(nmap), reverse=True):
+            c, nv = bmap[d].get("close"), nmap[d].get("netValue")
+            if c and nv:
+                pair = {"date": d, "close": float(c), "nav": float(nv)}
+                break
+        if pair:
+            out["premium_pct"] = (pair["close"] / pair["nav"] - 1.0) * 100.0
+            out["premium_reason"] = "last_same_day"
+            out["premium_basis"] = "last_same_day_nav"
+            out["premium_date"] = pair["date"]
+        elif close and nav:
+            # 无同日对：用最新价格/最新净值做代理，必须标明跨日。
+            out["premium_pct"] = (float(close) / float(nav) - 1.0) * 100.0
+            out["premium_reason"] = "cross_day_proxy"
+            out["premium_basis"] = "cross_day_proxy"
+            out["premium_date"] = out.get("nav_date")
+        else:
+            out["premium_pct"] = None
+            out["premium_reason"] = "nav_missing"
     out["tier"] = tier(out)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -153,6 +181,12 @@ def tier(r: dict) -> str:
         return "L0"
     if r.get("size_yi") < 2:
         return "L3"
-    if not r.get("fee_complete") or p is None:
+    if not r.get("fee_complete"):
         return "L3.5"
+    if p is None:
+        return "L4-unverified"
+    if r.get("premium_basis") == "last_same_day_nav":
+        return "L4-ref"
+    if r.get("premium_basis") == "cross_day_proxy":
+        return "L4-proxy"
     return "L4"
