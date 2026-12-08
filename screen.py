@@ -2369,6 +2369,8 @@ def _write_html(out_dir, rows, counts):
     _date_bits = [f"{_area_labels.get(a, a)}（{_area_counts[a]}） {_ends.get(a, '—')}"
                   for a in ("cn", "hk", "us") if a in _area_counts]
     _date_text = " · ".join(_date_bits) or f"数据截止 {counts.get('data_cutoff', '')}"
+    _complete = ("完整" if counts.get("unjudged", 0) == 0
+                 else f"不完整：{counts['unjudged']} 只未判定")
 
     css += r"""
     /* v266: 指数名称不再省略，折行显示 */
@@ -2412,7 +2414,7 @@ def _write_html(out_dir, rows, counts):
         "<div class='wrap'>"
         "<div class='top'><div>"
         "<h1>选指报告</h1>"
-        f"<p class='sub'>数据日期：{_date_text}。</p>"
+        f"<p class='sub'>数据日期：{_date_text}。数据完整度：{_complete}。</p>"
         + "</div></div>"
         "<div class='kpis'>"
         f"<div class='kpi'><b>扫描指数</b><strong>{counts['total']}</strong></div>"
@@ -2598,8 +2600,9 @@ def main(argv: list[str] | None = None) -> int:
                 rows.append(row)
     for r in rows:
         if r.status == "rejected" and not (r.fail_reason or "").strip():
-            r.fail_reason = "rejected_reason_missing"
-            r.note = "否决原因缺失，需修复判定链"
+            r.status = "unjudged"
+            r.fail_reason = "reason_missing"
+            r.note = "否决理由缺失，不能作为否决"
     _refresh_etf_sizes([r for r in rows if r.status == "selected"])
     counts = write_outputs(rows, out_dir)
     print(f"\n完成：{counts['total']} 只，判定 {counts['judged']}，未判定 {counts['unjudged']}，"
