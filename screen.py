@@ -594,6 +594,9 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                 rec["nav"] = m.get("nav")
                 rec["nav_date"] = m.get("nav_date")
                 rec["premium_pct"] = m.get("premium_pct")
+                rec["premium_basis"] = m.get("premium_basis")
+                rec["premium_date"] = m.get("premium_date")
+                rec["premium_reason"] = m.get("premium_reason")
                 rec["manage_fee"] = m.get("manage_fee")
                 rec["custody_fee"] = m.get("custody_fee")
                 rec["sales_fee"] = m.get("sales_fee")
@@ -639,15 +642,18 @@ def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
     """
     known = [x for x in etfs if x.get("size") is not None]
     unknown = [x for x in etfs if x.get("size") is None and not x.get("_stale")]
-    l4 = [x for x in known if x.get("tier") == "L4"]
+    l4 = [x for x in known if x.get("tier") in ("L4", "L4-ref", "L4-proxy", "L4-unverified")]
     if l4:
         best = max(l4, key=lambda x: x["size"])
         return {"status": "pass", "reason": "", "etf": best, "etfs": etfs,
-                "note": "L4：有成交、折溢价≤5%、规模≥2亿、管托费完整"}
+                "note": f"{best.get('tier')}：有成交、折溢价参考≤5%、规模≥2亿、管托费完整"}
     if any(x.get("tier") == "L3.5" for x in etfs):
         return {"status": "unjudged", "reason": "liquidity_unverified",
                 "etf": max(known, key=lambda x: x["size"]) if known else None,
                 "etfs": etfs, "note": "净值未同日/折溢价未知，未达到 L4"}
+    if any(x.get("tier") == "L0" for x in etfs):
+        return {"status": "unjudged", "reason": "size_fetch_failed",
+                "etf": None, "etfs": etfs, "note": "ETF 规模未核实（L0）"}
     if known:
         best = max(known, key=lambda x: x["size"])
         if best["size"] > PARAMS["etf_size_min_yi"]:
