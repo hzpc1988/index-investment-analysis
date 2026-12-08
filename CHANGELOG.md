@@ -1,3 +1,15 @@
+## v360 · 2026-12-08
+
+- 指标合并修复：
+  - 东财缓存记录无 trade_date 时，强制重取 etf_data；
+  - 合并 close/volume/amount/nav/premium/tier；
+  - 防止旧缓存把 L4 覆盖成 L4-unverified。
+## v359 · 2026-12-08
+
+- 行情补全：
+  - 理杏仁 candlestick 缺失时，用腾讯日线补 close/volume；
+  - 同日官方净值可算折溢价；
+  - 8 只 L4-unverified 的行情来源不再为空。
 ## v358 · 2026-12-08
 
 - L0 收口：
