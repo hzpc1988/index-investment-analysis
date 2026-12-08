@@ -584,7 +584,8 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
         if len(code) == 6 and code.isdigit():
             # 理杏仁基金接口：规模/管托费/成交额/净值优先。
             try:
-                m = etf_data.fetch(code)
+                m = etf_data.fetch(code, mode=os.environ.get("IIA_ETF_MODE", "postclose"),
+                                   as_of=str(_cached_end(info)))
                 rec["size_yi"] = m.get("size_yi")
                 rec["size_date"] = m.get("size_date")
                 rec["trade_date"] = m.get("trade_date")
@@ -624,7 +625,9 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                 rec["note"] = f"规模取数失败：{type(e).__name__}"
             if not rec.get("trade_date"):
                 try:
-                    m = etf_data.fetch(code, force=True)
+                    m = etf_data.fetch(code, force=True,
+                                       mode=os.environ.get("IIA_ETF_MODE", "postclose"),
+                                       as_of=str(_cached_end(info)))
                     for k in ("trade_date", "close", "volume", "amount", "nav", "nav_date",
                               "premium_pct", "premium_basis", "premium_reason",
                               "premium_date", "size_yi", "size_date"):
@@ -635,7 +638,8 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                     rec["tier"] = m.get("tier") or rec.get("tier")
                 except Exception:
                     pass
-            if rec.get("size") is not None and rec.get("size_yi") is None:
+            if rec.get("size") is not None:
+                # 东财报价规模是当前实时规模（亿元），覆盖更旧的 f_as。
                 rec["size_yi"] = float(rec["size"])
                 rec["size_source"] = rec.get("size_source") or "eastmoney-size"
             try:
