@@ -685,9 +685,10 @@ def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
                 "etf": max(known, key=lambda x: x["size"]) if known else None,
                 "etfs": etfs, "note": "停牌/无成交"}
     if any(x.get("tier") in ("L0", "L3.5") for x in etfs):
-        return {"status": "reject", "reason": "etf_data_incomplete",
+        # 数据不完整是未判定，不是否决；不得混入否决清单。
+        return {"status": "unjudged", "reason": "etf_data_incomplete",
                 "etf": max(known, key=lambda x: x["size"]) if known else None,
-                "etfs": etfs, "note": "数据不完整，不能作为可投候选"}
+                "etfs": etfs, "note": "ETF 规模/净值数据不完整，待补齐"}
     if known:
         best = max(known, key=lambda x: x["size"])
         if best["size"] > PARAMS["etf_size_min_yi"]:
@@ -2595,6 +2596,10 @@ def main(argv: list[str] | None = None) -> int:
                                              "c5": row.c5_metrics, "etf": row.etf},
                                             ensure_ascii=False)[:1000])
                 rows.append(row)
+    for r in rows:
+        if r.status == "rejected" and not (r.fail_reason or "").strip():
+            r.fail_reason = "rejected_reason_missing"
+            r.note = "否决原因缺失，需修复判定链"
     _refresh_etf_sizes([r for r in rows if r.status == "selected"])
     counts = write_outputs(rows, out_dir)
     print(f"\n完成：{counts['total']} 只，判定 {counts['judged']}，未判定 {counts['unjudged']}，"
