@@ -666,18 +666,28 @@ def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
     """
     known = [x for x in etfs if x.get("size") is not None]
     unknown = [x for x in etfs if x.get("size") is None and not x.get("_stale")]
-    l4 = [x for x in known if x.get("tier") in ("L4", "L4-ref", "L4-proxy", "L4-unverified")]
+    l4 = [x for x in known if x.get("tier") == "L4"]
     if l4:
         best = max(l4, key=lambda x: x["size"])
         return {"status": "pass", "reason": "", "etf": best, "etfs": etfs,
-                "note": f"{best.get('tier')}：有成交、折溢价参考≤5%、规模≥2亿、管托费完整"}
-    if any(x.get("tier") == "L3.5" for x in etfs):
-        return {"status": "unjudged", "reason": "liquidity_unverified",
+                "note": "同日折溢价合格、规模≥2亿、管托费完整"}
+    # 不再有 L4-ref/L4-proxy/L4-unverified 放行。
+    if any(x.get("tier") == "L2" for x in etfs):
+        return {"status": "reject", "reason": "etf_premium_over_5",
                 "etf": max(known, key=lambda x: x["size"]) if known else None,
-                "etfs": etfs, "note": "净值未同日/折溢价未知，未达到 L4"}
-    if any(x.get("tier") == "L0" for x in etfs):
-        return {"status": "unjudged", "reason": "size_fetch_failed",
-                "etf": None, "etfs": etfs, "note": "ETF 规模未核实（L0）"}
+                "etfs": etfs, "note": "折溢价绝对值超过 5%"}
+    if any(x.get("tier") == "L3" for x in etfs):
+        return {"status": "reject", "reason": "size_below_2yi",
+                "etf": max(known, key=lambda x: x["size"]) if known else None,
+                "etfs": etfs, "note": "规模不足 2 亿元"}
+    if any(x.get("tier") == "L1" for x in etfs):
+        return {"status": "reject", "reason": "etf_not_tradable",
+                "etf": max(known, key=lambda x: x["size"]) if known else None,
+                "etfs": etfs, "note": "停牌/无成交"}
+    if any(x.get("tier") in ("L0", "L3.5") for x in etfs):
+        return {"status": "reject", "reason": "etf_data_incomplete",
+                "etf": max(known, key=lambda x: x["size"]) if known else None,
+                "etfs": etfs, "note": "数据不完整，不能作为可投候选"}
     if known:
         best = max(known, key=lambda x: x["size"])
         if best["size"] > PARAMS["etf_size_min_yi"]:
@@ -2585,6 +2595,12 @@ def main(argv: list[str] | None = None) -> int:
                                              "c5": row.c5_metrics, "etf": row.etf},
                                             ensure_ascii=False)[:1000])
                 rows.append(row)
+    # 对外只输出“可投/不可投”：取数失败的指数不得留在未判定，
+    # 统一归不可投并保留原始原因，避免报告出现悬空结论。
+    for r in rows:
+        if r.status == "unjudged":
+            r.status = "rejected"
+            r.fail_reason = "data_unavailable：" + (r.fail_reason or "unknown")
     _refresh_etf_sizes([r for r in rows if r.status == "selected"])
     counts = write_outputs(rows, out_dir)
     print(f"\n完成：{counts['total']} 只，判定 {counts['judged']}，未判定 {counts['unjudged']}，"
