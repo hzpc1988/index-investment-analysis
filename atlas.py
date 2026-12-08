@@ -337,9 +337,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"=== 功能二 + 功能一并行（{date}）===", flush=True)
         rc1, rc2 = _run_parallel(scr_dir, dist_dir, workers, focus, resume=not refresh)
-        if rc1 not in (0, 3) or rc2 != 0:
+        if rc1 not in (0, 3, 4) or rc2 != 0:
             print(f"❌ 子任务失败：screen={rc1} distribution={rc2}", file=sys.stderr)
-            return rc1 if rc1 not in (0, 3) else rc2
+            return rc1 if rc1 not in (0, 3, 4) else rc2
     _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid)
     _write_meta(out, scr_dir, dist_dir, trigger, build_id=_bid)
     if _old_end is None:
