@@ -142,8 +142,13 @@ def _write_combined(out: pathlib.Path, trigger: str,
 
     scr_report = _dated_report(scr_dir, "选指报告")
     dist_report = _dated_report(dist_dir, "估值分布")
-    scr_html = scr_report.read_text(encoding="utf-8") if scr_report.exists() else "<h1>选指报告缺失</h1>"
-    dist_html = dist_report.read_text(encoding="utf-8") if dist_report.exists() else "<h1>估值分布报告缺失</h1>"
+    import os as _os
+    import urllib.parse as _url
+    def _rel_src(target: pathlib.Path) -> str:
+        rel = _os.path.relpath(str(target), str(out)).replace("\\", "/")
+        return _url.quote(rel, safe="/")
+    scr_src = _rel_src(scr_report) if scr_report.exists() else ""
+    dist_src = _rel_src(dist_report) if dist_report.exists() else ""
     counts = {}
     try:
         counts = json.loads((scr_dir / "results.json").read_text(encoding="utf-8"))["counts"]
@@ -152,8 +157,6 @@ def _write_combined(out: pathlib.Path, trigger: str,
     selected = counts.get("selected", "—")
     total = counts.get("total", "—")
     cutoff = counts.get("data_cutoff", "—")
-    scr_doc = _html.escape(scr_html, quote=True)
-    dist_doc = _html.escape(dist_html, quote=True)
     tbl = _html.escape(str(total))
     sel = _html.escape(str(selected))
     cut = _html.escape(str(cutoff))
@@ -204,15 +207,22 @@ iframe.on{{display:block}}
   <button class="tab" onclick="showTab('scr',this)">选指报告</button></div>
 </div>
 <div class="frame-wrap">
-  <iframe id="scr" srcdoc="{scr_doc}"></iframe>
-  <iframe id="dist" class="on" srcdoc="{dist_doc}"></iframe>
+  <iframe id="scr" data-src="{scr_src}" loading="lazy"></iframe>
+  <iframe id="dist" class="on" data-src="{dist_src}" loading="lazy"></iframe>
 </div>
 <script>
+function loadTab(id){{
+  const f=document.getElementById(id);
+  if(f && !f.src && f.dataset.src) f.src=f.dataset.src;
+}}
 function showTab(id,btn){{
+  loadTab(id);
   document.querySelectorAll('iframe').forEach(x=>x.classList.remove('on'));
   document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));
   document.getElementById(id).classList.add('on'); btn.classList.add('on');
 }}
+requestAnimationFrame(()=>{{loadTab('dist');}});
+window.addEventListener('beforeprint',()=>{{loadTab('dist');loadTab('scr');}});
 </script></div></body></html>'''
     out.mkdir(parents=True, exist_ok=True)
     report_file = _dated_report(out, "估值分布与选指报告")
