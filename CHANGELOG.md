@@ -1,3 +1,12 @@
+## v375 · 2026-12-08
+
+- 估值分布性能：
+  - DATA 改为 application/json + JSON.parse；
+  - 首屏只画 PE，PB/PS 用 idle 补画；
+  - filtered() 加缓存；
+  - resize 150ms 防抖；
+  - CentBrowser 实测：冷 load 1579→455ms，热 1618→534ms。
+- 边界：FCP 仅约 1.2×，不能称首屏 3–6×。
 ## v374 · 2026-12-08
 
 - 默认单文件恢复：
