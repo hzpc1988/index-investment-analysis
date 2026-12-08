@@ -172,7 +172,12 @@ def fetch(code: str, *, force: bool = False) -> dict:
 
 def tier(r: dict) -> str:
     """L0-L4；缺失字段一律不冒充通过。"""
-    if not r.get("trade_date") or r.get("volume") in (None, 0) or r.get("amount") in (None, 0):
+    if not r.get("trade_date"):
+        # 没有行情数据 ≠ 停牌；规模/费率齐全时标未核实候选，不直接判 L1。
+        if r.get("size_yi") is not None and r.get("fee_complete"):
+            return "L4-unverified"
+        return "L0"
+    if r.get("volume") in (None, 0) or r.get("amount") in (None, 0):
         return "L1"
     p = r.get("premium_pct")
     if p is not None and abs(p) > 5:
