@@ -726,6 +726,33 @@ function drawDenom(metric, years, hoverIndex){
   const lx=x0+pw;
   ctx.save();ctx.setLineDash([4,4]);ctx.strokeStyle="rgba(33,54,38,.28)";ctx.lineWidth=1;
   ctx.beginPath();ctx.moveTo(lx,y0);ctx.lineTo(lx,y0+ph);ctx.stroke();ctx.restore();
+  // 分母图也联动同一竖线与动态数字
+  cv.onmousemove=(ev)=>{
+    if(cv._raf) cancelAnimationFrame(cv._raf);
+    cv._raf=requestAnimationFrame(()=>{
+      const rect=cv.getBoundingClientRect();
+      const px=ev.clientX-rect.left;
+      let i=n===1?0:Math.round((px-x0)/pw*(n-1));
+      i=Math.max(0,Math.min(n-1,i));
+      const area=document.getElementById("area-"+metric);
+      const ar=area?area.getBoundingClientRect():rect;
+      showTip(metric,years,i,ev.clientX-ar.left);
+      const stack=cv.closest(".chart-stack");
+      const line=stack?stack.querySelector(".hover-line"):null;
+      if(line){const sr=stack.getBoundingClientRect();line.style.left=(rect.left-sr.left+px)+"px";line.style.display="block";}
+      const live=document.getElementById("den-live-"+metric);
+      if(live) live.innerHTML=d.dates[i]+"：<b>"+d.denom[i]+" 只</b>";
+    });
+  };
+  cv.onmouseleave=()=>{
+    if(cv._raf){cancelAnimationFrame(cv._raf);cv._raf=null;}
+    const area=document.getElementById("area-"+metric);
+    if(area) area.parentElement.querySelector(".tip").style.display="none";
+    const stack=cv.closest(".chart-stack");
+    const line=stack?stack.querySelector(".hover-line"):null; if(line) line.style.display="none";
+    const live=document.getElementById("den-live-"+metric);
+    if(live) live.innerHTML="最新 <b>"+d.denom[n-1]+"</b> / 最高 "+Math.max(...d.denom);
+  };
 }
 function render(metric){
   const years=state[metric]||0;
