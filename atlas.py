@@ -142,13 +142,11 @@ def _write_combined(out: pathlib.Path, trigger: str,
 
     scr_report = _dated_report(scr_dir, "选指报告")
     dist_report = _dated_report(dist_dir, "估值分布")
-    import os as _os
-    import urllib.parse as _url
-    def _rel_src(target: pathlib.Path) -> str:
-        rel = _os.path.relpath(str(target), str(out)).replace("\\", "/")
-        return _url.quote(rel, safe="/")
-    scr_src = _rel_src(scr_report) if scr_report.exists() else ""
-    dist_src = _rel_src(dist_report) if dist_report.exists() else ""
+    scr_html = scr_report.read_text(encoding="utf-8") if scr_report.exists() else "<h1>选指报告缺失</h1>"
+    dist_html = dist_report.read_text(encoding="utf-8") if dist_report.exists() else "<h1>估值分布报告缺失</h1>"
+    # 单文件内嵌两份文档，但用 JSON 文本保存，激活页签才注入 iframe，避免首屏解析两份 DOM。
+    scr_json = json.dumps(scr_html, ensure_ascii=False).replace("</", "<\\/")
+    dist_json = json.dumps(dist_html, ensure_ascii=False).replace("</", "<\\/")
     counts = {}
     try:
         counts = json.loads((scr_dir / "results.json").read_text(encoding="utf-8"))["counts"]
@@ -207,13 +205,18 @@ iframe.on{{display:block}}
   <button class="tab" onclick="showTab('scr',this)">选指报告</button></div>
 </div>
 <div class="frame-wrap">
-  <iframe id="scr" data-src="{scr_src}" loading="lazy"></iframe>
-  <iframe id="dist" class="on" data-src="{dist_src}" loading="lazy"></iframe>
+  <iframe id="scr" loading="lazy"></iframe>
+  <iframe id="dist" class="on" loading="lazy"></iframe>
 </div>
+<script type="application/json" id="doc-scr">{scr_json}</script>
+<script type="application/json" id="doc-dist">{dist_json}</script>
 <script>
 function loadTab(id){{
   const f=document.getElementById(id);
-  if(f && !f.src && f.dataset.src) f.src=f.dataset.src;
+  if(f && !f.getAttribute("srcdoc")){{
+    const raw=document.getElementById("doc-"+id);
+    if(raw) f.srcdoc=JSON.parse(raw.textContent);
+  }}
 }}
 function showTab(id,btn){{
   loadTab(id);
