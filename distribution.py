@@ -478,21 +478,26 @@ details{margin-top:9px;padding-top:6px;font-size:10px;line-height:1.5}
 '''
 
 _JS = r'''
-const DATA = __DATA__;
+const DATA = JSON.parse(document.getElementById("chart-data").textContent);
 const COLORS = ["#2E7D4F","#A7CDB0","#E6C46C","#E8A79E","#C6534C"];
 const LABELS = ["低区","次低区","中区","次高区","高区"];
 const state = {};
 const hover = {};
 function parseDate(s){return new Date(s+"T00:00:00").getTime();}
+const _filteredCache = new Map();
 function filtered(metric, years){
+  const key=metric+"|"+years;
+  if(_filteredCache.has(key)) return _filteredCache.get(key);
   const d=DATA[metric];
-  if(!years) return d;
+  if(!years){_filteredCache.set(key,d);return d;}
   const end=parseDate(d.dates[d.dates.length-1]);
   const cut=end - years*365.25*86400000;
   let i=d.dates.findIndex(s=>parseDate(s)>=cut);
   if(i<0) i=0;
-  return {dates:d.dates.slice(i),denom:d.denom.slice(i),bands:d.bands.map(b=>b.slice(i)),
-          median:(d.median||[]).slice(i),median_pct:(d.median_pct||[]).slice(i)};
+  const out={dates:d.dates.slice(i),denom:d.denom.slice(i),bands:d.bands.map(b=>b.slice(i)),
+             median:(d.median||[]).slice(i),median_pct:(d.median_pct||[]).slice(i)};
+  _filteredCache.set(key,out);
+  return out;
 }
 function rgba(hex,a){
   const h=hex.replace("#","");
@@ -769,8 +774,17 @@ function initMetric(metric){
     b.addEventListener("click",()=>{state[metric]=Number(b.dataset.years);hover[metric]=null;render(metric);});
   });
 }
-window.addEventListener("resize",()=>{Object.keys(DATA).forEach(render);});
-Object.keys(DATA).forEach(m=>{initMetric(m);render(m);});
+let _resizeTimer=null;
+window.addEventListener("resize",()=>{
+  clearTimeout(_resizeTimer);
+  _resizeTimer=setTimeout(()=>{Object.keys(DATA).forEach(render);},150);
+});
+Object.keys(DATA).forEach(initMetric);
+render("PE");
+requestAnimationFrame(()=>{
+  const idle=window.requestIdleCallback||((fn)=>setTimeout(fn,40));
+  ["PB","PS"].forEach((m,i)=>idle(()=>render(m),{timeout:800}));
+});
 '''
 
 
@@ -827,7 +841,8 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
 </section>''')
 
     css = _CSS
-    js = _JS.replace("__DATA__", json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+    data_json = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    js = _JS
     _labels = {"cn": "A股", "hk": "港股", "us": "美股"}
     _eb = meta.get("data_end_by_area") or {}
     _ac = meta.get("counts_by_area") or {}
@@ -852,6 +867,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
   </div>
   {"".join(sections)}
 </div>
+<script type="application/json" id="chart-data">{data_json}</script>
 <script>{js}</script>
 </body></html>'''
     _report_file = _report_path(out_dir)
