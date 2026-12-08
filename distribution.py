@@ -368,8 +368,10 @@ section.panel{margin:0 0 54px}
   font-size:11px;cursor:pointer}
 .range button:hover{color:#273b2d}
 .range button.on{background:#233328;color:#fff;box-shadow:0 2px 8px rgba(20,35,24,.18)}
-.canvas-box{position:relative;margin-top:2px}
+.canvas-box{position:relative;margin-top:2px;contain:layout paint}
 .canvas-box canvas{display:block;width:100%}
+.hover-line{position:absolute;top:14px;bottom:52px;width:1px;background:rgba(28,45,32,.45);
+  pointer-events:none;display:none;z-index:2}
 .chart-main{min-height:420px}
 .chart-foot{display:flex;justify-content:space-between;gap:12px;color:#8a9184;font-size:10.5px;
   margin-top:-2px;padding:0 2px}
@@ -657,18 +659,23 @@ function drawArea(metric, years, hoverIndex){
   }
   // 提示
   cv.onmousemove=(ev)=>{
-    const rect=cv.getBoundingClientRect();
-    const px=ev.clientX-rect.left;
-    let i=n===1?0:Math.round((px-x0)/pw*(n-1));
-    i=Math.max(0,Math.min(n-1,i));
-    hover[metric]=i;
-    showTip(metric,years,i,px);
-    drawArea(metric,years,i);
-    drawDenom(metric,years,i);
+    if(cv._raf) cancelAnimationFrame(cv._raf);
+    cv._raf=requestAnimationFrame(()=>{
+      const rect=cv.getBoundingClientRect();
+      const px=ev.clientX-rect.left;
+      let i=n===1?0:Math.round((px-x0)/pw*(n-1));
+      i=Math.max(0,Math.min(n-1,i));
+      hover[metric]=i;
+      showTip(metric,years,i,px);
+      const line=box.querySelector(".hover-line");
+      if(line){line.style.left=Math.max(0,Math.min(px,rect.width))+"px";line.style.display="block";}
+    });
   };
   cv.onmouseleave=()=>{
+    if(cv._raf){cancelAnimationFrame(cv._raf);cv._raf=null;}
     const tip=box.querySelector(".tip"); if(tip) tip.style.display="none";
-    hover[metric]=null; drawArea(metric,years,null); drawDenom(metric,years,null);
+    const line=box.querySelector(".hover-line"); if(line) line.style.display="none";
+    hover[metric]=null;
   };
 }
 function drawDenom(metric, years, hoverIndex){
@@ -690,12 +697,12 @@ function drawDenom(metric, years, hoverIndex){
   }
   const n=d.dates.length;
   const bw=Math.max(.7,pw/n*.78);
+  const g=ctx.createLinearGradient(0,y0,0,y0+ph);
+  g.addColorStop(0,"#c8d8ca");g.addColorStop(1,"#dbe5d9");
+  ctx.fillStyle=g;
   for(let i=0;i<n;i++){
     const x=x0+(n===1?pw/2:pw*i/(n-1));
     const bh=ph*d.denom[i]/top;
-    const g=ctx.createLinearGradient(0,y0+ph-bh,0,y0+ph);
-    g.addColorStop(0,"#c8d8ca");g.addColorStop(1,"#dbe5d9");
-    ctx.fillStyle=g;
     ctx.fillRect(x-bw/2,y0+ph-bh,bw,bh);
   }
   if(hoverIndex!==undefined && hoverIndex!==null && n>1){
@@ -707,24 +714,11 @@ function drawDenom(metric, years, hoverIndex){
   const lx=x0+pw;
   ctx.save();ctx.setLineDash([4,4]);ctx.strokeStyle="rgba(33,54,38,.28)";ctx.lineWidth=1;
   ctx.beginPath();ctx.moveTo(lx,y0);ctx.lineTo(lx,y0+ph);ctx.stroke();ctx.restore();
-  cv.onmousemove=(ev)=>{
-    const rect=cv.getBoundingClientRect();
-    const px=ev.clientX-rect.left;
-    let i=n===1?0:Math.round((px-x0)/pw*(n-1));
-    i=Math.max(0,Math.min(n-1,i));
-    hover[metric]=i;
-    showTip(metric,years,i,px);
-    drawArea(metric,years,i);
-    drawDenom(metric,years,i);
-  };
-  cv.onmouseleave=()=>{
-    const tip=document.getElementById("area-"+metric).parentElement.querySelector(".tip");
-    if(tip) tip.style.display="none";
-    hover[metric]=null; drawArea(metric,years,null); drawDenom(metric,years,null);
-  };
 }
 function render(metric){
   const years=state[metric]||0;
+  const _line=document.querySelector("#area-"+metric)?.parentElement.querySelector(".hover-line");
+  if(_line)_line.style.display="none";
   drawArea(metric,years,hover[metric]); drawDenom(metric,years);
   document.querySelectorAll(`[data-range="${metric}"] button`).forEach(b=>{
     b.classList.toggle("on", Number(b.dataset.years)===years);
@@ -784,7 +778,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         <button data-years="5">近 5 年</button>
       </div>
     </div>
-    <div class="canvas-box chart-main"><canvas id="area-{label}"></canvas><div class="tip"></div></div>
+    <div class="canvas-box chart-main"><canvas id="area-{label}"></canvas><div class="tip"></div><div class="hover-line"></div></div>
     <div class="denom-head"><span>当日计入指数（分母）</span><span>最新 <b>{l["计入指数数"]}</b> / 最高 {max(r["计入指数数"] for r in rows)}</span></div>
     <div class="canvas-box chart-denom"><canvas id="den-{label}"></canvas></div>
   </div>
