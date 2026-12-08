@@ -45,17 +45,73 @@ def _latest(rows, key: str):
     return max(vals, key=lambda r: str(r.get("date") or "")) if vals else None
 
 
-def fetch(code: str, *, force: bool = False) -> dict:
-    p = CACHE / f"{code}.json"
+def _path(code: str, mode: str, as_of: str | None = None) -> pathlib.Path:
+    return CACHE / f"{code}_{mode}_{as_of or 'auto'}.json"
+
+
+def _tencent_live(code: str) -> dict:
+    """腾讯快照：price/iopv/shares/asof。免费、批量、仅快照。"""
+    prefix = "sh" if code[:1] in ("5", "6") else "sz"
+    try:
+        u = f"https://qt.gtimg.cn/q={prefix}{code}"
+        raw = urllib.request.urlopen(urllib.request.Request(
+            u, headers={"User-Agent": "Mozilla/5.0"}), timeout=10).read()
+        txt = raw.decode("gbk", "replace")
+        a = txt.split("~")
+        if len(a) < 79:
+            return {}
+        out = {"live_price": float(a[3]) if a[3] else None,
+               "live_iopv": float(a[78]) if a[78] else None,
+               "live_asof": str(a[30] or ""),
+               "shares": float(a[72]) if a[72] else None,
+               "quote_source": "tencent-snapshot"}
+        if out["live_price"] and out["live_iopv"]:
+            out["live_premium_pct"] = (out["live_price"] / out["live_iopv"] - 1) * 100
+        if out["shares"] and out["live_price"]:
+            out["live_size_yi"] = out["shares"] * out["live_price"] / 1e8
+        return out
+    except Exception:
+        return {}
+
+
+def _tencent_daily(code: str, as_of: str | None = None) -> dict:
+    prefix = "sh" if code[:1] in ("5", "6") else "sz"
+    today = dt.date.today()
+    u = (f"https://web.ifzq.gtimg.cn/appstock/app/kline/kline?"
+         f"param={prefix}{code},day,{(today - dt.timedelta(days=20)).isoformat()},"
+         f"{today.isoformat()},30")
+    for _ in range(2):
+        try:
+            obj = json.loads(urllib.request.urlopen(u, timeout=15).read())
+            days = ((obj.get("data") or {}).get(prefix + code) or {}).get("day") or []
+            if days:
+                usable = [r for r in days if not as_of or str(r[0])[:10] <= str(as_of)[:10]]
+                if not usable:
+                    return {}
+                r = usable[-1]
+                return {"trade_date": str(r[0])[:10],
+                        "close": float(r[2]) if r[2] else None,
+                        "volume": float(r[5]) if r[5] else None,
+                        "trade_source": "tencent-day"}
+        except Exception:
+            pass
+    return {}
+
+
+def fetch(code: str, *, force: bool = False, mode: str = "auto",
+          as_of: str | None = None) -> dict:
+    p = _path(code, mode, as_of)
     try:
         if not force:
             raw = json.loads(p.read_text(encoding="utf-8"))
             saved = dt.datetime.fromisoformat(raw.get("saved", ""))
-            if dt.datetime.now() - saved < dt.timedelta(hours=TTL_HOURS):
+            ttl = dt.timedelta(seconds=60) if mode == "intraday" else dt.timedelta(hours=TTL_HOURS)
+            if dt.datetime.now() - saved < ttl:
                 return raw.get("data") or {}
     except Exception:
         pass
-    out: dict = {"code": code}
+    out: dict = {"code": code, "mode": mode, "as_of": as_of}
+    out.update(_tencent_live(code))
     today = dt.date.today()
     start = today - dt.timedelta(days=370)
     try:
@@ -88,6 +144,8 @@ def fetch(code: str, *, force: bool = False) -> dict:
         out["amount"] = latest.get("amount")
     except Exception:
         pass
+    if not out.get("close") or not out.get("volume"):
+        out.update(_tencent_daily(code, as_of))
     try:
         rows = navs = _post("/cn/fund/net-value", {"stockCode": code,
                                              "startDate": (today - dt.timedelta(days=15)).isoformat(),
@@ -160,6 +218,21 @@ def fetch(code: str, *, force: bool = False) -> dict:
         else:
             out["premium_pct"] = None
             out["premium_reason"] = "nav_missing"
+    live = {k: out.get(k) for k in ("live_price", "live_iopv", "live_asof",
+                                     "live_premium_pct", "live_size_yi", "shares")}
+    same_live = bool(live.get("live_asof") and as_of
+                     and live["live_asof"][:8] == str(as_of).replace("-", ""))
+    if mode == "intraday" or same_live:
+        if live.get("live_premium_pct") is not None:
+            out["premium_pct"] = live["live_premium_pct"]
+            out["premium_basis"] = "iopv_live"
+            out["premium_date"] = (live.get("live_asof") or "")[:8]
+        if live.get("live_size_yi") is not None:
+            out["size_yi"] = live["live_size_yi"]
+            out["size"] = live["live_size_yi"] * 1e8
+            out["size_source"] = "tencent-shares*price"
+            out["size_asof"] = live.get("live_asof")
+            out["size_date"] = (live.get("live_asof") or "")[:8]
     out["tier"] = tier(out)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -177,7 +250,7 @@ def tier(r: dict) -> str:
         if r.get("size_yi") is not None and r.get("fee_complete"):
             return "L4-unverified"
         return "L0"
-    if r.get("volume") in (None, 0) or r.get("amount") in (None, 0):
+    if r.get("volume") in (None, 0):
         return "L1"
     p = r.get("premium_pct")
     if p is not None and abs(p) > 5:
