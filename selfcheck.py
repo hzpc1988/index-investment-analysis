@@ -209,7 +209,7 @@ ARCH_REQUIRED = {
     "data_source.py": "③ 数据层：令牌桶(36/2s) + 10年分片 + 429退避 + 401降级",
     "index_universe.py": "③′ 指数清单：名称/简称/代码 → (area, code)",
     "precompute.py": "④ 预计算层：全量落 Parquet + 断点续传",
-    "stats/percentile.py": "⑤ 统计层：扩张窗口分位（v313 估值序 B）",
+    "stats/percentile.py": "⑤ 统计层：扩张窗口分位（v313 PC估值排序）",
     "stats/tradingcal.py": "⑤ 统计层：分市场交易日历 + 自然月对齐",
     "stats/stats_hold.py": "⑤ 统计层：持有期统计（含有效样本 N、block bootstrap）",
     "stats/attribution.py": "⑤ 统计层：归因（P 用 cp）+ 除数项单列 + 残差自检",
