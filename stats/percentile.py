@@ -1,3 +1,4 @@
+# PC估值排序（正式名：带符号估值升序，非负优先）
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """⑤ 统计层 · 扩张窗口估值分位
@@ -361,3 +362,7 @@ def stdev(values: Sequence[float]) -> Optional[float]:
         return None
     m = sum(xs) / n
     return math.sqrt(sum((v - m) ** 2 for v in xs) / (n - 1))
+
+
+# PC估值排序的正式代码别名（不改变现有函数行为）。
+pc_valuation_order = valuation_key
