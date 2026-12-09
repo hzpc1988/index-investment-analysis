@@ -1622,7 +1622,7 @@ def render_matrix(d: ReportData) -> str:
                 f'</details>')
         if not any_row:
             blocks.append(f'<h3>3.{_mi} {m}-TTM 五分区 × 12 期</h3>' + _missing(
-                f"{m} 估值序列缺失或分位样本不足", "该指标矩阵不可用"))
+                f"{m} PC估值序列缺失或分位样本不足", "该指标矩阵不可用"))
             continue
         blocks.append(
             f'<h3>3.{_mi} {m}-TTM 五分区 × 12 期</h3>'
@@ -2073,8 +2073,8 @@ def render_fin_distribution(d: ReportData) -> str:
 def build_html(d: ReportData) -> str:
     """v93：页头 + 必读声明 + 五章（章内小节 1.1 / 2.1 / …）。"""
     body: list[str] = [render_header(d), render_declarations(d)]
-    body.append('<div class="banner"><strong>估值序</strong><span class="sub">'
-                'PE/PB/PS 非负值在前、负值在后，同号内数值升序；'
+    body.append('<div class="banner"><strong>PC估值排序</strong><span class="sub">'
+                'PC估值排序：PE/PB/PS 非负值在前、负值在后，同号内数值升序；'
                 '负值按更高估值处理，不删除。财务分位仍按自然升序。</span></div>')
     body.append('<nav class="toc"><b>章节</b>'
                 '<a href="#sec-scheme" onclick="goSec(&#39;sec-scheme&#39;)">一 编制方案及跟踪基金</a>'
