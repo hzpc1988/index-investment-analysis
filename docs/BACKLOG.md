@@ -2,7 +2,7 @@
 
 > 本文件只记录**尚未完成**的事项，避免再次散落在对话里。完成一项就删一项。
 
-## 本轮已完成（v376）
+## 本轮已完成（v377）
 
 - 报告渲染阶段禁止联网：不再重查 ETF 规模、成分股只读本地缓存。
 - A 先算后写：`results.json` / `selected.csv` / `report.md` 均带 A。
@@ -117,6 +117,7 @@
 - v374：恢复单文件交付；两份文档内嵌 JSON，激活页签才注入 iframe。
 - v375：数据 JSON.parse、PB/PS idle 绘制、filtered 缓存、resize 防抖。
 - v376：统一 PC 估值排序命名；删除 12/5–12/7 旧报告；文档/报告/代码对齐。
+- v377：README/AGENTS/AUTO/TOKEN/WORKBUDDY 由 docs_current.py 自动生成；CI 校验。
   L4 硬门槛待同日净值/IOPV 可用后启用。
   选指对仅境外 ETF 标“暂不纳入”，不再写无 ETF。
   缓存依赖共享统计源码；目标日按市场传递。
