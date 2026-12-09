@@ -27,9 +27,9 @@ python atlas.py 选指
 ## 产物
 
 ```text
-reports_screen/<日期>/选指报告_<日期>.html
-reports_distribution/<日期>/估值分布_<日期>.html
-reports_atlas/<日期>/估值分布与选指报告_<日期>.html
+{screen_dir}/<日期>/选指报告_<日期>.html
+{dist_dir}/<日期>/估值分布_<日期>.html
+{atlas_dir}/<日期>/估值分布与选指报告_<日期>.html
 ```
 
 合并报告默认是**单文件**，不依赖旁边的子报告。
@@ -37,8 +37,8 @@ reports_atlas/<日期>/估值分布与选指报告_<日期>.html
 ## 当前口径
 
 ```text
-可投候选 / 否决 / 未判定
-PC估值排序：非负值在前，负值在后，同号内升序；
+{states}
+{order_name}：非负值在前，负值在后，同号内升序；
 负值按更高估值处理。
 ```
 
@@ -71,9 +71,9 @@ python atlas.py 选指
 一次生成：
 
 ```text
-reports_screen/<日期>/选指报告_<日期>.html
-reports_distribution/<日期>/估值分布_<日期>.html
-reports_atlas/<日期>/估值分布与选指报告_<日期>.html
+{screen_dir}/<日期>/选指报告_<日期>.html
+{dist_dir}/<日期>/估值分布_<日期>.html
+{atlas_dir}/<日期>/估值分布与选指报告_<日期>.html
 ```
 
 ## 报告口径
@@ -218,8 +218,31 @@ def _version() -> int:
     return int((BASE / "VERSION").read_text(encoding="utf-8").strip())
 
 
+def facts() -> dict[str, str]:
+    """从代码读取公开事实；代码锚点缺失就让发布/CI 失败。"""
+    atlas = (BASE / "atlas.py").read_text(encoding="utf-8")
+    screen = (BASE / "screen.py").read_text(encoding="utf-8")
+    percentile = (BASE / "stats" / "percentile.py").read_text(encoding="utf-8")
+    for token in ("reports_screen", "reports_distribution", "reports_atlas"):
+        if token not in atlas:
+            raise SystemExit(f"atlas.py 缺少报告目录锚点：{token}")
+    for status in ('"selected"', '"rejected"', '"unjudged"'):
+        if status not in screen:
+            raise SystemExit(f"screen.py 缺少状态锚点：{status}")
+    if "PC估值排序" not in percentile:
+        raise SystemExit("stats/percentile.py 缺少 PC估值排序 锚点")
+    return {
+        "screen_dir": "reports_screen",
+        "dist_dir": "reports_distribution",
+        "atlas_dir": "reports_atlas",
+        "order_name": "PC估值排序",
+        "states": "{states}",
+    }
+
+
 def render(name: str, version: int) -> str:
-    body = TEMPLATES[name].format(version=version, stamp=STAMP.format(version=version))
+    body = TEMPLATES[name].format(
+        version=version, stamp=STAMP.format(version=version), **facts())
     return body.rstrip() + "\n"
 
 
