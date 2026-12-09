@@ -192,6 +192,12 @@ def sync_version(new: int) -> None:
         snap[skill] = skill.read_bytes()
     try:
         _sync_version_unsafe(new)
+        # 生成类文档随版本自动重写，README/AGENTS/AUTO/TOKEN 不再手动漂移。
+        try:
+            import docs_current
+            docs_current.write_all()
+        except Exception as e:  # noqa: BLE001
+            print(f"⚠️ docs_current 生成失败：{type(e).__name__}: {e}")
         try:
             import version_consistency
             version_consistency.write_lock()
