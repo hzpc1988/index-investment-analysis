@@ -88,6 +88,15 @@ def step_version() -> bool:
     return ok
 
 
+def step_docs_current() -> bool:
+    rc, out = _run([sys.executable, "docs_current.py", "--check"], timeout=60)
+    ok = rc == 0
+    print(("  ✓" if ok else "  ✗") + " 生成文档版本/路径")
+    if not ok:
+        print(out[-1000:])
+    return ok
+
+
 def step_version_lock() -> bool:
     rc, out = _run([sys.executable, "version_consistency.py", "--check"], timeout=120)
     ok = rc == 0
@@ -125,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
         print(__doc__)
         return 0
     print(f"ci_check（{'quick' if quick else 'full'}）")
-    results = [step_compile(), step_version()]
+    results = [step_compile(), step_version(), step_docs_current()]
     if not quick:
         results += [step_version_lock(), step_tests(), step_secrets()]
     failed = not all(results)
