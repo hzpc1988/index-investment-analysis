@@ -1937,7 +1937,7 @@ def _write_html(out_dir, rows, counts):
     table.selected thead th:first-child{text-align:left}
     table.selected td{border-bottom:1px solid #ece6d8;padding:8px 8px;vertical-align:top;background:var(--panel)}
     table.selected tbody tr:nth-child(even) td{background:#fbf8f0}
-    table.selected tbody tr:hover td{background:#f2f7ee}
+    table.selected tbody tr:hover td:not(.idxcell){background:#f2f7ee}
     table.selected td:first-child,table.selected th:first-child{position:sticky;left:0;z-index:3;
       background:#fcfaf5;box-shadow:1px 0 0 #e8e0d0}
     table.selected thead th:first-child{background:#efe9dc;z-index:5}
@@ -2405,7 +2405,8 @@ def _write_html(out_dir, rows, counts):
     :root{--muted:#5f6c61}
     ::selection{background:#dcebdc;color:#17291e}
     a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid #2f6b47;outline-offset:2px}
-    table.selected tbody tr:hover{background:#f4f8f1}
+    table.selected tbody tr:hover td:not(.idxcell){background:#f2f7ee!important}
+    table.selected tbody tr.sel-row.row-hover td:not(.idxcell){background:#eaf3e6!important}
     @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
     """
 
@@ -2456,7 +2457,12 @@ def _write_html(out_dir, rows, counts):
         "document.querySelectorAll('.sel-filter').forEach(b=>b.addEventListener('click',()=>{"
         "document.querySelectorAll('.sel-filter').forEach(x=>x.classList.remove('active'));b.classList.add('active');apply(b.dataset.kind);}));"
         "document.querySelectorAll('.watch-remove').forEach(b=>b.addEventListener('click',()=>{watch.delete(b.dataset.code);save();"
-        "b.closest('tr').style.display='none';paint();}));paint();})();</script></div></body></html>"
+        "b.closest('tr').style.display='none';paint();}));paint();})();"
+        "<script>(function(){"
+        "document.querySelectorAll('tr.sel-row').forEach(tr=>{"
+        "tr.addEventListener('mouseenter',()=>{const c=tr.dataset.code;document.querySelectorAll('tr.sel-row').forEach(x=>{if(x.dataset.code===c)x.classList.add('row-hover')})});"
+        "tr.addEventListener('mouseleave',()=>{const c=tr.dataset.code;document.querySelectorAll('tr.sel-row').forEach(x=>{if(x.dataset.code===c)x.classList.remove('row-hover')})});"
+        "});})();</script></div></body></html>"
     )
     _report_file = _report_path(out_dir)
     _atomic_write_text(_report_file, h)
