@@ -1624,15 +1624,8 @@ def _write_html(out_dir, rows, counts):
             + "</tbody></table></div></div>"
         )
 
+    # 持仓/关注计数条属于赘述，报告不再展示；实际持仓表保留。
     hold_strip = ""
-    if held_items or watch_items:
-        parts = [f"<b>我的持仓 {len(held_items)}</b>",
-                 f"<span id='hold-watch-count'>我的关注 {len(watch_items)}</span>",
-                 f"<span>持仓仍在入选 {sum(1 for c, _ in held_items if c in curr_codes)}</span>"]
-        if prev_date:
-            parts.append(f"<span>清单新进 {len(new_codes)}</span>")
-            parts.append(f"<span>清单掉出 {len(drop_codes)}</span>")
-        hold_strip = "<div class='hold-strip'>" + "".join(parts) + "</div>"
 
     def _status_and_change(code: str) -> tuple[str, str, float | None]:
         r = next((x for x in rows if x.code == code), None)
