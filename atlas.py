@@ -193,6 +193,11 @@ h1 .date{{font:inherit;color:inherit;letter-spacing:inherit;white-space:nowrap}}
   overflow:hidden;box-shadow:0 10px 28px rgba(55,45,20,.06)}}
 iframe{{display:none;width:100%;height:calc(100vh - 220px);min-height:720px;border:0;background:#fff}}
 iframe.on{{display:block}}
+/* v380: 颜色/焦点/动效，仅视觉，不改布局 */
+:root{{--muted:#5f6a61}}
+::selection{{background:#e3eadb;color:#17291e}}
+button:focus-visible,a:focus-visible{{outline:2px solid #24583a;outline-offset:2px}}
+@media(prefers-reduced-motion:reduce){{*,*::before,*::after{{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}}}
 .note{{font-size:10px;color:var(--muted);margin:7px 2px 0}}
 @media(max-width:800px){{h1{{font-size:24px}}iframe{{height:calc(100vh - 250px);min-height:560px}}}}
 </style></head><body><div class="wrap">
