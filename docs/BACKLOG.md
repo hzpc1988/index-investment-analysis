@@ -2,7 +2,7 @@
 
 > 本文件只记录**尚未完成**的事项，避免再次散落在对话里。完成一项就删一项。
 
-## 本轮已完成（v379）
+## 本轮已完成（v380）
 
 - 报告渲染阶段禁止联网：不再重查 ETF 规模、成分股只读本地缓存。
 - A 先算后写：`results.json` / `selected.csv` / `report.md` 均带 A。
@@ -120,6 +120,7 @@
 - v377：README/AGENTS/AUTO/TOKEN/WORKBUDDY 由 docs_current.py 自动生成；CI 校验。
 - v378：删除 INDEX INVESTMENT ATLAS、VALUATION DISTRIBUTION 眉题和持仓计数条。
 - v379：删除估值分布 INDEX VALUATION ATLAS 眉题。
+- v380：CSS-only 对比度/焦点/悬停/减动效打磨；不改文字、间距、列宽、顺序。
   L4 硬门槛待同日净值/IOPV 可用后启用。
   选指对仅境外 ETF 标“暂不纳入”，不再写无 ETF。
   缓存依赖共享统计源码；目标日按市场传递。
