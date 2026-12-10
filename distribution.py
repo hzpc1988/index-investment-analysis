@@ -816,7 +816,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         sections.append(f'''
 <section class="panel" id="{label.lower()}">
   <div class="panel-head">
-    <div><div class="eyebrow">VALUATION DISTRIBUTION · {label}-TTM</div>
+    <div>
       <h2>{label}-TTM 五分区占比</h2>
     </div>
   </div>
