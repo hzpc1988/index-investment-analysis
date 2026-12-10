@@ -2400,6 +2400,15 @@ def _write_html(out_dir, rows, counts):
     table.selected td.c6cell{word-break:break-word!important;overflow-wrap:anywhere!important}
     """
 
+    css += r"""
+    /* v380: 可读性/聚焦/悬停，仅颜色与状态，不改文字、间距、列宽、顺序 */
+    :root{--muted:#5f6c61}
+    ::selection{background:#dcebdc;color:#17291e}
+    a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid #2f6b47;outline-offset:2px}
+    table.selected tbody tr:hover{background:#f4f8f1}
+    @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+    """
+
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
