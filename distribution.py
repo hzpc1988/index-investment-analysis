@@ -636,8 +636,6 @@ function drawArea(metric, years, hoverIndex){
       const x=xs(i),y=ry(v);
       if(!started){ctx.moveTo(x,y);started=true;}else ctx.lineTo(x,y);
     }
-    // 中位线纸色底衬：只增强对比，不改位置/数据
-    ctx.strokeStyle="rgba(255,253,248,.92)";ctx.lineWidth=3.8;ctx.lineJoin="round";ctx.stroke();
     ctx.strokeStyle="#2A5472";ctx.lineWidth=2;ctx.lineJoin="round";ctx.stroke();
     // 最新中位点
     const last=n-1, lv=med[last];
