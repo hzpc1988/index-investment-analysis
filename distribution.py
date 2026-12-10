@@ -854,7 +854,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
 <title>估值分布 {_report_date}</title><style>{css}</style></head><body>
 <div class="wrap">
   <div class="hero">
-    <div class="hero-main"><div class="eyebrow">INDEX VALUATION ATLAS</div>
+    <div class="hero-main">
       <h1>估值分布</h1>
       <p>数据日期：{_hero_date or ("数据截止 " + str(meta.get("end","—")))}。</p>
     </div>
