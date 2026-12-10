@@ -477,6 +477,15 @@ details{margin-top:9px;padding-top:6px;font-size:10px;line-height:1.5}
 
 '''
 
+_POLISH = r"""
+/* v380: 对比度/聚焦/悬停，仅颜色，不改布局 */
+:root{--muted:#5f6e64}
+::selection{background:#dfe9d8;color:#17291e}
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid #2f5d8a;outline-offset:2px}
+table tbody tr:hover{background:#f6f9f2}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+"""
+
 _JS = r'''
 const DATA = JSON.parse(document.getElementById("chart-data").textContent);
 const COLORS = ["#2E7D4F","#A7CDB0","#E6C46C","#E8A79E","#C6534C"];
@@ -610,12 +619,12 @@ function drawArea(metric, years, hoverIndex){
     for(let i=0;i<=4;i++){
       const v=rmin+(rmax-rmin)*i/4, y=ry(v);
       ctx.beginPath();ctx.moveTo(x0+pw,y);ctx.lineTo(x0+pw+4,y);ctx.stroke();
-      ctx.fillStyle="#536b82";ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
+      ctx.fillStyle="#3f5d73";ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
       ctx.textAlign="left";ctx.textBaseline="middle";
       ctx.fillText(v.toFixed(1),x0+pw+7,y);
     }
     ctx.setLineDash([]);
-    ctx.fillStyle="#2f5d8a";ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
+    ctx.fillStyle="#264f74";ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
     ctx.textAlign="right";ctx.textBaseline="bottom";
     ctx.fillText("中位"+metric+"（右轴）",x0+pw,y0-3);
     ctx.restore();
@@ -840,7 +849,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
   </div>
 </section>''')
 
-    css = _CSS
+    css = _CSS + _POLISH
     data_json = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     js = _JS
     _labels = {"cn": "A股", "hk": "港股", "us": "美股"}
