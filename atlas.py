@@ -197,7 +197,6 @@ iframe.on{{display:block}}
 @media(max-width:800px){{h1{{font-size:24px}}iframe{{height:calc(100vh - 250px);min-height:560px}}}}
 </style></head><body><div class="wrap">
 <div class="hero"><div>
-  <div class="eyebrow">INDEX INVESTMENT ATLAS</div>
   <h1>估值分布与选指报告 <span class="date">{report_date}</span></h1>
 </div></div>
 <div class="toolbar">
