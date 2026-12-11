@@ -63,7 +63,8 @@ AREA_LABEL = {"cn": "A股", "hk": "港股", "us": "美股"}
 #: 功能二缓存规则指纹：取 screen.py 全文件源码 hash。
 #: 任何判定/展示/缓存代码变化都会自动失效，避免忘升手工版本。
 def _screen_source_hash() -> str:
-    h = hashlib.sha256(pathlib.Path(__file__).read_bytes())
+    from logic_hash import logic_hash_file
+    h = hashlib.sha256(logic_hash_file(pathlib.Path(__file__)).encode("utf-8"))
     for rel in ("contracts.py", "config.py", "data_source.py", "stats/percentile.py",
                 "stats/market_data.py", "stats/criteria.py", "stats/stats_hold.py"):
         fp = BASE / rel
