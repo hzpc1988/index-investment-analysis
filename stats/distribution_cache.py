@@ -54,7 +54,9 @@ def _logic_hash() -> str:
         import inspect
         import distribution
         base = pathlib.Path(inspect.getsourcefile(distribution)).resolve().parent
-        h = hashlib.sha256(pathlib.Path(inspect.getsourcefile(distribution)).read_bytes())
+        from logic_hash import logic_hash_file
+        h = hashlib.sha256(
+            logic_hash_file(pathlib.Path(inspect.getsourcefile(distribution))).encode("utf-8"))
         for rel in ("contracts.py", "config.py", "data_source.py", "stats/percentile.py",
                     "stats/market_data.py", "stats/criteria.py", "stats/stats_hold.py"):
             fp = base / rel
