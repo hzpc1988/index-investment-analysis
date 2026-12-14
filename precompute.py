@@ -697,5 +697,11 @@ def main(argv: list[str] | None = None) -> int:
     return args.func(args)
 
 
+def _cli() -> int:
+    """命令行入口壳（v385）：开始前与结束（成功或异常）后各清理一次；不影响主流程返回值/stdout。"""
+    import iia_cleanup
+    return iia_cleanup.run_guarded_cli("precompute", main)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli())
