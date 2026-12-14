@@ -2385,10 +2385,18 @@ def test_v384_auto_cleanup_failure_is_never_reported_as_success(tmp, monkeypatch
     assert skipped["skipped"] is True and skipped["reason"] == "IIA_NO_AUTO_CLEANUP"
 
 
-def test_v384_atlas_analyze_cli_hooks_run_on_success_failure_and_exception(monkeypatch, capsys):
+def test_v385_all_entry_guards_run_pre_post_and_never_change_primary_result(monkeypatch, capsys):
+    """v385：全入口 pre/post 都清理；自动清理失败只写 stderr+审计，绝不改返回码/异常传播。"""
+    import importlib
+    import sys
     import atlas
     import analyze
+    import run
+    import screen
+    import distribution
+    import precompute
     import iia_cleanup
+    iia_main = importlib.import_module("iia.__main__")
     calls = []
 
     def fake_auto(trigger):
@@ -2397,18 +2405,32 @@ def test_v384_atlas_analyze_cli_hooks_run_on_success_failure_and_exception(monke
                 "summary": ["清理完成"], "output": ""}
 
     monkeypatch.setattr(iia_cleanup, "auto_cleanup", fake_auto)
-    monkeypatch.setattr(atlas, "main", lambda: 0)
-    monkeypatch.setattr(analyze, "main", lambda: 0)
-    assert atlas._cli() == 0 and calls[-1] == "atlas"
-    assert analyze._cli() == 0 and calls[-1] == "analyze"
-    # 主流程成功但清理失败 → 整体非零，不把部分失败说成成功
+    for mod, name in ((atlas, "atlas"), (analyze, "analyze"), (run, "run"),
+                      (screen, "screen"), (distribution, "distribution"),
+                      (precompute, "precompute")):
+        monkeypatch.setattr(mod, "main", lambda: 0)
+        assert mod._cli() == 0, name
+        assert calls[-2:] == [name + ":pre", name + ":post"], name
+    monkeypatch.setattr(iia_main, "main", lambda: 0)
+    monkeypatch.setattr(sys, "argv", ["iia", "analyze", "沪深300"])
+    assert iia_main._cli() == 0
+    assert calls[-2:] == ["iia:analyze:pre", "iia:analyze:post"]
+
+    # 自动清理失败：主流程返回码保持原值，只向 stderr 告警；stdout 不掺清理噪音
     monkeypatch.setattr(iia_cleanup, "auto_cleanup",
                         lambda trigger: {"ok": False, "skipped": False, "rc": 1, "trigger": trigger,
                                          "summary": ["✗ cache_gc 警告：[!] 回收失败"], "output": ""})
-    assert atlas._cli() == 1 and analyze._cli() == 1
-    # 主流程异常也要执行收尾清理，然后原异常继续抛出
+    assert atlas._cli() == 0 and run._cli() == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "主流程结果不受影响" in captured.err and "回收失败" in captured.err
+    # 主流程原本的非零业务码原样保留
     calls.clear()
     monkeypatch.setattr(iia_cleanup, "auto_cleanup", fake_auto)
+    monkeypatch.setattr(atlas, "main", lambda: 4)
+    assert atlas._cli() == 4 and calls == ["atlas:pre", "atlas:post"]
+    # 主流程异常：pre 已执行、post 在 finally 执行，原异常继续抛出
+    calls.clear()
 
     def boom():
         raise RuntimeError("主流程失败")
@@ -2417,4 +2439,4 @@ def test_v384_atlas_analyze_cli_hooks_run_on_success_failure_and_exception(monke
     import pytest
     with pytest.raises(RuntimeError, match="主流程失败"):
         atlas._cli()
-    assert calls == ["atlas"]
+    assert calls == ["atlas:pre", "atlas:post"]
