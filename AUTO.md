@@ -1,7 +1,7 @@
-<!-- 本文件由 docs_current.py 生成；版本：384 -->
+<!-- 本文件由 docs_current.py 生成；版本：385 -->
 # 自动化与发布
 
-当前版本：**v384**
+当前版本：**v385**
 
 ## 常跑
 
@@ -12,16 +12,20 @@ python selfcheck.py
 python iia_cleanup.py            # 本地残留清理：默认只读预览；--apply 才执行
 ```
 
-## 本地卫生自动收尾（v384）
+## 本地卫生自动收尾（v384 入库，v385 全入口旁路）
 
 ```text
-atlas.py / analyze.py 命令行结束（成功或异常）→ 自动 iia_cleanup.auto_cleanup(trigger)
-session_start.py 会话开场 → 同样自动清理；清理失败则“未就绪”
+会话开场：session_start.py → iia_cleanup.auto_cleanup("session_start")
+分析入口：atlas.py / analyze.py / run.py / screen.py / distribution.py / precompute.py
+          → 开始前 trigger=<入口>:pre，结束/异常后 trigger=<入口>:post
+统一入口：python -m iia <verb> → trigger=iia:<verb>:pre / iia:<verb>:post
+并发保护：缓存区文件锁非阻塞；拿不到锁的进程跳过，下一次事件再清
+不影响主功能：自动清理只写 stderr+审计，不改返回码/报告/数据/stdout/就绪判定
 ```
 
 清理策略全部在 `iia_cleanup.py`：缓存只走官方 `cache_gc.py --apply`（默认阈值，主缓存永不自动删）；报告以 `hygiene.py` 分组为准只保留最新完整组、删除非当日的不完整组；删除根目录 `*.log`、字节码缓存、pytest 临时目录；未知/未认证文件只报告不删。`_sync_conflicts/` 默认永不自动删，只有用户明确同意后才可 `--purge-conflicts`。每次自动或手工 `--apply` 追加审计记录到被忽略的 `cache/.gc/cleanup_audit.jsonl`（官方缓存审计区，可用 `IIA_CLEANUP_AUDIT` 改路径；不提交到 Gitee）。
 
-显式关闭自动清理：环境变量 `IIA_NO_AUTO_CLEANUP=1`，或 `session_start.py --no-cleanup`；测试/自检环境自动跳过，手工命令不受影响。自动清理是本地卫生，不改变任何 Gitee 跟踪文件；它不删除主缓存、有效派生缓存、最新报告组、`.iia_sync.json`、`holdings.json` 或凭据，因此本地不会与云端字节级相同。
+显式关闭自动清理：环境变量 `IIA_NO_AUTO_CLEANUP=1`，或 `session_start.py --no-cleanup`；测试/自检环境自动跳过，手工命令不受影响；atlas 内部子进程自动继承关闭标记，由顶层统一清理。自动清理是本地卫生，不改变任何 Gitee 跟踪文件；它不删除主缓存、有效派生缓存、最新报告组、`.iia_sync.json`、`holdings.json` 或凭据，因此本地不会与云端字节级相同。
 
 ## 发布闸门
 
