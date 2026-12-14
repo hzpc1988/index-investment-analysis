@@ -170,25 +170,9 @@ def main() -> int:
 
 
 def _cli() -> int:
-    """命令行收尾（v384）：单个指数/触发词分析结束（含失败）都强制跑本地卫生清理。
-
-    只挂在 __main__，测试直接调用 analyze.main() 不会触发；IIA_NO_AUTO_CLEANUP=1 可显式关闭。
-    """
-    rc = 1
-    try:
-        rc = main()
-    finally:
-        try:
-            import iia_cleanup
-            res = iia_cleanup.auto_cleanup("analyze")
-            iia_cleanup.report_auto(res)
-            if not res.get("ok", False) and rc == 0:
-                rc = 1
-        except Exception as e:  # noqa: BLE001
-            print(f"  ✗ 本地清理异常：{type(e).__name__}: {e}")
-            if rc == 0:
-                rc = 1
-    return rc
+    """命令行入口壳（v385）：开始前与结束（成功或异常）后各清理一次；清理问题只告警到 stderr，绝不改主流程返回码/报告/stdout。"""
+    import iia_cleanup
+    return iia_cleanup.run_guarded_cli("analyze", main)
 
 
 if __name__ == "__main__":
