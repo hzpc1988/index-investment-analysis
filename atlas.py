@@ -396,5 +396,28 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _cli() -> int:
+    """命令行收尾（v384）：成功或异常结束都强制跑一次本地卫生清理。
+
+    只挂在 __main__，测试直接调用 atlas.main() 不会触发；IIA_NO_AUTO_CLEANUP=1 可显式关闭。
+    主流程成功但清理失败 → 非零退出，绝不把部分失败报成完成。
+    """
+    rc = 1
+    try:
+        rc = main()
+    finally:
+        try:
+            import iia_cleanup
+            res = iia_cleanup.auto_cleanup("atlas")
+            iia_cleanup.report_auto(res)
+            if not res.get("ok", False) and rc == 0:
+                rc = 1
+        except Exception as e:  # noqa: BLE001
+            print(f"  ✗ 本地清理异常：{type(e).__name__}: {e}")
+            if rc == 0:
+                rc = 1
+    return rc
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_cli())
