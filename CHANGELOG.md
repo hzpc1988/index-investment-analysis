@@ -1,3 +1,31 @@
+## v385 · 2026-12-14
+
+本地卫生全入口旁路（v385）：不设固定轮询、按使用事件清理；覆盖 session_start 与 atlas/analyze/run/screen/distribution/precompute/`python -m iia`，入口前/结束后及异常收尾自动执行；新增跨进程非阻塞锁与 stderr-only 告警，自动清理绝不改主流程返回码/报告/数据/stdout/就绪判定，手工 --apply 失败仍非零。
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `version_lock.json`
+- `SKILL.md`
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `WORKBUDDY.md`
+- `TOKEN-恢复指引.md`
+- `架构论证方案.md`
+- `论证过程记录.md`
+- `CHANGELOG.md`
+- `docs_current.py`
+- `iia_cleanup.py`
+- `atlas.py`
+- `analyze.py`
+- `run.py`
+- `screen.py`
+- `distribution.py`
+- `precompute.py`
+- `iia/__main__.py`
+- `stats/test_platform.py`
+
 ## v384 · 2026-12-14
 
 本地卫生强制收尾：新增仓库内 iia_cleanup.py（沿用官方 cache_gc/hygiene 规则，审计写用户目录），接入 atlas.py/analyze.py 命令行成功与异常收尾、session_start.py 开场；清理失败整体非零/未就绪，_sync_conflicts 默认保留。
