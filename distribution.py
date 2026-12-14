@@ -1130,5 +1130,11 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _cli() -> int:
+    """命令行入口壳（v385）：开始前与结束（成功或异常）后各清理一次；atlas 内部子进程由 atlas 统一清理。"""
+    import iia_cleanup
+    return iia_cleanup.run_guarded_cli("distribution", main)
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_cli())
