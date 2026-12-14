@@ -6,7 +6,7 @@ description: >-
   不要反问要什么、不要只复述新闻、不要问怎么取数。
   输出估值分位、五档分区持有期统计、点位涨跌归因、相关性、财务分位、纪律回测，
   生成单文件 HTML 报告 + CSV。数据源理杏仁开放平台。
-version: 384
+version: 385
 ---
 
 # 指数投资分析技能
@@ -37,7 +37,7 @@ version: 384
 
 > **执行前版本自检（v239 起）**：先读仓库 `VERSION`；若与本文件 frontmatter `version` 不一致，先 `python remote_sync.py pull` 并重新安装技能副本，禁止用旧路由执行。
 > **发布完整性闸门（v244 起）**：启动时执行 `python release_verify.py`；VERSION / manifest / 方案 / 记录 / SKILL / docs_sha256 不一致就停止，不允许跑残缺版本。
-> **本地残留自动收尾（v384 起）**：`atlas.py`、`analyze.py` 命令行结束（成功或异常）以及 `session_start.py` 开场会自动执行 `iia_cleanup.auto_cleanup(...)`，真正清理 Gitee 不跟踪的过期/无效本地残留并把审计写到被忽略的 `cache/.gc/cleanup_audit.jsonl`。手工预览 `python iia_cleanup.py`，手工执行 `python iia_cleanup.py --apply`；`IIA_NO_AUTO_CLEANUP=1` 可关闭。清理失败会让命令非零退出/会话未就绪；`_sync_conflicts/` 默认永不自动删，只有用户明确同意才可 `--purge-conflicts`。
+> **本地残留清理（v384 入库，v385 全入口旁路）：不设固定轮询间隔，按使用事件不定期清理**。`session_start.py` 开场，以及 `atlas.py`、`analyze.py`、`run.py`、`screen.py`、`distribution.py`、`precompute.py`、`python -m iia <verb>` 作为命令行入口时，在开始前与结束（无论成功、失败、异常）后自动执行 `iia_cleanup.auto_cleanup(...)`，真正清理 Gitee 不跟踪的过期/无效本地残留并把审计写到被忽略的 `cache/.gc/cleanup_audit.jsonl`。自动清理只写 stderr 与审计，**不改变主分析返回码、报告、数据、stdout 或会话就绪判定**；失败只告警并留失败审计。手工预览 `python iia_cleanup.py`，手工执行 `python iia_cleanup.py --apply`（失败非零）；`IIA_NO_AUTO_CLEANUP=1` 可关闭；atlas 内部并行子进程由顶层统一清理；`_sync_conflicts/` 默认永不自动删，只有用户明确同意才可 `--purge-conflicts`。
 
 ## 快速开始
 
