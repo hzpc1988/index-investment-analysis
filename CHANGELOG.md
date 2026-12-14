@@ -1,3 +1,26 @@
+## v384 · 2026-12-14
+
+本地卫生强制收尾：新增仓库内 iia_cleanup.py（沿用官方 cache_gc/hygiene 规则，审计写用户目录），接入 atlas.py/analyze.py 命令行成功与异常收尾、session_start.py 开场；清理失败整体非零/未就绪，_sync_conflicts 默认保留。
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `version_lock.json`
+- `SKILL.md`
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `TOKEN-恢复指引.md`
+- `WORKBUDDY.md`
+- `架构论证方案.md`
+- `论证过程记录.md`
+- `docs_current.py`
+- `atlas.py`
+- `analyze.py`
+- `session_start.py`
+- `iia_cleanup.py`
+- `stats/test_platform.py`
+
 ## v383 · 2026-12-11
 
 - 缓存解耦：
