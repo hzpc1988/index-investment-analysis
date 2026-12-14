@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""iia_cleanup.py —— 指数投资分析的本地残留清理（v384 起随仓库发布，由官方入口强制收尾）。
+"""iia_cleanup.py —— 指数投资分析的本地残留清理（v384 起随仓库发布；v385 起覆盖全部用户入口）。
 
 只清 Gitee main 上本来就没有、且已经过期或无效的本地运行产物：
   1. cache/       调用仓库官方 cache_gc.py：默认只读；本脚本 --apply 时传 --apply。
@@ -22,10 +22,14 @@
 任何官方工具失败、警告、输出异常都以非零退出，不再把部分失败报成“清理完成”。
 
 入口：
-  · atlas.py / analyze.py 正常或异常结束后的 __main__ 收尾（trigger=atlas/analyze）
+  · atlas.py / analyze.py / run.py / screen.py / distribution.py / precompute.py 的命令行入口
+    在开始前与结束（正常或异常）后各执行一次（trigger=<入口>:pre / <入口>:post）
+  · python -m iia <verb> 统一入口同样在开始前/结束后统一收尾（vendor 内部不再重入）
   · session_start.py 会话开场（trigger=session_start）
   · 手工：python iia_cleanup.py [--apply] [--purge-conflicts]
   · 环境变量 IIA_NO_AUTO_CLEANUP=1 可显式关闭入口自动清理；手工命令不受影响。
+  · 自动清理失败只告警到 stderr 并写入审计，绝不改变主分析的返回码、报告、数据与 stdout；
+    手工 --apply 仍以非零退出如实报告失败。
 
 用法：
   python iia_cleanup.py            # 只读：列出将清理什么
@@ -128,6 +132,8 @@ def _cache_kind(inner: tuple[str, ...]) -> str | None:
     if top == "derived" and n >= 3 and inner[1] in CACHE_DERIVED_KINDS:
         return "derived"
     if top == ".gc" and n == 2 and inner[1] == "cleanup_audit.jsonl":
+        return "audit"
+    if top == ".gc" and n == 2 and inner[1] == "cleanup.lock":
         return "audit"
     if top == ".gc" and n == 2 and inner[1].startswith("manifest-") and inner[1].endswith(".json"):
         return "audit"
@@ -513,6 +519,10 @@ def auto_cleanup(trigger: str = "auto", *, repo: str | os.PathLike | None = None
             return {"ok": True, "skipped": True, "reason": why, "rc": 0, "trigger": trigger,
                     "summary": [], "output": ""}
     target = str(pathlib.Path(repo).resolve()) if repo is not None else str(DEFAULT_REPO.resolve())
+    lock = _acquire_lock(pathlib.Path(target))
+    if lock is None:
+        return {"ok": True, "skipped": True, "reason": "另一个清理进程正在运行", "rc": 0,
+                "trigger": trigger, "summary": [], "output": ""}
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
@@ -520,6 +530,8 @@ def auto_cleanup(trigger: str = "auto", *, repo: str | os.PathLike | None = None
     except BaseException as e:  # noqa: BLE001 - 清理失败不能掩盖也不能炸掉主流程
         rc = 1
         buf.write(f"\n✗ 自动清理异常：{type(e).__name__}: {e}\n")
+    finally:
+        _release_lock(lock)
     out = buf.getvalue()
     summary = []
     for line in out.splitlines():
@@ -542,10 +554,81 @@ def report_auto(result: dict, print_fn=print) -> None:
             if s.startswith(("已删除 ", "清扫完成", "审计记录：", "⚠", "?", "[人工确认]")):
                 print_fn("    " + s)
     else:
-        print_fn(f"  ✗ {head}：未完成（退出码 {result.get('rc', 1)}），详见下方；本次主流程结果不视为完全成功")
+        print_fn(f"  ⚠ {head}：未完成（退出码 {result.get('rc', 1)}），主流程结果不受影响；失败已写审计，请处理下列项")
         for s in result.get("summary", []):
             if s.startswith(("✗", "⚠", "结果：")):
                 print_fn("    " + s)
+
+
+def _acquire_lock(repo: pathlib.Path):
+    """跨进程非阻塞排他锁：并发入口只有一个真正清理，其余跳过并等下一个事件。"""
+    try:
+        gc = repo / "cache" / ".gc"
+        gc.mkdir(parents=True, exist_ok=True)
+        fh = open(gc / "cleanup.lock", "a+b")
+        if fh.tell() == 0:
+            fh.write(b"\0")
+            fh.flush()
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fh
+    except Exception:  # noqa: BLE001 - 已被占用或无法锁：本次不清理
+        try:
+            fh.close()  # type: ignore[possibly-undefined]
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
+def _release_lock(fh) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        fh.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _stderr(msg: str) -> None:
+    try:
+        print(msg, file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def run_guarded_cli(trigger: str, main_fn, *, cleanup_before: bool = True) -> int:
+    """所有官方用户入口的统一收尾壳（v385）。
+
+    纪律：
+      · 主分析开始前和结束后（含异常/SystemExit）都尽力清理；异常原样传播，不改返回值。
+      · 清理问题只写 stderr + 审计，绝不改主流程退出码、报告、数据、stdout 输出。
+      · 环境变量关闭/测试自检/拿不到锁时自动跳过，不报错、不阻塞。
+    """
+    if cleanup_before:
+        try:
+            report_auto(auto_cleanup(trigger + ":pre"), _stderr)
+        except BaseException as e:  # noqa: BLE001
+            _stderr(f"  ⚠ 本地清理（{trigger}:pre）异常（不影响主流程）：{type(e).__name__}: {e}")
+    try:
+        return main_fn()
+    finally:
+        try:
+            report_auto(auto_cleanup(trigger + ":post"), _stderr)
+        except BaseException as e:  # noqa: BLE001
+            _stderr(f"  ⚠ 本地清理（{trigger}:post）异常（不影响主流程）：{type(e).__name__}: {e}")
 
 
 if __name__ == "__main__":
