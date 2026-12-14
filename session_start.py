@@ -161,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="跳过本地 vs Gitee main 的版本一致性检查")
     ap.add_argument("--token-file", help="平台已下载的私有 token 文件路径")
     ap.add_argument("--json", action="store_true", help="输出机器可读汇总")
+    ap.add_argument("--no-cleanup", action="store_true", help="跳过本地残留自动清理（v384）")
     args = ap.parse_args(argv)
 
     try:
@@ -194,7 +195,24 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:
         pass
 
-    ready = ready_state(token, pre_rc)
+    # v384：代码级强制收尾——会话开场默认真正清理（不再是只读 hygiene）。
+    # 环境变量 IIA_NO_AUTO_CLEANUP=1 / --no-cleanup 可显式关闭；失败必须让就绪状态降级。
+    cleanup_status = "skipped"
+    cleanup_ok = True
+    if not args.no_cleanup:
+        try:
+            import iia_cleanup
+            _cr = iia_cleanup.auto_cleanup("session_start")
+            if not _cr.get("skipped"):
+                iia_cleanup.report_auto(_cr, _out)
+                cleanup_ok = bool(_cr.get("ok"))
+                cleanup_status = "ok" if cleanup_ok else "failed"
+        except Exception as e:  # noqa: BLE001
+            cleanup_ok = False
+            cleanup_status = "failed"
+            _out(f"  ✗ 本地清理异常：{type(e).__name__}: {e}")
+
+    ready = ready_state(token, pre_rc) and cleanup_ok
     _out("")
     if ready:
         if pre_rc == 2:
@@ -215,11 +233,14 @@ def main(argv: list[str] | None = None) -> int:
             _out("    都没有才让用户贴一次 token（写入 ~/.lixinger_tokens，一行纯 token）。")
         if pre_rc != 0:
             _out("  · 预检未过：按上面 preflight 输出的 ❌/⚠️ 项处理。")
+        if not cleanup_ok:
+            _out("  · 本地清理未完成：按上面 ✗ 项处理后重跑，不能视为清理完成。")
     if args.json:
         pre_status = "blocked" if pre_rc == 1 else ("warn" if pre_rc == 2 else "clean")
         print(json.dumps({"version": ver, "update": update, "version_check": version,
                           "token": token, "preflight_rc": pre_rc,
-                          "preflight_status": pre_status, "ready": ready},
+                          "preflight_status": pre_status, "cleanup": cleanup_status,
+                          "ready": ready},
                          ensure_ascii=False))
     return 0 if ready else 1
 
