@@ -518,7 +518,7 @@ def test_session_start_help_and_ready_json():
                        cwd=str(BASE), capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     assert h.returncode == 0 and "session_start" in h.stdout
-    env = dict(os.environ, LIXINGER_TOKEN="x" * 36)
+    env = dict(os.environ, LIXINGER_TOKEN="x" * 36, IIA_NO_AUTO_CLEANUP="1")
     r = subprocess.run([sys.executable, str(BASE / "session_start.py"),
                         "--no-update", "--no-preflight", "--json"],
                        cwd=str(BASE), env=env, capture_output=True, text=True,
@@ -682,7 +682,7 @@ def test_docs_sync_pull_writes_and_backs_up(tmp, monkeypatch):
 
 def test_session_start_version_check_flag():
     import subprocess
-    env = dict(__import__("os").environ, LIXINGER_TOKEN="x" * 36)
+    env = dict(__import__("os").environ, LIXINGER_TOKEN="x" * 36, IIA_NO_AUTO_CLEANUP="1")
     r = subprocess.run([sys.executable, str(BASE / "session_start.py"),
                         "--no-update", "--no-preflight", "--no-version-check", "--json"],
                        cwd=str(BASE), env=env, capture_output=True, text=True,
@@ -2298,3 +2298,123 @@ def test_snapshot_warm_daily_counts_args_and_isolation(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "快照预取：1/2" in out and "失败 1" in out
 
+
+# ---------------------------------------------------------------- v384：本地卫生强制收尾
+
+def _cleanup_fixture(root, *, cache_mode="ok"):
+    """最小仓库夹具：只用于验证 iia_cleanup 的自动收尾，不碰真实 cache。"""
+    import json as _json
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "VERSION").write_text("384", encoding="utf-8")
+    (root / "cache_gc.py").write_text(
+        "import os,sys\n"
+        "print('当前大小：1.0 MB')\n"
+        "if os.environ.get('IIA_TEST_CACHE_MODE') == 'warn':\n"
+        "    print('清扫完成：1.0 MB -> 0.9 MB（回收 0.1 MB）')\n"
+        "    print('  [!] 回收失败 cache/derived/x.pkl：PermissionError denied')\n"
+        "else:\n"
+        "    print('清扫完成：1.0 MB -> 1.0 MB（回收 0.0 MB）')\n",
+        encoding="utf-8")
+    payload = {"latest_group": "20261214", "complete_groups": ["20260101", "20261214"],
+               "old_groups": ["20260101"], "warnings": ["报告组不完整：20260102"], "errors": []}
+    (root / "hygiene.py").write_text(
+        "import json\nprint(" + repr(_json.dumps(payload, ensure_ascii=False)) + ")\n", encoding="utf-8")
+    (root / ".iia_sync.json").write_text(_json.dumps(
+        {"files": {"VERSION": "x", "cache_gc.py": "x", "hygiene.py": "x"}}), encoding="utf-8")
+    names = {
+        "reports_atlas": ["build_info.json", "估值分布与选指报告_{iso}.html"],
+        "reports_screen": ["build_info.json", "选指报告_{iso}.html"],
+        "reports_distribution": ["build_info.json", "估值分布_{iso}.html"],
+    }
+    for top, templates in names.items():
+        for day in ("20260101", "20260102", "20261214"):
+            d = root / top / day
+            d.mkdir(parents=True, exist_ok=True)
+            iso = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+            for t in templates:
+                (d / t.format(iso=iso)).write_text("<html>" + "有效" * 60 + "</html>", encoding="utf-8")
+    for rel, text in {
+        "cache/fundamental/cn/000001.json": "{}",
+        "cache/derived/criteria/ok.pkl": "x",
+        "holdings.json": '{"secret":"do-not-touch"}',
+        "_secrets/api_key.txt": "x",
+        "_sync_conflicts/20260101_000000/local/precious.txt": "x",
+        "old.log": "x",
+        "__pycache__/m.pyc": "x",
+        ".pytest_tmp/junk": "x",
+        "pytest-cache-files-abc/junk": "x",
+    }.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    return root
+
+
+def test_v384_auto_cleanup_force_apply_and_protects_user_data(tmp, monkeypatch, capsys):
+    import iia_cleanup
+    repo = _cleanup_fixture(tmp / "repo")
+    # 普通调用在 pytest 环境自动跳过（不碰真实仓库）
+    assert iia_cleanup.auto_cleanup("atlas", repo=repo)["skipped"] is True
+    assert (repo / "old.log").is_file()
+    # force=True 才会在夹具上真正执行
+    res = iia_cleanup.auto_cleanup("atlas", repo=repo, force=True)
+    iia_cleanup.report_auto(res)
+    assert res["ok"] is True and res["trigger"] == "atlas"
+    assert any("已删除 旧报告组" in s for s in res["summary"])
+    assert "本地清理（atlas）：清理完成" in capsys.readouterr().out
+    for gone in ("reports_atlas/20260101", "reports_screen/20260101", "reports_atlas/20260102",
+                 "old.log", "__pycache__", ".pytest_tmp", "pytest-cache-files-abc"):
+        assert not (repo / gone).exists(), gone
+    for kept in ("reports_atlas/20261214", "reports_screen/20261214", "reports_distribution/20261214",
+                 "cache/fundamental/cn/000001.json", "cache/derived/criteria/ok.pkl",
+                 ".iia_sync.json", "holdings.json", "_secrets/api_key.txt",
+                 "_sync_conflicts/20260101_000000/local/precious.txt"):
+        assert (repo / kept).exists(), kept
+
+
+def test_v384_auto_cleanup_failure_is_never_reported_as_success(tmp, monkeypatch):
+    import iia_cleanup
+    repo = _cleanup_fixture(tmp / "repo-warn")
+    monkeypatch.setenv("IIA_TEST_CACHE_MODE", "warn")
+    res = iia_cleanup.auto_cleanup("atlas", repo=repo, force=True)
+    assert res["ok"] is False and res["rc"] == 1
+    assert any("cache_gc 警告" in s for s in res["summary"])
+    # 显式关闭开关生效
+    monkeypatch.setenv("IIA_NO_AUTO_CLEANUP", "1")
+    skipped = iia_cleanup.auto_cleanup("analyze", repo=repo)
+    assert skipped["skipped"] is True and skipped["reason"] == "IIA_NO_AUTO_CLEANUP"
+
+
+def test_v384_atlas_analyze_cli_hooks_run_on_success_failure_and_exception(monkeypatch, capsys):
+    import atlas
+    import analyze
+    import iia_cleanup
+    calls = []
+
+    def fake_auto(trigger):
+        calls.append(trigger)
+        return {"ok": True, "skipped": False, "rc": 0, "trigger": trigger,
+                "summary": ["清理完成"], "output": ""}
+
+    monkeypatch.setattr(iia_cleanup, "auto_cleanup", fake_auto)
+    monkeypatch.setattr(atlas, "main", lambda: 0)
+    monkeypatch.setattr(analyze, "main", lambda: 0)
+    assert atlas._cli() == 0 and calls[-1] == "atlas"
+    assert analyze._cli() == 0 and calls[-1] == "analyze"
+    # 主流程成功但清理失败 → 整体非零，不把部分失败说成成功
+    monkeypatch.setattr(iia_cleanup, "auto_cleanup",
+                        lambda trigger: {"ok": False, "skipped": False, "rc": 1, "trigger": trigger,
+                                         "summary": ["✗ cache_gc 警告：[!] 回收失败"], "output": ""})
+    assert atlas._cli() == 1 and analyze._cli() == 1
+    # 主流程异常也要执行收尾清理，然后原异常继续抛出
+    calls.clear()
+    monkeypatch.setattr(iia_cleanup, "auto_cleanup", fake_auto)
+
+    def boom():
+        raise RuntimeError("主流程失败")
+
+    monkeypatch.setattr(atlas, "main", boom)
+    import pytest
+    with pytest.raises(RuntimeError, match="主流程失败"):
+        atlas._cli()
+    assert calls == ["atlas"]
