@@ -247,6 +247,8 @@ def _run_parallel(scr_dir: pathlib.Path, dist_dir: pathlib.Path,
     import subprocess
     env = os.environ.copy()
     env["IIA_ATLAS_CHILD"] = "1"
+    # v385：子进程只做业务，不各自并发清理；由 atlas 顶层壳在开始前/结束后统一清理。
+    env["IIA_NO_AUTO_CLEANUP"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env["IIA_CACHE_MIRROR"] = "0"
     py = sys.executable
@@ -397,26 +399,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _cli() -> int:
-    """命令行收尾（v384）：成功或异常结束都强制跑一次本地卫生清理。
-
-    只挂在 __main__，测试直接调用 atlas.main() 不会触发；IIA_NO_AUTO_CLEANUP=1 可显式关闭。
-    主流程成功但清理失败 → 非零退出，绝不把部分失败报成完成。
-    """
-    rc = 1
-    try:
-        rc = main()
-    finally:
-        try:
-            import iia_cleanup
-            res = iia_cleanup.auto_cleanup("atlas")
-            iia_cleanup.report_auto(res)
-            if not res.get("ok", False) and rc == 0:
-                rc = 1
-        except Exception as e:  # noqa: BLE001
-            print(f"  ✗ 本地清理异常：{type(e).__name__}: {e}")
-            if rc == 0:
-                rc = 1
-    return rc
+    """命令行入口壳（v385）：开始前与结束（成功或异常）后各清理一次；清理问题只告警到 stderr，绝不改主流程返回码/报告。"""
+    import iia_cleanup
+    return iia_cleanup.run_guarded_cli("atlas", main)
 
 
 if __name__ == "__main__":
