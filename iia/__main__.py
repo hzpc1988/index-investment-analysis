@@ -84,5 +84,16 @@ def main(argv: list[str] | None = None) -> int:
     return mod.main(rest)
 
 
+def _cli() -> int:
+    """统一入口壳（v385）：`python -m iia <verb>` 开始前与结束后统一清理一次。
+
+    内部直接调用各模块 main()，不触发它们自己的命令行壳，所以只清一次、不重入。
+    清理问题只写 stderr + 审计，不改变命令返回值或业务输出。
+    """
+    verb = sys.argv[1] if len(sys.argv) > 1 else "help"
+    import iia_cleanup
+    return iia_cleanup.run_guarded_cli("iia:" + verb, main)
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_cli())
