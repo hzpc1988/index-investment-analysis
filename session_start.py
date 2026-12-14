@@ -195,8 +195,8 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:
         pass
 
-    # v384：代码级强制收尾——会话开场默认真正清理（不再是只读 hygiene）。
-    # 环境变量 IIA_NO_AUTO_CLEANUP=1 / --no-cleanup 可显式关闭；失败必须让就绪状态降级。
+    # v384/v385：会话开场默认真正清理（不再是只读 hygiene）；失败只告警+审计，不改变就绪判定/返回码。
+    # 环境变量 IIA_NO_AUTO_CLEANUP=1 / --no-cleanup 可显式关闭。
     cleanup_status = "skipped"
     cleanup_ok = True
     if not args.no_cleanup:
@@ -212,7 +212,7 @@ def main(argv: list[str] | None = None) -> int:
             cleanup_status = "failed"
             _out(f"  ✗ 本地清理异常：{type(e).__name__}: {e}")
 
-    ready = ready_state(token, pre_rc) and cleanup_ok
+    ready = ready_state(token, pre_rc)
     _out("")
     if ready:
         if pre_rc == 2:
@@ -220,6 +220,8 @@ def main(argv: list[str] | None = None) -> int:
             _out("  提示项按 preflight 输出处理（常见：B1 非 git / C1 未装 hooks / E2 池空）。")
         else:
             _out("✓ 就绪：可以直接跑指数名（AI 请直接开跑，不要反问用户）。")
+        if not cleanup_ok:
+            _out("  ⚠ 本地清理未完成：已写审计并保留失败记录，但不影响上面的就绪判定与主功能。")
     else:
         _out("⚠️ 未就绪。缺什么：")
         if version == "behind":
