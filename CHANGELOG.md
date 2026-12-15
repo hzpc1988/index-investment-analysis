@@ -1,3 +1,24 @@
+## v390 · 2026-12-15
+
+换机零 Python 引导器（Windows）：setup.ps1 自动发现可用 Python>=3.9（显式/路径/常见安装目录/私有runtime），缺失才下载官方 python.org 3.13.1 embeddable 包并按固定 SHA-256 校验，解压到 DSH 可读私有 .iia_runtime\python313，仅向该私有副本 ._pth 添加本项目目录，不改PATH/注册表/系统Python；随后调用官方 remote_sync.py install 逐文件校验安装；新增可选 -LixingerTokenFile 私密导入(不接收命令行明文、不打印、不入库)。setup.sh 增强发现版本化 python3。已用官方包在隔离目录实测仅靠便携Python完成安装、atlas入口与preflight合成冒烟。Windows x64自动下载；Linux/macOS仍须系统已有Python3.9+；理杏仁私人token仍须用户私下提供。
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `version_lock.json`
+- `SKILL.md`
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `TOKEN-恢复指引.md`
+- `WORKBUDDY.md`
+- `架构论证方案.md`
+- `论证过程记录.md`
+- `CHANGELOG.md`
+- `docs_current.py`
+- `setup.ps1`
+- `setup.sh`
+
 ## v389 · 2026-12-15
 
 估值分布交互定稿：竖线严格钳制在当前X轴绘图区内（含左右端点），轴外留白时停在端点，悬浮框锚点跟随同一 lineX；悬浮框进一步真正半透明——底色覆盖 alpha .44/.34/.30、整框 opacity .96，改用 backdrop-filter blur26+saturate1.45+brightness(.80) 压暗柔化背景而不加厚底色，近白文字+更深双层柔影+11px字号/188px宽/更大留白，不支持毛玻璃时回退较实底色。只改估值分布前端提示样式与定位，不改任何数据、计算、缓存、导出、清理或其他功能。
