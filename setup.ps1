@@ -213,7 +213,7 @@ try {
     Write-Host "BOOTSTRAP_OK" -ForegroundColor Green
     Write-Host "  Python : $($py.Path) (v$($py.Version), $($py.Source))"
     Write-Host "  Repo   : $Dest"
-    Write-Host "  Token  : $(if ($tokenImported) { 'imported into local private store' } else { 'NOT configured yet - put a valid Lixinger token in your private local store' })"
+    Write-Host "  Token  : $(if ($tokenImported) { 'imported from -LixingerTokenFile into local private store' } else { 'no import requested via -LixingerTokenFile; actual token/API status is reported by the read-only reminder below' })"
     Write-Host "Next steps:"
     Write-Host "  cd `"$Dest`""
     if (-not $tokenImported) { Write-Host "  # Put your Lixinger token in a private file on this machine, then: python token_restore.py --from-file <private-file>" }
