@@ -382,17 +382,18 @@ section.panel{margin:0 0 54px}
 .denom-head b{color:#29382d;font-weight:700}
 .chart-denom{min-height:112px}
 .tip{position:absolute;pointer-events:none;display:none;
-  /* v388：清透毛玻璃——用更深的墨色色素 + 更低覆盖率（alpha .52→.44，旧 .58→.44 的覆盖感明显更轻），
-     配合更强磨砂（blur24）让背后的色带透出来但仍保持足够暗度；字号/行距/留白同步放大，白字加双层柔影。 */
-  background:linear-gradient(145deg,rgba(4,16,10,.52) 0%,rgba(2,11,7,.46) 55%,rgba(0,6,3,.44) 100%);
+  /* v389：真正更通透的墨色毛玻璃——覆盖 alpha 再降到 .44/.34/.30（整框 opacity .96），
+     通透后靠 backdrop-filter 的 brightness(.80) 压暗并柔化背后色带（不靠加厚底色），
+     再用近白文字+更深的双层柔影+更大字号留白守住可读性。 */
+  background:linear-gradient(145deg,rgba(2,12,8,.44) 0%,rgba(0,8,5,.34) 55%,rgba(0,4,2,.30) 100%);
   color:#fff;
-  -webkit-backdrop-filter:blur(24px) saturate(1.55);
-  backdrop-filter:blur(24px) saturate(1.55);
+  -webkit-backdrop-filter:blur(26px) saturate(1.45) brightness(.80);
+  backdrop-filter:blur(26px) saturate(1.45) brightness(.80);
   border:1px solid rgba(255,255,255,.40);border-radius:12px;padding:9px 11px;font-size:11px;
   line-height:1.50;width:188px;z-index:8;letter-spacing:.01em;
   box-shadow:0 18px 42px rgba(4,16,10,.16),inset 0 1px 0 rgba(255,255,255,.34),inset 0 0 0 1px rgba(255,255,255,.04);
-  opacity:.97;transition:opacity .1s ease;
-  text-shadow:0 1px 2px rgba(0,0,0,.62),0 0 12px rgba(0,0,0,.28);
+  opacity:.96;transition:opacity .1s ease;
+  text-shadow:0 1px 2px rgba(0,0,0,.78),0 0 10px rgba(0,0,0,.42);
   -webkit-font-smoothing:antialiased}
 .tip .tip-date{display:flex;align-items:baseline;justify-content:space-between;gap:8px;
   font-size:10px;color:#f3f8f4;letter-spacing:.02em;margin-bottom:5px;
@@ -400,7 +401,7 @@ section.panel{margin:0 0 54px}
 .tip .tip-date b{font-size:11px;color:#fff;font-weight:700}
 .tip .tip-grid{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px}
 .tip .tip-item{display:flex;align-items:center;justify-content:space-between;gap:3px;min-width:0}
-.tip .tip-item span{display:inline-flex;align-items:center;gap:4px;color:#eef6f1;white-space:nowrap;font-weight:500}
+.tip .tip-item span{display:inline-flex;align-items:center;gap:4px;color:#eef6f1;white-space:nowrap;font-weight:600}
 .tip .tip-item b{color:#fff;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 .tip i{display:inline-block;width:7px;height:7px;border-radius:2px;flex:0 0 auto;box-shadow:0 0 0 1px rgba(255,255,255,.30),0 1px 2px rgba(0,0,0,.20)}
 .tip .tip-med{grid-column:1/-1;border-top:1px solid rgba(255,255,255,.28);padding-top:4px;margin-top:3px}
