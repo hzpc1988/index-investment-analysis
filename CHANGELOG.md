@@ -1,3 +1,23 @@
+## v389 · 2026-12-15
+
+估值分布交互定稿：竖线严格钳制在当前X轴绘图区内（含左右端点），轴外留白时停在端点，悬浮框锚点跟随同一 lineX；悬浮框进一步真正半透明——底色覆盖 alpha .44/.34/.30、整框 opacity .96，改用 backdrop-filter blur26+saturate1.45+brightness(.80) 压暗柔化背景而不加厚底色，近白文字+更深双层柔影+11px字号/188px宽/更大留白，不支持毛玻璃时回退较实底色。只改估值分布前端提示样式与定位，不改任何数据、计算、缓存、导出、清理或其他功能。
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `version_lock.json`
+- `SKILL.md`
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `TOKEN-恢复指引.md`
+- `WORKBUDDY.md`
+- `架构论证方案.md`
+- `论证过程记录.md`
+- `CHANGELOG.md`
+- `distribution.py`
+- `stats/test_report_static.py`
+
 ## v388 · 2026-12-15
 
 估值分布交互再优化：悬浮竖线只在当前X轴绘图区内（含左右端点），鼠标移到轴外留白时停在端点，悬浮框锚点跟随钳制后的竖线；悬浮框升级清透毛玻璃（墨色色素更深、覆盖率 alpha .52/.46/.44、整体 opacity .97），blur24+saturate1.55、字号11px/行高1.50/宽188px/留白加大、近白文字+双层柔影、边框分隔线更清晰，并给不支持backdrop-filter的浏览器保留可读回退。只改估值分布前端提示样式/定位，不改数据、计算、缓存、导出、清理与其他功能。
