@@ -213,6 +213,9 @@ def sync_version(new: int) -> None:
 
 
 def _sync_version_unsafe(new: int) -> None:
+    prev = int(VERSION_FILE.read_text(encoding="utf-8").strip()) if VERSION_FILE.is_file() else new
+    # 同一版本重复同步必须逐字节幂等；真正升版时才把所有版本日期刷新为发布日。
+    release_date = dt.date.today().isoformat() if new != prev else None
     VERSION_FILE.write_text(f"{new}\n", encoding="utf-8", newline="")
 
     # v78：SKILL.md 的 frontmatter `version:` 也是对外版本载体，旧实现漏同步，
@@ -244,7 +247,7 @@ def _sync_version_unsafe(new: int) -> None:
             #    现在第 3 组只捕获 `**`，日期用回填函数现取当天。
             # ⚠️ v69（E89）：加 `head` 标记——这一条只管第 3 行，替换后立刻用哨兵遮住，
             #    免得下一条尾注正则又来抢它。详见下面尾注那段的说明。
-            (r"^(\*\*版本\s*)(\d+)(\*\*)（\d{4}-\d{2}-\d{2}）", "date", "head"),
+            (r"^(\*\*版本\s*)(\d+)(\*\*)（(\d{4}-\d{2}-\d{2})）", "head_date", "head"),
             # 尾注：`*版本 **30**（2026-10-18）。...*`
             # ⚠️ v30 实测两个坑：
             #  ① 原正则写成 `(\*版本\s*\*\*)(\d+)`，要求「版本」后紧跟两个星号；
@@ -281,10 +284,10 @@ def _sync_version_unsafe(new: int) -> None:
             #    才把这件事兜出来。**计数断言救的其实是这个 bug，不是抢行。**
             #    修法：把 `\*` 并进第 1 组 —— 凡是「匹配到但不回写」的字符，
             #    都是下一次丢字符的定时炸弹。
-            (r"(?<!\*)(\*版本\s*\*{0,2}\s*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)", None),
+            (r"(?<!\*)(\*版本\s*\*{0,2}\s*)(\d+)(\*\*（)(\d{4}-\d{2}-\d{2})(）)", "inline_date"),
         ]),
         (RECORD, [
-            (r"^(>\s*\*\*版本\s*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)", None),
+            (r"^(>\s*\*\*版本\s*)(\d+)(\*\*（)(\d{4}-\d{2}-\d{2})(）)", "inline_date"),
         ]),
     ):
         txt = p.read_text(encoding="utf-8")
@@ -314,8 +317,10 @@ def _sync_version_unsafe(new: int) -> None:
         for pat, mode, *flags_extra in pats:
 
             def _rep(m, _mode=mode):
-                if _mode == "date":
-                    return f"{m.group(1)}{new}{m.group(3)}（{dt.date.today().isoformat()}）"
+                if _mode == "head_date":
+                    return f"{m.group(1)}{new}{m.group(3)}（{release_date or m.group(4)}）"
+                if _mode == "inline_date":
+                    return f"{m.group(1)}{new}{m.group(3)}{release_date or m.group(4)}{m.group(5)}"
                 return f"{m.group(1)}{new}{m.group(3)}"
 
             if "head" in flags_extra:
@@ -401,8 +406,15 @@ def append_changelog(new: int, note: str, files: list[str]) -> None:
         f"改动文件：\n{body}\n\n"
     )
     txt = CHANGELOG.read_text(encoding="utf-8")
-    head, sep, rest = txt.partition("\n\n")
-    CHANGELOG.write_text(head + sep + entry + rest, encoding="utf-8", newline="")
+    # 插在第一条版本标题之前；没有标题（新文件）才放到文件开头。
+    # 不能用第一个 "\n\n" 切：当文件没有顶部说明、第一条就是 "## vN" 时，
+    # 那样会把上一条的标题和正文拆开（本次清理真实踩中）。
+    first = re.search(r"(?m)^## v\d+\b", txt)
+    if first:
+        updated = txt[:first.start()] + entry + txt[first.start():]
+    else:
+        updated = entry + txt
+    CHANGELOG.write_text(updated, encoding="utf-8", newline="")
 
 
 # ---------- 闸门 ----------

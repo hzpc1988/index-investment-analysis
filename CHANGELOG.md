@@ -1,3 +1,24 @@
+## v393 · 2026-12-15
+
+关键文档正文与代码事实对齐：修正旧买入区间、旧条件3窗宽、旧报告文件名、错别字与尾注日期；SKILL 触发词和架构方案运行事实改为自动块，版本日期随升版刷新
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `manifest.json`
+- `release.py`
+- `stats/test_platform.py`
+- `triggers.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v392 · 2026-12-15
 
 换机提醒措辞精确化：setup.ps1 的 BOOTSTRAP_OK 摘要不再把“未通过 -LixingerTokenFile 导入”误写成“token 未配置”，实际凭据状态以随后只读 onboarding_check.py 的真实检测为准。

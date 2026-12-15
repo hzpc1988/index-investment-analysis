@@ -6,7 +6,10 @@
 from __future__ import annotations
 
 import argparse
+import inspect
+import json
 import pathlib
+import re
 import sys
 
 BASE = pathlib.Path(__file__).resolve().parent
@@ -179,6 +182,17 @@ WorkBuddy / 千问等平台是否可用，取决于平台是否提供执行入�
 平台仍可能需要人放一次 token；这不是代码能绕过的。
 ```
 
+## 关键文档的自动同步与漂移闸门
+
+```text
+SKILL.md 触发词块 ← triggers.py 的唯一清单，docs_current.py --write 自动重写
+架构论证方案.md 运行事实块 ← stats/criteria.py、stats/percentile.py、screen.py、atlas.py、run.py
+docs_current.py --check → 生成文档、自动块、版本日期、旧口径/旧文件名残留一并校验
+release.sync_version() → 真实升版时同步刷新方案首尾注与记录版本行的日期；同版本重复同步保持字节幂等
+```
+
+规范正文仍需维护者随口径修改；CI 会拦截已登记的漂移事实，不允许带着旧数值、旧路径或旧日期发布。
+
 ## 文档
 
 ```text
@@ -257,6 +271,133 @@ python analyze.py 沪深300
 """,
 }
 
+TRIGGER_BLOCK_START = "<!-- docs_current:triggers:start -->"
+TRIGGER_BLOCK_END = "<!-- docs_current:triggers:end -->"
+RUNTIME_BLOCK_START = "<!-- docs_current:runtime-facts:start -->"
+RUNTIME_BLOCK_END = "<!-- docs_current:runtime-facts:end -->"
+
+
+def trigger_block() -> str:
+    """由 triggers.py 的唯一来源生成 SKILL.md 的触发词块。"""
+    import triggers
+
+    if triggers.FEATURE1 != set(triggers.FEATURE1_ORDER) or triggers.FEATURE2 != set(triggers.FEATURE2_ORDER):
+        raise RuntimeError("triggers.py 的 FEATURE*_ORDER 与集合不一致")
+    if set(triggers.FEATURE1_ORDER) & set(triggers.FEATURE2_ORDER):
+        raise RuntimeError("triggers.py 的功能一/功能二触发词重叠")
+    return "\n".join([
+        TRIGGER_BLOCK_START,
+        "功能一触发词：",
+        " / ".join(f"`{word}`" for word in triggers.FEATURE1_ORDER),
+        "",
+        "功能二触发词：",
+        " / ".join(f"`{word}`" for word in triggers.FEATURE2_ORDER),
+        TRIGGER_BLOCK_END,
+    ])
+
+
+def runtime_facts_block() -> str:
+    """从当前代码读取会随实现变化的运行事实，写入架构方案自动块。"""
+    from stats import criteria, percentile
+
+    width = float(criteria.CURRENT_WINDOW)
+    buy_width = float(inspect.signature(percentile.buy_window).parameters["width"].default)
+    if abs(width - buy_width) > 1e-12:
+        raise RuntimeError(f"代码内窄窗不一致：criteria.CURRENT_WINDOW={width}, buy_window.width={buy_width}")
+    screen_src = (BASE / "screen.py").read_text(encoding="utf-8")
+    threshold_match = re.search(r'"etf_size_min_yi"\s*:\s*([0-9.]+)', screen_src)
+    current_match = re.search(r'"current_window"\s*:\s*([0-9.]+)', screen_src)
+    if not threshold_match or not current_match:
+        raise RuntimeError("screen.py 缺少 ETF 门槛或条件三窗宽锚点")
+    if abs(float(current_match.group(1)) - width) > 1e-12:
+        raise RuntimeError("screen.py PARAMS.current_window 与 stats.criteria.CURRENT_WINDOW 不一致")
+    threshold = float(threshold_match.group(1))
+    for name, anchors in {
+        "atlas.py": ("估值分布与选指报告", "选指报告", "估值分布"),
+        "run.py": ("_分析报告_", "_合成数据"),
+    }.items():
+        src = (BASE / name).read_text(encoding="utf-8")
+        for anchor in anchors:
+            if anchor not in src:
+                raise RuntimeError(f"{name} 缺少报告命名锚点：{anchor}")
+    width_text = f"{width:g}"
+    pp_text = f"{width * 100:g}"
+    threshold_text = f"{threshold:.1f}"
+    return "\n".join([
+        RUNTIME_BLOCK_START,
+        "> **自动同步的运行事实**（由 `docs_current.py` 从现行代码读取，勿手改）",
+        ">",
+        f"> - 条件三窄窗：当前分位 `p` 单边半宽 `w={width_text}`，即 {pp_text} 个百分点；样本仍须在低区（上界 20%）。",
+        f"> - ETF 规模门槛：严格大于 {threshold_text} 亿元。",
+        f"> - 功能三买入区间：最新估值分位上下浮动 {pp_text} 个百分点（分位点差，不是估值数值百分比）。",
+        "> - 合并报告：`reports_atlas/<YYYYMMDD>/估值分布与选指报告_<YYYY-MM-DD>.html`（两个页签）。",
+        "> - 选指报告：`reports_screen/<YYYYMMDD>/选指报告_<YYYY-MM-DD>.html`。",
+        "> - 估值分布报告：`reports_distribution/<YYYYMMDD>/估值分布_<YYYY-MM-DD>.html`。",
+        "> - 功能三报告：`reports/<指数简称>_<代码>[_合成数据]_分析报告_<YYYYMMDD>.html`，附汇总与回测明细 CSV。",
+        RUNTIME_BLOCK_END,
+    ])
+
+
+def _auto_blocks() -> dict[str, tuple[str, str, str]]:
+    return {
+        "SKILL.md": (TRIGGER_BLOCK_START, TRIGGER_BLOCK_END, trigger_block()),
+        "架构论证方案.md": (RUNTIME_BLOCK_START, RUNTIME_BLOCK_END, runtime_facts_block()),
+    }
+
+
+def _replace_auto_block(text: str, start: str, end: str, rendered: str, name: str) -> str:
+    pattern = re.compile(re.escape(start) + r".*?" + re.escape(end), re.S)
+    hits = pattern.findall(text)
+    if len(hits) != 1:
+        raise RuntimeError(f"{name} 应恰好包含一个自动块 {start}…{end}，实际 {len(hits)} 个")
+    return pattern.sub(lambda _m: rendered, text, count=1)
+
+
+def critical_doc_errors() -> list[str]:
+    """检查手工正文中可由现行代码判定、历史上实际漂移过的关键事实。"""
+    errors: list[str] = []
+    skill = (BASE / "SKILL.md").read_text(encoding="utf-8")
+    plan = (BASE / "架构论证方案.md").read_text(encoding="utf-8")
+    record = (BASE / "论证过程记录.md").read_text(encoding="utf-8")
+    manifest = json.loads((BASE / "manifest.json").read_text(encoding="utf-8"))
+    version = _version()
+    m = re.search(r"(?m)^version:\s*(\d+)\s*$", skill.split("---", 2)[1])
+    if not m or int(m.group(1)) != version:
+        errors.append("SKILL.md frontmatter version 与 VERSION 不一致")
+
+    anchors = {
+        "架构论证方案首行": re.search(r"(?m)^\*\*版本\s*(\d+)\*\*（(\d{4}-\d{2}-\d{2})）\s*$", plan),
+        "架构论证方案尾注": re.search(r"(?m)^\*版本\s*\*\*(\d+)\*\*（(\d{4}-\d{2}-\d{2})）。", plan),
+        "论证过程记录版本行": re.search(r"(?m)^>\s*\*\*版本\s*(\d+)\*\*（(\d{4}-\d{2}-\d{2})）\s*$", record),
+    }
+    for label, match in anchors.items():
+        if not match:
+            errors.append(f"{label}缺失或格式无法识别")
+        elif int(match.group(1)) != version or match.group(2) != str(manifest.get("date", "")):
+            errors.append(f"{label}与 VERSION/manifest 日期不一致")
+
+    from stats import criteria
+    width = float(criteria.CURRENT_WINDOW)
+    allowed_widths = {f"{width:g}", f"{width * 100:g}"}
+    seen_widths = re.findall(r"\bw\s*=\s*([0-9]+(?:\.[0-9]+)?)", plan)
+    stale_widths = sorted({v for v in seen_widths if v not in allowed_widths})
+    if stale_widths:
+        errors.append(f"架构论证方案中的 w= 数值与代码不一致：{', '.join(stale_widths)}")
+    seen_pcts = re.findall(r"(?:上下浮动|±)\s*([0-9]+(?:\.[0-9]+)?)\s*%", plan)
+    expected_pct = f"{width * 100:g}"
+    bad_pcts = sorted({v for v in seen_pcts if v != expected_pct})
+    if bad_pcts:
+        errors.append(f"架构论证方案中的百分比窗口与代码不一致：{', '.join(bad_pcts)}%")
+    for stale in (
+        "reports_atlas/<日期>/report.html",
+        "  - `report.html`",
+        "reports/<代码>_<日期>.html",
+        "功能三、二、三互不改入口",
+    ):
+        if stale in plan:
+            errors.append(f"架构论证方案仍含过时表述：{stale!r}")
+    return errors
+
 
 def _version() -> int:
     return int((BASE / "VERSION").read_text(encoding="utf-8").strip())
@@ -294,6 +435,12 @@ def write_all() -> None:
     v = _version()
     for name in TEMPLATES:
         (BASE / name).write_text(render(name, v), encoding="utf-8", newline="\n")
+    for name, (start, end, rendered) in _auto_blocks().items():
+        p = BASE / name
+        old = p.read_text(encoding="utf-8")
+        new = _replace_auto_block(old, start, end, rendered, name)
+        if new != old:
+            p.write_text(new, encoding="utf-8", newline="\n")
 
 
 def check() -> list[str]:
@@ -308,6 +455,19 @@ def check() -> list[str]:
         got = p.read_text(encoding="utf-8")
         if got != want:
             errors.append(f"{name} 与 v{v} 生成内容不一致")
+    for name, (start, end, rendered) in _auto_blocks().items():
+        p = BASE / name
+        if not p.is_file():
+            errors.append(f"{name} 缺失")
+            continue
+        got = p.read_text(encoding="utf-8")
+        pattern = re.compile(re.escape(start) + r".*?" + re.escape(end), re.S)
+        hits = pattern.findall(got)
+        if len(hits) != 1:
+            errors.append(f"{name} 自动生成块数量异常：{len(hits)}")
+        elif hits[0] != rendered:
+            errors.append(f"{name} 自动生成块与现行代码不一致（跑 docs_current.py --write）")
+    errors.extend(critical_doc_errors())
     return errors
 
 
@@ -326,7 +486,7 @@ def main(argv: list[str] | None = None) -> int:
         for e in errs:
             print("  -", e)
         return 1
-    print(f"✓ 文档一致：v{_version()}，{len(TEMPLATES)} 份")
+    print(f"✓ 文档一致：v{_version()}，{len(TEMPLATES)} 份生成文档 + 关键文档自动块/事实")
     return 0
 
 

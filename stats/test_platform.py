@@ -208,6 +208,65 @@ def test_version_is_single_source():
     assert int(m.group(1)) == ver, f"SKILL.md version={m.group(1)} ≠ VERSION={ver}"
 
 
+def test_critical_docs_runtime_facts_are_current():
+    """关键文档不许停留在旧口径/旧日期：生成块、数值与日期必须随现行代码。"""
+    import docs_current
+
+    errors = docs_current.check()
+    assert not errors, "\n".join(errors)
+
+
+def test_version_bump_refreshes_all_release_dates(tmp, monkeypatch):
+    """升版必须刷新架构方案首/尾注与论证记录日期；同版本重复同步保持幂等。"""
+    import datetime as dt
+    import shutil
+    import release
+    import docs_current
+    import version_consistency
+
+    for name in ("VERSION", "manifest.json", "SKILL.md", "架构论证方案.md", "论证过程记录.md"):
+        shutil.copy2(BASE / name, tmp / name)
+    old = int((tmp / "VERSION").read_text(encoding="utf-8").strip())
+    new = old + 1
+    monkeypatch.setattr(release, "BASE", tmp)
+    monkeypatch.setattr(release, "VERSION_FILE", tmp / "VERSION")
+    monkeypatch.setattr(release, "MANIFEST", tmp / "manifest.json")
+    monkeypatch.setattr(release, "PLAN", tmp / "架构论证方案.md")
+    monkeypatch.setattr(release, "RECORD", tmp / "论证过程记录.md")
+    monkeypatch.setattr(docs_current, "write_all", lambda: None)
+    monkeypatch.setattr(version_consistency, "write_lock", lambda: None)
+
+    release.sync_version(new)
+    today = dt.date.today().isoformat()
+    plan = (tmp / "架构论证方案.md").read_text(encoding="utf-8")
+    record = (tmp / "论证过程记录.md").read_text(encoding="utf-8")
+    assert f"**版本 {new}**（{today}）" in plan.splitlines()[2]
+    assert f"*版本 **{new}**（{today}）。" in plan.splitlines()[-1]
+    assert f"> **版本 {new}**（{today}）" in record
+    assert json.loads((tmp / "manifest.json").read_text(encoding="utf-8"))["version"] == new
+
+    snapshot = {name: (tmp / name).read_bytes() for name in
+                ("VERSION", "manifest.json", "SKILL.md", "架构论证方案.md", "论证过程记录.md")}
+    release.sync_version(new)  # 同版本重复同步不得改写任一交付文档的字节
+    for name, expected in snapshot.items():
+        assert (tmp / name).read_bytes() == expected, name
+
+
+def test_append_changelog_keeps_latest_entry_intact(tmp, monkeypatch):
+    """新条目必须插在旧版本标题之前，不能拆开上一条标题与正文。"""
+    import release
+
+    changelog = tmp / "CHANGELOG.md"
+    monkeypatch.setattr(release, "CHANGELOG", changelog)
+    original = "## v1 · 2026-01-01\n\n旧版本正文。\n\n改动文件：\n- `a.py`\n"
+    changelog.write_text(original, encoding="utf-8")
+    release.append_changelog(2, "新版本正文", ["b.py"])
+    text = changelog.read_text(encoding="utf-8")
+    assert text.startswith("## v2 · ")
+    assert text.index("新版本正文") < text.index(original)
+    assert text.endswith(original), "旧版本标题与正文不得被新条目拆开"
+
+
 # ---------------------------------------------------------------- 9. 凭据闸门在无 git 时仍工作
 def test_secret_scan_works_without_git(tmp, monkeypatch):
     import check_no_secret

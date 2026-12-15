@@ -6,7 +6,7 @@ description: >-
   不要反问要什么、不要只复述新闻、不要问怎么取数。
   输出估值分位、五档分区持有期统计、点位涨跌归因、相关性、财务分位、纪律回测，
   生成单文件 HTML 报告 + CSV。数据源理杏仁开放平台。
-version: 392
+version: 393
 ---
 
 # 指数投资分析技能
@@ -20,11 +20,13 @@ version: 392
 
 输入以下任一触发词，**统一运行 `python atlas.py <触发词>`**，一次输出功能一 + 功能二，并生成合并页；不要再单独只跑 `screen.py` 或 `distribution.py`：
 
+<!-- docs_current:triggers:start -->
 功能一触发词：
 `全指数估值分布` / `估值分布` / `低估指数占比` / `低估占比` / `低估分布` / `高估指数占比` / `高估占比` / `高估分布` / `低估高估指数占比`
 
 功能二触发词：
 `选指数` / `选指` / `选基金` / `选基` / `选ETF` / `筛选指数` / `筛选基金` / `筛选ETF` / `可投ETF` / `可投指数` / `可投基金` / `低估指数` / `低估ETF` / `低估基金` / `低估指数基金`
+<!-- docs_current:triggers:end -->
 
 直接输入指数名/代码，则进入**功能三**：`python analyze.py <指数>`。
 
@@ -116,15 +118,15 @@ python token_pool_cli.py export --to-clipboard   # 手工搬到另一台机（�
 |---|---|---|
 | 输入指数名能出报告 | ✅ 真 | 需要有效 token；token 失效时走缓存降级并标注截止日 |
 | Python 3.13 / 中文 Windows 能跑 | ✅ 真（v78 修） | 旧版 `analyze.py` 在 3.12+ 直接 import 崩溃、emoji 管道崩溃 |
-| 无 token 也能跑通全链路 | ✅ 真（但出的是合成数据） | `--synthetic`，报告顶部强制打「合成数据」横幅 |
+| 无 token 也能跑通功能三合成链路 | ✅ 真（但出的是合成数据） | `analyze.py <指数> --synthetic`，报告顶部强制打「合成数据」横幅；`atlas.py` 无合成模式 |
 | token 失效时能出旧报告 | ✅ 真 | `--offline` 用缓存，报告标注数据截止日 |
 | token 换终端自动恢复 | ✅ 真（v82） | 私有渠道：`IIA_TOKEN_URL`/`IIA_TOKEN_FILE` → preflight 自动恢复；仓库不保存 token |
 | 每天自动检查 token | ✅ 代码齐了 | `token_probe.py` + `install_probe.py`；调度要装到本机 |
-| 程序自动更新 | ✅ 真（v78 新增） | `remote_sync.py pull`；`zhisu --sync` 无 git 也可用 |
+| `remote_sync` 安装副本自动更新 | ✅ 真（仅限该副本） | 带 `.iia_sync.json` 的副本由 `analyze.py` 入口静默 pull；git clone 副本不会自动更新，需显式同步 |
 | 财务分位一定能出 | ❌ 假 | 需 ≥21 季；不足则明确标「财务数据不足」 |
 | 相邻样本可当独立样本检验 | ❌ 假 | 自相关 0.9985，名义 4545 个的有效独立只有约 18 个 |
 | 归因残差≈0 说明模型准 | ❌ 假 | 是**数学闭合**，非经验发现 |
-| 变更后自动同步到 Gitee | ❌ 假 | 无文件监听、无 CI runner；必须人工敲 `remote_sync.py push` 或 `release.py` |
+| 仓库自身会在变更后自动提交推送 | ❌ 假 | 仓库本身无文件监听或后台推送守护；需执行者运行 `remote_sync.py push`/`release.py`（外部助手可被规则要求自动执行） |
 | 557 只指数一键全跑 | ✅ 真（v80） | `python precompute.py warmup --limit 0` 批量抓取；`coverage` 校验缺哪些；需 token/额度，默认只跑 3 只防误触 |
 
 ## 口径纪律（方案 §九 锁定清单 Q1–Q35 的摘要）

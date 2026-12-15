@@ -1,7 +1,7 @@
-<!-- 本文件由 docs_current.py 生成；版本：392 -->
+<!-- 本文件由 docs_current.py 生成；版本：393 -->
 # 自动化与发布
 
-当前版本：**v392**
+当前版本：**v393**
 
 ## 常跑
 
@@ -53,6 +53,17 @@ WorkBuddy / 千问等平台是否可用，取决于平台是否提供执行入�
 新终端可先跑 session_start.py 做版本/预检/token 状态检查。
 平台仍可能需要人放一次 token；这不是代码能绕过的。
 ```
+
+## 关键文档的自动同步与漂移闸门
+
+```text
+SKILL.md 触发词块 ← triggers.py 的唯一清单，docs_current.py --write 自动重写
+架构论证方案.md 运行事实块 ← stats/criteria.py、stats/percentile.py、screen.py、atlas.py、run.py
+docs_current.py --check → 生成文档、自动块、版本日期、旧口径/旧文件名残留一并校验
+release.sync_version() → 真实升版时同步刷新方案首尾注与记录版本行的日期；同版本重复同步保持字节幂等
+```
+
+规范正文仍需维护者随口径修改；CI 会拦截已登记的漂移事实，不允许带着旧数值、旧路径或旧日期发布。
 
 ## 文档
 
