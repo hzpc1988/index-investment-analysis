@@ -382,25 +382,32 @@ section.panel{margin:0 0 54px}
 .denom-head b{color:#29382d;font-weight:700}
 .chart-denom{min-height:112px}
 .tip{position:absolute;pointer-events:none;display:none;
-  /* v387：更通透的毛玻璃——底色透明度提高（alpha .58/.44），用更强模糊+提亮文字守住可读性 */
-  background:linear-gradient(135deg,rgba(22,42,30,.58),rgba(8,22,14,.44));
-  color:#fbfdf8;
-  -webkit-backdrop-filter:blur(20px) saturate(1.60);
-  backdrop-filter:blur(20px) saturate(1.60);
-  border:1px solid rgba(255,255,255,.32);border-radius:11px;padding:7px 9px;font-size:10.5px;
-  line-height:1.46;width:176px;z-index:8;
-  box-shadow:0 16px 36px rgba(8,18,12,.18),inset 0 1px 0 rgba(255,255,255,.24);
-  opacity:.97;transition:opacity .1s ease;text-shadow:0 1px 2px rgba(0,0,0,.40)}
+  /* v388：清透毛玻璃——用更深的墨色色素 + 更低覆盖率（alpha .52→.44，旧 .58→.44 的覆盖感明显更轻），
+     配合更强磨砂（blur24）让背后的色带透出来但仍保持足够暗度；字号/行距/留白同步放大，白字加双层柔影。 */
+  background:linear-gradient(145deg,rgba(4,16,10,.52) 0%,rgba(2,11,7,.46) 55%,rgba(0,6,3,.44) 100%);
+  color:#fff;
+  -webkit-backdrop-filter:blur(24px) saturate(1.55);
+  backdrop-filter:blur(24px) saturate(1.55);
+  border:1px solid rgba(255,255,255,.40);border-radius:12px;padding:9px 11px;font-size:11px;
+  line-height:1.50;width:188px;z-index:8;letter-spacing:.01em;
+  box-shadow:0 18px 42px rgba(4,16,10,.16),inset 0 1px 0 rgba(255,255,255,.34),inset 0 0 0 1px rgba(255,255,255,.04);
+  opacity:.97;transition:opacity .1s ease;
+  text-shadow:0 1px 2px rgba(0,0,0,.62),0 0 12px rgba(0,0,0,.28);
+  -webkit-font-smoothing:antialiased}
 .tip .tip-date{display:flex;align-items:baseline;justify-content:space-between;gap:8px;
-  font-size:9.5px;color:#e8f2eb;letter-spacing:.02em;margin-bottom:4px;
-  padding-bottom:4px;border-bottom:1px solid rgba(255,255,255,.22)}
-.tip .tip-date b{font-size:10.5px;color:#fff;font-weight:700}
-.tip .tip-grid{display:grid;grid-template-columns:1fr 1fr;gap:1px 7px}
+  font-size:10px;color:#f3f8f4;letter-spacing:.02em;margin-bottom:5px;
+  padding-bottom:5px;border-bottom:1px solid rgba(255,255,255,.30)}
+.tip .tip-date b{font-size:11px;color:#fff;font-weight:700}
+.tip .tip-grid{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px}
 .tip .tip-item{display:flex;align-items:center;justify-content:space-between;gap:3px;min-width:0}
-.tip .tip-item span{display:inline-flex;align-items:center;gap:4px;color:#e0ece4;white-space:nowrap}
+.tip .tip-item span{display:inline-flex;align-items:center;gap:4px;color:#eef6f1;white-space:nowrap;font-weight:500}
 .tip .tip-item b{color:#fff;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
-.tip i{display:inline-block;width:6px;height:6px;border-radius:2px;flex:0 0 auto;box-shadow:0 0 0 1px rgba(255,255,255,.22)}
-.tip .tip-med{grid-column:1/-1;border-top:1px solid rgba(255,255,255,.20);padding-top:3px;margin-top:2px}
+.tip i{display:inline-block;width:7px;height:7px;border-radius:2px;flex:0 0 auto;box-shadow:0 0 0 1px rgba(255,255,255,.30),0 1px 2px rgba(0,0,0,.20)}
+.tip .tip-med{grid-column:1/-1;border-top:1px solid rgba(255,255,255,.28);padding-top:4px;margin-top:3px}
+/* 不支持 backdrop-filter 的老浏览器自动退回较实的底色，保证白字仍可读（现代浏览器不会命中） */
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  .tip{background:linear-gradient(135deg,rgba(12,32,21,.86),rgba(4,16,10,.80))}
+}
 
 details{border-top:1px solid var(--line);margin-top:16px;padding-top:10px;color:var(--muted);font-size:11.5px}
 summary{cursor:pointer;color:#6c7568}
@@ -594,12 +601,16 @@ function showTip(metric, years, i, px){
     "</div>";
   tip.style.display="block";
   const boxW=box.getBoundingClientRect().width;
-  const tipW=tip.offsetWidth||196;
+  const tipW=tip.offsetWidth||212;
   const x0=58,padR=58,pw=Math.max(0,boxW-x0-padR),mid=x0+pw/2;
   const place=tipPlacement(px,mid,boxW,tipW,12);
   tip.style.left=place.left+"px";
   tip.style.top="20px";
   tip.dataset.side=place.side;
+}
+// v388：竖线只能落在当前 X 轴绘图区内（含左右端点）。鼠标进入左右留白时，竖线钳到 x0 或 x0+pw。
+function axisLineX(px, x0, pw){
+  return Math.max(x0, Math.min(x0+pw, px));
 }
 function drawArea(metric, years, hoverIndex){
   const cv=document.getElementById("area-"+metric);
@@ -706,15 +717,16 @@ function drawArea(metric, years, hoverIndex){
     cv._raf=requestAnimationFrame(()=>{
       const rect=cv.getBoundingClientRect();
       const px=ev.clientX-rect.left;
-      let i=n===1?0:Math.round((px-x0)/pw*(n-1));
+      const lineX=axisLineX(px,x0,pw);
+      let i=n===1?0:Math.round((lineX-x0)/pw*(n-1));
       i=Math.max(0,Math.min(n-1,i));
       hover[metric]=i;
-      showTip(metric,years,i,px);
+      showTip(metric,years,i,lineX);
       const stack=box.closest(".chart-stack");
       const line=stack?stack.querySelector(".hover-line"):null;
       if(line){
         const sr=stack.getBoundingClientRect();
-        line.style.left=Math.max(0,Math.min(rect.left-sr.left+px,rect.width))+"px";
+        line.style.left=(rect.left-sr.left+lineX)+"px";
         line.style.display="block";
       }
       const live=document.getElementById("den-live-"+metric);
@@ -773,14 +785,15 @@ function drawDenom(metric, years, hoverIndex){
     cv._raf=requestAnimationFrame(()=>{
       const rect=cv.getBoundingClientRect();
       const px=ev.clientX-rect.left;
-      let i=n===1?0:Math.round((px-x0)/pw*(n-1));
+      const lineX=axisLineX(px,x0,pw);
+      let i=n===1?0:Math.round((lineX-x0)/pw*(n-1));
       i=Math.max(0,Math.min(n-1,i));
       const area=document.getElementById("area-"+metric);
       const ar=area?area.getBoundingClientRect():rect;
-      showTip(metric,years,i,ev.clientX-ar.left);
+      showTip(metric,years,i,lineX+(rect.left-ar.left));
       const stack=cv.closest(".chart-stack");
       const line=stack?stack.querySelector(".hover-line"):null;
-      if(line){const sr=stack.getBoundingClientRect();line.style.left=(rect.left-sr.left+px)+"px";line.style.display="block";}
+      if(line){const sr=stack.getBoundingClientRect();line.style.left=(rect.left-sr.left+lineX)+"px";line.style.display="block";}
       const live=document.getElementById("den-live-"+metric);
       if(live) live.innerHTML=d.dates[i]+"：<b>"+d.denom[i]+" 只</b>";
     });
