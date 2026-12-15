@@ -398,30 +398,11 @@ def step_creds() -> None:
     elif main.is_file():
         say("  ⚠️ 只有单文件 ~/.lixinger_token，还没建池")
     else:
-        # v76：走到这里说明本机一颗都没有。**先自动恢复**，别急着让人粘贴。
-        # 以前这里直接教「去后台新建并复制（建两颗更稳）」，三重错误：
-        #   ① 本可以自动恢复（v76 修好的链路），却让人白做一次；
-        #   ② 「建两颗更稳」是 v75 已推翻的说法（订阅制，同账号一起失效）；
-        #   ③ 把「去建 token」当成缺 token 的解法，而真因往往是订阅到期。
-        say("  ⋯ 本机没有 token，尝试从 gitee 密文自动恢复…")
-        recovered = False
-        try:
-            try:
-                import gitee_vault
-                ok, msg = gitee_vault.pull_into_shadow()
-            except ImportError:
-                ok, msg = False, "（未安装 gitee_vault 模块，跳过公开密文恢复）"
-            say(("  ✅ " if ok else "  ⚠️ ") + msg)
-            recovered = ok
-        except Exception as e:                               # noqa: BLE001
-            say(f"  ⚠️ 自动恢复异常（{type(e).__name__}: {e}）")
-        if not recovered:
-            say("")
-            say("  自动恢复没成时再走人工（顺序别反）：")
-            say("    ① 先看是不是订阅到期 → 到期请去理杏仁**续费**，不要新建 token")
-            say("    ② 确实需要一颗时，登录理杏仁 → 用户中心 → Token → 复制（只需一颗）")
-            say(f"       echo '<复制的token>' >> {pool}")
-            say(f"       chmod 600 {pool}")
+        say("  ⋯ 本机还没有理杏仁 token。公开仓库自动恢复已取消，请走私密配置：")
+        say("    ① 先看订阅是否到期 → 到期请去理杏仁**续费**，不要靠新建多颗 token")
+        say("    ② 登录理杏仁 → 用户中心 → Token → 复制一颗真实 Token")
+        say(f"    ③ 将这一行纯 Token 写入 {pool}，并只授权给当前 Windows 用户读取")
+        say("    ④ 运行 python onboarding_check.py --json，确认 lixinger.state 为 valid")
     say("")
     say(f"  确认： python3 {root_of_repo() / 'token_probe.py'}")
     say("  注：池里已有的失效 token 不必手动删，它会被排到最后再试一次。")

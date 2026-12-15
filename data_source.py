@@ -385,24 +385,8 @@ class DataSource:
     def _tok(self) -> str:
         if self.token:
             return self.token
-        # v73：本机一颗都没有时，先从 gitee 私有仓库拉回来再读。
-        #   为什么放在**读取点**而不是入口脚本：入口不止一个
-        #   （analyze / build_html / token_probe / 各种脚本），
-        #   只要有一个忘了调，那个入口就退回到「要人粘 token」。
-        #   放在 `_tok()` 这一个必经点上，才叫「任何入口都自动恢复」。
-        #   失败不抛：让 config.read_token() 按原样报它自己的错，
-        #   否则这里会把它真正的诊断信息（哪个文件都没有）盖掉。
-        import token_pool
-        if not token_pool.candidates():
-            try:
-                try:
-                    import gitee_vault
-                    ok, msg = gitee_vault.pull_into_shadow()
-                except ImportError:
-                    ok, msg = False, "（未安装 gitee_vault 模块，跳过公开密文恢复）"
-                self.rotate_log.append(f"启动：{'已自动恢复——' if ok else '自动恢复未生效——'}{msg}")
-            except Exception as e:                           # noqa: BLE001
-                self.rotate_log.append(f"启动：自动恢复异常（{type(e).__name__}: {e}），继续按本地读")
+        # 凭据只从环境变量或本机私有的 token 文件读取。
+        # 旧版公开仓库密文自动恢复入口已删除；缺失时由 config.read_token() 明确报错。
         self.token = config.read_token()
         return self.token
 

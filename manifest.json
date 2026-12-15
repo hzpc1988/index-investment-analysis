@@ -242,7 +242,7 @@
   "_docs_sha256_说明": "两份交付文档（顺序：方案md/记录md；名字与字节一起进 hash）的合并 sha256。v78 起 HTML 不入库、不计入指纹（由 build_html.py 本地生成）。用途见 precommit_check.py 第①道闸门：指纹一致 = 本次只动了工具，允许同版本重提交。",
   "security_notes_v78": [
     "已删除 vault/lixinger.enc 与公开常量兜底：v67–v77 的设计可被任何人解出 token（2026-10-22 三组复现）。",
-    "boot_key() 改为 fail-closed；gitee_vault.pull_into_shadow() 默认禁用（IIA_ALLOW_PUBLIC_VAULT=1 才开）。",
+    "boot_key() 改为 fail-closed；旧的 gitee_vault.py 公开密文恢复实现及调用点已移除。",
     "token 只存本机 ~/.lixinger_tokens（或 ~/.lixinger/token.json），绝不进仓库。",
     "旧 token 必须到理杏仁后台作废并重建；历史提交里的旧密文因 token 已作废而失效，但若仓库曾被 fork/镜像仍建议清理历史。"
   ]

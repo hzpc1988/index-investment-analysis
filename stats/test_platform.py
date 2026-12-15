@@ -168,12 +168,22 @@ def test_token_json_candidate_is_read(tmp, monkeypatch):
     assert config.read_token() == "x" * 36
 
 
-# ---------------------------------------------------------------- 7. 安全：公开 vault 默认禁用
-def test_public_vault_disabled_by_default():
-    import gitee_vault
-    ok, msg = gitee_vault.pull_into_shadow()
-    assert not ok, "公开仓库密文恢复必须默认关闭（v78 安全修订）"
-    assert "禁用" in msg or "已禁用" in msg
+# ---------------------------------------------------------------- 7. 安全：过时公开 vault 入口已清理
+def test_obsolete_public_vault_entries_removed():
+    """旧 AI 清单和公开密文恢复实现不得回归，运行代码也不得再引用它们。"""
+    assert not (BASE / "gitee_vault.py").exists(), "旧公开密文恢复模块又出现了"
+    assert not (BASE / ".index-skill.json").exists(), "过时的 Agent 入口清单又出现了"
+    for name in ("data_source.py", "install.py"):
+        src = (BASE / name).read_text(encoding="utf-8")
+        assert "gitee_vault" not in src, f"{name} 仍在引用已删除的 gitee_vault"
+    src = (BASE / "keystore.py").read_text(encoding="utf-8")
+    assert "import gitee_vault" not in src, "keystore.py 仍在导入已删除的 gitee_vault"
+
+
+def test_version_hash_ignores_git_metadata():
+    """版本锁只覆盖交付文件；提交后 .git/index、refs 变化不得把锁打坏。"""
+    import version_consistency as vc
+    assert ".git" in vc.EXCLUDE_DIRS
 
 
 def test_boot_key_fails_closed_without_secret(tmp, monkeypatch):
@@ -525,13 +535,6 @@ def test_session_start_help_and_ready_json():
                        encoding="utf-8", errors="replace")
     assert r.returncode == 0, (r.stdout + r.stderr)[-800:]
     assert '"ready": true' in r.stdout.lower()
-
-
-def test_index_skill_has_session_protocol():
-    skill = json.loads((BASE / ".index-skill.json").read_text(encoding="utf-8"))
-    assert "session_start" in skill
-    text = json.dumps(skill["session_start"], ensure_ascii=False)
-    assert "session_start.py" in text and "token_restore.py" in text
 
 
 def test_auto_md_documents_platform_limits():

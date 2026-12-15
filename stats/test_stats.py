@@ -876,7 +876,6 @@ _TEST_NAMES = [
     "test_fs_table_type_is_per_index_not_per_market",
     "test_fs_falls_back_and_says_so",
     "test_release_detects_stale_tickets_before_upload",
-    "test_config_reads_token_from_auto_restored_mirror",
     "test_version_gate_keys_on_doc_fingerprint_not_file_list",
     "test_fs_table_type_always_recorded_not_only_on_fallback",
     # v44：有效独立 N 的口径（覆盖年数 ≠ n/H 块数）
@@ -923,16 +922,8 @@ _TEST_NAMES = [
     "test_keystore_tamper_rejected",
     "test_keystore_envelope_head_not_double_magic",
     "test_keystore_open_sealed_respects_magic_arg",
-    "test_restore_not_permanently_disabled_after_first_try",
     "test_keystore_load_from_bundle_one_step",
     "test_keystore_load_from_bundle_rejects_non_json",
-    "test_gitee_vault_write_uses_post_for_new_but_put_for_existing",
-    "test_gitee_vault_switch_defaults_on_when_unreadable",
-    # v76 恢复链（用户反复骂「跨对话还要我提醒 TOKEN」的真病根）
-    "test_vault_read_works_without_any_token",
-    "test_vault_write_still_requires_token",
-    "test_fresh_machine_restores_token_end_to_end",
-    "test_data_source_pulls_from_gitee_only_when_local_empty",
     "test_ticket_refuses_missing_security_token",
     "test_ticket_heals_security_token_from_raw_line",
     "test_ticket_keeps_security_token_verbatim",
@@ -2708,28 +2699,6 @@ def test_keystore_open_sealed_respects_magic_arg():
         raise AssertionError("KMAGIC 的密文用默认 MAGIC 竟然也解开了")
 
 
-@pytest.mark.skip(reason="v78 安全修订：公开仓库自动恢复已移除，由 stats/test_platform.py 取代")
-def test_restore_not_permanently_disabled_after_first_try():
-    """第一次恢复成功后，本机再被清空，**必须还能再恢复**。
-
-    E87：`_RESTORE_TRIED` 早期一置位就永久生效，
-    同一个进程里连跑两次预检，第二次明明空了却不恢复——
-    输出变成「第一次说已恢复、第二次说未配置」，自相矛盾。
-    """
-    KS, TP, d = _isolate_keystore()
-    import preflight as PF
-
-    TP.POOL.write_text("a" * 32 + "\n", encoding="utf-8")
-    assert KS.save(d / "box.enc")[0]
-    KS.CACHE.write_bytes((d / "box.enc").read_bytes())
-
-    for round_no in (1, 2):
-        TP.POOL.write_text("", encoding="utf-8")
-        TP.SECRETS.unlink(missing_ok=True)
-        PF._RESTORE_TRIED = False
-        got = PF.try_restore_tokens()
-        assert got, f"第 {round_no} 轮没恢复：{got!r}"
-        assert TP.candidates() == ["a" * 32], f"第 {round_no} 轮候选不对"
 
 
 def test_keystore_load_from_bundle_one_step():
@@ -2774,109 +2743,10 @@ def test_keystore_load_from_bundle_rejects_non_json():
     assert "不是合法 JSON" in msg
 
 
-@pytest.mark.skip(reason="v78 安全修订：公开仓库自动恢复已移除，由 stats/test_platform.py 取代")
-def test_gitee_vault_write_uses_post_for_new_but_put_for_existing():
-    """gitee 写文件：**空仓库第一次必须 POST，已存在必须 PUT+sha**（v73 实测）。
-
-    这条锁的是一个我实际踩到的坑：一开始「一律 PUT，有 sha 才带」，
-    文件不存在时 gitee 回 `400 {"messages":["sha is missing"]}`，
-    表现为「第一次推永远失败、第二次永远成功」——如果不写成测试，
-    下次重构很容易又退回去，而且现象诡异、难归因。
-    """
-    import gitee_vault as GV
-
-    calls = []
-
-    def fake_urlopen(req, timeout=None):
-        calls.append((req.get_method(), req.full_url))
-        raise AssertionError("不该真的发请求")
-
-    real = GV.urllib.request.urlopen
-    real_api = GV._api
-    try:
-        GV.urllib.request.urlopen = fake_urlopen
-        # 场景 A：远端没有这个文件（sha 为空）
-        GV._api = lambda path, tok: (404, b"not found")
-        ok, msg = GV._write("x.json", "t" * 32, b"{}", "m")
-        assert calls and calls[-1][0] == "POST", f"新建必须用 POST，实际 {calls}"
-        assert calls[-1][1].endswith("/x.json"), "URL 应指向 contents/<path>，不带 ?sha"
-
-        # 场景 B：远端已有（返回 sha）
-        calls.clear()
-        GV._api = lambda path, tok: (200, {"sha": "deadbeef" * 5})
-        ok, msg = GV._write("x.json", "t" * 32, b"{}", "m")
-        assert calls and calls[-1][0] == "PUT", f"覆盖必须用 PUT，实际 {calls}"
-    finally:
-        GV.urllib.request.urlopen = real
-        GV._api = real_api
 
 
-@pytest.mark.skip(reason="v78 安全修订：公开仓库自动恢复已移除，由 stats/test_platform.py 取代")
-def test_gitee_vault_switch_defaults_on_when_unreadable():
-    """开关读不到时默认**全开**，不是全关。
-
-    理由写在 `read_switch()` 里：开关是用来「想关时能关」，不是「出事自动全关」。
-    若默认全关，一次网络抖动就让自动换静默停摆，而静默停摆比失效更难发现。
-    """
-    import gitee_vault as GV
-
-    real = GV.get_blob
-    try:
-        GV.get_blob = lambda p: (None, "网络不通")
-        sw = GV.read_switch()
-        assert sw["auto_rotate"] is True, "读不到时不能把自动换关掉"
-        assert sw["_default"] is True
-        assert "网络不通" in sw["_source"], "原因要如实带出来，不能只说「默认」"
-
-        # 仓库里明确写了 off，就必须尊重
-        GV.get_blob = lambda p: (b'{"auto_rotate": false}', "gitee")
-        sw = GV.read_switch()
-        assert sw["auto_rotate"] is False
-        assert sw["_default"] is False
-    finally:
-        GV.get_blob = real
 
 
-@pytest.mark.skip(reason="v78 安全修订：公开仓库自动恢复已移除，由 stats/test_platform.py 取代")
-def test_data_source_pulls_from_gitee_only_when_local_empty():
-    """`DataSource._tok()` 只在**本机一颗都没有**时才去 gitee 拉（v73）。
-
-    为什么锁「只在空时」：本机已经有活 token 时去拉，会用 gitee 上那份
-    （可能更旧）覆盖掉本机的，正是 `keystore.load()` 刻意避免的错。
-    """
-    import token_pool
-    import gitee_vault
-    import data_source
-    import config
-
-    TP, d = _isolate_token_home()
-    called = []
-    real_pull = gitee_vault.pull_into_shadow
-    real_read = config.read_token
-    try:
-        gitee_vault.pull_into_shadow = lambda *a, **k: (called.append(1) or (True, "假拉取"))
-
-        # A：本机有 token → 不该拉
-        TP.MAIN.write_text("a" * 32, encoding="utf-8")
-        config.read_token = lambda: "a" * 32
-        ds = data_source.DataSource()
-        ds._tok()
-        assert called == [], "本机已有 token 时不该去 gitee 拉（会覆盖）"
-
-        # B：本机空 → 必须拉一次
-        TP.MAIN.unlink(missing_ok=True)
-        TP.POOL.write_text("", encoding="utf-8")
-        TP.SECRETS.unlink(missing_ok=True)
-        assert TP.candidates() == []
-        config.read_token = lambda: "b" * 32
-        ds2 = data_source.DataSource()
-        ds2._tok()
-        assert len(called) == 1, f"本机空时必须去 gitee 拉一次，实际 {len(called)} 次"
-        assert any("自动恢复" in x for x in ds2.rotate_log), \
-            f"拉取结果必须留痕（否则又是一次静默自愈）：{ds2.rotate_log}"
-    finally:
-        gitee_vault.pull_into_shadow = real_pull
-        config.read_token = real_read
 
 
 def test_ticket_refuses_missing_security_token():
@@ -2927,90 +2797,6 @@ def test_ticket_keeps_security_token_verbatim():
 
 
 
-@pytest.mark.skip(reason="v78 安全修订：公开仓库自动恢复已移除，由 stats/test_platform.py 取代")
-def test_config_reads_token_from_auto_restored_mirror():
-    """自动恢复写了镜像，`config.read_token()` 就必须读得到（v72 / E94）。
-
-    这是 v67 上线后**一直存在、但从未被测到**的断点：
-      · `keystore.load()` 恢复时只写 `~/.lixinger_secrets`（镜像，`KEY=VALUE` 格式）
-      · `token_pool.candidates()` 读镜像 → 拿得到 1 颗
-      · `config.read_token()` 只读 `~/.lixinger_token`（裸 token 文件）→ 读不到
-    于是「同一台机器、同一秒」，两个模块对「有没有 token」给出**相反答案**：
-    `token_pool` 说 1 颗可用，`config.token_status()` 说 `configured=False`，
-    预检照后者的结论显示「未配置」——**自动恢复等于没恢复**。
-
-    这个断点在真机上实测复现过：删掉镜像 → 跑预检 → 输出
-    「❌ E1 已配置但不可用：未找到理杏仁 token」，
-    而同一进程里 `token_pool.candidates()` 明明刚恢复出 1 颗。
-
-    为什么现有测试没抓住：`test_keystore_roundtrip_with_empty_home` 只断言
-    `TP.candidates()`（走镜像路径），**从不断言 `config.read_token()`**。
-    两条取 token 的路各测各的，交叉点没人测，而故障恰好长在交叉点上。
-
-    这里锁三件事：
-      ① 镜像格式（`lixinger_tokens=T1,T2`）必须被解析出**裸 token**，
-         不是把整行当 token；
-      ② 恢复后 `config.token_status()['configured']` 必须为 True；
-      ③ 镜像里的注释行、空行不许被当成 token。
-    """
-    KS, TP, d = _isolate_keystore()
-    import config as CFG
-    import preflight as PF
-
-    orig_cands = CFG.TOKEN_FILE_CANDIDATES
-    orig_token_files = CFG._token_files
-    tok = "c" * 32
-    TP.POOL.write_text(tok + "\n", encoding="utf-8")
-    # 走真实搬运路径：`save()` 只负责**产**出一份密文，交给会话搬上网盘；
-    # `load()` 吃的是「网盘原文下载到 CACHE」。两者不是同一个文件，
-    # 中间那一步（下载）由会话完成，这里用 shutil.copy 如实模拟，
-    # 而不是让 save 直接写 CACHE —— 那会把「搬运」这一步测漏。
-    import shutil
-    box = d / "box.enc"
-    assert KS.save(box)[0]
-    shutil.copy(box, KS.CACHE)
-    assert KS.CACHE.is_file(), "模拟网盘落地失败"
-
-    # 模拟全新终端：家目录什么都没有，只有从网盘下载的那份密文
-    TP.POOL.write_text("", encoding="utf-8")
-    TP.MAIN.unlink(missing_ok=True)
-    TP.SECRETS.unlink(missing_ok=True)
-    KS.KEY_FILE.unlink(missing_ok=True)
-
-    # 让 config 的候选与 token_pool 的隔离路径对齐（生产代码里本来就是同一批路径，
-    # 只是 Path.home() 在 import 时已求值，测试必须显式重定向）
-    CFG.TOKEN_FILE_CANDIDATES = (TP.MAIN, TP.SECRETS)
-    CFG._token_files = lambda: (TP.MAIN, TP.SECRETS)
-    try:
-        # 恢复前：两条路必须**一致地**说没有
-        assert TP.candidates() == []
-        assert CFG.token_status()["configured"] is False
-
-        ok, msg = KS.load()
-        assert ok, msg
-
-        # 恢复后：两条路必须**一致地**说有，且是同一颗裸 token
-        assert TP.candidates() == [tok], f"token_pool 没恢复出 token：{TP.candidates()}"
-        assert CFG.token_status()["configured"] is True, (
-            "自动恢复写了镜像，但 config.token_status() 仍报未配置——"
-            "预检会显示「未配置」，用户看到的等于「恢复失败」")
-        assert CFG.read_token() == tok, (
-            f"read_token() 返回 {CFG.read_token()!r}，不是裸 token；"
-            "镜像的 `lixinger_tokens=` 前缀没被剥掉")
-
-        # ③ 注释行与空行不许被当成 token
-        TP.SECRETS.write_text(
-            "# 注释\n\nlixinger_tokens=" + tok + ",dddddddddddddddddddddddddddddddd\n"
-            "lixinger_saved_at=2026-01-01\n", encoding="utf-8")
-        assert CFG.read_token() == tok, "多颗时只取第一颗；注释/空行不得混入"
-        assert len(TP.candidates()) == 2
-
-        # 预检的自救入口也必须能从这条状态出发工作（它是真正的对外承诺）
-        assert not PF.try_restore_tokens(), (
-            "已有 token 时不该再覆盖——网盘那份可能比本机旧")
-    finally:
-        CFG.TOKEN_FILE_CANDIDATES = orig_cands
-        CFG._token_files = orig_token_files
 
 
 def test_version_gate_keys_on_doc_fingerprint_not_file_list():
@@ -3272,111 +3058,10 @@ def test_running_tests_never_touches_the_real_probe_log():
 
 
 
-# ---------------------------------------------------------------- v76：恢复链不该被自己卡死
-
-@pytest.mark.skip(reason="v78 安全修订：公开仓库自动恢复已移除，由 stats/test_platform.py 取代")
-def test_vault_read_works_without_any_token():
-    """v76：读密文**不许**要求凭证——否则新沙箱永远自愈不了。
-
-    这是用户反复骂「跨对话还要我提醒 TOKEN」的真病根。完整链条：
-
-        新沙箱家目录清空 → 没有任何 token
-        → 想从 gitee 拉密文 → get_blob() 先要 token → 没有 → 失败
-        → 分析报「token 权限验证错误」→ 又得让人粘一次
-
-    而那个密文在**公开仓库**里，匿名就能下（实测 200 / 239 字节）。
-    也就是说这条限制从来没有必要，它只把恢复链锁死了。
-
-    本测试不看实现，只看**行为**：清空所有凭证来源后，get_blob 仍要能拿到内容。
-    用 `_api` 打桩，避免联网；断言的核心是「有没有因为缺 token 而提前 return」。
-    """
-    import gitee_vault as GV
-
-    calls = []
-
-    def fake_api(path, tok, method="GET", body=None, *, allow_anonymous=False):
-        calls.append({"tok": tok, "anonymous": allow_anonymous})
-        return 200, {"content": "aGVsbG8="}      # base64("hello")
-
-    real_api, real_token = GV._api, GV._token
-    GV._api = fake_api
-    GV._token = lambda: ("", "测试：无凭证")
-    try:
-        blob, why = GV.get_blob("vault/lixinger.enc")
-    finally:
-        GV._api, GV._token = real_api, real_token
-
-    assert blob == b"hello", f"没有凭证就读不到内容，恢复链必断：blob={blob!r} why={why}"
-    assert calls and calls[0]["anonymous"] is True, \
-        f"第一次读必须是匿名读（否则又回到死循环）：{calls}"
-    assert "没有引导凭证" not in why, f"不该报『没有引导凭证』：{why}"
 
 
-@pytest.mark.skip(reason="v78 安全修订：公开仓库自动恢复已移除，由 stats/test_platform.py 取代")
-def test_vault_write_still_requires_token():
-    """反向：**写**必须带凭证。别为了修读方便把写也放开了。
-
-    读公开仓库可以匿名，写回密文（含真 token）绝不行。
-    """
-    import gitee_vault as GV
-
-    real_api, real_token = GV._api, GV._token
-    GV._token = lambda: ("", "测试：无凭证")
-    try:
-        ok, msg = GV.push_from_local()
-    finally:
-        GV._api, GV._token = real_api, real_token
-
-    assert not ok, f"没有凭证竟然推送成功：{msg}"
-    assert "凭证" in msg or "token" in msg.lower(), f"报错没说清缺什么：{msg}"
 
 
-@pytest.mark.skip(reason="v78 安全修订：公开仓库自动恢复已移除，由 stats/test_platform.py 取代")
-def test_fresh_machine_restores_token_end_to_end():
-    """v76：**全新家目录、零配置、零凭证**，恢复链要能自己跑通并真的取到数。
-
-    上一版把恢复写在 `_tok()` 里、位置是对的，但 gitee 那一端要凭证，
-    于是「位置对、链路断」。这条测试同时钉住两件事：
-      ① pull_into_shadow 在空家目录下返回成功
-      ② 恢复后 candidates() 非空（不是「报告成功但读不到」）
-
-    ⚠️ 第一版这条测试**漏了一个关键条件**：只清了 HOME，没清 `_token()`。
-       本机恰好有 gitee 凭证时，它会走「带凭证读」那条兜底路成功通过，
-       于是「匿名读坏掉」这个真问题它抓不住 —— 变异测试当场证明了这点
-       （把匿名读打断，这条测试仍然 ✓）。
-       现在显式把 `_token()` 打成「无凭证」，才真正模拟新沙箱。
-    """
-    import os, tempfile, pathlib
-    import token_pool as TP
-    import gitee_vault as GV
-
-    tmp = pathlib.Path(tempfile.mkdtemp(prefix="fresh_"))
-    names = ["MAIN", "POOL", "SECRETS", "KEY"]
-    saved = {n: getattr(TP, n) for n in names if hasattr(TP, n)}
-    saved_home = os.environ.get("HOME")
-    real_token = GV._token
-    try:
-        os.environ["HOME"] = str(tmp)
-        for n in names:
-            if hasattr(TP, n):
-                setattr(TP, n, tmp / f".{n.lower()}")
-        # v76：**新沙箱没有 gitee 凭证**，这是必须模拟的前提。
-        # 不模拟它，本机有凭证时这条测试会靠兜底路蒙过去（变异测试抓到过）。
-        GV._token = lambda: ("", "测试：新沙箱无凭证")
-        assert len(TP.candidates()) == 0, "测试前置条件不成立：临时目录里居然有 token"
-
-        ok, msg = GV.pull_into_shadow()
-        assert ok, f"空家目录 + 无 gitee 凭证，恢复失败：{msg}"
-        got = TP.candidates()
-        assert got, f"报告成功但读不到任何 token（假成功）：{msg}"
-    finally:
-        GV._token = real_token
-        for n, v in saved.items():
-            setattr(TP, n, v)
-        if saved_home is None:
-            os.environ.pop("HOME", None)
-        else:
-            os.environ["HOME"] = saved_home
 
 if __name__ == "__main__":
     p, f = run_all()
