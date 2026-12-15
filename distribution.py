@@ -553,6 +553,28 @@ function axes(ctx,x0,y0,pw,ph,dates,opts){
   }
   ctx.restore();
 }
+// v386：悬浮框相对竖线的镜像定位。
+// px = 竖线在画布里的横坐标；mid = 当前横轴时间范围的中点（左半轴/右半轴分界）。
+// 竖线在左半轴（px<=mid）→ 悬浮框放竖线右边；竖线在右半轴（px>mid）→ 悬浮框放竖线左边。
+// 两侧留白用真实渲染宽度测量，不再写死 184；只有窄屏物理上放不下首选侧时才回退到能完整容纳的一侧。
+function tipPlacement(px, mid, boxW, tipW, gap){
+  const margin=8;
+  const right=px+gap, left=px-gap-tipW;
+  const fits=s=>s>=margin&&s+tipW<=boxW-margin;
+  let side=px<=mid?"right":"left";
+  let x=side==="right"?right:left;
+  if(!fits(x)){
+    const otherX=side==="right"?left:right;
+    if(fits(otherX)){
+      side=side==="right"?"left":"right";
+      x=otherX;
+    }else{
+      const maxLeft=Math.max(margin,boxW-margin-tipW);
+      x=Math.min(Math.max(x,margin),maxLeft);
+    }
+  }
+  return {left:x,side:side};
+}
 function showTip(metric, years, i, px){
   const d=filtered(metric,years);
   if(!d.dates.length) return;
@@ -571,8 +593,12 @@ function showTip(metric, years, i, px){
     "</div>";
   tip.style.display="block";
   const boxW=box.getBoundingClientRect().width;
-  tip.style.left=Math.min(Math.max(px+12,8),boxW-184)+"px";
+  const tipW=tip.offsetWidth||196;
+  const x0=58,padR=58,pw=Math.max(0,boxW-x0-padR),mid=x0+pw/2;
+  const place=tipPlacement(px,mid,boxW,tipW,12);
+  tip.style.left=place.left+"px";
   tip.style.top="20px";
+  tip.dataset.side=place.side;
 }
 function drawArea(metric, years, hoverIndex){
   const cv=document.getElementById("area-"+metric);
