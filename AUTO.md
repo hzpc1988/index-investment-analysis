@@ -1,7 +1,7 @@
-<!-- 本文件由 docs_current.py 生成；版本：389 -->
+<!-- 本文件由 docs_current.py 生成；版本：390 -->
 # 自动化与发布
 
-当前版本：**v389**
+当前版本：**v390**
 
 ## 常跑
 
@@ -11,6 +11,14 @@ python ci_check.py
 python selfcheck.py
 python iia_cleanup.py            # 本地残留清理：默认只读预览；--apply 才执行
 ```
+
+## 零 Python 换机引导（v390，Windows）
+
+```text
+powershell -ExecutionPolicy Bypass -File setup.ps1 [-Dest <DSH可读目录>] [-LixingerTokenFile <私有token文件>]
+```
+
+`setup.ps1` 先发现已有 Python；缺失才从 python.org 下载固定版本 embeddable ZIP，校验 SHA-256 后解到私有运行目录，仅把本项目安装目录加入该私有 Python 的 `._pth`，不写 PATH/注册表/文件关联。随后用仓库官方 `remote_sync.py install`（HTTPS + blob SHA）安装。Gitee 写令牌仅发布机需要；理杏仁 token 必须由用户从本机私有渠道提供，公开仓库不能代为生成或下发。POSIX `setup.sh` 只增强已有 Python 发现，不会自动安装系统 Python。
 
 ## 本地卫生自动收尾（v384 入库，v385 全入口旁路）
 
