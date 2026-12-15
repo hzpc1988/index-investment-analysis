@@ -219,6 +219,13 @@ try {
     if (-not $tokenImported) { Write-Host "  # Put your Lixinger token in a private file on this machine, then: python token_restore.py --from-file <private-file>" }
     Write-Host "  `"$($py.Path)`" session_start.py --no-update"
     Write-Host "  `"$($py.Path)`" atlas.py <trigger>    # e.g. xuanzhi (the Chinese trigger word works in a UTF-8 terminal)"
+    # v391: automatic onboarding reminders on every fresh-machine bootstrap. Read-only, never blocks install.
+    $onboard = Join-Path $Dest "onboarding_check.py"
+    if (Test-Path -LiteralPath $onboard -PathType Leaf) {
+        Write-Host ""
+        try { & $py.Path $onboard } catch { Write-Host "REMINDER_SKIPPED: $($_.Exception.Message)" }
+        $global:LASTEXITCODE = 0
+    }
     exit 0
 } catch {
     Write-Err $_.Exception.Message
