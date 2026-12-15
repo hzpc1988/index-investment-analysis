@@ -22,7 +22,7 @@ def test_v386_distribution_tooltip_flips_around_time_axis_midpoint():
     assert 'let side=px<=mid?"right":"left";' in js
     # 右置：竖线右侧 12px；左置：框的右边缘在竖线左侧 12px（用真实框宽，不再写死 184）
     assert "const right=px+gap, left=px-gap-tipW;" in js
-    assert "const tipW=tip.offsetWidth||196;" in js
+    assert "const tipW=tip.offsetWidth||212;" in js
     assert "boxW-184" not in js
     # 中点按实际横轴绘图区（x0=58, padR=58）计算；数据点与竖线同一画布坐标
     assert "const x0=58,padR=58,pw=Math.max(0,boxW-x0-padR),mid=x0+pw/2;" in js
@@ -33,24 +33,49 @@ def test_v386_distribution_tooltip_flips_around_time_axis_midpoint():
     assert js.count("showTip(metric,years,i,") == 2
 
 
-def test_v387_distribution_tooltip_is_more_translucent_yet_readable():
-    """估值分布悬浮框：底色更透明、磨砂更强，同时提高文字/分隔线对比度；尺寸与定位契约不变。"""
+def test_v388_distribution_tooltip_clear_glass_readability_and_layout():
+    """估值分布悬浮框：更低覆盖率+更深墨色色素、更强磨砂、字号留白与白字对比度实质提升。"""
     css = distribution._CSS
     start = css.index(".tip{position:absolute")
     tip = css[start:css.index("\ndetails{", start)]
-    # 更半透明：旧底色 alpha .72/.60 → 新 .58/.44；整框 opacity 也略降
-    assert "rgba(22,42,30,.58)" in tip and "rgba(8,22,14,.44)" in tip
+    # 更通透：v387 的 .58/.44 仍显厚；v388 改为更深的墨色色素+更低覆盖率 .52/.46/.44
+    assert "linear-gradient(145deg,rgba(4,16,10,.52) 0%,rgba(2,11,7,.46) 55%,rgba(0,6,3,.44) 100%)" in tip
+    assert "rgba(22,42,30,.58)" not in tip and "rgba(8,22,14,.44)" not in tip
     assert "rgba(24,42,30,.72)" not in tip and "rgba(12,25,17,.60)" not in tip
     assert "opacity:.97" in tip
-    # 通透后仍清晰：加强背景模糊/饱和度，提亮正文、标签、日期，并加轻微文字阴影
-    for prefix in ("-webkit-backdrop-filter:blur(20px) saturate(1.60)", "backdrop-filter:blur(20px) saturate(1.60)"):
+    # 通透后仍清晰：更强磨砂+近白文字+双层柔影；不支持毛玻璃的浏览器回退到较实底色
+    for prefix in ("-webkit-backdrop-filter:blur(24px) saturate(1.55)", "backdrop-filter:blur(24px) saturate(1.55)"):
         assert prefix in tip
-    assert "color:#fbfdf8" in tip and "text-shadow:0 1px 2px rgba(0,0,0,.40)" in tip
-    assert "color:#e8f2eb" in tip and "color:#e0ece4" in tip
-    assert "border:1px solid rgba(255,255,255,.32)" in tip
-    assert "border-top:1px solid rgba(255,255,255,.20)" in tip
-    # 不动尺寸/定位契约：宽度仍 176px，镜像定位函数与真实宽度测量仍在
-    assert "width:176px" in tip and "padding:7px 9px" in tip
+    assert "color:#fff" in tip and "text-shadow:0 1px 2px rgba(0,0,0,.62),0 0 12px rgba(0,0,0,.28)" in tip
+    assert "color:#f3f8f4" in tip and "color:#eef6f1" in tip and "font-weight:500" in tip
+    assert "border:1px solid rgba(255,255,255,.40)" in tip and "border-radius:12px" in tip
+    assert "border-bottom:1px solid rgba(255,255,255,.30)" in tip
+    assert "border-top:1px solid rgba(255,255,255,.28)" in tip
+    assert "background:linear-gradient(135deg,rgba(12,32,21,.86),rgba(4,16,10,.80))" in tip
+    # 美观/可读性同时提升：字号、行距、内边距、宽度、分隔线和图例色块都更有呼吸感
+    for decl in ("width:188px", "padding:9px 11px", "font-size:11px", "line-height:1.50", "gap:2px 8px"):
+        assert decl in tip
+    # 定位仍按真实渲染宽度动态测量（188+22+2=212 只是极端兜底）
     js = distribution._JS
     assert "function tipPlacement(px, mid, boxW, tipW, gap)" in js
-    assert "const tipW=tip.offsetWidth||196;" in js
+    assert "const tipW=tip.offsetWidth||212;" in js
+
+
+def test_v388_distribution_axis_line_is_clamped_to_x_axis_range_inclusive():
+    """主图与分母图的悬浮竖线只能落在 X 轴绘图区 [x0, x0+pw]（含端点）；提示锚点用同一 lineX。"""
+    js = distribution._JS
+    assert "function axisLineX(px, x0, pw){" in js
+    assert "return Math.max(x0, Math.min(x0+pw, px));" in js
+    # 主图/分母图各调用一次钳制，鼠标在左右留白时竖线停在端点而不是跟出轴外
+    assert js.count("const lineX=axisLineX(px,x0,pw);") == 2
+    assert js.count("let i=n===1?0:Math.round((lineX-x0)/pw*(n-1));") == 2
+    assert 'line.style.left=(rect.left-sr.left+lineX)+"px";' in js  # 主图
+    assert "line.style.left=(rect.left-sr.left+lineX)+\"px\";line.style.display=\"block\";}" in js  # 分母图
+    # 悬浮框锚点与竖线完全一致：左半轴在竖线右，右半轴在竖线左（含钳到端点后的情形）
+    assert "showTip(metric,years,i,lineX);" in js
+    assert "showTip(metric,years,i,lineX+(rect.left-ar.left));" in js
+    # 旧的“竖线用原始鼠标 px、可跑进轴外留白”写法必须消失
+    assert "Math.min(rect.left-sr.left+px,rect.width)" not in js
+    assert "showTip(metric,years,i,px);" not in js
+    assert "showTip(metric,years,i,ev.clientX-ar.left);" not in js
+    assert "line.style.left=(rect.left-sr.left+px)" not in js
