@@ -382,24 +382,25 @@ section.panel{margin:0 0 54px}
 .denom-head b{color:#29382d;font-weight:700}
 .chart-denom{min-height:112px}
 .tip{position:absolute;pointer-events:none;display:none;
-  background:linear-gradient(135deg,rgba(24,42,30,.72),rgba(12,25,17,.60));
-  color:#f7faf4;
-  -webkit-backdrop-filter:blur(13px) saturate(1.45);
-  backdrop-filter:blur(13px) saturate(1.45);
-  border:1px solid rgba(255,255,255,.26);border-radius:10px;padding:7px 9px;font-size:10.5px;
-  line-height:1.45;width:176px;z-index:8;
-  box-shadow:0 12px 30px rgba(8,18,12,.20),inset 0 1px 0 rgba(255,255,255,.14);
-  opacity:.98;transition:opacity .1s ease}
+  /* v387：更通透的毛玻璃——底色透明度提高（alpha .58/.44），用更强模糊+提亮文字守住可读性 */
+  background:linear-gradient(135deg,rgba(22,42,30,.58),rgba(8,22,14,.44));
+  color:#fbfdf8;
+  -webkit-backdrop-filter:blur(20px) saturate(1.60);
+  backdrop-filter:blur(20px) saturate(1.60);
+  border:1px solid rgba(255,255,255,.32);border-radius:11px;padding:7px 9px;font-size:10.5px;
+  line-height:1.46;width:176px;z-index:8;
+  box-shadow:0 16px 36px rgba(8,18,12,.18),inset 0 1px 0 rgba(255,255,255,.24);
+  opacity:.97;transition:opacity .1s ease;text-shadow:0 1px 2px rgba(0,0,0,.40)}
 .tip .tip-date{display:flex;align-items:baseline;justify-content:space-between;gap:8px;
-  font-size:9.5px;color:#d9e8dc;letter-spacing:.02em;margin-bottom:4px;
-  padding-bottom:4px;border-bottom:1px solid rgba(255,255,255,.16)}
+  font-size:9.5px;color:#e8f2eb;letter-spacing:.02em;margin-bottom:4px;
+  padding-bottom:4px;border-bottom:1px solid rgba(255,255,255,.22)}
 .tip .tip-date b{font-size:10.5px;color:#fff;font-weight:700}
 .tip .tip-grid{display:grid;grid-template-columns:1fr 1fr;gap:1px 7px}
 .tip .tip-item{display:flex;align-items:center;justify-content:space-between;gap:3px;min-width:0}
-.tip .tip-item span{display:inline-flex;align-items:center;gap:4px;color:#c9d8cc;white-space:nowrap}
+.tip .tip-item span{display:inline-flex;align-items:center;gap:4px;color:#e0ece4;white-space:nowrap}
 .tip .tip-item b{color:#fff;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
-.tip i{display:inline-block;width:6px;height:6px;border-radius:2px;flex:0 0 auto}
-.tip .tip-med{grid-column:1/-1;border-top:1px solid rgba(255,255,255,.14);padding-top:3px;margin-top:2px}
+.tip i{display:inline-block;width:6px;height:6px;border-radius:2px;flex:0 0 auto;box-shadow:0 0 0 1px rgba(255,255,255,.22)}
+.tip .tip-med{grid-column:1/-1;border-top:1px solid rgba(255,255,255,.20);padding-top:3px;margin-top:2px}
 
 details{border-top:1px solid var(--line);margin-top:16px;padding-top:10px;color:var(--muted);font-size:11.5px}
 summary{cursor:pointer;color:#6c7568}
