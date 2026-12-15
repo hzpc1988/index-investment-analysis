@@ -19,8 +19,14 @@ TMP="$(mktemp -t ix_install.XXXXXX.py)"
 cleanup() { rm -f "$TMP"; }
 trap cleanup EXIT
 
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "✗ 没找到 python3。这个技能需要 Python 3.9+，装好后再跑本命令。"
+PY=""
+for cand in python3 python3.13 python3.12 python3.11 python3.10 python3.9 python; do
+  if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,9) else 1)' >/dev/null 2>&1; then
+    PY="$cand"; break
+  fi
+done
+if [ -z "$PY" ]; then
+  echo "✗ 没找到可运行的 Python 3.9+。Windows 可用零 Python 的 setup.ps1；Linux/macOS 请先用系统包管理器装 python3（本脚本不擅自改系统环境）。"
   exit 1
 fi
 
@@ -34,4 +40,4 @@ else
   exit 1
 fi
 
-exec python3 "$TMP"
+exec "$PY" "$TMP"
