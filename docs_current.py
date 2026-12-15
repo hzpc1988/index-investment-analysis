@@ -32,6 +32,10 @@ python atlas.py 选指
 {atlas_dir}/<日期>/估值分布与选指报告_<日期>.html
 ```
 
+## 换机 / 新终端安装（v390）
+
+Windows DSH：`setup.ps1` 是零 Python 引导器。先自动发现可用的 Python >=3.9（不改已有环境）；找不到才把官方 python.org 的 3.13.1 embeddable 包按固定 SHA-256 校验后解压到 DSH 可读的私有 `.iia_runtime\\python313`（不改 PATH/注册表），随后由它调用仓库官方 `remote_sync.py install` 从 Gitee 逐文件校验安装。可选 `-LixingerTokenFile` 只从本机私有文件导入理杏仁 token，不接受命令行明文、绝不进仓库。Linux/macOS 用 `setup.sh`，支持发现 `python3/python3.13/3.12/3.11/3.10/3.9/python`，仍要求系统已有 Python（不擅自改系统）。Gitee 写令牌只在需要发布代码的机器配置；只读使用终端不需要。
+
 合并报告默认是**单文件**，不依赖旁边的子报告。
 
 ## 当前口径
@@ -132,6 +136,14 @@ python ci_check.py
 python selfcheck.py
 python iia_cleanup.py            # 本地残留清理：默认只读预览；--apply 才执行
 ```
+
+## 零 Python 换机引导（v390，Windows）
+
+```text
+powershell -ExecutionPolicy Bypass -File setup.ps1 [-Dest <DSH可读目录>] [-LixingerTokenFile <私有token文件>]
+```
+
+`setup.ps1` 先发现已有 Python；缺失才从 python.org 下载固定版本 embeddable ZIP，校验 SHA-256 后解到私有运行目录，仅把本项目安装目录加入该私有 Python 的 `._pth`，不写 PATH/注册表/文件关联。随后用仓库官方 `remote_sync.py install`（HTTPS + blob SHA）安装。Gitee 写令牌仅发布机需要；理杏仁 token 必须由用户从本机私有渠道提供，公开仓库不能代为生成或下发。POSIX `setup.sh` 只增强已有 Python 发现，不会自动安装系统 Python。
 
 ## 本地卫生自动收尾（v384 入库，v385 全入口旁路）
 
