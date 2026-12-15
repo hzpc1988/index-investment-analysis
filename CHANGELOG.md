@@ -1,3 +1,22 @@
+## v392 · 2026-12-15
+
+换机提醒措辞精确化：setup.ps1 的 BOOTSTRAP_OK 摘要不再把“未通过 -LixingerTokenFile 导入”误写成“token 未配置”，实际凭据状态以随后只读 onboarding_check.py 的真实检测为准。
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `version_lock.json`
+- `SKILL.md`
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `TOKEN-恢复指引.md`
+- `WORKBUDDY.md`
+- `架构论证方案.md`
+- `论证过程记录.md`
+- `CHANGELOG.md`
+- `setup.ps1`
+
 ## v391 · 2026-12-15
 
 换机自动提醒：新增只读 onboarding_check.py（纯标准库，便携Python可跑），setup.ps1 安装完成后自动调用；检查 Gitee 写令牌格式/在线有效性（缺失仅提醒发布代码才需配置，读码分析无需），检测理杏仁 token 缺失/失效/有效并提醒配置或更新API/检查订阅续费；只读不改配置、不打印令牌、不阻止安装分析。
