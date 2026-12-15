@@ -33,21 +33,23 @@ def test_v386_distribution_tooltip_flips_around_time_axis_midpoint():
     assert js.count("showTip(metric,years,i,") == 2
 
 
-def test_v388_distribution_tooltip_clear_glass_readability_and_layout():
-    """估值分布悬浮框：更低覆盖率+更深墨色色素、更强磨砂、字号留白与白字对比度实质提升。"""
+def test_v389_distribution_tooltip_really_more_translucent_and_readable():
+    """估值分布悬浮框：覆盖率再降到 .44/.34/.30 + opacity .96，用 backdrop 压暗/柔化守住对比度。"""
     css = distribution._CSS
     start = css.index(".tip{position:absolute")
     tip = css[start:css.index("\ndetails{", start)]
-    # 更通透：v387 的 .58/.44 仍显厚；v388 改为更深的墨色色素+更低覆盖率 .52/.46/.44
-    assert "linear-gradient(145deg,rgba(4,16,10,.52) 0%,rgba(2,11,7,.46) 55%,rgba(0,6,3,.44) 100%)" in tip
+    # 真正更半透明：v387 .58→.44、v388 只到 .52→.44；v389 覆盖 alpha 再降到 .44/.34/.30，整框 opacity .96
+    assert "linear-gradient(145deg,rgba(2,12,8,.44) 0%,rgba(0,8,5,.34) 55%,rgba(0,4,2,.30) 100%)" in tip
+    assert "rgba(4,16,10,.52)" not in tip and "rgba(2,11,7,.46)" not in tip and "rgba(0,6,3,.44)" not in tip
     assert "rgba(22,42,30,.58)" not in tip and "rgba(8,22,14,.44)" not in tip
     assert "rgba(24,42,30,.72)" not in tip and "rgba(12,25,17,.60)" not in tip
-    assert "opacity:.97" in tip
-    # 通透后仍清晰：更强磨砂+近白文字+双层柔影；不支持毛玻璃的浏览器回退到较实底色
-    for prefix in ("-webkit-backdrop-filter:blur(24px) saturate(1.55)", "backdrop-filter:blur(24px) saturate(1.55)"):
+    assert "opacity:.96" in tip
+    # 通透后仍清晰：更深模糊 + 用 brightness(.80) 压暗背后色带（不是加厚底色）+ 近白文字/更深柔影
+    for prefix in ("-webkit-backdrop-filter:blur(26px) saturate(1.45) brightness(.80)",
+                   "backdrop-filter:blur(26px) saturate(1.45) brightness(.80)"):
         assert prefix in tip
-    assert "color:#fff" in tip and "text-shadow:0 1px 2px rgba(0,0,0,.62),0 0 12px rgba(0,0,0,.28)" in tip
-    assert "color:#f3f8f4" in tip and "color:#eef6f1" in tip and "font-weight:500" in tip
+    assert "color:#fff" in tip and "text-shadow:0 1px 2px rgba(0,0,0,.78),0 0 10px rgba(0,0,0,.42)" in tip
+    assert "color:#f3f8f4" in tip and "color:#eef6f1" in tip and "font-weight:600" in tip
     assert "border:1px solid rgba(255,255,255,.40)" in tip and "border-radius:12px" in tip
     assert "border-bottom:1px solid rgba(255,255,255,.30)" in tip
     assert "border-top:1px solid rgba(255,255,255,.28)" in tip
@@ -61,7 +63,7 @@ def test_v388_distribution_tooltip_clear_glass_readability_and_layout():
     assert "const tipW=tip.offsetWidth||212;" in js
 
 
-def test_v388_distribution_axis_line_is_clamped_to_x_axis_range_inclusive():
+def test_v389_distribution_axis_line_is_clamped_to_x_axis_range_inclusive():
     """主图与分母图的悬浮竖线只能落在 X 轴绘图区 [x0, x0+pw]（含端点）；提示锚点用同一 lineX。"""
     js = distribution._JS
     assert "function axisLineX(px, x0, pw){" in js
