@@ -1,3 +1,23 @@
+## v386 · 2026-12-14
+
+估值分布悬浮框镜像定位：竖线在横轴时间中点左侧→悬浮框在竖线右侧，竖线在右侧→悬浮框在竖线左侧；按实际悬浮框宽度留 12px 间距并防溢出，窄屏放不下首选侧时才回退；仅改前端提示定位，不动任何数据口径、缓存与清理机制。
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `version_lock.json`
+- `SKILL.md`
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `TOKEN-恢复指引.md`
+- `WORKBUDDY.md`
+- `架构论证方案.md`
+- `论证过程记录.md`
+- `CHANGELOG.md`
+- `distribution.py`
+- `stats/test_report_static.py`
+
 ## v385 · 2026-12-14
 
 本地卫生全入口旁路（v385）：不设固定轮询、按使用事件清理；覆盖 session_start 与 atlas/analyze/run/screen/distribution/precompute/`python -m iia`，入口前/结束后及异常收尾自动执行；新增跨进程非阻塞锁与 stderr-only 告警，自动清理绝不改主流程返回码/报告/数据/stdout/就绪判定，手工 --apply 失败仍非零。
