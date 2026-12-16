@@ -2,12 +2,13 @@
 # -*- coding: utf-8 -*-
 """提交前强制校验（git hook 的核心逻辑，可独立测试）
 
-五个闸门，任一不过即非零退出，git 拒绝提交：
+闸门，任一不过即非零退出，git 拒绝提交：
   ① 版本漂移：内容文件有改动但 VERSION 没升 → 拒
-  ② 自检：selfcheck.py 不过 → 拒
-  ③ 凭据明文：check_no_secret.py 命中 → 拒（v48 新增）
-  ④ 版本一致：selfcheck 已覆盖（VERSION/manifest/方案/记录四方）
-  ⑤ 绕过检测：release 类提交必须带版本号，且与 VERSION 一致
+  ② 版本/文档/代码锁：version_lock.json 与当前树/载体/文档指纹不一致 → 拒（v395，M-18）
+  ③ 自检：selfcheck.py 不过 → 拒（selfcheck 已覆盖 stats/ 全量回归）
+  ④ 凭据明文：check_no_secret.py 命中 → 拒（v48 新增）
+  ⑤ 版本一致：selfcheck 已覆盖（VERSION/manifest/方案/记录）
+  ⑥ 绕过检测：release 类提交必须带版本号，且与 VERSION 一致
 
 设计要点（吸取教训）：
   * 内容文件清单**不手写**，用 git ls-files 动态判定（手写名单必漏）。
@@ -44,7 +45,8 @@ EXCLUDE_PREFIX = ("复核证据/", "reports/", "engine/__pycache__/")
 
 
 def git(*a) -> str:
-    r = subprocess.run(["git", *a], cwd=BASE, capture_output=True, text=True)
+    r = subprocess.run(["git", *a], cwd=BASE, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
     return r.stdout
 
 
@@ -73,7 +75,7 @@ def staged_version_bumped() -> bool:
     于是明明 VERSION 已经从 71 改成 72，闸门照样喊「VERSION 未升版」。
 
     这不是假想：v72 实测撞到——`cat VERSION` 是 72、`git show HEAD:VERSION` 是 71、
-    `git diff --cached` 是空（还没 add），闸门报「❌ 拒绝提交：四份文档内容有改动，
+     `git diff --cached` 是空（还没 add），闸门报「❌ 拒绝提交：两份交付文档内容有改动，
     但 VERSION 未升版」。**结论与事实相反**，而报的还是最有把握的那种口气。
 
     病根是「用一个间接信号（暂存区状态）去回答一个直接问题（版本号升了没）」。
@@ -114,7 +116,7 @@ def docs_fingerprint(files: list[str]) -> str | None:
     为什么要这个指纹（v71）：
       第①道闸门原来只看「内容文件里有没有 .py」——只要有，就要求 VERSION 升版。
       但「改了工具」和「改了结论」是两件事：只改 `release.py` / `sync.py` /
-      测试时，文档四份一个字节没变，网盘上那一版就是仓库里这一版，
+      测试时，两份交付文档一个字节没变，网盘上那一版就是仓库里这一版，
       这个等价关系没有被破坏，**同版本重提交是安全的**（甚至更诚实：
       强行 +1 会留下一个「网盘上是空版本」的假版本）。
 
@@ -157,15 +159,44 @@ def recorded_fingerprint() -> str | None:
 
 
 def run_selfcheck() -> tuple[bool, str]:
-    r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
-                       cwd=BASE, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
+    try:
+        r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
+                           cwd=BASE, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=900)
+    except subprocess.TimeoutExpired:
+        return False, "selfcheck 超时（900s），按未通过处理（可能是递归或卡死）"
+    except OSError as e:
+        return False, f"selfcheck 无法启动：{type(e).__name__}: {e}"
     return r.returncode == 0, (r.stdout or "") + (r.stderr or "")
+
+
+def version_lock_errors() -> list[str]:
+    """返回版本/文档/代码锁不一致项；空列表表示通过（v395，M-18）。
+
+    git hook 过去只跑 selfcheck：只改工具、不改文档时允许同版本提交，却没查
+    `version_lock.json`，于是「改了代码没更新锁」也能进提交。这里复用
+    `version_consistency.check()`（与 ci_check.py / release.py 同一判据），
+    只把它的 BASE/LOCK 临时绑定到本模块的 BASE，便于隔离副本/单测。
+    """
+    try:
+        import version_consistency as vc
+    except Exception as e:  # noqa: BLE001
+        return [f"version_consistency 无法导入：{type(e).__name__}: {e}"]
+    old_base, old_lock = vc.BASE, vc.LOCK
+    try:
+        vc.BASE = BASE
+        vc.LOCK = BASE / "version_lock.json"
+        ok, msgs, _info = vc.check()
+        return [] if ok else (list(msgs) or ["version_lock 校验失败"])
+    except Exception as e:  # noqa: BLE001
+        return [f"version_lock 校验异常：{type(e).__name__}: {e}"]
+    finally:
+        vc.BASE, vc.LOCK = old_base, old_lock
 
 
 def main() -> int:
     # v78：无 git 时**必须失败**。旧实现里 changed() 的 git 调用失败被吞，
-    # 「改动 0 个文件」走了「无需检查」三态分支直接 return 0 —— 五道闸门全跳过，
+    # 「改动 0 个文件」走了「无需检查」三态分支直接 return 0 —— 全部闸门全跳过，
     # 却能显示通过（实测可复现）。提交前校验本来就是 git hook，没有 git 就不该放行。
     try:
         probe = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"],
@@ -186,13 +217,13 @@ def main() -> int:
 
     # ① 版本漂移
     #
-    # v71 起判据是「**文档四份变了没有**」，而不是「有没有 .py 改动」：
+    # v71 起判据是「**两份交付文档变了没有**」，而不是「有没有 .py 改动」：
     # 只改工具时，网盘那一版仍是仓库那一版，同版本重提交是安全的；
     # 文档一变就必须升版，否则会留下「VERSION v71 / 网盘上一轮内容」的分裂。
     #
     # ⚠️ v72 修一个**报假原因**的错：原来写的是
     #     if content and cur == rec: 允许
-    #     else: 拒绝，原因是「四份文档内容有改动」或「内容文件有改动」
+    #     else: 拒绝，原因是「两份交付文档内容有改动」或「内容文件有改动」
     # 于是「**一个文件都没改**」这条最普通的情形掉进了 else，
     # 打印「改动 0 个文件，其中内容文件 0 个」+「❌ 拒绝提交：内容文件有改动」——
     # 同一条输出里两句话互相打脸，而它拦下的东西根本不存在。
@@ -211,10 +242,10 @@ def main() -> int:
             # 改了文件，但一个内容文件都没动（例如只改了说明性文件）
             print("ℹ️  本次没有内容文件改动，允许同版本。")
         elif cur is not None and rec is not None and cur == rec:
-            print("ℹ️  文档四份指纹与上次发布一致 —— 本次只动了工具/流程，"
+            print("ℹ️  两份交付文档指纹与上次发布一致 —— 本次只动了工具/流程，"
                   "允许同版本重提交。")
         else:
-            why = "四份文档内容有改动" if cur != rec else "内容文件有改动"
+            why = "两份交付文档内容有改动" if cur != rec else "内容文件有改动"
             print(f"\n❌ 拒绝提交：{why}，但 VERSION 未升版。")
             if rec is None:
                 print("   （manifest.json 里没有 docs_sha256 记账，无法判断"
@@ -222,14 +253,25 @@ def main() -> int:
             print("   走唯一入口：python3 release.py \"一句话说明\"")
             return 1
 
-    # ② 自检
+    # ② 版本/文档/代码锁（v395，M-18）：同版本工具改动也必须让锁对应当前文件树。
+    lock_errors = version_lock_errors()
+    if lock_errors:
+        print("\n❌ 拒绝提交：version_lock 与当前文件树/版本载体/文档指纹不一致。")
+        for msg in lock_errors:
+            print("   - " + msg)
+        print("   改了受控文件就要重建锁：python3 version_consistency.py --write"
+              "（完整发布走 python3 release.py …）")
+        return 1
+    print("ℹ️  version_lock 与当前文件树/版本载体/文档指纹一致。")
+
+    # ③ 自检
     ok, log = run_selfcheck()
     if not ok:
         print("\n❌ 拒绝提交：selfcheck 未通过。")
         print(log)
         return 1
 
-    # ③ 凭据明文（v48 新增）
+    # ④ 凭据明文（v48 新增）
     # 为什么放在最前面而不是最后：泄漏一旦 push 出去就收不回来。
     # 这道闸门与「版本漂移」同级——都属于「发生即事故」。
     import check_no_secret
@@ -242,7 +284,7 @@ def main() -> int:
               "已泄漏的 token 必须去理杏仁后台作废重发。")
         return 1
 
-    # ⑤ 绕过检测：commit message 若自称 release vN，必须与 VERSION 一致
+    # ⑥ 绕过检测：commit message 若自称 release vN，必须与 VERSION 一致
     # 注意：COMMIT_EDITMSG 是上一次的残留，只在它是「本次」消息时才可信。
     # 判据：该文件修改时间晚于 .git/index（暂存动作）或与之同秒。
     msg_file = BASE / ".git" / "COMMIT_EDITMSG"
@@ -261,4 +303,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     sys.exit(main())

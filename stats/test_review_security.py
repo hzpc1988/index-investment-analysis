@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import uuid
 
 import pytest
@@ -30,6 +31,10 @@ def _fake_gitee_token() -> str:
 
 def _fake_serve_token() -> str:
     return "FAKESERVE" + "SECRET" + "0123456789abcdef"
+
+
+def _fake_bearer_token() -> str:
+    return "FAKEBearer" + "Token" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345"
 
 
 @pytest.fixture()
@@ -370,12 +375,12 @@ def test_publish_check_auth_timeout_never_echoes_token(monkeypatch):
     monkeypatch.setenv("GITEE_USER", "alice")
     url, _why = publish.credential()
     assert tok in url
+    monkeypatch.setattr(publish, "_probe_gitee_auth",
+                        lambda username, token, timeout=20.0: "200")
     calls: list[list[str]] = []
 
     def fake_run(cmd, **kwargs):
         calls.append(list(cmd))
-        if cmd and cmd[0] == "curl":
-            return subprocess.CompletedProcess(cmd, 0, "200", "")
         # 模拟最坏情况：异常消息里带完整旧式 token URL
         raise subprocess.TimeoutExpired(["git", "ls-remote", "--heads", url], 60)
 
@@ -389,6 +394,97 @@ def test_publish_check_auth_timeout_never_echoes_token(monkeypatch):
     assert git_calls, "应当执行过 git ls-remote"
     assert all(tok not in " ".join(cmd) for cmd in git_calls), \
         "token 不应再出现在 git 命令行 argv（会进超时异常文本）"
+
+
+def test_publish_check_auth_probe_has_no_credentials_in_any_subprocess_argv(monkeypatch):
+    """M-09：curl 已改为内存 HTTPS 客户端；所有子进程 argv 都不含 token/Basic。"""
+    import base64
+    import publish
+
+    tok = _fake_gitee_token()
+    url = "https://alice:" + tok + "@gitee.com/rising-of-the-dragon/x.git"
+    basic = base64.b64encode(("alice:" + tok).encode("utf-8")).decode("ascii")
+    probe_calls: list[tuple[str, str]] = []
+
+    def fake_probe(username, token, timeout=20.0):
+        probe_calls.append((username, token))
+        return "200"
+
+    monkeypatch.setattr(publish, "_probe_gitee_auth", fake_probe)
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "refs/heads/main\tdeadbeef\n", "")
+
+    monkeypatch.setattr(publish.subprocess, "run", fake_run)
+    ok, msg = publish.check_auth(url)
+    assert ok is True, msg
+    assert probe_calls == [("alice", tok)]
+    assert calls and all(cmd[0] == "git" for cmd in calls)
+    for cmd in calls:
+        joined = " ".join(cmd)
+        assert tok not in joined
+        assert basic not in joined
+        assert "Authorization" not in joined
+
+
+def test_publish_probe_uses_in_memory_header_not_subprocess(monkeypatch):
+    import publish
+
+    tok = _fake_gitee_token()
+    basic = __import__("base64").b64encode(
+        ("alice:" + tok).encode("utf-8")).decode("ascii")
+    seen = []
+
+    class Resp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        seen.append(req)
+        return Resp()
+
+    monkeypatch.setattr(publish, "_auth_urlopen", fake_urlopen)
+    monkeypatch.setattr(publish.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("认证探测不得起子进程")))
+    assert publish._probe_gitee_auth("alice", tok) == "200"
+    assert seen and seen[0].get_header("Authorization") == "Basic " + basic
+
+
+def test_git_credential_probe_has_no_curl_argv(monkeypatch):
+    import git_credential as gc
+
+    tok = _fake_gitee_token()
+    basic = __import__("base64").b64encode(
+        ("alice:" + tok).encode("utf-8")).decode("ascii")
+    seen = []
+
+    class Resp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        seen.append(req)
+        return Resp()
+
+    monkeypatch.setattr(gc, "_auth_urlopen", fake_urlopen)
+    monkeypatch.setattr(subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("probe 不得再调用 curl 子进程")))
+    assert gc.probe("alice", tok) is True
+    assert seen and seen[0].get_header("Authorization") == "Basic " + basic
 
 
 def test_publish_step_push_timeout_never_echoes_token(monkeypatch, capsys):
@@ -710,9 +806,9 @@ def test_ci_and_precommit_quick_gate_runs_secret_scan(monkeypatch):
 
     wf = (BASE / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "python check_no_secret.py" in wf
-    # v394 起 CI 用 pytest 全量发现 `stats`，不再维护手工文件白名单；
-    # 不能断言文件必须字面出现在 workflow 中，否则优化成自动发现会误报。
-    assert "python -m pytest stats " in wf
+    # v395（M-18）：CI 与本地同源，跑完整 ci_check.py（内部自动发现整个 stats/，
+    # 并含版本/文档指纹与 version_lock）；不再单独列 pytest 命令。
+    assert "python ci_check.py" in wf
     pc = (BASE / ".pre-commit-config.yaml").read_text(encoding="utf-8")
     assert "ci_check.py --quick" in pc and "凭据" in pc
     called: list[str] = []
@@ -722,6 +818,7 @@ def test_ci_and_precommit_quick_gate_runs_secret_scan(monkeypatch):
                             lambda n=name: (called.append(n) or True))
     assert ci_check.main(["--quick"]) == 0
     assert "step_secrets" in called, "quick/pre-commit 闸门跳过了凭据扫描"
+    assert "step_version_lock" in called, "quick/pre-commit 闸门跳过了版本锁"
     assert "step_tests" not in called
 
 
@@ -834,3 +931,386 @@ def test_keystore_status_with_local_token_and_no_boot_key_exits_zero(worktmp):
     assert "Traceback" not in out
     assert "本机可候选 token：1 颗" in out
     assert "缺引导密钥" in out and "密文不能恢复" in out
+
+
+# ================================================================ v394 复审残余 H-01/M-09
+def test_check_no_secret_h01_common_credential_forms_all_hit(worktmp):
+    import base64
+    import check_no_secret as cns
+
+    bearer = _fake_bearer_token()
+    pat = _fake_gitee_token()
+    basic = base64.b64encode(("alice:" + pat).encode("utf-8")).decode("ascii")
+    cases = {
+        "auth_bearer.txt": "Authorization: " + "Bearer " + bearer + "\n",
+        "auth_basic.txt": "Authorization: " + "Basic " + basic + "\n",
+        "auth_token.txt": "Authorization: " + "token " + pat + "\n",
+        "auth_token_cap.txt": "Authorization: " + "Token " + pat + "\n",
+        "auth_apikey.txt": "Authorization: " + "ApiKey " + bearer + "\n",
+        "auth_digest.txt": "Authorization: " + "Digest username=\"alice\", response=\""
+                           + bearer + "\"\n",
+        "proxy_auth_token.txt": "Proxy-Authorization: " + "token " + pat + "\n",
+        "curl_h.txt": "curl -H " + repr("Authorization: Bearer " + bearer)
+                      + " https://example.invalid/x\n",
+        "curl_h_token.txt": "curl -H " + repr("Authorization: token " + pat)
+                            + " https://example.invalid/x\n",
+        "curl_u.txt": "curl -u alice:" + pat + " https://gitee.com/example/x.git\n",
+        "curl_u_glued.txt": "curl -ualice:" + pat + " https://gitee.com/x\n",
+        "curl_user_sp.txt": "curl --user alice:" + pat + " https://gitee.com/x\n",
+        "curl_user_eq.txt": "curl --user=alice:" + pat + " https://gitee.com/x\n",
+        "netrc.txt": "machine gitee.com login alice " + "password " + pat + "\n",
+        "netrc_bare.txt": "password " + pat + "\n",
+    }
+    for name, text in cases.items():
+        p = worktmp / name
+        p.write_text(text, encoding="utf-8")
+        hits = cns.scan_file(p)
+        assert hits, f"H-01 形态漏检：{name}: {text!r}"
+    # token/header 变量值：引号与未加引号、Authorization/Bearer、纯 token 都要命中
+    hdr_keys = {
+        "iia_token_header.txt": ("IIA_" + "TOKEN_HEADER", "Authorization: Bearer " + bearer),
+        "api_key_header.txt": ("API_" + "KEY_HEADER", bearer),
+        "auth_header_bearer.txt": ("AUTH_" + "HEADER", "Bearer " + bearer),
+        "auth_header_token.txt": ("AUTH_" + "HEADER", "token " + pat),
+        "auth_header_raw_pat.txt": ("AUTH_" + "HEADER", pat),
+    }
+    for name, (key, value) in hdr_keys.items():
+        p = worktmp / name
+        p.write_text(key + "=" + json.dumps(value) + "\n", encoding="utf-8")
+        assert cns.scan_file(p), f"H-01 头变量漏检：{name}"
+    # 真正未加引号的 *_HEADER 裸变量值（至少 IIA_TOKEN_HEADER/AUTH_HEADER/API_KEY_HEADER）
+    raw_cases = {
+        "iia_token_header_unquoted.txt": "IIA_" + "TOKEN_HEADER=" + "Bearer " + bearer + "\n",
+        "iia_token_header_unquoted_auth.txt":
+            "IIA_" + "TOKEN_HEADER=" + "Authorization: Bearer " + bearer + "\n",
+        "auth_header_unquoted.txt": "AUTH_" + "HEADER=" + "Bearer " + bearer + "\n",
+        "auth_header_unquoted_pat.txt": "AUTH_" + "HEADER=" + pat + "\n",
+        "api_key_header_unquoted.txt": "API_" + "KEY_HEADER=" + bearer + "\n",
+        "api_key_header_unquoted_bearer.txt":
+            "API_" + "KEY_HEADER=" + "Bearer " + bearer + "\n",
+    }
+    for name, text in raw_cases.items():
+        p = worktmp / name
+        p.write_text(text, encoding="utf-8")
+        assert cns.scan_file(p), f"H-01 裸头变量漏检：{name}: {text!r}"
+    # 真实假 PAT 正例仍然命中，历史精确假值与头名称不误报
+    pat_file = worktmp / "real_fake_pat.txt"
+    pat_file.write_text("GITEE_" + "TOKEN=" + pat + "\n", encoding="utf-8")
+    assert cns.scan_file(pat_file)
+    benign = worktmp / "benign_header_name.txt"
+    benign.write_text("API_" + "KEY_HEADER=" + json.dumps("X-Api-Key") + "\n",
+                      encoding="utf-8")
+    assert cns.scan_file(benign) == []
+    benign2 = worktmp / "benign_header_values.txt"
+    benign2.write_text("\n".join([
+        "AUTH_" + "HEADER=" + json.dumps("X-Api-Key"),
+        "AUTH_" + "HEADER=" + json.dumps("Authorization"),
+        "CONTENT_" + "HEADER=" + json.dumps("application/json"),
+        "AUTH_" + "HEADER=" + json.dumps("Bearer <token>"),
+        "curl --user-agent " + bearer + " https://example.invalid/x",
+        "GITEE_" + "TOKEN=fake_bad_token_12345",
+    ]) + "\n", encoding="utf-8")
+    assert cns.scan_file(benign2) == []
+
+
+def test_remote_sync_cmd_push_aborts_on_notes_curl_user_forms(
+        worktmp, monkeypatch, capsys):
+    """H-01 残余：普通 notes.md 中的 curl --user=/-u 粘连、Authorization: token、AUTH_HEADER 都须拦截。"""
+    import remote_sync as rs
+
+    bearer = _fake_bearer_token()
+    pat = _fake_gitee_token()
+    variants = {
+        "curl_user_eq": "curl --user=alice:" + pat + " https://gitee.com/x\n",
+        "curl_u_glued": "curl -ualice:" + pat + " https://gitee.com/x\n",
+        "auth_token": "Authorization: " + "token " + pat + "\n",
+        "auth_header": "AUTH_" + "HEADER=" + json.dumps("Bearer " + bearer) + "\n",
+    }
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(worktmp))
+    for with_git in (False, True):
+        case = worktmp / ("resid_git" if with_git else "resid_nogit")
+        case.mkdir()
+        if with_git:
+            r = subprocess.run(["git", "init", str(case)], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=60)
+            assert r.returncode == 0, r.stderr
+        (case / "README.txt").write_text("safe\n", encoding="utf-8")
+        monkeypatch.setattr(rs, "BASE", case)
+        monkeypatch.setattr(rs, "STATE_FILE", case / ".iia_sync.json")
+        monkeypatch.setattr(rs, "read_token", lambda: "fake-token")
+        posted: list[str] = []
+        monkeypatch.setattr(rs, "_post", lambda url, *a, **k: posted.append(url) or b"{}")
+        monkeypatch.setattr(rs, "_put", lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("H-01 残余命中后不得调用 PUT")))
+        monkeypatch.setattr(rs, "remote_snapshot",
+                            lambda *a, **k: ("c" * 40, {}))
+        args = types.SimpleNamespace(ref="main", branch="main", message="m",
+                                     forward=False, dry_run=False)
+        for label, text in variants.items():
+            (case / "notes.md").write_text(text, encoding="utf-8")
+            posted.clear()
+            capsys.readouterr()
+            rc = rs.cmd_push(args)
+            cap = capsys.readouterr()
+            out = cap.out + cap.err
+            assert rc != 0, f"with_git={with_git} {label}: rc={rc} out={out}"
+            assert posted == [], f"with_git={with_git} {label}: 命中后仍上传 {posted}"
+            assert pat not in out and bearer not in out, "日志不得回显假凭据"
+
+
+def test_remote_sync_rejects_env_variants_and_aborts_push_before_upload(
+        worktmp, monkeypatch, capsys):
+    import remote_sync as rs
+
+    for rel in (".env", ".env.local", ".env-production", ".envrc",
+                ".envrc.local", "sub/.env.production", "x.env"):
+        assert rs._is_secret_rel(rel) is True, f"环境文件未硬拒绝：{rel}"
+    assert rs._is_secret_rel("README.md") is False
+    assert rs._is_secret_rel("environment.py") is False
+
+    bearer = _fake_bearer_token()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(worktmp))
+    for with_git in (False, True):
+        case = worktmp / ("h01_git" if with_git else "h01_nogit")
+        case.mkdir()
+        if with_git:
+            r = subprocess.run(["git", "init", str(case)], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=60)
+            assert r.returncode == 0, r.stderr
+        (case / "README.txt").write_text("safe\n", encoding="utf-8")
+        leak = ("IIA_" + "TOKEN_HEADER="
+                + json.dumps("Authorization: Bearer " + bearer) + "\n")
+        (case / ".env-production").write_text(leak, encoding="utf-8")
+        monkeypatch.setattr(rs, "BASE", case)
+        monkeypatch.setattr(rs, "STATE_FILE", case / ".iia_sync.json")
+        monkeypatch.setattr(rs, "read_token", lambda: "fake-token")
+        posted: list[str] = []
+        monkeypatch.setattr(rs, "_post", lambda url, *a, **k: posted.append(url) or b"{}")
+        monkeypatch.setattr(rs, "_put", lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("H-01 命中后不得调用 PUT")))
+        monkeypatch.setattr(rs, "remote_snapshot",
+                            lambda *a, **k: ("c" * 40, {}))
+        files = rs.local_files(case)
+        assert ".env-production" not in files, files
+        assert rs.scan_upload_secrets([".env-production"]), "路径级应拒绝 .env-production"
+        assert rs.scan_upload_secrets([]), "即使上传集合为空，也须扫描本地 .env* 内容"
+        args = types.SimpleNamespace(ref="main", branch="main", message="m",
+                                     forward=False, dry_run=False)
+        rc = rs.cmd_push(args)
+        cap = capsys.readouterr()
+        out = cap.out + cap.err
+        assert rc != 0, f"with_git={with_git}: cmd_push 应非零，实际 {rc}"
+        assert posted == [], f"with_git={with_git}: 命中后不得上传任何文件"
+        assert bearer not in out, "日志不得回显假 Bearer"
+
+
+# ================================================================ v394 复审残余 H-02/M-07
+def _snapshot_tree(root: pathlib.Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes()
+            for p in root.rglob("*") if p.is_file()}
+
+
+def test_cache_gc_rejects_root_junction_default_explicit_and_api(
+        worktmp, monkeypatch, capsys):
+    import cache_gc
+    import iia_cleanup
+
+    outside = worktmp / "outside"
+    outside.mkdir()
+    cold = _old_file(outside / "derived" / "cold-user-data.txt", "outside-cold")
+    link = worktmp / "cache_link"
+    if not _make_dir_link(link, outside):
+        pytest.skip("当前环境无法创建 junction/symlink")
+    before = _snapshot_tree(outside)
+    repo = worktmp / "repo"
+    _make_mini_repo(repo)
+    repo_cache = repo / "cache"
+    try:
+        rc = cache_gc.main(["--cache-dir", str(link), "--apply", "--target-mb", "0"])
+        out = capsys.readouterr().out
+        assert rc != 0, out
+        assert "清扫完成" not in out and "cache 根不安全" in out
+        assert cold.is_file() and not (outside / ".gc").exists()
+        plan = cache_gc.build_plan(link, target_mb=0)
+        assert plan.root_error and plan.ok is False and plan.reclaim_items == []
+        assert any("cache 根不安全" in w for w in plan.link_warnings)
+        rep = cache_gc.apply_plan(plan)
+        assert rep.fatal and rep.ok is False and rep.items == []
+        assert "清扫完成" not in "\n".join(cache_gc.render_result(rep))
+        assert cold.is_file() and not (outside / ".gc").exists()
+
+        # 默认 root（不传 --cache-dir）：mini repo/cache 本身为 junction
+        if not _make_dir_link(repo_cache, outside):
+            pytest.skip("当前环境无法创建 junction/symlink")
+        env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+        r = subprocess.run(
+            [sys.executable, "-B", "cache_gc.py", "--apply", "--target-mb", "0"],
+            cwd=str(repo), env=env, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=60)
+        out2 = (r.stdout or "") + (r.stderr or "")
+        assert r.returncode != 0, out2
+        assert "清扫完成" not in out2 and "cache 根不安全" in out2
+        assert cold.is_file() and not (outside / ".gc").exists()
+        assert _snapshot_tree(outside) == before
+        # iia_cleanup 自动清理链路同样拒绝
+        res = iia_cleanup.auto_cleanup("review", repo=repo, force=True)
+        assert res["ok"] is False, res
+        assert cold.is_file() and not (outside / ".gc").exists()
+        assert _snapshot_tree(outside) == before
+    finally:
+        _remove_link(link)
+        _remove_link(repo_cache)
+
+
+def test_cache_gc_gc_junction_and_iia_cleanup_lock_audit_are_rejected(
+        worktmp, monkeypatch, capsys):
+    import cache_gc
+    import iia_cleanup
+
+    cache = worktmp / "cache"
+    outside = worktmp / "outside"
+    outside.mkdir()
+    for i in range(12):
+        (outside / f"manifest-user-{i:02d}.json").write_text(
+            json.dumps({"user": i}), encoding="utf-8")
+    (outside / "important.txt").write_text("keep", encoding="utf-8")
+    before = _snapshot_tree(outside)
+    gc_link = cache / ".gc"
+    if not _make_dir_link(gc_link, outside):
+        pytest.skip("当前环境无法创建 junction/symlink")
+    repo = worktmp / "repo"
+    repo_gc = None
+    try:
+        rc = cache_gc.main(["--cache-dir", str(cache), "--apply", "--target-mb", "0",
+                            "--keep-derived"])
+        out = capsys.readouterr().out
+        assert rc != 0, out
+        assert "清扫完成" not in out and "不安全" in out
+        assert _snapshot_tree(outside) == before
+        with pytest.raises(OSError):
+            cache_gc._write_manifest(cache, {"x": 1})
+        assert _snapshot_tree(outside) == before
+        plan = cache_gc.build_plan(cache, target_mb=0)
+        assert plan.root_error and plan.ok is False, "unsafe .gc 计划阶段也必须失败"
+        assert any("审计目录不安全" in w for w in plan.link_warnings)
+        rep = cache_gc.apply_plan(plan)
+        assert rep.fatal and rep.ok is False and rep.items == []
+        assert "清扫完成" not in "\n".join(cache_gc.render_result(rep))
+        assert _snapshot_tree(outside) == before
+
+        _make_mini_repo(repo)
+        repo_gc = repo / "cache" / ".gc"
+        if not _make_dir_link(repo_gc, outside):
+            pytest.skip("当前环境无法创建 junction/symlink")
+        res = iia_cleanup.auto_cleanup("review", repo=repo, force=True)
+        assert res["ok"] is False and res["rc"] != 0, res
+        assert iia_cleanup._acquire_lock(repo) is None
+        assert _snapshot_tree(outside) == before
+        (repo / "stale.log").write_text("must survive unsafe-gc refusal", encoding="utf-8")
+        monkeypatch.setattr(iia_cleanup, "DEFAULT_REPO", repo)
+        rc2 = iia_cleanup.main(["--apply", "--repo", str(repo), "--trigger", "test"])
+        out2 = capsys.readouterr().out
+        assert rc2 != 0 and "不能视为清理完成" in out2
+        assert "拒绝清理" in out2
+        assert (repo / "stale.log").is_file(), "unsafe .gc 时手工 main 也必须入口级拒绝，不删其它残留"
+        assert _snapshot_tree(outside) == before
+    finally:
+        _remove_link(gc_link)
+        if repo_gc is not None:
+            _remove_link(repo_gc)
+
+
+# ================================================================ v394 复审残余 M-08
+def test_token_restore_and_session_start_never_print_signed_url_secret(
+        worktmp, monkeypatch, capsys):
+    import config
+    import session_start
+    import token_restore as tr
+
+    signed_val = "FAKESIGNED" + "SECRET" + "9f3a"
+    url = "https://127.0.0.1:1/token file.txt?sig=" + signed_val
+    header = "Authorization: Bearer " + ("FAKEHDR" + signed_val)
+    monkeypatch.setenv(tr.ENV_URL, url)
+    monkeypatch.setenv(tr.ENV_HEADER, header)
+    monkeypatch.delenv(tr.ENV_FILE, raising=False)
+    monkeypatch.delenv("LIXINGER_TOKEN", raising=False)
+    monkeypatch.setattr(tr, "TOKEN_FILE", worktmp / "tokens_restore")
+    ok, msg = tr.auto_restore()
+    assert ok is False
+    assert signed_val not in msg and "token file.txt" not in msg
+    assert "IIA_TOKEN_URL" in msg
+
+    def _missing():
+        raise config.TokenMissing("no local token")
+
+    monkeypatch.setattr(config, "read_token", _missing)
+    assert session_start.step_token(None) == "missing"
+    cap = capsys.readouterr()
+    text = cap.out + cap.err
+    assert signed_val not in text and "token file.txt" not in text
+
+    def boom():
+        raise RuntimeError(f"boom {url} hdr={header}")
+
+    monkeypatch.setattr(tr, "auto_restore", boom)
+    assert session_start.step_token(None) == "missing"
+    cap2 = capsys.readouterr()
+    text2 = cap2.out + cap2.err
+    assert signed_val not in text2 and "token file.txt" not in text2
+
+
+# ================================================================ v394 复审残余 M-12/M-15
+def test_remote_sync_download_to_rejects_target_junction_and_no_state(
+        worktmp, monkeypatch, capsys):
+    import remote_sync as rs
+
+    dest = worktmp / "dest"
+    outside = worktmp / "outside"
+    dest.mkdir()
+    outside.mkdir()
+    linked = dest / "linked"
+    if not _make_dir_link(linked, outside):
+        pytest.skip("当前环境无法创建 junction/symlink")
+    good = b"good"
+    install = b"installed"
+    mapping = {"ok.txt": good, "linked/install.py": install}
+    remote = {p: {"sha": rs.git_blob_sha(data), "size": len(data)}
+              for p, data in mapping.items()}
+    monkeypatch.setattr(rs, "remote_snapshot", lambda *a, **k: ("e" * 40, remote))
+    monkeypatch.setattr(rs, "_get", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("目标侧不安全时不应发起任何下载")))
+    try:
+        with pytest.raises(RuntimeError):
+            rs.download_to(dest)
+        assert not (dest / ".iia_sync.json").exists()
+        assert not (dest / "ok.txt").exists()
+        assert not (outside / "install.py").exists()
+        monkeypatch.setattr(rs, "read_token", lambda: "")
+        args = types.SimpleNamespace(dest=str(dest), ref="main")
+        rc = rs.cmd_install(args)
+        cap = capsys.readouterr()
+        assert rc != 0
+        assert "安装完成" not in cap.out + cap.err
+        assert not (dest / ".iia_sync.json").exists()
+        assert not (outside / "install.py").exists()
+    finally:
+        _remove_link(linked)
+
+    # 目标目录本身是 junction/symlink 也整次拒绝
+    real_dest = worktmp / "real_dest"
+    real_dest.mkdir()
+    link_dest = worktmp / "link_dest"
+    if not _make_dir_link(link_dest, real_dest):
+        pytest.skip("当前环境无法创建 junction/symlink")
+    try:
+        monkeypatch.setattr(rs, "remote_snapshot",
+                            lambda *a, **k: ("f" * 40, {"ok.txt": remote["ok.txt"]}))
+        with pytest.raises(RuntimeError):
+            rs.download_to(link_dest)
+        assert not (real_dest / ".iia_sync.json").exists()
+        monkeypatch.setattr(rs, "read_token", lambda: "")
+        rc2 = rs.cmd_install(types.SimpleNamespace(dest=str(link_dest), ref="main"))
+        assert rc2 != 0
+        assert not (real_dest / ".iia_sync.json").exists()
+    finally:
+        _remove_link(link_dest)

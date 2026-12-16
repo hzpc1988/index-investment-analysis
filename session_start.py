@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -134,7 +135,16 @@ def step_token(token_file: str | None) -> str:
         _out(("② token：✓ " if ok else "② token：⚠️ ") + msg)
         return "ok" if ok else "missing"
     except Exception as e:  # noqa: BLE001
-        _out(f"② token：✗ 私有渠道恢复异常：{type(e).__name__}: {e}")
+        try:
+            import token_restore
+            detail = token_restore._scrub(
+                f"{type(e).__name__}: {e}",
+                os.environ.get(token_restore.ENV_URL, ""),
+                os.environ.get(token_restore.ENV_HEADER, ""),
+            )
+        except Exception:  # noqa: BLE001
+            detail = type(e).__name__
+        _out(f"② token：✗ 私有渠道恢复异常：{detail}")
         return "missing"
 
 

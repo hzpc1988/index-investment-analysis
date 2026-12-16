@@ -166,18 +166,64 @@ def _note_link(warnings: list[str] | None, root: Path, path: Path) -> None:
     warnings.append(f"跳过链接/重解析点 {rel}（不跟随、不回收）")
 
 
+def _root_unsafe_reason(root: Path) -> str | None:
+    """缓存根自身必须是真实普通目录，不能是 symlink/junction/重解析点。"""
+    if _is_link(root):
+        return "cache 根自身是链接/重解析点"
+    try:
+        st = os.lstat(root)
+    except OSError:
+        return "cache 根不存在或不可访问"
+    if not stat.S_ISDIR(st.st_mode):
+        return "cache 根不是普通目录"
+    return None
+
+
+def _gc_dir_unsafe_reason(root: Path) -> str | None:
+    """审计目录 root/.gc 及其祖先不得为链接；解析后必须留在真实 root 内。"""
+    root_reason = _root_unsafe_reason(root)
+    if root_reason is not None:
+        return root_reason
+    gc_dir = root / GC_DIR
+    if _is_link(gc_dir):
+        return "cache/.gc 是链接/重解析点"
+    if os.path.lexists(gc_dir):
+        try:
+            st = os.lstat(gc_dir)
+        except OSError:
+            return "cache/.gc 不可访问"
+        if not stat.S_ISDIR(st.st_mode):
+            return "cache/.gc 不是普通目录"
+        reason = _unsafe_reason(root, gc_dir, kind="dir")
+        if reason is not None:
+            return f"cache/.gc 不安全（{reason}）"
+    else:
+        try:
+            resolved_root = root.resolve()
+            resolved_gc = gc_dir.resolve(strict=False)
+        except OSError:
+            return "cache/.gc 无法解析"
+        if not _is_relative_to(resolved_gc, resolved_root):
+            return "cache/.gc 解析后越界"
+    return None
+
+
 def _unsafe_reason(root: Path, p: Path, *, kind: str = "file") -> str | None:
     """检查路径是否可安全操作：普通路径、父段无链接、解析后仍在 cache 根内。
 
     返回 None 表示安全；否则返回人话原因（调用方记 warning 并跳过，不计入已回收）。
     """
+    # H-02：root 自身也必须是非链接的真实目录；不能先用 root.resolve()
+    # 沿 root 这条链接解析，再拿解析后的路径当边界（那会让越界判断整体失效）。
+    root_reason = _root_unsafe_reason(root)
+    if root_reason is not None:
+        return root_reason
     try:
         rel = p.relative_to(root)
     except ValueError:
-        try:
-            rel = p.resolve().relative_to(root.resolve())
-        except (OSError, ValueError):
-            return "不在 cache 根内（越界）"
+        return "不在 cache 根内（越界）"
+    if p == root:
+        return None
     if not rel.parts or ".." in rel.parts:
         return "路径为空或含 ..（越界）"
     cur = root
@@ -213,10 +259,14 @@ def _iter_files(root: Path, warnings: list[str] | None = None) -> Iterable[Path]
     使用 topdown ``os.walk`` 并在下降前剪掉 symlink/junction 目录——不能直接
     用 ``rglob``：它会在 Windows 上穿过 junction 进入缓存之外的真实目录。
     """
-    if not root.is_dir():
+    if not os.path.lexists(root):
         return
-    if _is_link(root):
-        _note_link(warnings, root, root)
+    root_reason = _root_unsafe_reason(root)
+    if root_reason is not None:
+        if warnings is not None:
+            warnings.append(f"cache 根不安全：{root_reason}（拒绝扫描/清理，不跟随）")
+        return
+    if not root.is_dir():
         return
     for dp, dns, fns in os.walk(root, topdown=True, followlinks=False):
         base = Path(dp)
@@ -379,10 +429,14 @@ def scan_mirrors(root: Path, *, grace_seconds: float = DEFAULT_MIRROR_GRACE_SECO
     内容不同说明有并发/外部写入把镜像当成了最新副本，保留镜像更安全（--apply 默认）。
     """
     out = MirrorScan()
-    if not root.is_dir():
+    if not os.path.lexists(root):
         return out
-    if _is_link(root):
-        _note_link(warnings, root, root)
+    root_reason = _root_unsafe_reason(root)
+    if root_reason is not None:
+        if warnings is not None:
+            warnings.append(f"cache 根不安全：{root_reason}（拒绝扫描/清理，不跟随）")
+        return out
+    if not root.is_dir():
         return out
 
     data_files: list[Path] = []
@@ -501,6 +555,13 @@ def scan_tmp(root: Path, *, age_hours: float = DEFAULT_TMP_AGE_HOURS,
 
 def _derived_candidates(root: Path,
                         warnings: list[str] | None = None) -> list[tuple[float, int, Path]]:
+    if not os.path.lexists(root):
+        return []
+    root_reason = _root_unsafe_reason(root)
+    if root_reason is not None:
+        if warnings is not None:
+            warnings.append(f"cache 根不安全：{root_reason}（拒绝派生规划，不跟随）")
+        return []
     droot = root / DERIVED_DIR
     if not droot.is_dir():
         return []
@@ -597,6 +658,7 @@ class Plan:
     projected_after: int
     created_at: float = field(default_factory=time.time)
     link_warnings: list[str] = field(default_factory=list)
+    root_error: str | None = None
 
     @property
     def target_bytes(self) -> int:
@@ -614,6 +676,8 @@ class Plan:
 
     @property
     def ok(self) -> bool:
+        if self.root_error is not None:
+            return False
         return self.target_mb <= 0 or self.projected_after <= self.target_bytes
 
 
@@ -628,6 +692,20 @@ def build_plan(root: Path | None = None, *,
     """只读扫描 + 生成清扫计划（不修改任何文件）。"""
     root = Path(root) if root is not None else default_cache_dir()
     now = time.time() if now is None else now
+    root_problem = _root_unsafe_reason(root)
+    gc_problem = None if root_problem is not None else _gc_dir_unsafe_reason(root)
+    root_error = root_problem or gc_problem
+    if root_error is not None:
+        label = "cache 根不安全" if root_problem is not None else "审计目录不安全"
+        warn = f"{label}：{root_error}（拒绝清理，未做派生规划，不删除/不写审计）"
+        return Plan(
+            root=root, snapshot=CacheSnapshot(root=root), tmp=[], mirrors=MirrorScan(),
+            derived_selected=[], derived_total_bytes=0, derived_total_files=0,
+            target_mb=target_mb, tmp_age_hours=tmp_age_hours,
+            mirror_grace_seconds=mirror_grace_seconds,
+            derived_ttl_days=derived_ttl_days, keep_derived=keep_derived,
+            verify_content=verify_content, projected_after=0, created_at=now,
+            link_warnings=[warn], root_error=root_error)
     link_warnings: list[str] = []
     snap = scan(root, warnings=link_warnings)
     tmp = scan_tmp(root, age_hours=tmp_age_hours, now=now, warnings=link_warnings)
@@ -737,6 +815,8 @@ class ApplyReport:
     warnings: list[str]
     manifest: Path | None
     target_mb: float
+    fatal: str | None = None
+    audit_error: str | None = None
 
     @property
     def reclaimed(self) -> int:
@@ -744,6 +824,8 @@ class ApplyReport:
 
     @property
     def ok(self) -> bool:
+        if self.fatal is not None or self.audit_error is not None:
+            return False
         return self.target_mb <= 0 or self.after.total <= int(self.target_mb * 1024 * 1024)
 
 
@@ -830,8 +912,14 @@ def _prune_empty_dirs(root: Path) -> None:
 
 
 def _write_manifest(root: Path, payload: dict) -> Path:
+    # M-07：.gc 本身或祖先若是 junction/symlink，禁止 mkdir/写入/glob/删除。
+    reason = _gc_dir_unsafe_reason(root)
+    if reason is not None:
+        raise OSError(f"拒绝写审计清单：{reason}")
     gc_dir = root / GC_DIR
     gc_dir.mkdir(parents=True, exist_ok=True)
+    if _is_link(gc_dir) or _unsafe_reason(root, gc_dir, kind="dir") is not None:
+        raise OSError("拒绝写审计清单：cache/.gc 在创建后变为不安全路径")
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     out = gc_dir / f"manifest-{stamp}.json"
     text = json.dumps(payload, ensure_ascii=False, indent=1)
@@ -852,6 +940,25 @@ def apply_plan(plan: Plan, *, archive_dir: Path | None = None) -> ApplyReport:
     """执行计划。删除/归档失败只记 warning，不中断其余回收。"""
     root = plan.root
     warnings: list[str] = list(plan.link_warnings)
+    root_now = _root_unsafe_reason(root)
+    root_reason = plan.root_error or root_now
+    if root_reason is not None:
+        if root_now is not None or "根" in (plan.root_error or ""):
+            msg = f"cache 根不安全：{root_reason}"
+        else:
+            msg = f"审计目录不安全：{root_reason}"
+        if not any(root_reason in w for w in warnings):
+            warnings.insert(0, msg + "（拒绝清理，未删除任何文件，未写审计清单）")
+        return ApplyReport(before=plan.snapshot, after=CacheSnapshot(root=root),
+                           items=[], warnings=warnings, manifest=None,
+                           target_mb=plan.target_mb, fatal=msg)
+    gc_reason = _gc_dir_unsafe_reason(root)
+    if gc_reason is not None:
+        msg = f"审计目录不安全：{gc_reason}"
+        warnings.insert(0, msg + "（拒绝清理，未删除任何文件，未写审计清单）")
+        return ApplyReport(before=plan.snapshot, after=CacheSnapshot(root=root),
+                           items=[], warnings=warnings, manifest=None,
+                           target_mb=plan.target_mb, fatal=msg)
 
     # 1) tmp + 镜像 + 镜像元数据
     items = _execute(plan.tmp + plan.mirrors.candidates + plan.mirrors.meta,
@@ -897,16 +1004,24 @@ def apply_plan(plan: Plan, *, archive_dir: Path | None = None) -> ApplyReport:
             for i in items
         ],
     }
+    audit_error: str | None = None
     try:
         manifest: Path | None = _write_manifest(root, record)
     except OSError as e:                            # 审计写不了也不回滚已回收空间
         warnings.append(f"审计清单写入失败：{type(e).__name__} {e}")
         manifest = None
+        audit_error = f"审计清单写入失败：{type(e).__name__} {e}"
     return ApplyReport(before=plan.snapshot, after=after, items=items,
-                       warnings=warnings, manifest=manifest, target_mb=plan.target_mb)
+                       warnings=warnings, manifest=manifest, target_mb=plan.target_mb,
+                       audit_error=audit_error)
 
 
 def render_result(rep: ApplyReport, archive_dir: Path | None = None) -> list[str]:
+    if rep.fatal is not None:
+        lines = [f"清扫中止：{rep.fatal}（未删除任何文件，未写审计清单）"]
+        for w in rep.warnings:
+            lines.append(f"  [!] {w}")
+        return list(dict.fromkeys(lines))
     lines = [f"清扫完成：{_mb(rep.before.total)} -> {_mb(rep.after.total)}"
              f"（回收 {_mb(rep.reclaimed)}）"]
     deleted = sum(1 for i in rep.items if i.action == "deleted")
@@ -923,6 +1038,8 @@ def render_result(rep: ApplyReport, archive_dir: Path | None = None) -> list[str
         lines.append(f"  [!] {w}")
     if rep.manifest is not None:
         lines.append(f"  审计清单：{rep.manifest}")
+    if rep.audit_error is not None:
+        lines.append(f"  [!] {rep.audit_error}")
     return lines
 
 
@@ -982,10 +1099,19 @@ def main(argv: list[str] | None = None) -> int:
               "--derived-ttl-days 都不能为负")
         return 2
 
-    root = Path(args.cache_dir).expanduser().resolve() if args.cache_dir \
-        else default_cache_dir()
+    # H-02：只做词法规范化（abspath），绝不 .resolve() 跟随 root 自身链接。
+    root = Path(args.cache_dir).expanduser() if args.cache_dir else default_cache_dir()
+    root = Path(os.path.abspath(os.fspath(root)))
+    root_error = _root_unsafe_reason(root)
+    if root_error is not None:
+        print(f"✗ cache 根不安全：{root_error}；拒绝清理（未做派生规划/未删除/未写审计）：{root}")
+        return 2
     if not root.is_dir():
         print(f"cache 目录不存在：{root}")
+        return 2
+    gc_reason = _gc_dir_unsafe_reason(root)
+    if gc_reason is not None:
+        print(f"✗ 审计目录不安全：{gc_reason}；拒绝清理（未删除任何文件、未写审计）：{root}")
         return 2
 
     archive_dir = Path(args.archive_dir).expanduser().resolve() if args.archive_dir else None
@@ -1036,4 +1162,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     raise SystemExit(main())

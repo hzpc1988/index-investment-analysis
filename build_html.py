@@ -8,6 +8,13 @@
 """
 import re, sys, pathlib, markdown
 
+# M-17：直接 CLI/被 sync.py 子进程调用时输出 UTF-8（父进程已显式按 UTF-8 捕获）。
+try:
+    import config
+    config.ensure_utf8_stdio()
+except Exception:  # noqa: BLE001
+    pass
+
 # ⚠️ 默认目录必须是「本脚本所在目录」，不能写死一个绝对路径。
 # v72 之前这里写死 `/workspace/指数投资分析技能`，于是在任何别的检出位置
 # （/tmp/iia、CI 的 worktree、别人克隆下来的路径）直接跑就是

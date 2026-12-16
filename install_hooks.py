@@ -28,7 +28,8 @@ HOOKS = ("pre-commit", "pre-push")
 
 
 def git(*a) -> tuple[int, str]:
-    r = subprocess.run(["git", *a], cwd=BASE, capture_output=True, text=True)
+    r = subprocess.run(["git", *a], cwd=BASE, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
     return r.returncode, (r.stdout or "").strip()
 
 
@@ -76,6 +77,13 @@ def uninstall() -> int:
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     if "--uninstall" in sys.argv:
         sys.exit(uninstall())
     if "--verify" in sys.argv:

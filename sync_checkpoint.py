@@ -60,7 +60,8 @@ def _install_tasks() -> int:
          "/TR", apply, "/ST", "09:30", "/F"],
     ]
     for cmd in cmds:
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
         if r.returncode != 0:
             print(f"⚠️ schtasks 安装失败：{r.stderr.strip()[:200]}", file=sys.stderr)
             return _install_startup()
@@ -181,4 +182,11 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     raise SystemExit(main())

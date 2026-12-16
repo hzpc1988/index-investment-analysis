@@ -1,7 +1,7 @@
-<!-- 本文件由 docs_current.py 生成；版本：394 -->
+<!-- 本文件由 docs_current.py 生成；版本：395 -->
 # 自动化与发布
 
-当前版本：**v394**
+当前版本：**v395**
 
 ## 常跑
 
@@ -40,8 +40,8 @@ powershell -ExecutionPolicy Bypass -File setup.ps1 [-Dest <DSH可读目录>] [-L
 ## 发布闸门
 
 ```text
-ci_check.py      语法/版本/平台回归/凭据扫描
-selfcheck.py     版本/文档指纹/架构完整性
+ci_check.py      语法/版本/文档指纹/版本锁/全量回归/凭据扫描
+selfcheck.py     版本/全量回归/架构完整性/凭据明文/注册副本
 docs_current.py  生成文档版本戳与路径校验
 ```
 

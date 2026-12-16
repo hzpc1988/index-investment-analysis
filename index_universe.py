@@ -54,12 +54,14 @@ TTL_DAYS = 7
 #: 三个市场的清单接口（都是 POST，只传 token 即可拿全量）
 AREA_ENDPOINTS = {"cn": "cn/index", "hk": "hk/index", "us": "us/index"}
 REQUIRED_AREAS = ("cn", "hk", "us")
-#: 正常全量覆盖基线（2026-12 实测 cn 520 / hk 36 / us 1）与合理容差。
-#: 覆盖数明显低于基线（或低于缓存里的完整基线）说明清单被截断/缓存损坏，
-#: 不得按“全市场”生成报告（R-08）。us 这类小市场只要求 ≥1。
+#: 正常全量覆盖基线（2026-12 实测 cn 520 / hk 36 / us 1）。
+#: M-06：不再使用 90% 容差静默放行；低于已知完整基线/上次完整缓存即视为不完整。
 FULL_UNIVERSE_BASELINE = {"cn": 520, "hk": 36, "us": 1}
-MIN_COVERAGE_RATIO = 0.9
-MIN_AREA_COVERAGE = {"cn": 468, "hk": 33, "us": 1}
+MIN_COVERAGE_RATIO = 1.0
+MIN_AREA_COVERAGE = dict(FULL_UNIVERSE_BASELINE)
+#: R5：合法缩减只允许 live 源且幅度极小（<=2% 或至少 1 条）并记录；
+#: 520→519 / 36→35 允许；468/33、520/32 等仍明确拒绝。
+MAX_LEGAL_SHRINK_RATIO = 0.02
 
 _HK_RE = re.compile("港股|香港|沪港深|沪深港|沪港通|深港通|大湾区|恒生")
 
@@ -136,13 +138,63 @@ def _read_cache(area: str, *, allow_stale: bool = False) -> list[dict] | None:
     return data if isinstance(data, list) else None
 
 
-def _write_cache(area: str, rows: list[dict]) -> None:
+def _cache_payload(area: str) -> dict | None:
+    p = _cache_path(area)
+    if not p.is_file():
+        return None
+    try:
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        return obj if isinstance(obj, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _write_cache(area: str, rows: list[dict], *, complete: bool = True) -> None:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     p = _cache_path(area)
     tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"fetched_at": dt.date.today().isoformat(), "data": rows},
+    tmp.write_text(json.dumps({"fetched_at": dt.date.today().isoformat(), "data": rows,
+                               "complete": bool(complete),
+                               "unique_count": _valid_unique_count(rows)},
                               ensure_ascii=False), encoding="utf-8")
     tmp.replace(p)
+
+
+def _valid_unique_count(rows) -> int:
+    codes: set[str] = set()
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        c = str(r.get("stockCode") or "").strip()
+        if c and r.get("name"):
+            codes.add(normalize(c))
+    return len(codes)
+
+
+def _known_full_baseline() -> dict[str, int]:
+    """已知完整基线：上次经确认完整的缓存数（允许合法增长/受控缩减）或内置基线。
+
+    旧缓存没有 complete 标记时只按内置/较大值处理，不把截断缓存当新基线；
+    新代码写出的 accepted 缓存带 complete=True，合法增长/记录缩减后可更新基线。
+    """
+    base = dict(FULL_UNIVERSE_BASELINE)
+    for a in REQUIRED_AREAS:
+        payload = _cache_payload(a)
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        if isinstance(rows, list) and rows:
+            n = _valid_unique_count(rows)
+            if not n:
+                continue
+            if isinstance(payload, dict) and payload.get("complete") is True:
+                base[a] = n
+            else:
+                # 旧版缓存无完整标记：不降低内置基线，但保留增长后的较大数。
+                base[a] = max(base.get(a, 0), n)
+    return base
+
+
+def _shrink_allowance(baseline: int) -> int:
+    return max(1, int(baseline * MAX_LEGAL_SHRINK_RATIO))
 
 
 def fetch_universe_detailed(*, force: bool = False
@@ -165,6 +217,16 @@ def fetch_universe_detailed(*, force: bool = False
         rows = None if force else _read_cache(area)
         fetched = False
         err = ""
+        cache_short_rows = None
+        if rows is not None:
+            _need0 = _known_full_baseline().get(area, 1)
+            if _valid_unique_count(rows) < _need0:
+                # R5：新鲜但覆盖不足的短缓存不能直接当完整缓存返回；
+                # 保留作 fallback，并强制尝试 live 自愈。
+                cache_short_rows = rows
+                rows = None
+            else:
+                area_status[area] = "cache"
         if rows is None:
             try:
                 # 复用数据层的 `_request_with_retry`：限流桶、429 退避、gzip 解压
@@ -176,9 +238,23 @@ def fetch_universe_detailed(*, force: bool = False
                 raw = payload.get("data") if isinstance(payload, dict) else None
                 if isinstance(raw, list) and raw:
                     rows = raw
-                    _write_cache(area, rows)
-                    fetched = True
-                    area_status[area] = "live"
+                    _need = _known_full_baseline().get(area, 1)
+                    _cnt = _valid_unique_count(rows)
+                    if _cnt >= _need:
+                        _write_cache(area, rows, complete=True)
+                        fetched = True
+                        area_status[area] = "live"
+                    elif _cnt > 0 and _cnt >= _need - _shrink_allowance(_need):
+                        # R5：合法小幅缩减（live 源且差异很小）受控接受并记录，
+                        # 新基线随缓存更新；不是 90% 静默放行。
+                        _write_cache(area, rows, complete=True)
+                        fetched = True
+                        area_status[area] = "live"
+                        area_errors[area] = f"覆盖缩减已记录：{_need}->{_cnt}"
+                    else:
+                        # M-06：截断的 live 清单不得覆盖完整缓存，也不得标为完整 live。
+                        area_status[area] = "short"
+                        area_errors[area] = f"清单覆盖不足：{_cnt}/{_need}"
                 else:
                     err = "接口返回空清单"
             except Exception as e:                              # noqa: BLE001
@@ -189,13 +265,19 @@ def fetch_universe_detailed(*, force: bool = False
             if rows is None:
                 rows = _read_cache(area, allow_stale=True)
                 if rows:
-                    area_status[area] = "stale"
-                    area_errors[area] = (err + "；已退回过期缓存").strip("；")
+                    if cache_short_rows is not None:
+                        # 新鲜短缓存尝试 live 失败：明确 short，不能当完整缓存放行。
+                        area_status[area] = "short"
+                        _need_s = _known_full_baseline().get(area, 1)
+                        area_errors[area] = (
+                            f"{err}；缓存覆盖不足：{_valid_unique_count(rows)}/{_need_s}"
+                        ).strip("；")
+                    else:
+                        area_status[area] = "stale"
+                        area_errors[area] = (err + "；已退回过期缓存").strip("；")
                 else:
                     area_status[area] = "missing"
                     area_errors[area] = err or "无缓存且接口失败"
-        else:
-            area_status[area] = "cache"
         if rows is None:
             continue
         used_live = used_live or fetched
@@ -216,13 +298,29 @@ def fetch_universe_detailed(*, force: bool = False
                 calculation=str(r.get("calculationMethod") or ""),
                 fs_table_type=str(r.get("fsTableType") or ""),
             ))
+    # 新鲜缓存/接口清单若低于完整基线，同样不得按完整 live/cache 放行。
+    if out:
+        _base = _known_full_baseline()
+        for area in REQUIRED_AREAS:
+            if area_status.get(area) in ("live", "cache"):
+                # out 中可能含重复代码，按唯一代码计数更严格。
+                _cnt = len({normalize(it.code) for it in out if it.area == area})
+                if _cnt < _base.get(area, 1):
+                    _allow = _shrink_allowance(_base.get(area, 1))
+                    if (area_status.get(area) == "live"
+                            and _cnt >= _base.get(area, 1) - _allow):
+                        area_errors[area] = (
+                            f"覆盖缩减已记录：{_base.get(area, 1)}->{_cnt}")
+                    else:
+                        area_status[area] = "short"
+                        area_errors[area] = (f"清单覆盖不足：{_cnt}/{_base.get(area, 1)}")
     if not out:
         _LAST_FETCH_STATUS.clear()
         _LAST_FETCH_STATUS.update({"area_status": dict(area_status),
                                    "area_errors": dict(area_errors)})
         return ([IndexInfo(area=a, code=c, name=n) for n, (a, c) in CORE_FALLBACK.items()],
                 "fallback", area_status, area_errors)
-    if any(v == "missing" for v in area_status.values()):
+    if any(v in ("missing", "short") for v in area_status.values()):
         source = "partial"
     elif any(v == "stale" for v in area_status.values()):
         source = "stale"
@@ -256,7 +354,7 @@ def validate_full_universe(u: "Universe") -> list[str]:
         problems.append(f"指数池为内置兜底表（{len(u.items)} 条），不是全市场")
     elif u.source == "partial":
         _st = getattr(u, "area_status", None) or {}
-        _miss = [a for a in REQUIRED_AREAS if _st.get(a) == "missing"]
+        _miss = [a for a in REQUIRED_AREAS if _st.get(a) in ("missing", "short")]
         problems.append("指数池部分市场缺失：" + ("、".join(_miss) or "未知市场") +
                         (f"（{getattr(u, 'area_errors', {})}）" if getattr(u, "area_errors", None) else ""))
     elif u.source == "stale":
@@ -265,16 +363,9 @@ def validate_full_universe(u: "Universe") -> list[str]:
         problems.append("指数池含过期缓存，未确认全市场最新：" + ("、".join(_stale) or "未知市场"))
     elif u.source not in ("live", "cache"):
         problems.append(f"指数池来源 {u.source!r} 不是完整 live/cache")
-    # 以缓存里的清单（允许过期）与内置基线中的较大者作为完整基线；
-    # 数量明显低于基线的 90% 视为异常截断（us 等小市场只要求 ≥1）。
-    baseline = dict(FULL_UNIVERSE_BASELINE)
-    for a in REQUIRED_AREAS:
-        rows = _read_cache(a, allow_stale=True)
-        if rows:
-            cached_codes = {str(r.get("stockCode") or "") for r in rows
-                            if isinstance(r, dict) and r.get("stockCode") and r.get("name")}
-            if cached_codes:
-                baseline[a] = max(baseline.get(a, 0), len(cached_codes))
+    # M-06：严格以已知完整基线（内置实测值与上次完整缓存取大）为下限；
+    # 不再用 90% 容差放行缺失条目；合法增长写入缓存后基线随之提高。
+    baseline = _known_full_baseline()
     codes_by_area: dict[str, list[str]] = {a: [] for a in REQUIRED_AREAS}
     for it in u.items:
         if it.area in codes_by_area:
@@ -293,16 +384,17 @@ def validate_full_universe(u: "Universe") -> list[str]:
         if dups:
             problems.append(f"市场 {a} 清单存在重复代码：{'、'.join(sorted(set(dups))[:8])}")
         unique_n = len(seen)
-        if a == "us":
-            need = 1
-        else:
-            need = max(MIN_AREA_COVERAGE[a],
-                       int(math.ceil(baseline.get(a, 0) * MIN_COVERAGE_RATIO)))
+        need = max(1, baseline.get(a, 0))
         if unique_n <= 0:
             problems.append(f"指数池缺少市场 {a}")
         elif unique_n < need:
-            problems.append(f"市场 {a} 仅 {unique_n} 条（唯一代码），低于最低覆盖 {need}"
-                            f"（基线 {baseline.get(a)}）")
+            _note = str((getattr(u, "area_errors", None) or {}).get(a, ""))
+            _allowed_shrink = (u.source == "live"
+                               and unique_n >= need - _shrink_allowance(need)
+                               and _note.startswith("覆盖缩减已记录"))
+            if not _allowed_shrink:
+                problems.append(f"市场 {a} 仅 {unique_n} 条（唯一代码），低于完整覆盖基线 {need}"
+                                f"（基线 {baseline.get(a)}）")
     return problems
 
 

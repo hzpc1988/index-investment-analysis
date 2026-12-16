@@ -39,6 +39,7 @@ from typing import Any
 import config
 import contracts
 import data_source
+import etf_data
 import index_universe
 from stats import percentile
 
@@ -72,22 +73,23 @@ def _fetch_start(info: index_universe.IndexInfo) -> dt.date:
     return max(d, dt.date(2000, 1, 1))
 
 
-def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
-    """数据请求终点：最近工作日。
+AREA_TARGETS: dict[str, dt.date] = {}
 
-    不再把「7 天内缓存」直接当今天——那会让新交易日最多 7 天不刷新。
-    周末回退到周五；A 股节假日由 data_source 的空增量自然处理。
-    """
+
+def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
+    """数据请求终点：按对应市场实际交易日历解析最近已完成交易日（M-02）。"""
+    requested = None
     raw = os.environ.get(f"IIA_DATA_END_{info.area.upper()}") or os.environ.get("IIA_DATA_END") or ""
     if raw:
         try:
-            return dt.date.fromisoformat(raw[:10])
+            requested = dt.date.fromisoformat(raw[:10])
         except ValueError:
             pass
-    d = dt.date.today()
-    while d.weekday() >= 5:
-        d -= dt.timedelta(days=1)
-    return d
+    if requested is not None:
+        return etf_data.resolve_target_date(info.area, requested)
+    if info.area in AREA_TARGETS:
+        return AREA_TARGETS[info.area]
+    return etf_data.resolve_target_date(info.area, requested)
 
 def _expanding_pcts(values: list[float]) -> list[float | None]:
     """单指数分位；排序键集中在 stats.percentile.valuation_key。"""
@@ -129,7 +131,11 @@ def load_one(info: index_universe.IndexInfo,
         [label for label, _ in METRICS], str(_cached_end(info) or ""))
     _hit = distribution_cache.load(info.area, info.code, _sig)
     if _hit is not None:
-        return _hit
+        _end_hit = _cached_end(info) or dt.date.today()
+        _dates_hit = _hit[0] if _hit else []
+        if _dates_hit and _dates_hit[-1] == _end_hit:
+            return _hit
+        # 旧主基准/旧缓存只到更早日期：不得当本次成功结果，忽略缓存重新取数。
 
     def _ret(value):
         distribution_cache.save(info.area, info.code, _sig, value)
@@ -150,6 +156,9 @@ def load_one(info: index_universe.IndexInfo,
                     r2 = raw_ds.fetch_fundamental(
                         info.code, dt.date.fromisoformat(last) + dt.timedelta(days=1),
                         raw_end, area=info.area, need_data=True)
+                    if getattr(r2, "degraded", False):
+                        raise RuntimeError(
+                            f"降级缓存（早期补数）：{getattr(r2, 'reason', '') or '数据未更新'}")
                     if r2.ok and r2.data:
                         rows = data_source._merge_daily_rows(rows, r2.data)
                         data_source._write_cache(
@@ -157,24 +166,44 @@ def load_one(info: index_universe.IndexInfo,
                             {"saved": dt.datetime.now().isoformat(), "data": rows})
                 daily = contracts.normalize_daily(rows, code=info.code)
                 dates = [p.date for p in daily]
+                if not dates or dates[-1] != raw_end:
+                    raise RuntimeError(
+                        f"数据未达目标日：末个交易日 {dates[-1] if dates else '缺失'}，"
+                        f"目标 {raw_end}")
                 pcts, masks = _pcts(daily, f"{info.area}_{info.code}")
                 return _ret((dates, pcts, masks, _metric_values(daily)))
             r = raw_ds.fetch_fundamental(info.code, launch, raw_end,
                                          area=info.area, need_data=True)
+            if getattr(r, "degraded", False):
+                raise RuntimeError(
+                    f"降级缓存（早期补数）：{getattr(r, 'reason', '') or '数据未更新'}")
             if r.ok and r.daily:
+                dates = [p.date for p in r.daily]
+                if not dates or dates[-1] != raw_end:
+                    raise RuntimeError(
+                        f"数据未达目标日：末个交易日 {dates[-1] if dates else '缺失'}，"
+                        f"目标 {raw_end}")
                 data_source._write_cache("raw_fundamental", info.area, info.code,
                                          {"saved": dt.datetime.now().isoformat(),
                                           "data": r.data})
-                dates = [p.date for p in r.daily]
                 pcts, masks = _pcts(r.daily, f"{info.area}_{info.code}")
                 return _ret((dates, pcts, masks, _metric_values(r.daily)))
+        except RuntimeError:
+            raise
         except Exception:  # noqa: BLE001
             pass
     end = _cached_end(info) or dt.date.today()
     r = ds.fetch_fundamental(info.code, _fetch_start(info), end, area=info.area)
     if not r.ok or not r.daily:
         raise RuntimeError(r.reason or "无日频数据")
+    # H-04：degraded/落后于目标日的旧日频不得计入 loaded 成功。
+    if getattr(r, "degraded", False):
+        raise RuntimeError(
+            f"降级缓存：{getattr(r, 'reason', '') or '数据源返回降级缓存'}")
     dates = [p.date for p in r.daily]
+    if not dates or dates[-1] != end:
+        raise RuntimeError(
+            f"数据未达目标日：末个交易日 {dates[-1] if dates else '缺失'}，目标 {end}")
     pcts, masks = _pcts(r.daily, f"{info.area}_{info.code}")
     return _ret((dates, pcts, masks, _metric_values(r.daily)))
 
@@ -994,6 +1023,7 @@ def main(argv: list[str] | None = None) -> int:
             and not any(a in ("-h", "--help", "--distribution-only") for a in raw)):
         return __import__("atlas").main(["估值分布"])
     args = _parse_args(raw)
+    AREA_TARGETS.clear()
     focus = args.focus or _focus_of(raw)
     try:
         u = index_universe.get_universe()
@@ -1026,6 +1056,19 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     ds = data_source.DataSource(use_cache=True, allow_degraded=True)
     raw_ds = data_source.DataSource(use_cache=False, allow_degraded=True)
+    # S1：无显式目标时逐市场做一次有限 live probe 确认实际最后交易日；
+    # 假期源端返回节前日则用节前日，新交易日返回新日期则主动推进。
+    for _area in sorted({it.area for it in items}):
+        if (os.environ.get(f"IIA_DATA_END_{_area.upper()}")
+                or os.environ.get("IIA_DATA_END")):
+            continue
+        try:
+            AREA_TARGETS[_area] = etf_data.resolve_target_date(
+                _area, None,
+                probe=lambda a, c: etf_data.probe_market_last_trading_day(
+                    a, c, ds=ds))
+        except Exception:  # noqa: BLE001
+            pass
     datasets: list[tuple[Any, list[dt.date], dict[str, list[float | None]],
                          dict[str, list[bool]], dict[str, list[float | None]]]] = []
     cn_dates: set[dt.date] = set()
@@ -1050,6 +1093,17 @@ def main(argv: list[str] | None = None) -> int:
                       file=sys.stderr)
                 continue
             dates, pcts, masks, values = loaded
+            # H-04：即使 load_one 被替换/缓存命中，也要再次核对数据集末日达到目标日，
+            # 旧主基准/旧缓存不得进入成功数据集并主导日期轴。
+            _end_info = _cached_end(info) or dt.date.today()
+            if not dates or dates[-1] < _end_info:
+                err = (f"数据未达目标日：末个交易日 "
+                       f"{dates[-1] if dates else '缺失'}，目标 {_end_info}")
+                failures.append({"area": info.area, "code": info.code,
+                                 "name": info.name, "reason": err})
+                print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  跳过：{err}",
+                      file=sys.stderr)
+                continue
             if info.area == "cn":
                 cn_dates.update(dates)
                 if info.code == "000001":
@@ -1073,7 +1127,19 @@ def main(argv: list[str] | None = None) -> int:
     for info, dates, pcts, masks, values in datasets:
         add_counts(counts, dates, pcts, masks)
         add_medians(medians, dates, values, pcts, masks)
-    date_axis = primary_cn_dates or cn_dates or all_dates
+    # H-04：主基准 000001 只有本次新鲜加载成功时才可作为日期轴；否则采用
+    # 实际 A 股交易日并集（或全部市场并集），不得用旧主基准截断其它指数新日期。
+    primary_loaded = any(info.area == "cn" and info.code == "000001"
+                         for info, *_rest in datasets)
+    if primary_cn_dates and primary_loaded:
+        date_axis = primary_cn_dates
+        axis_source = "000001"
+    elif cn_dates:
+        date_axis = cn_dates
+        axis_source = "cn_union"
+    else:
+        date_axis = all_dates
+        axis_source = "all_union"
     rows_by_metric = {
         label: build_rows(counts.get(label, {}), medians.get(label), allowed_dates=date_axis)
         for label, _ in METRICS
@@ -1084,20 +1150,33 @@ def main(argv: list[str] | None = None) -> int:
         partial_dates.extend(removed)
     if not any(rows_by_metric.values()):
         print("❌ 没有任何有效数据，未输出报告。", file=sys.stderr)
+        AREA_TARGETS.clear()
         return 1
+    # 报告头 / CSV / number_manifest 统一到同一最终有效日期（各指标尾部对齐）。
+    _metric_ends = [rows[-1]["日期"] for rows in rows_by_metric.values() if rows]
+    final_end = min(_metric_ends) if _metric_ends else ""
+    if final_end:
+        for label, _ in METRICS:
+            rows_by_metric[label] = [r for r in rows_by_metric[label]
+                                     if r["日期"] <= final_end]
 
     all_dates = [r["日期"] for rows in rows_by_metric.values() for r in rows]
-    area_end: dict[str, str] = {}
+    raw_area_end: dict[str, str] = {}
     area_count: dict[str, int] = {}
     for info in items:
         area_count[info.area] = area_count.get(info.area, 0) + 1
     for info, dates, _pcts_, _masks_, _values_ in datasets:
         if dates:
-            area_end[info.area] = max(area_end.get(info.area, ""), str(dates[-1]))
+            raw_area_end[info.area] = max(raw_area_end.get(info.area, ""), str(dates[-1]))
+    # R3：报告头逐市场显示各自实际最大有效日期；总体 meta.end / CSV / manifest
+    # 使用统一最终有效末日 final_end（见下方 meta["end"]=max(all_dates)）。
+    area_end: dict[str, str] = dict(raw_area_end)
     meta = {
         "total": len(items), "loaded": len(items) - len(failures),
         "failures": failures, "start": min(all_dates) if all_dates else "",
         "end": max(all_dates) if all_dates else "",
+        "date_axis_source": axis_source,
+        "primary_baseline_ok": bool(primary_cn_dates and primary_loaded),
         "params": {"window": percentile.WINDOW,
                    "bins": [0, 20, 35, 65, 80, 100],
                    "equal_weight": True},
@@ -1105,6 +1184,7 @@ def main(argv: list[str] | None = None) -> int:
                    if (BASE / "VERSION").is_file() else "—",
         "partial_dates": sorted(set(partial_dates)),
         "data_end_by_area": area_end,
+        "raw_data_end_by_area": raw_area_end,
         "counts_by_area": area_count,
     }
     # 数字血缘清单：记录最新日每只指数的分位与落区，供独立审计核对分母/五区。
@@ -1180,6 +1260,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\n完成：{len(items)} 只，成功 {meta['loaded']}，失败 {len(failures)}；"
           f"用时 {elapsed:.0f}s")
     print(f"报告：{_report_path(out_dir)}（另见 report.md / distribution_PE/PB/PS.csv）")
+    AREA_TARGETS.clear()
     return 0
 
 
@@ -1190,4 +1271,11 @@ def _cli() -> int:
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     raise SystemExit(_cli())

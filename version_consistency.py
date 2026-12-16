@@ -47,6 +47,8 @@ EXCLUDE_FILE_PATTERNS = ("gitee_credential.txt", "*_credential.txt", "*_credenti
 EXCLUDE_LOCAL_FILES = {".iia_sync.json", ".sync_state.json", "holdings.json"}
 EXCLUDE_DIR_PREFIXES = ("reports", "pytest-of-", "pytest-cache-files-")
 EXCLUDE_SUFFIXES = {".pyc", ".log", ".parquet", ".tmp"}
+_BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".parquet",
+                    ".zip", ".gz", ".pdf", ".woff", ".woff2", ".pyc", ".pkl", ".pickle"}
 
 
 def version() -> int:
@@ -54,7 +56,11 @@ def version() -> int:
 
 
 def carriers() -> dict[str, int | None]:
-    out: dict[str, int | None] = {"VERSION": version()}
+    out: dict[str, int | None] = {"VERSION": None}
+    try:
+        out["VERSION"] = version()
+    except Exception:  # noqa: BLE001
+        out["VERSION"] = None
     try:
         out["manifest"] = int(json.loads((BASE / "manifest.json").read_text(encoding="utf-8"))["version"])
     except Exception:
@@ -90,6 +96,19 @@ def _excluded_name(name: str) -> bool:
     if pathlib.PurePosixPath(name).suffix.lower() in EXCLUDE_SUFFIXES:
         return True
     return False
+
+
+def _hash_bytes(rel: str, data: bytes) -> bytes:
+    """H-05：文本文件按 LF 归一化后入哈希。
+
+    `.gitattributes` 规定文本以 LF 入库（`* text=auto eol=lf`）。Windows 上用户/工具
+    写到工作树的 CRLF 文件，`git add` 后提交的是 LF blob；若锁按工作树原始 CRLF
+    字节算，干净检出必然对不上。文本统一把 CRLF→LF 再哈希，与提交 blob 同口径。
+    """
+    ext = pathlib.PurePosixPath(rel).suffix.lower()
+    if ext in _BINARY_SUFFIXES:
+        return data
+    return data.replace(b"\r\n", b"\n")
 
 
 def _git_candidates() -> list[str] | None:
@@ -177,7 +196,7 @@ def code_hash() -> str:
         try:
             if not p.is_file():
                 continue
-            data = p.read_bytes()
+            data = _hash_bytes(rel, p.read_bytes())
         except OSError:
             continue
         h.update(rel.encode("utf-8"))
@@ -198,24 +217,38 @@ def docs_hash() -> str | None:
 def check() -> tuple[bool, list[str], dict]:
     msgs = []
     c = carriers()
-    vals = {k: v for k, v in c.items() if v is not None}
-    if len(set(vals.values())) != 1:
+    missing = [k for k, v in c.items() if v is None]
+    vals = [v for v in c.values() if v is not None]
+    if missing:
+        msgs.append(f"版本载体缺失或无法解析：{missing}（{c}）")
+    if len(set(vals)) > 1:
         msgs.append(f"版本载体不一致：{c}")
+    mf = None
     try:
         mf = json.loads((BASE / "manifest.json").read_text(encoding="utf-8"))
-        rec = mf.get("docs_sha256")
-        live = docs_hash()
-        if rec and live and rec != live:
-            msgs.append("文档指纹不一致：改了方案/记录但未重记账")
     except Exception as e:  # noqa: BLE001
         msgs.append(f"manifest 读取失败：{type(e).__name__}: {e}")
+    rec = mf.get("docs_sha256") if isinstance(mf, dict) else None
+    live = docs_hash()
+    if not isinstance(rec, str) or not rec.strip():
+        msgs.append("manifest 缺少 docs_sha256 文档指纹（M-16 不允许缺失跳过）")
+    if not isinstance(live, str) or not live.strip():
+        msgs.append("当前文档指纹无法计算/为空（docs_hash 不可用）")
+    if (isinstance(rec, str) and rec.strip() and isinstance(live, str) and live.strip()
+            and rec != live):
+        msgs.append("文档指纹不一致：改了方案/记录但未重记账")
     cur = code_hash()
     lock = None
     if LOCK.exists():
         try:
             lock = json.loads(LOCK.read_text(encoding="utf-8"))
-            if int(lock.get("version", -1)) != c["VERSION"]:
+            if c["VERSION"] is not None and int(lock.get("version", -1)) != c["VERSION"]:
                 msgs.append(f"version_lock 版本 {lock.get('version')} ≠ VERSION {c['VERSION']}")
+            lock_docs = lock.get("docs_sha256")
+            if not isinstance(lock_docs, str) or not lock_docs.strip():
+                msgs.append("version_lock 缺少 docs_sha256")
+            elif isinstance(live, str) and live.strip() and lock_docs != live:
+                msgs.append("version_lock 的 docs_sha256 与当前文档指纹不一致")
             if lock.get("code_sha256") != cur:
                 msgs.append("代码/文档树与 version_lock 不一致（回退不完整或发布未写锁）")
         except Exception as e:  # noqa: BLE001
@@ -227,11 +260,26 @@ def check() -> tuple[bool, list[str], dict]:
 
 def write_lock() -> None:
     c = carriers()
-    if len(set(v for v in c.values() if v is not None)) != 1:
+    missing = [k for k, v in c.items() if v is None]
+    if missing:
+        raise SystemExit(f"版本载体缺失或无法解析，拒绝写锁：{missing}（{c}）")
+    if len(set(c.values())) != 1:
         raise SystemExit(f"版本载体不一致，拒绝写锁：{c}")
+    dh = docs_hash()
+    if not isinstance(dh, str) or not dh.strip():
+        raise SystemExit("当前文档指纹无法计算/为空，拒绝写锁")
+    try:
+        mf = json.loads((BASE / "manifest.json").read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001
+        raise SystemExit(f"manifest 读取失败，拒绝写锁：{type(e).__name__}: {e}")
+    rec = mf.get("docs_sha256") if isinstance(mf, dict) else None
+    if not isinstance(rec, str) or not rec.strip():
+        raise SystemExit("manifest 缺少 docs_sha256，拒绝写锁")
+    if rec != dh:
+        raise SystemExit("manifest.docs_sha256 与当前文档指纹不一致，拒绝写锁（先重记指纹）")
     LOCK.write_text(json.dumps({
         "version": c["VERSION"],
-        "docs_sha256": docs_hash(),
+        "docs_sha256": dh,
         "code_sha256": code_hash(),
         "note": "回退时必须整体恢复 VERSION/manifest/文档/代码/lock，--check 才通过",
     }, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
@@ -254,4 +302,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     raise SystemExit(main())

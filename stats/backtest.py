@@ -185,6 +185,22 @@ def strategy_action(pct: float, *, buy_max: float = BUY_MAX,
     return "持有"
 
 
+def _buy_ratio(p50: float, v_now: float) -> float:
+    """同号前提下「越便宜买越多」的买入份额比例。
+
+    · p50 > 0（正常正估值）：p50 / v_now，v_now 越低（越便宜）比例越大。
+    · p50 < 0（DYR 取负后，或全负 PE/PB/PS）：按估值序 B / DYR 口径，数值越负
+      越低（越便宜）；v_now / p50 才随便宜程度增大而增大。直接沿用 p50 / v_now
+      会变成「越便宜买越少」。
+    """
+    return p50 / v_now if p50 > 0 else v_now / p50
+
+
+def _sell_ratio(p50: float, v_now: float) -> float:
+    """同号前提下「越贵卖越多」的卖出份额比例（未与持仓封顶）。"""
+    return v_now / p50 if p50 > 0 else p50 / v_now
+
+
 def zone_action(pct: float, bounds: Sequence[float]) -> str:
     """按分位给动作。端点归左档（与 `percentile.zone_index` 一致）。"""
     l1, l2, l3, l4 = bounds
@@ -321,7 +337,7 @@ def run(days: list[dict], metric: str = "PE", *,
             sig = pending
             pending = None
             if sig["act"] == "买入" and sig["p50"] * sig["v_now"] > 0:
-                d_sh = sig["p50"] / sig["v_now"]
+                d_sh = _buy_ratio(sig["p50"], sig["v_now"])
                 amount = d_sh * price
                 if d_sh > 0:
                     shares += d_sh
@@ -334,7 +350,7 @@ def run(days: list[dict], metric: str = "PE", *,
                     cur.buy_days += 1
                     cur.bought += amount
             elif sig["act"] == "卖出" and shares > 0 and sig["p50"] * sig["v_now"] > 0:
-                d_sh = -min(sig["v_now"] / sig["p50"], shares)
+                d_sh = -min(_sell_ratio(sig["p50"], sig["v_now"]), shares)
                 amount = abs(d_sh) * price
                 shares += d_sh
                 recovered += amount

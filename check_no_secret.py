@@ -129,6 +129,30 @@ PATTERNS = [
     # 结果**测试红了**：我以为是自己把豁免开大了，查下去才发现是规则本身漏 `&`。
     ("Authorization 头", re.compile(
         r"(?i)authorization['\"]?\s*[:=]\s*['\"](?:bearer\s+)?([A-Za-z0-9+/=_&;:.,%-]{24,})['\"]")),
+    # 授权头（含 Proxy-Authorization、curl -H、HTTP header 文件）：任意常见 scheme
+    # 后面接非占位凭据都命中（Bearer/Basic/token/Token/ApiKey/Digest 等）。
+    ("Authorization 头（未加引号）", re.compile(
+        r"(?i)\b(?:proxy-)?authorization['\"]?\s*[:=]\s*['\"]?"
+        r"(?:\s*[a-z][a-z0-9_-]*\s+)?([^\s'\"<>]{8,})")),
+    # curl 的 userinfo 选项：-u value / -uvalue / --user value / --user=value
+    # （不误伤 --user-agent：--user 后必须是空白或等号）。
+    ("curl 凭据参数", re.compile(
+        r"(?i)\bcurl\b[^\n]*?(?:\s--user(?:=|\s+)|\s-u(?:=|\s+|(?=\S)))"
+        r"\s*['\"]?[^\s:'\"]*:([^\s'\"]{8,})")),
+    # curl -H "X-Api-Key: ..." / 其他凭据头：
+    ("curl -H 凭据头", re.compile(
+        r"(?i)\bcurl\b[^\n]*?\s(?:-H|--header)\s+['\"]?(?:authorization\s*:\s*[a-z][a-z0-9_-]*|"
+        r"[A-Za-z0-9_-]*(?:token|api[_-]?key|secret)[A-Za-z0-9_-]*\s*:)\s*([^\s'\"]{8,})")),
+    # .netrc：machine ... login ... password <token>，或单独一行 password <token>
+    ("netrc 密码", re.compile(
+        r"(?i)(?:\b(?:machine|login)\b[^\n]*?\bpassword|\A\s*password)\s+['\"]?([^\s'\"]{8,})")),
+    # 任意 *_HEADER 变量按值判定（AUTH_HEADER / IIA_TOKEN_HEADER / API_KEY_HEADER…）：
+    # 带引号与真正未加引号两种写法都先捕获值，再交给 _header_value_is_secret()。
+    ("头变量值", re.compile(
+        r"(?i)\b[A-Za-z0-9_]+_header\s*[:=]\s*['\"]([^'\"]{8,})['\"]")),
+    ("头变量值（未加引号）", re.compile(
+        r"(?i)\b[A-Za-z0-9_]+_header\s*[:=]\s*['\"]?"
+        r"(?:[A-Za-z][A-Za-z0-9_-]*\s+)?([A-Za-z0-9+/=._~\-]{8,})")),
     # COS/OSS 签名四件套：即便不挂在 Authorization 字段上，这套组合本身就是凭据
     #
     # v58 收紧一次：原来三个片段（算法声明 / `q-ak=`+AKID / 存储 token 字段）
@@ -142,7 +166,7 @@ PATTERNS = [
 
 #: 这些后缀说明变量存的是位置/名称/配置而不是凭据（如 TOKEN_ENV="LIXINGER_TOKEN"）。
 _NON_SECRET_NAME_SUFFIXES = (
-    "_env", "_url", "_uri", "_file", "_path", "_dir", "_header", "_name", "_type",
+    "_env", "_url", "_uri", "_file", "_path", "_dir", "_name", "_type",
     "_hint", "_help", "_doc", "_docs", "_description", "_desc", "_format",
     "_template", "_label", "_placeholder", "_example", "_length", "_limit",
     "_count", "_ttl", "_expires", "_timeout", "_prefix", "_suffix", "_pool",
@@ -186,8 +210,11 @@ def _secret_like_value(hit: str) -> bool:
         return False
     if any(ord(ch) < 33 or ord(ch) > 126 for ch in hit):
         return False
-    # 普通句子/说明文字不是凭据；但显式以 Bearer/Basic 开头的头值仍要拦。
-    if any(ch.isspace() for ch in hit) and not hit.lower().startswith(("bearer ", "basic ")):
+    # 普通句子/说明文字不是凭据；但 Bearer/Basic 或 Authorization: 头值仍要拦。
+    low_hit = hit.lower()
+    if any(ch.isspace() for ch in hit) and not low_hit.startswith(
+            ("bearer ", "basic ", "token ", "apikey ", "api-key ", "digest ",
+             "authorization:", "authorization ", "proxy-authorization:")):
         return False
     if "://" in hit:
         return False
@@ -202,6 +229,10 @@ def _secret_like_value(hit: str) -> bool:
 
 def _skip_token_literal(m, hit: str, *, unquoted: bool) -> bool:
     name = _name_from_match(m)
+    # 收窄 _header 豁免：值只是头名称（Authorization / X-Api-Key 等）时放行；
+    # 真正的 Bearer/Basic/令牌值不因变量名以 _header 结尾而被跳过。
+    if name.endswith("_header") and _HEADER_NAME_RE.fullmatch(hit.strip()):
+        return True
     if any(name.endswith(s) for s in _NON_SECRET_NAME_SUFFIXES):
         return True
     if "token" in name and (name.startswith(("max_", "min_")) or name in ("max_tokens", "min_tokens")):
@@ -219,6 +250,50 @@ def _skip_url_credential(hit: str) -> bool:
     if _is_placeholder_secret(hit):
         return True
     return False
+
+
+_HEADER_NAME_RE = re.compile(
+    r"(?i)(?:authorization|proxy-authorization|x-[a-z0-9-]+)")
+_HEADER_SCHEMES = {"bearer", "basic", "token", "apikey", "api-key", "digest"}
+
+
+def _header_value_is_secret(hit: str) -> bool:
+    """*_HEADER 变量/头值的值级判定：纯头名称放行；真实授权值/高熵凭据命中。"""
+    value = hit.strip()
+    if not value:
+        return False
+    if _HEADER_NAME_RE.fullmatch(value):
+        return False
+    if _is_placeholder_secret(value):
+        return False
+    low = value.lower()
+    if low.startswith(("authorization:", "authorization ", "proxy-authorization:")):
+        return "://" not in value
+    parts = value.split(None, 1)
+    if len(parts) == 2:
+        scheme, payload = parts[0].lower(), parts[1].strip().strip("'\"")
+        if scheme not in _HEADER_SCHEMES:
+            return False
+        if _is_placeholder_secret(payload) or "://" in payload:
+            return False
+        if re.fullmatch(
+                r"[A-Z][A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL)",
+                payload):
+            return False
+        return (len(payload) >= 8 and any(c.isalnum() for c in payload)
+                and not payload.startswith(("$", "%", "{", "<")))
+    if any(ch.isspace() for ch in value):
+        return False
+    if "://" in value or len(value) < 16:
+        return False
+    if not re.fullmatch(r"[A-Za-z0-9+/=._~\-]+", value):
+        return False
+    if not (any(c.isdigit() for c in value) and any(c.isalpha() for c in value)):
+        return False
+    if re.fullmatch(
+            r"[A-Z][A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL)", value):
+        return False
+    return True
 
 
 #: 只放**定位信息，不放授权信息**的文件名。
@@ -352,6 +427,13 @@ def scan_file(p: Path) -> list[tuple[int, str, str]]:
                     continue
                 if label == "URL 内嵌凭据" and _skip_url_credential(hit):
                     continue
+                if label in ("Authorization 头（未加引号）", "curl 凭据参数",
+                             "curl -H 凭据头", "netrc 密码"):
+                    if not _secret_like_value(hit):
+                        continue
+                if label in ("头变量值", "头变量值（未加引号）"):
+                    if not _header_value_is_secret(hit):
+                        continue
                 # 允许占位符/环境变量引用
                 if hit.startswith(("$", "%", "{")) or hit.upper() in {"LIXINGER_TOKEN", "TOKEN"}:
                     continue
@@ -412,4 +494,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     sys.exit(main())

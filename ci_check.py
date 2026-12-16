@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ci_check.py —— 跨平台最小 CI 闸门（v81，不依赖 git/网络）
+"""ci_check.py —— 跨平台最小 CI 闸门（v81，不依赖 git/网络；v395 起 quick 也查版本锁）
 
 为什么需要：v77 及以前「无 CI、无测试配置、无静态检查」（02/05 报告的流程缺陷）。
 Gitee Go / GitHub Actions 可以跑，但**本机中文 Windows 没有 git 也没有 CI runner**，
@@ -9,14 +9,17 @@ Gitee Go / GitHub Actions 可以跑，但**本机中文 Windows 没有 git 也�
 检查项：
   ① 语法：`compileall`（全仓库）
   ② 版本一致性：VERSION / manifest.version / SKILL.md version 三者相等；
-     且四份文档指纹与 manifest.docs_sha256 一致（防止「改了文档没升版」）。
-  ③ 生成文档版本/路径与版本锁（完整模式）
-  ④ 平台回归：`pytest stats/test_platform.py` 等（完整模式）
+     且两份交付文档（架构论证方案.md / 论证过程记录.md）的指纹与
+     manifest.docs_sha256 一致（防止「改了文档没升版」）。
+  ③ 生成文档版本/路径（docs_current.py --check，quick / 完整模式都跑）
+  ④ 版本/文档/代码锁：version_consistency.py --check（**quick 也跑**；
+     改任何受控文件却不更新 version_lock.json 会被拦下）
   ⑤ 凭据扫描：`check_no_secret.py`（无 git 时回落到目录遍历；**quick 也跑**）
+  ⑥ 平台回归：自动发现 `stats/` 全部测试（完整模式；与平台 CI 的完整 `ci_check.py` 同源）
 
 用法：
-  python ci_check.py --quick     # ① ② 生成文档检查 + 凭据扫描（秒级；提交前用）
-  python ci_check.py             # 全部（CI 用）
+  python ci_check.py --quick     # ① ② ③ ④ ⑤（不含回归；提交前/pre-commit 用）
+  python ci_check.py             # 全部 ①–⑥（CI 用）
 退出码：0 通过 / 1 失败
 """
 from __future__ import annotations
@@ -99,7 +102,9 @@ def step_version() -> bool:
                   f"—— 改了方案/记录必须升版并重记账")
             ok = False
     except Exception as e:  # noqa: BLE001
-        print(f"  ⚠️ 文档指纹检查跳过：{type(e).__name__}: {e}")
+        # 文档指纹算不出来不是「跳过」，是闸门失效：必须失败（fail-closed）。
+        print(f"  ✗ 文档指纹检查失败：{type(e).__name__}: {e}")
+        ok = False
     if ok:
         print(f"  ✓ 版本一致性 v{ver}")
     return ok
@@ -120,6 +125,8 @@ def step_version_lock() -> bool:
     print(("  ✓" if ok else "  ✗") + " 版本/文档/代码锁")
     if not ok:
         print(out[-1000:])
+        print("  → 改了受控文件后需重建锁：python version_consistency.py --write"
+              "（完整发布走 python release.py …）")
     return ok
 
 
@@ -151,10 +158,11 @@ def main(argv: list[str] | None = None) -> int:
         print(__doc__)
         return 0
     print(f"ci_check（{'quick' if quick else 'full'}）")
-    # 凭据扫描必须始终在闸门里：quick / pre-commit 也不得跳过（M-13）。
-    results = [step_compile(), step_version(), step_docs_current(), step_secrets()]
+    # 凭据扫描与版本锁必须始终在闸门里：quick / pre-commit 也不得跳过（M-13/M-18）。
+    results = [step_compile(), step_version(), step_docs_current(),
+               step_version_lock(), step_secrets()]
     if not quick:
-        results += [step_version_lock(), step_tests()]
+        results += [step_tests()]
     failed = not all(results)
     print("\n" + ("✗ CI 未通过" if failed else "✓ CI 通过"))
     return 1 if failed else 0
