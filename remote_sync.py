@@ -83,7 +83,7 @@ SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", "pytest-cache-files", "repo
 #: R-02：即使 `.gitignore` 被误删/不完整，也绝不能进入上传集合的凭据路径。
 _SECRET_DIR_NAMES = {".secrets", "_secrets", ".ssh", ".aws", ".gnupg"}
 _SECRET_FILE_PATTERNS = (
-    ".env", ".env.*", "*.env",
+    ".env", ".env.*", ".env-*", ".env*", ".envrc", ".envrc.*", "*.env",
     ".gitee_credential", "gitee_credential.txt",
     "*_credential.txt", "*_credentials.txt", "*credential*.txt",
     "*.token", "*_token.txt", "token.txt", "tokens.txt", "lixinger_token.txt",
@@ -133,8 +133,12 @@ def _is_secret_rel(rel: str) -> bool:
         return False
     if any(p.lower() in _SECRET_DIR_NAMES for p in parts[:-1]):
         return True
+    if any(p.lower().startswith(".env") for p in parts):
+        return True
     name = parts[-1].lower()
-    if name == ".env" or name.startswith(".env."):
+    # H-01：.env / .env.* / .env-* / .envrc / .envrc.* / .env_* 等全部环境文件
+    # 一律按凭据路径硬拒绝，不只认 `.env` 与 `.env.` 前缀。
+    if name.startswith(".env"):
         return True
     return any(fnmatch.fnmatchcase(name, pat) for pat in _SECRET_FILE_PATTERNS)
 
@@ -690,6 +694,11 @@ def download_to(dest, ref: str = "main", token: str | None = None) -> tuple[int,
     文件会被跳过；本地改动会被覆盖——这是「安装/对齐」语义，若要保留本地改动请用
     `pull`（它有本地改动保护）。
     """
+    raw_dest = pathlib.Path(dest).expanduser()
+    if _is_linkish(raw_dest):
+        print("✗ 目标目录本身是符号链接/junction，拒绝安装/更新（未写入、未更新同步状态）",
+              file=sys.stderr)
+        raise RuntimeError("目标目录本身是链接/重解析点，已拒绝安装/更新")
     sha, remote = remote_snapshot(ref, token=token)
     snapshot_unsafe = list(getattr(remote, "unsafe", []) or [])
     if snapshot_unsafe:
@@ -699,16 +708,35 @@ def download_to(dest, ref: str = "main", token: str | None = None) -> tuple[int,
         for p in snapshot_unsafe[:20]:
             print(f"   ? {p!r}", file=sys.stderr)
         raise RuntimeError("远端 tree 含非法/不安全路径，已拒绝安装/更新")
-    dest = pathlib.Path(dest).expanduser().resolve()
+    dest = raw_dest.resolve()
     dest.mkdir(parents=True, exist_ok=True)
     n = 0
-    skipped_unsafe: list[str] = []
-    for path, meta in sorted(remote.items()):
-        target = _safe_target(dest, path)
-        if target is None or _is_secret_rel(path):
-            skipped_unsafe.append(path)
+    skipped_remote: list[str] = []
+    unsafe_targets: list[str] = []
+    targets: dict[str, pathlib.Path] = {}
+    # 先对全部路径做目标侧预检：任一目标位于链接/junction 内就整次失败，
+    # 不写任何文件、不更新 .iia_sync.json、cmd_install 非零退出。
+    for path, _meta in sorted(remote.items()):
+        if not _safe_relpath(path) or _is_secret_rel(path):
+            skipped_remote.append(path)
             _report_unsafe(path)
             continue
+        target = _safe_target(dest, path)
+        if target is None:
+            unsafe_targets.append(path)
+            continue
+        targets[path] = target
+    if unsafe_targets:
+        print(f"✗ 目标目录含 {len(unsafe_targets)} 个非法/不安全路径（链接/junction/重解析点），"
+              "整次拒绝安装/更新：未写入任何文件、未更新 .iia_sync.json",
+              file=sys.stderr)
+        for p in unsafe_targets[:20]:
+            print(f"   ? {p!r}", file=sys.stderr)
+        raise RuntimeError("目标目录含链接/重解析点（或解析后越界），已拒绝安装/更新")
+    for path, meta in sorted(remote.items()):
+        if path not in targets:
+            continue
+        target = targets[path]
         if target.is_file() and git_blob_sha(target.read_bytes()) == meta["sha"]:
             continue
         data = _get(f"{RAW}/{sha}/{urllib.parse.quote(path)}", token=token, raw=True)
@@ -718,8 +746,8 @@ def download_to(dest, ref: str = "main", token: str | None = None) -> tuple[int,
         n += 1
         if n % 10 == 0:
             time.sleep(0.2)
-    if skipped_unsafe:
-        print(f"  ⚠️ 已跳过 {len(skipped_unsafe)} 个非法/敏感路径，未写入目标目录",
+    if skipped_remote:
+        print(f"  ⚠️ 已跳过 {len(skipped_remote)} 个非法/敏感路径，未写入目标目录",
               file=sys.stderr)
     # v85：写同步状态。入口自更新（analyze.py）据此判断「这是 remote_sync 安装的副本」，
     # 只有安装副本才会在用户输入指数名时自动拉最新；开发副本不动。
@@ -729,7 +757,11 @@ def download_to(dest, ref: str = "main", token: str | None = None) -> tuple[int,
 
 
 def cmd_install(args) -> int:
-    dest = pathlib.Path(args.dest).expanduser().resolve()
+    raw_dest = pathlib.Path(args.dest).expanduser()
+    if _is_linkish(raw_dest):
+        print("✗ 安装失败：目标目录本身是符号链接/junction，拒绝写入", file=sys.stderr)
+        return 1
+    dest = raw_dest.resolve()
     tok = read_token() or None
     print(f"往 {dest} 安装 {REPO}（无需 git；带 sha 校验）")
     try:
@@ -755,6 +787,39 @@ def _contents_get(path: str, ref: str, token: str) -> dict | None:
         raise
 
 
+def _scan_env_secret_files(root: pathlib.Path | None = None) -> list[str]:
+    """H-01：扫描本地所有 .env* 文件的内容（它们已被 local_files 排除上传，但仍不能含凭据）。"""
+    base = pathlib.Path(root) if root is not None else pathlib.Path(BASE)
+    try:
+        import check_no_secret as cns
+    except Exception as e:                       # noqa: BLE001
+        return [f"环境文件扫描器不可用（{type(e).__name__}: {e}），拒绝上传"]
+    problems: list[str] = []
+    try:
+        for dp, dns, fns in os.walk(base, topdown=True, followlinks=False):
+            cur = pathlib.Path(dp)
+            dns[:] = [d for d in dns
+                      if d not in SKIP_DIRS and d != ".git"
+                      and not d.startswith(("reports", "pytest-of-", "pytest-cache-files-"))
+                      and not _is_linkish(cur / d)]
+            for fn in fns:
+                if not fn.lower().startswith(".env"):
+                    continue
+                p = cur / fn
+                if _is_linkish(p):
+                    continue
+                try:
+                    hits = cns.scan_file(p)
+                    rel = p.relative_to(base).as_posix()
+                except (OSError, ValueError):
+                    continue
+                for ln, label, _snippet in hits:
+                    problems.append(f"{rel}:{ln} [{label}]（环境文件禁止含凭据/禁止上传）")
+    except OSError as e:
+        problems.append(f"环境文件扫描失败（{type(e).__name__}: {e}），拒绝上传")
+    return problems
+
+
 def scan_upload_secrets(paths) -> list[str]:
     """R-02：对即将上传的文件做路径 + 内容级凭据扫描，返回问题清单。
 
@@ -763,16 +828,19 @@ def scan_upload_secrets(paths) -> list[str]:
     时返回问题而不是放行——公开仓库宁可不传，也不能盲传。
     """
     problems: list[str] = []
+    base = pathlib.Path(BASE).resolve()
+    # 即使 paths 为空，也必须检查本地 .env* 是否含凭据：cmd_push 的 upload_paths
+    # 不会包含它们（local_files 已排除），sync_checkpoint 也可能拿到空集合。
+    problems.extend(_scan_env_secret_files(base))
     rels = [str(p).replace("\\", "/") for p in paths if str(p)]
     if not rels:
-        return problems
+        return list(dict.fromkeys(problems))
     try:
         import check_no_secret as cns
     except Exception as e:                   # noqa: BLE001
         return [f"凭据扫描器不可用（{type(e).__name__}: {e}），拒绝上传"]
     self_path = pathlib.Path(getattr(cns, "__file__", "")).resolve()
     selftest = set(getattr(cns, "_SELFTEST_EXEMPT", set()))
-    base = pathlib.Path(BASE).resolve()
     for rel in rels:
         if _is_secret_rel(rel) or not _safe_relpath(rel):
             problems.append(f"{rel}: [敏感/非法路径] 禁止上传")
@@ -795,7 +863,7 @@ def scan_upload_secrets(paths) -> list[str]:
         for ln, label, _snippet in hits:
             # 不回显命中的具体内容，避免把凭据再打印到终端/日志
             problems.append(f"{rel}:{ln} [{label}]")
-    return problems
+    return list(dict.fromkeys(problems))
 
 
 def cmd_push(args) -> int:
@@ -803,6 +871,15 @@ def cmd_push(args) -> int:
     if not token:
         print("✗ 没有 Gitee 写 token：设置 GITEE_TOKEN，或写 ~/.gitee_credential。", file=sys.stderr)
         return 2
+    # 本地 .env* 若含凭据，必须在任何远端读取/上传（尤其 _post）前失败。
+    env_problems = _scan_env_secret_files(BASE)
+    if env_problems:
+        print("✗ 上传前凭据扫描命中本地环境文件，整次中止（未上传任何文件）：", file=sys.stderr)
+        for x in env_problems[:30]:
+            print("  - " + x, file=sys.stderr)
+        print("  → 移走/脱敏这些环境文件或把敏感值放到仓库外；公开仓库禁止提交凭据。",
+              file=sys.stderr)
+        return 3
     branch = args.branch or args.ref
     forward = getattr(args, "forward", None)
     if forward:

@@ -42,7 +42,8 @@ UNIT = "zhisu-token-probe"
 
 def _run(args: list[str]) -> tuple[int, str]:
     try:
-        r = subprocess.run(args, capture_output=True, text=True, timeout=20)
+        r = subprocess.run(args, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=20)
         return r.returncode, (r.stdout + r.stderr).strip()
     except (subprocess.SubprocessError, FileNotFoundError) as e:
         return 1, str(e)
@@ -62,6 +63,7 @@ def cron_install() -> tuple[bool, str]:
     keep.append(f"{SCHEDULE} {CMD}  # {MARK}")
     new = "\n".join(keep).strip() + "\n"
     p = subprocess.run(["crontab", "-"], input=new, text=True,
+                       encoding="utf-8", errors="replace",
                        capture_output=True, timeout=20)
     if p.returncode != 0:
         return False, f"写入 crontab 失败：{p.stderr.strip()}"
@@ -75,7 +77,8 @@ def cron_uninstall() -> tuple[bool, str]:
     keep = [ln for ln in cur.splitlines() if MARK not in ln]
     new = "\n".join(keep).strip()
     subprocess.run(["crontab", "-"], input=(new + "\n" if new else ""),
-                   text=True, capture_output=True, timeout=20)
+                   text=True, encoding="utf-8", errors="replace",
+                   capture_output=True, timeout=20)
     return True, "已从 crontab 移除"
 
 
@@ -188,4 +191,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     sys.exit(main())

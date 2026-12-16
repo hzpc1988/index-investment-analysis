@@ -43,6 +43,8 @@ import pathlib
 import re
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from urllib.parse import urlsplit, urlunsplit
 
 BASE = pathlib.Path(__file__).resolve().parent
@@ -125,6 +127,44 @@ def _git_auth(url: str) -> tuple[str, dict]:
     return clean_url, env
 
 
+def _auth_urlopen(req, timeout: float = 20.0):
+    """复用 token_restore 的同源 HTTPS 重定向策略，避免认证头被跨源转发。"""
+    try:
+        import token_restore
+        opener = token_restore._build_opener()
+    except Exception:                                        # noqa: BLE001
+        opener = None
+    if opener is not None:
+        return opener.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _probe_gitee_auth(username: str, token: str, timeout: float = 20.0) -> str:
+    """用内存中的 HTTPS 请求探测 Gitee 私有接口（凭据不进 curl/git 的 argv）。"""
+    auth = base64.b64encode(f"{username}:{token}".encode("utf-8")).decode("ascii")
+    req = urllib.request.Request(
+        "https://gitee.com/api/v5/user",
+        headers={"Authorization": f"Basic {auth}",
+                 "User-Agent": "iia-publish-auth-probe/1.0"},
+        method="GET",
+    )
+    try:
+        with _auth_urlopen(req, timeout=timeout) as r:
+            status = getattr(r, "status", None)
+            if status is None:
+                status = r.getcode()
+            return str(status)
+    except urllib.error.HTTPError as e:
+        code = str(e.code)
+        try:
+            e.close()
+        except Exception:                                    # noqa: BLE001
+            pass
+        return code
+    except Exception:                                        # noqa: BLE001
+        return ""
+
+
 # ---------------------------------------------------------------- ① 体检
 def _auto_fetch_from_drive() -> bool:
     """没有凭证时，先让 git_credential.py 从项目网盘取一份。
@@ -134,7 +174,8 @@ def _auto_fetch_from_drive() -> bool:
     """
     try:
         r = subprocess.run([sys.executable, str(BASE / "git_credential.py"), "--install"],
-                           cwd=BASE, capture_output=True, text=True, timeout=120)
+                           cwd=BASE, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=120)
     except Exception:                                        # noqa: BLE001
         return False
     return r.returncode == 0 and CRED.exists()
@@ -236,17 +277,7 @@ def check_auth(url: str | None) -> tuple[bool, str]:
     # ── 显式认证探测：Gitee 私有接口，匿名必 401 ──
     u = urlsplit(url)
     token = u.password or ""
-    auth = base64.b64encode(f"{u.username}:{token}".encode()).decode()
-    try:
-        r = subprocess.run(
-            ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-m", "20",
-             "-H", f"Authorization: Basic {auth}",
-             "https://gitee.com/api/v5/user"],
-            capture_output=True, text=True, timeout=30,
-        )
-        code = (r.stdout or "").strip()
-    except Exception:                                        # noqa: BLE001
-        code = ""
+    code = _probe_gitee_auth(u.username or "", token, timeout=20.0).strip()
     if code == "401":
         return False, ("服务端 401：这个令牌无效或已过期。\n"
                        "     去 https://gitee.com/profile/personal_access_tokens 重新生成，"
@@ -261,7 +292,8 @@ def check_auth(url: str | None) -> tuple[bool, str]:
     try:
         r = subprocess.run(
             ["git", "ls-remote", "--heads", clean_url], cwd=BASE,
-            capture_output=True, text=True, timeout=60, env=git_env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=60, env=git_env,
         )
     except (subprocess.TimeoutExpired, OSError) as e:
         return False, redact(
@@ -285,7 +317,8 @@ def git_state() -> dict:
     def out(*a: str) -> str | None:
         try:
             r = subprocess.run(["git", *a], cwd=BASE, capture_output=True,
-                               text=True, timeout=60)
+                               text=True, encoding="utf-8", errors="replace",
+                               timeout=60)
         except (subprocess.TimeoutExpired, OSError) as e:
             errors.append(redact(f"git {' '.join(a)}：{type(e).__name__}: {e}")[:300])
             return None
@@ -387,7 +420,8 @@ def step_verify() -> bool:
     print("② 验证（自检 + 回归 + 方案结构）")
     print("=" * 64)
     r = subprocess.run([sys.executable, str(BASE / "release.py"), "--check"],
-                       cwd=BASE, capture_output=True, text=True)
+                       cwd=BASE, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
     out = (r.stdout or "") + (r.stderr or "")
     for ln in out.splitlines():
         s = ln.strip()
@@ -414,7 +448,8 @@ def step_push(url: str, st: dict) -> bool:
     clean_url, git_env = _git_auth(url)
     try:
         r = subprocess.run(["git", "push", clean_url, f"HEAD:{st['branch']}"], cwd=BASE,
-                           capture_output=True, text=True, timeout=300,
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=300,
                            env=git_env)
     except (subprocess.TimeoutExpired, OSError) as e:
         say(BAD, "推送失败：" + redact(f"{type(e).__name__}: {e}")[:500])
@@ -432,7 +467,8 @@ def step_push(url: str, st: dict) -> bool:
     # 立刻回读远端，证明推的确实是这一版 —— 不看本地 commit，看远端
     try:
         r2 = subprocess.run(["git", "ls-remote", "origin", f"refs/heads/{st['branch']}"],
-                            cwd=BASE, capture_output=True, text=True, timeout=60)
+                            cwd=BASE, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=60)
     except (subprocess.TimeoutExpired, OSError) as e:
         say(BAD, "无法回读远端确认：" + redact(f"{type(e).__name__}: {e}")[:300])
         return False
@@ -443,7 +479,8 @@ def step_push(url: str, st: dict) -> bool:
     remote_sha = (r2.stdout or "").strip().split("\t")[0]
     try:
         r3 = subprocess.run(["git", "rev-parse", "HEAD"], cwd=BASE,
-                            capture_output=True, text=True, timeout=60)
+                            capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=60)
     except (subprocess.TimeoutExpired, OSError) as e:
         say(BAD, "无法读取本地提交：" + redact(f"{type(e).__name__}: {e}")[:300])
         return False
@@ -472,7 +509,8 @@ def step_verify_remote() -> bool:
         say(WARN, f"没有 {bodies} —— 只能按 size 核对，md 正文没比（较弱，但不是失败）")
     r = subprocess.run([sys.executable, str(BASE / "verify_remote.py"),
                         "--listing", str(LISTING)],
-                       cwd=BASE, capture_output=True, text=True)
+                       cwd=BASE, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
     out = ((r.stdout or "") + (r.stderr or "")).strip()
     for ln in out.splitlines():
         print("  " + ln)
@@ -534,6 +572,13 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     try:
         sys.exit(main())
     except SystemExit:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import gzip
+import hashlib
 import json
 import os
 import pathlib
@@ -72,6 +73,367 @@ def _path(code: str, mode: str, as_of: str | None = None) -> pathlib.Path:
     return CACHE / f"{code}_{mode}_{as_of or 'auto'}.json"
 
 
+#: 各市场实际交易日历的本地基准（来自已缓存主日频，独立于待校验 ETF 的行情）。
+_MARKET_BENCHMARKS = {
+    "cn": ("000300", "000001"),
+    "hk": ("HSI",),
+    "us": (".INX",),
+}
+_CAL_CACHE: dict[tuple, tuple] = {}
+
+
+def clear_market_calendar_cache() -> None:
+    _CAL_CACHE.clear()
+
+
+def _prev_weekday(d: dt.date) -> dt.date:
+    d -= dt.timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= dt.timedelta(days=1)
+    return d
+
+
+def _clock() -> dt.datetime:
+    """当前时钟（测试可 monkeypatch）；默认系统本地时间。"""
+    return dt.datetime.now()
+
+
+_MARKET_TZ = {"cn": "Asia/Shanghai", "hk": "Asia/Hong_Kong",
+              "us": "America/New_York"}
+_MARKET_CLOSE = {"cn": (15, 0), "hk": (16, 0), "us": (16, 0)}
+#: 无 tzdata 时的固定/规则时区回退（中国/香港无夏令时；美国东部按法定 DST 界）。
+_PROBE_CODES = {"cn": "000300", "hk": "HSI", "us": ".INX"}
+#: 纯函数无 probe 时的已知休市兜底（仅覆盖已确认的 2026 国庆区间；
+#: 其他年份/市场由产品路径的 live probe 或数据源取数确认，不盲猜为交易日）。
+_KNOWN_MARKET_HOLIDAYS = {
+    "cn": frozenset(dt.date(2026, 10, d) for d in range(1, 8)),
+}
+
+
+def _us_eastern_offset_hours(utc: dt.datetime) -> int:
+    """美国东部夏令时（无 tzdata 回退）：3 月第二个周日 07:00 UTC 至
+    11 月第一个周日 06:00 UTC 为 UTC-4，其余 UTC-5。"""
+    y = utc.year
+    def _nth_sunday(month: int, n: int) -> dt.date:
+        first = dt.date(y, month, 1)
+        offset = (6 - first.weekday()) % 7
+        return first + dt.timedelta(days=offset + 7 * (n - 1))
+    start = dt.datetime.combine(_nth_sunday(3, 2), dt.time(7, 0),
+                                tzinfo=dt.timezone.utc)
+    end = dt.datetime.combine(_nth_sunday(11, 1), dt.time(6, 0),
+                              tzinfo=dt.timezone.utc)
+    return -4 if start <= utc < end else -5
+
+
+def _fallback_market_local(area: str, now: dt.datetime) -> dt.datetime:
+    """不依赖 IANA/tzdata 的安全时区回退（naive now 按宿主机本地时区转 UTC）。"""
+    try:
+        aware = now if now.tzinfo is not None else now.astimezone()
+        utc = aware.astimezone(dt.timezone.utc)
+    except Exception:  # noqa: BLE001
+        utc = now.replace(tzinfo=dt.timezone.utc) if now.tzinfo is None else now
+    offset = 8 if area in ("cn", "hk") else _us_eastern_offset_hours(utc)
+    return utc + dt.timedelta(hours=offset)
+
+
+def _market_clock(area: str, today: dt.date,
+                  now: dt.datetime | None = None) -> tuple[dt.date, bool]:
+    """返回 (该市场本地日期, 是否仍在收盘前)。
+
+    若测试只替换了 date.today（now 的日期与 today 不一致），按当日盘前处理，
+    避免用未同步替换的真实时钟决定交易日。
+    """
+    now = now or _clock()
+    if now.date() != today:
+        return today, True
+    close = _MARKET_CLOSE.get(area, (15, 0))
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo(_MARKET_TZ.get(area, "Asia/Shanghai"))
+        aware = now if now.tzinfo is not None else now.astimezone()
+        local = aware.astimezone(tz)
+        return local.date(), (local.hour, local.minute) < close
+    except Exception:  # noqa: BLE001
+        try:
+            local = _fallback_market_local(area, now)
+            return local.date(), (local.hour, local.minute) < close
+        except Exception:  # noqa: BLE001
+            return today, True
+
+
+def probe_market_last_trading_day(area: str, candidate: dt.date, *,
+                                  ds=None, code: str | None = None
+                                  ) -> dt.date | None:
+    """S1：有限 live probe，确认 <= candidate 的实际最后交易日。
+
+    用该市场基准指数请求一个短窗口日频：成功且非降级时返回实际末个交易日；
+    网络失败、降级缓存、空数据或未来异常日期返回 None（调用方保守处理）。
+    数据源真实返回（如假期仅到 09-30）即为权威证据，能区分假期与未更新。
+    """
+    probe_code = code or _PROBE_CODES.get(area)
+    if not probe_code or ds is None:
+        return None
+    try:
+        start = candidate - dt.timedelta(days=20)
+        res = ds.fetch_fundamental(probe_code, start, candidate, area=area)
+        if not getattr(res, "ok", False) or getattr(res, "degraded", False):
+            return None
+        dates: list[dt.date] = []
+        for p in getattr(res, "daily", None) or []:
+            v = p.get("date") if isinstance(p, dict) else getattr(p, "date", None)
+            if isinstance(v, dt.datetime):
+                v = v.date()
+            if isinstance(v, dt.date):
+                dates.append(v)
+            elif isinstance(v, str):
+                try:
+                    dates.append(dt.date.fromisoformat(v[:10]))
+                except ValueError:
+                    pass
+        if not dates:
+            for row in getattr(res, "data", None) or []:
+                if isinstance(row, dict):
+                    try:
+                        dates.append(dt.date.fromisoformat(str(row.get("date") or "")[:10]))
+                    except ValueError:
+                        pass
+        dates = [d for d in dates if d <= candidate]
+        return max(dates) if dates else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _last_cal_day_on_or_before(area: str, d: dt.date,
+                               cal: list[dt.date]) -> dt.date:
+    """在已知历史日历覆盖范围内按真实交易日回退；未覆盖的工作日视为交易日。"""
+    if d in cal:
+        return d
+    if any(x > d for x in cal):
+        le = [x for x in cal if x <= d]
+        return le[-1] if le else _prev_weekday(d)
+    if d.weekday() >= 5:
+        return _prev_weekday(d)
+    return d
+
+
+def _area_of_code(code: str) -> str:
+    """ETF/基金代码所属市场：目前 etf_data 的理杏仁基金接口只覆盖 A 股基金。"""
+    return "cn"
+
+
+def market_trading_dates(area: str, *, end: dt.date | None = None,
+                         code: str | None = None) -> list[dt.date]:
+    """从本地已缓存日频读取该市场实际交易日；无缓存返回空列表。
+
+    以基准指数（cn 000300/000001、hk HSI、us .INX）的缓存日频为准，
+    另可附带同一市场的指定 code（如单测/指数自身缓存）。缓存按文件状态+函数对象
+    签名失效，避免测试替换 `_read_cache` 后命中旧日历。
+    """
+    try:
+        import data_source as ds
+    except Exception:  # noqa: BLE001
+        return []
+    codes = list(_MARKET_BENCHMARKS.get(area, ()))
+    if code and code not in codes:
+        codes.append(code)
+    sig_parts: list[tuple] = [("_read_cache_id", id(ds._read_cache))]
+    for c in codes:
+        try:
+            p = pathlib.Path(str(ds._cache_path("fundamental", area, c)))
+            st = p.stat()
+            sig_parts.append((c, str(p), st.st_mtime_ns, st.st_size))
+        except Exception:  # noqa: BLE001
+            sig_parts.append((c, None, None, None))
+    key = (area, tuple(codes))
+    cached = _CAL_CACHE.get(key)
+    if cached is not None and cached[0] == tuple(sig_parts):
+        all_dates = cached[1]
+    else:
+        dates: set[dt.date] = set()
+        for c in codes:
+            try:
+                raw = ds._read_cache("fundamental", area, c, ttl=float("inf"))
+                rows = (raw or {}).get("data") or []
+            except Exception:  # noqa: BLE001
+                continue
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    d = dt.date.fromisoformat(str(row.get("date") or "")[:10])
+                except ValueError:
+                    continue
+                dates.add(d)
+        all_dates = sorted(dates)
+        _CAL_CACHE[key] = (tuple(sig_parts), all_dates)
+    if end is None:
+        return list(all_dates)
+    return [d for d in all_dates if d <= end]
+
+
+def resolve_target_date(area: str, requested: dt.date | None = None, *,
+                        code: str | None = None, today: dt.date | None = None,
+                        dates: list[dt.date] | None = None,
+                        now: dt.datetime | None = None,
+                        probe=None) -> dt.date:
+    """把自然日目标解析为该市场“最近已完成交易日”。
+
+    · 默认（未指定目标）：按市场当地时钟与本市场收盘时刻求“最近已完成交易日”。
+      日历覆盖范围内遇周末/节假日回退上一交易日；缓存未覆盖的候选工作日默认视为
+      待确认新交易日（避免冻结缓存末日），可由 `probe(area, candidate) -> date|None`
+      返回实际最后交易日（假期得到节前日、新交易日得到新日期）；产品入口传入基于
+      数据源的 live probe。纯函数无 probe 时对已知休市（内置 2026 国庆区间）回退
+      最近已知交易日，其余未知工作日按交易日保守尝试取数（fail-closed，不静默成功）。
+    · 显式截止日：周末/已知假期回退上一交易日；普通工作日保留目标日
+      （便于 R-06 继续拦截真正落后数据）。
+    """
+    today = today or dt.date.today()
+    try:
+        cal = sorted(set(dates if dates is not None
+                         else market_trading_dates(area, code=code)))
+    except Exception:  # noqa: BLE001
+        cal = []
+    if requested is not None:
+        req = requested
+        if req > today:
+            return _prev_weekday(req) if req.weekday() >= 5 else req
+        if req in cal:
+            return req
+        if any(d > req for d in cal):
+            # 日历已覆盖到目标日之后：目标日不在日历中 → 周末/节假日。
+            le = [d for d in cal if d <= req]
+            return le[-1] if le else _prev_weekday(req)
+        if req.weekday() >= 5:
+            return _prev_weekday(req)
+        # 显式普通工作日（含今天/历史）：保留目标日，数据未更新时应判旧。
+        return req
+    # 默认目标：按市场当地日期与收盘时刻确定最近已完成交易日，不能拿缓存末日当目标。
+    local_date, before_close = _market_clock(area, today, now)
+    candidate = local_date - dt.timedelta(days=1) if before_close else local_date
+    if candidate in cal:
+        return candidate
+    if any(d > candidate for d in cal):
+        # 日历已覆盖到候选日之后：候选日不在日历中 → 周末/节假日。
+        le = [d for d in cal if d <= candidate]
+        return le[-1] if le else _prev_weekday(candidate)
+    if candidate.weekday() >= 5:
+        wd = _prev_weekday(candidate)
+        if wd in cal:
+            return wd
+        if wd in _KNOWN_MARKET_HOLIDAYS.get(area, frozenset()):
+            le = [d for d in cal if d <= wd]
+            return le[-1] if le else _prev_weekday(wd)
+        # 未覆盖的周末：最近工作日按待确认交易日处理（不冻结缓存日历末日）。
+        return wd
+    # 候选是普通工作日且日历未覆盖（既非周末也无未来日期证明）：
+    # 先让产品提供的 probe 以实际数据确认（假期 -> 节前日；新交易日 -> 新日期）。
+    le = [d for d in cal if d <= candidate]
+    if probe is not None:
+        try:
+            confirmed = probe(area, candidate)
+        except Exception:  # noqa: BLE001
+            confirmed = None
+        if confirmed is not None:
+            try:
+                cd = (confirmed if isinstance(confirmed, dt.date)
+                      and not isinstance(confirmed, dt.datetime)
+                      else dt.date.fromisoformat(str(confirmed)[:10]))
+            except Exception:  # noqa: BLE001
+                cd = None
+            if cd is not None and cd <= candidate:
+                # 探测到的实际交易日不得早于已知缓存日历最后交易日（避免旧源拖回）。
+                return max(cd, le[-1]) if le else cd
+    if candidate in _KNOWN_MARKET_HOLIDAYS.get(area, frozenset()):
+        return le[-1] if le else _prev_weekday(candidate)
+    # 无 probe/探测失败且非已知休市：按待确认的普通交易日处理，让取数主动尝试新日；
+    # 若源端无新数据/降级，由 screen_one / load_one 的 R-06 新鲜度与降级检查拦截。
+    return candidate
+
+
+def expected_trade_date(area: str, target: dt.date, *,
+                        code: str | None = None,
+                        today: dt.date | None = None,
+                        dates: list[dt.date] | None = None) -> dt.date:
+    """给定截止目标日，返回该市场最近应有交易日（价格/净值/折溢价新鲜度下界）。"""
+    today = today or dt.date.today()
+    try:
+        cal = sorted(set(dates if dates is not None
+                         else market_trading_dates(area, code=code)))
+    except Exception:  # noqa: BLE001
+        cal = []
+    if target in cal:
+        return target
+    if target.weekday() >= 5:
+        le = [d for d in cal if d <= target]
+        return le[-1] if le else _prev_weekday(target)
+    if any(d > target for d in cal):
+        le = [d for d in cal if d <= target]
+        if le:
+            return le[-1]
+        return _prev_weekday(target)
+    # 日历未覆盖目标的普通工作日：按目标日为交易日要求数据更新到目标日
+    # （例如显式 as_of=2026-12-16 只到 12-10 必须判不新鲜）。
+    return target
+
+
+def _apply_freshness(out: dict, target: dt.date, *, area: str,
+                     code: str) -> dict:
+    """H-03/R1：按市场交易日历重新计算价格/净值/折溢价/规模新鲜度与 tier。"""
+    try:
+        expected = expected_trade_date(area, target, code=code)
+    except Exception:  # noqa: BLE001
+        expected = target
+    expected_iso = expected.isoformat()
+    dates = {k: str(out.get(k) or "")[:10]
+             for k in ("trade_date", "nav_date", "premium_date", "size_date")}
+    stale_keys: list[str] = []
+    for k, v in dates.items():
+        if (not v or v < expected_iso):
+            stale_keys.append(k)
+    out["expected_trade_date"] = expected_iso
+    out["data_fresh"] = not stale_keys
+    if stale_keys:
+        out["fresh_reason"] = (
+            f"ETF行情/净值/折溢价/规模未达最近交易日 {expected_iso}（"
+            + "、".join(f"{k}={dates.get(k) or '缺失'}" for k in stale_keys) + "）")
+    else:
+        out.pop("fresh_reason", None)
+    out["tier"] = tier(out)
+    return out
+
+
+def metric_cache_state(codes: list[str]) -> str:
+    """R4：返回与给定 ETF 代码相关的指标缓存文件状态签名。
+
+    包含有效数据体、mtime 与 TTL 过期状态；无关/历史孤儿文件不进入。
+    """
+    parts: list[str] = []
+    now = dt.datetime.now()
+    for code in sorted({str(c) for c in codes if c}):
+        for f in sorted(CACHE.glob(f"{code}_*.json")):
+            try:
+                st = f.stat()
+                obj = json.loads(f.read_text(encoding="utf-8"))
+                data = obj.get("data") if isinstance(obj, dict) else obj
+                body = hashlib.sha256(json.dumps(
+                    data, sort_keys=True, ensure_ascii=False,
+                    separators=(",", ":")).encode()).hexdigest()
+                try:
+                    saved = dt.datetime.fromisoformat(str(obj.get("saved") or ""))
+                except Exception:  # noqa: BLE001
+                    saved = None
+                ttl = dt.timedelta(seconds=60) if "_intraday_" in f.name else dt.timedelta(hours=TTL_HOURS)
+                expired = bool(saved is None or now - saved >= ttl)
+                parts.append(f"{f.name}|{body}|{st.st_mtime_ns}|{int(expired)}")
+            except Exception:  # noqa: BLE001
+                try:
+                    st = f.stat()
+                    parts.append(f"{f.name}|raw|{st.st_size}|{st.st_mtime_ns}")
+                except Exception:  # noqa: BLE001
+                    continue
+    return ";".join(parts)
+
+
 def _tencent_live(code: str) -> dict:
     """腾讯快照：price/iopv/shares/asof。免费、批量、仅快照。"""
     prefix = "sh" if code[:1] in ("5", "6") else "sz"
@@ -128,25 +490,31 @@ def _tencent_daily(code: str, as_of: str | None = None) -> dict:
 
 
 def fetch(code: str, *, force: bool = False, mode: str = "auto",
-          as_of: str | None = None) -> dict:
+          as_of: str | None = None, area: str | None = None) -> dict:
     as_of_iso = _asof_iso(as_of)
     p = _path(code, mode, as_of_iso)
-    try:
-        if not force:
-            raw = json.loads(p.read_text(encoding="utf-8"))
-            saved = dt.datetime.fromisoformat(raw.get("saved", ""))
-            ttl = dt.timedelta(seconds=60) if mode == "intraday" else dt.timedelta(hours=TTL_HOURS)
-            if dt.datetime.now() - saved < ttl:
-                return raw.get("data") or {}
-    except Exception:
-        pass
-    out: dict = {"code": code, "mode": mode, "as_of": as_of_iso}
     today = dt.date.today()
     try:
         end_date = min(today, dt.date.fromisoformat(as_of_iso)) if as_of_iso else today
     except ValueError:
         end_date = today
     end_iso = end_date.isoformat()
+    area = area or _area_of_code(code)
+    try:
+        if not force:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            saved = dt.datetime.fromisoformat(raw.get("saved", ""))
+            ttl = dt.timedelta(seconds=60) if mode == "intraday" else dt.timedelta(hours=TTL_HOURS)
+            if dt.datetime.now() - saved < ttl:
+                cached = dict(raw.get("data") or {})
+                if cached:
+                    # H-03：缓存命中也要按当前目标日重新校验新鲜度；旧的半缓存不得 12h 直返。
+                    _apply_freshness(cached, end_date, area=area, code=code)
+                    if cached.get("data_fresh") is not False:
+                        return cached
+    except Exception:
+        pass
+    out: dict = {"code": code, "mode": mode, "as_of": as_of_iso}
     start = end_date - dt.timedelta(days=370)
     # R-05：实时快照只在显式盘中模式拉取，且必须与目标截止日同日才允许用于覆盖。
     live: dict = {}
@@ -291,7 +659,7 @@ def fetch(code: str, *, force: bool = False, mode: str = "auto",
             out["size_source"] = "tencent-shares*price"
             out["size_asof"] = live.get("live_asof")
             out["size_date"] = end_iso
-    out["tier"] = tier(out)
+    _apply_freshness(out, end_date, area=area, code=code)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps({"saved": dt.datetime.now().isoformat(), "data": out},
@@ -303,6 +671,9 @@ def fetch(code: str, *, force: bool = False, mode: str = "auto",
 
 def tier(r: dict) -> str:
     """L0-L4；缺失字段一律不冒充通过。"""
+    if r.get("data_fresh") is False or str(r.get("fresh_reason") or "").strip():
+        # H-03：行情/净值/折溢价未达最近交易日，不得给 L4 或据此做失败定性。
+        return "L4-unverified" if r.get("trade_date") else "L0"
     if not r.get("trade_date"):
         # 没有行情数据 ≠ 停牌；规模/费率齐全时标未核实候选，不直接判 L1。
         if r.get("size_yi") is not None and r.get("fee_complete"):

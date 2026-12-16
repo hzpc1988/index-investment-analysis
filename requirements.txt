@@ -3,5 +3,7 @@
 markdown>=3.4
 # Parquet 缓存后端（不装则自动回落 JSON；v78 起仓库不再提交 parquet 缓存）
 pyarrow>=14; python_version >= '3.9'
+# 市场当地时钟/收盘时刻（Windows 无系统 IANA tzdata 时需要）
+tzdata>=2024.1
 # 回归测试
 pytest>=8

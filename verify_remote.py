@@ -334,6 +334,13 @@ def compare(remote, local, ver, bodies=None, bad_bodies=None, base=None):
 
 
 def main() -> int:
+    # M-17/M-20：入口把 stdout/stderr 切到 UTF-8，裸 Windows/GBK 管道下
+    # 打印 ✗/✓/中文不再 UnicodeEncodeError（与其它入口同一约定）。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true", help="输出 JSON 供程序消费")
     ap.add_argument("--listing", help="dir_list 返回的 JSON 文件（离线核对用）")

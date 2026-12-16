@@ -297,6 +297,7 @@ def build():
         r = subprocess.run(
             [sys.executable, str(BASE / "build_html.py"), d["md"], d["html"], d["title"], sub],
             cwd=BASE, capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
         )
         print("  " + (r.stdout.strip() or r.stderr.strip()))
         if r.returncode != 0:
@@ -330,7 +331,8 @@ def upload_one(local: pathlib.Path, ticket: dict, remote_name: str):
             cmd += ["-H", f"{k}: {v}"]
 
     cmd += ["-T", str(local), url]
-    r = subprocess.run(cmd, capture_output=True, text=True, env=clean_env())
+    r = subprocess.run(cmd, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", env=clean_env())
     code = (r.stdout or "").strip().split("\n")[-1]
 
     if code != "200":
@@ -393,6 +395,13 @@ def Path_stem(name):
 
 # ---------- 主流程 ----------
 def main():
+    # M-17/M-20：入口把 stdout/stderr 切到 UTF-8，裸 Windows/GBK 管道下
+    # 打印 ✓/⚠️/中文不再 UnicodeEncodeError（与其它入口同一约定）。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true", help="只检查")
     ap.add_argument("--dry-run", action="store_true", help="检查+构建，不上传")
@@ -514,6 +523,7 @@ def main():
     r = subprocess.run(
         [sys.executable, str(BASE / "verify_remote.py"), "--listing", str(listing)],
         cwd=BASE, capture_output=True, text=True,
+        encoding="utf-8", errors="replace",
     )
     out = (r.stdout or "") + (r.stderr or "")
     if out:

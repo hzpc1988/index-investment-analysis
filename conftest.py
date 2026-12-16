@@ -6,7 +6,16 @@ DSH/Windows 沙箱里 `tempfile.mkdtemp()` 的默认基目录不可写，会让�
 不改任何生产代码路径。
 """
 import pathlib
+import os
 import tempfile
+
+# M-17/M-20：测试进程本身及所有未显式指定 env 的子进程默认走 UTF-8。
+# 只改本 pytest 进程的环境（子进程继承），session 结束后恢复原值，
+# 不会写回用户 shell，也不影响显式传 PYTHONIOENCODING/PYTHONUTF8 的编码回归用例。
+_UTF8_ENV_KEYS = ("PYTHONUTF8", "PYTHONIOENCODING")
+_ORIGINAL_UTF8_ENV = {k: os.environ.get(k) for k in _UTF8_ENV_KEYS}
+os.environ["PYTHONUTF8"] = "1"
+os.environ["PYTHONIOENCODING"] = "utf-8"
 
 _BASE = pathlib.Path(__file__).resolve().parent / ".pytest_tmp"
 _BASE.mkdir(parents=True, exist_ok=True)
@@ -35,3 +44,8 @@ def _ensure_pytest_tmp():
 def _clean_pytest_tmp():
     yield
     _shutil.rmtree(_BASE, ignore_errors=True)
+    for key, value in _ORIGINAL_UTF8_ENV.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value

@@ -59,6 +59,8 @@ import argparse
 import os
 import pathlib
 import sys
+import urllib.error
+import urllib.request
 from urllib.parse import urlsplit
 
 BASE = pathlib.Path(__file__).resolve().parent
@@ -110,6 +112,18 @@ def parse_credential(raw: str) -> tuple[str, str] | None:
     return u.username, u.password
 
 
+def _auth_urlopen(req, timeout: float = 20.0):
+    """复用同源 HTTPS 重定向策略，探测请求的 Authorization 不会被跨源转发。"""
+    try:
+        import token_restore
+        opener = token_restore._build_opener()
+    except Exception:                                        # noqa: BLE001
+        opener = None
+    if opener is not None:
+        return opener.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
 def probe(username: str, token: str, timeout: int = 20) -> bool:
     """问一次 Gitee 私有接口：这个令牌到底能不能用。
 
@@ -117,16 +131,26 @@ def probe(username: str, token: str, timeout: int = 20) -> bool:
     于是假令牌畅通无阻（E74）。`/api/v5/user` 匿名必 401，才算真探测。
     """
     import base64
-    import subprocess
-    auth = base64.b64encode(f"{username}:{token}".encode()).decode()
+    # M-09 同类：凭据只在内存 HTTP header，不放进 curl/子进程 argv。
+    auth = base64.b64encode(f"{username}:{token}".encode("utf-8")).decode("ascii")
+    req = urllib.request.Request(
+        "https://gitee.com/api/v5/user",
+        headers={"Authorization": f"Basic {auth}",
+                 "User-Agent": "iia-git-credential-auth-probe/1.0"},
+        method="GET",
+    )
     try:
-        r = subprocess.run(
-            ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-m", str(timeout),
-             "-H", f"Authorization: Basic {auth}",
-             "https://gitee.com/api/v5/user"],
-            capture_output=True, text=True, timeout=timeout + 10,
-        )
-        return (r.stdout or "").strip() == "200"
+        with _auth_urlopen(req, timeout=timeout) as r:
+            status = getattr(r, "status", None)
+            if status is None:
+                status = r.getcode()
+            return int(status) == 200
+    except urllib.error.HTTPError as e:
+        try:
+            e.close()
+        except Exception:                                    # noqa: BLE001
+            pass
+        return False
     except Exception:                                        # noqa: BLE001
         return False
 
@@ -246,4 +270,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     sys.exit(main())

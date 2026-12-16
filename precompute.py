@@ -80,16 +80,34 @@ def _meta_path(path: Path) -> Path:
     return path.with_suffix(path.suffix + ".meta.json")
 
 
-def _write_meta(path: Path, rows: int) -> None:
+def rows_content_hash(rows: Sequence[dict[str, Any]]) -> str:
+    """规范化行内容的 sha256：与文件格式/字节编码无关，跨 parquet/json/主缓存一致。
+
+    M-13：`.done`、镜像 sidecar、主缓存 sidecar 都绑定这个哈希；同长度改值也会失配。
+    """
+    blob = json.dumps(list(rows), ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def _write_meta(path: Path, rows: Sequence[dict[str, Any]] | int) -> None:
+    if isinstance(rows, int):
+        n = int(rows)
+        content = None
+    else:
+        n = len(rows)
+        content = rows_content_hash(rows)
     payload = {
         "schema": 1,
         "saved_at": dt.datetime.now().isoformat(timespec="seconds"),
-        "rows": int(rows),
+        "rows": n,
         "backend": "parquet" if path.suffix == ".parquet" else "json",
         "size": path.stat().st_size,
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "producer": "precompute.write_rows",
     }
+    if content is not None:
+        payload["content_sha256"] = content
     _meta_path(path).write_text(
         json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
@@ -107,23 +125,44 @@ def read_meta(area: str, code: str, kind: str) -> dict[str, Any] | None:
 
 
 def verify_cache(area: str, code: str, kind: str) -> tuple[bool | None, str]:
-    """校验缓存：返回 `(True/False/None, 说明)`。None = 没有可校验的东西。
-
-    · True  = 元数据齐全且文件 sha256 与写入时一致；
-    · False = 文件被改动过（或元数据与文件不匹配）→ 报告必须披露；
-    · None  = 没有缓存 / 没有 sidecar（旧版写入），如实说明，不假装通过。
-    """
-    path = _paths(area, code, kind)[0]
-    if not path.is_file():
+    """校验镜像缓存：sidecar 不可缺失，且文件 sha256 + 内容哈希都必须匹配。"""
+    d = partition_dir(area, code)
+    pq_path = d / f"{kind}.parquet"
+    js_path = d / f"{kind}.json"
+    if pq_path.is_file() and (_HAS_PARQUET or not js_path.is_file()):
+        path = pq_path
+    elif js_path.is_file():
+        path = js_path
+    elif pq_path.is_file():
+        path = pq_path
+    else:
         return None, f"{kind} 缓存不存在"
-    meta = read_meta(area, code, kind)
-    if not meta:
-        return None, f"{kind} 缓存没有来源元数据（旧版写入，无法校验）"
+    meta_path = _meta_path(path)
+    if not meta_path.is_file():
+        return False, f"{kind} 缓存缺少元数据 sidecar（旧版写入/已删除，无法校验）"
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return False, f"{kind} 缓存元数据无法解析：{type(e).__name__}"
+    if not isinstance(meta, dict):
+        return False, f"{kind} 缓存元数据结构异常"
     want = meta.get("sha256")
     got = hashlib.sha256(path.read_bytes()).hexdigest()
     if not want or want != got:
         return False, (f"{kind} 缓存被改动过：sha256 {got[:10]}… 与写入时 "
                        f"{str(want)[:10]}… 不一致")
+    want_content = meta.get("content_sha256")
+    if not isinstance(want_content, str) or not want_content:
+        return False, f"{kind} 缓存 sidecar 缺少 content_sha256（无法校验内容完整性）"
+    try:
+        rows = _read_rows(path)
+        if not isinstance(rows, list) or not rows:
+            return False, f"{kind} 缓存数据为空或结构异常"
+        actual_content = rows_content_hash(rows)
+    except Exception as e:  # noqa: BLE001
+        return False, f"{kind} 缓存内容无法校验：{type(e).__name__}: {e}"
+    if actual_content != want_content:
+        return False, f"{kind} 缓存内容哈希被改动过：与 sidecar content_sha256 不一致"
     return True, (f"{kind} 缓存：{meta.get('saved_at', '?')} 写入，"
                   f"{meta.get('rows', '?')} 行，后端 {meta.get('backend', '?')}")
 
@@ -171,7 +210,7 @@ def _write_rows(path: Path, rows: Sequence[dict[str, Any]]) -> int:
         pq.write_table(table, path, compression="snappy")
     else:
         path.write_text(json.dumps(list(rows), ensure_ascii=False), encoding="utf-8")
-    _write_meta(path, len(rows))
+    _write_meta(path, rows)
     return len(rows)
 
 
@@ -209,28 +248,41 @@ class DoneMark:
     rows: int
     saved_at: str
     span: tuple[str, str] | None = None
+    content_sha256: str | None = None
 
     def valid(self) -> bool:
-        """标记有效 = 行数 > 0 **且** 对应数据文件存在/可读/可解析/与记录一致。
+        """标记有效 = 行数 > 0、内容哈希存在、数据文件存在/可读/可解析且哈希一致。
 
         v393 评审 M-03：只信 `.done.rows > 0` 会把「数据文件被删/截断/篡改但标记还在」
         误报为已完成，warmup 直接跳过、覆盖校验报全覆盖。这里把完整性校验作为
         有效性的必要部分；`verify_coverage()` 另按原因分到 empty / invalid。
+        M-13：`.done` 必须绑定不可缺失的 content_sha256；缺哈希/缺 sidecar 均无效。
         """
-        if self.rows <= 0:
+        if self.rows <= 0 or not self.content_sha256:
             return False
-        ok, _why = _verify_partition_data(self.area, self.code, self.kind, self.rows)
+        ok, _why = _verify_partition_data(self.area, self.code, self.kind,
+                                          self.rows, self.content_sha256)
         return ok
 
 
 def mark_done(area: str, code: str, kind: str, rows: int,
-              span: tuple[str, str] | None = None) -> DoneMark:
+              span: tuple[str, str] | None = None,
+              content_sha256: str | None = None) -> DoneMark:
     """写完成标记。**行数为 0 也写**，但标记为无效——这样能区分
     「没跑过」和「跑了但没数据」，后者重跑也没用，不该无穷重试。"""
     _p, done, _d = _paths(area, code, kind)
+    if content_sha256 is None and rows > 0:
+        # 兼容手工/旧调用方式：能从现有缓存读到同样行数时自动绑定内容哈希；
+        # 读不到或行数不符则保持 None（fail-closed，valid() 必为 False）。
+        try:
+            cached = _read_cached_rows_raw(area, code, kind)
+            if isinstance(cached, list) and len(cached) == int(rows):
+                content_sha256 = rows_content_hash(cached)
+        except Exception:  # noqa: BLE001
+            content_sha256 = None
     m = DoneMark(area=area, code=code, kind=kind, rows=rows,
                  saved_at=dt.datetime.now().isoformat(timespec="seconds"),
-                 span=span)
+                 span=span, content_sha256=content_sha256)
     done.parent.mkdir(parents=True, exist_ok=True)
     done.write_text(json.dumps(m.__dict__, ensure_ascii=False), encoding="utf-8")
     return m
@@ -248,10 +300,12 @@ def read_done(area: str, code: str, kind: str) -> DoneMark | None:
             # 标记分区的身份与所在路径不一致：视为损坏/不可信标记，不能拿它证明本分区可读
             return None
         span = o.get("span")
+        cs = o.get("content_sha256")
         return DoneMark(area=o.get("area", area), code=o.get("code", code),
                         kind=o.get("kind", kind), rows=int(o.get("rows", 0)),
                         saved_at=str(o.get("saved_at", "")),
-                        span=tuple(span) if span else None)
+                        span=tuple(span) if span else None,
+                        content_sha256=cs if isinstance(cs, str) and cs else None)
     except (OSError, ValueError, TypeError):
         return None
 
@@ -275,12 +329,14 @@ class SaveResult:
 def save(area: str, code: str, kind: str, rows: Sequence[dict[str, Any]],
          span: tuple[str, str] | None = None) -> SaveResult:
     """落盘 + 标完成。"""
+    rows_list = list(rows)
     try:
-        n = _write_rows(_paths(area, code, kind)[0], rows)
+        n = _write_rows(_paths(area, code, kind)[0], rows_list)
     except Exception as e:                 # noqa: BLE001
         mark_done(area, code, kind, 0, span)
         return SaveResult(area, code, kind, 0, reason=f"写入失败：{type(e).__name__} {e}")
-    mark_done(area, code, kind, n, span)
+    content = rows_content_hash(rows_list) if n > 0 else None
+    mark_done(area, code, kind, n, span, content_sha256=content)
     return SaveResult(area, code, kind, n)
 
 
@@ -293,6 +349,94 @@ def write_rows_for(area: str, code: str, kind: str,
     """
     path, _done, _d = _paths(area, code, kind)
     return _write_rows(path, rows)
+
+
+def _validate_loaded_mirror_rows(area: str, code: str, kind: str, path: Path,
+                                 rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """M-13：load() 读镜像后也校验 sidecar/内容哈希（缺 sidecar 且存在 .done 即拒绝）。"""
+    if not isinstance(rows, list):
+        raise RuntimeError(f"{kind} 缓存结构异常（不是行列表）")
+    if not all(isinstance(r, dict) for r in rows):
+        raise RuntimeError(f"{kind} 缓存包含非对象行")
+    chash = rows_content_hash(rows)
+    done = read_done(area, code, kind)
+    meta_path = _meta_path(path)
+    if done is not None:
+        if not done.content_sha256:
+            raise RuntimeError(f"{kind} 缓存 .done 缺少内容哈希，拒绝使用（请重跑 warmup）")
+        if len(rows) != done.rows:
+            raise RuntimeError(f"{kind} 缓存行数 {len(rows)} 与 .done 记录 {done.rows} 不一致")
+        if chash != done.content_sha256:
+            raise RuntimeError(f"{kind} 缓存内容哈希与 .done 不一致（可能被篡改）")
+        if not meta_path.is_file():
+            raise RuntimeError(f"{kind} 缓存缺少元数据 sidecar，无法校验完整性")
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception as e:                 # noqa: BLE001
+            raise RuntimeError(f"{kind} 缓存 sidecar 无法解析：{type(e).__name__}") from e
+        if not isinstance(meta, dict):
+            raise RuntimeError(f"{kind} 缓存 sidecar 结构异常")
+        if "rows" in meta:
+            try:
+                mrows = int(meta["rows"])
+            except (TypeError, ValueError) as e:
+                raise RuntimeError(f"{kind} 缓存 sidecar rows 非法") from e
+            if mrows != len(rows):
+                raise RuntimeError(f"{kind} 缓存 sidecar rows={mrows} 与实际行数 {len(rows)} 不一致")
+        want = meta.get("sha256")
+        if not isinstance(want, str) or not want:
+            raise RuntimeError(f"{kind} 缓存 sidecar 缺少 sha256，无法校验")
+        got = hashlib.sha256(path.read_bytes()).hexdigest()
+        if got != want:
+            raise RuntimeError(f"{kind} 缓存被改动过：sha256 不一致")
+        mcs = meta.get("content_sha256")
+        if mcs is not None:
+            if mcs != chash:
+                raise RuntimeError(f"{kind} 缓存内容哈希与 sidecar 不一致（可能被篡改）")
+        elif done is not None:
+            raise RuntimeError(f"{kind} 缓存 sidecar 缺少 content_sha256，无法校验内容哈希")
+    return rows
+
+
+def _validate_loaded_main_rows(area: str, code: str, kind: str, path: Path,
+                               rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """M-13：load() 走主缓存回退时也必须校验 .done 内容哈希与主缓存 sidecar。"""
+    if not isinstance(rows, list) or not rows:
+        raise RuntimeError(f"{kind} 主缓存结构不是非空行列表")
+    if not all(isinstance(r, dict) for r in rows):
+        raise RuntimeError(f"{kind} 主缓存包含非对象行")
+    chash = rows_content_hash(rows)
+    done = read_done(area, code, kind)
+    meta = _main_cache_meta(path)
+    if done is not None:
+        if not done.content_sha256:
+            raise RuntimeError(f"{kind} 缓存 .done 缺少内容哈希，拒绝使用（请重跑 warmup）")
+        if len(rows) != done.rows or chash != done.content_sha256:
+            raise RuntimeError(f"{kind} 主缓存内容与 .done 不一致（可能被篡改）")
+        if meta is None:
+            raise RuntimeError(f"{kind} 主缓存缺少元数据 sidecar，无法校验完整性")
+        mcs = meta.get("content_sha256")
+        if not isinstance(mcs, str) or not mcs:
+            raise RuntimeError(f"{kind} 主缓存 sidecar 缺少 content_sha256")
+    if meta is not None:
+        mrows = meta.get("rows")
+        if mrows is not None:
+            try:
+                if int(mrows) != len(rows):
+                    raise RuntimeError(
+                        f"{kind} 主缓存 sidecar rows={mrows} 与实际行数 {len(rows)} 不一致")
+            except (TypeError, ValueError) as e:
+                raise RuntimeError(f"{kind} 主缓存 sidecar 的 rows 非法") from e
+        mcs = meta.get("content_sha256")
+        if mcs is not None:
+            if mcs != chash:
+                raise RuntimeError(f"{kind} 主缓存内容哈希与 sidecar 不一致（可能被篡改）")
+        elif done is None:
+            rh = meta.get("rows_hash")
+            if rh and rh != _main_rows_hash(rows):
+                raise RuntimeError(f"{kind} 主缓存 rows_hash 与实际数据不一致")
+    return rows
 
 
 def load(area: str, code: str, kind: str) -> list[dict[str, Any]]:
@@ -320,12 +464,15 @@ def load(area: str, code: str, kind: str) -> list[dict[str, Any]]:
     js_path = d / f"{kind}.json"
     if pq_path.is_file():
         if _HAS_PARQUET:
-            return _read_rows(pq_path)
+            return _validate_loaded_mirror_rows(area, code, kind, pq_path,
+                                                _read_rows(pq_path))
         if js_path.is_file():          # 缺 pyarrow 但有 JSON 回落
-            return _read_rows(js_path)
+            return _validate_loaded_mirror_rows(area, code, kind, js_path,
+                                                _read_rows(js_path))
         return _read_rows(pq_path)     # 抛带修法的 RuntimeError（见 _read_rows）
     if js_path.is_file():
-        return _read_rows(js_path)
+        return _validate_loaded_mirror_rows(area, code, kind, js_path,
+                                            _read_rows(js_path))
     return load_from_main_cache(area, code, kind)
 
 
@@ -355,6 +502,34 @@ def _rows_from_payload(payload: Any) -> list[dict[str, Any]] | None:
     return None
 
 
+def _read_cached_rows_raw(area: str, code: str, kind: str) -> list[dict[str, Any]] | None:
+    """只读解析当前镜像或主缓存中的行（不做完整性判断；供 mark_done 绑定哈希）。"""
+    d = partition_dir(area, code)
+    pq_path = d / f"{kind}.parquet"
+    js_path = d / f"{kind}.json"
+    try:
+        if pq_path.is_file() and (_HAS_PARQUET or not js_path.is_file()):
+            rows = _read_rows(pq_path)
+            return rows if isinstance(rows, list) and rows else None
+        if js_path.is_file():
+            rows = json.loads(js_path.read_text(encoding="utf-8"))
+            return rows if isinstance(rows, list) and rows else None
+    except Exception:                              # noqa: BLE001
+        return None
+    path = main_cache_path(area, code, kind)
+    if not path.is_file():
+        return None
+    try:
+        raw = path.read_bytes()
+        if raw[:2] == b"\x1f\x8b":
+            import gzip
+            raw = gzip.decompress(raw)
+        rows = _rows_from_payload(json.loads(raw.decode("utf-8")))
+        return rows if isinstance(rows, list) and rows else None
+    except Exception:                              # noqa: BLE001
+        return None
+
+
 def _main_cache_meta(path: Path) -> dict[str, Any] | None:
     """数据层主缓存 sidecar（`<name>.json.meta.json`）：rows / last_data_date。"""
     p = path.with_name(path.name + ".meta.json")
@@ -382,17 +557,28 @@ def load_from_main_cache(area: str, code: str, kind: str) -> list[dict[str, Any]
     except Exception:                              # noqa: BLE001
         cached = None
     rows = _rows_from_payload(cached)
-    if rows is not None:
-        return rows
-
     path = main_cache_path(area, code, kind)
-    if not path.is_file():
-        return []
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    return _rows_from_payload(payload) or []
+    if rows is None:
+        if not path.is_file():
+            return []
+        try:
+            raw = path.read_bytes()
+            if raw[:2] == b"\x1f\x8b":
+                import gzip
+                raw = gzip.decompress(raw)
+            payload = json.loads(raw.decode("utf-8"))
+        except Exception as e:                     # noqa: BLE001
+            if read_done(area, code, kind) is not None:
+                raise RuntimeError(f"主缓存无法读取/解析：{type(e).__name__}") from e
+            return []
+        rows = _rows_from_payload(payload)
+        if rows is None:
+            if read_done(area, code, kind) is not None:
+                raise RuntimeError("主缓存结构无法识别")
+            return []
+    if path.is_file():
+        rows = _validate_loaded_main_rows(area, code, kind, path, rows)
+    return rows
 
 
 def main_cache_status(area: str, code: str, kind: str) -> str | None:
@@ -435,33 +621,48 @@ def _rows_from_file_checked(path: Path) -> tuple[list[dict[str, Any]] | None, st
 
 
 def _verify_mirror_payload(path: Path, rows: list[dict[str, Any]],
-                           expected_rows: int) -> tuple[bool, str]:
+                           expected_rows: int,
+                           expected_content_sha: str | None = None) -> tuple[bool, str]:
     if len(rows) != expected_rows:
         return False, f"数据行数 {len(rows)} 与 .done 记录 {expected_rows} 不一致"
+    if not expected_content_sha:
+        return False, "缺少 .done 内容哈希，无法确认数据未被篡改"
+    try:
+        actual_content = rows_content_hash(rows)
+    except Exception as e:                   # noqa: BLE001
+        return False, f"数据内容无法计算哈希：{type(e).__name__}"
+    if actual_content != expected_content_sha:
+        return False, "数据内容哈希（sha256）与 .done 记录不一致（可能被篡改）"
     meta_path = _meta_path(path)
-    if meta_path.is_file():
+    if not meta_path.is_file():
+        return False, "缺少元数据 sidecar（完整性不可校验，M-13 要求 sidecar 不可缺失）"
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except Exception as e:                   # noqa: BLE001
+        return False, f"元数据 sidecar 无法解析：{type(e).__name__}"
+    if not isinstance(meta, dict):
+        return False, "元数据 sidecar 结构异常"
+    if "rows" in meta:
         try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except Exception as e:               # noqa: BLE001
-            return False, f"元数据 sidecar 无法解析：{type(e).__name__}"
-        if not isinstance(meta, dict):
-            return False, "元数据 sidecar 结构异常"
-        if "rows" in meta:
-            try:
-                mrows = int(meta["rows"])
-            except (TypeError, ValueError):
-                return False, "元数据 sidecar 的 rows 非法"
-            if mrows != len(rows):
-                return False, f"元数据 sidecar rows={mrows} 与实际行数 {len(rows)} 不一致"
-        want = meta.get("sha256")
-        if not isinstance(want, str) or not want:
-            return False, "元数据 sidecar 缺少 sha256，无法确认文件未被篡改"
-        try:
-            got = hashlib.sha256(path.read_bytes()).hexdigest()
-        except OSError as e:
-            return False, f"数据文件无法读取计算 sha256：{type(e).__name__}"
-        if got != want:
-            return False, "元数据 sidecar sha256 与实际文件不一致"
+            mrows = int(meta["rows"])
+        except (TypeError, ValueError):
+            return False, "元数据 sidecar 的 rows 非法"
+        if mrows != len(rows):
+            return False, f"元数据 sidecar rows={mrows} 与实际行数 {len(rows)} 不一致"
+    want = meta.get("sha256")
+    if not isinstance(want, str) or not want:
+        return False, "元数据 sidecar 缺少 sha256，无法确认文件未被篡改"
+    try:
+        got = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as e:
+        return False, f"数据文件无法读取计算 sha256：{type(e).__name__}"
+    if got != want:
+        return False, "元数据 sidecar sha256 与实际文件不一致"
+    mcs = meta.get("content_sha256")
+    if not isinstance(mcs, str) or not mcs:
+        return False, "元数据 sidecar 缺少 content_sha256（无法校验内容完整性）"
+    if mcs != actual_content:
+        return False, "元数据 sidecar content_sha256 与实际数据不一致"
     return True, ""
 
 
@@ -479,7 +680,8 @@ def _main_rows_hash(rows: Sequence[dict[str, Any]]) -> str:
 
 
 def _verify_main_cache(area: str, code: str, kind: str,
-                       expected_rows: int) -> tuple[bool, str]:
+                       expected_rows: int,
+                       expected_content_sha: str | None = None) -> tuple[bool, str]:
     """镜像被 cache_gc 回收后，验证数据层主缓存仍可读且与 .done 记录一致。"""
     path = main_cache_path(area, code, kind)
     if not path.is_file():
@@ -499,27 +701,43 @@ def _verify_main_cache(area: str, code: str, kind: str,
         return False, "主缓存包含非对象行"
     if len(rows) != expected_rows:
         return False, f"主缓存行数 {len(rows)} 与 .done 记录 {expected_rows} 不一致"
+    if not expected_content_sha:
+        return False, "缺少 .done 内容哈希，无法确认主缓存未被篡改"
+    try:
+        actual_content = rows_content_hash(rows)
+    except Exception as e:                   # noqa: BLE001
+        return False, f"主缓存内容无法计算哈希：{type(e).__name__}"
+    if actual_content != expected_content_sha:
+        return False, "主缓存内容哈希（sha256）与 .done 记录不一致（可能被篡改）"
     meta = _main_cache_meta(path)
-    if meta:
-        mrows = meta.get("rows")
-        if mrows is not None:
-            try:
-                if int(mrows) != len(rows):
-                    return False, f"主缓存 sidecar rows={mrows} 与实际行数 {len(rows)} 不一致"
-            except (TypeError, ValueError):
-                return False, "主缓存 sidecar 的 rows 非法"
-        want_hash = meta.get("rows_hash")
-        if want_hash and want_hash != _main_rows_hash(rows):
-            return False, "主缓存 sidecar rows_hash 与实际数据不一致"
+    if meta is None:
+        return False, "主缓存缺少元数据 sidecar（完整性不可校验，M-13 要求 sidecar 不可缺失）"
+    mrows = meta.get("rows")
+    try:
+        if mrows is None or int(mrows) != len(rows):
+            return False, f"主缓存 sidecar rows={mrows} 与实际行数 {len(rows)} 不一致"
+    except (TypeError, ValueError):
+        return False, "主缓存 sidecar 的 rows 非法"
+    mcs = meta.get("content_sha256")
+    if not isinstance(mcs, str) or not mcs:
+        return False, "主缓存 sidecar 缺少 content_sha256（无法校验内容完整性）"
+    if mcs != actual_content:
+        return False, "主缓存 sidecar content_sha256 与实际数据不一致"
+    want_hash = meta.get("rows_hash")
+    if want_hash and want_hash != _main_rows_hash(rows):
+        return False, "主缓存 sidecar rows_hash 与实际数据不一致"
     return True, ""
 
 
 def _verify_partition_data(area: str, code: str, kind: str,
-                           expected_rows: int) -> tuple[bool, str]:
+                           expected_rows: int,
+                           expected_content_sha: str | None = None) -> tuple[bool, str]:
     """按 `load()` 的读取顺序验证底层数据真的存在、可解析、行数与 `.done` 一致。
 
     返回 `(True, "")` 或 `(False, 原因)`。
     """
+    if not expected_content_sha:
+        return False, "缺少 .done 内容哈希（M-13 要求不可缺失的历史完整性凭据）"
     d = partition_dir(area, code)
     pq_path = d / f"{kind}.parquet"
     js_path = d / f"{kind}.json"
@@ -528,19 +746,19 @@ def _verify_partition_data(area: str, code: str, kind: str,
             rows, why = _rows_from_file_checked(pq_path)
             if rows is None:
                 return False, why
-            return _verify_mirror_payload(pq_path, rows, expected_rows)
+            return _verify_mirror_payload(pq_path, rows, expected_rows, expected_content_sha)
         if js_path.is_file():
             rows, why = _rows_from_file_checked(js_path)
             if rows is None:
                 return False, why
-            return _verify_mirror_payload(js_path, rows, expected_rows)
+            return _verify_mirror_payload(js_path, rows, expected_rows, expected_content_sha)
         return False, "只有 Parquet 镜像，但本机未安装 pyarrow，无法读取校验"
     if js_path.is_file():
         rows, why = _rows_from_file_checked(js_path)
         if rows is None:
             return False, why
-        return _verify_mirror_payload(js_path, rows, expected_rows)
-    return _verify_main_cache(area, code, kind, expected_rows)
+        return _verify_mirror_payload(js_path, rows, expected_rows, expected_content_sha)
+    return _verify_main_cache(area, code, kind, expected_rows, expected_content_sha)
 
 
 
@@ -652,7 +870,8 @@ def verify_coverage(expected: Sequence[tuple[str, str]], kind: str = "fundamenta
         elif m.rows <= 0:
             res.empty.append(f"{area}/{code}")
         else:
-            ok, why = _verify_partition_data(area, code, kind, m.rows)
+            ok, why = _verify_partition_data(area, code, kind, m.rows,
+                                             m.content_sha256)
             if ok:
                 res.present += 1
             else:
@@ -751,6 +970,10 @@ def clear(area: str | None = None) -> None:
 def _cli_expected(limit: int | None = None) -> list[tuple[str, str]]:
     import index_universe as iu
     uni = iu.get_universe()
+    problems = iu.validate_full_universe(uni)
+    if problems:
+        raise RuntimeError("指数池不完整/不可确认全市场，拒绝按全市场覆盖处理："
+                           + "；".join(str(p) for p in problems))
     pairs = [(it.area, it.code) for it in uni.items]
     if limit is not None:
         pairs = pairs[:limit]
@@ -758,8 +981,17 @@ def _cli_expected(limit: int | None = None) -> list[tuple[str, str]]:
 
 
 def _cli_coverage(args: argparse.Namespace) -> int:
-    pairs = _cli_expected(args.limit)
     kinds = ("fundamental", "fs") if args.kind == "both" else (args.kind,)
+    try:
+        pairs = _cli_expected(args.limit)
+    except Exception as e:  # noqa: BLE001
+        print(f"✗ {e}", file=sys.stderr)
+        if args.json:
+            import json as _json
+            print(_json.dumps({"expected": 0, "kinds": list(kinds),
+                               "complete": False, "error": str(e)},
+                              ensure_ascii=False))
+        return 2
     bad = 0
     for kind in kinds:
         res = verify_coverage(pairs, kind)
@@ -785,6 +1017,14 @@ def _cli_warmup(args: argparse.Namespace) -> int:
     import data_source as ds
     import index_universe as iu
     uni = iu.get_universe()
+    try:
+        problems = iu.validate_full_universe(uni)
+    except Exception as e:  # noqa: BLE001
+        problems = [f"validate_full_universe 执行失败：{type(e).__name__}: {e}"]
+    if problems:
+        print("✗ 指数池不完整/不可确认全市场，未开始批量预热，不写完整成功："
+              + "；".join(str(p) for p in problems), file=sys.stderr)
+        return 2
     items = list(uni.items)[: args.limit] if args.limit else list(uni.items)
     kinds = ("fundamental", "fs") if args.kind == "both" else (args.kind,)
     try:
@@ -868,4 +1108,11 @@ def _cli() -> int:
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     sys.exit(_cli())

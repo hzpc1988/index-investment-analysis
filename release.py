@@ -22,8 +22,10 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as dt
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -40,7 +42,8 @@ CHANGELOG = BASE / "CHANGELOG.md"
 
 
 def sh(cmd: list[str], check=False):
-    r = subprocess.run(cmd, cwd=BASE, capture_output=True, text=True)
+    r = subprocess.run(cmd, cwd=BASE, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
     if check and r.returncode != 0:
         print(f"  ✗ {' '.join(cmd)}\n{r.stdout}\n{r.stderr}")
         raise SystemExit(4)
@@ -54,6 +57,45 @@ def git(*a, check=False):
 
 def out(*a) -> str:
     return git(*a).stdout.strip()
+
+
+def _git_paths(*args) -> list[str]:
+    """运行返回路径清单的 git 命令：必须带 `-z`，按 NUL 拆分（空格/特殊字符不丢）。
+
+    H-05：旧实现用 `.stdout.split()`，`notes/release note.md` 会被拆成两个假路径。
+    这里用二进制输出按 NUL 解析，显式 UTF-8 解码，失败抛 RuntimeError 而非静默空集。
+    """
+    r = subprocess.run(["git", "-c", "core.quotepath=false", *args],
+                       cwd=BASE, capture_output=True)
+    if r.returncode != 0:
+        err = (r.stderr or b"").decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"git {' '.join(args)} 失败（rc={r.returncode}）：{err[:300]}")
+    return [chunk.decode("utf-8", errors="surrogateescape")
+            for chunk in r.stdout.split(b"\0") if chunk]
+
+
+def _git_status_paths() -> list[str]:
+    """列出工作树/索引有状态的路径（含仅 EOL 变化的已跟踪文件），NUL 安全解析。
+
+    R-2：`changed_files()` 的 `git diff --name-only` 会把仅 CRLF↔LF 变化的已跟踪
+    文件视为无内容差异；但 `git status --porcelain` 会显示 ` M`。暂存时把这些路径
+    也 `git add` 刷新索引（等价 blob 不产生 staged 变更），提交后状态才会真正干净。
+    """
+    r = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "status", "--porcelain", "-z",
+         "--untracked-files=all", "--no-renames"],
+        cwd=BASE, capture_output=True)
+    if r.returncode != 0:
+        err = (r.stderr or b"").decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"git status 失败（rc={r.returncode}）：{err[:300]}")
+    out: list[str] = []
+    for chunk in r.stdout.split(b"\0"):
+        if not chunk:
+            continue
+        s = chunk.decode("utf-8", errors="surrogateescape")
+        if len(s) >= 4:
+            out.append(s[3:])
+    return out
 
 
 def read_ver() -> int:
@@ -205,11 +247,31 @@ def cur_ver() -> int:
     return read_ver()
 
 
+def _refresh_manifest_docs_sha() -> None:
+    """M-16：写锁前把 manifest.docs_sha256 对齐当前方案/记录，满足 write_lock 的强校验。
+
+    `sync_version()` 会修改方案/记录里的版本与日期；旧流程紧接着写锁却未先更新
+    manifest 文档指纹，M-16 收紧 write_lock 后必须先同步这一项。后续
+    `record_docs_fingerprint()` 会在 append_record/CHANGELOG 定稿后再次记账。
+    """
+    import precommit_check as pcc
+    cur = pcc.docs_fingerprint(list(pcc.DOC_FILES))
+    if not cur:
+        raise RuntimeError("文档指纹计算为空（方案/记录缺失或不可读），无法写锁")
+    man = pathlib.Path(MANIFEST)
+    m = json.loads(man.read_text(encoding="utf-8"))
+    if m.get("docs_sha256") == cur:
+        return
+    m["docs_sha256"] = cur
+    man.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n",
+                   encoding="utf-8", newline="")
+
+
 def changed_files() -> list[str]:
-    """已改动 + 未跟踪（排除忽略项）。"""
-    staged = set(git("diff", "--cached", "--name-only").stdout.split())
-    unstaged = set(git("diff", "--name-only").stdout.split())
-    untracked = set(git("ls-files", "--others", "--exclude-standard").stdout.split())
+    """已改动 + 未跟踪（排除忽略项）。路径按 NUL 解析，支持含空格/中文/特殊字符文件名。"""
+    staged = set(_git_paths("diff", "--cached", "--name-only", "-z"))
+    unstaged = set(_git_paths("diff", "--name-only", "-z"))
+    untracked = set(_git_paths("ls-files", "--others", "--exclude-standard", "-z"))
     return sorted(staged | unstaged | untracked)
 
 
@@ -230,6 +292,7 @@ def sync_version(new: int) -> None:
         # 生成类文档随版本自动重写，README/AGENTS/AUTO/TOKEN 不再手动漂移。
         import docs_current
         docs_current.write_all()
+        _refresh_manifest_docs_sha()
         import version_consistency
         version_consistency.write_lock()
     except BaseException:
@@ -434,13 +497,16 @@ def append_record(new: int, note: str) -> None:
 def append_changelog(new: int, note: str, files: list[str]) -> None:
     if not CHANGELOG.exists():
         CHANGELOG.write_text("# 变更日志\n\n", encoding="utf-8", newline="")
+    txt = CHANGELOG.read_text(encoding="utf-8")
+    # H-06：同版本重试必须幂等——已有 `## v{new}` 条目标题就不再追加第二份。
+    if re.search(rf"(?m)^## v{new}(?!\d)", txt):
+        return
     body = "\n".join(f"- `{f}`" for f in files) or "- （无文件改动）"
     entry = (
         f"## v{new} · {dt.date.today().isoformat()}\n\n"
         f"{note}\n\n"
         f"改动文件：\n{body}\n\n"
     )
-    txt = CHANGELOG.read_text(encoding="utf-8")
     # 插在第一条版本标题之前；没有标题（新文件）才放到文件开头。
     # 不能用第一个 "\n\n" 切：当文件没有顶部说明、第一条就是 "## vN" 时，
     # 那样会把上一条的标题和正文拆开（本次清理真实踩中）。
@@ -494,8 +560,16 @@ def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
         # v60 第一次发布时终端上是「同步后自检未通过，已回滚版本号。」——
         # **具体哪一项没过，一个字都没留下**，只能手工再跑一次 selfcheck.py 才知道。
         # 捕获之后把 ✗ 行原样打出来：失败必须自带理由，否则等于没报。
-        r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
-                           cwd=BASE, capture_output=True, text=True)
+        try:
+            r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
+                               cwd=BASE, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=600)
+        except subprocess.TimeoutExpired:
+            print("  ✗ 自检超时，未通过")
+            return False
+        except Exception as e:  # noqa: BLE001
+            print(f"  ✗ 自检无法执行：{type(e).__name__}: {e}")
+            return False
         out = (r.stdout or "") + (r.stderr or "")
         fails = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("✗")]
         for ln in fails:
@@ -516,15 +590,72 @@ def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
                     print("  " + s)
             print("  ✓ 自检通过（退出码 0）")
         return r.returncode == 0
-    r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
-                       cwd=BASE, capture_output=True, text=True)
+    try:
+        r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
+                           cwd=BASE, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=600)
+    except subprocess.TimeoutExpired as e:
+        print("  ✗ 自检预检超时，未通过（不允许放行）")
+        return False
+    except Exception as e:  # noqa: BLE001
+        print(f"  ✗ 自检预检无法执行：{type(e).__name__}: {e}")
+        return False
     out = (r.stdout or "") + (r.stderr or "")
-    bad = [ln for ln in out.splitlines()
-           if ln.strip().startswith("✗") and "版本" not in ln]
+    lines = out.splitlines()
+    fail_lines = [ln.strip() for ln in lines if ln.strip().startswith("✗")]
+    crash_evidence = [ln.strip() for ln in lines
+                      if ("Traceback (most recent call last)" in ln
+                          or "自检异常终止" in ln
+                          or "Fatal Python error" in ln)]
+    # 版本类失败：真实 selfcheck 的 ✗ 行且含“版本”；异常终止行不算版本类。
+    version_fails = [ln for ln in fail_lines
+                     if "版本" in ln and "自检异常终止" not in ln]
+    bad = [ln for ln in fail_lines if ln not in version_fails]
     print("  （预检模式：忽略版本不一致，awaiting 第 ④ 步同步）")
-    for ln in out.splitlines():
+    for ln in lines:
         if ln.strip().startswith(("✓", "✗", "自检")):
             print(ln if "版本" not in ln else f"  ⋯ 跳过（待同步）：{ln.strip()[2:]}")
+    if crash_evidence:
+        print("  ✗ 自检预检发现异常/崩溃证据，不允许放行")
+        for ln in crash_evidence[:8]:
+            print("    " + ln)
+        return False
+    if r.returncode != 0:
+        # probe F + R-1：非零退出必须区分“仅版本漂移（真实 selfcheck 返回 1）”
+        # 与“崩溃/截断/其它失败”。只有可解析且计数自洽、全部失败都是版本类时
+        # 才允许预检放行；后续第 ④b 同步注册副本、同步后严格自检仍会复核。
+        m_count = re.search(r"自检未通过[：:]\s*(\d+)\s*项错误", out)
+        declared = int(m_count.group(1)) if m_count else None
+        only_version = (
+            r.returncode == 1
+            and bool(fail_lines)
+            and bool(version_fails)
+            and not bad
+            and declared is not None
+            and declared == len(fail_lines) == len(version_fails)
+        )
+        if only_version:
+            print("  ⋯ 预检仅发现版本类失败，允许继续到第 ④ 步同步（同步后严格自检仍会拦截其它问题）")
+            return True
+        reasons: list[str] = []
+        if r.returncode != 1:
+            reasons.append(f"退出码 {r.returncode} 不是 selfcheck 的版本漂移失败码 1")
+        if not fail_lines:
+            reasons.append("没有输出 ✗ 失败行（可能被强杀/解释器崩溃/输出为空）")
+        if bad:
+            reasons.append(f"存在 {len(bad)} 条非版本类失败")
+        if declared is None:
+            reasons.append("缺少可解析的『自检未通过：N 项错误』计数行")
+        elif declared != len(fail_lines):
+            reasons.append(f"计数行声明 {declared} 项错误，但实际解析到 {len(fail_lines)} 条 ✗ 行（输出可能被截断）")
+        print(f"  ✗ 自检预检子进程非零退出（rc={r.returncode}），无法证明只有版本漂移，不允许放行："
+              + "；".join(reasons))
+        tail = [ln.strip() for ln in lines if ln.strip()][-8:]
+        for ln in tail:
+            print("    " + ln)
+        if not tail:
+            print("    （没有输出——可能被强杀或解释器崩溃）")
+        return False
     if bad:
         print("  ✗ 存在非版本类失败，见上")
         return False
@@ -580,7 +711,8 @@ def gate_docs(publish: bool, dry_run: bool = False,
             print("  （前置播检：只到构建，不上传）")
         else:
             print("  （--no-publish：只到构建，不上传）")
-    r = subprocess.run(args, cwd=BASE, capture_output=True, text=True)
+    r = subprocess.run(args, cwd=BASE, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
     out = (r.stdout or "") + (r.stderr or "")
     # 直通：让完整过程照常出现在终端上，不因为要捕获就藏起来
     if out:
@@ -760,6 +892,131 @@ def _restore_all(backup: dict, reg_backup: dict | None) -> bool:
     return ok_repo and ok_reg
 
 
+def _git_toplevel() -> pathlib.Path | None:
+    try:
+        r = subprocess.run(["git", "-C", str(BASE), "rev-parse", "--show-toplevel"],
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace")
+        if r.returncode != 0 or not (r.stdout or "").strip():
+            return None
+        return pathlib.Path(r.stdout.strip()).resolve()
+    except OSError:
+        return None
+
+
+def _git_index_snapshot() -> dict | None:
+    """H-06：暂存前快照 .git/index 字节，失败时恢复索引/暂存状态（不留半暂存）。"""
+    try:
+        if _git_toplevel() != pathlib.Path(BASE).resolve():
+            return None
+        r = subprocess.run(["git", "-C", str(BASE), "rev-parse", "--absolute-git-dir"],
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace")
+        if r.returncode != 0:
+            return None
+        gd = pathlib.Path(r.stdout.strip())
+        if not gd.is_absolute():
+            gd = (pathlib.Path(BASE) / gd).resolve()
+        idx = gd / "index"
+        if idx.is_file():
+            return {"path": idx, "existed": True, "data": idx.read_bytes()}
+        return {"path": idx, "existed": False, "data": None}
+    except (OSError, ValueError):
+        return None
+
+
+def _restore_git_index(snap: dict | None) -> bool:
+    if not snap:
+        return True
+    p = pathlib.Path(snap["path"])
+    try:
+        if snap.get("existed"):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(snap.get("data") or b"")
+        elif p.is_file():
+            p.unlink()
+        return True
+    except OSError as e:
+        print(f"  ✗ 回滚 git 索引失败：{type(e).__name__}: {e}")
+        return False
+
+
+def _verify_staged(expected: set[str]) -> tuple[bool, list[str]]:
+    """H-05：提交前核对索引包含全部预期改动、且没有未暂存/未跟踪非忽略残留。"""
+    try:
+        staged = set(_git_paths("diff", "--cached", "--name-only", "-z"))
+        unstaged = set(_git_paths("diff", "--name-only", "-z"))
+        untracked = set(_git_paths("ls-files", "--others", "--exclude-standard", "-z"))
+    except Exception as e:  # noqa: BLE001
+        return False, [f"无法核对暂存区：{type(e).__name__}: {e}"]
+    problems: list[str] = []
+    missing = sorted(expected - staged)
+    extra = sorted(staged - expected)
+    if missing:
+        problems.append("预期改动未进入暂存区：" + "、".join(missing[:10]))
+    if extra:
+        problems.append("暂存区出现预期外的改动：" + "、".join(extra[:10]))
+    if unstaged:
+        problems.append("仍有未暂存改动：" + "、".join(sorted(unstaged)[:10]))
+    if untracked:
+        problems.append("仍有未跟踪（非忽略）文件：" + "、".join(sorted(untracked)[:10]))
+    return not problems, problems
+
+
+def _verify_committed(expected: set[str], head_before: str | None) -> tuple[bool, list[str]]:
+    """H-05：提交后核对 HEAD 含全部预期文件、工作树干净、HEAD 锁与工作区锁一致。"""
+    problems: list[str] = []
+    try:
+        head_now = out("rev-parse", "HEAD")
+    except Exception as e:  # noqa: BLE001
+        return False, [f"无法读取 HEAD：{type(e).__name__}: {e}"]
+    if not head_now or (head_before and head_now == head_before):
+        problems.append("提交后 HEAD 未变化（疑似未产生新提交）")
+    # R-2：不用原始 `git status --porcelain` 判脏（仅 CRLF↔LF 的已跟踪文件会显示 M
+    # 但 git diff 认为无内容差异）。统一按内容差异 + 未跟踪非忽略文件校验。
+    try:
+        unstaged = _git_paths("diff", "--name-only", "-z")
+        staged_diff = _git_paths("diff", "--cached", "--name-only", "-z")
+        untracked = _git_paths("ls-files", "--others", "--exclude-standard", "-z")
+    except Exception as e:  # noqa: BLE001
+        unstaged, staged_diff, untracked = [], [], []
+        problems.append(f"无法核对提交后工作区状态：{type(e).__name__}: {e}")
+    if unstaged:
+        problems.append("提交后仍有未提交的真实内容改动：" + "、".join(sorted(unstaged)[:10]))
+    if staged_diff:
+        problems.append("提交后仍有未提交的暂存改动：" + "、".join(sorted(staged_diff)[:10]))
+    if untracked:
+        problems.append("提交后仍有未跟踪（非忽略）文件：" + "、".join(sorted(untracked)[:10]))
+    try:
+        head_paths = set(_git_paths("ls-tree", "-r", "--name-only", "-z", "HEAD"))
+    except Exception as e:  # noqa: BLE001
+        head_paths = set()
+        problems.append(f"无法列出 HEAD 文件：{type(e).__name__}: {e}")
+    base = pathlib.Path(BASE)
+    missing = [p for p in sorted(expected)
+               if (base / p).is_file() and p not in head_paths]
+    if missing:
+        problems.append("HEAD 缺少预期文件：" + "、".join(missing[:10]))
+    try:
+        rb = subprocess.run(["git", "show", "HEAD:version_lock.json"],
+                            cwd=BASE, capture_output=True)
+        if rb.returncode != 0:
+            problems.append("HEAD 中缺少 version_lock.json")
+        elif rb.stdout != (base / "version_lock.json").read_bytes():
+            problems.append("HEAD 的 version_lock.json 与工作区锁不一致")
+    except OSError as e:
+        problems.append(f"无法读取 HEAD 锁：{type(e).__name__}: {e}")
+    return not problems, problems
+
+
+def _undo_new_commit(head_before: str | None) -> bool:
+    if head_before:
+        r = git("reset", "--mixed", "-q", head_before)
+        return r.returncode == 0
+    r = git("update-ref", "-d", "HEAD")
+    return r.returncode == 0
+
+
 def verify_version_lock() -> bool:
     """完整校验 version_lock 与最终文件树/版本载体/文档指纹一致。"""
     try:
@@ -846,7 +1103,11 @@ def main():
             return 2
         return 0
 
-    files0 = changed_files()
+    try:
+        files0 = changed_files()
+    except Exception as e:  # noqa: BLE001
+        print(f"无法读取改动清单：{type(e).__name__}: {e}")
+        return 4
     if not files0:
         print("无改动可发布。")
         return 0
@@ -1083,10 +1344,48 @@ def main():
         print("  ✗ 提交前版本锁复核失败，未提交"
               + ("，已回滚。" if ok_restore else "，回滚未完成。"))
         return 1
-    staged = changed_files()
-    for f in staged:
-        git("add", "--", f)
-    git("rm", "--cached", "-r", "--ignore-unmatch", ".sync_state.json")
+    # H-05/H-06：暂存前记录 HEAD 与 .git/index 字节，失败时恢复索引/暂存状态。
+    try:
+        head_before = out("rev-parse", "HEAD") if _git_toplevel() == pathlib.Path(BASE).resolve() else ""
+        index_backup = _git_index_snapshot()
+        staged = changed_files()
+        expected = set(staged)
+        # R-2：把仅 EOL 变化但 git status 显示的已跟踪文件一并刷新索引；
+        # 它们不会进入 staged diff（等价 blob），只让提交后工作区真正干净。
+        status_paths = _git_status_paths()
+    except Exception as e:  # noqa: BLE001
+        ok_restore = _restore_all(backup, reg_backup)
+        print(f"  ✗ 暂存前核对失败{'，已回滚' if ok_restore else '，回滚未完成'}："
+              f"{type(e).__name__}: {e}")
+        return 4
+    for f in sorted(expected | set(status_paths)):
+        r_add = git("add", "--", f)
+        if r_add.returncode != 0:
+            ok_restore = _restore_all(backup, reg_backup)
+            ok_index = _restore_git_index(index_backup)
+            print(f"  ✗ 暂存失败 {f!r}（git 返回 {r_add.returncode}），未提交：")
+            raw_add = ((r_add.stdout or "") + (r_add.stderr or "")).strip()
+            for ln in (raw_add.splitlines()[-8:] if raw_add else ["（git 没有输出）"]):
+                print("    " + ln)
+            print("  → 已回滚版本文件与暂存区" if (ok_restore and ok_index)
+                  else "  → 回滚未完成，请检查上面的失败项/索引")
+            return 4
+    r_rm = git("rm", "--cached", "-r", "--ignore-unmatch", ".sync_state.json")
+    if r_rm.returncode != 0:
+        _restore_all(backup, reg_backup)
+        ok_index = _restore_git_index(index_backup)
+        print("  ✗ 清理 .sync_state.json 暂存项失败，未提交")
+        return 4
+    ok_staged, staged_problems = _verify_staged(expected)
+    if not ok_staged:
+        ok_restore = _restore_all(backup, reg_backup)
+        ok_index = _restore_git_index(index_backup)
+        print("  ✗ 提交前索引校验失败，未提交：")
+        for p in staged_problems:
+            print("    - " + p)
+        print("  → 已回滚版本文件与暂存区" if (ok_restore and ok_index)
+              else "  → 回滚未完成，请检查上面的失败项/索引")
+        return 4
     r = git("commit", "-m", f"release: v{new} {note}")
     if r.returncode != 0:
         # ⚠️ v72：这里原来只印「✗ 提交失败（见上）」。
@@ -1103,6 +1402,24 @@ def main():
                                                       f"{r.returncode}）"]):
             print("    " + ln)
         print("  → 常见原因：pre-commit 钩子拦截 / user.name 未配置 / 索引被锁")
+        ok_restore = _restore_all(backup, reg_backup)
+        ok_index = _restore_git_index(index_backup)
+        print("  → 提交失败已回滚版本文件/注册副本/暂存区" if (ok_restore and ok_index)
+              else "  → 提交失败后回滚未完成，请检查上面的失败项/索引")
+        if not args.no_publish:
+            print("  注意：文档闸门此前可能已上传新版；修复后请重新取票并以 --ver "
+                  f"{new} 重跑，确保网盘与本地最终一致。")
+        return 4
+    ok_commit, commit_problems = _verify_committed(expected, head_before)
+    if not ok_commit:
+        print("  ✗ 提交后校验失败：")
+        for p in commit_problems:
+            print("    - " + p)
+        undone = _undo_new_commit(head_before)
+        ok_restore = _restore_all(backup, reg_backup)
+        ok_index = _restore_git_index(index_backup)
+        print("  → 已撤销本次提交并回滚版本文件/索引" if (undone and ok_restore and ok_index)
+              else "  → 提交后回滚未完成，请人工核对 HEAD/索引/工作树")
         return 4
     print(f"  ✓ {out('rev-parse', '--short', 'HEAD')}")
 
@@ -1159,62 +1476,105 @@ def main():
 
 
 def push_url() -> str | None:
-    """从 git remote 配置里取带凭证的推送地址。取不到返回 None。
+    """返回**不含凭据**的 Gitee 推送 URL；origin 不是 Gitee 或取不到返回 None。
 
-    为什么要这么绕：`origin` 配的是 `https://gitee.com/...`（干净地址，**不带 token**），
-    直接 `git push origin HEAD` 会在没有终端的环境里报
-    `could not read Username for 'https://gitee.com': No such device or address`。
-    而 v34 的 release.py 把这句失败**翻译成了「远端可能有新提交」**——方向完全指错，
-    我照着去 pull，pull 回来什么都没变。
-
-    凭证来源，按优先级：
-      ① 环境变量 GITEE_TOKEN（纯 token，用户名默认 rising-of-the-dragon）
-      ② `~/.gitee_credential`，内容形如 `https://user:TOKEN@gitee.com`（该仓库同门项目的约定）
-    都没有就返回 None，让 git 用自己的缓存（有 credential helper 时也能成）。
+    M-10：旧实现把 `user:token@` 拼进 URL 再传给 `git push` argv。现在 URL 只保留
+    清洁地址，认证头通过子进程环境的 `GIT_CONFIG_COUNT/http.extraHeader` 注入。
     """
-    import os as _os
-    import pathlib as _pl
-
     m = re.search(r"gitee\.com[/:]([^/]+)/(.+?)(?:\.git)?$",
                   _git_out("remote", "get-url", "origin") or "")
     if not m:
         return None
     owner, repo = m.group(1), m.group(2)
+    return f"https://gitee.com/{owner}/{repo}.git"
 
-    tok = _os.environ.get("GITEE_TOKEN", "").strip()
+
+def _push_env_and_secrets() -> tuple[dict, list[str]]:
+    """构造只给子进程的认证环境；返回 (env, 需要脱敏的密钥列表)。
+
+    凭据来源：GITEE_TOKEN（用户名默认 rising-of-the-dragon）或 `~/.gitee_credential`。
+    凭据只进入子进程 env 的 `GIT_CONFIG_VALUE_*`（http.extraHeader），不写 argv、不写
+    `.git/config`、不改 `os.environ`。
+    """
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    tok = os.environ.get("GITEE_TOKEN", "").strip()
+    # 子进程只需 Authorization 头（base64）即可认证；不把原始 GITEE_TOKEN 继续传给
+    # git 子进程/钩子（减少泄露面，测试也断言 token 不出现在 child env 值中）。
+    env.pop("GITEE_TOKEN", None)
     user = "rising-of-the-dragon"
     if not tok:
-        cred = _pl.Path.home() / ".gitee_credential"
+        cred = pathlib.Path.home() / ".gitee_credential"
         if cred.is_file():
-            txt = cred.read_text(encoding="utf-8", errors="replace").strip()
+            try:
+                txt = cred.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                txt = ""
             cm = re.search(r"https://([^:/@]+):([^@]+)@", txt)
             if cm:
                 user, tok = cm.group(1), cm.group(2)
     if not tok:
-        return None
-    return f"https://{user}:{tok}@gitee.com/{owner}/{repo}.git"
+        return env, []
+    auth = base64.b64encode(f"{user}:{tok}".encode("utf-8")).decode("ascii")
+    header = f"Authorization: Basic {auth}"
+    try:
+        n = int(env.get("GIT_CONFIG_COUNT", "0") or "0")
+    except ValueError:
+        n = 0
+    env["GIT_CONFIG_COUNT"] = str(n + 1)
+    env[f"GIT_CONFIG_KEY_{n}"] = "http.extraHeader"
+    env[f"GIT_CONFIG_VALUE_{n}"] = header
+    return env, [tok, auth, header]
+
+
+def _redact_secrets(text: str, secrets: list[str]) -> str:
+    out = text or ""
+    for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
+        out = out.replace(secret, "***")
+    return out
 
 
 def _git_out(*args) -> str:
-    r = subprocess.run(["git", *args], cwd=BASE, capture_output=True, text=True)
+    try:
+        r = subprocess.run(["git", *args], cwd=BASE, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
     return (r.stdout or "").strip()
 
 
 def push_to_origin() -> tuple[bool, str]:
-    """推送当前 HEAD。带凭证的地址用**一次性 URL**，不改 remote 配置。
-
-    为什么不 `git remote set-url`：那会把 token 写进 `.git/config`，
-    一旦仓库被整目录打包/拷贝，token 就跟着走了。一次性 URL 只在这次进程里出现。
-    """
+    """推送当前 HEAD；凭据经子进程环境注入，argv/stdout/stderr 均不含 token。"""
     url = push_url()
     if url:
-        r = subprocess.run(["git", "push", url, "HEAD"], cwd=BASE,
-                           capture_output=True, text=True)
+        env, secrets = _push_env_and_secrets()
+        argv = ["git", "push", url, "HEAD"]
     else:
-        r = subprocess.run(["git", "push", "origin", "HEAD"], cwd=BASE,
-                           capture_output=True, text=True)
-    return r.returncode == 0, (r.stdout or "") + (r.stderr or "")
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        secrets = []
+        argv = ["git", "push", "origin", "HEAD"]
+    try:
+        r = subprocess.run(argv, cwd=BASE, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=180, env=env)
+    except subprocess.TimeoutExpired as e:
+        detail = "git push 超时（已脱敏）"
+        for stream in (e.stdout, e.stderr):
+            if stream:
+                if isinstance(stream, bytes):
+                    stream = stream.decode("utf-8", errors="replace")
+                detail += "\n" + stream
+        return False, _redact_secrets(detail, secrets)
+    except Exception as e:  # noqa: BLE001
+        return False, _redact_secrets(f"git push 异常：{type(e).__name__}: {e}", secrets)
+    detail = _redact_secrets((r.stdout or "") + (r.stderr or ""), secrets)
+    return r.returncode == 0, detail
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     sys.exit(main())

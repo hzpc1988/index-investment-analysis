@@ -603,27 +603,38 @@ def test_register_check_compares_origin_not_path():
     assert sc._register_target("`/code`") is None, "半截路径 /code 不该被当成仓库目录"
 
 
-# ---------------------------------------------------------------- v393 评审回归
+# ---------------------------------------------------------------- v393/394 评审回归
 #
-# 评审 M-09 / M-10 / L-02 的细粒度回归放在独立文件 `stats/test_review_stats.py`。
-# `ci_check.py` 当前只显式列出已有测试文件；这里把那些测试函数导入本模块并登记
-# 到 `_TEST_NAMES`，让现有 CI/`run_all()` 入口无需改动就能真正跑到它们。
-# （后续把 `stats/test_review_stats.py` 加进 ci_check 的文件清单后，重复收集也无害。）
-from stats.test_review_stats import (  # noqa: E402
-    test_bootstrap_equal_length_blocks_and_full_coverage,
-    test_bootstrap_mean_expectation_matches_full_sample,
-    test_bootstrap_n_blocks_floor_and_disclosure_gate,
-    test_bootstrap_public_interface_is_deterministic,
-    test_dyr_missing_positions_keep_trading_day_warmup,
-    test_dyr_monotone_falling_is_high_percentile_and_sells,
-    test_dyr_monotone_rising_is_low_percentile_and_buys,
-    test_dyr_round_trip_buys_cheap_and_sells_expensive,
-    test_fin_no_hole_values_match_percentile_formula,
-    test_fin_percentiles_no_lookahead_and_global_window_untouched,
-    test_fin_summarize_accepts_one_shot_iterables,
-    test_fin_summarize_empty_points_and_missing_field_notes,
-    test_fin_warmup_by_quarter_index_with_early_holes,
-    test_pe_pb_ps_percentile_direction_unchanged,
+# 评审回归放在独立文件 `stats/test_review_stats.py`，由 pytest 全量发现时收集一次。
+# 这里**不能**再模块级别名导入 `test_*` 函数：否则 `test_backtest.py` 会重复收集
+# 同名测试（v394 评审 L-01：全量 486 含 14 条重复）。独立 runner 需要覆盖这些
+# 测试时，用不匹配 pytest 发现规则的模块别名在 `run_all()` 里显式调用。
+import stats.test_review_stats as _review_stats  # noqa: E402
+
+_REVIEW_TEST_NAMES = (
+    "test_bootstrap_equal_length_blocks_and_full_coverage",
+    "test_bootstrap_mean_expectation_matches_full_sample",
+    "test_bootstrap_n_blocks_floor_and_disclosure_gate",
+    "test_bootstrap_public_interface_is_deterministic",
+    "test_dyr_buy_shares_increase_as_dyr_rises",
+    "test_dyr_expensive_sells_clear_position_and_close_trade",
+    "test_dyr_missing_positions_keep_trading_day_warmup",
+    "test_dyr_monotone_falling_is_high_percentile_and_sells",
+    "test_dyr_monotone_rising_is_low_percentile_and_buys",
+    "test_dyr_round_trip_buys_cheap_and_sells_expensive",
+    "test_fin_missing_whole_quarter_gets_placeholder_and_blocks_qoq",
+    "test_fin_no_hole_values_match_percentile_formula",
+    "test_fin_percentiles_no_lookahead_and_global_window_untouched",
+    "test_fin_qoq_requires_adjacent_natural_quarters_after_asof_filter",
+    "test_fin_real_cache_natural_quarter_skeleton_and_qoq_readonly",
+    "test_fin_semiannual_records_use_natural_quarter_skeleton",
+    "test_fin_summarize_accepts_one_shot_iterables",
+    "test_fin_summarize_empty_points_and_missing_field_notes",
+    "test_fin_warmup_by_quarter_index_with_early_holes",
+    "test_l01_review_tests_not_recollected_by_test_backtest",
+    "test_negative_pe_share_direction_and_positive_pe_unchanged",
+    "test_pe_pb_ps_percentile_direction_unchanged",
+    "test_qoq_bins_na_note_excludes_skeleton_placeholders",
 )
 
 
@@ -651,20 +662,6 @@ _TEST_NAMES = (
     "test_task_state_invalid_is_explained_not_misread",
     "test_duplicate_remote_name_is_a_failure_not_a_detail",
     "test_register_check_compares_origin_not_path",
-    "test_bootstrap_equal_length_blocks_and_full_coverage",
-    "test_bootstrap_mean_expectation_matches_full_sample",
-    "test_bootstrap_n_blocks_floor_and_disclosure_gate",
-    "test_bootstrap_public_interface_is_deterministic",
-    "test_dyr_missing_positions_keep_trading_day_warmup",
-    "test_dyr_monotone_falling_is_high_percentile_and_sells",
-    "test_dyr_monotone_rising_is_low_percentile_and_buys",
-    "test_dyr_round_trip_buys_cheap_and_sells_expensive",
-    "test_fin_no_hole_values_match_percentile_formula",
-    "test_fin_percentiles_no_lookahead_and_global_window_untouched",
-    "test_fin_summarize_accepts_one_shot_iterables",
-    "test_fin_summarize_empty_points_and_missing_field_notes",
-    "test_fin_warmup_by_quarter_index_with_early_holes",
-    "test_pe_pb_ps_percentile_direction_unchanged",
 )
 
 
@@ -677,11 +674,12 @@ def run_all(verbose: bool = True) -> tuple[int, list]:
     统一成带失败明细的那种，顺带把「为什么红」也带出来。
     """
     passed, failed = 0, []
-    for n in _TEST_NAMES:
-        fn = globals().get(n)
+
+    def _check(n: str, fn) -> None:
+        nonlocal passed
         if fn is None:
             failed.append((n, "未定义"))
-            continue
+            return
         try:
             fn()
             passed += 1
@@ -691,6 +689,13 @@ def run_all(verbose: bool = True) -> tuple[int, list]:
             failed.append((n, f"{type(e).__name__}: {e}"))
             if verbose:
                 print(f"  ✗ {n}  {type(e).__name__}: {e}")
+
+    for n in _TEST_NAMES:
+        _check(n, globals().get(n))
+    # 评审回归文件由 pytest 自己收集；独立 runner 这里显式调用别名模块，不注册
+    # 模块级 `test_*` 名字，因此 pytest 不会在 test_backtest 里重复收集。
+    for n in _REVIEW_TEST_NAMES:
+        _check(n, getattr(_review_stats, n, None))
     if verbose:
         print(f"\n通过 {passed} / 失败 {len(failed)}")
     return passed, failed

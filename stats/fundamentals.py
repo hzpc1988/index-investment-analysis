@@ -48,6 +48,18 @@ FIN_FIELDS: tuple[tuple[str, str], ...] = (
 )
 
 
+def _quarter_index(d: dt.date) -> int:
+    """自然季度序号（按真实日历，不按记录列表下标）。"""
+    return d.year * 4 + (d.month - 1) // 3
+
+
+def _quarter_end(quarter_index: int) -> dt.date:
+    """自然季度序号 → 该季度季末日期。"""
+    year, q0 = divmod(quarter_index, 4)
+    month = q0 * 3 + 3
+    return dt.date(year, month, 31 if month in (3, 12) else 30)
+
+
 @dataclass
 class QuarterPoint:
     """一个季度的财务观测（已按 reportDate 判定可见）。"""
@@ -61,37 +73,73 @@ class QuarterPoint:
     base_sign: dict[str, int] = field(default_factory=dict)
     #: 季频分位（0~1），第 21 个自然季度（下标 20）起才有
     percentile: dict[str, float | None] = field(default_factory=dict)
-    #: 该字段**真实**出第一个分位时所处的季度下标（0 基）。正常情况下等于
-    #: WARMUP_QUARTERS（=20，
-    #: 即「第 21 季」）；只有到第 21 季仍不足两个有效观测时才会更晚，报告按字段
-    #: 如实披露这个真实季位。
+    #: 该字段**真实**出第一个分位时的自然季度偏移（相对首个季度，0 基）。
+    #: 正常等于 WARMUP_QUARTERS（=20，即「第 21 季」）；只有到第 21 季仍不足
+    #: 两个有效观测时才会更晚，报告按字段如实披露这个真实季位。
     first_pct_index: dict[str, int] = field(default_factory=dict)
+    #: True = 仅为对齐自然季度骨架补的占位季，**不是**实际有披露的报告期。
+    #: 占位季 values 全 None、不参与 N/A 文字统计（数值分位/QoQ 本就不受影响）。
+    placeholder: bool = False
 
 
 def quarterly_series(records: Sequence[FinPoint]) -> list[QuarterPoint]:
-    """把财务记录整理成按报告期排序的季度序列。
+    """把财务记录整理成按自然季度铺齐的季度序列。
 
     **去重规则**：同一报告期可能因披露更正出现多条（不同 `reportDate`）。
     取**最晚披露的那条**？不。取**最早披露的那条**——那才是当时市场上真正
     看得到的数字；用更正后的数字会引入"事后诸葛"。
+
+    **自然季度骨架**：从首个实际报告期到末个实际报告期之间，每个自然季度
+    都必须在返回序列中占一个 `QuarterPoint`。整季记录缺失（如半年一期、
+    历史 as-of 过滤后某条记录被剔除）时补一个 `values` 全为 `None` 的占位；
+    `period` 用该季度季末日期。这样 `quarterly_percentiles` 的暖机下标和
+    QoQ 的相邻判断都基于真实日历季度，而不是“还剩几条记录”。
     """
     by_period: dict[dt.date, FinPoint] = {}
     for r in records:
         cur = by_period.get(r.period)
         if cur is None or r.visible_from < cur.visible_from:
             by_period[r.period] = r
+    if not by_period:
+        return []
 
-    out: list[QuarterPoint] = []
+    # 同一自然季度若因异常输入出现多个报告期日期，仍只站一个季度位置；
+    # 取最早披露的那条（与同一报告期多条披露的处理原则一致）。
+    by_quarter: dict[int, FinPoint] = {}
     for p in sorted(by_period):
         r = by_period[p]
-        qp = QuarterPoint(period=r.period, visible_from=r.visible_from)
-        for fld, _ in FIN_FIELDS:
-            qp.values[fld] = r.value(fld)
+        q = _quarter_index(p)
+        cur = by_quarter.get(q)
+        if cur is None or r.visible_from < cur.visible_from:
+            by_quarter[q] = r
+
+    out: list[QuarterPoint] = []
+    first_q, last_q = min(by_quarter), max(by_quarter)
+    for q in range(first_q, last_q + 1):
+        r = by_quarter.get(q)
+        if r is None:
+            # 占位季度：没有任何可见披露记录，所有字段 None（绝不伪造数值）。
+            period = _quarter_end(q)
+            qp = QuarterPoint(period=period, visible_from=period,
+                              placeholder=True)
+            for fld, _ in FIN_FIELDS:
+                qp.values[fld] = None
+        else:
+            qp = QuarterPoint(period=r.period, visible_from=r.visible_from)
+            for fld, _ in FIN_FIELDS:
+                qp.values[fld] = r.value(fld)
         out.append(qp)
 
-    # 环比（§3.6 / Q10 / Q11）：相邻两期，上期 = 上一行
+    # 环比（§3.6 / Q10 / Q11）：只有**相邻自然季度**才能互为上期。
+    # 缺失季的占位 values=None 会让跨断档的下一期自然得到 (None, 0)；
+    # 这里再显式校验季度相邻，防止任何未铺齐的输入把旧季度当“上期”。
     for prev, cur in zip(out, out[1:]):
+        adjacent = _quarter_index(cur.period) - _quarter_index(prev.period) == 1
         for fld, _ in FIN_FIELDS:
+            if not adjacent:
+                cur.qoq[fld] = None
+                cur.base_sign[fld] = 0
+                continue
             a, b = prev.values.get(fld), cur.values.get(fld)
             g, sign = qoq_change(a, b)
             cur.qoq[fld] = g
@@ -129,10 +177,14 @@ def quarterly_percentiles(points: Sequence[QuarterPoint]) -> None:
     · 只用 `points[k]` 及之前的观测，绝不分入未来季度；也不再用修改全局
       `percentile.WINDOW` 的方式实现暖机（那既脆弱又把暖机错当观测计数）。
     """
+    pts = list(points)
+    if not pts:
+        return
+    base_q = _quarter_index(pts[0].period)
     for fld, _ in FIN_FIELDS:
         seen: list[float] = []
-        first_idx: int | None = None
-        for k, qp in enumerate(points):
+        first_qpos: int | None = None
+        for qp in pts:
             # 重算前先清掉旧值，保证重复调用也得到同一结果。
             qp.percentile[fld] = None
             qp.first_pct_index.pop(fld, None)
@@ -140,17 +192,19 @@ def quarterly_percentiles(points: Sequence[QuarterPoint]) -> None:
             if v is None:
                 continue
             seen.append(float(v))
-            # 暖机按季度下标 k 判断：前 20 个季度（k=0..19）一律 None，缺失季
-            # 仍占住自己的 k；第 21 个自然季（k=20）只要有至少两个有效观测即出分位。
-            if k < WARMUP_QUARTERS or len(seen) < 2:
+            # 暖机按真实日历季度偏移 qpos 判断，而不是记录下标：前 20 个自然季度
+            # （qpos=0..19）一律 None；到第 21 个自然季（qpos=20）只要有至少两个
+            # 有效观测即出分位。即使调用方未先铺骨架，半年一期/缺整季也不会推迟。
+            qpos = _quarter_index(qp.period) - base_q
+            if qpos < WARMUP_QUARTERS or len(seen) < 2:
                 continue
             # 与 percentile_inc 相同的自然升序平均秩公式；avg_rank 只读取
             # seen[0..n-1]（截至当期），因此不会提前使用未来季度。
             pct = (avg_rank(seen, len(seen) - 1) - 1.0) / (len(seen) - 1.0)
             qp.percentile[fld] = pct
-            if first_idx is None:
-                first_idx = k
-                qp.first_pct_index[fld] = k
+            if first_qpos is None:
+                first_qpos = qpos
+                qp.first_pct_index[fld] = qpos
 
 
 def build(records: Sequence[FinPoint]) -> list[QuarterPoint]:
@@ -247,11 +301,13 @@ def summarize(points: Sequence[QuarterPoint]) -> list[FinSummary]:
             # 暖机看季度下标、分位还要求至少 2 个有效观测；两种「不够」分开说。
             # valid_idx 非空，取最后一个有效观测的季度下标；没有空序列风险。
             last_idx = valid_idx[-1]
-            if last_idx < WARMUP_QUARTERS:
-                has_note = (f"共 {s.quarters} 期有值，最新只到第 {last_idx + 1} 季，"
+            base_q = _quarter_index(pts[0].period)
+            last_qpos = _quarter_index(pts[last_idx].period) - base_q
+            if last_qpos < WARMUP_QUARTERS:
+                has_note = (f"共 {s.quarters} 期有值，最新只到第 {last_qpos + 1} 季，"
                             f"不足 {WARMUP_QUARTERS + 1} 季暖机门槛")
             else:
-                has_note = (f"共 {s.quarters} 期有值，虽已进入第 {last_idx + 1} 季，"
+                has_note = (f"共 {s.quarters} 期有值，虽已进入第 {last_qpos + 1} 季，"
                             f"但截至当期有效观测不足 2 期，无法计算分位")
             s.note = f"{has_note}，**无法给出最新财务分位**（§3.8）——不得用短样本硬算"
         elif s.first_pct_quarter is not None and s.first_pct_quarter > WARMUP_QUARTERS + 1:
@@ -380,6 +436,10 @@ def qoq_bins(points: Sequence[QuarterPoint], fld: str) -> dict[str, object]:
     负基数不能与正基数混算均值）；本函数按**增速区间**分箱（P18 形式）。
     两者并存，各管一件事，不要互相替代。
 
+    说明里的 N/A 计数只统计**实际有报告的季度**；为铺齐自然季度骨架补的
+    占位季（`QuarterPoint.placeholder=True`）不冒充报告期，避免把“45 个
+    骨架位”写成“45 期上期为 0/缺失”。
+
     ⚠️ 负基数样本（上期 < 0）的环比是「变化倍数」不是收益率（Q29），
     放进增速分箱会误导——所以本函数**排除负基数样本**，并把排除数写进 note。
     """
@@ -390,7 +450,7 @@ def qoq_bins(points: Sequence[QuarterPoint], fld: str) -> dict[str, object]:
         g = p.qoq.get(fld)
         sg = p.base_sign.get(fld, 0)
         if g is None:
-            if sg == 0:
+            if sg == 0 and not p.placeholder:
                 excluded_zero += 1
             continue
         if sg < 0:

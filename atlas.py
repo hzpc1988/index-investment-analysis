@@ -39,7 +39,7 @@ def _parse(argv: list[str] | None) -> tuple[str, pathlib.Path, int, bool]:
 
 
 def _cache_fingerprint() -> str:
-    """数据快照指纹：只认缓存文件路径/大小/mtime，不依赖业务数字。"""
+    """数据快照指纹：主缓存按路径/大小/mtime；ETF 指标缓存按有效数据体+TTL 状态。"""
     h = hashlib.sha256()
     roots = [BASE / "cache" / "fundamental", BASE / "cache" / "raw_fundamental",
              BASE / "cache" / "tracking", BASE / "cache" / "fs",
@@ -54,7 +54,86 @@ def _cache_fingerprint() -> str:
             st = f.stat()
             h.update((f.relative_to(BASE).as_posix() + "|" +
                       str(st.st_size) + "|" + str(st.st_mtime_ns)).encode())
+    # M-04：ETF 主指标缓存（etf_data.CACHE = cache/etf_metrics/v394）必须进入指纹。
+    # 以数据体（忽略 saved 时间戳噪声）与 TTL 到期状态为准，内容/TTL 变化都会失效。
+    etf_root = BASE / "cache" / "etf_metrics"
+    if etf_root.exists():
+        now = dt.datetime.now()
+        for f in sorted(etf_root.rglob("*")):
+            if not f.is_file() or f.suffix in (".tmp", ".pyc"):
+                continue
+            rel = f.relative_to(BASE).as_posix()
+            try:
+                obj = json.loads(f.read_text(encoding="utf-8"))
+                data = obj.get("data") if isinstance(obj, dict) else obj
+                body = hashlib.sha256(json.dumps(
+                    data, sort_keys=True, ensure_ascii=False,
+                    separators=(",", ":")).encode()).hexdigest()
+                saved = None
+                if isinstance(obj, dict) and obj.get("saved"):
+                    try:
+                        saved = dt.datetime.fromisoformat(str(obj["saved"]))
+                    except ValueError:
+                        saved = None
+                ttl = dt.timedelta(seconds=60) if "_intraday_" in f.name else dt.timedelta(hours=12)
+                expired = bool(saved is None or now - saved >= ttl)
+                st = f.stat()
+                h.update(f"{rel}|etf|body:{body}|expired:{expired}|mtime:{st.st_mtime_ns}".encode())
+            except Exception:  # noqa: BLE001
+                st = f.stat()
+                h.update(f"{rel}|etf|raw:{st.st_size}|{st.st_mtime_ns}".encode())
     return h.hexdigest()
+
+
+def _etf_metrics_expired(targets: dict | None = None) -> bool:
+    """R4：只看与当前目标日期相关的 ETF 指标缓存 TTL，忽略历史孤儿旧文件。"""
+    root = BASE / "cache" / "etf_metrics"
+    if not root.exists():
+        return False
+    now = dt.datetime.now()
+    records: list[tuple[str, bool]] = []
+    for f in root.rglob("*.json"):
+        try:
+            obj = json.loads(f.read_text(encoding="utf-8"))
+            saved = dt.datetime.fromisoformat(str(obj.get("saved") or ""))
+        except Exception:  # noqa: BLE001
+            continue
+        ttl = dt.timedelta(seconds=60) if "_intraday_" in f.name else dt.timedelta(hours=12)
+        as_of = f.stem.rsplit("_", 1)[-1]
+        records.append((as_of, now - saved >= ttl))
+    if not records:
+        return False
+    if targets:
+        relevant = {str(v)[:10] for v in targets.values() if v}
+    else:
+        relevant = {max(a for a, _exp in records)}
+    return any(exp for as_of, exp in records if as_of in relevant)
+
+
+def _reuse_screen_rc(scr_dir: pathlib.Path) -> int | None:
+    """M-03：复用分支从已校验 results.counts 重算 0/3/4（与 screen.main 同口径）。"""
+    try:
+        obj = json.loads((scr_dir / "results.json").read_text(encoding="utf-8"))
+        counts = obj.get("counts")
+        rows = obj.get("rows")
+        if not isinstance(counts, dict):
+            return None
+        total = int(counts.get("total") or 0)
+        if total <= 0:
+            return None
+        if "unjudged" in counts:
+            unjudged = int(counts.get("unjudged") or 0)
+        else:
+            unjudged = max(0, total - int(counts.get("selected") or 0)
+                           - int(counts.get("rejected") or 0)
+                           - int(counts.get("size_unknown") or 0))
+        if isinstance(rows, list) and rows and total != len(rows):
+            return None
+        if unjudged / total > 0.05:
+            return 4
+        return 3 if unjudged else 0
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _dated_report(dir_path: pathlib.Path, prefix: str) -> pathlib.Path:
@@ -72,7 +151,8 @@ def _meta_path(out: pathlib.Path) -> pathlib.Path:
 
 def _cache_can_reuse(out: pathlib.Path, scr_dir: pathlib.Path,
                      dist_dir: pathlib.Path, trigger: str,
-                     build_id: str | None = None) -> bool:
+                     build_id: str | None = None,
+                     targets: dict | None = None) -> bool:
     import json as _json
     mf = _meta_path(out)
     if not mf.exists():
@@ -87,6 +167,8 @@ def _cache_can_reuse(out: pathlib.Path, scr_dir: pathlib.Path,
         if build_id is not None and str(meta.get("build_id") or "") != str(build_id):
             return False
         if meta.get("fingerprint") != _cache_fingerprint():
+            return False
+        if _etf_metrics_expired(targets):
             return False
         return ((scr_dir / "results.json").exists()
                 and _dated_report(dist_dir, "估值分布").exists()
@@ -111,7 +193,7 @@ def _targets_ok(out: pathlib.Path, targets: dict | None) -> bool:
 
 
 def _write_meta(out: pathlib.Path, scr_dir: pathlib.Path, dist_dir: pathlib.Path,
-                trigger: str, build_id: str = "") -> None:
+                trigger: str, build_id: str = "", cache_fp: str | None = None) -> None:
     import json as _json
     out.mkdir(parents=True, exist_ok=True)
     counts: dict = {}
@@ -124,7 +206,7 @@ def _write_meta(out: pathlib.Path, scr_dir: pathlib.Path, dist_dir: pathlib.Path
         "version": (BASE / "VERSION").read_text(encoding="utf-8").strip(),
         "build_id": build_id,
         "trigger": trigger,
-        "fingerprint": _cache_fingerprint(),
+        "fingerprint": cache_fp if cache_fp is not None else _cache_fingerprint(),
         "screen": str(scr_dir),
         "distribution": str(dist_dir),
         "saved": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -374,11 +456,20 @@ def main(argv: list[str] | None = None) -> int:
             print(f"⚠️ 目标日探测失败：{type(e).__name__}: {e}", flush=True)
     _bid = build_id.compute(targets, _cache_fingerprint())
     # 数据快照未变且报告已覆盖目标日时，才复用。
-    if (not refresh and _cache_can_reuse(out, scr_dir, dist_dir, trigger, build_id=_bid)
+    if (not refresh and _cache_can_reuse(out, scr_dir, dist_dir, trigger,
+                                         build_id=_bid, targets=targets)
             and _targets_ok(out, targets)):
-        _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid)
-        print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}（数据快照未变，复用）")
-        return 0
+        _reuse_rc = _reuse_screen_rc(scr_dir)
+        if _reuse_rc is not None:
+            try:
+                _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid)
+            except Exception as e:  # noqa: BLE001
+                print(f"❌ 复用合并报告失败：{e}", file=sys.stderr)
+                return 1
+            print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}（数据快照未变，复用）")
+            # M-03：复用也传播 screen 的未判定状态（>5% → 4，有未判定 → 3）。
+            return _reuse_rc
+        print("⚠️ 缓存 results 校验失败，重新生成。", flush=True)
     print(f"=== 单快照预取（{date}）===", flush=True)
     _old_bid = os.environ.get("IIA_BUILD_ID")
     os.environ["IIA_BUILD_ID"] = _bid
@@ -410,11 +501,20 @@ def main(argv: list[str] | None = None) -> int:
     os.environ["IIA_CACHE_MIRROR"] = "0"
     try:
         snapshot.warm_daily(workers, targets=targets)
+    except Exception as e:  # noqa: BLE001
+        print(f"❌ 指数池不完整或快照预取失败：{type(e).__name__}: {e}", file=sys.stderr)
+        _restore_env()
+        return 1
     finally:
         if _prev_mirror is None:
             os.environ.pop("IIA_CACHE_MIRROR", None)
         else:
             os.environ["IIA_CACHE_MIRROR"] = _prev_mirror
+    # M-04：warm_daily 可能改写主缓存；_bid 必须在预热后重算并同步给子进程，
+    # 避免首次运行 meta 指纹是预热后值而 build_id 仍是预热前派生值。
+    _run_fp = _cache_fingerprint()
+    _bid = build_id.compute(targets, _run_fp)
+    os.environ["IIA_BUILD_ID"] = _bid
     focus = "all"
     if "低估高估" in trigger or "高估低估" in trigger:
         focus = "both"
@@ -481,15 +581,18 @@ def main(argv: list[str] | None = None) -> int:
               "；".join(_artifact_problems), file=sys.stderr)
         _restore_env()
         return rc1 if rc1 == 4 else 1
+    # R6：父 meta/build_info/合并页与子报告统一使用预热后固定、传给子进程的
+    # _run_fp/_bid；若子进程运行期间又改了 ETF 缓存，磁盘当前指纹与 meta 不符，
+    # 下次复用会整体失效重算，而不是静默拼接不同 build_id 的产物。
     _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid)
-    _write_meta(out, scr_dir, dist_dir, trigger, build_id=_bid)
+    _write_meta(out, scr_dir, dist_dir, trigger, build_id=_bid, cache_fp=_run_fp)
     _restore_env()
     try:
         (out / "build_info.json").write_text(json.dumps({
             "build_id": _bid,
             "version": (BASE / "VERSION").read_text(encoding="utf-8").strip(),
             "targets": {k: str(v) for k, v in (targets or {}).items()},
-            "cache_fingerprint": _cache_fingerprint(),
+            "cache_fingerprint": _run_fp,
             "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
         }, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
     except Exception:
@@ -516,4 +619,11 @@ def _cli() -> int:
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     raise SystemExit(_cli())

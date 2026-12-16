@@ -59,7 +59,8 @@ report*.html
 
 
 def run(cmd: list[str], check=True, capture=True):
-    r = subprocess.run(cmd, cwd=BASE, capture_output=capture, text=True)
+    r = subprocess.run(cmd, cwd=BASE, capture_output=capture, text=True,
+                       encoding="utf-8", errors="replace")
     if check and r.returncode != 0:
         print(f"  ✗ {' '.join(cmd)}\n{r.stdout}\n{r.stderr}")
         raise SystemExit(2)
@@ -129,7 +130,8 @@ def cmd_remote(args):
 def gate() -> bool:
     """跑 selfcheck.py。不过就不许提交/推送。"""
     print("── 闸门：自检 ──")
-    r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")], cwd=BASE, text=True)
+    r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")], cwd=BASE, text=True,
+                       encoding="utf-8", errors="replace")
     return r.returncode == 0
 
 
@@ -292,4 +294,11 @@ def main():
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     sys.exit(main())

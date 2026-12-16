@@ -189,19 +189,31 @@ def _write_cache(kind: str, area: str, code: str, payload: dict[str, Any]) -> No
     tmp.replace(p)
 
     rows = payload.get("data") if isinstance(payload, dict) else payload
-    if kind == "fundamental" and isinstance(rows, list):
+    if isinstance(rows, list):
+        # M-13：所有 kind（含 fs）都写主缓存 sidecar，并绑定整行内容哈希
+        # content_sha256；fundamental/raw_fundamental 另保留旧 rows_hash 供既有
+        # distribution/daily 签名使用（不改变其字段口径）。
         dates = [_row_date(r) for r in rows if isinstance(r, dict) and _row_date(r)]
         meta_path = p.with_name(p.name + ".meta.json")
-        h = hashlib.sha256()
-        for r in rows:
-            if not isinstance(r, dict):
-                continue
-            h.update(str(r.get("date") or "")[:10].encode())
-            for f in ("cp", "pe_ttm.mcw", "pb.mcw", "ps_ttm.mcw"):
-                h.update(b"|" + repr(r.get(f)).encode())
-            h.update(b"\n")
-        meta = {"last_data_date": max(dates).isoformat() if dates else "",
-                "rows": len(rows), "rows_hash": h.hexdigest()}
+        meta: dict[str, Any] = {
+            "last_data_date": max(dates).isoformat() if dates else "",
+            "rows": len(rows),
+        }
+        try:
+            from precompute import rows_content_hash
+            meta["content_sha256"] = rows_content_hash(rows)
+        except Exception:                      # noqa: BLE001
+            pass
+        if kind in ("fundamental", "raw_fundamental"):
+            h = hashlib.sha256()
+            for r in rows:
+                if not isinstance(r, dict):
+                    continue
+                h.update(str(r.get("date") or "")[:10].encode())
+                for f in ("cp", "pe_ttm.mcw", "pb.mcw", "ps_ttm.mcw"):
+                    h.update(b"|" + repr(r.get(f)).encode())
+                h.update(b"\n")
+            meta["rows_hash"] = h.hexdigest()
         try:
             mtmp = meta_path.with_name(f"{meta_path.name}.{os.getpid()}.tmp")
             mtmp.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")

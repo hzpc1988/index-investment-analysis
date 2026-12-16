@@ -183,7 +183,11 @@ def candidates() -> list[str]:
         out.append(t)
 
     add(os.environ.get("LIXINGER_TOKEN"))
-    add(MAIN.read_text(encoding="utf-8-sig").strip() if MAIN.is_file() else None)
+    # M-11：MAIN 与 config._token_from_file 同源——逐行跳过空行/注释（utf-8-sig），
+    # 第一颗是 config.read_token() 的值；后续行也加入候选池供 rotate 使用，
+    # 不再把整份多行文件 `.strip()` 成一颗畸形 token。
+    for t in _read_lines(MAIN):
+        add(t)
     for t in _read_lines(POOL):
         add(t)
     # v67：网盘镜像放最后。它和池里那一份通常是同一颗（会被去重），

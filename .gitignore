@@ -19,6 +19,8 @@ gitee_credential.txt
 *_credential.txt
 .secrets/
 _secrets/
+# H-01：所有 .env 系列环境文件（含 .env-production/.envrc 等）绝不进库
+.env*
 # 同步状态/临时物
 .iia_sync.json
 *.tmp

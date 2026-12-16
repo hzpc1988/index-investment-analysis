@@ -168,8 +168,8 @@ powershell -ExecutionPolicy Bypass -File setup.ps1 [-Dest <DSH可读目录>] [-L
 ## 发布闸门
 
 ```text
-ci_check.py      语法/版本/平台回归/凭据扫描
-selfcheck.py     版本/文档指纹/架构完整性
+ci_check.py      语法/版本/文档指纹/版本锁/全量回归/凭据扫描
+selfcheck.py     版本/全量回归/架构完整性/凭据明文/注册副本
 docs_current.py  生成文档版本戳与路径校验
 ```
 
@@ -396,11 +396,32 @@ def critical_doc_errors() -> list[str]:
     ):
         if stale in plan:
             errors.append(f"架构论证方案仍含过时表述：{stale!r}")
+    # v395（M-18）：旧版把 block bootstrap 写成「不重叠切块」，与现行
+    # circular moving block（等长块、独立随机起点、可回绕可重叠）相反；
+    # 归因也已改为 PE/PB/PS 各自分位独立样本、分指标成表。
+    for stale in (
+        "块与块不重叠",
+        "正好把重叠切干净",
+        "三套并列表",
+    ):
+        if stale in plan:
+            errors.append(f"架构论证方案仍含与现行实现矛盾的旧表述：{stale!r}")
+    readme = BASE / "README.md"
+    if readme.is_file() and "{states}" in readme.read_text(encoding="utf-8"):
+        errors.append("README.md 仍残留未渲染占位符 {states}")
     return errors
 
 
 def _version() -> int:
     return int((BASE / "VERSION").read_text(encoding="utf-8").strip())
+
+
+#: 报告状态口径的公开文本（对应 screen.py 的三个状态锚点；README「当前口径」使用）。
+STATES_TEXT = "\n".join([
+    "可投候选：全部硬条件通过",
+    "否决：有明确失败原因",
+    "未判定：数据不足，不构成否决",
+])
 
 
 def facts() -> dict[str, str]:
@@ -421,7 +442,7 @@ def facts() -> dict[str, str]:
         "dist_dir": "reports_distribution",
         "atlas_dir": "reports_atlas",
         "order_name": "PC估值排序",
-        "states": "{states}",
+        "states": STATES_TEXT,
     }
 
 
@@ -491,4 +512,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     raise SystemExit(main())

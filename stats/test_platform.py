@@ -796,7 +796,7 @@ def test_selfcheck_passes_in_clean_repo():
     import subprocess
     r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
                        cwd=str(BASE), capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=300)
+                       encoding="utf-8", errors="replace", timeout=600)
     assert r.returncode == 0, (r.stdout + r.stderr)[-1500:]
 
 
@@ -2308,6 +2308,7 @@ def test_atlas_main_snapshot_reuse_and_parallel_wiring(tmp, monkeypatch):
                         lambda *a, **k: {"cn": __import__("datetime").date.today()})
 
     monkeypatch.setattr(atlas, "_cache_can_reuse", lambda *a, **k: True)
+    monkeypatch.setattr(atlas, "_reuse_screen_rc", lambda *a, **k: 0)
     assert atlas.main(["选指", "--out", str(tmp / "out-reuse")]) == 0
     assert "warm" not in calls  # 命中快照，不应预取
 
@@ -2518,3 +2519,349 @@ def test_v385_all_entry_guards_run_pre_post_and_never_change_primary_result(monk
     with pytest.raises(RuntimeError, match="主流程失败"):
         atlas._cli()
     assert calls == ["atlas:pre", "atlas:post"]
+
+
+# ================================================================ v395 集成门禁回归
+# M-14/M-17/M-18/M-20/L-02/L-03：发布自检全量发现、版本锁三路覆盖、UTF-8 与文档口径。
+def _copy_for_gate(tmp):
+    """复制不含 .git/缓存/报告/临时目录的隔离副本，供门禁行为测试。"""
+    import shutil
+
+    dst = tmp / "gate_copy"
+    ignore = shutil.ignore_patterns(
+        ".git", "cache", "reports", "reports_*", "__pycache__", ".pytest_tmp",
+        ".test_tmp", ".pytest_cache", "_snapshots", "_sync_conflicts", "*.pyc", "*.log")
+    shutil.copytree(BASE, dst, ignore=ignore)
+    return dst
+
+
+def test_v395_quick_and_full_gates_reject_stale_version_lock(tmp):
+    """M-18：改受控源文件不更新 version_lock 时，quick 与完整 CI 入口都非零。"""
+    copy_dir = _copy_for_gate(tmp)
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp),
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    # 篡改源码但不更新锁（release.py 属于受控树）
+    with open(copy_dir / "release.py", "a", encoding="utf-8") as f:
+        f.write("\n# stale-lock probe: 改源码不更新 version_lock\n")
+    q = subprocess.run(
+        [sys.executable, str(copy_dir / "ci_check.py"), "--quick"],
+        cwd=str(copy_dir), env=env, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=240)
+    qout = (q.stdout or "") + (q.stderr or "")
+    assert q.returncode != 0, qout[-1500:]
+    assert "版本/文档/代码锁" in qout and "CI 未通过" in qout, qout[-1500:]
+    assert "version_lock" in qout, qout[-1500:]
+
+    # 平台 CI 等价入口：完整 ci_check.main()（仅把慢回归步骤打桩，锁检查照跑）
+    c = subprocess.run(
+        [sys.executable, "-c",
+         "import ci_check; ci_check.step_tests = lambda: True; "
+         "raise SystemExit(ci_check.main([]))"],
+        cwd=str(copy_dir), env=env, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=240)
+    cout = (c.stdout or "") + (c.stderr or "")
+    assert c.returncode != 0, cout[-1500:]
+    assert "版本/文档/代码锁" in cout and "CI 未通过" in cout, cout[-1500:]
+
+    # git hook 的同一判据（precommit_check.version_lock_errors）也拒绝过期锁
+    h = subprocess.run(
+        [sys.executable, "-c",
+         "import precommit_check; errs = precommit_check.version_lock_errors(); "
+         "assert errs, 'stale lock should be rejected'; print(errs[0])"],
+        cwd=str(copy_dir), env=env, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=120)
+    assert h.returncode == 0, (h.stdout or "") + (h.stderr or "")
+    assert h.stdout.strip(), "precommit_check.version_lock_errors() 必须返回具体拒绝原因"
+    assert any(k in h.stdout for k in ("version_lock", "代码/文档树", "文档指纹不一致")), h.stdout
+
+
+def test_v395_ci_workflow_and_precommit_use_full_gate_and_utf8_env(monkeypatch):
+    wf = (BASE / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "python ci_check.py" in wf
+    assert "python check_no_secret.py" in wf
+    assert 'PYTHONUTF8: "1"' in wf and 'PYTHONIOENCODING: "utf-8"' in wf
+    # CI 必须跑完整 ci_check（不能退回只跑 compileall/secret/pytest 的旧三步）
+    assert "python -m compileall" not in wf
+    assert "python -m pytest stats" not in wf
+    pc = (BASE / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+    assert "ci_check.py --quick" in pc and "版本锁" in pc
+    import ci_check
+    called: list[str] = []
+    for name in ("step_compile", "step_version", "step_docs_current", "step_secrets",
+                 "step_version_lock", "step_tests"):
+        monkeypatch.setattr(ci_check, name,
+                            lambda n=name: (called.append(n) or True))
+    assert ci_check.main(["--quick"]) == 0
+    assert "step_version_lock" in called and "step_secrets" in called
+    assert "step_tests" not in called
+
+
+def test_v395_selfcheck_discovers_all_stats_tests_and_guards_recursion(monkeypatch):
+    """M-14：selfcheck 的回归必须是自动发现整个 stats/，并给子进程递归标记。"""
+    import selfcheck
+    on_disk = sorted(p.name for p in (BASE / "stats").iterdir()
+                     if p.is_file() and (p.name.startswith("test_") or p.name.endswith("_test.py")))
+    assert len(on_disk) >= 5
+    assert selfcheck.TEST_TARGET == "stats"
+    assert selfcheck.discover_test_files() == on_disk
+    assert "test_platform.py" in on_disk and "test_review_platform.py" in on_disk
+    captured = {}
+
+    class _R:
+        returncode = 0
+        stdout = "1 passed"
+        stderr = ""
+
+    def fake_run(cmd, **kw):
+        captured["cmd"] = list(cmd)
+        captured["env"] = dict(kw.get("env") or {})
+        return _R()
+
+    monkeypatch.setattr(selfcheck.subprocess, "run", fake_run)
+    selfcheck.errors.clear()
+    selfcheck.oks.clear()
+    selfcheck.check_stats()
+    cmd = captured["cmd"]
+    assert "stats" in cmd, cmd
+    assert not any(str(part).endswith(".py") for part in cmd[3:]), (
+        f"selfcheck 又退回固定单文件清单：{cmd}")
+    assert captured["env"].get("IIA_IN_SELFCHECK") == "1"
+    assert captured["env"].get("PYTHONUTF8") == "1"
+    assert captured["env"].get("PYTHONIOENCODING", "").lower() == "utf-8"
+    assert selfcheck.oks and "stats/" in selfcheck.oks[-1]
+
+    class _F:
+        returncode = 1
+        stdout = "FAILED stats/test_gate_probe.py::test_forced_failure"
+        stderr = ""
+
+    monkeypatch.setattr(selfcheck.subprocess, "run", lambda *a, **k: _F())
+    selfcheck.errors.clear()
+    selfcheck.check_stats()
+    joined = "\n".join(selfcheck.errors)
+    assert "代码回归失败" in joined and "test_gate_probe.py" in joined, joined
+
+
+def test_v395_selfcheck_emits_failure_line_on_unexpected_exception(monkeypatch, capsys):
+    """selfcheck 崩溃不能静默：顶层异常也必须留下 ✗ 行（配合 release 预检识别）。"""
+    import selfcheck
+
+    def boom():
+        raise RuntimeError("boom-probe")
+
+    monkeypatch.setattr(selfcheck, "main", boom)
+    rc = selfcheck._cli_entry()
+    cap = capsys.readouterr()
+    combined = (cap.out or "") + (cap.err or "")
+    assert rc == 1
+    assert any(ln.strip().startswith("✗") and "自检异常终止" in ln
+               for ln in combined.splitlines()), combined
+
+
+def test_v395_docs_readme_states_and_arch_sync_with_implementation():
+    """L-02 与 M-18：README 无 {states} 残留；权威方案与现行统计/归因实现一致。"""
+    import docs_current
+    readme = (BASE / "README.md").read_text(encoding="utf-8")
+    assert "{states}" not in readme
+    for label in ("可投候选：全部硬条件通过", "否决：有明确失败原因",
+                  "未判定：数据不足，不构成否决"):
+        assert label in readme, label
+    plan = (BASE / "架构论证方案.md").read_text(encoding="utf-8")
+    for stale in ("块与块不重叠", "正好把重叠切干净", "三套并列表"):
+        assert stale not in plan, stale
+    for need in ("circular moving block", "回绕", "可重叠", "floor(n/H)", "ceil(n/H)",
+                 "4.2.1", "4.2.2", "4.2.3", "自身分位", "落窗交易日"):
+        assert need in plan, need
+    assert not docs_current.critical_doc_errors()
+    assert not docs_current.check()
+    ci_src = (BASE / "ci_check.py").read_text(encoding="utf-8")
+    pc_src = (BASE / "precommit_check.py").read_text(encoding="utf-8")
+    assert "四份文档" not in ci_src and "四份文档" not in pc_src
+    assert "两份交付文档" in ci_src and "两份交付文档" in pc_src
+
+
+def test_v395_utf8_env_propagation_and_product_entries(monkeypatch):
+    """M-17/M-20：测试环境向子进程传播 UTF-8；产品入口自己切 UTF-8。"""
+    assert os.environ.get("PYTHONUTF8") == "1"
+    assert os.environ.get("PYTHONIOENCODING", "").lower() == "utf-8"
+    import config
+    import sync
+    called: list[str] = []
+    monkeypatch.setattr(config, "ensure_utf8_stdio", lambda: called.append("utf8"))
+    monkeypatch.setattr(sys, "argv", ["sync.py", "--check"])
+
+    class _FakeChecker:
+        def run(self):
+            return [], []
+
+    monkeypatch.setattr(sync, "Checker", _FakeChecker)
+    assert sync.main() == 0
+    assert called, "sync.main() 入口没有调用 config.ensure_utf8_stdio()"
+
+    # verify_remote 真实子进程：强制 GBK 管道 + 去掉 PYTHONUTF8，仍须输出 ✗ 并返回 4。
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"}
+    env["PYTHONIOENCODING"] = "gbk"
+    r = subprocess.run([sys.executable, str(BASE / "verify_remote.py")],
+                       cwd=str(BASE), env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=120)
+    assert r.returncode == 4, (r.returncode, r.stdout, r.stderr)
+    assert "无法核对" in (r.stdout + r.stderr)
+    vr_src = (BASE / "verify_remote.py").read_text(encoding="utf-8")
+    assert "ensure_utf8_stdio" in vr_src
+
+
+def _gbk_env(extra=None):
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"}
+    env.update({"PYTHONIOENCODING": "gbk", "PYTHONDONTWRITEBYTECODE": "1",
+                "IIA_NO_AUTO_CLEANUP": "1"})
+    if extra:
+        env.update(extra)
+    return env
+
+
+def test_v395_all_root_cli_entrypoints_enable_utf8_stdio():
+    """M-17 扫尾：所有根 CLI 入口都在 __main__/main 路径调用 ensure_utf8_stdio。"""
+    missing = []
+    for p in sorted(BASE.glob("*.py")):
+        src = p.read_text(encoding="utf-8")
+        if ('if __name__ == "__main__":' not in src
+                and "if __name__ == '__main__':" not in src):
+            continue
+        if "ensure_utf8_stdio" not in src:
+            missing.append(p.name)
+    assert not missing, f"根 CLI 入口未启用 UTF-8 stdio：{missing}"
+    assert "ensure_utf8_stdio" in (BASE / "iia" / "__main__.py").read_text(encoding="utf-8")
+    # build_html.py 是脚本式顶层执行（无 __main__ 守卫），sync.py 以子进程调用它
+    assert "ensure_utf8_stdio" in (BASE / "build_html.py").read_text(encoding="utf-8")
+
+
+def test_v395_direct_cli_commands_survive_gbk_pipe(tmp):
+    """M-17：强制 GBK 管道 + 去掉 PYTHONUTF8，关键直接命令输出预期结果不崩。"""
+    import shutil
+
+    env = _gbk_env({"GIT_CEILING_DIRECTORIES": str(tmp)})
+
+    def run(args, *, cwd=BASE, timeout=120):
+        r = subprocess.run([sys.executable, *args], cwd=str(cwd), env=env,
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=timeout)
+        out = (r.stdout or "") + (r.stderr or "")
+        assert "UnicodeEncodeError" not in out, out[-1200:]
+        assert "Traceback (most recent call last)" not in out, out[-1200:]
+        return r, out
+
+    r, out = run(["docs_current.py", "--check"])
+    assert r.returncode == 0 and "文档一致" in out and "✓" in out, out[-800:]
+    r, out = run(["version_consistency.py", "--check"])
+    assert r.returncode == 0 and "版本/文档/代码锁一致" in out and "✓" in out, out[-800:]
+    r, out = run(["release.py", "--listing"])
+    assert r.returncode == 1 and "✗" in out and "无法核对" in out, out[-800:]
+    # 各入口 --help 的 argparse 中文/符号输出在 GBK 管道下不得崩溃
+    for script in ("docs_current.py", "version_consistency.py", "release.py",
+                   "distribution.py", "atlas.py", "precompute.py", "publish.py",
+                   "token_pool_cli.py", "token_restore.py", "keystore.py",
+                   "onboarding_check.py", "cache_gc.py", "token_probe.py",
+                   "git_credential.py", "hygiene.py", "holdings.py", "gsync.py",
+                   "docs_sync.py"):
+        r, out = run([script, "--help"], timeout=60)
+        assert r.returncode == 0 and out.strip(), (script, r.returncode, out[-500:])
+    r, out = run(["-m", "iia", "help"], timeout=60)
+    assert r.returncode == 0 and "统一入口" in out, out[-500:]
+
+    # precommit_check 在没有 git 的隔离目录走 ✗ 分支：仍需输出并返回 2
+    nogit = tmp / "nogit"
+    nogit.mkdir()
+    for name in ("precommit_check.py", "config.py"):
+        shutil.copy2(BASE / name, nogit / name)
+    r, out = run([str(nogit / "precommit_check.py")], cwd=nogit, timeout=60)
+    assert r.returncode == 2 and "✗" in out and "无法运行提交前校验" in out, out[-800:]
+
+
+def test_v395_production_subprocess_text_calls_declare_utf8():
+    """M-17 父进程扫尾：生产模块文本模式 subprocess 调用必须显式 UTF-8 解码。"""
+    import ast
+
+    targets = sorted(BASE.glob("*.py"))
+    targets += sorted((BASE / "iia").glob("*.py"))
+    targets += [p for p in sorted((BASE / "stats").glob("*.py"))
+                if not (p.name.startswith("test_") or p.name.endswith("_test.py"))]
+    bad: list[str] = []
+    for p in targets:
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            f = node.func
+            name = f.attr if isinstance(f, ast.Attribute) else (f.id if isinstance(f, ast.Name) else None)
+            if name not in ("run", "call", "check_output", "Popen", "check_call"):
+                continue
+            kws = {k.arg: k.value for k in node.keywords if k.arg}
+            textish = any(isinstance(kws.get(key), ast.Constant) and kws[key].value is True
+                          for key in ("text", "universal_newlines"))
+            if not textish:
+                continue
+            enc = kws.get("encoding")
+            err = kws.get("errors")
+            if not (isinstance(enc, ast.Constant) and str(enc.value).lower() == "utf-8"):
+                bad.append(f"{p.name}:{node.lineno} 缺少 encoding='utf-8'")
+            if not (isinstance(err, ast.Constant) and err.value in ("replace", "surrogateescape")):
+                bad.append(f"{p.name}:{node.lineno} 缺少 errors='replace'")
+    assert not bad, "\n".join(bad)
+
+
+def test_v395_release_gate_parent_decodes_utf8_capture_under_gbk(tmp):
+    """父进程用默认 GBK locale 解码时，release 捕获 UTF-8 子进程输出也不得报 reader thread 异常。"""
+    fake = tmp / "fake_release_base"
+    fake.mkdir()
+    (fake / "selfcheck.py").write_text(
+        "import sys\n"
+        "sys.stdout.reconfigure(encoding='utf-8', errors='replace')\n"
+        "print('通过 5 / 失败 0')\n"
+        "print('✓ 假自检通过（中文 ✓）')\n"
+        "raise SystemExit(0)\n", encoding="utf-8")
+    (fake / "sync.py").write_text(
+        "import sys\n"
+        "sys.stdout.reconfigure(encoding='utf-8', errors='replace')\n"
+        "print('假文档闸门预检通过 ✓ 中文')\n"
+        "raise SystemExit(0)\n", encoding="utf-8")
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import config; "
+        "config.ensure_utf8_stdio(); import release, pathlib; "
+        "release.BASE = pathlib.Path(sys.argv[2]); "
+        "print('RESULT', release.gate_selfcheck(allow_version_drift=False), "
+        "release.gate_selfcheck(allow_version_drift=True), "
+        "release.gate_docs(publish=False, dry_run=True))"
+    )
+    r = subprocess.run([sys.executable, "-c", code, str(BASE), str(fake)],
+                       cwd=str(BASE), env=_gbk_env(), capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=60)
+    out = (r.stdout or "") + (r.stderr or "")
+    assert r.returncode == 0, out
+    assert "RESULT True True True" in out, out
+    assert "UnicodeDecodeError" not in out and "Exception in thread" not in out, out
+    assert "假自检通过" in out and "假文档闸门预检通过" in out, out
+
+
+def test_v395_parent_run_helpers_decode_utf8_under_gbk():
+    """gsync/install_probe/preflight/install/bootstrap 的 run 捕获在 GBK locale 父进程里也能解码 UTF-8。"""
+    code = (
+        "import sys, os; sys.path.insert(0, os.getcwd()); import config; "
+        "config.ensure_utf8_stdio(); "
+        "import gsync, install_probe, preflight, install, bootstrap; "
+        "cmd = [sys.executable, '-c', "
+        "\"import sys; sys.stdout.reconfigure(encoding='utf-8', errors='replace'); "
+        "print('✓ 父解码 ✓ 中文')\"]; "
+        "r = gsync.run(cmd, check=False); "
+        "assert '✓ 父解码 ✓ 中文' in r.stdout, r.stdout; "
+        "rc, out = install_probe._run(cmd); assert rc == 0 and '✓ 父解码' in out, (rc, out); "
+        "rc, out = preflight.run(cmd); assert rc == 0 and '✓ 父解码' in out, (rc, out); "
+        "rc, out = install.run(cmd); assert rc == 0 and '✓ 父解码' in out, (rc, out); "
+        "rc, out = bootstrap.run(cmd); assert rc == 0 and '✓ 父解码' in out, (rc, out); "
+        "print('HELPERS_OK')"
+    )
+    r = subprocess.run([sys.executable, "-c", code], cwd=str(BASE), env=_gbk_env(),
+                       capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=90)
+    out = (r.stdout or "") + (r.stderr or "")
+    assert r.returncode == 0 and "HELPERS_OK" in out, out[-1500:]
+    assert "UnicodeDecodeError" not in out and "Exception in thread" not in out, out

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""v393 核心统计评审回归：DYR 方向、block bootstrap、财务分位暖机。
+"""v393/v394 核心统计评审回归：DYR、block bootstrap、财务自然季度与 QoQ。
 
 三条对应 2026-12-16 代码评审：
   · M-09：DYR（越高越便宜）必须先取负再算自然升序分位，否则便宜端会发卖出信号；
@@ -9,14 +9,19 @@
     等于全样本均值；n_blocks 必须是真实完整块数 floor(n/H)，不能用 round(n/H)。
   · L-02：财务分位按季度下标第 21 个自然季（index 20）起出，不按非空观测数；
     缺失季占住下标；只用截至当期的数据，且不修改全局 percentile.WINDOW。
+  · v394：财务按真实自然季度铺骨架（半年一期/缺整季）并只在相邻季度算 QoQ；
+    DYR 负 P50/负估值下买入份额随便宜递增、持续高估可卖光平仓；
+    评审回归不再被 test_backtest 重复收集（L-01）。
 
 本文件不依赖 pytest 夹具，`python stats/test_review_stats.py` 也能直接运行。
 """
 from __future__ import annotations
 
 import datetime as dt
+import json
 import math
 import os
+import pathlib
 import random
 import sys
 
@@ -76,6 +81,25 @@ def _natural_pct_at(seen_values, idx: int) -> float:
     return (rank - 1.0) / (len(window) - 1.0)
 
 
+def _qend(qidx: int) -> dt.date:
+    """自然季度序号 → 季末日期（测试独立手算日历，不用被测私有函数）。"""
+    year, q0 = divmod(qidx, 4)
+    month = q0 * 3 + 3
+    return dt.date(year, month, 31 if month in (3, 12) else 30)
+
+
+def _qidx(d: dt.date) -> int:
+    return d.year * 4 + (d.month - 1) // 3
+
+
+def _fin_record(period: dt.date, visible_from: dt.date, npv: float):
+    """带三字段的 FinPoint；npv=None 时三字段也为 None。"""
+    if npv is None:
+        return FinPoint(period=period, visible_from=visible_from)
+    return FinPoint(period=period, visible_from=visible_from,
+                    np_ttm=npv, equity=npv * 10.0, revenue_ttm=npv * 2.0)
+
+
 # ---------------------------------------------------------------- M-09 DYR
 
 def test_dyr_monotone_rising_is_low_percentile_and_buys():
@@ -94,7 +118,8 @@ def test_dyr_monotone_rising_is_low_percentile_and_buys():
     assert any(r.action == "买入" for r in res.rows)
     assert res.invested > 0 and res.trades and res.trades[0].bought > 0
 
-    # P50 是「取负后」的历史中位数；买入金额 = P50 / 当日负 DYR。
+    # P50 是「取负后」的历史中位数；负 P50 与负 DYR 同号后，买入份额按
+    # v_now / p50（= 当日 DYR / 历史中位数）计算，越便宜买得越多。
     seen = vals[:121]
     row = res.rows[120]
     want_p50 = -P.median(seen)
@@ -178,6 +203,72 @@ def test_dyr_missing_positions_keep_trading_day_warmup():
     seen = [v for i, v in enumerate(vals) if i <= 120 and v is not None]
     want_p50 = -P.median(seen)
     assert abs(res.rows[120].p50 - want_p50) < 1e-12
+
+
+def test_dyr_buy_shares_increase_as_dyr_rises():
+    """DYR 越高（越便宜）买入份额越大：份额/金额数值回归，不只测动作字符串。"""
+    vals = [2.0] * 100 + [2.5, 3.0, 4.0, 5.0, 5.0]
+    res = bt.run(_days(vals, "dyr.mcw"), metric="DYR")
+    buys = [r for r in res.rows if r.action == "买入"]
+    assert len(buys) == 4, [(r.date, r.value, r.action) for r in res.rows[98:]]
+    got_shares = [r.d_shares for r in buys]
+    # 负 P50=-2.0、负 v_now=-DYR：份额 = v_now/p50 = DYR/2.0
+    expected = [1.25, 1.5, 2.0, 2.5]
+    for got, want in zip(got_shares, expected):
+        assert abs(got - want) < 1e-12, (got_shares, expected)
+    assert all(b > a for a, b in zip(got_shares, got_shares[1:])), \
+        f"越便宜买入份额应严格递增，实际 {got_shares}"
+    for i, r in enumerate(buys):
+        assert r.p50 is not None and r.p50 < 0 and r.value > 0
+        assert r.d_shares > 0
+        assert abs(r.amount - r.d_shares * r.price) < 1e-9
+        assert abs(r.amount - expected[i] * 100.0) < 1e-9
+
+
+def test_dyr_expensive_sells_clear_position_and_close_trade():
+    """DYR 持续走低（越来越贵）时卖出份额越来越大，并在一轮内卖光平仓。"""
+    vals = ([2.0] * 100 + [2.0 + 0.05 * i for i in range(1, 21)]
+            + [2.95 - 0.1 * i for i in range(1, 29)])
+    res = bt.run(_days(vals, "dyr.mcw"), metric="DYR")
+    sells = [r for r in res.rows if r.action == "卖出"]
+    assert len(sells) >= 4
+    assert all(r.value < 2.0 for r in sells), "卖出应发生在 DYR 走低（更贵）端"
+    mags = [abs(r.d_shares) for r in sells]
+    # 封顶前卖出规模 = p50/v_now = 历史中位数/当日 DYR，DYR 越低卖得越多
+    assert mags[0] < mags[1] < mags[2], f"越贵应卖得越多，实际 {mags[:6]}"
+    for r in sells:
+        assert abs(r.amount - abs(r.d_shares) * r.price) < 1e-9
+
+    assert res.shares == 0.0, f"持续高估后仍有持仓 {res.shares}"
+    assert res.market_value == 0.0
+    assert len(res.trades) == 1, [(t.closed, t.buy_days, t.sell_days) for t in res.trades]
+    t = res.trades[0]
+    assert t.closed is True and t.close_date == sells[-1].date
+    assert t.sell_days > 0 and t.bought > 0
+    assert abs(t.sold - t.bought) < 1e-6
+    assert any(r.action == "卖出" and abs(r.shares) < 1e-12 for r in res.rows)
+
+
+def test_negative_pe_share_direction_and_positive_pe_unchanged():
+    """全负 PE/PB/PS 走 B 序（越负越便宜）也要低价多买、高价少买；正数路径不变。"""
+    # 全负 PE：-10 → -12 → -15 → -20，按估值序 B 数值越负越低（越便宜）
+    neg = bt.run(_days([-10.0] * 100 + [-12.0, -15.0, -20.0, -20.0],
+                       "pe_ttm.mcw"), metric="PE")
+    buys_neg = [r for r in neg.rows if r.action == "买入"]
+    assert len(buys_neg) == 3
+    assert [round(r.d_shares, 12) for r in buys_neg] == [1.2, 1.5, 2.0]
+    assert all(r.p50 is not None and r.p50 < 0 for r in buys_neg)
+    assert all(r.action != "卖出" for r in neg.rows)
+
+    # 正数 PE：10 → 8 → 6 → 4 → 2，仍按 p50/v_now 低价多买（与旧口径一致）
+    pos = bt.run(_days([10.0] * 100 + [8.0, 6.0, 4.0, 2.0, 2.0],
+                       "pe_ttm.mcw"), metric="PE")
+    buys_pos = [r for r in pos.rows if r.action == "买入"]
+    assert len(buys_pos) == 4
+    assert [round(r.d_shares, 4) for r in buys_pos] == [1.25, 1.6667, 2.5, 5.0]
+    assert all(r.p50 is not None and r.p50 > 0 for r in buys_pos)
+    assert all(b > a for a, b in zip([r.d_shares for r in buys_pos],
+                                     [r.d_shares for r in buys_pos][1:]))
 
 
 def test_pe_pb_ps_percentile_direction_unchanged():
@@ -459,6 +550,257 @@ def test_fin_summarize_accepts_one_shot_iterables():
     assert s_short.quarters == 10
     assert s_short.enough_for_percentile is False
     assert "不足 21 季暖机门槛" in s_short.note
+
+
+def test_fin_qoq_requires_adjacent_natural_quarters_after_asof_filter():
+    """披露日倒挂、cutoff 剔除上期后：禁止拿两季前的旧季度冒充上期算 QoQ。"""
+    recs = [
+        _fin_record(dt.date(2019, 3, 31), dt.date(2019, 4, 30), 100.0),
+        _fin_record(dt.date(2019, 6, 30), dt.date(2019, 8, 30), 110.0),
+        _fin_record(dt.date(2019, 9, 30), dt.date(2019, 10, 30), 120.0),
+        # 年报晚于一季报披露：cutoff=2020-04-30 时应被可见性过滤掉
+        _fin_record(dt.date(2019, 12, 31), dt.date(2020, 5, 30), 130.0),
+        _fin_record(dt.date(2020, 3, 31), dt.date(2020, 4, 30), 140.0),
+    ]
+    cutoff = dt.date(2020, 4, 30)
+    kept = [r for r in recs if r.visible_from <= cutoff]
+    assert [r.period for r in kept] == [
+        dt.date(2019, 3, 31), dt.date(2019, 6, 30),
+        dt.date(2019, 9, 30), dt.date(2020, 3, 31)]
+    pts = F.build(kept)
+    assert [p.period for p in pts] == [
+        dt.date(2019, 3, 31), dt.date(2019, 6, 30), dt.date(2019, 9, 30),
+        dt.date(2019, 12, 31), dt.date(2020, 3, 31)]
+    # 被过滤掉的 2019Q4 以全 None 占位季度存在，不携带被删记录的任何数值
+    ph = pts[3]
+    assert ph.period == dt.date(2019, 12, 31)
+    for fld, _ in F.FIN_FIELDS:
+        assert ph.values.get(fld) is None
+        assert ph.percentile.get(fld) is None
+
+    # 相邻可见季度数值与原口径完全一致
+    assert abs(pts[1].qoq["np_ttm"] - 10.0) < 1e-12
+    assert abs(pts[2].qoq["np_ttm"] - (120.0 - 110.0) / 110.0 * 100) < 1e-12
+    # 断档后的 2020Q1 不得与 2019Q3 跨两季比较（旧错值 +16.6667%）
+    for fld, _ in F.FIN_FIELDS:
+        assert pts[3].qoq.get(fld) is None and pts[3].base_sign.get(fld, 0) == 0
+        assert pts[4].qoq.get(fld) is None and pts[4].base_sign.get(fld, 0) == 0
+    s = next(x for x in F.summarize(pts) if x.field == "np_ttm")
+    assert s.latest_qoq is None and s.latest_base_sign == 0
+    assert "不足 21 季暖机门槛" in s.note
+
+    qd = F.qoq_distribution(pts, "np_ttm")
+    want_q2 = 10.0
+    want_q3 = (120.0 - 110.0) / 110.0 * 100
+    assert qd["正基数"]["count"] == 2, qd
+    assert abs(qd["正基数"]["mean"] - (want_q2 + want_q3) / 2) < 1e-12
+    qb = F.qoq_bins(pts, "np_ttm")
+    assert qb["n"] == 2, qb
+    assert abs(qb["mean"] - (want_q2 + want_q3) / 2) < 1e-12
+    assert "上期为 0/缺失" in qb["note"] and "N/A" in qb["note"]
+
+
+def test_fin_missing_whole_quarter_gets_placeholder_and_blocks_qoq():
+    """整条报告期记录缺失（不是字段 None）：补自然季度占位，断档后 QoQ=N/A。"""
+    recs = [
+        _fin_record(dt.date(2019, 3, 31), dt.date(2019, 4, 30), 100.0),
+        _fin_record(dt.date(2019, 6, 30), dt.date(2019, 8, 30), 110.0),
+        # 2019-09-30 整季记录缺失
+        _fin_record(dt.date(2019, 12, 31), dt.date(2020, 4, 30), 140.0),
+        _fin_record(dt.date(2020, 3, 31), dt.date(2020, 4, 30), 150.0),
+    ]
+    pts = F.build(recs)
+    assert [p.period for p in pts] == [
+        dt.date(2019, 3, 31), dt.date(2019, 6, 30), dt.date(2019, 9, 30),
+        dt.date(2019, 12, 31), dt.date(2020, 3, 31)]
+    ph = pts[2]
+    assert ph.period == dt.date(2019, 9, 30)
+    for fld, _ in F.FIN_FIELDS:
+        assert ph.values.get(fld) is None
+        assert ph.qoq.get(fld) is None and ph.base_sign.get(fld, 0) == 0
+        assert ph.percentile.get(fld) is None
+    # 紧邻占位季的 2019Q4 无上期 → N/A；2020Q1 与 2019Q4 相邻 → 正常计算
+    assert pts[3].qoq.get("np_ttm") is None and pts[3].base_sign.get("np_ttm", 0) == 0
+    assert abs(pts[4].qoq["np_ttm"] - (150.0 - 140.0) / 140.0 * 100) < 1e-12
+
+
+def test_fin_semiannual_records_use_natural_quarter_skeleton():
+    """半年一期/整季缺失：自然季度骨架铺齐，第 21 个自然季起出分位、QoQ 全 N/A。"""
+    start_q = _qidx(dt.date(2015, 6, 30))
+    periods = [_qend(start_q + 2 * k) for k in range(22)]     # 2015Q2..2025Q4，半年一条
+    recs = [_fin_record(p, p + dt.timedelta(days=100), 100.0 + 7 * k)
+            for k, p in enumerate(periods)]
+    pts = F.build(recs)
+    assert len(pts) == 43, "2015Q2..2025Q4 应铺成 43 个自然季度"
+    assert pts[0].period == dt.date(2015, 6, 30)
+    assert pts[-1].period == dt.date(2025, 12, 31)
+    # 奇数下标是缺失整季占位（如 2015Q3），values 全 None
+    for odd in range(1, len(pts), 2):
+        assert pts[odd].period == _qend(start_q + odd)
+        for fld, _ in F.FIN_FIELDS:
+            assert pts[odd].values.get(fld) is None
+    # 每个实际报告期的上一自然季都是占位/不存在 → 不得把半年变化当季度环比
+    for p in pts:
+        assert p.qoq.get("np_ttm") is None
+        assert p.base_sign.get("np_ttm", 0) == 0
+    qb = F.qoq_bins(pts, "np_ttm")
+    assert qb["n"] == 0 and "N/A" in qb["note"]
+    qd = F.qoq_distribution(pts, "np_ttm")
+    assert qd["正基数"]["count"] == 0 and qd["负基数"]["count"] == 0
+
+    # 第 21 个自然季（index 20）是 2020Q2（2020-06-30）：此时已有 11 个有效观测
+    assert pts[20].period == dt.date(2020, 6, 30)
+    assert all(p.percentile.get("np_ttm") is None for p in pts[:20])
+    assert pts[20].percentile["np_ttm"] is not None
+    s = next(x for x in F.summarize(pts) if x.field == "np_ttm")
+    assert s.first_pct_quarter == 21
+    assert s.n_percentile == 12       # 偶数下标 20,22,...,42
+    assert F.pct_distribution(pts, "np_ttm")["n"] == 12
+
+    # 直接把未铺骨架的稀疏季度点交给 quarterly_percentiles，暖机也按真实日历季度
+    sparse = [F.QuarterPoint(period=p, visible_from=p,
+                             values={"np_ttm": 100.0 + 7 * k})
+              for k, p in enumerate(periods)]
+    F.quarterly_percentiles(sparse)
+    assert sparse[9].percentile["np_ttm"] is None
+    assert sparse[10].percentile["np_ttm"] is not None   # 2020-06-30 = 第21自然季
+    assert sparse[10].first_pct_index.get("np_ttm") == 20
+    ss = next(x for x in F.summarize(sparse) if x.field == "np_ttm")
+    assert ss.first_pct_quarter == 21
+    assert ss.n_percentile == 12
+
+
+def test_fin_real_cache_natural_quarter_skeleton_and_qoq_readonly():
+    """真实缓存只读回归：930604/930625/930796/H30533 自然季度暖机 + 000827 as-of 断档。"""
+    fs_dir = pathlib.Path(_ROOT) / "cache" / "fs" / "cn"
+    cases = {
+        "930604": (45, dt.date(2020, 6, 30), 13),
+        "930625": (41, dt.date(2021, 6, 30), 11),
+        "930796": (41, dt.date(2021, 6, 30), 11),
+        "H30533": (47, dt.date(2019, 12, 31), 14),
+    }
+    if not all((fs_dir / f"{code}.json").is_file() for code in cases):
+        return                                  # 干净 checkout/CI 无离线缓存时跳过
+    import contracts
+
+    def _load(code: str):
+        payload = json.loads((fs_dir / f"{code}.json").read_text(encoding="utf-8"))
+        rows = payload.get("data", payload) if isinstance(payload, dict) else payload
+        fin, _stats = contracts.normalize_fin(
+            rows, code=code, allow_us_fallback=True)
+        return fin
+
+    for code, (n_skeleton, first_period, n_pct) in cases.items():
+        pts = F.build(_load(code))
+        assert len(pts) == n_skeleton, (code, len(pts), n_skeleton)
+        assert pts[20].period == first_period, (code, pts[20].period)
+        assert pts[20].percentile.get("np_ttm") is not None, code
+        s = next(x for x in F.summarize(pts) if x.field == "np_ttm")
+        assert s.quarters > 0, code
+        assert s.first_pct_quarter == 21, (code, s.first_pct_quarter)
+        assert s.n_percentile == n_pct, (code, s.n_percentile)
+        assert F.pct_distribution(pts, "np_ttm")["n"] == n_pct, code
+        # 全部为半年一期：任一期都没有相邻上季，季度环比必须全 N/A
+        assert all(p.qoq.get("np_ttm") is None for p in pts), code
+        assert all(p.base_sign.get("np_ttm", 0) == 0 for p in pts), code
+        assert F.qoq_bins(pts, "np_ttm")["n"] == 0, code
+
+    p827 = fs_dir / "000827.json"
+    if p827.is_file():
+        fin = _load("000827")
+        cutoff = dt.date(2020, 4, 30)
+        pts = F.build([r for r in fin if r.visible_from <= cutoff])
+        placeholder = [p for p in pts if p.period == dt.date(2019, 12, 31)]
+        assert len(placeholder) == 1
+        for fld, _ in F.FIN_FIELDS:
+            assert placeholder[0].values.get(fld) is None
+            assert pts[-1].qoq.get(fld) is None
+            assert pts[-1].base_sign.get(fld, 0) == 0
+        assert pts[-1].period == dt.date(2020, 3, 31)
+        s = next(x for x in F.summarize(pts) if x.field == "np_ttm")
+        assert s.latest_qoq is None and s.latest_base_sign == 0
+        assert F.qoq_bins(pts, "np_ttm")["n"] == 24
+        assert F.qoq_distribution(pts, "np_ttm")["正基数"]["count"] == 24
+
+
+def test_l01_review_tests_not_recollected_by_test_backtest():
+    """L-01：test_backtest 的模块级命名空间不得再绑定评审测试函数造成重复收集。"""
+    import stats.test_backtest as tb_test
+    import stats.test_review_stats as rs
+    rebound = sorted(
+        name for name in vars(tb_test)
+        if name.startswith("test_") and callable(getattr(tb_test, name))
+        and getattr(getattr(tb_test, name), "__module__", "") == rs.__name__)
+    assert not rebound, f"test_backtest 又在模块级绑定了评审测试名：{rebound}"
+    assert hasattr(tb_test, "_REVIEW_TEST_NAMES"), "独立 runner 应保留别名调用名单"
+    assert set(tb_test._REVIEW_TEST_NAMES) <= {
+        n for n in vars(rs) if n.startswith("test_") and callable(getattr(rs, n))}
+    assert not (set(tb_test._TEST_NAMES) & set(tb_test._REVIEW_TEST_NAMES)), \
+        "本地白名单与评审测试名单不应交叉，否则独立 runner 会重复执行"
+
+
+def test_qoq_bins_na_note_excludes_skeleton_placeholders():
+    """qoq_bins 的 N/A 期数只数实际报告期，不把自然季度骨架占位季当报告期。"""
+    # 半年一期 fixture：22 个实际报告期、43 个骨架位；N/A 应写 22 期而非 43 期
+    start_q = _qidx(dt.date(2015, 6, 30))
+    periods = [_qend(start_q + 2 * k) for k in range(22)]
+    recs = [_fin_record(p, p + dt.timedelta(days=100), 100.0 + 7 * k)
+            for k, p in enumerate(periods)]
+    pts = F.build(recs)
+    assert len(pts) == 43
+    assert sum(1 for p in pts if p.placeholder) == 21
+    assert sum(1 for p in pts if not p.placeholder) == 22
+    qb = F.qoq_bins(pts, "np_ttm")
+    assert qb["n"] == 0
+    assert "22 期上期为 0/缺失记 N/A" in qb["note"], qb["note"]
+    assert "43 期" not in qb["note"]
+
+    # 缺整季 fixture：4 个实际报告期 + 1 个骨架占位；N/A 只数 2 个实际报告期
+    recs2 = [
+        _fin_record(dt.date(2019, 3, 31), dt.date(2019, 4, 30), 100.0),
+        _fin_record(dt.date(2019, 6, 30), dt.date(2019, 8, 30), 110.0),
+        _fin_record(dt.date(2019, 12, 31), dt.date(2020, 4, 30), 140.0),
+        _fin_record(dt.date(2020, 3, 31), dt.date(2020, 4, 30), 150.0),
+    ]
+    pts2 = F.build(recs2)
+    assert len(pts2) == 5 and sum(1 for p in pts2 if p.placeholder) == 1
+    qb2 = F.qoq_bins(pts2, "np_ttm")
+    assert qb2["n"] == 2
+    assert "2 期上期为 0/缺失记 N/A" in qb2["note"], qb2["note"]
+    assert "3 期上期为 0/缺失" not in qb2["note"]
+
+    # 真实缓存只读：930604 实际报告期 23 个（不是骨架 45 个）；
+    # 000827 cutoff 后 N/A 实际报告期 6 个（不是含占位的 7 个）。
+    fs_dir = pathlib.Path(_ROOT) / "cache" / "fs" / "cn"
+    if not (fs_dir / "930604.json").is_file():
+        return
+    import contracts
+
+    def _load(code: str):
+        payload = json.loads((fs_dir / f"{code}.json").read_text(encoding="utf-8"))
+        rows = payload.get("data", payload) if isinstance(payload, dict) else payload
+        fin, _stats = contracts.normalize_fin(
+            rows, code=code, allow_us_fallback=True)
+        return fin
+
+    pts3 = F.build(_load("930604"))
+    qb3 = F.qoq_bins(pts3, "np_ttm")
+    assert qb3["n"] == 0
+    assert "23 期上期为 0/缺失记 N/A" in qb3["note"], qb3["note"]
+    assert "45 期" not in qb3["note"]
+
+    if (fs_dir / "000827.json").is_file():
+        cutoff = dt.date(2020, 4, 30)
+        pts4 = F.build([r for r in _load("000827")
+                        if r.visible_from <= cutoff])
+        qb4 = F.qoq_bins(pts4, "np_ttm")
+        actual_na = sum(
+            1 for p in pts4
+            if not p.placeholder and p.qoq.get("np_ttm") is None
+            and p.base_sign.get("np_ttm", 0) == 0)
+        assert actual_na == 6
+        assert "6 期上期为 0/缺失记 N/A" in qb4["note"], qb4["note"]
+        assert "7 期上期为 0/缺失" not in qb4["note"]
 
 
 def run_all(verbose: bool = True) -> tuple[int, list]:

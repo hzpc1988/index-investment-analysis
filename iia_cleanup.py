@@ -208,6 +208,35 @@ def _inside(repo: pathlib.Path, p: pathlib.Path) -> bool:
         return False
 
 
+def _gc_unsafe_reason(repo: pathlib.Path) -> str | None:
+    """M-07：cache / cache/.gc 及其中间路径不得为链接/重解析点，也不能是普通文件。"""
+    try:
+        repo = pathlib.Path(repo).resolve()
+    except OSError:
+        return "仓库路径无法解析"
+    cache_dir = repo / "cache"
+    if _is_link(cache_dir):
+        return "cache 目录是链接/重解析点"
+    if os.path.lexists(cache_dir):
+        try:
+            if not cache_dir.is_dir():
+                return "cache 不是目录"
+        except OSError:
+            return "cache 不可访问"
+    gc_dir = cache_dir / ".gc"
+    if _is_link(gc_dir):
+        return "cache/.gc 是链接/重解析点"
+    if os.path.lexists(gc_dir):
+        try:
+            if not gc_dir.is_dir():
+                return "cache/.gc 不是目录"
+        except OSError:
+            return "cache/.gc 不可访问"
+        if not _inside(repo, gc_dir):
+            return "cache/.gc 位于仓库之外"
+    return None
+
+
 def _run_official(repo: pathlib.Path, args: list[str]) -> tuple[int, str]:
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
@@ -414,6 +443,14 @@ def main(argv=None) -> int:
     print(f"iia_cleanup · v{version} · {mode}")
     print(f"仓库：{repo}")
 
+    # M-07：cache / cache/.gc 为链接时入口级整次拒绝——不清理任何残留（包括
+    # 仓库内其它合法旧日志/字节码），不建锁、不写审计（与 auto_cleanup 一致）。
+    gc_reason = _gc_unsafe_reason(repo)
+    if gc_reason is not None:
+        print(f"✗ 拒绝清理：{gc_reason}（cache/.gc 不安全）；未做任何清理、未建锁、未写审计")
+        print("\n结果：有 1 项失败（不能视为清理完成）")
+        return 1
+
     hygiene, herr = _hygiene(repo)
     if herr:
         print(f"⚠ {herr}（本次跳过旧报告清理）")
@@ -491,6 +528,9 @@ def main(argv=None) -> int:
             "unknown": unknown,
         }
         try:
+            gc_reason = _gc_unsafe_reason(repo)
+            if gc_reason is not None:
+                raise OSError(f"拒绝写审计：{gc_reason}")
             log_path = audit_log_path(repo)
             log_path.parent.mkdir(parents=True, exist_ok=True)
             with log_path.open("a", encoding="utf-8", newline="\n") as fh:
@@ -527,7 +567,13 @@ def auto_cleanup(trigger: str = "auto", *, repo: str | os.PathLike | None = None
             return {"ok": True, "skipped": True, "reason": why, "rc": 0, "trigger": trigger,
                     "summary": [], "output": ""}
     target = str(pathlib.Path(repo).resolve()) if repo is not None else str(DEFAULT_REPO.resolve())
-    lock = _acquire_lock(pathlib.Path(target))
+    target_path = pathlib.Path(target)
+    gc_reason = _gc_unsafe_reason(target_path)
+    if gc_reason is not None:
+        msg = f"拒绝清理/不建锁不写审计：{gc_reason}"
+        return {"ok": False, "skipped": False, "rc": 1, "trigger": trigger,
+                "summary": ["✗ " + msg], "output": "✗ " + msg + "\n"}
+    lock = _acquire_lock(target_path)
     if lock is None:
         return {"ok": True, "skipped": True, "reason": "另一个清理进程正在运行", "rc": 0,
                 "trigger": trigger, "summary": [], "output": ""}
@@ -571,8 +617,13 @@ def report_auto(result: dict, print_fn=print) -> None:
 def _acquire_lock(repo: pathlib.Path):
     """跨进程非阻塞排他锁：并发入口只有一个真正清理，其余跳过并等下一个事件。"""
     try:
+        gc_reason = _gc_unsafe_reason(repo)
+        if gc_reason is not None:
+            return None
         gc = repo / "cache" / ".gc"
         gc.mkdir(parents=True, exist_ok=True)
+        if _is_link(gc) or not _inside(repo, gc):
+            return None
         fh = open(gc / "cleanup.lock", "a+b")
         if fh.tell() == 0:
             fh.write(b"\0")
@@ -640,4 +691,11 @@ def run_guarded_cli(trigger: str, main_fn, *, cleanup_before: bool = True) -> in
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     raise SystemExit(main())

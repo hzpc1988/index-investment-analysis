@@ -991,7 +991,8 @@ def test_publish_never_reports_success_without_a_credential():
     with _tf.TemporaryDirectory() as _empty_home:
         env["HOME"] = _empty_home
         r = _sp.run([_sys.executable, str(here / "publish.py"), "--check-only"],
-                    cwd=here, capture_output=True, text=True, timeout=120, env=env)
+                    cwd=here, capture_output=True, text=True, encoding="utf-8",
+                    errors="replace", timeout=120, env=env)
     out = (r.stdout or "") + (r.stderr or "")
     # 有凭证的机器上会走别的分支，此时不强制退出码，但仍要检查「不许静默成功」
     if "没有凭证" in out:
@@ -1122,6 +1123,7 @@ def run_all(verbose: bool = True):
         if fn is None:
             failed.append((n, "未定义"))
             continue
+        snap = _isolation_snapshot()
         try:
             fn()
             passed += 1
@@ -1131,6 +1133,8 @@ def run_all(verbose: bool = True):
             failed.append((n, f"{type(e).__name__}: {e}"))
             if verbose:
                 print(f"  ✗ {n}  {type(e).__name__}: {e}")
+        finally:
+            _isolation_restore(snap)
     if shield is not None:
         shield[0].PROBE_LOG = shield[1]
     if verbose:
@@ -1321,9 +1325,10 @@ def test_analyze_never_blocks_when_not_a_tty():
     from pathlib import Path as _P
 
     base = _P(__file__).resolve().parent.parent
-    r = _sp.run([sys.executable, str(base / "analyze.py"), "沪深"],
+    r = _sp.run([sys.executable, "-X", "utf8", str(base / "analyze.py"), "沪深"],
                 cwd=str(base), stdin=_sp.DEVNULL,
-                capture_output=True, text=True, timeout=90)
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=90)
     assert r.returncode == 2, f"退出码应为 2（歧义），实得 {r.returncode}：{r.stderr[-400:]}"
     assert "000300" in r.stderr, "非交互分支的候选里没有沪深300"
     # 用户明确说过「不想输入 zhisu 这 5 个字母」，候选提示里也不许再教他敲 zhisu
@@ -1379,7 +1384,8 @@ def test_zhisu_wrapper_exists_and_forwards():
         pytest.skip("zhisu 是 POSIX shebang 转发壳；Windows 使用 zhisu.cmd")
     import subprocess as _sp
     r = _sp.run([str(p), "hs300", "--synthetic", "--out", "/tmp/_t_zhisu"],
-                capture_output=True, text=True, timeout=180)
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=180)
     assert r.returncode == 0, f"zhisu hs300 跑失败：{(r.stderr or r.stdout)[-400:]}"
     assert "000300" in (r.stdout + r.stderr), "zhisu 没把 hs300 解析成 000300"
 
@@ -1504,7 +1510,8 @@ def test_shellhook_takes_over_only_index_words():
 
     def run(word: str, *rest: str) -> int:
         r = _sp.run([_sys.executable, str(hook), word, *rest],
-                    cwd=str(base), capture_output=True, text=True, timeout=90)
+                    cwd=str(base), capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", timeout=90)
         return r.returncode
 
     # 真指数词：转发给 analyze.py。加 --help，让它打印用法就退出，不真跑数据。
@@ -1548,7 +1555,8 @@ def test_install_shell_is_idempotent():
                "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
         for _ in range(3):
             _sp.run([_sys.executable, str(base / "install_shell.py")],
-                    cwd=str(base), env=env, capture_output=True, text=True, timeout=90)
+                    cwd=str(base), env=env, capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", timeout=90)
         txt = (home / ".zshrc").read_text(encoding="utf-8")
         assert txt.count("# >>> 指数投资分析") == 1, f"跑了 3 遍，rc 里出现了多段：\n{txt}"
         assert "export FOO=1" in txt, "把用户原有配置弄丢了"
@@ -2092,8 +2100,9 @@ def test_verify_remote_refuses_to_pass_without_listing():
 
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     r = subprocess.run(
-        [sys.executable, os.path.join(here, "verify_remote.py")],
-        cwd=here, capture_output=True, text=True,
+        [sys.executable, "-X", "utf8", os.path.join(here, "verify_remote.py")],
+        cwd=here, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=120,
     )
     assert r.returncode == 4, f"无 listing 时应返回 4（无法核对），实际 {r.returncode}"
     assert "无法核对" in (r.stdout + r.stderr), r.stdout + r.stderr
@@ -2219,8 +2228,9 @@ def test_sync_dry_run_does_not_pretend_to_verify():
     """
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     r = subprocess.run(
-        [sys.executable, os.path.join(here, "sync.py"), "--dry-run"],
-        cwd=here, capture_output=True, text=True, timeout=180,
+        [sys.executable, "-X", "utf8", os.path.join(here, "sync.py"), "--dry-run"],
+        cwd=here, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=180,
     )
     out = r.stdout + r.stderr
     assert r.returncode == 0, f"dry-run 应返回 0，实际 {r.returncode}：{out[-400:]}"
@@ -2249,8 +2259,9 @@ def test_sync_already_uploaded_still_verifies():
     """
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     r = subprocess.run(
-        [sys.executable, os.path.join(here, "sync.py"), "--already-uploaded"],
-        cwd=here, capture_output=True, text=True, timeout=180,
+        [sys.executable, "-X", "utf8", os.path.join(here, "sync.py"), "--already-uploaded"],
+        cwd=here, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=180,
     )
     out = r.stdout + r.stderr
     assert "already-uploaded" in out, f"应打印跳过上传的说明：{out[-300:]}"
@@ -2323,6 +2334,53 @@ def test_probe_output_contains_action_steps_when_not_rotatable():
 
 
 # ---------------------------------------------------------------- token 池（v52）
+#: 隔离相关环境变量。L-03：keystore/token 测试会改它们，必须在每个用例后恢复。
+_ISOLATED_ENV_KEYS = ("IIA_BOOT_KEY", "LIXINGER_TOKEN")
+
+
+def _isolation_snapshot():
+    """保存测试可能改写的环境变量与 token_pool/keystore 模块路径。
+
+    L-03：`_isolate_keystore()` / `_isolate_token_home()` 直接改 `os.environ`
+    与模块全局；旧实现没有 teardown，最后一个 keystore 测试后 `IIA_BOOT_KEY`
+    仍留在进程里，后续用例/反向执行会看到测试密钥。pytest 由 autouse fixture
+    统一恢复；直接 `python stats/test_stats.py` 的 run_all 也按用例快照/恢复。
+    """
+    import keystore as KS
+    import token_pool as TP
+
+    env = {k: os.environ.get(k) for k in _ISOLATED_ENV_KEYS}
+    ks = {k: getattr(KS, k) for k in ("KEY_FILE", "BOOT_FILE", "CACHE", "REMOTE_NAME")}
+    tp = {k: getattr(TP, k) for k in ("MAIN", "POOL", "DEAD", "HIST", "SECRETS")}
+    return env, ks, tp
+
+
+def _isolation_restore(snap) -> None:
+    import keystore as KS
+    import token_pool as TP
+
+    env, ks, tp = snap
+    for key, value in env.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    for key, value in ks.items():
+        setattr(KS, key, value)
+    for key, value in tp.items():
+        setattr(TP, key, value)
+
+
+@pytest.fixture(autouse=True)
+def _restore_isolation_after_each_test():
+    """每条 test_stats 用例结束都还原环境变量/模块路径，消除顺序依赖（L-03）。"""
+    snap = _isolation_snapshot()
+    try:
+        yield
+    finally:
+        _isolation_restore(snap)
+
+
 def _isolate_token_home():
     """把 token_pool 的三个路径指到临时目录，避免碰用户真实的 ~/.lixinger_*。
 
@@ -2588,7 +2646,11 @@ def test_manifest_declared_tests_all_exist():
 
 
 def _isolate_keystore():
-    """把 keystore 的四个路径和引导密钥一起指到临时目录。"""
+    """把 keystore 的四个路径和引导密钥一起指到临时目录。
+
+    环境变量/模块全局的还原由 autouse fixture（pytest）与 run_all 的
+    finally 负责（L-03）；这里不再留下跨用例的全局状态。
+    """
     import tempfile
     import pathlib
     import keystore as KS
@@ -2955,7 +3017,8 @@ def _docs_have_uncommitted_changes(base, names) -> bool:
     try:
         r = subprocess.run(
             ["git", "status", "--porcelain", "--"] + list(names),
-            cwd=str(base), capture_output=True, text=True, timeout=20)
+            cwd=str(base), capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=20)
     except (OSError, subprocess.SubprocessError):
         return True
     if r.returncode != 0:

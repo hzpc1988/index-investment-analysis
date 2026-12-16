@@ -251,13 +251,13 @@ def auto_restore() -> tuple[bool, str]:
     if url:
         try:
             text = _fetch(url, os.environ.get(ENV_HEADER, "").strip())
-        except (urllib.error.URLError, urllib.error.HTTPError, RuntimeError, OSError) as e:
+            tok = parse_token(text)
+            if tok:
+                install(tok)
+                return True, f"已从 {ENV_URL}（{mask(tok)}）恢复到本机 token 池"
+            return False, f"{ENV_URL} 返回内容里解析不出 token"
+        except Exception as e:  # noqa: BLE001 - InvalidURL/HTTPException 等也必须安全摘要
             return False, f"{ENV_URL} 取不到：{getattr(e, 'code', type(e).__name__)}"
-        tok = parse_token(text)
-        if tok:
-            install(tok)
-            return True, f"已从 {ENV_URL}（{mask(tok)}）恢复到本机 token 池"
-        return False, f"{ENV_URL} 返回内容里解析不出 token"
     return False, f"未设置 {ENV_URL} / {ENV_FILE}"
 
 
@@ -328,4 +328,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     sys.exit(main())

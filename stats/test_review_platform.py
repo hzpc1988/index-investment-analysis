@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as _real_dt
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -83,6 +84,35 @@ def _freeze_release_date(monkeypatch, year: int, month: int, day: int):
 
 def _snapshot(root: pathlib.Path, paths) -> dict:
     return {p: (p.read_bytes() if p.is_file() else None) for p in paths}
+
+
+def _git(root: pathlib.Path, *args, check: bool = False):
+    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    if check and r.returncode != 0:
+        raise AssertionError(f"git {args} failed rc={r.returncode}: {r.stdout}\n{r.stderr}")
+    return r
+
+
+def _init_git_repo(root: pathlib.Path) -> str:
+    """把隔离副本变成真实临时 git 仓库并提交 baseline；返回 baseline HEAD。"""
+    if not shutil.which("git"):
+        pytest.skip("git 不可用")
+    r = _git(root, "init", "-q")
+    if r.returncode != 0:
+        pytest.skip("git init 不可用")
+    _git(root, "config", "user.email", "tester@example.invalid", check=True)
+    _git(root, "config", "user.name", "tester", check=True)
+    _git(root, "add", "-A", check=True)
+    _git(root, "commit", "-qm", "baseline", check=True)
+    return _git(root, "rev-parse", "HEAD", check=True).stdout.strip()
+
+
+def _stub_release_gates(monkeypatch, release, *, stale=None):
+    monkeypatch.setattr(release, "gate_selfcheck",
+                        lambda *, allow_version_drift=False: True)
+    monkeypatch.setattr(release, "gate_docs", lambda **kw: True)
+    monkeypatch.setattr(release, "stale_tickets", lambda: list(stale or []))
 
 
 # ---------------------------------------------------------------- M-01 token 解析
@@ -661,6 +691,10 @@ def _pc(monkeypatch, tmp):
     import precompute
 
     monkeypatch.setattr(config, "CACHE_DIR", tmp / "cache")
+    # 隔离测试固定 JSON 后端且强制开启镜像：集成机若装了 pyarrow 或全局
+    # IIA_CACHE_MIRROR=0，镜像落盘扩展名/是否写入会不同，测试不应依赖环境。
+    monkeypatch.setattr(precompute, "_HAS_PARQUET", False)
+    monkeypatch.setenv("IIA_CACHE_MIRROR", "1")
     return precompute
 
 
@@ -702,7 +736,7 @@ def test_m03_done_only_or_corrupt_or_tampered_is_not_present(tmp, monkeypatch):
     assert pc.is_done("cn", "000303", "fundamental") is False
     cov = pc.verify_coverage([("cn", "000303")], "fundamental")
     assert cov.present == 0 and "cn/000303" in cov.invalid
-    assert "sha256" in cov.invalid_reasons["cn/000303"]
+    assert "哈希" in cov.invalid_reasons["cn/000303"] or "sha256" in cov.invalid_reasons["cn/000303"]
 
     # 4) .done.rows 与实际行数不一致
     pc.save("cn", "000304", "fundamental",
@@ -747,7 +781,8 @@ def test_m03_main_cache_fallback_is_validated_when_mirror_absent(tmp, monkeypatc
     main.parent.mkdir(parents=True, exist_ok=True)
     main.write_text(json.dumps({"data": rows}, ensure_ascii=False), encoding="utf-8")
     (main.with_name(main.name + ".meta.json")).write_text(
-        json.dumps({"rows": 2, "rows_hash": pc._main_rows_hash(rows)}), encoding="utf-8")
+        json.dumps({"rows": 2, "content_sha256": pc.rows_content_hash(rows),
+                    "rows_hash": pc._main_rows_hash(rows)}), encoding="utf-8")
     pc.mark_done("cn", "000306", "fundamental", 2)
     assert pc.is_done("cn", "000306", "fundamental") is True
     cov = pc.verify_coverage([("cn", "000306")], "fundamental")
@@ -775,6 +810,8 @@ def test_r01_code_hash_ignores_ignored_local_files_and_detects_changes(
     (root / "junk.parquet").write_bytes(b"PAR1junk")
     (root / ".test_tmp").mkdir(exist_ok=True)
     (root / ".test_tmp" / "scratch.txt").write_text("local temp", encoding="utf-8")
+    # 隔离副本来自并行编辑中的工作树；先把 manifest 文档指纹对齐副本当前 docs。
+    release._refresh_manifest_docs_sha()
     vc.write_lock()
     ok, msgs, _info = vc.check()
     assert ok, msgs
@@ -1174,3 +1211,656 @@ def test_l08_append_changelog_title_only_inserts_after_title(tmp, monkeypatch, o
     assert text.index("# 变更日志") < text.index("## v2 · ")
     assert text.index("## v2 · ") > 0
     assert "第二条" in text and "`b.py`" in text
+
+
+# ---------------------------------------------------------------- PR1 复审：M-11 token MAIN
+def test_m11_token_pool_main_multiline_comments_rotate_and_probe(tmp, monkeypatch):
+    import config
+    import token_pool
+    import token_probe
+
+    first = "7" * 36
+    second = "8" * 36
+    main = tmp / ".lixinger_token"
+    main.write_text("# comment line\n\n" + first + "\n" + second + "\n", encoding="utf-8")
+    monkeypatch.delenv("LIXINGER_TOKEN", raising=False)
+    monkeypatch.setattr(token_pool, "MAIN", main)
+    monkeypatch.setattr(token_pool, "POOL", tmp / "missing_pool")
+    monkeypatch.setattr(token_pool, "SECRETS", tmp / "missing_secrets")
+    monkeypatch.setattr(token_pool, "DEAD", tmp / "missing_dead")
+    monkeypatch.setattr(token_pool, "HIST", tmp / "missing_hist")
+    monkeypatch.setattr(config, "TOKEN_FILE_CANDIDATES", (main,))
+    monkeypatch.setattr(config, "TOKEN_JSON_CANDIDATES", ())
+
+    cands = token_pool.candidates()
+    assert cands[:2] == [first, second], cands
+    assert all("\n" not in t and "\r" not in t and "#" not in t for t in cands)
+    assert config.read_token() == cands[0] == first
+    assert token_pool.rotate(first) == second
+
+    # 带 BOM 的 MAIN 也不得把 BOM 带进 token
+    bom_main = tmp / ".lixinger_token_bom"
+    bom_main.write_bytes(b"\xef\xbb\xbf" + ("# c\n" + first + "\n").encode("utf-8"))
+    monkeypatch.setattr(token_pool, "MAIN", bom_main)
+    cands_bom = token_pool.candidates()
+    assert cands_bom[0] == first and "\ufeff" not in cands_bom[0]
+
+    # 探活（scan）拿到的候选不得含换行/注释
+    monkeypatch.setattr(token_pool, "MAIN", main)
+    probed: list[str] = []
+
+    def fake_probe(tok, code="000300", area="cn"):
+        probed.append(tok)
+        return False, "skip"
+
+    monkeypatch.setattr(token_probe, "probe_one", fake_probe)
+    token_probe.scan()
+    assert probed == [first, second], probed
+    assert all("\n" not in t and "#" not in t for t in probed)
+
+
+# ---------------------------------------------------------------- PR1 复审：M-13 内容哈希
+def test_m13_sidecar_missing_and_fs_main_fallback_content_hash(tmp, monkeypatch):
+    import data_source
+    import precompute as pc
+
+    pc = _pc(monkeypatch, tmp)
+    rows = [{"reportDate": "2025-01-01", "q": 10},
+            {"reportDate": "2025-02-01", "q": 20}]
+
+    # 1) 正常 save fs：done 绑定 content_sha256，sidecar 带 content_sha256
+    res = pc.save("cn", "000320", "fs", rows)
+    assert res.ok
+    d = pc.partition_dir("cn", "000320")
+    mirror = d / "fs.json"
+    sidecar = mirror.with_name(mirror.name + ".meta.json")
+    done = json.loads((d / "fs.done").read_text(encoding="utf-8"))
+    assert done["content_sha256"] == pc.rows_content_hash(rows)
+    assert json.loads(sidecar.read_text(encoding="utf-8"))["content_sha256"] == done["content_sha256"]
+    assert pc.is_done("cn", "000320", "fs") is True
+    assert pc.load("cn", "000320", "fs") == rows
+    cov = pc.verify_coverage([("cn", "000320")], "fs")
+    assert cov.present == 1 and cov.complete, cov
+
+    # 同长度篡改镜像：即使 sidecar 仍在（sha/content 均不符）也必须 invalid + load 拒绝
+    tampered = '[{"reportDate": "2025-01-01", "q": 99}, {"reportDate": "2025-02-01", "q": 88}]'
+    assert len(tampered.encode("utf-8")) == len(mirror.read_bytes())
+    mirror.write_text(tampered, encoding="utf-8")
+    assert pc.is_done("cn", "000320", "fs") is False
+    assert pc.verify_coverage([("cn", "000320")], "fs").present == 0
+    with pytest.raises(RuntimeError):
+        pc.load("cn", "000320", "fs")
+
+    # 删除镜像 sidecar（数据可能未改）也不得算完成
+    pc.save("cn", "000320", "fs", rows)
+    sidecar.unlink()
+    assert pc.verify_cache("cn", "000320", "fs")[0] is False
+    assert pc.is_done("cn", "000320", "fs") is False
+    cov_missing = pc.verify_coverage([("cn", "000320")], "fs")
+    assert cov_missing.present == 0 and not cov_missing.complete
+    assert "cn/000320" in cov_missing.invalid
+    with pytest.raises(RuntimeError):
+        pc.load("cn", "000320", "fs")
+    # warmup 不得跳过，必须重抓并恢复有效缓存
+    calls: list[tuple] = []
+
+    def fetcher(area, code, kind):
+        calls.append((area, code, kind))
+        return rows
+
+    rep = pc.warmup_batch([("cn", "000320")], fetcher, kind="fs")
+    assert calls == [("cn", "000320", "fs")]
+    assert rep.newly_ok == 1 and rep.failed == [], rep
+    assert pc.is_done("cn", "000320", "fs") is True
+
+
+def test_m13_fs_main_cache_fallback_requires_meta_and_content_hash(tmp, monkeypatch):
+    import data_source
+    import precompute as pc
+
+    pc = _pc(monkeypatch, tmp)
+    rows = [{"reportDate": "2025-01-01", "q": 10},
+            {"reportDate": "2025-02-01", "q": 20}]
+    # 数据层真实链路：主缓存 + fs sidecar（content_sha256）+ 镜像
+    data_source._write_cache("fs", "cn", "000321", {"saved": "now", "data": rows})
+    main = pc.main_cache_path("cn", "000321", "fs")
+    meta = json.loads(main.with_name(main.name + ".meta.json").read_text(encoding="utf-8"))
+    assert meta["rows"] == 2
+    assert meta["content_sha256"] == pc.rows_content_hash(rows)
+    # 标记完成（mark_done 自动从现有缓存绑定内容哈希）
+    pc.mark_done("cn", "000321", "fs", len(rows))
+    assert pc.is_done("cn", "000321", "fs") is True
+
+    # 模拟 cache_gc 回收镜像与镜像 sidecar，只留主缓存/meta/.done
+    d = pc.partition_dir("cn", "000321")
+    (d / "fs.json").unlink()
+    (d / "fs.json.meta.json").unlink()
+    assert pc.is_done("cn", "000321", "fs") is True
+    assert pc.load("cn", "000321", "fs") == rows
+    cov = pc.verify_coverage([("cn", "000321")], "fs")
+    assert cov.present == 1 and cov.complete, cov
+    # verify_cache 针对镜像不存在时返回 None（走主缓存 status），但回退校验必须通过
+    # 同长度篡改主缓存内容：即使 rows 数不变也必须 invalid + load 拒绝
+    tampered = [{"reportDate": "2025-01-01", "q": 99},
+                {"reportDate": "2025-02-01", "q": 88}]
+    main.write_text(json.dumps({"saved": "now", "data": tampered},
+                               ensure_ascii=False), encoding="utf-8")
+    assert pc.is_done("cn", "000321", "fs") is False
+    cov_bad = pc.verify_coverage([("cn", "000321")], "fs")
+    assert cov_bad.present == 0 and not cov_bad.complete
+    with pytest.raises(RuntimeError):
+        pc.load("cn", "000321", "fs")
+    # 删除主缓存 sidecar 也不得通过
+    data_source._write_cache("fs", "cn", "000322", {"saved": "now", "data": rows})
+    pc.mark_done("cn", "000322", "fs", len(rows))
+    d2 = pc.partition_dir("cn", "000322")
+    (d2 / "fs.json").unlink()
+    (d2 / "fs.json.meta.json").unlink()
+    main2 = pc.main_cache_path("cn", "000322", "fs")
+    main2.with_name(main2.name + ".meta.json").unlink()
+    assert pc.is_done("cn", "000322", "fs") is False
+
+
+# ---------------------------------------------------------------- PR1 复审：M-16 版本载体 fail-closed
+@pytest.mark.parametrize("mutation", [
+    "missing_version_file", "manifest_version", "skill_version",
+    "plan_version", "record_version", "manifest_docs_sha", "manifest_docs_sha_mismatch",
+])
+def test_m16_missing_carrier_or_docs_sha_fails_write_and_check(tmp, monkeypatch, mutation):
+    import re as _re
+
+    root = _copy_repo(tmp)
+    release, _docs_current, vc = _bind_release(root, monkeypatch)
+    release._refresh_manifest_docs_sha()
+    vc.write_lock()
+    ok, msgs, _info = vc.check()
+    assert ok, msgs
+
+    if mutation == "missing_version_file":
+        (root / "VERSION").unlink()
+    elif mutation == "manifest_version":
+        m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        m.pop("version", None)
+        (root / "manifest.json").write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n",
+                                            encoding="utf-8")
+    elif mutation == "skill_version":
+        p = root / "SKILL.md"
+        p.write_text(_re.sub(r"(?m)^version:\s*\d+\s*$\n?", "", p.read_text(encoding="utf-8"),
+                             count=1), encoding="utf-8")
+    elif mutation == "plan_version":
+        p = root / "架构论证方案.md"
+        p.write_text(_re.sub(r"\*\*版本\s*\d+\*\*", "**版本**",
+                             p.read_text(encoding="utf-8")), encoding="utf-8")
+    elif mutation == "record_version":
+        p = root / "论证过程记录.md"
+        p.write_text(_re.sub(r"\*\*版本\s*\d+\*\*", "**版本**",
+                             p.read_text(encoding="utf-8")), encoding="utf-8")
+    elif mutation == "manifest_docs_sha":
+        m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        m.pop("docs_sha256", None)
+        (root / "manifest.json").write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n",
+                                            encoding="utf-8")
+    else:
+        m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        m["docs_sha256"] = "0" * 64
+        (root / "manifest.json").write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n",
+                                            encoding="utf-8")
+
+    with pytest.raises(SystemExit):
+        vc.write_lock()
+    ok2, msgs2, _info2 = vc.check()
+    assert not ok2, msgs2
+    if mutation in ("manifest_docs_sha", "manifest_docs_sha_mismatch"):
+        assert any("docs_sha" in m or "文档指纹" in m for m in msgs2), msgs2
+    else:
+        assert any("缺失" in m or "不一致" in m for m in msgs2), msgs2
+
+
+def test_m16_live_docs_hash_missing_fails_check_and_write(tmp, monkeypatch):
+    root = _copy_repo(tmp)
+    release, _docs_current, vc = _bind_release(root, monkeypatch)
+    release._refresh_manifest_docs_sha()
+    vc.write_lock()
+    monkeypatch.setattr(vc, "docs_hash", lambda: None)
+    ok, msgs, _info = vc.check()
+    assert not ok and any("文档指纹" in m for m in msgs), msgs
+    with pytest.raises(SystemExit):
+        vc.write_lock()
+
+
+# ---------------------------------------------------------------- PR1 复审：H-05 路径/暂存/提交校验
+def test_h05_whitespace_path_committed_and_clean_clone_lock_passes(tmp, monkeypatch):
+    root = _copy_repo(tmp)
+    release, _docs_current, _vc = _bind_release(root, monkeypatch)
+    base_head = _init_git_repo(root)
+    old = release.read_ver()
+    note = root / "notes" / "release note.md"
+    note.parent.mkdir()
+    note.write_text("content with spaces\n", encoding="utf-8")
+    _stub_release_gates(monkeypatch, release)
+    monkeypatch.setattr(sys, "argv", ["release.py", "空格路径回归", "--no-push"])
+    rc = release.main()
+    assert rc == 0, "含空格文件名必须能正常发布提交"
+    assert release.read_ver() == old + 1
+    assert _git(root, "rev-parse", "HEAD").stdout.strip() != base_head
+    show = _git(root, "show", "HEAD:notes/release note.md")
+    assert show.returncode == 0 and "content with spaces" in show.stdout
+    assert _git(root, "show", "HEAD:VERSION").stdout.strip() == str(old + 1)
+    assert _git(root, "status", "--porcelain").stdout.strip() == "", "提交后不应残留未提交改动"
+    assert _git(root, "diff", "--cached", "--name-only").stdout.strip() == ""
+
+    assert shutil.which("git")
+    clone = tmp / "clean clone"
+    clone.mkdir()
+    # 用 checkout-index 导出 HEAD 的干净检出（等价干净 clone 文件树；沙箱里
+    # git clone 本地路径会额外起 sh 服务进程，受 Win32 沙箱限制）。
+    r = subprocess.run(["git", "-C", str(root), "checkout-index", "-a", "-f",
+                        f"--prefix={str(clone)}/"], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    assert r.returncode == 0, r.stderr
+    assert (clone / "notes" / "release note.md").is_file()
+    assert (clone / "version_lock.json").is_file()
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    chk = subprocess.run([sys.executable, "-B", str(clone / "version_consistency.py"), "--check"],
+                         cwd=str(clone), env=env, capture_output=True, text=True,
+                         encoding="utf-8", errors="replace")
+    assert chk.returncode == 0, (chk.stdout + chk.stderr)
+
+
+def test_h05_git_add_failure_rolls_back_index_and_reports_nonzero(tmp, monkeypatch):
+    root = _copy_repo(tmp)
+    release, _docs_current, _vc = _bind_release(root, monkeypatch)
+    base_head = _init_git_repo(root)
+    old = release.read_ver()
+    note = root / "notes" / "release note.md"
+    note.parent.mkdir()
+    note.write_text("will not be committed\n", encoding="utf-8")
+    before = _snapshot(root, release._version_files())
+    before_lock = (root / "version_lock.json").read_bytes()
+    _stub_release_gates(monkeypatch, release)
+    real_git = release.git
+    target = "notes/release note.md"
+
+    def fake_git(*a, **kw):
+        if a and a[0] == "add" and any(str(x) == target for x in a):
+            return subprocess.CompletedProcess(args=["git", *a], returncode=1,
+                                               stdout="", stderr="simulated add failure")
+        return real_git(*a, **kw)
+
+    monkeypatch.setattr(release, "git", fake_git)
+    monkeypatch.setattr(sys, "argv", ["release.py", "add 失败注入",
+                                      "--ver", str(old + 1), "--no-push"])
+    rc = release.main()
+    assert rc != 0, "git add 失败必须使发布失败，不能继续提交并返回 0"
+    assert _git(root, "rev-parse", "HEAD").stdout.strip() == base_head, "不得产生新 commit"
+    assert _git(root, "diff", "--cached", "--name-only").stdout.strip() == "", (
+        "add 失败后必须恢复索引/暂存状态，不能留下半暂存")
+    status = _git(root, "status", "--porcelain").stdout
+    assert "version_lock.json" not in status and "VERSION" not in status
+    assert _snapshot(root, release._version_files()) == before
+    assert (root / "version_lock.json").read_bytes() == before_lock
+    assert release.read_ver() == old
+
+
+# ---------------------------------------------------------------- PR1 复审：H-06 提交失败事务/幂等
+@pytest.mark.parametrize("retry_with_ver", [True, False])
+def test_h06_commit_failure_rolls_back_then_retry_no_duplicate_or_skip(
+        tmp, monkeypatch, retry_with_ver):
+    root = _copy_repo(tmp)
+    release, _docs_current, _vc = _bind_release(root, monkeypatch)
+    base_head = _init_git_repo(root)
+    import install
+
+    old = release.read_ver()
+    before = _snapshot(root, release._version_files())
+    target = install.SKILLS_HOME / install.SKILL_ID
+    target.mkdir(parents=True, exist_ok=True)
+    old_skill = ("---\nname: index-investment-analysis\nversion: " + str(old)
+                 + "\n---\nold registration\n").encode("utf-8")
+    (target / "SKILL.md").write_bytes(old_skill)
+    (target / ".points_to").write_bytes(b"old-points\n")
+    reg_before = {p.name: p.read_bytes() for p in target.rglob("*") if p.is_file()}
+    (root / "probe_commit_fail.txt").write_text("new change\n", encoding="utf-8")
+    _stub_release_gates(monkeypatch, release)
+    real_git = release.git
+    state = {"fail": True}
+
+    def flaky_git(*a, **kw):
+        if state["fail"] and a and a[0] == "commit":
+            return subprocess.CompletedProcess(args=["git", *a], returncode=1,
+                                               stdout="", stderr="fatal: simulated pre-commit rejection")
+        return real_git(*a, **kw)
+
+    monkeypatch.setattr(release, "git", flaky_git)
+    monkeypatch.setattr(sys, "argv", ["release.py", "提交失败回滚回归", "--no-push"])
+    rc = release.main()
+    assert rc == 4
+    assert release.read_ver() == old, "commit 失败后 VERSION 必须回滚"
+    assert _snapshot(root, release._version_files()) == before, "版本载体/CHANGELOG/锁必须完整回滚"
+    reg_after = {p.name: p.read_bytes() for p in target.rglob("*") if p.is_file()}
+    assert reg_after == reg_before, "外部注册副本必须随 commit 失败回滚"
+    assert _git(root, "rev-parse", "HEAD").stdout.strip() == base_head, "HEAD 不得前进"
+    assert _git(root, "diff", "--cached", "--name-only").stdout.strip() == "", "不得留下半提交暂存"
+    status = _git(root, "status", "--porcelain").stdout
+    assert "VERSION" not in status and "version_lock.json" not in status
+    assert "probe_commit_fail.txt" in status
+    assert ("## v" + str(old + 1)) not in (root / "CHANGELOG.md").read_text(encoding="utf-8")
+
+    # 修复失败原因后重跑：--ver N / 不带 --ver 都不得重复 CHANGELOG 或跳号
+    state["fail"] = False
+    argv = ["release.py", "提交失败重跑回归"]
+    if retry_with_ver:
+        argv += ["--ver", str(old + 1)]
+    argv += ["--no-push"]
+    monkeypatch.setattr(sys, "argv", argv)
+    rc2 = release.main()
+    assert rc2 == 0
+    new = old + 1
+    assert release.read_ver() == new, "不带 --ver 重跑不得从已回滚的旧版跳号"
+    changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert changelog.count(f"## v{new} ·") == 1, "重跑不得出现重复的 vN CHANGELOG 条目"
+    assert changelog.count(f"## v{new + 1} ·") == 0
+    head_changelog = _git(root, "show", "HEAD:CHANGELOG.md").stdout
+    assert head_changelog.count(f"## v{new} ·") == 1
+    assert _git(root, "show", "HEAD:VERSION").stdout.strip() == str(new)
+    assert _git(root, "status", "--porcelain").stdout.strip() == ""
+
+
+def test_l08_append_changelog_idempotent_same_version(tmp, monkeypatch):
+    import release
+
+    changelog = tmp / "CHANGELOG.md"
+    monkeypatch.setattr(release, "CHANGELOG", changelog)
+    release.append_changelog(5, "首次写入", ["a.py"])
+    first = changelog.read_text(encoding="utf-8")
+    assert first.count("## v5 ·") == 1
+    release.append_changelog(5, "重复写入应跳过", ["b.py"])
+    assert changelog.read_text(encoding="utf-8") == first
+
+
+def test_h06_real_git_identity_failure_rolls_back_without_staging(tmp, monkeypatch):
+    """真实 git commit 因身份缺失失败（非 mock returncode）也必须回滚干净。"""
+    root = _copy_repo(tmp)
+    release, _docs_current, _vc = _bind_release(root, monkeypatch)
+    base_head = _init_git_repo(root)
+    old = release.read_ver()
+    before = _snapshot(root, release._version_files())
+    (root / "probe_identity_fail.txt").write_text("new change\n", encoding="utf-8")
+    _git(root, "config", "--unset", "user.name")
+    _git(root, "config", "--unset", "user.email")
+    empty_cfg = tmp / "empty_gitconfig"
+    empty_cfg.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty_cfg))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for k in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
+              "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.delenv(k, raising=False)
+    _stub_release_gates(monkeypatch, release)
+    monkeypatch.setattr(sys, "argv", ["release.py", "身份失败回滚回归",
+                                      "--ver", str(old + 1), "--no-push"])
+    rc = release.main()
+    assert rc == 4
+    assert release.read_ver() == old
+    assert _snapshot(root, release._version_files()) == before
+    assert _git(root, "rev-parse", "HEAD").stdout.strip() == base_head
+    assert _git(root, "diff", "--cached", "--name-only").stdout.strip() == ""
+    status = _git(root, "status", "--porcelain").stdout
+    assert "VERSION" not in status and "probe_identity_fail.txt" in status
+
+
+# ---------------------------------------------------------------- PR1 复审：M-10 push 凭据不落 argv
+def test_m10_push_token_not_in_argv_or_output_and_timeout_redacted(monkeypatch):
+    import base64 as _b64
+    import release
+
+    fake = "FAKE" + "_REVIEW_" + "TOKEN_DO_NOT_USE"
+    monkeypatch.setenv("GITEE_TOKEN", fake)
+    monkeypatch.setattr(release, "_git_out",
+                        lambda *a: "https://gitee.com/example-owner/example-repo.git")
+    assert release.push_url() == "https://gitee.com/example-owner/example-repo.git"
+    assert fake not in (release.push_url() or "")
+    calls: list[tuple] = []
+
+    def fake_run(argv, **kw):
+        calls.append((list(argv), dict(kw.get("env") or {})))
+        return subprocess.CompletedProcess(argv, 0, stdout=f"ok {fake}\n",
+                                           stderr=f"fatal: {fake} rejected\n")
+
+    monkeypatch.setattr(release.subprocess, "run", fake_run)
+    ok, detail = release.push_to_origin()
+    assert ok is True
+    assert fake not in detail, "stdout/stderr 必须对 token 脱敏"
+    assert len(calls) == 1
+    argv, env = calls[0]
+    assert argv[:3] == ["git", "push", "https://gitee.com/example-owner/example-repo.git"]
+    assert fake not in " ".join(argv), "token 不得进入 git argv"
+    assert "@" not in argv[2] and "origin" not in argv
+    values = [v for k, v in env.items() if k.startswith("GIT_CONFIG_VALUE_")]
+    assert values and all(v.startswith("Authorization: Basic ") for v in values)
+    assert any(_b64.b64decode(v.split(" ", 2)[2]).decode("utf-8").endswith(":" + fake)
+               for v in values)
+    assert fake not in {v for k, v in env.items()}  # 原始 token 不进 env（只放 base64 头）
+    assert not any(k.startswith("GIT_CONFIG_VALUE_") or k == "GIT_CONFIG_COUNT"
+                   for k in os.environ), "不得污染父进程环境"
+    assert all(fake not in str(v) for v in env.values()), "子进程 env 不得再传原始 token"
+
+    def timeout_run(argv, **kw):
+        raise subprocess.TimeoutExpired(cmd=argv, timeout=1,
+                                        output=f"leak {fake}".encode("utf-8"))
+
+    monkeypatch.setattr(release.subprocess, "run", timeout_run)
+    ok2, detail2 = release.push_to_origin()
+    assert ok2 is False and fake not in detail2, "超时异常也必须脱敏"
+
+
+# ---------------------------------------------------------------- PR1 复审：precompute CLI 校验全量池
+def test_precompute_cli_rejects_incomplete_universe(tmp, monkeypatch, capsys):
+    import config
+    import index_universe as iu
+    import precompute as pc
+
+    monkeypatch.setattr(config, "CACHE_DIR", tmp / "cache")
+    bad_uni = types.SimpleNamespace(
+        source="fallback",
+        items=[types.SimpleNamespace(area="cn", code="000300", fs_table_type=None)],
+        area_status={}, area_errors={})
+    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: bad_uni)
+    rc = pc.main(["coverage", "--kind", "fs"])
+    cap = capsys.readouterr()
+    text = cap.out + cap.err
+    assert rc != 0, text
+    assert ("不完整" in text or "全市场" in text or "fallback" in text or "兜底" in text)
+    assert "complete=True" not in text
+    rc2 = pc.main(["warmup", "--kind", "fs"])
+    cap2 = capsys.readouterr()
+    text2 = cap2.out + cap2.err
+    assert rc2 != 0, text2
+    assert ("不完整" in text2 or "未开始" in text2 or "全市场" in text2)
+    assert "✓ 批量完成" not in cap2.out
+
+    # 完整池路径仍可用（mock validate 通过）
+    valid_uni = types.SimpleNamespace(
+        source="live",
+        items=[types.SimpleNamespace(area="cn", code="000300", fs_table_type=None)],
+        area_status={}, area_errors={})
+    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: valid_uni)
+    monkeypatch.setattr(iu, "validate_full_universe", lambda u: [])
+    assert pc._cli_expected(1) == [("cn", "000300")]
+    monkeypatch.setattr(iu, "validate_full_universe", lambda u: ["模拟不完整"])
+    with pytest.raises(RuntimeError):
+        pc._cli_expected()
+
+
+# ---------------------------------------------------------------- probe F: gate_selfcheck 崩溃不放行
+def test_gate_selfcheck_version_drift_nonzero_without_x_line_fails(monkeypatch, capsys):
+    import release
+
+    def killed_run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, -9, stdout="",
+                                           stderr="fatal: selfcheck killed before summary\n")
+
+    monkeypatch.setattr(release.subprocess, "run", killed_run)
+    assert release.gate_selfcheck(allow_version_drift=True) is False
+    out = capsys.readouterr().out
+    assert ("非零" in out or "失败" in out) and "fatal: selfcheck killed" in out
+
+    # 非零且带非版本 ✗ 行也失败
+    def fail_run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 1, stdout="✗ 架构完整性失败\n", stderr="")
+
+    monkeypatch.setattr(release.subprocess, "run", fail_run)
+    assert release.gate_selfcheck(allow_version_drift=True) is False
+
+    # 仅版本类 ✗ 行且 rc=0 仍按预检模式放行
+    def drift_run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 0, stdout="✗ 版本三方不一致\n通过 1 / 失败 1\n",
+                                           stderr="")
+
+    monkeypatch.setattr(release.subprocess, "run", drift_run)
+    assert release.gate_selfcheck(allow_version_drift=True) is True
+
+    # 超时/异常不得抛穿或误放行
+    def timeout_run(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, 600)
+
+    monkeypatch.setattr(release.subprocess, "run", timeout_run)
+    assert release.gate_selfcheck(allow_version_drift=True) is False
+
+    def boom_run(cmd, **kw):
+        raise OSError("cannot exec selfcheck")
+
+    monkeypatch.setattr(release.subprocess, "run", boom_run)
+    assert release.gate_selfcheck(allow_version_drift=True) is False
+
+
+# ---------------------------------------------------------------- PR1 终验 R-1：版本漂移预检放行
+def test_gate_selfcheck_rc1_only_version_drift_allows(monkeypatch, capsys):
+    import release
+
+    def run_with(out: str):
+        def fake(cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 1, stdout=out, stderr="")
+        monkeypatch.setattr(release.subprocess, "run", fake)
+
+    run_with(
+        "  ✗ 版本三方不一致：VERSION=396 / manifest=395 / 方案正文=395（跑 release.py 自动同步）\n"
+        "  ✗ 论证过程记录版本 v395 ≠ VERSION 396\n\n"
+        "自检未通过：2 项错误\n"
+    )
+    assert release.gate_selfcheck(allow_version_drift=True) is True
+    out = capsys.readouterr().out
+    assert "仅发现版本类失败" in out
+
+    # 典型 bump_version 后：仓库四载体已到新版，注册副本仍是旧版
+    run_with(
+        "  ✓ 版本三方一致 v396（VERSION / manifest / 方案 / 记录），2 份文档，30 条不变量\n"
+        "  ✗ 注册副本 version=395，而仓库是 v396——路标说错了版本，跑一次 python3 install.py 即可同步\n\n"
+        "自检未通过：1 项错误\n"
+    )
+    assert release.gate_selfcheck(allow_version_drift=True) is True
+    # 严格模式（同步后自检）绝不允许版本漂移
+    assert release.gate_selfcheck(allow_version_drift=False) is False
+
+
+def test_r1_bump_version_then_release_preflight_syncs_registration(tmp, monkeypatch):
+    root = _copy_repo(tmp)
+    release, _docs_current, _vc = _bind_release(root, monkeypatch)
+    import install
+
+    old = release.read_ver()
+    new = old + 1
+    target = install.SKILLS_HOME / install.SKILL_ID
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "SKILL.md").write_text(
+        "---\nname: index-investment-analysis\nversion: " + str(old)
+        + "\n---\nold registration\n", encoding="utf-8")
+    (target / ".points_to").write_text(str(root) + "\n", encoding="utf-8")
+    # bump_version 路径：仓库四载体同步到新版，注册副本仍旧版
+    release.sync_version(new)
+    selfcheck_out = (
+        f"  ✓ 版本三方一致 v{new}（VERSION / manifest / 方案 / 记录），2 份文档，30 条不变量\n"
+        f"  ✗ 注册副本 version={old}，而仓库是 v{new}——路标说错了版本，跑一次 python3 install.py 即可同步\n\n"
+        "自检未通过：1 项错误\n"
+    )
+    monkeypatch.setattr(release.subprocess, "run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(
+                            cmd, 1, stdout=selfcheck_out, stderr=""))
+    assert release.gate_selfcheck(allow_version_drift=True) is True
+    # release ④b 同步注册副本后，注册副本与仓库一致
+    install.step_register(root)
+    assert f"version: {new}" in (target / "SKILL.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("rc,out", [
+    (1, ""),
+    (1, "Traceback (most recent call last):\n  File x.py, line 1\nRuntimeError: boom\n"),
+    (1, "✗ 自检异常终止：RuntimeError: 版本读取失败\nTraceback (most recent call last):\n"
+        "RuntimeError: 版本读取失败\n自检未通过：1 项错误\n"),
+    (1, "  ✗ 版本三方不一致：VERSION=396 / manifest=395 / 方案正文=395\n"
+        "  ✗ 架构完整性失败\n\n自检未通过：2 项错误\n"),
+    (1, "  ✗ 版本三方不一致：VERSION=396 / manifest=395 / 方案正文=395\n\n"
+        "自检未通过：2 项错误\n"),
+    (1, "  ✗ 版本三方不一致：VERSION=396 / manifest=395 / 方案正文=395\n"),
+    (-9, "  ✗ 版本三方不一致：VERSION=396 / manifest=395 / 方案正文=395\n\n"
+         "自检未通过：1 项错误\n"),
+    (2, "  ✗ 版本三方不一致：VERSION=396 / manifest=395 / 方案正文=395\n\n"
+        "自检未通过：1 项错误\n"),
+])
+def test_gate_selfcheck_nonversion_or_crash_or_malformed_fails(monkeypatch, rc, out):
+    import release
+
+    monkeypatch.setattr(release.subprocess, "run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(
+                            cmd, rc, stdout=out, stderr=""))
+    assert release.gate_selfcheck(allow_version_drift=True) is False
+
+
+# ---------------------------------------------------------------- PR1 终验 R-2：CRLF-only 已跟踪文件
+def test_r2_crlf_only_tracked_file_does_not_undo_successful_release(tmp, monkeypatch):
+    root = _copy_repo(tmp)
+    release, _docs_current, vc = _bind_release(root, monkeypatch)
+    base_head = _init_git_repo(root)
+    old = release.read_ver()
+    tracked = root / "release_verify.py"
+    lf = tracked.read_bytes().replace(b"\r\n", b"\n")
+    tracked.write_bytes(lf.replace(b"\n", b"\r\n"))
+    (root / "real_change.txt").write_text("real content\n", encoding="utf-8")
+    assert "release_verify.py" in _git(root, "status", "--porcelain").stdout
+    assert _git(root, "diff", "--name-only").stdout.strip() == ""
+    _stub_release_gates(monkeypatch, release)
+    monkeypatch.setattr(sys, "argv", ["release.py", "CRLF-only 回归", "--no-push"])
+    rc = release.main()
+    assert rc == 0, "仅 CRLF 变化的已跟踪文件不得让成功提交被撤销"
+    assert release.read_ver() == old + 1
+    assert _git(root, "rev-parse", "HEAD").stdout.strip() != base_head
+    assert _git(root, "show", "HEAD:real_change.txt").stdout == "real content\n"
+    assert _git(root, "status", "--porcelain").stdout.strip() == "", (
+        "提交后工作区应干净（EOL-only 路径已刷新索引）")
+    assert _git(root, "diff", "--cached", "--name-only").stdout.strip() == ""
+    ok, msgs, _info = vc.check()
+    assert ok, msgs
+
+
+def test_r2_verify_committed_ignores_crlf_only_but_rejects_real_uncommitted(tmp, monkeypatch):
+    root = _copy_repo(tmp)
+    release, _docs_current, _vc = _bind_release(root, monkeypatch)
+    base_head = _init_git_repo(root)
+    (root / "real_committed.txt").write_text("good\n", encoding="utf-8")
+    _git(root, "add", "--", "real_committed.txt", check=True)
+    _git(root, "commit", "-qm", "add real", check=True)
+    tracked = root / "release_verify.py"
+    lf = tracked.read_bytes().replace(b"\r\n", b"\n")
+    tracked.write_bytes(lf.replace(b"\n", b"\r\n"))
+    ok, problems = release._verify_committed({"real_committed.txt"}, base_head)
+    assert ok, problems
+
+    # 真正未提交的内容改动必须被拦截
+    (root / "real_committed.txt").write_text("changed but uncommitted\n", encoding="utf-8")
+    ok2, problems2 = release._verify_committed({"real_committed.txt"}, base_head)
+    assert not ok2 and any("真实内容" in p or "未提交" in p for p in problems2), problems2
+
+    # 暂存但未提交的改动同样拦截
+    (root / "real_committed.txt").write_text("staged content\n", encoding="utf-8")
+    _git(root, "add", "--", "real_committed.txt", check=True)
+    ok3, problems3 = release._verify_committed({"real_committed.txt"}, base_head)
+    assert not ok3 and any("暂存" in p for p in problems3), problems3

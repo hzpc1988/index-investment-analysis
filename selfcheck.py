@@ -4,7 +4,7 @@
 
 检查三件事：
   1. manifest.json 结构合法、版本与方案一致
-  2. stats 统计层回归测试全绿
+  2. stats/ 全部回归测试全绿（自动发现，含新增 test_review_*.py）
   3. 方案文档结构完整（版本行、章节编号、交叉引用）
 
 用法：
@@ -107,22 +107,36 @@ def check_manifest():
 
 
 # ---------- 2. 统计层回归 ----------
-#: 所有测试模块。**新增一个测试文件就必须加到这里**——
-#: v56 之前只有 `test_stats`，于是新写的 `test_backtest` 12 条测试
-#: 在闸门里一条都没跑，`selfcheck` 还显示「全绿」。
-#: 「写了测试但没人跑」和「没写测试」在效果上是一样的，区别只是后者不骗人。
-#: v89：代码自检只跑**稳定、无网络/无 git/无网盘依赖**的平台回归。
+#: v395（M-17/M-14）：自检不再只跑固定的 `stats.test_platform` 单文件。
+#: 旧清单曾两次漏测：v56 的 `test_backtest` 和 v394 的 `test_review_*.py`
+#: 都在 `selfcheck` 显示「全绿」时失败——「写了测试但没人跑」等于没有闸门。
+#: 现在与 `ci_check.step_tests()` 同源：pytest 自动发现整个 `stats/` 目录。
 #:
-#: 旧清单是 `test_stats/test_backtest/test_publish`（历史套件，含大量 v78 之前的行为断言：
-#: `_shellhook.py` 存在性、tdrive dry-run、公开密文自动恢复等）。v78–v88 已经改变这些行为，
-#: 但清单没同步，导致 preflight 的 D1「代码自检」在干净安装上必然 ❌（WorkBuddy 实测）。
-#: 自检门禁必须只依赖「当前代码 + 标准库 + pytest」，否则它会把环境差异误报成代码坏了。
-TEST_MODULES = ("stats.test_platform",)
+#: 防递归：跑 pytest 时向子进程传 `IIA_IN_SELFCHECK=1`；测试侧
+#: `test_selfcheck_passes_in_clean_repo` 看到该变量就跳过，避免
+#: selfcheck → pytest → selfcheck 无限循环。子进程同时显式带 UTF-8 环境变量，
+#: 裸 Windows 管道下不会因 ✓/⚠️/中文输出而假红。
+TEST_TARGET = "stats"
+TEST_DIR = BASE / TEST_TARGET
 
-#: 每个测试模块声明的 `run_all()` 条数必须等于 pytest 实际收集到的条数（E78）。
-#: v63 加了 `stats/test_publish.py` 却忘了写 `run_all`——selfcheck 照旧「全绿」，
-#: 而 `python3 -m pytest` 报 collected 102。两套跑法各说各话，等于没有闸门。
-PYTEST_MODULES = TEST_MODULES  # 收集口径必须与上面完全一致，多一个少一个都算漏跑
+
+def discover_test_files() -> list[str]:
+    """列出 pytest 将在 `stats/` 自动收集的测试文件（仅文件名，排序）。"""
+    names: set[str] = set()
+    try:
+        for pattern in ("test_*.py", "*_test.py"):
+            names.update(p.name for p in TEST_DIR.glob(pattern) if p.is_file())
+    except OSError:
+        return []
+    return sorted(names)
+
+
+def _pytest_env() -> dict[str, str]:
+    """给回归子进程的环境：UTF-8 stdio + 防 selfcheck 递归标记。"""
+    import os
+
+    return dict(os.environ, IIA_IN_SELFCHECK="1",
+                PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
 
 
 def count_pytest_cases() -> int | None:
@@ -134,8 +148,9 @@ def count_pytest_cases() -> int | None:
     try:
         r = subprocess.run(
             [sys.executable, "-m", "pytest", "--collect-only", "-q",
-             *[m.replace(".", "/") + ".py" for m in PYTEST_MODULES]],
-            cwd=BASE, capture_output=True, text=True, timeout=300)
+             TEST_TARGET],
+            cwd=BASE, env=_pytest_env(), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=300)
     except Exception:                                        # noqa: BLE001
         return None
     m = re.search(r"(\d+)\s+tests?\s+collected", (r.stdout or "") + (r.stderr or ""))
@@ -150,20 +165,25 @@ def check_stats():
     except ImportError:
         warn("未安装 pytest：跳过代码回归（pip install pytest 后再跑 selfcheck）")
         return
-    files = [str(BASE / (m.replace(".", "/") + ".py")) for m in TEST_MODULES]
-    import os
-    env = dict(os.environ, IIA_IN_SELFCHECK="1")   # 防止 test_selfcheck_passes 递归
-    r = subprocess.run(
-        [sys.executable, "-m", "pytest", *files, "-q",
-         "-p", "no:cacheprovider", "-p", "no:tmpdir"],
-        cwd=str(BASE), env=env, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=600)
+    files = discover_test_files()
+    try:
+        r = subprocess.run(
+            [sys.executable, "-m", "pytest", TEST_TARGET, "-q",
+             "-p", "no:cacheprovider", "-p", "no:tmpdir"],
+            cwd=str(BASE), env=_pytest_env(), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=900)
+    except subprocess.TimeoutExpired:
+        err(f"代码回归超时（{TEST_TARGET}/ 自动发现 {len(files)} 个测试文件）")
+        return
+    except Exception as e:  # noqa: BLE001
+        err(f"代码回归无法运行（{type(e).__name__}: {e}）")
+        return
     out = (r.stdout or "") + (r.stderr or "")
     if r.returncode == 0:
-        ok(f"代码回归通过：{', '.join(TEST_MODULES)}")
+        ok(f"代码回归通过：{TEST_TARGET}/ 全部测试（自动发现 {len(files)} 个测试文件）")
         return
-    err("代码回归失败（" + " ".join(TEST_MODULES) + "）：")
-    for line in out.strip().splitlines()[-10:]:
+    err(f"代码回归失败（{TEST_TARGET}/ 自动发现 {len(files)} 个测试文件）：")
+    for line in out.strip().splitlines()[-12:]:
         err("  " + line)
 
 
@@ -416,7 +436,8 @@ def _origin_of(repo: pathlib.Path) -> str | None:
     import subprocess
     try:
         r = subprocess.run(["git", "-C", str(repo), "config", "--get", "remote.origin.url"],
-                           capture_output=True, text=True, timeout=15)
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=15)
         return r.stdout.strip() or None
     except Exception:  # noqa: BLE001
         return None
@@ -453,5 +474,23 @@ def main():
     return 0
 
 
+def _cli_entry() -> int:
+    """命令行入口：任何未捕获异常都必须留下 ✗ 行再返回非零（release 预检识别）。"""
+    try:
+        return main()
+    except SystemExit:
+        raise
+    except BaseException as e:  # noqa: BLE001 - 崩溃也必须留下 ✗ 行，供发布门禁识别
+        try:
+            import config
+            config.ensure_utf8_stdio()
+        except Exception:  # noqa: BLE001
+            pass
+        import traceback
+        print(f"\n✗ 自检异常终止：{type(e).__name__}: {e}", file=sys.stderr)
+        traceback.print_exc()
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_cli_entry())

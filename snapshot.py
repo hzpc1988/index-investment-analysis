@@ -264,7 +264,13 @@ def detect_targets(items=None, end: dt.date | None = None) -> dict[str, dt.date]
     """
     end = end or dt.date.today()
     if items is None:
-        items = list(index_universe.get_universe().items)
+        _u = index_universe.get_universe()
+        if hasattr(_u, "source"):
+            _problems = index_universe.validate_full_universe(_u)
+            if _problems:
+                raise RuntimeError("指数池不完整，拒绝探测/预热全市场：" +
+                                   "；".join(_problems))
+        items = list(_u.items)
     by_area: dict[str, list] = {}
     for info in items:
         by_area.setdefault(info.area, []).append(info)
@@ -305,6 +311,11 @@ def _stale_items(items, targets):
 def warm_daily(workers: int = 8, targets: dict[str, dt.date] | None = None) -> dict:
     """单快照预取日频；每个指数只取一次，写完主缓存后由两个功能只读复用。"""
     u = index_universe.get_universe()
+    # M-06 同类根因：atlas 预热前不得使用退化/不完整指数池；校验失败直接中止。
+    if hasattr(u, "source"):
+        _problems = index_universe.validate_full_universe(u)
+        if _problems:
+            raise RuntimeError("指数池不完整，拒绝预热全市场：" + "；".join(_problems))
     items = list(u.items)
     end = dt.date.today()
     targets = targets or detect_targets(items, end)

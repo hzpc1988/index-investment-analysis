@@ -57,7 +57,8 @@ def replace(item: str, status: str, detail: str) -> None:
 
 def run(cmd, cwd=BASE, timeout=120):
     try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout)
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except Exception as e:  # noqa: BLE001
         return -1, str(e)
