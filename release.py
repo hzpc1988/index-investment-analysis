@@ -140,29 +140,64 @@ def pcc_fp() -> str:
 
 
 def record_docs_fingerprint() -> bool:
-    """把当前四份文档的指纹写进 manifest.json。返回是否写成功。
+    """把当前四份文档的指纹写进 manifest.json，并随后重写 version_lock。返回是否成功。
 
     与 `precommit_check.py` 的 `docs_fingerprint()` **必须同算法同一个文件清单**：
     两处算法一旦漂移，闸门会永远认为「文档变了」，于是每次提交都逼升版；
     或者反过来永远认为「没变」，把真改动放过去。所以这里不各写一份，
     直接复用 precommit_check 的实现，只留一个真正的来源。
+
+    R-01 残余修复：manifest 读写、lock_before 读取等**所有**异常都在本函数内
+    捕获并尽力回滚本函数已改的文件；main() 调用处另有 `_restore(backup)` 兜底。
     """
+    man = pathlib.Path(MANIFEST)
+    man_before: bytes | None = None
+    lock_path = pathlib.Path(BASE) / "version_lock.json"
+    lock_before: bytes | None = None
+    lock_snapshot_taken = False
+    lock_attempted = False
     try:
         import precommit_check as pcc
-    except Exception as exc:                                   # noqa: BLE001
-        print(f"  ✗ 无法导入 precommit_check（{type(exc).__name__}: {exc}）")
-        return False
-    cur = pcc.docs_fingerprint([d for d in pcc.DOC_FILES])
-    if not cur:
-        return False
-    man = BASE / "manifest.json"
-    try:
+        cur = pcc.docs_fingerprint([d for d in pcc.DOC_FILES])
+        if not cur:
+            print("  ✗ 文档指纹计算为空（文档缺失或不可读）")
+            return False
         m = json.loads(man.read_text(encoding="utf-8"))
-    except Exception:                                          # noqa: BLE001
+        man_before = man.read_bytes()
+        import version_consistency
+        lock_path = pathlib.Path(version_consistency.LOCK)
+        # lock_before 读取异常也在这里捕获：不能等 manifest 写完才炸在外面。
+        lock_before = lock_path.read_bytes() if lock_path.is_file() else None
+        lock_snapshot_taken = True
+        # R-01：本函数是版本定稿链的最后一步（record / CHANGELOG 都已写完）。
+        # 在这里立刻按最终文件树重写版本锁，保证直接按公开 helper 顺序调用
+        # （sync_version → append_record → append_changelog → record_docs_fingerprint）
+        # 之后 version_consistency.check() 就已经通过；main() 之后仍会再写/再校验一次。
+        m["docs_sha256"] = cur
+        man.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8", newline="")
+        lock_attempted = True
+        version_consistency.write_lock()
+    except BaseException as e:  # noqa: BLE001
+        print(f"  ✗ 文档指纹/版本锁写入失败：{type(e).__name__}: {e}")
+        # 尽力回滚本函数已改的两处，避免“指纹已记账但锁失败”的半状态；
+        # main() 外层仍会用完整事务备份做最终恢复。
+        try:
+            if man_before is not None:
+                man.write_bytes(man_before)
+        except OSError:
+            pass
+        try:
+            if lock_attempted and lock_snapshot_taken:
+                if lock_before is None:
+                    lock_path.unlink(missing_ok=True)
+                else:
+                    lock_path.write_bytes(lock_before)
+        except (OSError, NameError, UnboundLocalError):
+            pass
+        if isinstance(e, KeyboardInterrupt):
+            raise
         return False
-    m["docs_sha256"] = cur
-    man.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8", newline="")
     return True
 
 
@@ -185,30 +220,20 @@ def sync_version(new: int) -> None:
     写操作分散在 4 个文件上，任何一个锚点脱靶都要让整批回滚——
     否则会出现「VERSION 已是 31、方案还写着 30」的半成品版本，比直接失败更难查。
     """
-    # 先备份 4 个文件的原始字节；异常时全部还原后重新抛出
-    snap = {p: p.read_bytes() for p in (VERSION_FILE, MANIFEST, PLAN, RECORD) if p.is_file()}
-    skill = BASE / "SKILL.md"
-    if skill.is_file():
-        snap[skill] = skill.read_bytes()
+    # R-01：事务范围覆盖所有会被写入的载体 —— VERSION/manifest/SKILL/方案/记录、
+    # docs_current 生成的全部文档与自动块（README/AGENTS/AUTO/WORKBUDDY/TOKEN 等）、
+    # version_lock.json 以及构建产物 HTML。任何一步异常都整体还原后重新抛出；
+    # docs_current.write_all / version_consistency.write_lock 失败不再只告警继续。
+    snap = _snapshot_version_files()
     try:
         _sync_version_unsafe(new)
         # 生成类文档随版本自动重写，README/AGENTS/AUTO/TOKEN 不再手动漂移。
-        try:
-            import docs_current
-            docs_current.write_all()
-        except Exception as e:  # noqa: BLE001
-            print(f"⚠️ docs_current 生成失败：{type(e).__name__}: {e}")
-        try:
-            import version_consistency
-            version_consistency.write_lock()
-        except Exception as e:  # noqa: BLE001
-            print(f"⚠️ version_lock 写入失败：{type(e).__name__}: {e}")
-    except Exception:
-        for p, data in snap.items():
-            try:
-                p.write_bytes(data)
-            except OSError:
-                pass
+        import docs_current
+        docs_current.write_all()
+        import version_consistency
+        version_consistency.write_lock()
+    except BaseException:
+        _restore(snap)
         raise
 
 
@@ -216,7 +241,9 @@ def _sync_version_unsafe(new: int) -> None:
     prev = int(VERSION_FILE.read_text(encoding="utf-8").strip()) if VERSION_FILE.is_file() else new
     # 同一版本重复同步必须逐字节幂等；真正升版时才把所有版本日期刷新为发布日。
     release_date = dt.date.today().isoformat() if new != prev else None
-    VERSION_FILE.write_text(f"{new}\n", encoding="utf-8", newline="")
+    vtext = f"{new}\n"
+    if not VERSION_FILE.is_file() or VERSION_FILE.read_text(encoding="utf-8") != vtext:
+        VERSION_FILE.write_text(vtext, encoding="utf-8", newline="")
 
     # v78：SKILL.md 的 frontmatter `version:` 也是对外版本载体，旧实现漏同步，
     # 实测长期停在 v56 而 VERSION 已到 v77（跨平台装载时平台读的是 SKILL.md）。
@@ -230,11 +257,17 @@ def _sync_version_unsafe(new: int) -> None:
             _s2 = re.sub(r"(?m)^version:\s*\d+\s*$", f"version: {new}", _s, count=1)
             skill.write_text(_s2, encoding="utf-8", newline="")
 
-    mf = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    mf_raw = MANIFEST.read_text(encoding="utf-8")
+    orig_mf = json.loads(mf_raw)
+    mf = dict(orig_mf)
     mf["version"] = new
-    mf["date"] = dt.date.today().isoformat()
-    MANIFEST.write_text(json.dumps(mf, ensure_ascii=False, indent=2) + "\n",
-                         encoding="utf-8", newline="")
+    if release_date is not None:
+        # L-03：只有真正升版才刷新 manifest.date；同版本重复同步必须保留旧日期，
+        # 否则跨日重跑会把 manifest 改成今天、方案/记录仍是旧日期（破坏幂等并报漂移）。
+        mf["date"] = release_date
+    if mf != orig_mf:
+        MANIFEST.write_text(json.dumps(mf, ensure_ascii=False, indent=2) + "\n",
+                             encoding="utf-8", newline="")
 
     for p, pats in (
         (PLAN, [
@@ -290,7 +323,8 @@ def _sync_version_unsafe(new: int) -> None:
             (r"^(>\s*\*\*版本\s*)(\d+)(\*\*（)(\d{4}-\d{2}-\d{2})(）)", "inline_date"),
         ]),
     ):
-        txt = p.read_text(encoding="utf-8")
+        orig_txt = p.read_text(encoding="utf-8")
+        txt = orig_txt
         miss = []
         #: 第 3 行（首版本行）先摘出来单独处理，处理完再放回。
         #  ⚠️ v69（E89）为什么必须是「摘出+放回」而不是「替换+哨兵占位」：
@@ -378,7 +412,8 @@ def _sync_version_unsafe(new: int) -> None:
                     f"{p.name} 首版本行放回后行数变了（{_n_before} → "
                     f"{len(_joined.split(chr(10)))}），拒绝写盘")
             txt = _joined
-        p.write_text(txt, encoding="utf-8", newline="")
+        if txt != orig_txt:
+            p.write_text(txt, encoding="utf-8", newline="")
 
 
 def append_record(new: int, note: str) -> None:
@@ -413,7 +448,22 @@ def append_changelog(new: int, note: str, files: list[str]) -> None:
     if first:
         updated = txt[:first.start()] + entry + txt[first.start():]
     else:
-        updated = entry + txt
+        # L-08：全新 / 仅标题的 CHANGELOG 没有 `## vN` 锚点。必须保留前导 `#` 标题
+        # 与空行的原有顺序，把首条插在它们之后（旧实现是 entry + txt，条目跑到
+        # `# 变更日志` 之前，重建/归档后会得到颠倒的文件）。
+        m_prefix = re.match(
+            r"\A(?:\ufeff)?(?:#[^\n]*(?:\n|$)|[ \t]*(?:\n|$))*", txt)
+        prefix = m_prefix.group(0) if m_prefix else ""
+        rest = txt[len(prefix):]
+        if prefix.endswith("\n\n"):
+            sep = ""
+        elif prefix.endswith("\n"):
+            sep = "\n"
+        elif prefix:
+            sep = "\n\n"
+        else:
+            sep = ""
+        updated = prefix + sep + entry + rest
     CHANGELOG.write_text(updated, encoding="utf-8", newline="")
 
 
@@ -558,42 +608,187 @@ def gate_docs(publish: bool, dry_run: bool = False,
 
 # ---------------------------------------------------------------- 版本文件快照
 
-#: sync_version 会写的文件；回滚时全部恢复
-_VERSION_FILES = None
+_GENERATED_DOC_NAMES = ("README.md", "AGENTS.md", "AUTO.md", "WORKBUDDY.md",
+                         "TOKEN-恢复指引.md")
 
 
 def _version_files():
-    global _VERSION_FILES
-    if _VERSION_FILES is None:
-        from pathlib import Path as _P
-        base = _P(__file__).resolve().parent
-        _VERSION_FILES = [base / "VERSION", base / "manifest.json",
-                          base / "架构论证方案.md", base / "论证过程记录.md",
-                          base / "论证过程记录.html", base / "架构论证方案.html"]
-    return _VERSION_FILES
+    """release/sync_version/收尾写锁实际会改动的全部文件（R-01 事务备份范围）。
+
+    含 VERSION / manifest / 方案 / 记录 / CHANGELOG / SKILL.md / docs_current 生成文档 /
+    两份 HTML 构建产物 / version_lock.json。路径从当前 `BASE` 与模块常量推导（不缓存），
+    测试把模块指到隔离副本时备份/恢复也覆盖副本内真实文件。
+    """
+    base = pathlib.Path(BASE)
+    paths = [pathlib.Path(VERSION_FILE), pathlib.Path(MANIFEST), pathlib.Path(PLAN),
+             pathlib.Path(RECORD), pathlib.Path(CHANGELOG)]
+    names = ["SKILL.md", "架构论证方案.html", "论证过程记录.html",
+             *_GENERATED_DOC_NAMES]
+    try:
+        import docs_current
+        names.extend(n for n in docs_current.TEMPLATES if n not in names)
+    except Exception:  # noqa: BLE001
+        pass
+    paths.extend(base / n for n in names)
+    lock_path = base / "version_lock.json"
+    try:
+        import version_consistency
+        candidate = pathlib.Path(version_consistency.LOCK)
+        if candidate.parent.resolve() == base.resolve():
+            lock_path = candidate
+    except Exception:  # noqa: BLE001
+        pass
+    paths.append(lock_path)
+    out, seen = [], set()
+    for p in paths:
+        key = str(p.resolve())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(p)
+    return out
 
 
 def _snapshot_version_files() -> dict:
-    """记录版本相关文件的原始字节，供失败回滚。**不存在的文件记为 None**。"""
+    """记录版本相关文件的原始字节，供失败回滚。**不存在的文件记为 None**。
+
+    存在但读不出来时直接报错（fail-closed）：把读失败伪装成 None 会让 `_restore`
+    删除一个本来存在的文件。
+    """
     snap = {}
     for p in _version_files():
-        try:
-            snap[p] = p.read_bytes() if p.is_file() else None
-        except OSError:
+        if not p.is_file():
             snap[p] = None
+            continue
+        try:
+            snap[p] = p.read_bytes()
+        except OSError as e:
+            raise RuntimeError(f"无法备份 {p}：{type(e).__name__}: {e}") from e
     return snap
 
 
-def _restore(snap: dict) -> None:
+def _restore(snap: dict) -> bool:
+    """把备份还原；返回是否全部成功。失败项逐条报告，不再静默吞掉。"""
+    ok = True
     for p, data in snap.items():
         try:
             if data is None:
-                if p.is_file():
+                if p.is_file() or p.is_symlink():
                     p.unlink()
             else:
+                p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(data)
+        except OSError as e:
+            ok = False
+            print(f"  ✗ 回滚失败 {p}：{type(e).__name__}: {e}")
+    return ok
+
+
+def _registration_dir() -> pathlib.Path | None:
+    """外部技能注册副本目录（install.step_register 实际写入的位置）。"""
+    try:
+        import install
+        home = getattr(install, "SKILLS_HOME", None)
+        sid = getattr(install, "SKILL_ID", "index-investment-analysis")
+        if home is None:
+            home = pathlib.Path.home() / ".codebuddy" / "skills"
+        return pathlib.Path(home) / str(sid)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _snapshot_registration() -> dict | None:
+    """R-01 残余：快照外部注册副本目录内现有文件，供失败时真实回滚。
+
+    step_register 写的是 `SKILL.md`、`.points_to`（当前这两个）且不在仓库内，
+    之前的 `_restore(backup)` 只能回滚仓库文件，导致仓库 vN / 注册副本 vN+1
+    的半版本。这里快照实际目录内全部文件，并在恢复时删除注册阶段新增的文件。
+    """
+    target = _registration_dir()
+    if target is None:
+        return None
+    snap = {"target": target, "dir_existed": target.is_dir(), "files": {}}
+    if target.is_dir():
+        for p in sorted(target.rglob("*")):
+            try:
+                if p.is_file() and not p.is_symlink():
+                    snap["files"][p] = p.read_bytes()
+            except OSError as e:
+                raise RuntimeError(f"无法备份注册副本 {p}：{type(e).__name__}: {e}") from e
+    return snap
+
+
+def _restore_registration(snap: dict | None) -> bool:
+    if not snap:
+        return True
+    target = pathlib.Path(snap["target"])
+    files = snap["files"]
+    ok = True
+    # 先删注册阶段新写入的文件（snapshot 里没有的），再还原旧文件
+    if target.is_dir():
+        for p in sorted(target.rglob("*")):
+            try:
+                if p.is_file() or p.is_symlink():
+                    if p not in files:
+                        p.unlink()
+            except OSError as e:
+                ok = False
+                print(f"  ✗ 回滚注册副本失败 {p}：{type(e).__name__}: {e}")
+    for p, data in files.items():
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+        except OSError as e:
+            ok = False
+            print(f"  ✗ 回滚注册副本失败 {p}：{type(e).__name__}: {e}")
+    if not snap.get("dir_existed") and target.is_dir():
+        try:
+            for d in sorted((d for d in target.rglob("*") if d.is_dir()), reverse=True):
+                try:
+                    d.rmdir()
+                except OSError:
+                    pass
+            target.rmdir()
         except OSError:
             pass
+    return ok
+
+
+def _restore_all(backup: dict, reg_backup: dict | None) -> bool:
+    ok_repo = _restore(backup)
+    ok_reg = _restore_registration(reg_backup)
+    return ok_repo and ok_reg
+
+
+def verify_version_lock() -> bool:
+    """完整校验 version_lock 与最终文件树/版本载体/文档指纹一致。"""
+    try:
+        import version_consistency
+        ok, msgs, _info = version_consistency.check()
+    except (Exception, SystemExit) as e:  # noqa: BLE001
+        print(f"  ✗ version_lock 一致性校验无法执行：{type(e).__name__}: {e}")
+        return False
+    if not ok:
+        print("  ✗ version_lock 一致性校验失败：")
+        for m in msgs:
+            print("    - " + m)
+        return False
+    print("  ✓ version_lock 与最终文件树/版本载体/文档指纹一致")
+    return True
+
+
+def finalize_version_lock() -> bool:
+    """R-01：全部载体/记录/CHANGELOG/文档指纹写完后重写锁并校验。
+
+    写锁异常必须让发布失败（返回 False 由调用方回滚），不再只告警继续。
+    """
+    try:
+        import version_consistency
+        version_consistency.write_lock()
+    except (Exception, SystemExit) as e:  # noqa: BLE001
+        print(f"  ✗ version_lock 写入失败：{type(e).__name__}: {e}")
+        return False
+    return verify_version_lock()
 
 
 def main():
@@ -678,6 +873,16 @@ def main():
     note = args.note or "（未填写说明）"
     print(f"\n版本：v{old} → v{new}")
 
+    # R-01：从这里开始进入同一事务。备份必须在**任何写操作之前**完成，范围覆盖
+    # VERSION/manifest/SKILL/方案/记录/生成文档/HTML/CHANGELOG/version_lock.json。
+    # 之后任何一步失败都整体还原，避免“VERSION 回退了但 SKILL/生成文档/锁还在新版”。
+    try:
+        backup = _snapshot_version_files()
+    except Exception as e:  # noqa: BLE001
+        print(f"\n  ✗ 版本事务备份失败，未改动任何文件：{type(e).__name__}: {e}")
+        return 1
+    reg_backup: dict | None = None
+
     # ④ 版本同步（此时才有写操作；且先备份，失败可回滚）
     #
     # ⚠️ `new == old` 是合法输入，不是错误：用它把「已经改好内容、只差上传」
@@ -688,16 +893,22 @@ def main():
     if new == old:
         print(f"\n── ④ 版本同步 ──")
         print(f"  ⋯ 版本号就是 v{new}（--ver 指定与当前一致），跳过身份同步")
-        append_record(new, note)
+        try:
+            append_record(new, note)
+        except Exception as e:                               # noqa: BLE001
+            ok_restore = _restore(backup)
+            print(f"  ✗ 记录同步失败{'已回滚' if ok_restore else '，回滚未完成'}："
+                  f"{type(e).__name__}: {e}")
+            return 1
     else:
         print("\n── ④ 版本同步 ──")
-        backup = _snapshot_version_files()
         try:
             sync_version(new)
             append_record(new, note)
-        except Exception as e:                               # noqa: BLE001
-            _restore(backup)
-            print(f"  ✗ 同步失败已回滚：{type(e).__name__}: {e}")
+        except (Exception, SystemExit) as e:                  # noqa: BLE001
+            ok_restore = _restore(backup)
+            print(f"  ✗ 同步失败{'已回滚' if ok_restore else '，回滚未完成'}："
+                  f"{type(e).__name__}: {e}")
             return 1
         print(f"  ✓ VERSION / manifest / 方案 / 记录 已同步到 v{new}（含日期）")
 
@@ -715,20 +926,33 @@ def main():
     #    只管前四处（VERSION/manifest/方案/记录），第五处由这里负责。
     if new != old:
         try:
+            reg_backup = _snapshot_registration()
+        except Exception as e:  # noqa: BLE001
+            ok_restore = _restore(backup)
+            print(f"  ✗ 注册副本快照失败，未改动任何文件"
+                  f"{'（仓库已回滚）' if ok_restore else '（仓库回滚未完成）'}："
+                  f"{type(e).__name__}: {e}")
+            return 1
+        try:
             import install as _install  # noqa: PLC0415
             _install.step_register(BASE)
             print(f"  ✓ 技能注册副本已同步到 v{new}")
-        except Exception as e:  # noqa: BLE001
-            _restore(backup)
-            print(f"  ✗ 注册副本同步失败已回滚：{type(e).__name__}: {e}")
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            ok_restore = _restore_all(backup, reg_backup)
+            print(f"  ✗ 注册副本同步失败{'已回滚' if ok_restore else '，回滚未完成'}："
+                  f"{type(e).__name__}: {e}")
             return 1
 
     # ⑤ 同步后再自检一次，抓版本漂移
-    #    （new == old 分支没有 backup，也就无所谓回滚——它本来就没改身份）
-    if not gate_selfcheck():
-        if new != old:
-            _restore(backup)
-        print("\n同步后自检未通过，已回滚版本号。")
+    try:
+        selfcheck_ok = gate_selfcheck()
+    except (Exception, SystemExit) as e:  # noqa: BLE001
+        selfcheck_ok = False
+        print(f"  ✗ 同步后自检异常：{type(e).__name__}: {e}")
+    if not selfcheck_ok:
+        ok_restore = _restore_all(backup, reg_backup)
+        print("\n同步后自检未通过，" + ("已回滚全部版本文件。" if ok_restore
+                                       else "回滚未完成，请检查上面的失败项。"))
         return 1
 
     # ⑥ 文档闸门（真正构建 + 上传）
@@ -743,7 +967,13 @@ def main():
     #     重取票据时必须带 `--ver {new}`，否则版本号会再 +1、记录再变、
     #     刚取的票据又作废 —— v38/v39 连卡两次都是这么来的。
     if not args.no_publish:
-        stale = stale_tickets()
+        try:
+            stale = stale_tickets()
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            ok_restore = _restore_all(backup, reg_backup)
+            print(f"\n  ✗ 票据检查异常{'，已回滚' if ok_restore else '，回滚未完成'}："
+                  f"{type(e).__name__}: {e}")
+            return 3
         if stale:
             print("\n── ⑥a 票据与本次定稿不符，上传前停下（网盘未被污染）──")
             for s in stale:
@@ -758,31 +988,68 @@ def main():
             print(f"  票据 file_name 需为 <文档名>_v{new}.<扩展名>，expected_size 用本地当前字节数"
                   f"（mk_ticket.py 会自己按本地实际字节数写，不用手填）。")
             _print_dir_hint()
+            ok_restore = _restore_all(backup, reg_backup)
+            print("  （本地版本文件与外部注册副本已回滚" + ("）" if ok_restore
+                                                        else "失败，请检查）"))
             return 3
-    if not gate_docs(publish=not args.no_publish,
-                     already_uploaded=args.already_uploaded):
-        # 不回滚：文档可能已部分上传，回滚版本号会让「已发布的文档」对不上磁盘。
-        print("\n文档闸门未通过，未提交。版本号保留（可用 git checkout 手工回退）。")
+    try:
+        docs_ok = gate_docs(publish=not args.no_publish,
+                            already_uploaded=args.already_uploaded)
+    except (Exception, SystemExit) as e:  # noqa: BLE001
+        docs_ok = False
+        print(f"\n  ✗ 文档闸门执行异常：{type(e).__name__}: {e}")
+    if not docs_ok:
+        # 失败即事务回滚，不留下本地半成品版本；若网盘已部分上传，下次完整
+        # 重跑会重新构建并覆盖/核对，绝不提交未对齐的树。
+        ok_restore = _restore_all(backup, reg_backup)
+        print("\n文档闸门未通过，未提交。" + ("本地版本文件已回滚。" if ok_restore
+                                             else "回滚未完成，请检查上面的失败项。"))
+        if not args.no_publish:
+            print("  注意：若网盘已有部分上传，请按提示重新取票后以 --ver "
+                  f"{new} 重跑，确保网盘与本地最终一致。")
         return 2
 
-    # ⑥ CHANGELOG
+    # ⑥ CHANGELOG → ⑥c 文档指纹 → ⑥d 最终写锁并校验
     #   ⚠️ 这里必须**重新取一次**改动清单。开头的 files0 是进闸门之前的快照，
     #   而 ④ 改 VERSION/manifest/记录、② 的 build_html 改 .html 都发生在它之后。
     #   用 files0 去 `git add` 会漏掉记录、方案、HTML —— 提交出来的版本
     #   代码是新的、文档是旧的，本地看着对、clone 下来对不上。
-    append_changelog(new, note, changed_files())
+    try:
+        append_changelog(new, note, changed_files())
+    except Exception as e:  # noqa: BLE001
+        ok_restore = _restore_all(backup, reg_backup)
+        print(f"\n  ✗ CHANGELOG 追加失败{'已回滚' if ok_restore else '，回滚未完成'}："
+              f"{type(e).__name__}: {e}")
+        return 1
 
     # ⑥c 记文档指纹（v71）
     #
     # 为什么记在这里：`precommit_check.py` 第①道闸门要判断「这次改动算不算内容改动」。
     # 判据不能是「改了哪些文件」（白名单必漏），只能是「四份文档的字节变没变」。
-    # 指纹必须在**发布成功后**写——发布成功才代表「仓库这一版 = 网盘那一版」，
-    # 在此之前写等于提前宣布对齐。
-    if not args.no_publish:
-        if not record_docs_fingerprint():
-            print("\n  ✗ 文档指纹写入 manifest.json 失败")
-            return 4
-        print(f"  ✓ 文档指纹已记账 {pcc_fp()[:12]}…")
+    # 指纹在全部文档/记录写完之后记；随后最终写锁必须覆盖它（R-01）。
+    # --no-publish 也记本地指纹并重写锁，保证“成功返回 0 后本地树与锁一致”。
+    try:
+        fp_ok = record_docs_fingerprint()
+    except (Exception, SystemExit) as e:  # noqa: BLE001
+        fp_ok = False
+        print(f"\n  ✗ 文档指纹/版本锁流程异常：{type(e).__name__}: {e}")
+    if not fp_ok:
+        ok_restore = _restore_all(backup, reg_backup)
+        print("\n  ✗ 文档指纹/版本锁写入失败"
+              + ("，已回滚。" if ok_restore else "，回滚未完成。"))
+        return 4
+    print(f"  ✓ 文档指纹已记账 {pcc_fp()[:12]}…")
+
+    # ⑥d R-01：锁必须在 VERSION/SKILL/生成文档/方案/记录/CHANGELOG/文档指纹/HTML
+    # 全部定稿之后重写；写锁/校验失败一律失败并整体回滚。
+    if not finalize_version_lock():
+        ok_restore = _restore_all(backup, reg_backup)
+        print("\n  ✗ 版本锁收尾失败，未提交"
+              + ("，全部版本文件已回滚。" if ok_restore else "，回滚未完成。"))
+        if not args.no_publish:
+            print("  注意：若网盘已上传新版，请重新取票后以 --ver "
+                  f"{new} 重跑，确保最终一致。")
+        return 1
 
     # ⑦ commit
     #
@@ -810,6 +1077,12 @@ def main():
     #   无 hook、无 .gitignore、`git add VERSION` 单独跑完全正常，
     #   排除 VERSION 是纯人为的。所以恢复成「改动即暂存」，并用
     #   `test_release_commit_includes_version` 钉住——这条不能再靠人眼。
+    # 提交前再复核一次锁（R-01）：防止收尾之后有外部改动/漏写使锁再次过期。
+    if not verify_version_lock():
+        ok_restore = _restore_all(backup, reg_backup)
+        print("  ✗ 提交前版本锁复核失败，未提交"
+              + ("，已回滚。" if ok_restore else "，回滚未完成。"))
+        return 1
     staged = changed_files()
     for f in staged:
         git("add", "--", f)
@@ -837,6 +1110,10 @@ def main():
     if args.no_push:
         print("\n（--no-push，未推送）")
         return 0
+    # 推送前再复核一次锁：提交钩子/外部并发若改动了树，锁过期必须停下。
+    if not verify_version_lock():
+        print("  ✗ 推送前版本锁复核失败，未推送。")
+        return 4
     if not out("remote"):
         print("\n  未配置 origin，仅本地提交。用 gsync.py remote <url> 设置后重试。")
         return 0

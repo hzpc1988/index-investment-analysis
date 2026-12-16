@@ -1358,14 +1358,22 @@ def test_screen_condition3_requires_two_low_metrics():
 
 
 def test_screen_decides_etf_without_network():
-    """条件 2：最大 ETF >2 亿通过；规模缺失不否决；全部≤2 亿才否决。"""
+    """条件 2：只有显式 L4 通过；非 L4 大规模不得走规模兜底。"""
     import screen
 
-    pass_case = [{"code": "1", "size": 2.16}, {"code": "2", "size": 1.18}]
+    pass_case = [{"code": "1", "size": 2.16, "tier": "L4"},
+                 {"code": "2", "size": 1.18, "tier": "L4"}]
     r = screen._decide_etf(pass_case)
     assert r["status"] == "pass" and r["etf"]["code"] == "1"
 
-    unknown = [{"code": "1", "size": 2.16}, {"code": "2", "size": None}]
+    # R-04：没有 tier / 非 L4 的一律不得按“规模>2亿”兜底 pass。
+    legacy = [{"code": "1", "size": 2.16}, {"code": "2", "size": 1.18}]
+    assert screen._decide_etf(legacy)["status"] == "unjudged"
+    non_l4 = [{"code": "1", "size": 10.0, "tier": "L4-unverified"}]
+    assert screen._decide_etf(non_l4)["status"] == "unjudged"
+    assert screen._decide_etf(non_l4)["reason"] == "etf_data_incomplete"
+
+    unknown = [{"code": "1", "size": 2.16, "tier": "L4"}, {"code": "2", "size": None}]
     # 已知已经 >2 亿，仍可通过（未知不会推翻已知规模）
     assert screen._decide_etf(unknown)["status"] == "pass"
 
@@ -1417,6 +1425,9 @@ def test_screen_trigger_parser_and_outputs(monkeypatch):
     import tempfile
     import screen
     import json
+    monkeypatch.setattr(screen, "RUN_END", None)
+    for _k in ("IIA_DATA_END", "IIA_DATA_END_CN", "IIA_DATA_END_HK", "IIA_DATA_END_US"):
+        monkeypatch.delenv(_k, raising=False)
 
     args = screen._parse_args(["选指数", "--codes", "931021", "--limit", "1"])
     assert args.codes == "931021" and args.limit == 1
@@ -1450,10 +1461,12 @@ def test_screen_trigger_parser_and_outputs(monkeypatch):
     monkeypatch.setattr(screen, "_latest_etf_size", _no_network)
     counts = screen.write_outputs(rows, d)
     assert {k: v for k, v in counts.items()
-            if k not in ("data_cutoff", "data_end_by_area", "counts_by_area")} == {
+            if k not in ("data_cutoff", "data_end_by_area", "counts_by_area",
+                         "data_end_max_by_area", "data_lag_rows")} == {
         "total": 4, "selected": 1, "rejected": 1,
         "unjudged": 1, "size_unknown": 1, "judged": 2}
     assert counts.get("data_cutoff")
+    assert counts.get("data_lag_rows") == []
     assert sum(counts["counts_by_area"].values()) == counts["total"]
     data = json.loads((d / "results.json").read_text(encoding="utf-8"))
     selected = [r for r in data["rows"] if r["status"] == "selected"]
@@ -2281,6 +2294,9 @@ def test_atlas_main_snapshot_reuse_and_parallel_wiring(tmp, monkeypatch):
     (tmp / "VERSION").write_text("298", encoding="utf-8")
     monkeypatch.setattr(atlas, "_write_combined", lambda *a, **k: None)
     monkeypatch.setattr(atlas, "_write_meta", lambda *a, **k: None)
+    # 本测试只验证编排接线；R-07 的产物校验由 test_review_screen.py 单独覆盖。
+    monkeypatch.setattr(atlas, "_screen_run_problems", lambda *a, **k: [])
+    monkeypatch.setattr(atlas, "_distribution_run_problems", lambda *a, **k: [])
     calls = {}
 
     def warm(workers=8, targets=None):

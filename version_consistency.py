@@ -18,18 +18,35 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import pathlib
 import re
+import subprocess
 import sys
 
 BASE = pathlib.Path(__file__).resolve().parent
 LOCK = BASE / "version_lock.json"
 EXCLUDE_DIRS = {".git", "cache", "__pycache__", ".test_tmp", ".pytest_tmp",
                 ".pytest_cache", "reports", "reports_screen", "reports_distribution",
-                "reports_atlas", "_snapshots", "_sync_conflicts"}
-EXCLUDE_FILES = {".tdrive.json", ".gitee_credential", "version_lock.json"}
+                "reports_atlas", "_snapshots", "_sync_conflicts",
+                "_secrets", ".secrets", ".ssh", ".aws", ".gnupg"}
+#: 本地生成/不入库的 HTML（v78 起 `.gitignore`）与凭据类文件不参与代码树哈希：
+#:   · HTML 由 sync.py 在发布/预检时本地构建，不入 git；若计入，发布机写出的锁
+#:     在干净 clone（没有 HTML）上必然校验失败；
+#:   · 凭据/同步状态永不提交，也不该让本机锁与远端/克隆树不一致或把秘密哈希带进锁。
+EXCLUDE_FILES = {".tdrive.json", ".gitee_credential", "version_lock.json",
+                 "架构论证方案.html", "论证过程记录.html"}
+EXCLUDE_FILE_PATTERNS = ("gitee_credential.txt", "*_credential.txt", "*_credentials.txt",
+                         "*.token", "*_token.txt", "lixinger_token.txt", ".env", ".env.*",
+                         "*.key", "*.pem", "*.p12", "*.pfx")
+#: R-01 残余（锁可复现性）：这些是被 `.gitignore` 忽略、只在本地出现的文件/目录，
+#: 无 git 回落时必须显式排除，否则发布机有 `holdings.json` 时写出的锁在干净 clone
+#: 上校验失败。有 git 时优先用 `git ls-files`（天然遵守 `.gitignore`）。
+EXCLUDE_LOCAL_FILES = {".iia_sync.json", ".sync_state.json", "holdings.json"}
+EXCLUDE_DIR_PREFIXES = ("reports", "pytest-of-", "pytest-cache-files-")
+EXCLUDE_SUFFIXES = {".pyc", ".log", ".parquet", ".tmp"}
 
 
 def version() -> int:
@@ -59,21 +76,113 @@ def carriers() -> dict[str, int | None]:
     return out
 
 
+def _excluded_dir(part: str) -> bool:
+    return part in EXCLUDE_DIRS or part.startswith(EXCLUDE_DIR_PREFIXES)
+
+
+def _excluded_name(name: str) -> bool:
+    if name in EXCLUDE_FILES or name in EXCLUDE_LOCAL_FILES:
+        return True
+    if any(fnmatch.fnmatchcase(name.lower(), pat) for pat in EXCLUDE_FILE_PATTERNS):
+        return True
+    if name.startswith(".") and name not in (".gitignore", ".gitattributes"):
+        return True
+    if pathlib.PurePosixPath(name).suffix.lower() in EXCLUDE_SUFFIXES:
+        return True
+    return False
+
+
+def _git_candidates() -> list[str] | None:
+    """BASE 是独立 git 仓库顶层时，返回 git 的「可提交/可复现」文件集合。
+
+    仅当 `--show-toplevel == BASE` 时启用：测试隔离副本常位于父仓库的忽略目录内，
+    直接跑 git 会拿到空集/父仓库清单。无 git 或非仓库顶层返回 None 走 walk 回落。
+    """
+    try:
+        top = subprocess.run(
+            ["git", "-C", str(BASE), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if top.returncode != 0:
+            return None
+        if pathlib.Path(top.stdout.strip()).resolve() != pathlib.Path(BASE).resolve():
+            return None
+        r = subprocess.run(
+            ["git", "-C", str(BASE), "ls-files", "-z", "--cached", "--others",
+             "--exclude-standard"],
+            capture_output=True)
+        if r.returncode != 0:
+            return None
+        out = []
+        for chunk in r.stdout.split(b"\0"):
+            if not chunk:
+                continue
+            out.append(chunk.decode("utf-8"))
+        return out
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def _walk_candidates() -> list[str]:
+    """无 git 回落：遍历目录并补齐 `.gitignore`/本地文件/临时目录排除。"""
+    rs = None
+    patterns = []
+    try:
+        import remote_sync as rs_mod
+        rs = rs_mod
+        patterns = rs_mod._read_gitignore(BASE)
+    except Exception:  # noqa: BLE001
+        rs = None
+    out: list[str] = []
+    for p in BASE.rglob("*"):
+        try:
+            if not p.is_file():
+                continue
+            rel_path = p.relative_to(BASE)
+        except (OSError, ValueError):
+            continue
+        if any(_excluded_dir(part) for part in rel_path.parts[:-1]):
+            continue
+        if _excluded_name(p.name):
+            continue
+        rel = rel_path.as_posix()
+        if rs is not None and patterns:
+            try:
+                if rs._gitignored(rel, patterns):
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+        out.append(rel)
+    return out
+
+
 def code_hash() -> str:
+    """代码/文档树哈希（可复现集合）。
+
+    R-01 残余：优先 `git ls-files -z --cached --others --exclude-standard`，
+    完全尊重 `.gitignore`（holdings.json、根目录 *.parquet、测试临时目录等本地
+    文件不再进入锁）；无 git 时回退到 walk + 同样的排除规则，Windows 无 git 仍可用。
+    """
+    rels = _git_candidates()
+    if rels is None:
+        rels = _walk_candidates()
     h = hashlib.sha256()
-    for p in sorted(BASE.rglob("*")):
-        if not p.is_file() or p.name in EXCLUDE_FILES:
+    base = pathlib.Path(BASE)
+    for rel in sorted(set(rels)):
+        rel_path = pathlib.PurePosixPath(rel)
+        if any(_excluded_dir(part) for part in rel_path.parts[:-1]):
             continue
-        rel = p.relative_to(BASE)
-        if any(part in EXCLUDE_DIRS for part in rel.parts):
+        if _excluded_name(rel_path.name):
             continue
-        if p.name.startswith(".") and p.name not in (".gitignore", ".gitattributes"):
+        p = base / rel
+        try:
+            if not p.is_file():
+                continue
+            data = p.read_bytes()
+        except OSError:
             continue
-        if p.suffix in {".pyc", ".log"}:
-            continue
-        h.update(str(rel).replace("\\", "/").encode("utf-8"))
+        h.update(rel.encode("utf-8"))
         h.update(b"\0")
-        h.update(p.read_bytes())
+        h.update(data)
         h.update(b"\0")
     return h.hexdigest()
 

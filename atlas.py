@@ -71,7 +71,8 @@ def _meta_path(out: pathlib.Path) -> pathlib.Path:
 
 
 def _cache_can_reuse(out: pathlib.Path, scr_dir: pathlib.Path,
-                     dist_dir: pathlib.Path, trigger: str) -> bool:
+                     dist_dir: pathlib.Path, trigger: str,
+                     build_id: str | None = None) -> bool:
     import json as _json
     mf = _meta_path(out)
     if not mf.exists():
@@ -81,6 +82,9 @@ def _cache_can_reuse(out: pathlib.Path, scr_dir: pathlib.Path,
         if meta.get("version") != (BASE / "VERSION").read_text(encoding="utf-8").strip():
             return False
         if meta.get("trigger") != trigger:
+            return False
+        # R-07：build_id 绑定代码/文档/目标日/缓存指纹；变化后不得静默复用旧报告。
+        if build_id is not None and str(meta.get("build_id") or "") != str(build_id):
             return False
         if meta.get("fingerprint") != _cache_fingerprint():
             return False
@@ -142,8 +146,18 @@ def _write_combined(out: pathlib.Path, trigger: str,
 
     scr_report = _dated_report(scr_dir, "选指报告")
     dist_report = _dated_report(dist_dir, "估值分布")
-    scr_html = scr_report.read_text(encoding="utf-8") if scr_report.exists() else "<h1>选指报告缺失</h1>"
-    dist_html = dist_report.read_text(encoding="utf-8") if dist_report.exists() else "<h1>估值分布报告缺失</h1>"
+    # R-07：合并页不得用“报告缺失”占位或旧报告静默顶替；缺任一本次子报告直接拒绝。
+    _missing = []
+    for _p in (scr_report, dist_report):
+        try:
+            if not _p.is_file() or _p.stat().st_size <= 0:
+                _missing.append(str(_p))
+        except OSError:
+            _missing.append(str(_p))
+    if _missing:
+        raise FileNotFoundError("子报告缺失或为空，拒绝生成合并页：" + "；".join(_missing))
+    scr_html = scr_report.read_text(encoding="utf-8")
+    dist_html = dist_report.read_text(encoding="utf-8")
     # 单文件内嵌两份文档，但用 JSON 文本保存，激活页签才注入 iframe，避免首屏解析两份 DOM。
     scr_json = json.dumps(scr_html, ensure_ascii=False).replace("</", "<\\/")
     dist_json = json.dumps(dist_html, ensure_ascii=False).replace("</", "<\\/")
@@ -241,6 +255,76 @@ window.addEventListener('beforeprint',()=>{{loadTab('dist');loadTab('scr');}});
         encoding="utf-8")
 
 
+def _fresh_file(p: pathlib.Path, started_ns: int) -> bool:
+    """文件存在、非空，且 mtime 不早于本次运行开始（5ms 容差）。"""
+    try:
+        st = p.stat()
+    except OSError:
+        return False
+    return st.st_size > 0 and st.st_mtime_ns + 5_000_000 >= started_ns
+
+
+def _read_json_file(p: pathlib.Path):
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _screen_run_problems(scr_dir: pathlib.Path, bid: str, started_ns: int) -> list[str]:
+    """R-07：校验本次选指产物（results.json/日期化报告/build_id/mtime）。"""
+    problems: list[str] = []
+    results = scr_dir / "results.json"
+    report = _dated_report(scr_dir, "选指报告")
+    info = scr_dir / "build_info.json"
+    for label, p in (("选指 results.json", results), ("选指报告", report),
+                     ("选指 build_info.json", info)):
+        if not p.is_file():
+            problems.append(f"缺少{label}：{p}")
+        elif not _fresh_file(p, started_ns):
+            problems.append(f"{label}不是本次运行生成（为空或 mtime 早于本次启动）：{p}")
+    if results.is_file():
+        obj = _read_json_file(results)
+        if not isinstance(obj, dict):
+            problems.append(f"选指 results.json 无法解析：{results}")
+        else:
+            if bid and str(obj.get("build_id") or "") != bid:
+                problems.append(f"选指 results.json build_id 不匹配本次运行"
+                                f"（{obj.get('build_id')!r} != {bid!r}）")
+            counts = obj.get("counts")
+            rows = obj.get("rows")
+            if not isinstance(counts, dict) or not isinstance(rows, list) or not rows:
+                problems.append("选指 results.json 缺少完整 counts/rows")
+            elif counts.get("total") != len(rows):
+                problems.append("选指 results.json 的 rows 数量与 counts.total 不一致")
+    if info.is_file():
+        obj = _read_json_file(info)
+        if not isinstance(obj, dict):
+            problems.append(f"选指 build_info.json 无法解析：{info}")
+        elif bid and str(obj.get("build_id") or "") != bid:
+            problems.append("选指 build_info.json build_id 不匹配本次运行")
+    return problems
+
+
+def _distribution_run_problems(dist_dir: pathlib.Path, bid: str, started_ns: int) -> list[str]:
+    """R-07：校验本次估值分布产物（日期化报告/build_info/mtime）。"""
+    problems: list[str] = []
+    report = _dated_report(dist_dir, "估值分布")
+    info = dist_dir / "build_info.json"
+    for label, p in (("估值分布报告", report), ("估值分布 build_info.json", info)):
+        if not p.is_file():
+            problems.append(f"缺少{label}：{p}")
+        elif not _fresh_file(p, started_ns):
+            problems.append(f"{label}不是本次运行生成（为空或 mtime 早于本次启动）：{p}")
+    if info.is_file():
+        obj = _read_json_file(info)
+        if not isinstance(obj, dict):
+            problems.append(f"估值分布 build_info.json 无法解析：{info}")
+        elif bid and str(obj.get("build_id") or "") != bid:
+            problems.append("估值分布 build_info.json build_id 不匹配本次运行")
+    return problems
+
+
 def _run_parallel(scr_dir: pathlib.Path, dist_dir: pathlib.Path,
                   workers: int, focus: str, resume: bool = False) -> tuple[int, int]:
     """两个子进程并行；各自写自己的报告目录，互不覆盖。"""
@@ -275,6 +359,8 @@ def _run_parallel(scr_dir: pathlib.Path, dist_dir: pathlib.Path,
 
 def main(argv: list[str] | None = None) -> int:
     trigger, out, workers, refresh = _parse(argv)
+    # R-07：本次运行起始时间；用于校验子报告确实由本次运行重新生成。
+    started_ns = time.time_ns()
     date = f"{dt.date.today():%Y%m%d}"
     scr_dir = BASE / "reports_screen" / date
     dist_dir = BASE / "reports_distribution" / date
@@ -288,7 +374,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"⚠️ 目标日探测失败：{type(e).__name__}: {e}", flush=True)
     _bid = build_id.compute(targets, _cache_fingerprint())
     # 数据快照未变且报告已覆盖目标日时，才复用。
-    if not refresh and _cache_can_reuse(out, scr_dir, dist_dir, trigger) and _targets_ok(out, targets):
+    if (not refresh and _cache_can_reuse(out, scr_dir, dist_dir, trigger, build_id=_bid)
+            and _targets_ok(out, targets)):
         _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid)
         print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}（数据快照未变，复用）")
         return 0
@@ -297,6 +384,22 @@ def main(argv: list[str] | None = None) -> int:
     os.environ["IIA_BUILD_ID"] = _bid
     _old_end = os.environ.get("IIA_DATA_END")
     _old_area_ends = {a: os.environ.get(f"IIA_DATA_END_{a.upper()}") for a in ("cn", "hk", "us")}
+
+    def _restore_env() -> None:
+        if _old_end is None:
+            os.environ.pop("IIA_DATA_END", None)
+        else:
+            os.environ["IIA_DATA_END"] = _old_end
+        for _ra, _rv in _old_area_ends.items():
+            if _rv is None:
+                os.environ.pop(f"IIA_DATA_END_{_ra.upper()}", None)
+            else:
+                os.environ[f"IIA_DATA_END_{_ra.upper()}"] = _rv
+        if _old_bid is None:
+            os.environ.pop("IIA_BUILD_ID", None)
+        else:
+            os.environ["IIA_BUILD_ID"] = _old_bid
+
     if targets:
         os.environ["IIA_DATA_END"] = max(targets.values()).isoformat()
         for _a, _d in targets.items():
@@ -335,9 +438,18 @@ def main(argv: list[str] | None = None) -> int:
                 os.environ.pop("IIA_ATLAS_CHILD", None)
             else:
                 os.environ["IIA_ATLAS_CHILD"] = _old_child
-        if rc1 not in (0, 3):
+        if rc1 not in (0, 3, 4):
             print(f"❌ 选指失败，退出码 {rc1}", file=sys.stderr)
+            _restore_env()
             return rc1
+        # R-07：rc=4 可能是“未判定>5%但已写完整报告”，也可能是 FeeUnavailable 中止
+        # （未写报告）。先校验本次选指产物，缺失则不跑 distribution、不写合并页。
+        _scr_problems = _screen_run_problems(scr_dir, _bid, started_ns)
+        if _scr_problems:
+            print("❌ 本次选指报告缺失或不是本次生成，不写合并页：" +
+                  "；".join(_scr_problems), file=sys.stderr)
+            _restore_env()
+            return rc1 if rc1 == 4 else 1
         print(f"=== 功能一：全指数估值分布（{date}）===", flush=True)
         import distribution
         _old_child = os.environ.get("IIA_ATLAS_CHILD")
@@ -352,28 +464,26 @@ def main(argv: list[str] | None = None) -> int:
                 os.environ["IIA_ATLAS_CHILD"] = _old_child
         if rc2 != 0:
             print(f"❌ 估值分布失败，退出码 {rc2}", file=sys.stderr)
+            _restore_env()
             return rc2
     else:
         print(f"=== 功能二 + 功能一并行（{date}）===", flush=True)
         rc1, rc2 = _run_parallel(scr_dir, dist_dir, workers, focus, resume=not refresh)
+        # R-07：screen rc=4 不再直接视为成功；写合并页前必须校验本次产物。
         if rc1 not in (0, 3, 4) or rc2 != 0:
             print(f"❌ 子任务失败：screen={rc1} distribution={rc2}", file=sys.stderr)
+            _restore_env()
             return rc1 if rc1 not in (0, 3, 4) else rc2
+    _artifact_problems = (_screen_run_problems(scr_dir, _bid, started_ns) +
+                          _distribution_run_problems(dist_dir, _bid, started_ns))
+    if _artifact_problems:
+        print("❌ 本次子报告校验失败（缺失/旧报告/build_id 不匹配），不生成合并页：" +
+              "；".join(_artifact_problems), file=sys.stderr)
+        _restore_env()
+        return rc1 if rc1 == 4 else 1
     _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid)
     _write_meta(out, scr_dir, dist_dir, trigger, build_id=_bid)
-    if _old_end is None:
-        os.environ.pop("IIA_DATA_END", None)
-    else:
-        os.environ["IIA_DATA_END"] = _old_end
-    for _a, _v in _old_area_ends.items():
-        if _v is None:
-            os.environ.pop(f"IIA_DATA_END_{_a.upper()}", None)
-        else:
-            os.environ[f"IIA_DATA_END_{_a.upper()}"] = _v
-    if _old_bid is None:
-        os.environ.pop("IIA_BUILD_ID", None)
-    else:
-        os.environ["IIA_BUILD_ID"] = _old_bid
+    _restore_env()
     try:
         (out / "build_info.json").write_text(json.dumps({
             "build_id": _bid,
@@ -395,7 +505,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}")
     print(f"选指报告：{_dated_report(scr_dir, '选指报告')}")
     print(f"估值分布：{_dated_report(dist_dir, '估值分布')}")
-    return 0
+    # R-07：有完整报告但 screen 返回 3/4（未判定/中止状态）时必须向调用方传播，不得返回 0。
+    return rc1 if rc1 in (3, 4) else 0
 
 
 def _cli() -> int:

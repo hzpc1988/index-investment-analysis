@@ -42,7 +42,7 @@ import random
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Sequence
 
-from stats.tradingcal import (TradingCalendar, effective_independent_n,
+from stats.tradingcal import (TradingCalendar,
                               effective_independent_n_from_span)
 from stats.percentile import mean, median, stdev
 
@@ -178,8 +178,9 @@ class IndicatorBlock:
     #: 真实事件数看 `zone_time_spans().n_episodes`。报告须显式标注这个矛盾。
     #: ⚠️ 不要用 `min(n_effective, n)` 把它抹平——那会让伪精确 CI 蒙过 `MIN_N_FOR_CI`。
     n_effective_exceeds_n: bool = False
-    #: 旧口径 `n / H`（能切出几个满块）。**不是**有效独立样本数，仅作参考披露：
-    #: 与 `n_effective` 差距大 ⇒ 该格样本是稀疏的（买入区间子集即如此）。
+    #: bootstrap 实际可用的**完整等长块数 `floor(n / H)`**（不是 `round(n / H)`）。
+    #: **不是**有效独立样本数，仅作块数与 CI 披露门槛的真实依据；与 `n_effective`
+    #: 差距大 ⇒ 该格样本是稀疏的（买入区间子集即如此）。
     n_blocks: int = 0
     #: v79：**实际被样本占用的不重叠持有窗口数**。用 `exit_date` 贪心切窗：
     #: 下一笔信号日晚于上一窗口结束才算新窗口。它回答「历史上真实出现过几次」；
@@ -334,7 +335,10 @@ def summarize(trades: Sequence[Trade],
     )
     #: 跨度口径与原「n/H」口径并存披露：两者差距大，就说明样本是稀疏的，
     #: 此时**必须以年数口径为准**，块数口径只作「能切几个满块」的参考。
-    blk.n_blocks = effective_independent_n(n, holding_days)
+    #: `n_blocks` 必须写 bootstrap 实际可用的**完整块数 floor(n/H)**，而不是
+    #: 四舍五入的 round(n/H)：N=1206、H=121 时实际只切得出 9 个满块，
+    #: round 却会写成 10，让报告/CSV 误以为达到「≥10 块才披露 CI」的门槛。
+    #: 该值由下方 `block_bootstrap_detail()` 计算并回填，保证与重抽过程同源。
 
     # v79：真实独立事件数 = 被样本占用的不重叠持有窗口数。
     # 不改方案原定的「跨度口径」字段，只并列披露，并作为降级判据的下界。
@@ -367,9 +371,10 @@ def summarize(trades: Sequence[Trade],
     blk.span_first = min(t.signal_date for t in trades)
     blk.span_last = max(t.signal_date for t in trades)
 
-    lo, hi = block_bootstrap_ci(
+    boot = block_bootstrap_detail(
         rets, block=holding_days, rounds=bootstrap_rounds, rng=rng)
-    blk.ci_low, blk.ci_high = lo, hi
+    blk.n_blocks = boot.n_full_blocks
+    blk.ci_low, blk.ci_high = boot.ci_low, boot.ci_high
 
     # ⑦ 降级标注（§3.10 / Q14）—— 单一阈值没有区分力，分两档披露
     # v79：降级判据取「跨度口径」与「实际窗口数」的较小者。
@@ -469,69 +474,122 @@ def _quantile(sorted_vals: Sequence[float], q: float) -> float:
     return sorted_vals[lo] * (1 - frac) + sorted_vals[hi] * frac
 
 
+@dataclass(frozen=True)
+class BlockBootstrapResult:
+    """block bootstrap 的区间 + 实际抽样元数据。
+
+    报告/CSV 只消费 `ci_low` / `ci_high` 与完整块数 `n_full_blocks`：
+      · `n_full_blocks = floor(n / H)`：样本里真正切得出的**完整**时间块数，
+        也是披露门槛唯一该看的量；
+      · `n_draw_blocks = ceil(n / H)`：每条伪样本实际拼接的等长 circular 块数，
+        拼接后截回长度 n，因此重抽样本大小恒为 n；
+      · `sample_mean` / `replicate_mean`：原样本均值与所有重抽样本均值的平均，
+        用于校准「重抽均值期望 = 全样本均值」。
+    """
+
+    ci_low: float | None
+    ci_high: float | None
+    n_values: int
+    block_length: int
+    n_full_blocks: int
+    n_draw_blocks: int
+    rounds: int
+    sample_mean: float | None = None
+    replicate_mean: float | None = None
+
+
+def _circular_block_sample(xs: Sequence[float], block: int,
+                           count: int, rng: random.Random) -> list[float]:
+    """circular moving block 重抽：独立均匀选 count 个起点，各取 block 长，截回 n。
+
+    每个块都**恰好 block 个值**（越界按 n 取模回绕）；每个位置被任一位置抽中的
+    边际概率都是 1/n，故每个输出位置的期望都是原样本均值，重抽均值的期望严格
+    等于全样本均值。不存在旧实现「末块 H+r 长却与 H 长块等概率」的尾部偏权。
+    """
+    n = len(xs)
+    blocks = []
+    for _ in range(count):
+        start = rng.randrange(n)
+        blocks.append([xs[(start + j) % n] for j in range(block)])
+    return [v for b in blocks for v in b][:n]
+
+
+def block_bootstrap_detail(values: Sequence[float],
+                           block: int,
+                           rounds: int = BOOTSTRAP_ROUNDS,
+                           level: float = CI_LEVEL,
+                           rng: random.Random | None = None
+                           ) -> BlockBootstrapResult:
+    """circular moving block bootstrap，并返回真实块数与校准信息。
+
+    做法：块长固定为 `block`（= 持有期交易日步数），每个重抽样本独立均匀抽
+    `ceil(n/H)` 个起点，从循环样本中取 H 个连续值，拼接后截到长度 n，算均值；
+    重复 `rounds` 次取分位数。全部 n 个观测都可能是任一完整块的起点（完整覆盖），
+    不丢弃尾部、不把尾部和满块混成长块。区分：
+      · 完整块数 `floor(n/H)` 用于报告披露门槛（真实可切出的满块数）；
+      · 重抽块数 `ceil(n/H)` 是拼接满 n 所需、含最后一段被截短的循环块；
+        所有块等长 H，只是最后一块在拼接后只取前 r 个位置，绝不改变块长。
+    固定种子（未给 rng 时默认 20250101）保证确定性。
+
+    退化情形：
+      · n == 0 或完整块数 < 2 → 区间返回 None（没有两个可重抽的独立单元）
+      · block <= 1 → 退化为逐点 iid bootstrap
+    """
+    xs = [float(v) for v in values if v is not None]
+    n = len(xs)
+    b = max(1, int(block)) if block is not None else 1
+    if n == 0:
+        return BlockBootstrapResult(None, None, 0, b, 0, 0, 0)
+
+    n_full = n // b
+    n_draw = (n + b - 1) // b
+    sample_mean = sum(xs) / n
+    if n_full < 2 or rounds <= 0:
+        return BlockBootstrapResult(
+            None, None, n, b, n_full, n_draw, 0, sample_mean, None)
+
+    r = rng or random.Random(20250101)
+    means: list[float] = []
+    for _ in range(rounds):
+        sample = _circular_block_sample(xs, b, n_draw, r)
+        means.append(sum(sample) / n)
+    replicate_mean = sum(means) / len(means)
+    means.sort()
+
+    alpha = (1.0 - level) / 2.0
+    return BlockBootstrapResult(
+        ci_low=_quantile(means, alpha),
+        ci_high=_quantile(means, 1.0 - alpha),
+        n_values=n,
+        block_length=b,
+        n_full_blocks=n_full,
+        n_draw_blocks=n_draw,
+        rounds=rounds,
+        sample_mean=sample_mean,
+        replicate_mean=replicate_mean,
+    )
+
+
 def block_bootstrap_ci(values: Sequence[float],
                        block: int,
                        rounds: int = BOOTSTRAP_ROUNDS,
                        level: float = CI_LEVEL,
                        rng: random.Random | None = None
                        ) -> tuple[float | None, float | None]:
-    """§3.10 / Q25：**block bootstrap** 置信区间。
+    """§3.10 / Q25：**block bootstrap** 置信区间（保持原接口）。
 
-    做法：把样本按 `block` 长度切成连续、不重叠的时间块；每次有放回地抽
-    若干个块拼成一条伪样本，算其均值；重复 `rounds` 次；取分位数。
-
-    为什么不能逐点抽：相邻交易日买入、同持有期的区间高度重叠（自相关 0.9985），
-    逐点抽会把「同一段行情」当成多条独立证据，区间被严重算窄。
-    按块抽，块内重叠被完整保留，块间才当独立。
-
-    为什么不能直接算普通 t 区间：同上，标准误被低估约 √252 倍。
+    底层使用 `block_bootstrap_detail()` 的 circular moving block 重抽：
+    块长固定 H、完整覆盖原样本、重抽样本大小恒为 n，且均值抽取期望等于
+    全样本均值。不能用普通 t 区间或逐点重抽：相邻交易日买入的持有期高度
+    重叠（自相关 0.9985），独立同分布假设会把区间严重算窄。
 
     退化情形：
-      · 样本少于 1 个块 → 只有 1 个块，区间退化为单点（返回 None, None 并
-        由调用方标注「样本不足，无法估区间」）
-      · block <= 1 → 退化为 iid bootstrap
+      · 有效完整块数 < 2 → 说明没有两块可独立重抽，返回 None（宁可不给区间）
+      · block <= 1 → 退化为逐点 iid bootstrap
     """
-    xs = [float(v) for v in values if v is not None]
-    n = len(xs)
-    if n == 0:
-        return None, None
-    if block <= 0:
-        block = 1
-
-    n_blocks = n // block
-    if n_blocks < 2:
-        # 只有一块：没有任何可重抽的独立单元，不给区间（宁可不给，不给假区间）
-        return None, None
-
-    # ⚠️ v56 修：原实现「只用前 n_blocks*block 个点，尾部丢弃」，
-    #    统计复核实测这是**比区间过窄更严重**的缺陷——丢尾部会让块均值与全样本
-    #    背离，甚至符号相反：
-    #      沪深300 PE 中区 8 季：n=1358，丢弃 382 点（28%），
-    #      两个块均值分别 +8.87% / +3.10%，**而全样本均值是 −0.26%**，
-    #      于是 CI 报成 [+3.10%, +8.87%] —— 区间整体错到 0 的另一侧。
-    #    全表 540 格里扫出 15 个「点估计落在自己 95%CI 之外」，4 个连符号都反。
-    #
-    #    根因不是块长漂移（原注释担心的那件事），而是**尾部信息被整段扔掉**。
-    #    正确做法：允许最后一块不满，用循环分块——尾部不足一块的部分并进最后一组，
-    #    这样全部样本都参与重抽，块均值围绕全样本均值。
-    blocks: list[list[float]] = [
-        xs[i * block:(i + 1) * block] for i in range(n_blocks - 1)]
-    tail = xs[(n_blocks - 1) * block:]
-    if tail:
-        blocks.append(tail)
-    n_blocks = len(blocks)
-
-    r = rng or random.Random(20250101)
-    means: list[float] = []
-    for _ in range(rounds):
-        acc: list[float] = []
-        for _ in range(n_blocks):
-            acc.extend(blocks[r.randrange(n_blocks)])
-        means.append(sum(acc) / len(acc))
-    means.sort()
-
-    alpha = (1.0 - level) / 2.0
-    return _quantile(means, alpha), _quantile(means, 1.0 - alpha)
+    res = block_bootstrap_detail(
+        values, block=block, rounds=rounds, level=level, rng=rng)
+    return res.ci_low, res.ci_high
 
 
 # ---------------------------------------------------------------- 分档的时间分布

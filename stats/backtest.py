@@ -268,10 +268,19 @@ def run(days: list[dict], metric: str = "PE", *,
         vals.append(None if v is None or (not invert and v == 0) else float(v))
 
     # 分位：完整交易日序列（缺失保留 None），按交易日暖机。
+    # ⚠️ DYR 是「越大越便宜」，必须先把等长序列取负再算**自然升序**分位：
+    #    这样 DYR 越高 → 负值越低 → 分位越低 → 落在低区/买入端。
+    #    不能把压缩过 None 的 eff_vals 传给分位函数，否则缺失日会把暖机位置前移；
+    #    也不能传原始 vals，那会让便宜（高 DYR）被当成高估而发卖出信号。
+    #    PE/PB/PS 仍走估值序 B（非负在前、负值在后），行为不变。
     eff_idx = [i for i, v in enumerate(vals) if v is not None]
     eff_vals = [(-vals[i] if invert else vals[i]) for i in eff_idx]
-    pct_seq = (P.expanding_percentiles_natural_missing(vals) if invert
-               else P.expanding_percentiles_missing(vals))
+    if invert:
+        rank_vals: list[float | None] = [
+            None if v is None else -v for v in vals]
+        pct_seq = P.expanding_percentiles_natural_missing(rank_vals)
+    else:
+        pct_seq = P.expanding_percentiles_missing(vals)
     # ⚠️ 量纲：`expanding_percentiles` 返回 **0–1**，而边界是 **0–100**。
     # v56 第一版直接拿 0–1 去比 20/35/65/80，结果「全部落在低区」→ 天天满仓买入，
     # 而屏幕上一切正常（没有报错，只有收益率离谱）。这里统一乘 100，

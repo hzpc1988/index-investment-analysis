@@ -40,8 +40,10 @@ import json
 import os
 import pathlib
 import re
+import ssl
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 BASE = pathlib.Path(__file__).resolve().parent
@@ -109,6 +111,101 @@ def _clean(v: str) -> str | None:
     return m.group(0) if m else v
 
 
+class _SameOriginHTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """只允许同源且仍为 https 的重定向；跨域/降级在发请求前就拒绝。
+
+    默认 ``HTTPRedirectHandler`` 会把原请求头（含 ``Authorization`` 与
+    ``IIA_TOKEN_HEADER`` 注入的自定义敏感头）复制到任意 Location 主机，
+    也不阻止 https→http 降级。这里的策略是拒绝，而不是降级后重试。
+    """
+
+    @staticmethod
+    def _origin(parts) -> tuple[str, str, int | None]:
+        scheme = (parts.scheme or "").lower()
+        host = (parts.hostname or "").lower()
+        try:
+            port = parts.port
+        except ValueError:
+            port = None
+        if port is None:
+            port = 443 if scheme == "https" else (80 if scheme == "http" else None)
+        return scheme, host, port
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            target = urllib.parse.urljoin(req.full_url, newurl)
+            old = urllib.parse.urlsplit(req.full_url)
+            new = urllib.parse.urlsplit(target)
+        except ValueError:
+            raise urllib.error.HTTPError(
+                req.full_url, code, "拒绝无法解析的重定向地址", headers, fp)
+        if old.scheme.lower() != "https" or new.scheme.lower() != "https":
+            raise urllib.error.HTTPError(
+                req.full_url, code, "拒绝重定向到非 https 地址", headers, fp)
+        if self._origin(old) != self._origin(new) or new.username or new.password:
+            raise urllib.error.HTTPError(
+                req.full_url, code, "拒绝跨源重定向（仅允许同源 https）", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+def _build_opener() -> urllib.request.OpenerDirector:
+    # 显式带证书校验的 HTTPSHandler；默认 HTTPRedirectHandler 被自定义策略替换
+    return urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+        _SameOriginHTTPSRedirectHandler(),
+    )
+
+
+def _safe_url(url: str) -> str:
+    """日志用：只保留 scheme://host[:port]，绝不带 path/query/fragment/userinfo。
+
+    签名可能放在路径段里（如 /<secret>/token.txt），因此错误日志连 path 也不能输出。
+    """
+    try:
+        u = urllib.parse.urlsplit(url)
+        scheme = (u.scheme or "").lower()
+        if not scheme:
+            return "<无法显示的地址>"
+        host = u.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        try:
+            port = u.port
+        except ValueError:
+            port = None
+        netloc = host
+        if port is not None and not (
+                (scheme == "https" and port == 443) or (scheme == "http" and port == 80)):
+            netloc = f"{host}:{port}"
+        return f"{scheme}://{netloc}" if netloc else f"{scheme}:"
+    except Exception:                                       # noqa: BLE001
+        return "<无法显示的地址>"
+
+
+def _scrub(text: str, url: str = "", header: str = "") -> str:
+    """把异常文本里可能回显的 URL/query/敏感头值替换成脱敏占位。"""
+    out = str(text)
+    if url:
+        out = out.replace(url, _safe_url(url))
+        try:
+            parts = urllib.parse.urlsplit(url)
+            for secret in (parts.query, parts.fragment, parts.password,
+                           parts.path if len(parts.path) > 1 else ""):
+                if secret:
+                    out = out.replace(secret, "<已脱敏>")
+        except ValueError:
+            pass
+    if header:
+        _, _, value = header.partition(":")
+        value = value.strip()
+        if value:
+            out = out.replace(value, "<已脱敏>")
+            bits = value.split(None, 1)
+            if len(bits) == 2 and len(bits[1]) >= 4:
+                out = out.replace(bits[1], "<已脱敏>")
+    return out
+
+
 def _fetch(url: str, header: str = "", timeout: float = 15.0) -> str:
     if url.startswith("file:"):
         if os.environ.get(ENV_ALLOW_FILE, "1") != "1":
@@ -122,7 +219,7 @@ def _fetch(url: str, header: str = "", timeout: float = 15.0) -> str:
         k, _, v = header.partition(":")
         if k.strip() and v.strip():
             req.add_header(k.strip(), v.strip())
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _build_opener().open(req, timeout=timeout) as r:
         return r.read().decode("utf-8", "replace")
 
 
@@ -154,7 +251,7 @@ def auto_restore() -> tuple[bool, str]:
     if url:
         try:
             text = _fetch(url, os.environ.get(ENV_HEADER, "").strip())
-        except (urllib.error.URLError, urllib.error.HTTPError, RuntimeError) as e:
+        except (urllib.error.URLError, urllib.error.HTTPError, RuntimeError, OSError) as e:
             return False, f"{ENV_URL} 取不到：{getattr(e, 'code', type(e).__name__)}"
         tok = parse_token(text)
         if tok:
@@ -217,7 +314,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             text = _fetch(args.url, args.header)
         except Exception as e:  # noqa: BLE001
-            print(f"✗ 取不到 {args.url}：{type(e).__name__}: {e}", file=sys.stderr)
+            detail = _scrub(f"{type(e).__name__}: {e}", args.url or "", args.header or "")
+            print(f"✗ 取不到 {_safe_url(args.url)}：{detail}", file=sys.stderr)
             return 2
 
     tok = parse_token(text)

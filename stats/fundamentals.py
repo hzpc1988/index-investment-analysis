@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from typing import Sequence
 
 from contracts import FinPoint, visible_as_of
-from stats.percentile import mean, median
+from stats.percentile import avg_rank, mean, median
 
 #: §3.8：暖机 20 季，第 21 季起出分位
 WARMUP_QUARTERS = 20
@@ -59,12 +59,12 @@ class QuarterPoint:
     qoq: dict[str, float | None] = field(default_factory=dict)
     #: 环比时上期基数的符号：+1 / -1 / 0（N/A）
     base_sign: dict[str, int] = field(default_factory=dict)
-    #: 季频分位（0~1），第 21 季起才有
+    #: 季频分位（0~1），第 21 个自然季度（下标 20）起才有
     percentile: dict[str, float | None] = field(default_factory=dict)
-    #: v56：该字段**真实**出第一个分位时所处的季度下标（0 基）。
-    #: 与 WARMUP_QUARTERS（=20，即「第 21 季」）的差 = 早期空洞造成的推迟量。
-    #: 报告必须按字段披露这个真实季位，否则「第 21 季起」这句话
-    #: 对净利润/营收这两个有空洞的字段就是假的。
+    #: 该字段**真实**出第一个分位时所处的季度下标（0 基）。正常情况下等于
+    #: WARMUP_QUARTERS（=20，
+    #: 即「第 21 季」）；只有到第 21 季仍不足两个有效观测时才会更晚，报告按字段
+    #: 如实披露这个真实季位。
     first_pct_index: dict[str, int] = field(default_factory=dict)
 
 
@@ -120,58 +120,37 @@ def quarterly_percentiles(points: Sequence[QuarterPoint]) -> None:
 
     · 公式形式与估值一致：`(rank−1)/(n−1)`，最低 0%、最高 100%；
       财务分位仍按自然升序，不沿用 §1.1 估值序 B。
-    · **扩张窗口 + 20 季暖机**：第 21 季（下标 20）出第一个分位
+    · **扩张窗口 + 20 季暖机（按季度下标，不按非空观测数）**：第 21 个自然季
+      （下标 20）起出第一个分位；缺失季度仍占下标，绝不能被删掉后把后续季度
+      前移。截至当期的全部有效观测都进入窗口，含并列的平均秩与 `percentile_inc`
+      的 `(avg_rank−1)/(n−1)` 完全同式（n = 截至当期有效观测数）。
     · 窗口是**从起点到当期的全部季度**，不是滚动 100 季
       （§3.8 只说「第 20 季度暖机，第 21 季起出分位」，没设滚动窗口）
+    · 只用 `points[k]` 及之前的观测，绝不分入未来季度；也不再用修改全局
+      `percentile.WINDOW` 的方式实现暖机（那既脆弱又把暖机错当观测计数）。
     """
     for fld, _ in FIN_FIELDS:
-        series: list[float] = []
-        idx_map: list[int] = []
+        seen: list[float] = []
+        first_idx: int | None = None
         for k, qp in enumerate(points):
+            # 重算前先清掉旧值，保证重复调用也得到同一结果。
+            qp.percentile[fld] = None
+            qp.first_pct_index.pop(fld, None)
             v = qp.values.get(fld)
             if v is None:
                 continue
-            series.append(v)
-            idx_map.append(k)
-
-        from stats.percentile import percentile_inc
-        import stats.percentile as P
-        saved = P.WINDOW
-        try:
-            P.WINDOW = WARMUP_QUARTERS + 1     # 第 21 个观测出第一个分位
-            pcts = [P.percentile_inc(series, i) for i in range(len(series))]
-        finally:
-            P.WINDOW = saved
-
-        for pos, k in enumerate(idx_map):
-            points[k].percentile[fld] = pcts[pos]
-
-            # ⚠️ v56：暖机口径必须**按季度计数**，不能按「有值的观测数」计数。
-            #
-            #    原实现直接拿 `pos`（第几个非空观测）去对 WARMUP_QUARTERS，
-            #    而方案 §3.8 说的是「**第 20 季度**暖机，**第 21 季**起出分位」——
-            #    主语是季度，不是观测。两者只在「一个季度都不缺」时才相等。
-            #    财务 TTM 早期有随机空洞（manifest 已知限制：2004-06~2006-03
-            #    有 6~7 期为空），一旦缺一期，`pos` 就比真实季度下标落后一格，
-            #    于是「第 21 季出分位」实际被推迟到「第 27 季」——
-            #    报告却仍写着「第 21 季起」，读者按披露去核对会发现对不上。
-            #
-            #    实测（v56）：
-            #      中证酒 净资产 无空洞 → 首个分位 = 第 21 季（下标 20）✓
-            #      中证酒 净利润 缺 6 期 → 首个分位 = 第 27 季（下标 26）
-            #      CS创新药 净利润 缺 6 期 → 首个分位 = 第 27 季（下标 26）
-            #    两条都对不上「第 21 季」这一个说法，说明披露必须**分字段**给。
-            #
-            #    ⚠️ v56 第一版只在 `pos == WARMUP_QUARTERS` 时记录首个分位季位。
-            #    编程复核指出：若某字段观测数 < 21（`pos` 最大 < 20），这个分支
-            #    永不命中，`first_pct_quarter` 静默为 None——而 `summarize()` 里
-            #    「不足暖机」那条分支又只在 `latest_pct is None` 时才走，
-            #    于是出现了「共 20 期有值，不足 21 期暖机」这种**观测数不足**
-            #    与**季度数不足**混为一谈的新假话。
-            #    改成：**只要算出非空分位且尚未记录，就记为第一个**。
-            #    这样无论观测数多少，记下的都是真实的首分位季位。
-            if pcts[pos] is not None and fld not in points[k].first_pct_index:
-                points[k].first_pct_index[fld] = k
+            seen.append(float(v))
+            # 暖机按季度下标 k 判断：前 20 个季度（k=0..19）一律 None，缺失季
+            # 仍占住自己的 k；第 21 个自然季（k=20）只要有至少两个有效观测即出分位。
+            if k < WARMUP_QUARTERS or len(seen) < 2:
+                continue
+            # 与 percentile_inc 相同的自然升序平均秩公式；avg_rank 只读取
+            # seen[0..n-1]（截至当期），因此不会提前使用未来季度。
+            pct = (avg_rank(seen, len(seen) - 1) - 1.0) / (len(seen) - 1.0)
+            qp.percentile[fld] = pct
+            if first_idx is None:
+                first_idx = k
+                qp.first_pct_index[fld] = k
 
 
 def build(records: Sequence[FinPoint]) -> list[QuarterPoint]:
@@ -224,14 +203,24 @@ class FinSummary:
 
 def summarize(points: Sequence[QuarterPoint]) -> list[FinSummary]:
     """三个指标各出一份摘要。**分位不可用就明说，不用短样本硬算**（§3.14.3）。"""
+    # 一次性物化：本函数会对同一批点做多轮遍历（取值、首分位季位、分位计数、
+    # last_idx），若调用方传入生成器/一次性迭代器，直接多次遍历会在第二轮变空，
+    # 触发 `max()` 空序列 ValueError 并丢分位统计。物化后空输入也安全。
+    pts = list(points)
     out: list[FinSummary] = []
     for fld, label in FIN_FIELDS:
-        vals = [p for p in points if p.values.get(fld) is not None]
+        # 有效观测下标只算一次；字段全 None（或 points 为空）时走明确说明，
+        # 后面任何 max/下标访问都不会面对空序列。
+        valid_idx = [k for k, p in enumerate(pts)
+                     if p.values.get(fld) is not None]
         s = FinSummary(field=fld, label=label)
-        if not vals:
-            s.note = "该指标全期无数据（可能超出接口可回溯范围）"
+        if not valid_idx:
+            s.note = (f"该字段全程无有效观测（可能超出接口可回溯范围），"
+                      f"不足 {WARMUP_QUARTERS + 1} 季暖机门槛，"
+                      f"**无法给出最新财务分位**（§3.8）——不得用短样本硬算")
             out.append(s)
             continue
+        vals = [pts[k] for k in valid_idx]
 
         s.quarters = len(vals)
         s.first_period = vals[0].period
@@ -243,39 +232,37 @@ def summarize(points: Sequence[QuarterPoint]) -> list[FinSummary]:
         s.latest_base_sign = last.base_sign.get(fld, 0)
         s.enough_for_percentile = s.latest_pct is not None
 
-        # v56：记录该字段**真实**的首个分位季位（1 基，便于直接写进报告）。
-        # 与方案「第 21 季」的差 = 早期空洞造成的推迟，必须如实披露——
-        # 否则报告写着「第 21 季起」，读者按 21 季去核却发现第一格还是空的。
-        fi = [p.first_pct_index.get(fld) for p in points
+        # 记录该字段**真实**的首个分位季位（1 基，便于直接写进报告）。
+        # 按季度下标暖机后通常就是第 21 季；只有到第 21 季仍不足两个有效观测时
+        # 才会更晚，必须如实披露这个实际季位。
+        fi = [p.first_pct_index.get(fld) for p in pts
               if p.first_pct_index.get(fld) is not None]
         s.first_pct_quarter = (fi[0] + 1) if fi else None
         #: 实际出过分位的**期数**（直接数，不用"首季位−1"推——两者不等，
         #: 中间可能还有别的空缺，财务复核实测这条推算会得出偏小的假数）
-        s.n_percentile = sum(1 for p in points
+        s.n_percentile = sum(1 for p in pts
                              if p.percentile.get(fld) is not None)
 
         if not s.enough_for_percentile:
-            # v56：**必须分清是哪一种「不够」**，不能一律说「不足 21 季暖机」：
-            #   · 观测本来就少（< 21 个有值）→ 是真的攒不出分位
-            #   · 观测够但最新那期没好数据 → 是当期缺，不是历史不够
-            # v55 在这里一律写「仅 N 季，不足 21 季暖机」，
-            # 对「有 27 期、但最近 6 期为空」的指数就是错的。
-            if s.quarters >= WARMUP_QUARTERS + 1:
-                has_note = (f"共 {s.quarters} 期有值，但最新一期"
-                            f"（{s.last_period}）该字段为空，故最新分位不可用；"
-                            f"历史上已出过 {s.n_percentile} 期分位")
+            # 暖机看季度下标、分位还要求至少 2 个有效观测；两种「不够」分开说。
+            # valid_idx 非空，取最后一个有效观测的季度下标；没有空序列风险。
+            last_idx = valid_idx[-1]
+            if last_idx < WARMUP_QUARTERS:
+                has_note = (f"共 {s.quarters} 期有值，最新只到第 {last_idx + 1} 季，"
+                            f"不足 {WARMUP_QUARTERS + 1} 季暖机门槛")
             else:
-                has_note = (f"共 {s.quarters} 期有值，"
-                            f"不足 {WARMUP_QUARTERS + 1} 期暖机门槛")
+                has_note = (f"共 {s.quarters} 期有值，虽已进入第 {last_idx + 1} 季，"
+                            f"但截至当期有效观测不足 2 期，无法计算分位")
             s.note = f"{has_note}，**无法给出最新财务分位**（§3.8）——不得用短样本硬算"
         elif s.first_pct_quarter is not None and s.first_pct_quarter > WARMUP_QUARTERS + 1:
-            # 真实季位晚于方案值 → 明确写出推迟量，不让「第 21 季」这句谎话继续存在
+            # 真实季位晚于方案值 → 明确写出推迟量（原因：进入第 21 季时有效观测不足 2 期）
             delay = s.first_pct_quarter - (WARMUP_QUARTERS + 1)
             base = ("上期为负：环比为**变化倍数**非收益率，不与正基数样本混合求均值（Q29）"
                     if s.latest_base_sign < 0 else
                     ("上期为 0 或缺失：环比 N/A" if s.latest_base_sign == 0 else ""))
             s.note = (f"实际自第 {s.first_pct_quarter} 季起出分位"
-                      f"（早期缺 {delay} 期，晚于方案第 {WARMUP_QUARTERS + 1} 季）"
+                      f"（较方案第 {WARMUP_QUARTERS + 1} 季晚 {delay} 季，"
+                      f"因进入第 {WARMUP_QUARTERS + 1} 季时有效观测不足 2 期）"
                       + (f"；{base}" if base else ""))
         elif s.latest_base_sign < 0:
             s.note = "上期为负：环比为**变化倍数**非收益率，不与正基数样本混合求均值（Q29）"

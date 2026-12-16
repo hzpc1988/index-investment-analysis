@@ -251,9 +251,74 @@ def render_equity_svg(res: bt.MetricResult, *, w: int = 1080, h: int = 390) -> s
         '</svg>')
 
 
+def _ledger_pnl(res: bt.MetricResult
+                ) -> tuple[float | None, float | None, float | None]:
+    """返回资金卡所需的 (已实现盈亏, 未实现盈亏, 当前持仓成本)。
+
+    L-01：旧卡片把 ``market_value − 累计净投入`` 标成「当前浮盈」，那其实是
+    **累计盈亏（已实现+未实现）**。当前浮盈必须只算当前未平仓持仓：
+    未实现盈亏 = 期末市值 − 当前持仓成本。
+
+    首选逐日成交回放（移动加权平均成本）：买入累加成本/份额；卖出按当时平均
+    成本结转已实现盈亏并扣减剩余成本。这样未平轮里若已有部分卖出，也不会把
+    已实现部分算进「当前浮盈」。只有缺逐笔成交明细的手工构造结果才回退到
+    trades 口径：封闭轮可按 ``sold − bought`` 汇总已实现；未平轮**完全没有
+    卖出**时可把 ``bought`` 当作当前持仓成本。若未平轮已有部分卖出（``sold > 0``），
+    由于 ``sold`` 是卖出收入而不是成本减项，剩余份额的真实成本无法从旧字段还原，
+    一律返回 ``(None, None, None)``（报告显示 —／不可分拆），绝不拿
+    ``bought − sold`` 冒充成本。
+    """
+    rows = res.rows or []
+    tol = 1e-6 * max(1.0, abs(res.invested or 0.0), abs(res.recovered or 0.0))
+    buy_amt = sum(r.amount for r in rows if r.action == "买入" and r.amount > 0)
+    sell_amt = sum(r.amount for r in rows if r.action == "卖出" and r.amount > 0)
+    full_rows = (bool(rows)
+                 and abs(buy_amt - res.invested) <= tol
+                 and abs(sell_amt - res.recovered) <= tol)
+    if full_rows:
+        shares = 0.0
+        cost = 0.0
+        realized = 0.0
+        for r in rows:
+            if r.action == "买入" and r.amount > 0 and r.d_shares > 0:
+                shares += r.d_shares
+                cost += r.amount
+            elif (r.action == "卖出" and r.amount > 0 and r.d_shares < 0
+                  and shares > 0):
+                sold = min(-r.d_shares, shares)
+                if sold > 0:
+                    cost_out = cost * (sold / shares)
+                    realized += r.amount - cost_out
+                    cost -= cost_out
+                    shares -= sold
+        share_tol = max(1e-7, 1e-6 * max(1.0, abs(res.shares)))
+        if abs(shares - res.shares) <= share_tol:
+            if shares <= share_tol:
+                return realized, 0.0, 0.0
+            return realized, res.market_value - cost, cost
+
+    # Fallback：仅有 trades 汇总（手工构造 / 旧结果），没有逐日成交明细可回放。
+    if res.trades:
+        closed = [t for t in res.trades if t.closed]
+        opened = [t for t in res.trades if not t.closed]
+        # 未平轮已部分卖出：sold 是卖出收入，不是成本减项；没有逐日明细无法
+        # 还原剩余份额成本 → 诚实表示不可分拆，不再输出错误的已实现/未实现拆分。
+        if any((t.sold or 0.0) > 0 for t in opened):
+            return None, None, None
+        realized = sum(t.sold - t.bought for t in closed)
+        open_cost = sum(max(0.0, t.bought) for t in opened)
+        unrealized = (res.market_value - open_cost) if opened else 0.0
+        return realized, unrealized, open_cost
+    return None, None, None
+
+
 def render_ledger(res: bt.MetricResult) -> str:
-    """资金往来摘要。表格里那四列（买入/回收/市值/浮盈）单独看会互相矛盾，
-    这一块把「钱从哪来、到哪去」摊开，读者不用自己做减法。"""
+    """资金往来摘要。表格里那几列（买入/回收/市值/盈亏）单独看会互相矛盾，
+    这一块把「钱从哪来、到哪去」摊开，读者不用自己做减法。
+
+    L-01：「当前浮盈」只含当前未平仓持仓的未实现盈亏（市值 − 当前持仓成本）；
+    累计盈亏（已实现+未实现）单独一张卡，两者不再混用同一个数。
+    """
     if not res.rows:
         return ""
     peak = max(r.net for r in res.rows)
@@ -261,20 +326,38 @@ def render_ledger(res: bt.MetricResult) -> str:
     last = res.rows[-1]
     # 回收 / 买入：>100% 才叫「本金已取回」
     ratio = (res.recovered / res.invested) if res.invested > 0 else None
+    realized, unrealized, open_cost = _ledger_pnl(res)
+    total_pnl = res.market_value - last.net
     items = [
         ("累计买入", _f(res.invested)),
         ("累计回收", _f(res.recovered)),
         ("回收/买入", "—" if ratio is None else f"{ratio * 100:.1f}%"),
         ("当前净投入", _f(last.net)),
         ("当前市值", _f(res.market_value)),
-        ("当前浮盈", _f(res.market_value - last.net)),
+        ("当前持仓成本", "—" if open_cost is None else _f(open_cost)),
+        ("当前浮盈", "—" if unrealized is None else _f(unrealized)),
+        ("已实现盈亏", "—" if realized is None else _f(realized)),
+        ("累计盈亏（已实现+未实现）", _f(total_pnl)),
         ("峰值净投入", f"{_f(peak)}（{res.rows[peak_i].date.isoformat()}）"),
     ]
     cards = "".join(
         f'<div class="kpi"><div class="k">{_esc(k)}</div>'
         f'<div class="v" style="font-size:19px">{v}</div></div>'
         for k, v in items)
-    return f'<div class="headline" style="margin:10px 0 4px">{cards}</div>'
+    if realized is None or unrealized is None or open_cost is None:
+        note = ('<div class="sub" style="margin:2px 0 6px">'
+                '<b style="color:#b45309">该回测结果缺少逐日成交明细'
+                '（或未平轮已发生部分卖出）：已实现／未实现盈亏不可分拆，'
+                '当前持仓成本、当前浮盈与已实现盈亏显示 —。</b> '
+                '累计盈亏（已实现+未实现）仍按「期末市值 − 当前净投入」列示，'
+                '不用累计值冒充当前浮盈。</div>')
+    else:
+        note = ('<div class="sub" style="margin:2px 0 6px">'
+                '当前浮盈 = 当前未平仓持仓的期末市值 − 当前持仓成本（<b>未实现盈亏</b>，'
+                '不含已实现）；累计盈亏（已实现+未实现）= 期末市值 − 当前净投入，'
+                '含此前已平仓轮次的盈亏。二者口径不同，不可互相替代。</div>')
+    return (f'<div class="headline" style="margin:10px 0 4px">{cards}</div>'
+            f'{note}')
 
 
 #: 图例样式。用 HTML 而不是 SVG `<text>`：SVG 里的文字会和坐标刻度抢位置，

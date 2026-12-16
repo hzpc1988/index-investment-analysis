@@ -1000,6 +1000,18 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as e:  # noqa: BLE001
         print(f"❌ 指数清单加载失败：{e}", file=sys.stderr)
         return 1
+    # R-08：全市场估值分布必须校验指数池来源/三市场/合理覆盖，
+    # 不完整时不生成“全市场成功”报告（仅 --codes / --limit 允许退回清单）。
+    _targeted = bool(args.codes or args.limit)
+    if not _targeted:
+        _u_problems = index_universe.validate_full_universe(u)
+        if _u_problems:
+            print("❌ 指数池不完整，拒绝生成“全市场”估值分布报告：" +
+                  "；".join(_u_problems), file=sys.stderr)
+            return 1
+    elif u.source in ("partial", "stale", "fallback"):
+        print(f"⚠️ 指数池不完整（{u.source}），本次为指定代码/调试查询；"
+              "结论不代表全市场。", file=sys.stderr)
     items = list(u.items)
     if args.codes:
         codes = {x.strip() for x in args.codes.split(",") if x.strip()}

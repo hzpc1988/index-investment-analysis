@@ -1,0 +1,488 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""v393 核心统计评审回归：DYR 方向、block bootstrap、财务分位暖机。
+
+三条对应 2026-12-16 代码评审：
+  · M-09：DYR（越高越便宜）必须先取负再算自然升序分位，否则便宜端会发卖出信号；
+    缺失值必须保留在原交易日位置，按交易日暖机，不能压缩 None 改变下标。
+  · M-10：bootstrap 必须用等长块、完整覆盖原样本；重抽样本大小恒为 n、均值期望
+    等于全样本均值；n_blocks 必须是真实完整块数 floor(n/H)，不能用 round(n/H)。
+  · L-02：财务分位按季度下标第 21 个自然季（index 20）起出，不按非空观测数；
+    缺失季占住下标；只用截至当期的数据，且不修改全局 percentile.WINDOW。
+
+本文件不依赖 pytest 夹具，`python stats/test_review_stats.py` 也能直接运行。
+"""
+from __future__ import annotations
+
+import datetime as dt
+import math
+import os
+import random
+import sys
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from stats import backtest as bt  # noqa: E402
+from stats import fundamentals as F  # noqa: E402
+from stats import percentile as P  # noqa: E402
+from stats import stats_hold as sh  # noqa: E402
+from contracts import FinPoint  # noqa: E402
+
+
+# ---------------------------------------------------------------- helpers
+
+def _days(values, field: str, *, cp: float = 100.0) -> list[dict]:
+    """按给定字段造连续自然日的日频记录（缺失值写 None，保持位置）。"""
+    start = dt.date(2020, 1, 1)
+    return [{"date": (start + dt.timedelta(days=i)).isoformat(),
+             "cp": cp, field: v}
+            for i, v in enumerate(values)]
+
+
+def _ramp(n: int, lo: float, hi: float) -> list[float]:
+    return [lo + (hi - lo) * i / (n - 1) for i in range(n)]
+
+
+def _fin_points(values, field: str = "np_ttm") -> list[F.QuarterPoint]:
+    """直接造季度点并重算分位（用于测试分位算法本身，不经过 FinPoint 契约）。"""
+    pts: list[F.QuarterPoint] = []
+    for k, v in enumerate(values):
+        d = dt.date(2000 + k // 4, (k % 4) * 3 + 3, 28)
+        pts.append(F.QuarterPoint(
+            period=d, visible_from=d, values={field: v}))
+    F.quarterly_percentiles(pts)
+    return pts
+
+
+def _fin_records(values) -> list[FinPoint]:
+    """造按报告期升序的 FinPoint；values 里的 None 仍占一个报告期。"""
+    out: list[FinPoint] = []
+    for k, v in enumerate(values):
+        d = dt.date(2000 + k // 4, (k % 4) * 3 + 3, 28)
+        out.append(FinPoint(period=d, visible_from=d + dt.timedelta(days=30),
+                            np_ttm=v))
+    return out
+
+
+def _natural_pct_at(seen_values, idx: int) -> float:
+    """独立手算平均秩自然升序分位 (rank−1)/(n−1)，用于校准实现。"""
+    x = float(seen_values[idx])
+    window = [float(v) for v in seen_values[:idx + 1]]
+    less = sum(1 for y in window if y < x)
+    equal = sum(1 for y in window if y == x)
+    rank = less + (equal + 1) / 2.0
+    return (rank - 1.0) / (len(window) - 1.0)
+
+
+# ---------------------------------------------------------------- M-09 DYR
+
+def test_dyr_monotone_rising_is_low_percentile_and_buys():
+    """DYR 单调升（越来越便宜）→ 低分位、买入，绝不是卖出。"""
+    n = 140
+    vals = [1.0 + 0.02 * i for i in range(n)]
+    res = bt.run(_days(vals, "dyr.mcw"), metric="DYR")
+
+    first = next(i for i, r in enumerate(res.rows) if r.pct is not None)
+    assert first == 99, f"首个分位应在第 100 个交易日（下标 99），实际 {first}"
+    for r in res.rows[99:]:
+        assert r.pct is not None and abs(r.pct - 0.0) < 1e-12, \
+            f"{r.date} DYR 创新高（更便宜）分位应为 0，实际 {r.pct}"
+    assert not any("卖出" in r.action for r in res.rows), "便宜的 DYR 居然出卖出信号"
+    assert any(r.action == "买入信号" for r in res.rows)
+    assert any(r.action == "买入" for r in res.rows)
+    assert res.invested > 0 and res.trades and res.trades[0].bought > 0
+
+    # P50 是「取负后」的历史中位数；买入金额 = P50 / 当日负 DYR。
+    seen = vals[:121]
+    row = res.rows[120]
+    want_p50 = -P.median(seen)
+    assert row.inverted is True and row.value > 0
+    assert row.p50 is not None and row.p50 < 0
+    assert abs(row.p50 - want_p50) < 1e-12, \
+        f"P50 应为负的历史中位数 {want_p50}，实际 {row.p50}"
+    assert row.p50 * (-row.value) > 0, "负 P50 与负 DYR 同号才放行买入"
+
+
+def test_dyr_monotone_falling_is_high_percentile_and_sells():
+    """DYR 单调降（越来越贵）→ 高分位、卖出信号，绝不是买入。"""
+    n = 130
+    vals = [4.0 - 0.02 * i for i in range(n)]
+    res = bt.run(_days(vals, "dyr.mcw"), metric="DYR")
+
+    assert res.rows[98].pct is None
+    assert res.rows[99].pct is not None
+    for r in res.rows[99:]:
+        if r.pct is not None:
+            assert abs(r.pct - 100.0) < 1e-12, \
+                f"{r.date} DYR 创新低（更贵）分位应为 100，实际 {r.pct}"
+    assert any(r.action == "卖出信号" for r in res.rows)
+    assert not any("买入" in r.action for r in res.rows)
+    assert res.invested == 0 and not res.trades
+    row = res.rows[120]
+    assert abs(row.p50 - (-P.median(vals[:121]))) < 1e-12
+    assert bt.strategy_action(row.pct) == "卖出"
+
+
+def test_dyr_round_trip_buys_cheap_and_sells_expensive():
+    """同一条 DYR 路径：高 DYR（便宜）买入、低 DYR（贵）卖出，实际成交方向正确。"""
+    vals = ([2.0] * 100 + [2.0 + 0.05 * i for i in range(1, 21)]
+            + [2.95 - 0.1 * i for i in range(1, 19)])
+    res = bt.run(_days(vals, "dyr.mcw"), metric="DYR")
+
+    buys = [r for r in res.rows if r.action == "买入"]
+    sells = [r for r in res.rows if r.action == "卖出"]
+    assert buys, "DYR 从 2 升到 3（更便宜）应触发买入"
+    assert sells, "DYR 从 3 跌到 1.15（更贵）应触发卖出"
+    assert all(r.value >= 2.0 for r in buys), "买入必须发生在高 DYR（便宜）端"
+    assert all(r.value <= 1.95 for r in sells), "卖出必须发生在低 DYR（贵）端"
+    assert res.recovered > 0 and res.invested > 0
+    # 成交在 T+1：成交日动作由**前一日信号分位**决定（低分位买、高分位卖）
+    rows = res.rows
+    for i, r in enumerate(rows):
+        if r.action == "买入":
+            sig = rows[i - 1]
+            assert sig.action in ("买入信号", "买入") and sig.pct is not None
+            assert sig.pct <= bt.BUY_MAX
+        elif r.action == "卖出":
+            sig = rows[i - 1]
+            assert sig.action in ("卖出信号", "卖出") and sig.pct is not None
+            assert sig.pct > bt.SELL_MIN
+
+
+def test_dyr_missing_positions_keep_trading_day_warmup():
+    """DYR 缺失值保留 None 位置：暖机按交易天下标，不因非空变少而错位/前移。"""
+    n = 135
+    vals: list[float | None] = [1.0 + 0.02 * i for i in range(n)]
+    missing = (5, 50, 99, 110)
+    for i in missing:
+        vals[i] = None
+    res = bt.run(_days(vals, "dyr.mcw"), metric="DYR")
+
+    assert len(res.rows) == n
+    for i in missing:
+        r = res.rows[i]
+        assert r.pct is None and r.p50 is None and r.value is None, \
+            f"缺失交易日 {i} 不应产生分位/P50"
+        # 昨日信号仍可在今日成交（T+1 撮合与当日估值无关）；但缺失日不得产生新信号
+        assert r.action not in ("买入信号", "卖出信号"), \
+            f"缺失交易日 {i} 不应产生新买卖信号，实际 {r.action}"
+    # 第 99 个交易日（下标 98）仍属暖机；下标 99 恰缺失；下标 100 按天已暖机
+    assert res.rows[98].pct is None
+    assert res.rows[99].pct is None
+    assert res.rows[100].pct is not None
+    assert abs(res.rows[100].pct - 0.0) < 1e-12
+    assert abs(res.rows[120].pct - 0.0) < 1e-12
+    assert res.rows[120].action == "买入"
+    seen = [v for i, v in enumerate(vals) if i <= 120 and v is not None]
+    want_p50 = -P.median(seen)
+    assert abs(res.rows[120].p50 - want_p50) < 1e-12
+
+
+def test_pe_pb_ps_percentile_direction_unchanged():
+    """PE/PB/PS 仍走估值序 B：越高分位越高（卖），越低分位越低（买）。"""
+    n = 130
+    for metric, fld in (("PE", "pe_ttm.mcw"), ("PB", "pb.mcw"),
+                        ("PS", "ps_ttm.mcw")):
+        up_vals = _ramp(n, 10.0, 30.0)
+        up = bt.run(_days(up_vals, fld), metric=metric)
+        dn_vals = _ramp(n, 30.0, 10.0)
+        dn = bt.run(_days(dn_vals, fld), metric=metric)
+        for res in (up, dn):
+            assert res.rows[98].pct is None
+            assert res.rows[99].pct is not None
+            assert all(r.inverted is False for r in res.rows)
+        assert all(abs(r.pct - 100.0) < 1e-12 for r in up.rows[99:]), metric
+        assert all(abs(r.pct - 0.0) < 1e-12 for r in dn.rows[99:]), metric
+        assert any(r.action == "卖出信号" for r in up.rows), metric
+        assert any(r.action == "买入" for r in dn.rows), metric
+        assert abs(up.rows[120].p50 - P.median(up_vals[:121])) < 1e-12
+        assert abs(dn.rows[120].p50 - P.median(dn_vals[:121])) < 1e-12
+
+
+# ---------------------------------------------------------------- M-10 bootstrap
+
+def test_bootstrap_equal_length_blocks_and_full_coverage():
+    """n%H≠0：所有块等长 H；循环覆盖全样本；拼接后截回 n，不丢尾部。"""
+    n, block = 950, 100
+    xs = [float(i) for i in range(n)]
+
+    class FixedRng:
+        def __init__(self, starts):
+            self._it = iter(starts)
+
+        def randrange(self, upper):
+            v = next(self._it)
+            assert 0 <= v < upper
+            return v
+
+    # 固定起点覆盖 0..949：若每块确为 100 长且拼接后截到 950，结果恰为原样本
+    starts = [0, 100, 200, 300, 400, 500, 600, 700, 800, 900]
+    sample = sh._circular_block_sample(xs, block, len(starts), FixedRng(starts))
+    assert len(sample) == n, f"重抽样本必须恒为 n={n}，实际 {len(sample)}"
+    assert sample == xs, "等长循环块应完整覆盖原样本并截掉多余末尾"
+
+    # 起点 949 的块越界回绕到 0..，块长仍为 100
+    wrapped = sh._circular_block_sample(xs, block, 10, FixedRng([949] * 10))
+    assert len(wrapped) == n
+    assert wrapped[:block] == [xs[(949 + j) % n] for j in range(block)]
+
+    out = sh.block_bootstrap_detail(
+        xs, block, rounds=40, rng=random.Random(1))
+    assert out.n_values == n and out.block_length == block
+    assert out.n_full_blocks == 9 and out.n_draw_blocks == 10, (
+        out.n_full_blocks, out.n_draw_blocks)
+    assert out.ci_low is not None and out.ci_high is not None
+    assert out.ci_low <= out.ci_high
+
+
+def test_bootstrap_mean_expectation_matches_full_sample():
+    """重抽均值期望 = 全样本均值；旧末块等权方案在此例会把 0.1579 拉成 0.1111。"""
+    n, block = 950, 100
+    xs = [0.0] * 900 + [3.0] * 50
+    full_mean = sum(xs) / n
+    assert abs(full_mean - 150.0 / 950.0) < 1e-15
+    old_biased_mean = (8 * 0.0 + 1.0) / 9.0
+    assert abs(old_biased_mean - 1.0 / 9.0) < 1e-15
+
+    out = sh.block_bootstrap_detail(
+        xs, block, rounds=3000, rng=random.Random(20261216))
+    assert out.sample_mean is not None
+    assert abs(out.sample_mean - full_mean) < 1e-15
+    assert out.replicate_mean is not None
+    assert abs(out.replicate_mean - full_mean) < 0.02, (
+        f"重抽均值 {out.replicate_mean} 偏离全样本均值 {full_mean} 过大")
+    assert abs(out.replicate_mean - old_biased_mean) > 0.02, (
+        "重抽均值仍落在旧末块偏权方案的低估附近")
+
+
+def test_bootstrap_n_blocks_floor_and_disclosure_gate():
+    """n_blocks 必须是 floor(n/H)，门槛用真实块数：n/H∈[9.5,10) 的 9 块不披露。"""
+    import report
+
+    def trades(n):
+        d0 = dt.date(2020, 1, 1)
+        return [
+            sh.Trade(signal_date=d0 + dt.timedelta(days=i),
+                     buy_date=d0 + dt.timedelta(days=i + 1),
+                     exit_date=d0 + dt.timedelta(days=i + 2),
+                     quarters=1, ret_price=0.0,
+                     buy_cp=100.0, exit_cp=101.0, zone="低区")
+            for i in range(n)
+        ]
+
+    # n/H = 9.5 → 实际 9 个完整块，round(9.5)=10 会误放行
+    b9 = sh.summarize(trades(950), holding_days=100,
+                      bootstrap_rounds=30, rng=random.Random(3))
+    assert b9.n_blocks == 9, f"950/100 实际 9 个满块，不能写 10（得 {b9.n_blocks}）"
+    assert b9.as_row()["可切满块数"] == 9
+    assert b9.ci_low is not None and b9.ci_high is not None
+    assert report.ci_disclosable(b9) is False, "只有 9 个完整块却被披露 CI"
+
+    # n/H = 9.99 同样只能算 9 块
+    b99 = sh.summarize(trades(999), holding_days=100,
+                       bootstrap_rounds=20, rng=random.Random(4))
+    assert b99.n_blocks == 9
+    assert report.ci_disclosable(b99) is False
+
+    # 正好 10 个满块（n/H=10）才达到披露门槛
+    b10 = sh.summarize(trades(1000), holding_days=100,
+                       bootstrap_rounds=30, rng=random.Random(5))
+    assert b10.n_blocks == 10
+    assert report.ci_disclosable(b10) is True
+
+    # 评审实测形态：N=1206, H=121 → floor=9 而不是 round=10
+    out = sh.block_bootstrap_detail(
+        [0.01 * (i % 7) for i in range(1206)], 121, rounds=10,
+        rng=random.Random(6))
+    assert out.n_full_blocks == 9
+    assert out.n_draw_blocks == 10
+
+
+def test_bootstrap_public_interface_is_deterministic():
+    """保留 block_bootstrap_ci 的 (lo, hi) 接口与确定性种子。"""
+    xs = [math.sin(i / 10.0) * 0.1 for i in range(250)]
+    a = sh.block_bootstrap_ci(xs, 50, rounds=80, rng=random.Random(42))
+    b = sh.block_bootstrap_ci(xs, 50, rounds=80, rng=random.Random(42))
+    assert a == b
+    assert isinstance(a, tuple) and len(a) == 2
+    assert a[0] is not None and a[1] is not None and a[0] <= a[1]
+    # 不传 rng 时默认种子固定，同样可复现
+    assert (sh.block_bootstrap_ci(xs, 50, rounds=40)
+            == sh.block_bootstrap_ci(xs, 50, rounds=40))
+    # 完整块数 <2：宁可不给区间
+    assert sh.block_bootstrap_ci(xs, 200, rounds=20) == (None, None)
+
+
+# ---------------------------------------------------------------- L-02 fundamentals
+
+def test_fin_warmup_by_quarter_index_with_early_holes():
+    """前 6 个季度为空、共 27 期：第 21 个自然季（下标 20）必须已有分位。"""
+    vals: list[float | None] = [None] * 6 + [
+        10.0 + ((i * 7) % 13) for i in range(6, 27)]
+    pts = F.build(_fin_records(vals))
+    assert len(pts) == 27
+    assert all(pts[k].percentile["np_ttm"] is None for k in range(20)), \
+        "前 20 个季度（含缺失季）应保持暖机 None"
+    assert pts[20].percentile["np_ttm"] is not None, \
+        "第 21 个自然季（下标 20）已经有 15 个有效观测，必须出分位"
+    assert pts[20].first_pct_index.get("np_ttm") == 20
+    seen = [v for v in vals[:21] if v is not None]
+    want = _natural_pct_at(seen, len(seen) - 1)
+    assert abs(pts[20].percentile["np_ttm"] - want) < 1e-12
+    assert sum(p.percentile["np_ttm"] is not None for p in pts) == 7
+    assert all(pts[k].percentile["np_ttm"] is not None for k in range(20, 27))
+
+    s = next(x for x in F.summarize(pts) if x.field == "np_ttm")
+    assert s.first_pct_quarter == 21, f"首分位仍被推迟到第 {s.first_pct_quarter} 季"
+    assert s.enough_for_percentile is True
+    assert s.n_percentile == 7
+    assert "晚于方案" not in s.note
+
+    # 到第 21 季仍不足两个有效观测时才允许更晚；第 23 季出首个分位
+    vals2 = [None] * 21 + [10.0, 20.0, 5.0, 8.0, 9.0, 11.0]
+    pts2 = _fin_points(vals2)
+    assert pts2[21].percentile["np_ttm"] is None
+    assert pts2[22].percentile["np_ttm"] is not None
+    assert pts2[22].first_pct_index.get("np_ttm") == 22
+    s2 = next(x for x in F.summarize(pts2) if x.field == "np_ttm")
+    assert s2.first_pct_quarter == 23
+
+
+def test_fin_no_hole_values_match_percentile_formula():
+    """无空洞样本与旧 percentile_inc 公式数值完全一致（含并列平均秩）。"""
+    vals = [float((i * 5) % 7) for i in range(30)]   # 有重复值，必须平均秩
+    pts = _fin_points(vals)
+    assert all(p.percentile["np_ttm"] is None for p in pts[:20])
+    for k in range(20, 30):
+        want = _natural_pct_at(vals, k)
+        got = pts[k].percentile["np_ttm"]
+        assert got is not None
+        assert abs(got - want) < 1e-12, (
+            f"第 {k + 1} 季无空洞分位应等于公式值 {want}，实际 {got}")
+    assert pts[20].first_pct_index.get("np_ttm") == 20
+    # 并列值取平均秩：全相等时每个暖机后时点都应为 0.5
+    flat = _fin_points([5.0] * 25)
+    assert all(abs(flat[k].percentile["np_ttm"] - 0.5) < 1e-12
+               for k in range(20, 25))
+
+
+def test_fin_percentiles_no_lookahead_and_global_window_untouched():
+    """分位只用截至当期的季度；不修改全局 percentile.WINDOW。"""
+    vals: list[float | None] = [None] * 6 + [
+        10.0 + ((i * 7) % 13) for i in range(6, 27)]
+    saved = P.WINDOW
+    P.WINDOW = 77
+    try:
+        pts = _fin_points(vals)
+        assert P.WINDOW == 77, "财务分位计算改写了全局 percentile.WINDOW"
+    finally:
+        P.WINDOW = saved
+
+    # 篡改未来季度（下标 21..26）不得改变下标 <=20 的任何分位
+    future = list(vals)
+    for k in range(21, 27):
+        future[k] = float(future[k]) + 1000.0
+    pts_future = _fin_points(future)
+    assert ([p.percentile["np_ttm"] for p in pts[:21]]
+            == [p.percentile["np_ttm"] for p in pts_future[:21]])
+    # 截断到第 21 季，分位仍相同（没有借未来值）
+    trunc = _fin_points(vals[:21])
+    assert trunc[20].percentile["np_ttm"] == pts[20].percentile["np_ttm"]
+
+
+def test_fin_summarize_empty_points_and_missing_field_notes():
+    """points 为空或某字段全程 None：必须给出明确说明，不能对空序列 max()。"""
+    # ① 空 points：三个字段各出一份摘要，不抛异常
+    empty = F.summarize([])
+    assert len(empty) == len(F.FIN_FIELDS) == 3
+    assert {s.field for s in empty} == {fld for fld, _ in F.FIN_FIELDS}
+    for s in empty:
+        assert s.field and s.label
+        assert s.quarters == 0
+        assert s.latest is None and s.latest_pct is None
+        assert s.enough_for_percentile is False
+        assert "有效观测" in s.note and "暖机" in s.note
+        assert "无法给出最新财务分位" in s.note
+        assert s.as_row()["可用"] == "财务数据不足"
+
+    # ② 25 个季度里 np_ttm 全程 None，其余字段正常：np_ttm 不抛异常且有说明
+    pts: list[F.QuarterPoint] = []
+    for k in range(25):
+        d = dt.date(2000 + k // 4, (k % 4) * 3 + 3, 28)
+        pts.append(F.QuarterPoint(
+            period=d, visible_from=d,
+            values={"np_ttm": None, "equity": float(k + 1),
+                    "revenue_ttm": float(k + 1) * 2.0}))
+    F.quarterly_percentiles(pts)
+    out = F.summarize(pts)
+    s_np = next(x for x in out if x.field == "np_ttm")
+    assert s_np.quarters == 0
+    assert s_np.latest is None and s_np.latest_pct is None
+    assert s_np.first_pct_quarter is None and s_np.n_percentile == 0
+    assert s_np.enough_for_percentile is False
+    assert "有效观测" in s_np.note and "暖机" in s_np.note
+    assert "无法给出最新财务分位" in s_np.note
+    # 同批其他字段正常出分位，不能被空字段拖垮
+    s_eq = next(x for x in out if x.field == "equity")
+    assert s_eq.enough_for_percentile is True
+    assert s_eq.n_percentile == 5
+    s_rev = next(x for x in out if x.field == "revenue_ttm")
+    assert s_rev.enough_for_percentile is True
+
+    # ③ 三个字段全 None（未调用 percentile 计算也一样安全）
+    bare = [F.QuarterPoint(period=dt.date(2000 + k // 4, (k % 4) * 3 + 3, 28),
+                           visible_from=dt.date(2000 + k // 4, (k % 4) * 3 + 3, 28))
+            for k in range(25)]
+    out_all = F.summarize(bare)
+    assert len(out_all) == 3
+    for s in out_all:
+        assert s.quarters == 0 and s.enough_for_percentile is False
+        assert "有效观测" in s.note and "暖机" in s.note
+
+
+def test_fin_summarize_accepts_one_shot_iterables():
+    """summarize 只能消费 points 一次：生成器/迭代器也不得在后续遍历变空而抛错。"""
+    pts = _fin_points([float((i * 5) % 7) for i in range(25)])
+    out = F.summarize(p for p in pts)       # 生成器：若内部多次遍历会被消耗空
+    s = next(x for x in out if x.field == "np_ttm")
+    assert s.quarters == 25
+    assert s.enough_for_percentile is True
+    assert s.n_percentile == 5
+    assert s.first_pct_quarter == 21
+
+    # 未达暖机的非空生成器：旧代码会走 last_idx=max(...) 并对已耗尽的序列抛 ValueError
+    short_pts = _fin_points([1.0] * 10)
+    out_short = F.summarize(iter(short_pts))
+    s_short = next(x for x in out_short if x.field == "np_ttm")
+    assert s_short.quarters == 10
+    assert s_short.enough_for_percentile is False
+    assert "不足 21 季暖机门槛" in s_short.note
+
+
+def run_all(verbose: bool = True) -> tuple[int, list]:
+    """与 stats.test_backtest.run_all 同一形态，便于独立运行本文件。"""
+    passed, failed = 0, []
+    names = [n for n, o in globals().items()
+             if n.startswith("test_") and callable(o)
+             and getattr(o, "__module__", "") == __name__]
+    for name in sorted(names):
+        fn = globals()[name]
+        try:
+            fn()
+            passed += 1
+            if verbose:
+                print(f"  ✓ {name}")
+        except Exception as e:  # noqa: BLE001
+            failed.append((name, f"{type(e).__name__}: {e}"))
+            if verbose:
+                print(f"  ✗ {name}  {type(e).__name__}: {e}")
+    if verbose:
+        print(f"\n通过 {passed} / 失败 {len(failed)}")
+    return passed, failed
+
+
+if __name__ == "__main__":
+    p, f = run_all()
+    sys.exit(0 if not f else 1)

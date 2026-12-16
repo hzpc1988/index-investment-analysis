@@ -211,7 +211,16 @@ class DoneMark:
     span: tuple[str, str] | None = None
 
     def valid(self) -> bool:
-        return self.rows > 0
+        """标记有效 = 行数 > 0 **且** 对应数据文件存在/可读/可解析/与记录一致。
+
+        v393 评审 M-03：只信 `.done.rows > 0` 会把「数据文件被删/截断/篡改但标记还在」
+        误报为已完成，warmup 直接跳过、覆盖校验报全覆盖。这里把完整性校验作为
+        有效性的必要部分；`verify_coverage()` 另按原因分到 empty / invalid。
+        """
+        if self.rows <= 0:
+            return False
+        ok, _why = _verify_partition_data(self.area, self.code, self.kind, self.rows)
+        return ok
 
 
 def mark_done(area: str, code: str, kind: str, rows: int,
@@ -233,6 +242,11 @@ def read_done(area: str, code: str, kind: str) -> DoneMark | None:
         return None
     try:
         o = json.loads(done.read_text(encoding="utf-8"))
+        if not isinstance(o, dict):
+            return None
+        if (o.get("area", area), o.get("code", code), o.get("kind", kind)) != (area, code, kind):
+            # 标记分区的身份与所在路径不一致：视为损坏/不可信标记，不能拿它证明本分区可读
+            return None
         span = o.get("span")
         return DoneMark(area=o.get("area", area), code=o.get("code", code),
                         kind=o.get("kind", kind), rows=int(o.get("rows", 0)),
@@ -393,6 +407,142 @@ def main_cache_status(area: str, code: str, kind: str) -> str | None:
     return f"{kind}：镜像不在，离线读主缓存（最新 {last}，{count}）"
 
 
+# ---------------------------------------------------------------- 数据完整性（M-03）
+
+def _rows_from_file_checked(path: Path) -> tuple[list[dict[str, Any]] | None, str]:
+    """读取并解析一个镜像数据文件；返回 `(rows, 错误说明)`，rows=None 表示不可用。"""
+    if not path.is_file():
+        return None, "数据文件不存在"
+    if path.suffix == ".parquet":
+        if not _HAS_PARQUET:
+            return None, "只有 Parquet 镜像，但本机未安装 pyarrow，无法读取校验"
+        try:
+            rows = _read_rows(path)
+        except Exception as e:               # noqa: BLE001
+            return None, f"Parquet 数据文件无法解析：{type(e).__name__}: {e}"
+    else:
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as e:               # noqa: BLE001
+            return None, f"JSON 数据文件无法解析：{type(e).__name__}"
+    if not isinstance(rows, list):
+        return None, "数据文件结构不是行列表"
+    if not rows:
+        return None, "数据文件为空（0 行）"
+    if not all(isinstance(r, dict) for r in rows):
+        return None, "数据文件包含非对象行"
+    return rows, ""
+
+
+def _verify_mirror_payload(path: Path, rows: list[dict[str, Any]],
+                           expected_rows: int) -> tuple[bool, str]:
+    if len(rows) != expected_rows:
+        return False, f"数据行数 {len(rows)} 与 .done 记录 {expected_rows} 不一致"
+    meta_path = _meta_path(path)
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception as e:               # noqa: BLE001
+            return False, f"元数据 sidecar 无法解析：{type(e).__name__}"
+        if not isinstance(meta, dict):
+            return False, "元数据 sidecar 结构异常"
+        if "rows" in meta:
+            try:
+                mrows = int(meta["rows"])
+            except (TypeError, ValueError):
+                return False, "元数据 sidecar 的 rows 非法"
+            if mrows != len(rows):
+                return False, f"元数据 sidecar rows={mrows} 与实际行数 {len(rows)} 不一致"
+        want = meta.get("sha256")
+        if not isinstance(want, str) or not want:
+            return False, "元数据 sidecar 缺少 sha256，无法确认文件未被篡改"
+        try:
+            got = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError as e:
+            return False, f"数据文件无法读取计算 sha256：{type(e).__name__}"
+        if got != want:
+            return False, "元数据 sidecar sha256 与实际文件不一致"
+    return True, ""
+
+
+def _main_rows_hash(rows: Sequence[dict[str, Any]]) -> str:
+    """与 data_source._write_cache 的主缓存 rows_hash 同算法。"""
+    h = hashlib.sha256()
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        h.update(str(r.get("date") or "")[:10].encode())
+        for f in ("cp", "pe_ttm.mcw", "pb.mcw", "ps_ttm.mcw"):
+            h.update(b"|" + repr(r.get(f)).encode())
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def _verify_main_cache(area: str, code: str, kind: str,
+                       expected_rows: int) -> tuple[bool, str]:
+    """镜像被 cache_gc 回收后，验证数据层主缓存仍可读且与 .done 记录一致。"""
+    path = main_cache_path(area, code, kind)
+    if not path.is_file():
+        return False, "数据文件缺失（镜像与主缓存均不存在）"
+    try:
+        raw = path.read_bytes()
+        if raw[:2] == b"\x1f\x8b":
+            import gzip
+            raw = gzip.decompress(raw)
+        payload = json.loads(raw.decode("utf-8"))
+    except Exception as e:                   # noqa: BLE001
+        return False, f"主缓存无法读取/解析：{type(e).__name__}"
+    rows = _rows_from_payload(payload)
+    if not isinstance(rows, list) or not rows:
+        return False, "主缓存结构不是非空行列表"
+    if not all(isinstance(r, dict) for r in rows):
+        return False, "主缓存包含非对象行"
+    if len(rows) != expected_rows:
+        return False, f"主缓存行数 {len(rows)} 与 .done 记录 {expected_rows} 不一致"
+    meta = _main_cache_meta(path)
+    if meta:
+        mrows = meta.get("rows")
+        if mrows is not None:
+            try:
+                if int(mrows) != len(rows):
+                    return False, f"主缓存 sidecar rows={mrows} 与实际行数 {len(rows)} 不一致"
+            except (TypeError, ValueError):
+                return False, "主缓存 sidecar 的 rows 非法"
+        want_hash = meta.get("rows_hash")
+        if want_hash and want_hash != _main_rows_hash(rows):
+            return False, "主缓存 sidecar rows_hash 与实际数据不一致"
+    return True, ""
+
+
+def _verify_partition_data(area: str, code: str, kind: str,
+                           expected_rows: int) -> tuple[bool, str]:
+    """按 `load()` 的读取顺序验证底层数据真的存在、可解析、行数与 `.done` 一致。
+
+    返回 `(True, "")` 或 `(False, 原因)`。
+    """
+    d = partition_dir(area, code)
+    pq_path = d / f"{kind}.parquet"
+    js_path = d / f"{kind}.json"
+    if pq_path.is_file():
+        if _HAS_PARQUET:
+            rows, why = _rows_from_file_checked(pq_path)
+            if rows is None:
+                return False, why
+            return _verify_mirror_payload(pq_path, rows, expected_rows)
+        if js_path.is_file():
+            rows, why = _rows_from_file_checked(js_path)
+            if rows is None:
+                return False, why
+            return _verify_mirror_payload(js_path, rows, expected_rows)
+        return False, "只有 Parquet 镜像，但本机未安装 pyarrow，无法读取校验"
+    if js_path.is_file():
+        rows, why = _rows_from_file_checked(js_path)
+        if rows is None:
+            return False, why
+        return _verify_mirror_payload(js_path, rows, expected_rows)
+    return _verify_main_cache(area, code, kind, expected_rows)
+
+
 
 def is_done(area: str, code: str, kind: str) -> bool:
     m = read_done(area, code, kind)
@@ -472,14 +622,18 @@ class CoverageResult:
     missing: list[str] = field(default_factory=list)
     empty: list[str] = field(default_factory=list)
     extra: list[str] = field(default_factory=list)
+    #: `.done` 说 rows>0，但数据文件缺失/损坏/与记录不一致（M-03）。不计入 present。
+    invalid: list[str] = field(default_factory=list)
+    invalid_reasons: dict[str, str] = field(default_factory=dict)
 
     @property
     def complete(self) -> bool:
-        return not self.missing and not self.empty
+        return not self.missing and not self.empty and not self.invalid
 
     def summary(self) -> str:
         return (f"{self.present}/{self.expected} 有数据；"
-                f"缺 {len(self.missing)}，空 {len(self.empty)}，多 {len(self.extra)}")
+                f"缺 {len(self.missing)}，空 {len(self.empty)}，"
+                f"坏 {len(self.invalid)}，多 {len(self.extra)}")
 
 
 def verify_coverage(expected: Sequence[tuple[str, str]], kind: str = "fundamental"
@@ -491,14 +645,20 @@ def verify_coverage(expected: Sequence[tuple[str, str]], kind: str = "fundamenta
     """
     res = CoverageResult(expected=len(expected))
     want = {(a, c) for a, c in expected}
-    for area, code in want:
+    for area, code in sorted(want):
         m = read_done(area, code, kind)
         if m is None:
             res.missing.append(f"{area}/{code}")
-        elif not m.valid():
+        elif m.rows <= 0:
             res.empty.append(f"{area}/{code}")
         else:
-            res.present += 1
+            ok, why = _verify_partition_data(area, code, kind, m.rows)
+            if ok:
+                res.present += 1
+            else:
+                key = f"{area}/{code}"
+                res.invalid.append(key)
+                res.invalid_reasons[key] = why
 
     # 多余的（磁盘上有但清单里没有）
     root = config.CACHE_DIR
@@ -608,6 +768,10 @@ def _cli_coverage(args: argparse.Namespace) -> int:
             print("  缺（前 10）：", "、".join(res.missing[:10]))
         if res.empty[:10]:
             print("  空（前 10）：", "、".join(res.empty[:10]))
+        if res.invalid[:10]:
+            print("  坏（前 10）：", "、".join(res.invalid[:10]))
+            for key in res.invalid[:10]:
+                print(f"    {key}：{res.invalid_reasons.get(key, '数据文件不可用')}")
         if not res.complete:
             bad += 1
     if args.json:

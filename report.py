@@ -12,9 +12,9 @@
 | 必读声明 | 数据源 / 截止日 / 扩张窗口口径 / 三项固定声明 | 页头下方，**不可折叠、不可省略** |
 | 2 编制方案 | 6 行表 + 成分股清单折叠 | 基准日/基点人工补录 + 来源 + 日期 |
 | 3 跟踪基金 | 代码/名称/规模/费率/跟踪误差/是否 ETF | 按规模降序；空缺留 `—` 不猜 |
-| 4 最新分位买入区间 | `20% → [17.5%, 22.5%]`，落窗交易日数 + 持有 1~12 季指标表 | 独立样本 < 30 打降级标 |
+| 4 最新分位买入区间 | `20% → [17.5%, 22.5%]`，落窗交易日数 + 持有 1~12 季指标表 + 3-(4) 窗口归因 | 独立样本 < 30 打降级标 |
 | 5 五档 × 12 期主表 | 3 指标 × 5 区 × 12 期 × 均值/中位 = 360 格 | **唯一一张大表，不拆不复制** |
-| 6 归因 | PE/PB/PS 三套并列，除数项单独成行 | 残差 >2% 自动报警 |
+| 6 归因 | PE/PB/PS 各按自身分位分区独立取样、分指标成表；除数项单独成行 | 残差 >2% 自动报警 |
 | 7 相关性与财务分位 | 四频率相关性表 + 三指标分位图与环比 | 水平值不报显著性 |
 
 **失败降级**（§六）：任一段数据缺失 → 该段显示「数据不足 + 原因」，其余段照常输出，
@@ -783,12 +783,17 @@ class ReportData:
     buy_window: dict[str, tuple[float, float]] = field(default_factory=dict)
     buy_window_hits: dict[str, int] = field(default_factory=dict)
     window_blocks: dict[tuple[str, int], IndicatorBlock] = field(default_factory=dict)
+    #: 3-(4) 最新分位 ±2.5pp 买入区间归因：键 (metric, quarters)，样本只含落窗交易日。
+    #: 缺条目由 render_buy_window 明确显示「数据不足」，不用全样本 4.2 代替（M-08）。
+    window_attribution: dict[tuple[str, int], AttributionSet] = field(default_factory=dict)
     matrix: dict[tuple[str, int, str], IndicatorBlock] = field(default_factory=dict)
     #: 指标 → 档位 → 时间分布。用于披露「这一档的样本其实只来自某几年」。
     zone_spans: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     # 段 6
-    attribution: dict[tuple[str, int], AttributionSet] = field(default_factory=dict)
+    #: 3-(2) 五分区归因。R-09 起键为 (metric, zone, quarters)：每个指标用自身分位分区
+    #: 独立取样、只汇总自身 suite。渲染层仍兼容历史的 (zone, quarters) 两元键。
+    attribution: dict[Any, AttributionSet] = field(default_factory=dict)
     attr_alerts: list[str] = field(default_factory=list)
     #: 归因只报恒等式分解（按点位）。v33 删除了方案之外的「反推 vs 账本」交叉核对：
     #: `E ≡ cp/PE` 是方案本意，不需要第二个来源背书；财务只受「不得引入未来函数」
@@ -1637,10 +1642,140 @@ def render_matrix(d: ReportData) -> str:
     return "".join(blocks) + _render_low_zone_alert(d)
 
 
+_ATTR_METRICS = ("PE", "PB", "PS")
+_ATTR_ZONES = ("低区", "次低区", "中区", "次高区", "高区")
+_ATTR_ZONE_ORDER = {z: i for i, z in enumerate(_ATTR_ZONES)}
+_ATTR_FUND_SYMBOL = {"PE": "E", "PB": "B", "PS": "S"}
+
+
+def _attr_row(sset: AttributionSet, metric: str):
+    """取该指标自己那一套归因行；不把别的 suite 拿来顶替。"""
+    if metric not in _ATTR_METRICS:
+        return None
+    return getattr(sset, metric.lower(), None)
+
+
+def _is_own_sample(sset: AttributionSet, metric: str) -> bool:
+    """只有显式标记 ``sample_metric == metric`` 才算该指标自身分位样本。
+
+    ``n_samples`` 不是判据：旧式两元键调用不带来源标记，即使计数非零也不能
+    被当成「自身分位独立取样」。渲染层据此显示旧版警告并把样本 N 显示为 —。
+    """
+    return (getattr(sset, "sample_metric", "") or "") == metric
+
+
+def _iter_attr_sets(attribution: Mapping[Any, AttributionSet]):
+    """展开归因结果 → (metric, zone, quarters, AttributionSet)。
+
+    R-09 起归因键为 ``(metric, zone, quarters)``：每个指标只用自己的分位分区样本
+    汇总自己那一套。为兼容旧调用，仍接受 ``(zone, quarters)`` 两元键；旧键无法
+    证明样本来自各指标自己的分区（``sample_metric`` 为空），仅在渲染时按套拆分，
+    不冒充新口径。若 ``sample_metric`` 已标记且与指标不符，直接跳过，避免错标。
+    """
+    for key, sset in (attribution or {}).items():
+        if not isinstance(key, tuple):
+            continue
+        if len(key) == 3:
+            m, zone, n = key
+            if m not in _ATTR_METRICS:
+                continue
+            marked = getattr(sset, "sample_metric", "") or ""
+            if marked and marked != m:
+                continue
+            yield m, str(zone), int(n), sset
+        elif len(key) == 2:
+            zone, n = key
+            for m in _ATTR_METRICS:
+                yield m, str(zone), int(n), sset
+
+
+def _attr_table_head(metric: str, first_col: str) -> str:
+    sym = _ATTR_FUND_SYMBOL[metric]
+    return ("<tr>"
+            f"<th>{esc(first_col)}</th><th>样本 N</th>"
+            "<th>Δln(cp)<br><span class='sub'>×100</span></th>"
+            f"<th>{metric} 估值项<br><span class='sub'>Δln({metric})×100</span></th>"
+            f"<th>{metric} 反推基本面项<br><span class='sub'>Δln({sym})×100</span></th>"
+            "<th>除数项<br><span class='sub'>Δln(cp)−Δln(mc)，×100</span></th>"
+            "</tr>")
+
+
+def _ln100(x: float | None) -> str:
+    """Δln 值 → `×100` 的数字串，**不带百分号**。与表头声明一致。"""
+    if x is None:
+        return "—"
+    v = x * 100
+    return f"{'+' if v > 0 else ''}{v:.2f}"
+
+
+def _render_window_attribution(d: ReportData, metric: str, *, no: str = "",
+                               hits: int = 0) -> str:
+    """3-(4)：最新分位 ±2.5pp 买入区间样本的归因（只含落窗交易日）。
+
+    M-08：数据不足必须明确显示；绝不把第四章的全分区归因搬来充当窗口归因。
+    """
+    entries: list[tuple[int, AttributionSet, Any]] = []
+    for key, sset in (d.window_attribution or {}).items():
+        if not isinstance(key, tuple) or len(key) != 2 or key[0] != metric:
+            continue
+        marked = getattr(sset, "sample_metric", "") or ""
+        if marked and marked != metric:
+            continue
+        entries.append((int(key[1]), sset, _attr_row(sset, metric)))
+    entries.sort(key=lambda x: x[0])
+    own_all = bool(entries) and all(
+        _is_own_sample(sset, metric) for _n, sset, _row in entries)
+    suffix = ("（样本 = 自身最新分位 ±2.5 个百分点窗口）" if own_all or not entries
+              else "（旧版／来源未标记：不代表该指标自身分位窗口独立取样）")
+    title = (f'<h4>{esc(no)} {metric}-TTM 买入区间归因'
+             f'<span class="sub">{suffix}</span></h4>')
+    valid = [(n, s, r) for n, s, r in entries
+             if r is not None and r.dln_multiple is not None]
+    if not valid:
+        return title + _missing(
+            f"{metric} 买入区间归因数据不足：最新分位 ±2.5 个百分点窗口内"
+            f"没有可完成对应持有期退出的交易（落窗信号日 {max(0, int(hits))} 天）；"
+            "未以第四章全分区归因替代。", "买入区间归因未生成")
+
+    rows = ""
+    for n, sset, row in entries:
+        n_s = ((getattr(sset, "n_samples", 0) or 0)
+               if _is_own_sample(sset, metric) else "—")
+        if row is None or row.dln_multiple is None:
+            rows += (f"<tr><td>{n}季</td><td>{n_s}</td>"
+                     "<td class='na'>—</td><td class='na'>—</td><td class='na'>—</td>"
+                     f"<td>{_ln100(getattr(sset, 'divisor_term', None))}</td></tr>")
+            continue
+        warn_cls = " class='warnrow'" if row.residual_alert else ""
+        rows += (f"<tr{warn_cls}><td>{n}季</td><td>{n_s}</td>"
+                 f"<td>{_ln100(row.dln_cp)}</td>"
+                 f"<td>{_ln100(row.dln_multiple)}</td>"
+                 f"<td>{_ln100(row.dln_fundamental)}</td>"
+                 f"<td>{_ln100(sset.divisor_term)}</td></tr>")
+    table = (f'<div class="scroll"><table>{_attr_table_head(metric, "持有期")}'
+             f'{rows}</table></div>')
+    if own_all:
+        note = (
+            f'<div class="sub" style="margin:6px 0 12px">样本 = 历史上 {metric} 分位落入'
+            f'最新分位 ±2.5 个百分点买入区间的交易日（与上方持有期统计同一批交易；'
+            f'仅 {metric} 套归因；落窗信号日 {max(0, int(hits))} 天）。'
+            '<b>不是</b>第四章的全分区样本；每格先逐笔归因再对期限平均，'
+            '样本高度重叠，仅作描述，不做显著性检验。</div>')
+    else:
+        note = (
+            '<div class="sub" style="margin:6px 0 12px"><b style="color:#b45309">'
+            '旧版／来源未标记：不代表该指标自身分位窗口独立取样，样本 N 不可用（—）。'
+            '</b> 此处只按旧结构展示已有归因，不能当作本指标窗口归因口径的独立样本证据。</div>')
+    return title + table + note
+
+
 def render_buy_window(d: ReportData) -> str:
     """§六 段4：`20% → [17.5%, 22.5%]`，落窗交易日数 + 持有 1~12 季指标表。"""
     if not d.buy_window:
-        return _missing("最新分位不可用，无法确定买入区间")
+        return (_missing("最新分位不可用，无法确定买入区间")
+                + "<h4>3-(4) 买入区间归因</h4>"
+                + _missing("最新分位不可用，买入区间归因数据不足、未生成；"
+                           "未以第四章全分区归因替代。", "买入区间归因未生成"))
 
     parts: list[str] = []
     _ps_note = next((x for x in d.metric_notes if "PS" in x), "")
@@ -1649,7 +1784,9 @@ def render_buy_window(d: ReportData) -> str:
         _t = (f"{_sub_no[m]} 统计历史按当下{m}-TTM估值买入后持有不同期限的胜率和盈亏")
         w = d.buy_window.get(m)
         if w is None:
-            parts.append(f'<h3>{_t}</h3>' + _missing(f"{m} 最新分位不可用"))
+            parts.append(f'<h3>{_t}</h3>' + _missing(f"{m} 最新分位不可用")
+                         + _render_window_attribution(
+                             d, m, no=f"{_sub_no[m]}.1", hits=0))
             continue
         lo, hi = w
         hits = d.buy_window_hits.get(m, 0)
@@ -1659,7 +1796,9 @@ def render_buy_window(d: ReportData) -> str:
             for n in range(1, 13) if (m, n) in d.window_blocks)
         if not rows:
             parts.append(f'<h3>{_t}</h3>' + _missing(
-                f"{m} 区间 [{lo * 100:.1f}%, {hi * 100:.1f}%] 内无可用交易日"))
+                f"{m} 区间 [{lo * 100:.1f}%, {hi * 100:.1f}%] 内无可用交易日")
+                + _render_window_attribution(
+                    d, m, no=f"{_sub_no[m]}.1", hits=hits))
             continue
         if m == "PS" and _ps_note:
             parts.append(f'<div class="banner warn">{esc(_ps_note)}</div>')
@@ -1684,6 +1823,8 @@ def render_buy_window(d: ReportData) -> str:
             f'<span><i class="lg-n"></i>负收益</span>'
             f'<span><i class="lg-w"></i>胜率条</span></div></div>'
             f'<div class="scroll"><table>{head}{rows}</table></div></div>')
+        parts.append(_render_window_attribution(
+            d, m, no=f"{_sub_no[m]}.1", hits=hits))
 
     return "".join(parts)
 
@@ -1691,37 +1832,66 @@ def render_buy_window(d: ReportData) -> str:
 # ---------------------------------------------------------------- 段 6 归因
 
 def _attr_summary(d: ReportData) -> str:
-    """4.2 一句话结论：哪个估值项对点位涨跌贡献更大。"""
+    """4.2 一句话结论：按**平均绝对贡献幅度**选贡献最大的估值项。
+
+    M-06：旧实现按 |corr| 排序却写「贡献最大」，还把无量纲的相关系数
+    标成 Δln×100 口径。现在只按 mean(|Δln(估值倍数)|)×100 排序；相关只作
+    补充（无量纲、不参与排序）；只有一项可算或幅度全为 0 时不硬判「最大」。
+    """
     import statistics as _st
-    groups = {"PE": {"mult": [], "cp": []}, "PB": {"mult": [], "cp": []},
-              "PS": {"mult": [], "cp": []}}
-    for sset in d.attribution.values():
-        for name, row in (("PE", sset.pe), ("PB", sset.pb), ("PS", sset.ps)):
-            if row is not None and row.dln_multiple is not None:
-                groups[name]["mult"].append(row.dln_multiple)
-                groups[name]["cp"].append(row.dln_cp)
-    out = []
-    for m in ("PE", "PB", "PS"):
-        mult, cp = groups[m]["mult"], groups[m]["cp"]
+    groups: dict[str, dict[str, list[float | None]]] = {
+        m: {"mult": [], "cp": []} for m in _ATTR_METRICS}
+    for m, _zone, _n, sset in _iter_attr_sets(d.attribution):
+        row = _attr_row(sset, m)
+        if row is None or row.dln_multiple is None:
+            continue
+        groups[m]["mult"].append(row.dln_multiple)
+        groups[m]["cp"].append(row.dln_cp)
+    out: list[tuple[str, float, float | None]] = []
+    for m in _ATTR_METRICS:
+        mult = [v for v in groups[m]["mult"] if v is not None]
         if not mult:
             continue
-        try:
-            corr = _st.correlation(mult, cp) if len(mult) >= 3 else None
-        except Exception:  # noqa: BLE001
-            corr = None
-        out.append((m, sum(abs(x) for x in mult) / len(mult) * 100, corr))
+        a = sum(abs(x) for x in mult) / len(mult) * 100.0
+        pairs = [(x, c) for x, c in zip(groups[m]["mult"], groups[m]["cp"])
+                 if x is not None and c is not None]
+        corr = None
+        if len(pairs) >= 3:
+            try:
+                corr = _st.correlation([p[0] for p in pairs],
+                                       [p[1] for p in pairs])
+            except Exception:  # noqa: BLE001 - 常数序列等无定义情形
+                corr = None
+        out.append((m, a, corr))
     if not out:
         return ""
-    out.sort(key=lambda x: -(abs(x[2]) if x[2] is not None else 0))
-    best = out[0][0]
-    vals = "、".join(f"{m} 平均幅度 {a:.1f}" + (f" / 相关 {c:.2f}" if c is not None else "")
-                    for m, a, c in out)
+    # 只按平均绝对贡献幅度降序；幅度并列时保持 PE→PB→PS 的固定顺序。
+    out.sort(key=lambda x: -x[1])
+    best, best_a, _ = out[0]
+    detail = "；".join(
+        f"{m} 平均绝对贡献幅度 {a:.1f}"
+        + (f"（与 Δln(cp) 的相关系数 {c:.2f}，无量纲、不参与排序）"
+           if c is not None else
+           "（与 Δln(cp) 的相关系数不可算：样本不足或为常数）")
+        for m, a, c in out)
+    if len(out) == 1:
+        lead = f"仅 {best}-TTM 有可算归因，不判定最大贡献项"
+    elif best_a <= 0:
+        lead = "各估值项平均绝对贡献幅度均为 0，不判定最大贡献项"
+    else:
+        lead = f"<b>{best}-TTM 贡献最大</b>（按平均绝对贡献幅度排序）"
     return ('<div class="banner info" style="margin-bottom:10px">'
-            f'<b>{best}-TTM 贡献最大</b>（{esc(vals)}；幅度与相关均为 Δln×100 口径）。</div>')
+            f'{lead}：{esc(detail)}。幅度口径为 mean(|Δln(估值倍数)|)×100；'
+            '相关系数无量纲，与幅度不是同一口径，不按 ×100 解释。</div>')
 
 
 def render_attribution(d: ReportData) -> str:
-    """§六 段6：PE/PB/PS 三套并列，除数项单独成行；残差 >2% 自动报警。"""
+    """§六 段6：PE/PB/PS 各按自身分位分区独立取样，分指标成表；残差 >2% 报警。
+
+    R-09：样本不再共用 PE 分区。每张表只展示该指标自己分位分区抽出的交易，
+    且只展示该指标自己的归因套（估值项 + 对应反推基本面项）；缺数据时明确提示，
+    不用其他指标的样本顶替。
+    """
     if not d.attribution:
         return _missing("归因未生成（缺少估值或财务数据）")
 
@@ -1734,64 +1904,70 @@ def render_attribution(d: ReportData) -> str:
                   + "".join(f"<li>{esc(a)}</li>" for a in d.attr_alerts) +
                   '</ul></div>')
 
-    # P1-5：残差列删除。60 行全是 0.0000% —— 既无信息量，又与「残差是数学闭合」
-    # 那条说明自相矛盾（既然说它没信息，为何占一整列）。改为表下汇总一行。
-    #
-    # ⚠️ v56 第一版这里改错过：表头加上了 `×100`，单元格却仍是 `pct()` 渲染的
-    #    `+3.71%`——**表头说「乘以100 的数」、格子里写「百分数」、脚注又举「写 +28.87」**，
-    #    三处互相矛盾。正确做法只有一条：既然表头已声明 `Δln(x)×100`，
-    #    单元格就必须按**无量纲数字**渲染（`+3.71`），不带百分号。
-    #    「%」这个符号专门属于简单收益那几张表，两边不能混用同一个函数。
-    head = ("<tr><th>区 · 季度</th>"
-            "<th>Δln(cp)<br><span class='sub'>×100</span></th>"
-            "<th>PE 估值项<br><span class='sub'>Δln(PE)×100</span></th>"
-            "<th>PE 反推基本面项<br><span class='sub'>Δln(E)×100</span></th>"
-            "<th>PB 估值项<br><span class='sub'>Δln(PB)×100</span></th>"
-            "<th>PB 反推基本面项<br><span class='sub'>Δln(B)×100</span></th>"
-            "<th>PS 估值项<br><span class='sub'>Δln(PS)×100</span></th>"
-            "<th>PS 反推基本面项<br><span class='sub'>Δln(S)×100</span></th>"
-            "<th>除数项<br><span class='sub'>Δln(cp)−Δln(mc)，×100</span></th></tr>")
-
-    def _ln100(x: float | None) -> str:
-        """Δln 值 → `×100` 的数字串，**不带百分号**。与表头声明一致。"""
-        if x is None:
-            return "—"
-        v = x * 100
-        return f"{'+' if v > 0 else ''}{v:.2f}"
-    body = ""
-    max_resid = 0.0      # 全表残差绝对值上界（用于表下那一句汇总）
-    n_cells = 0
-    for zone in ("低区", "次低区", "中区", "次高区", "高区"):
-        for n in range(1, 13):
-            s = d.attribution.get((zone, n))
-            if s is None:
+    # 表头已声明 `Δln(x)×100`，单元格按无量纲数字渲染（`+3.71`），不带百分号；
+    # 「%」只属于简单收益那几张表。
+    blocks: list[str] = []
+    for idx, m in enumerate(_ATTR_METRICS, start=1):
+        entries: dict[tuple[str, int], AttributionSet] = {}
+        for m2, zone, n, sset in _iter_attr_sets(d.attribution):
+            if m2 == m:
+                entries.setdefault((zone, n), sset)
+        if not entries:
+            title = f'<h4>4.2.{idx} {m}-TTM 分区归因</h4>'
+            blocks.append(title + _missing(
+                f"{m} 分区归因数据不足：{m} 分位未进入分区，或该指标缺少可用归因样本；"
+                "未用其他指标的分区样本替代。", "该指标分区归因未生成"))
+            continue
+        # R-09：只有显式 sample_metric 标记才代表「自身分位独立取样」；
+        # 旧式两元键/未标记结果不能因为 n_samples 非零就冒充自身口径。
+        own_flags = [_is_own_sample(s, m) for s in entries.values()]
+        all_own = all(own_flags)
+        any_own = any(own_flags)
+        if all_own:
+            title = (f'<h4>4.2.{idx} {m}-TTM 分区归因'
+                     f'<span class="sub">（样本按 {m} 自身分位分区）</span></h4>')
+        elif any_own:
+            title = (f'<h4>4.2.{idx} {m}-TTM 分区归因'
+                     f'<span class="sub">（含来源未标记样本，见下方说明）</span></h4>')
+        else:
+            title = (f'<h4>4.2.{idx} {m}-TTM 分区归因'
+                     f'<span class="sub">（旧版／来源未标记：不代表 {m} 自身分位独立取样）</span></h4>')
+        ordered = sorted(entries.items(),
+                         key=lambda kv: (_ATTR_ZONE_ORDER.get(kv[0][0], 99),
+                                         kv[0][1]))
+        body = ""
+        for (zone, n), sset in ordered:
+            row = _attr_row(sset, m)
+            own = _is_own_sample(sset, m)
+            n_s = str(getattr(sset, "n_samples", 0) or 0) if own else "—"
+            if row is None or row.dln_multiple is None:
+                body += (f"<tr><td>{esc(zone)} · {n}季</td><td>{n_s}</td>"
+                         "<td class='na'>—</td><td class='na'>—</td>"
+                         "<td class='na'>—</td>"
+                         f"<td>{_ln100(getattr(sset, 'divisor_term', None))}</td></tr>")
                 continue
-            def cell(row):
-                if row is None or row.dln_multiple is None:
-                    return "<td class='na'>—</td><td class='na'>—</td>"
-                return (f"<td>{_ln100(row.dln_multiple)}</td>"
-                        f"<td>{_ln100(row.dln_fundamental)}</td>")
+            warn_cls = " class='warnrow'" if row.residual_alert else ""
+            body += (f"<tr{warn_cls}><td>{esc(zone)} · {n}季</td><td>{n_s}</td>"
+                     f"<td>{_ln100(row.dln_cp)}</td>"
+                     f"<td>{_ln100(row.dln_multiple)}</td>"
+                     f"<td>{_ln100(row.dln_fundamental)}</td>"
+                     f"<td>{_ln100(sset.divisor_term)}</td></tr>")
+        if all_own:
+            source_note = f"样本：仅统计 {m} 自身分位落入该档且已进入分区的交易日（N 为有效归因笔数）"
+        elif any_own:
+            source_note = (f"样本：含来源未标记的旧结构行，不能视为 {m} 自身分位独立取样；"
+                           "未标记行样本 N 显示 —")
+        else:
+            source_note = (f"样本：旧版／来源未标记（不代表 {m} 自身分位独立取样；"
+                           "各表沿用同一批旧样本，样本 N 不可用 —）")
+        blocks.append(
+            title
+            + f'<div class="scroll"><table>{_attr_table_head(m, "区 · 季度")}{body}</table></div>'
+            + f'<div class="sub" style="margin:6px 0 12px">{esc(source_note)}；'
+            '每格先逐笔归因再对交易求均值；表内只展示该指标自身的一套归因，'
+            '不与其他指标的分区样本混用；样本高度重叠，仅作描述，不做显著性检验。</div>')
 
-            resid = None
-            for r in (s.pe, s.pb, s.ps):
-                if r is not None and r.residual is not None:
-                    resid = r.residual
-                    break
-            if resid is not None:
-                max_resid = max(max_resid, abs(resid))
-                n_cells += 1
-            warn_cls = " class='warnrow'" if any(
-                r is not None and r.residual_alert for r in (s.pe, s.pb, s.ps)) else ""
-            body += (f"<tr{warn_cls}><td>{zone} · {n}季</td>"
-                     f"<td>{_ln100(s.pe.dln_cp if s.pe else None)}</td>"
-                     f"{cell(s.pe)}{cell(s.pb)}{cell(s.ps)}"
-                     f"<td>{_ln100(s.divisor_term)}</td></tr>")
-
-    if not body:
-        return _missing("归因样本不足")
-
-    table = f'<div class="scroll"><table>{head}{body}</table></div>'
-    return _attr_summary(d) + alerts + table
+    return _attr_summary(d) + alerts + "".join(blocks)
 
 
 #: 字段名 → 报告里的中文标签（别把 `tracking_error` 直接甩给读者）

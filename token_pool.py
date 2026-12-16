@@ -70,7 +70,8 @@ def _read_lines(p: pathlib.Path) -> list[str]:
     if not p.is_file():
         return []
     out = []
-    for line in p.read_text(encoding="utf-8").splitlines():
+    # utf-8-sig：兼容带 BOM 的 token 池/失效名单/历史文件（BOM 不得混进 token）。
+    for line in p.read_text(encoding="utf-8-sig").splitlines():
         s = line.strip()
         if s and not s.startswith("#"):
             out.append(s)
@@ -182,7 +183,7 @@ def candidates() -> list[str]:
         out.append(t)
 
     add(os.environ.get("LIXINGER_TOKEN"))
-    add(MAIN.read_text(encoding="utf-8").strip() if MAIN.is_file() else None)
+    add(MAIN.read_text(encoding="utf-8-sig").strip() if MAIN.is_file() else None)
     for t in _read_lines(POOL):
         add(t)
     # v67：网盘镜像放最后。它和池里那一份通常是同一颗（会被去重），
@@ -218,7 +219,8 @@ def rotate(current: str) -> str:
         raise AllTokensDead(
             "token 池是空的 —— 既没有本地 token，也没有网盘镜像。\n"
             f"  1. 把 token 写进 {POOL}（一行一个）\n"
-            "  2. 或者跑一次 `python3 keystore.py --save` 把现有的存进网盘，换机器就不用再粘\n"
+            "  2. 或者跑一次 `python3 keystore.py --save` 把现有 token 加密保存；换机器恢复时"
+            "必须另外提供同一引导密钥（IIA_BOOT_KEY 或 ~/.lixinger_boot），v78 起密文不自带钥匙\n"
             "  取 token：https://www.lixinger.com/open/api"
         )
     dead = dead_set()

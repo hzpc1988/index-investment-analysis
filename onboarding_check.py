@@ -59,26 +59,69 @@ def _gitee(home: pathlib.Path) -> dict:
         return {"state": "unknown", "source": source, "message": f"Gitee 写令牌已配置，但当前无法联网验证（{type(e).__name__}）；可稍后重试。"}
 
 
+def _token_from_file(p: pathlib.Path) -> str:
+    """解析单个私有 token 文件（含 `lixinger_tokens=` 镜像/多行/注释/JSON）。
+
+    v393 评审 L-04：这里原先自己按“第一条非注释整行”解析，会把
+    `~/.lixinger_secrets` 的 `lixinger_tokens=T1,T2` 整行拿去探测，正确凭据被
+    误报 invalid。直接复用 `config._token_from_file()`，与 `read_token()`/候选池
+    保持同一套格式规则；导入失败时保留一个同语义的最小兜底（只读，不抛）。
+    """
+    try:
+        if str(BASE) not in sys.path:
+            sys.path.insert(0, str(BASE))
+        import config
+        return config._token_from_file(p)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        raw = p.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return ""
+    if p.suffix.lower() == ".json":
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            return ""
+        if isinstance(obj, dict):
+            for key in ("token", "lixinger_token", "access_token"):
+                val = obj.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+        return ""
+    lines = [ln.strip() for ln in raw.splitlines()
+             if ln.strip() and not ln.lstrip().startswith("#")]
+    mirror_seen = False
+    for ln in lines:
+        if "=" not in ln:
+            continue
+        key, _, val = ln.partition("=")
+        key = key.strip()
+        if key not in ("lixinger_tokens", "lixinger_saved_at"):
+            continue
+        mirror_seen = True
+        if key != "lixinger_tokens":
+            continue
+        for tok in val.split(","):
+            tok = tok.strip()
+            if tok:
+                return tok
+    if mirror_seen:
+        return ""
+    return lines[0] if lines else ""
+
+
 def _lixinger(home: pathlib.Path) -> dict:
     token, source = os.environ.get("LIXINGER_TOKEN", "").strip(), "环境变量 LIXINGER_TOKEN"
     if not token:
-        for name in (".lixinger_token", ".lixinger_tokens", ".lixinger_secrets"):
-            p = home / name
-            if p.is_file():
-                for line in p.read_text(encoding="utf-8-sig", errors="replace").splitlines():
-                    if line.strip() and not line.lstrip().startswith("#"):
-                        token, source = line.strip(), str(p)
-                        break
-                if token:
-                    break
-    if not token:
-        p = home / ".lixinger" / "token.json"
-        if p.is_file():
-            try:
-                token = str(json.loads(p.read_text(encoding="utf-8-sig")).get("token", "")).strip()
-                source = str(p)
-            except Exception:  # noqa: BLE001
-                pass
+        for p in (home / ".lixinger_token", home / ".lixinger_tokens",
+                  home / ".lixinger_secrets", home / ".lixinger" / "token.json"):
+            if not p.is_file():
+                continue
+            val = _token_from_file(p)
+            if val:
+                token, source = val, str(p)
+                break
     if not token:
         return {"state": "missing", "source": "未配置",
                 "message": "尚未配置理杏仁 API token。请把有效 token 私密放入本机私有文件（如 ~/.lixinger_tokens 一行一个，或运行 python token_restore.py --from-file <私有文件>）；不要发聊天、不要写进仓库。若订阅已到期，请到理杏仁续费/更新，不要新建多颗令牌。"}

@@ -118,7 +118,15 @@ def _is_link(p: pathlib.Path) -> bool:
     try:
         if p.is_symlink():
             return True
-        return bool(getattr(os.path, "isjunction", lambda _p: False)(p))
+        isjunction = getattr(os.path, "isjunction", None)
+        if isjunction is not None and isjunction(p):
+            return True
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode):
+            return True
+        attrs = getattr(st, "st_file_attributes", 0)
+        reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        return bool(attrs & reparse)
     except OSError:
         return False
 

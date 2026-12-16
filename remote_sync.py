@@ -53,11 +53,14 @@ from __future__ import annotations
 
 import argparse
 import base64
+import fnmatch
 import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -74,7 +77,21 @@ DEFAULT_USER = os.environ.get("GITEE_USER", "rising-of-the-dragon")
 
 SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", "pytest-cache-files", "reports",
              "cache", "publish_cache", ".mypy_cache", "node_modules",
-             ".test_tmp", "_test_tmp", ".pytest_tmp", ".workflow", "_idx", "_screen_20261030", "_sync_conflicts"}
+             ".test_tmp", "_test_tmp", ".pytest_tmp", ".workflow", "_idx", "_screen_20261030",
+             "_sync_conflicts", "_secrets", ".secrets", ".ssh", ".aws", ".gnupg"}
+
+#: R-02：即使 `.gitignore` 被误删/不完整，也绝不能进入上传集合的凭据路径。
+_SECRET_DIR_NAMES = {".secrets", "_secrets", ".ssh", ".aws", ".gnupg"}
+_SECRET_FILE_PATTERNS = (
+    ".env", ".env.*", "*.env",
+    ".gitee_credential", "gitee_credential.txt",
+    "*_credential.txt", "*_credentials.txt", "*credential*.txt",
+    "*.token", "*_token.txt", "token.txt", "tokens.txt", "lixinger_token.txt",
+    "*.key", "*.pem", "*.p12", "*.pfx", "*.secret",
+    "credentials.json", "secrets.json", "token.json", "auth.json",
+)
+
+_ORIGINAL_STATE_FILE = STATE_FILE
 
 
 # ---------------------------------------------------------------- 基础
@@ -84,7 +101,20 @@ def git_blob_sha(data: bytes) -> str:
 
 
 def _skip(path: pathlib.Path) -> bool:
-    rel = path.relative_to(BASE)
+    return _skip_under(path, BASE)
+
+
+def _skip_under(path: pathlib.Path, root: pathlib.Path) -> bool:
+    root = pathlib.Path(root)
+    try:
+        rel = path.relative_to(root)
+    except ValueError:
+        try:
+            rel = path.resolve().relative_to(root.resolve())
+        except (OSError, ValueError):
+            return True
+    if _is_secret_rel(rel.as_posix()):
+        return True
     if any(part in SKIP_DIRS for part in rel.parts):
         return True
     if any(part.startswith(("pytest-of-", "pytest-cache-files-", "reports")) for part in rel.parts):
@@ -96,12 +126,170 @@ def _skip(path: pathlib.Path) -> bool:
     return False
 
 
-def local_files(root: pathlib.Path) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for p in root.rglob("*"):
-        if not p.is_file() or _skip(p):
+def _is_secret_rel(rel: str) -> bool:
+    """判断相对路径是否命中凭据目录/文件名规则（与 `.gitignore` 的防线独立）。"""
+    parts = [p for p in str(rel).replace("\\", "/").split("/") if p]
+    if not parts:
+        return False
+    if any(p.lower() in _SECRET_DIR_NAMES for p in parts[:-1]):
+        return True
+    name = parts[-1].lower()
+    if name == ".env" or name.startswith(".env."):
+        return True
+    return any(fnmatch.fnmatchcase(name, pat) for pat in _SECRET_FILE_PATTERNS)
+
+
+def _is_linkish(p: pathlib.Path) -> bool:
+    """符号链接或 Windows junction（`is_symlink()` 不认 junction）。"""
+    try:
+        if p.is_symlink():
+            return True
+    except OSError:
+        pass
+    isj = getattr(os.path, "isjunction", None)
+    if isj is not None:
+        try:
+            if isj(p):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _has_link_component(root: pathlib.Path, rel: str) -> bool:
+    cur = pathlib.Path(root)
+    for part in pathlib.PurePosixPath(rel).parts:
+        cur = cur / part
+        if _is_linkish(cur):
+            return True
+    return False
+
+
+def _read_gitignore(root: pathlib.Path) -> list[tuple[str, bool, bool, bool]]:
+    """无 git 回落的极简 `.gitignore` 解析：[(pattern, negated, dir_only, anchored)]。"""
+    p = pathlib.Path(root) / ".gitignore"
+    out: list[tuple[str, bool, bool, bool]] = []
+    if not p.is_file():
+        return out
+    try:
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return out
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
             continue
-        out[p.relative_to(root).as_posix()] = git_blob_sha(p.read_bytes())
+        neg = line.startswith("!")
+        if neg:
+            line = line[1:].strip()
+        if not line:
+            continue
+        dir_only = line.endswith("/")
+        if dir_only:
+            line = line.rstrip("/")
+        anchored = line.startswith("/")
+        if anchored:
+            line = line[1:]
+        if line:
+            out.append((line, neg, dir_only, anchored))
+    return out
+
+
+def _gitignored(rel: str, patterns: list[tuple[str, bool, bool, bool]]) -> bool:
+    parts = rel.replace("\\", "/").split("/")
+    ignored = False
+    for pat, neg, dir_only, anchored in patterns:
+        matched = False
+        for idx in range(1, len(parts) + 1):
+            is_dir = idx < len(parts)
+            if dir_only and not is_dir:
+                continue
+            sub = "/".join(parts[:idx])
+            if anchored or "/" in pat:
+                if fnmatch.fnmatchcase(sub, pat):
+                    matched = True
+                    break
+            elif fnmatch.fnmatchcase(parts[idx - 1], pat):
+                matched = True
+                break
+        if matched:
+            ignored = not neg
+    return ignored
+
+
+def _git_listed(root: pathlib.Path) -> list[str] | None:
+    """root 是独立 git 仓库顶层时，用 git 自己的 `.gitignore` 语义列候选文件。
+
+    只在 `show-toplevel == root` 时启用：测试/临时目录常位于主仓库的忽略目录内，
+    直接把 git 结果当候选会被父仓库的忽略规则误伤成空集。
+    """
+    try:
+        top = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if top.returncode != 0:
+            return None
+        if pathlib.Path(top.stdout.strip()).resolve() != pathlib.Path(root).resolve():
+            return None
+        r = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others",
+             "--exclude-standard"],
+            capture_output=True)
+        if r.returncode != 0:
+            return None
+        out = []
+        for chunk in r.stdout.split(b"\0"):
+            if not chunk:
+                continue
+            out.append(chunk.decode("utf-8"))
+        return out
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def local_files(root: pathlib.Path) -> dict[str, str]:
+    """受管本地文件集合。
+
+    R-02：有独立 git 仓库时直接用 `git ls-files --cached --others --exclude-standard`
+    （完整遵守 `.gitignore`）；无 git 时用同规则的最小 `.gitignore` 解析 + 凭据
+    硬拒绝清单回落。无论哪条路，凭据目录/文件名永不进入集合。
+    """
+    root = pathlib.Path(root).resolve()
+    out: dict[str, str] = {}
+    listed = _git_listed(root)
+    patterns = _read_gitignore(root) if listed is None else []
+    candidates = listed if listed is not None else []
+    if listed is None:
+        for p in root.rglob("*"):
+            try:
+                if not p.is_file() or p.is_symlink() or _is_linkish(p):
+                    continue
+            except OSError:
+                continue
+            rel = p.relative_to(root).as_posix()
+            if _skip_under(p, root) or _gitignored(rel, patterns):
+                continue
+            candidates.append(rel)
+    for rel in sorted(set(candidates)):
+        # 统一用 posix 相对路径；拒绝 `..`/绝对/反斜杠等不合规相对路径
+        if not _safe_relpath(rel):
+            continue
+        p = root / rel
+        try:
+            if not p.is_file() or _has_link_component(root, rel):
+                continue
+        except OSError:
+            continue
+        if _skip_under(p, root):
+            continue
+        try:
+            p.resolve().relative_to(root)
+        except (OSError, ValueError):
+            continue
+        try:
+            out[rel] = git_blob_sha(p.read_bytes())
+        except OSError:
+            continue
     return out
 
 
@@ -151,6 +339,86 @@ def read_token() -> str:
     return ""
 
 
+# ---------------------------------------------------------------- 路径安全（L-05）
+
+_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_WINDOWS_RESERVED = {
+    "con", "prn", "aux", "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+}
+
+
+def _safe_relpath(path: str) -> bool:
+    """远端 tree 的 `path` 必须是严格的相对 POSIX 路径。
+
+    拒绝：空值/NUL、绝对路径、盘符、UNC、反斜杠、空段、`.`/`..` 段，
+    以及任何一轮 URL 解码后才出现上述形态的编码绕过（`%2e%2e` / `%5c` 等）。
+    """
+    if not isinstance(path, str) or not path or "\x00" in path:
+        return False
+    variants = [path]
+    cur = path
+    for _ in range(4):
+        nxt = urllib.parse.unquote(cur)
+        if nxt == cur:
+            break
+        variants.append(nxt)
+        cur = nxt
+    for v in variants:
+        if not v or "\x00" in v or "\\" in v or v.startswith("/") or _DRIVE_RE.match(v):
+            return False
+        if v.startswith("//") or v.endswith("/"):
+            return False
+        for part in v.split("/"):
+            if part in ("", ".", ".."):
+                return False
+            if ":" in part or any(ord(ch) < 32 for ch in part):
+                return False
+            # Windows 会吞掉结尾的点和空格，`foo.`/`foo ` 可能撞到已有路径
+            if part.endswith((".", " ")):
+                return False
+            if part.split(".")[0].lower() in _WINDOWS_RESERVED:
+                return False
+    return True
+
+
+def _safe_target(dest: pathlib.Path, rel: str) -> pathlib.Path | None:
+    """把相对路径拼到目标目录内并验证：不得经符号链接/junction 逃出目标目录。"""
+    if not _safe_relpath(rel):
+        return None
+    dest = pathlib.Path(dest).resolve()
+    cur = dest
+    for part in pathlib.PurePosixPath(rel).parts:
+        cur = cur / part
+        if _is_linkish(cur):
+            return None
+    try:
+        resolved = cur.resolve()
+        if resolved == dest:
+            return None
+        resolved.relative_to(dest)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return cur
+
+
+def _report_unsafe(path: object) -> None:
+    print(f"  ⚠️ 跳过远端非法路径：{path!r}", file=sys.stderr)
+
+
+class RemoteSnapshot(dict):
+    """`{path: {sha,size}}` 快照，并附带被拒绝的非法 tree 路径清单 `unsafe`。
+
+    保留 dict 接口兼容现有调用；`cmd_pull`/`download_to` 读取 `.unsafe` 做
+    fail-closed（v393 残余 L-05：只在快照层打印告警会让 pull 仍返回 0）。
+    """
+
+    def __init__(self, *args, unsafe: list[str] | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.unsafe: list[str] = list(unsafe or [])
+
+
 def remote_snapshot(ref: str = "main", *, include_skipped: bool = False,
                     token: str | None = None) -> tuple[str, dict[str, dict]]:
     """返回 (commit_sha, {path: {sha,size}})。
@@ -163,23 +431,33 @@ def remote_snapshot(ref: str = "main", *, include_skipped: bool = False,
     tree = _get(f"{API}/git/trees/{sha}?recursive=1&per_page=1000", token)
     if tree.get("truncated"):
         raise RuntimeError("Gitee tree 被截断，拒绝在残缺清单上同步/删除")
-    out = {}
+    out = RemoteSnapshot()
+    unsafe: list[str] = []
     for t in tree.get("tree", []):
         if t.get("type") != "blob":
             continue
-        path = t["path"]
+        path = t.get("path")
+        if not _safe_relpath(path):
+            _report_unsafe(path)
+            unsafe.append(path if isinstance(path, str) else repr(path))
+            continue
+        if _is_secret_rel(path):
+            # 远端即使被塞进凭据路径，也不拉取、不纳入上传/删除集合。
+            continue
         if not include_skipped:
             parts = path.split("/")
             if any(part in SKIP_DIRS for part in parts) or any(
                     part.startswith(("pytest-of-", "pytest-cache-files-", "reports")) for part in parts):
                 continue
         out[path] = {"sha": t["sha"], "size": t.get("size", 0)}
-    return sha, out
+    return sha, RemoteSnapshot(out, unsafe=unsafe)
 
 
 def _deletable(path: str) -> bool:
     """只允许删除受管源码/文档路径；临时、报告、cache、下划线目录永不自动删。"""
-    if not path or path.startswith((".", "_")):
+    if not path or path.startswith((".", "_")) or not _safe_relpath(path):
+        return False
+    if _is_secret_rel(path):
         return False
     parts = path.split("/")
     if any(p in SKIP_DIRS or p.startswith(("reports", "pytest-")) for p in parts):
@@ -200,11 +478,56 @@ def _atomic_write(dest: pathlib.Path, data: bytes) -> None:
             os.unlink(tmp)
 
 
+def _state_path() -> pathlib.Path:
+    """同步状态文件位置。
+
+    生产环境 `STATE_FILE == BASE/.iia_sync.json`。测试/调用方只替换 `BASE` 时
+    自动跟随；若显式替换了 `STATE_FILE` 则尊重显式路径（避免读写仓库根的状态）。
+    """
+    if STATE_FILE != _ORIGINAL_STATE_FILE:
+        return pathlib.Path(STATE_FILE)
+    return pathlib.Path(BASE) / ".iia_sync.json"
+
+
 def _load_state() -> dict:
     try:
-        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        obj = json.loads(_state_path().read_text(encoding="utf-8"))
+        return obj if isinstance(obj, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def _load_state_status() -> tuple[dict, str | None]:
+    """区分「基线存在且结构有效」与「缺失/损坏」——M-02 不能再把缺失当空基线。"""
+    p = _state_path()
+    if not p.is_file():
+        return {}, f"缺少 {p.name}（同步基线未知）"
+    try:
+        obj = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return {}, f"{p.name} 无法读取/解析（{type(e).__name__}），同步基线未知"
+    if not isinstance(obj, dict) or not isinstance(obj.get("files"), dict):
+        return {}, f"{p.name} 结构异常（缺少 files 映射），同步基线未知"
+    return obj, None
+
+
+def _state_baseline(state: dict) -> dict[str, str]:
+    """`files` 统一成 {path: 远端 blob sha}。
+
+    兼容旧版 cmd_pull 曾把 `{sha,size}` 字典存进 files 的状态文件。
+    """
+    raw = state.get("files") if isinstance(state, dict) else {}
+    out: dict[str, str] = {}
+    if not isinstance(raw, dict):
+        return out
+    for p, meta in raw.items():
+        if isinstance(meta, dict):
+            sha = meta.get("sha")
+            if isinstance(sha, str):
+                out[str(p)] = sha
+        elif isinstance(meta, str):
+            out[str(p)] = meta
+    return out
 
 
 def _save_state(sha: str, files: dict[str, str], base=None) -> None:
@@ -214,9 +537,20 @@ def _save_state(sha: str, files: dict[str, str], base=None) -> None:
     （源码目录），于是全新安装目录里没有 `.iia_sync.json`，而 v85 的入口自更新
     正是靠这个文件判断「这是安装副本」——所以安装后永远不会自动更新。
     """
-    target = pathlib.Path(base) if base else BASE
-    _atomic_write(target / ".iia_sync.json", json.dumps(
-        {"ref_sha": sha, "files": files, "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S")},
+    target = pathlib.Path(base) if base else pathlib.Path(BASE)
+    state_path = (target / ".iia_sync.json") if base is not None else _state_path()
+    # 统一只存 {path: sha}；cmd_pull 曾经直接把 remote 的 {sha,size} 存进去，
+    # 导致下一次 pull 的 `prev.get(path) != cur` 恒为真（全部误判本地改动）。
+    norm: dict[str, str] = {}
+    for p, m in (files or {}).items():
+        if isinstance(m, dict):
+            v = m.get("sha")
+            if isinstance(v, str):
+                norm[str(p)] = v
+        elif isinstance(m, str):
+            norm[str(p)] = m
+    _atomic_write(state_path, json.dumps(
+        {"ref_sha": sha, "files": norm, "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S")},
         ensure_ascii=False, indent=1).encode("utf-8"))
 
 
@@ -226,9 +560,10 @@ def cmd_status(args) -> int:
     sha, remote = remote_snapshot(getattr(args, "ref", "main"), token=tok)
     local = local_files(BASE)
     state = _load_state()
+    baseline = _state_baseline(state)
     behind = [p for p, meta in remote.items() if local.get(p) != meta["sha"]]
     ahead = [p for p in local if p not in remote]
-    dirty = [p for p in local if p in state.get("files", {}) and state["files"][p] != local[p]]
+    dirty = [p for p in local if p in baseline and baseline[p] != local[p]]
     print(f"远端 {getattr(args, 'ref', 'main')} @ {sha[:10]}：{len(remote)} 个文件")
     print(f"本地 {len(local)} 个文件；落后/不同 {len(behind)}；本地新增 {len(ahead)}；"
           f"本地已改（相对上次同步）{len(dirty)}")
@@ -246,28 +581,106 @@ def cmd_pull(args) -> int:
     tok = read_token() or None
     sha, remote = remote_snapshot(args.ref, token=tok)
     local = local_files(BASE)
-    state = _load_state()
-    prev = state.get("files", {})
-    pulled, kept = [], []
+    state, state_problem = _load_state_status()
+    prev = _state_baseline(state)
+    baseline_known = state_problem is None
+    force = bool(getattr(args, "force", False))
+    pulled: list[str] = []
+    aligned: list[str] = []       # 本地已与远端一致：合并基线条目也应记为远端 sha
+    kept: list[str] = []          # 基线下可证的**真实**本地改动（保留，不覆盖）
+    unknown: list[str] = []       # 无基线/基线缺失：无法判断是否本地改动，fail-closed
+    failed: list[str] = []        # 下载失败 / SHA 校验失败（绝不混进 kept）
+    # 快照层拒绝的非法路径也必须参与失败判定；否则恶意额外路径只告警仍 rc=0。
+    invalid: list[str] = list(getattr(remote, "unsafe", []) or [])
     for path, meta in sorted(remote.items()):
+        target = _safe_target(BASE, path)
+        if target is None or _is_secret_rel(path):
+            invalid.append(path)
+            _report_unsafe(path)
+            continue
         cur = local.get(path)
         if cur == meta["sha"]:
+            aligned.append(path)
             continue
-        modified = path in local and prev.get(path) != cur
-        if modified and not args.force:
-            kept.append(path)
+        exists = target.is_file()
+        # 真实本地改动：状态基线里明确记录过该文件，且本地当前字节仍与基线不同。
+        modified_real = baseline_known and exists and path in prev and prev[path] != cur
+        if exists and not force:
+            if modified_real:
+                kept.append(path)
+                continue
+            # 基线缺失 / 该路径没有基线 / 基线 sha 与本地当前值对不上 → 未知基线。
+            # 注意：不能把这种情况当成“本地改动”保留后返回 0（v393 评审 M-02）。
+            if not baseline_known or path not in prev or prev.get(path) != cur:
+                unknown.append(path)
+                continue
+        # 新增文件（本地不存在）或基线明确且本地未改 → 下载并校验
+        try:
+            data = _get(f"{RAW}/{sha}/{urllib.parse.quote(path)}", token=tok, raw=True)
+        except Exception as e:               # noqa: BLE001
+            print(f"  ✗ {path}：下载失败：{type(e).__name__}: {e}", file=sys.stderr)
+            failed.append(path)
             continue
-        data = _get(f"{RAW}/{sha}/{urllib.parse.quote(path)}", token=tok, raw=True)
         if git_blob_sha(data) != meta["sha"]:
-            print(f"  ✗ {path}：下载内容与远端 sha 不符，已跳过", file=sys.stderr)
-            kept.append(path)
+            print(f"  ✗ {path}：下载内容与远端 sha 不符（校验失败，未写入）", file=sys.stderr)
+            failed.append(path)
             continue
-        _atomic_write(BASE / path, data)
+        try:
+            _atomic_write(target, data)
+        except OSError as e:
+            print(f"  ✗ {path}：写入失败：{type(e).__name__}: {e}", file=sys.stderr)
+            failed.append(path)
+            continue
         pulled.append(path)
-    if pulled:
-        _save_state(sha, remote)
-    print(f"✓ 已拉取 {len(pulled)} 个文件" + (f"，保留 {len(kept)} 个本地改动（--force 可覆盖）" if kept else ""))
-    return 0
+
+    state_error: str | None = None
+    # M-02 残余：部分失败也要保存**合并后的基线**：
+    #   · 已成功写入 / 已与远端一致的文件 → 记录远端 sha；
+    #   · 下载/校验失败、未知基线、真实本地改动 → 保留旧基线（绝不直接保存整个 remote 洗白）；
+    #   · 存在非法远端路径时整次不更新状态并保持非零（L-05 残余 fail-closed）。
+    merged = {p: h for p, h in prev.items() if p in remote}
+    for p in aligned + pulled:
+        if p in remote:
+            merged[p] = remote[p]["sha"]
+    if not invalid and merged != prev:
+        try:
+            _save_state(sha, merged)
+        except OSError as e:
+            state_error = f"{type(e).__name__}: {e}"
+            print(f"  ✗ 同步状态写入失败：{state_error}", file=sys.stderr)
+
+    problems = bool(unknown or failed or invalid or state_error)
+    summary = f"已更新 {len(pulled)} 个文件"
+    if kept:
+        summary += f"，保留 {len(kept)} 个本地改动（--force 可覆盖）"
+    print(("✗ " if problems else "✓ ") + summary)
+    if state_problem and (unknown or failed or invalid):
+        print(f"  ⋯ 同步基线：{state_problem}", file=sys.stderr)
+    if kept:
+        for p in kept[:20]:
+            print(f"  ⋯ 保留本地改动（基线可证）：{p}", file=sys.stderr)
+        print("  → 确认可覆盖本地改动后运行：python remote_sync.py pull --force",
+              file=sys.stderr)
+    if unknown:
+        print(f"⚠️ 未知基线 {len(unknown)} 个：无法确认本地文件是否为旧版本，未覆盖、未计为成功",
+              file=sys.stderr)
+        for p in unknown[:20]:
+            print(f"   ? {p}", file=sys.stderr)
+        print("  → 下一步：先备份本地文件；确认无需保留后运行 "
+              "`python remote_sync.py pull --force` 覆盖，或运行 "
+              "`python remote_sync.py install --dest <新目录>` 安装到干净目录。",
+              file=sys.stderr)
+    if failed:
+        print(f"✗ 校验/下载失败 {len(failed)} 个：未写入、未计入成功", file=sys.stderr)
+        for p in failed[:20]:
+            print(f"   ✗ {p}", file=sys.stderr)
+        print("  → 下一步：检查网络/代理后重试；若持续校验失败，不要信任该下载内容，"
+              "改用 git 核对远端来源。", file=sys.stderr)
+    if invalid:
+        print(f"✗ 非法远端路径 {len(invalid)} 个：已跳过并拒绝写入", file=sys.stderr)
+        print("  → 下一步：远端 tree 可能被投毒或配置了不可信仓库，请核对 "
+              "IIA_REPO / 远端分支后再同步。", file=sys.stderr)
+    return 1 if problems else 0
 
 
 def download_to(dest, ref: str = "main", token: str | None = None) -> tuple[int, int, str]:
@@ -278,11 +691,24 @@ def download_to(dest, ref: str = "main", token: str | None = None) -> tuple[int,
     `pull`（它有本地改动保护）。
     """
     sha, remote = remote_snapshot(ref, token=token)
+    snapshot_unsafe = list(getattr(remote, "unsafe", []) or [])
+    if snapshot_unsafe:
+        # L-05 残余：恶意 tree 不能只告警后返回成功/写状态；安装语义整次拒绝。
+        print(f"✗ 远端 tree 含 {len(snapshot_unsafe)} 个非法路径，拒绝写入并拒绝更新同步状态：",
+              file=sys.stderr)
+        for p in snapshot_unsafe[:20]:
+            print(f"   ? {p!r}", file=sys.stderr)
+        raise RuntimeError("远端 tree 含非法/不安全路径，已拒绝安装/更新")
     dest = pathlib.Path(dest).expanduser().resolve()
     dest.mkdir(parents=True, exist_ok=True)
     n = 0
+    skipped_unsafe: list[str] = []
     for path, meta in sorted(remote.items()):
-        target = dest / path
+        target = _safe_target(dest, path)
+        if target is None or _is_secret_rel(path):
+            skipped_unsafe.append(path)
+            _report_unsafe(path)
+            continue
         if target.is_file() and git_blob_sha(target.read_bytes()) == meta["sha"]:
             continue
         data = _get(f"{RAW}/{sha}/{urllib.parse.quote(path)}", token=token, raw=True)
@@ -292,9 +718,13 @@ def download_to(dest, ref: str = "main", token: str | None = None) -> tuple[int,
         n += 1
         if n % 10 == 0:
             time.sleep(0.2)
+    if skipped_unsafe:
+        print(f"  ⚠️ 已跳过 {len(skipped_unsafe)} 个非法/敏感路径，未写入目标目录",
+              file=sys.stderr)
     # v85：写同步状态。入口自更新（analyze.py）据此判断「这是 remote_sync 安装的副本」，
     # 只有安装副本才会在用户输入指数名时自动拉最新；开发副本不动。
-    _save_state(sha, {p: m["sha"] for p, m in remote.items()}, base=dest)
+    _save_state(sha, {p: m["sha"] for p, m in remote.items()
+                      if _safe_relpath(p) and not _is_secret_rel(p)}, base=dest)
     return n, len(remote), sha
 
 
@@ -325,6 +755,49 @@ def _contents_get(path: str, ref: str, token: str) -> dict | None:
         raise
 
 
+def scan_upload_secrets(paths) -> list[str]:
+    """R-02：对即将上传的文件做路径 + 内容级凭据扫描，返回问题清单。
+
+    路径层再查一次凭据模式（防调用方绕过 `local_files()` 直接传集合）；内容层复用
+    `check_no_secret.scan_file()`（安全负责人扩展的规则会自然生效）。扫描器不可用
+    时返回问题而不是放行——公开仓库宁可不传，也不能盲传。
+    """
+    problems: list[str] = []
+    rels = [str(p).replace("\\", "/") for p in paths if str(p)]
+    if not rels:
+        return problems
+    try:
+        import check_no_secret as cns
+    except Exception as e:                   # noqa: BLE001
+        return [f"凭据扫描器不可用（{type(e).__name__}: {e}），拒绝上传"]
+    self_path = pathlib.Path(getattr(cns, "__file__", "")).resolve()
+    selftest = set(getattr(cns, "_SELFTEST_EXEMPT", set()))
+    base = pathlib.Path(BASE).resolve()
+    for rel in rels:
+        if _is_secret_rel(rel) or not _safe_relpath(rel):
+            problems.append(f"{rel}: [敏感/非法路径] 禁止上传")
+            continue
+        p = base / rel
+        try:
+            if p.resolve() == self_path:
+                continue
+            if rel in selftest:
+                continue
+        except OSError:
+            pass
+        if not p.is_file():
+            continue
+        try:
+            hits = cns.scan_file(p)
+        except Exception as e:               # noqa: BLE001
+            problems.append(f"{rel}: 凭据扫描失败（{type(e).__name__}: {e}）")
+            continue
+        for ln, label, _snippet in hits:
+            # 不回显命中的具体内容，避免把凭据再打印到终端/日志
+            problems.append(f"{rel}:{ln} [{label}]")
+    return problems
+
+
 def cmd_push(args) -> int:
     token = read_token()
     if not token:
@@ -348,14 +821,23 @@ def cmd_push(args) -> int:
                      if p in remote and remote[p]["sha"] != h)
     added = sorted(p for p in local if p not in remote)
     deleted = sorted(p for p in remote if p not in local and _deletable(p))
+    upload_paths = changed + added
+    problems = scan_upload_secrets(upload_paths)
+    if problems:
+        print("✗ 上传前凭据扫描命中敏感文件/内容，整次中止（未上传任何文件）：", file=sys.stderr)
+        for x in problems[:30]:
+            print("  - " + x, file=sys.stderr)
+        print("  → 移除/脱敏命中内容或加入 .gitignore；公开仓库禁止提交凭据。",
+              file=sys.stderr)
+        return 3
     if args.dry_run:
         print(f"将提交 {len(changed)} 改 / {len(added)} 增 / {len(deleted)} 删 到 {branch}")
-        for p in (changed + added + deleted)[:50]:
+        for p in (upload_paths + deleted)[:50]:
             print("  ", p)
         return 0
     ok = 0
     failed: list[str] = []
-    for p in changed + added:
+    for p in upload_paths:
         data = (BASE / p).read_bytes()
         try:
             payload = {"access_token": token, "content": base64.b64encode(data).decode(),

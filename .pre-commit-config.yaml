@@ -4,7 +4,7 @@ repos:
   - repo: local
     hooks:
       - id: iia-ci-quick
-        name: iia ci_check --quick（语法 + 版本/文档指纹）
+        name: iia ci_check --quick（语法 + 版本/文档指纹 + 凭据扫描）
         entry: python ci_check.py --quick
         language: system
         pass_filenames: false

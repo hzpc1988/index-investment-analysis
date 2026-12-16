@@ -16,7 +16,8 @@ import urllib.request
 import config
 
 API = "https://open.lixinger.com/api"
-CACHE = config.CACHE_DIR / "etf_metrics" / "v356"
+# R-05：旧缓存可能是按 today 取数、未按 as_of 截断的结果，升级缓存目录强制重取。
+CACHE = config.CACHE_DIR / "etf_metrics" / "v394"
 TTL_HOURS = 12
 try:
     CACHE.mkdir(parents=True, exist_ok=True)
@@ -43,6 +44,28 @@ def _post(path: str, payload: dict):
 def _latest(rows, key: str):
     vals = [r for r in (rows or []) if isinstance(r, dict) and r.get(key) is not None]
     return max(vals, key=lambda r: str(r.get("date") or "")) if vals else None
+
+
+def _asof_iso(as_of) -> str | None:
+    """规范化 as_of 为 YYYY-MM-DD；非法值视为未指定（按今天，已受 <= today 约束）。"""
+    if not as_of:
+        return None
+    try:
+        return dt.date.fromisoformat(str(as_of)[:10]).isoformat()
+    except ValueError:
+        return None
+
+
+def _rows_asof(rows, cutoff: str) -> list[dict]:
+    """R-05：只保留日期 <= cutoff 的行；无日期/非法日期在给定 cutoff 时丢弃。"""
+    out: list[dict] = []
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        d = str(r.get("date") or "")[:10]
+        if d and d <= cutoff:
+            out.append(r)
+    return out
 
 
 def _path(code: str, mode: str, as_of: str | None = None) -> pathlib.Path:
@@ -77,15 +100,21 @@ def _tencent_live(code: str) -> dict:
 def _tencent_daily(code: str, as_of: str | None = None) -> dict:
     prefix = "sh" if code[:1] in ("5", "6") else "sz"
     today = dt.date.today()
+    end = today
+    if as_of:
+        try:
+            end = min(today, dt.date.fromisoformat(str(as_of)[:10]))
+        except ValueError:
+            end = today
     u = (f"https://web.ifzq.gtimg.cn/appstock/app/kline/kline?"
-         f"param={prefix}{code},day,{(today - dt.timedelta(days=20)).isoformat()},"
-         f"{today.isoformat()},30")
+         f"param={prefix}{code},day,{(end - dt.timedelta(days=20)).isoformat()},"
+         f"{end.isoformat()},30")
     for _ in range(2):
         try:
             obj = json.loads(urllib.request.urlopen(u, timeout=15).read())
             days = ((obj.get("data") or {}).get(prefix + code) or {}).get("day") or []
             if days:
-                usable = [r for r in days if not as_of or str(r[0])[:10] <= str(as_of)[:10]]
+                usable = [r for r in days if not as_of or str(r[0])[:10] <= end.isoformat()]
                 if not usable:
                     return {}
                 r = usable[-1]
@@ -100,7 +129,8 @@ def _tencent_daily(code: str, as_of: str | None = None) -> dict:
 
 def fetch(code: str, *, force: bool = False, mode: str = "auto",
           as_of: str | None = None) -> dict:
-    p = _path(code, mode, as_of)
+    as_of_iso = _asof_iso(as_of)
+    p = _path(code, mode, as_of_iso)
     try:
         if not force:
             raw = json.loads(p.read_text(encoding="utf-8"))
@@ -110,21 +140,40 @@ def fetch(code: str, *, force: bool = False, mode: str = "auto",
                 return raw.get("data") or {}
     except Exception:
         pass
-    out: dict = {"code": code, "mode": mode, "as_of": as_of}
-    out.update(_tencent_live(code))
+    out: dict = {"code": code, "mode": mode, "as_of": as_of_iso}
     today = dt.date.today()
-    start = today - dt.timedelta(days=370)
+    try:
+        end_date = min(today, dt.date.fromisoformat(as_of_iso)) if as_of_iso else today
+    except ValueError:
+        end_date = today
+    end_iso = end_date.isoformat()
+    start = end_date - dt.timedelta(days=370)
+    # R-05：实时快照只在显式盘中模式拉取，且必须与目标截止日同日才允许用于覆盖。
+    live: dict = {}
+    if mode == "intraday":
+        _live = _tencent_live(code) or {}
+        _live_day = str(_live.get("live_asof") or "").replace("-", "")[:8]
+        if _live_day and _live_day == end_date.strftime("%Y%m%d"):
+            live = _live
+    # 所有来源统一按 as_of 截断：请求窗口以 as_of 结尾，返回行再按日期硬截断。
     try:
         rows = _post("/cn/fund/hot/f_as", {"stockCodes": [code], "pageIndex": 0}) or []
-        row = rows[0] if rows else {}
+        if isinstance(rows, dict):
+            rows = [rows]
+        def _fas_date(r):
+            return str(r.get("fet_as_d") or r.get("f_tas_d") or "")[:10]
+        rows = [r for r in rows if isinstance(r, dict)
+                and _fas_date(r) and _fas_date(r) <= end_iso]
+        row = max(rows, key=_fas_date) if rows else {}
         out["size"] = row.get("fet_as") or row.get("f_tas")
-        out["size_date"] = str(row.get("fet_as_d") or row.get("f_tas_d") or "")[:10]
+        out["size_date"] = _fas_date(row)
     except Exception:
         pass
     try:
         rows = _post("/cn/fund/fees", {"stockCode": code,
                                        "startDate": start.isoformat(),
-                                       "endDate": today.isoformat()}) or []
+                                       "endDate": end_iso}) or []
+        rows = _rows_asof(rows, end_iso)
         latest = max(rows, key=lambda r: str(r.get("date") or "")) if rows else {}
         out["manage_fee"] = latest.get("m_f_r")
         out["custody_fee"] = latest.get("c_f_r")
@@ -135,8 +184,10 @@ def fetch(code: str, *, force: bool = False, mode: str = "auto",
     navs = []
     try:
         rows = bars = _post("/cn/fund/candlestick", {"stockCode": code,
-                                              "startDate": (today - dt.timedelta(days=15)).isoformat(),
-                                              "endDate": today.isoformat()}) or []
+                                              "startDate": (end_date - dt.timedelta(days=15)).isoformat(),
+                                              "endDate": end_iso}) or []
+        rows = _rows_asof(rows, end_iso)
+        bars = rows
         latest = max(rows, key=lambda r: str(r.get("date") or "")) if rows else {}
         out["trade_date"] = str(latest.get("date") or "")[:10]
         out["close"] = latest.get("close")
@@ -145,11 +196,13 @@ def fetch(code: str, *, force: bool = False, mode: str = "auto",
     except Exception:
         pass
     if not out.get("close") or not out.get("volume"):
-        out.update(_tencent_daily(code, as_of))
+        out.update(_tencent_daily(code, end_iso))
     try:
         rows = navs = _post("/cn/fund/net-value", {"stockCode": code,
-                                             "startDate": (today - dt.timedelta(days=15)).isoformat(),
-                                             "endDate": today.isoformat()}) or []
+                                             "startDate": (end_date - dt.timedelta(days=15)).isoformat(),
+                                             "endDate": end_iso}) or []
+        rows = _rows_asof(rows, end_iso)
+        navs = rows
         latest = max(rows, key=lambda r: str(r.get("date") or "")) if rows else {}
         out["nav_date"] = str(latest.get("date") or "")[:10]
         out["nav"] = latest.get("netValue")
@@ -160,15 +213,18 @@ def fetch(code: str, *, force: bool = False, mode: str = "auto",
     try:
         import urllib.parse
         q = urllib.parse.urlencode({"fundCode": code, "pageIndex": 1, "pageSize": 5,
-                                    "startDate": (today - dt.timedelta(days=15)).isoformat(),
-                                    "endDate": today.isoformat()})
+                                    "startDate": (end_date - dt.timedelta(days=15)).isoformat(),
+                                    "endDate": end_iso})
         req = urllib.request.Request("https://api.fund.eastmoney.com/f10/lsjz?" + q,
                                      headers={"User-Agent": "Mozilla/5.0",
                                               "Referer": "https://fundf10.eastmoney.com/"})
         obj = json.loads(urllib.request.urlopen(req, timeout=15).read())
-        rows = ((obj.get("Data") or {}).get("LSJZList") or [])
+        rows = [r for r in ((obj.get("Data") or {}).get("LSJZList") or [])
+                if isinstance(r, dict)
+                and str(r.get("FSRQ") or "")[:10]
+                and str(r.get("FSRQ") or "")[:10] <= end_iso]
         if rows:
-            latest = rows[0]
+            latest = max(rows, key=lambda r: str(r.get("FSRQ") or ""))
             d = str(latest.get("FSRQ") or "")[:10]
             v = latest.get("DWJZ")
             if d > str(out.get("nav_date") or ""):
@@ -218,21 +274,23 @@ def fetch(code: str, *, force: bool = False, mode: str = "auto",
         else:
             out["premium_pct"] = None
             out["premium_reason"] = "nav_missing"
-    live = {k: out.get(k) for k in ("live_price", "live_iopv", "live_asof",
-                                     "live_premium_pct", "live_size_yi", "shares")}
-    same_live = bool(live.get("live_asof") and as_of
-                     and live["live_asof"][:8] == str(as_of).replace("-", ""))
-    if mode == "intraday" or same_live:
+    # R-05：默认 postclose/auto 永远以官方同日净值为准，不得被实时 IOPV 覆盖；
+    # 只有显式 intraday 且快照日==目标截止日时才采用实时值（上面已过滤 live）。
+    if mode == "intraday" and live:
+        out.update({k: live.get(k) for k in
+                    ("live_price", "live_iopv", "live_asof", "live_premium_pct",
+                     "live_size_yi", "shares") if live.get(k) is not None})
         if live.get("live_premium_pct") is not None:
-            out["premium_pct"] = live["live_premium_pct"]
+            out["premium_pct"] = float(live["live_premium_pct"])
             out["premium_basis"] = "iopv_live"
-            out["premium_date"] = (live.get("live_asof") or "")[:8]
+            out["premium_reason"] = "intraday_iopv"
+            out["premium_date"] = end_iso
         if live.get("live_size_yi") is not None:
-            out["size_yi"] = live["live_size_yi"]
-            out["size"] = live["live_size_yi"] * 1e8
+            out["size_yi"] = float(live["live_size_yi"])
+            out["size"] = out["size_yi"] * 1e8
             out["size_source"] = "tencent-shares*price"
             out["size_asof"] = live.get("live_asof")
-            out["size_date"] = (live.get("live_asof") or "")[:8]
+            out["size_date"] = end_iso
     out["tier"] = tier(out)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -263,8 +321,12 @@ def tier(r: dict) -> str:
         return "L3.5"
     if p is None:
         return "L4-unverified"
-    if r.get("premium_basis") == "last_same_day_nav":
+    basis = r.get("premium_basis")
+    if basis == "same_day_nav":
+        return "L4"
+    if basis == "last_same_day_nav":
         return "L4-ref"
-    if r.get("premium_basis") == "cross_day_proxy":
+    if basis == "cross_day_proxy":
         return "L4-proxy"
-    return "L4"
+    # 未知/缺 basis（包括 iopv_live、旧缓存缺字段）：不得默认当成 L4。
+    return "L4-unverified"

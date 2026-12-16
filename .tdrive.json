@@ -9,7 +9,7 @@
   "_为什么不干脆删掉这个文件": "留着它，是为了让下一个接手的人看到「这里曾经有人猜过、猜错了、猜错的方式是什么」。删掉之后，下一个人会重新猜一遍 AAAAAAA，然后重新撞一次 11510。",
   "bundle_file_id": "QkKDSwizCABb",
   "bundle_file_name": "lixinger_bundle.json",
-  "_bundle是什么": "理杏仁 token 秘密箱（v67）。**自包含**：密文里既有 token 池、也有主密钥段，所以换终端时不需要额外搬钥匙。恢复流程只有两步：① tdrive.file_download(file_id=QkKDSwizCABb) 把 json 存到本地；② 取 json 里的 box_b64，base64 解码后写到 /tmp/_tdrive_lixinger.enc，跑 python3 keystore.py --load。",
+  "_bundle是什么": "理杏仁 token 秘密箱历史记录（v67 描述已过时，v78 起改为 fail-closed）。密文里有 token 池与主密钥段，但解密所需引导密钥不随箱携带：必须另外从 IIA_BOOT_KEY 或 ~/.lixinger_boot 提供同一密钥，否则不能恢复；恢复流程：① tdrive.file_download(file_id=QkKDSwizCABb) 把 json 存到本地；② 在本机配置引导密钥，再跑 python3 keystore.py --load-bundle <下载的json>。不再存在“换终端无需搬钥匙”的公开兜底。",
   "_bundle尺寸变化史": "v67 第一版 396 字节（v:1，box_b64 + 独立 key_b64）；v67 修正版 530 字节（v:2，只有 box_b64，密钥段已并入密文）——**请以 file_id 对应的大小为准，不要按记录里的旧数字判断**。",
   "_bundle修订_at": "2026-10-21",
   "docs_v68_file_id": {
