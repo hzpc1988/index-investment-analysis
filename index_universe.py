@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import pathlib
 import re
 import unicodedata
@@ -52,6 +53,13 @@ TTL_DAYS = 7
 
 #: 三个市场的清单接口（都是 POST，只传 token 即可拿全量）
 AREA_ENDPOINTS = {"cn": "cn/index", "hk": "hk/index", "us": "us/index"}
+REQUIRED_AREAS = ("cn", "hk", "us")
+#: 正常全量覆盖基线（2026-12 实测 cn 520 / hk 36 / us 1）与合理容差。
+#: 覆盖数明显低于基线（或低于缓存里的完整基线）说明清单被截断/缓存损坏，
+#: 不得按“全市场”生成报告（R-08）。us 这类小市场只要求 ≥1。
+FULL_UNIVERSE_BASELINE = {"cn": 520, "hk": 36, "us": 1}
+MIN_COVERAGE_RATIO = 0.9
+MIN_AREA_COVERAGE = {"cn": 468, "hk": 33, "us": 1}
 
 _HK_RE = re.compile("港股|香港|沪港深|沪深港|沪港通|深港通|大湾区|恒生")
 
@@ -137,20 +145,26 @@ def _write_cache(area: str, rows: list[dict]) -> None:
     tmp.replace(p)
 
 
-def fetch_universe(*, force: bool = False) -> tuple[list[IndexInfo], str]:
-    """拉全量清单。返回 `(清单, 来源标记)`，来源为 `cache` / `live` / `fallback`。
+def fetch_universe_detailed(*, force: bool = False
+                            ) -> tuple[list[IndexInfo], str, dict[str, str], dict[str, str]]:
+    """拉全量清单并保留真实覆盖状态。
 
-    **不抛异常**：清单拉不到不该让整个分析失败——退回内置表 + 明确标注即可。
+    返回 `(清单, 来源标记, area_status, area_errors)`：
+      · 来源 `live`   三个市场都来自本次接口（或 live+新鲜缓存）且无缺失/过期；
+      · 来源 `cache`  三个市场都来自 TTL 内的新鲜缓存；
+      · 来源 `stale`  至少一个市场退回过期缓存（哪怕其它市场 live）；
+      · 来源 `partial` 至少一个市场缺失（哪怕其它市场 live）；
+      · 来源 `fallback` 全部市场失败，退回内置 12 条核心表。
+    **绝不把部分失败/过期缓存/兜底表标成完整 live。**
     """
     out: list[IndexInfo] = []
     used_live = False
-    #: 有没有用到「过期缓存」或「内置兜底表」。用到就必须让调用方知道
-    #: 名单**可能不全**——否则「找不到这个指数」会被读者理解成
-    #: 「世上没这个指数」，而真相只是「今天没连上」。（v56 事故第四条）
-    degraded_src = ""
+    area_status: dict[str, str] = {}
+    area_errors: dict[str, str] = {}
     for area, path in AREA_ENDPOINTS.items():
         rows = None if force else _read_cache(area)
         fetched = False
+        err = ""
         if rows is None:
             try:
                 # 复用数据层的 `_request_with_retry`：限流桶、429 退避、gzip 解压
@@ -164,13 +178,24 @@ def fetch_universe(*, force: bool = False) -> tuple[list[IndexInfo], str]:
                     rows = raw
                     _write_cache(area, rows)
                     fetched = True
-            except Exception:                                   # noqa: BLE001
+                    area_status[area] = "live"
+                else:
+                    err = "接口返回空清单"
+            except Exception as e:                              # noqa: BLE001
                 # **缓存过期不等于服务中断**：拉不到就退回旧缓存。
                 # 旧技能在这一点上返回空列表，于是整条链路判「找不到指数」，
                 # 而用户手上明明有有效 token——只是那条代码路径不去读它。
+                err = f"{type(e).__name__}: {e}"
+            if rows is None:
                 rows = _read_cache(area, allow_stale=True)
                 if rows:
-                    degraded_src = "stale"
+                    area_status[area] = "stale"
+                    area_errors[area] = (err + "；已退回过期缓存").strip("；")
+                else:
+                    area_status[area] = "missing"
+                    area_errors[area] = err or "无缓存且接口失败"
+        else:
+            area_status[area] = "cache"
         if rows is None:
             continue
         used_live = used_live or fetched
@@ -192,11 +217,93 @@ def fetch_universe(*, force: bool = False) -> tuple[list[IndexInfo], str]:
                 fs_table_type=str(r.get("fsTableType") or ""),
             ))
     if not out:
+        _LAST_FETCH_STATUS.clear()
+        _LAST_FETCH_STATUS.update({"area_status": dict(area_status),
+                                   "area_errors": dict(area_errors)})
         return ([IndexInfo(area=a, code=c, name=n) for n, (a, c) in CORE_FALLBACK.items()],
-                "fallback")
-    if used_live:
-        return out, "live"
-    return out, (degraded_src or "cache")
+                "fallback", area_status, area_errors)
+    if any(v == "missing" for v in area_status.values()):
+        source = "partial"
+    elif any(v == "stale" for v in area_status.values()):
+        source = "stale"
+    elif used_live:
+        source = "live"
+    else:
+        source = "cache"
+    _LAST_FETCH_STATUS.clear()
+    _LAST_FETCH_STATUS.update({"area_status": dict(area_status),
+                               "area_errors": dict(area_errors)})
+    return out, source, area_status, area_errors
+
+
+_LAST_FETCH_STATUS: dict[str, dict[str, str]] = {}
+
+
+def fetch_universe(*, force: bool = False) -> tuple[list[IndexInfo], str]:
+    """拉全量清单。返回 `(清单, 来源标记)`，来源为 `cache` / `live` / `stale` / `partial` / `fallback`。
+
+    **不抛异常**：单指数解析等场景拉不到清单时退回内置表 + 明确标注；
+    全市场批量入口须再用 `validate_full_universe()` 校验覆盖（见 screen/distribution）。
+    """
+    items, source, _status, _errors = fetch_universe_detailed(force=force)
+    return items, source
+
+
+def validate_full_universe(u: "Universe") -> list[str]:
+    """全市场批量入口的指数池校验；返回问题列表（空=可生成全市场报告）。"""
+    problems: list[str] = []
+    if u.source == "fallback":
+        problems.append(f"指数池为内置兜底表（{len(u.items)} 条），不是全市场")
+    elif u.source == "partial":
+        _st = getattr(u, "area_status", None) or {}
+        _miss = [a for a in REQUIRED_AREAS if _st.get(a) == "missing"]
+        problems.append("指数池部分市场缺失：" + ("、".join(_miss) or "未知市场") +
+                        (f"（{getattr(u, 'area_errors', {})}）" if getattr(u, "area_errors", None) else ""))
+    elif u.source == "stale":
+        _st = getattr(u, "area_status", None) or {}
+        _stale = [a for a in REQUIRED_AREAS if _st.get(a) == "stale"]
+        problems.append("指数池含过期缓存，未确认全市场最新：" + ("、".join(_stale) or "未知市场"))
+    elif u.source not in ("live", "cache"):
+        problems.append(f"指数池来源 {u.source!r} 不是完整 live/cache")
+    # 以缓存里的清单（允许过期）与内置基线中的较大者作为完整基线；
+    # 数量明显低于基线的 90% 视为异常截断（us 等小市场只要求 ≥1）。
+    baseline = dict(FULL_UNIVERSE_BASELINE)
+    for a in REQUIRED_AREAS:
+        rows = _read_cache(a, allow_stale=True)
+        if rows:
+            cached_codes = {str(r.get("stockCode") or "") for r in rows
+                            if isinstance(r, dict) and r.get("stockCode") and r.get("name")}
+            if cached_codes:
+                baseline[a] = max(baseline.get(a, 0), len(cached_codes))
+    codes_by_area: dict[str, list[str]] = {a: [] for a in REQUIRED_AREAS}
+    for it in u.items:
+        if it.area in codes_by_area:
+            codes_by_area[it.area].append(str(it.code or "").strip())
+    for a in REQUIRED_AREAS:
+        raw_codes = codes_by_area[a]
+        seen: set[str] = set()
+        dups: list[str] = []
+        for c in raw_codes:
+            if not c:
+                continue
+            k = normalize(c)
+            if k in seen:
+                dups.append(c)
+            seen.add(k)
+        if dups:
+            problems.append(f"市场 {a} 清单存在重复代码：{'、'.join(sorted(set(dups))[:8])}")
+        unique_n = len(seen)
+        if a == "us":
+            need = 1
+        else:
+            need = max(MIN_AREA_COVERAGE[a],
+                       int(math.ceil(baseline.get(a, 0) * MIN_COVERAGE_RATIO)))
+        if unique_n <= 0:
+            problems.append(f"指数池缺少市场 {a}")
+        elif unique_n < need:
+            problems.append(f"市场 {a} 仅 {unique_n} 条（唯一代码），低于最低覆盖 {need}"
+                            f"（基线 {baseline.get(a)}）")
+    return problems
 
 
 #: 用户口语简称 → 清单里的正式名。
@@ -347,9 +454,13 @@ class AmbiguousIndex(ValueError):
 class Universe:
     """清单的内存索引。`resolve()` 是唯一对外入口。"""
 
-    def __init__(self, items: list[IndexInfo], source: str = "cache"):
+    def __init__(self, items: list[IndexInfo], source: str = "cache",
+                 area_status: dict[str, str] | None = None,
+                 area_errors: dict[str, str] | None = None):
         self.items = items
         self.source = source
+        self.area_status = dict(area_status or {})
+        self.area_errors = dict(area_errors or {})
         self.by_code: dict[str, IndexInfo] = {}
         self.by_name: dict[str, list[IndexInfo]] = {}
         for it in items:
@@ -453,6 +564,9 @@ class Universe:
         tail = {
             "fallback": "（当前用的是内置简表，未取到全量清单；"
                         "配好 token 后重试可覆盖全部指数）",
+            "partial": "（当前指数清单部分市场缺失——本次未能取全，"
+                       "**清单可能不全**，不代表这个指数不存在；"
+                       "连上后重试，或直接给代码试试）",
             "stale": "（当前清单来自本地旧缓存——本次未能连上理杏仁，"
                      "**清单可能不全**，不代表这个指数不存在；"
                      "连上后重试，或直接给代码试试）",
@@ -473,6 +587,9 @@ def get_universe(*, force: bool = False) -> Universe:
     """进程内单例。`force=True` 强制重拉（清单更新时用）。"""
     global _UNI
     if _UNI is None or force:
+        _LAST_FETCH_STATUS.clear()
         items, src = fetch_universe(force=force)
-        _UNI = Universe(items, src)
+        _UNI = Universe(items, src,
+                        area_status=dict(_LAST_FETCH_STATUS.get("area_status") or {}),
+                        area_errors=dict(_LAST_FETCH_STATUS.get("area_errors") or {}))
     return _UNI

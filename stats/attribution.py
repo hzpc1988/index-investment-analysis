@@ -129,6 +129,14 @@ class AttributionSet:
     divisor_term: float | None = None
     divisor_note: str = ""
     notes: list[str] = field(default_factory=list)
+    #: 该聚合组实际参与所选 suite 平均的有效交易数（逐交易有效行）。
+    #: R-09/M-08：分区分组必须能向读者交代「这格到底用了多少笔样本」。
+    #: 只有显式按 ``suite`` 汇总自身口径时才计数；旧式未标记调用保持 0，
+    #: 渲染层显示「—」，不得把 ``len(items)`` 当成自身分区样本数。
+    n_samples: int = 0
+    #: 该组样本按哪个指标的分位/分区抽取（"PE"/"PB"/"PS"）。
+    #: 空串表示未标记（旧调用 / 共用样本的旧结构），渲染层不得把它当成已标记。
+    sample_metric: str = ""
 
 
 # ---------------------------------------------------------------- 单期归因
@@ -212,20 +220,37 @@ def window_endpoints(start: dt.date, end: dt.date) -> tuple[dt.date, dt.date]:
 
 def summarize_attribution(trades: Sequence,
                           daily_by_date: Mapping[dt.date, object],
-                          *, max_quarters: int = 12) -> dict[tuple[str, int], AttributionSet]:
+                          *, max_quarters: int = 12,
+                          suite: str | None = None,
+                          sample_metric: str = "",
+                          zone_label: str | None = None
+                          ) -> dict[tuple[str, int], AttributionSet]:
     """按 (区, N) 汇总归因：**先算每笔的归因，再对各项求均值**。
 
     为什么先算再平均，而不是「用端点均值算一次」：
       平均 Δln 与 Δln 平均点位的差异很大（对数非线性）。
       §3.11 要求「只给点估计」，逐笔算再平均才与持有期统计的样本集一致，
       两组数字才能对表。
+
+    R-09 / M-08 扩展（向后兼容默认行为）：
+      · ``suite``：只汇总 PE/PB/PS 中指定的**一套**（其余两套置 None）。
+        调用方必须用该指标自己的分位（分区或买入区间）生成 ``trades``，
+        并同时传 ``sample_metric``，避免把 PE 分区的样本套给 PB/PS 列。
+      · ``zone_label``：把全部交易归入同一个组标签（3-(4) 买入区间归因），
+        不传时沿用 ``Trade.zone``（3-(2) 的 PE/PB/PS 五分区归因）。
     """
+    if suite is not None:
+        suite = str(suite).upper()
+        if suite not in ("PE", "PB", "PS"):
+            raise ValueError(f"suite 必须是 PE/PB/PS，收到 {suite!r}")
     buckets: dict[tuple[str, int], list[AttributionSet]] = {}
     for t in trades:
         bp = daily_by_date.get(t.buy_date)
         ep = daily_by_date.get(t.exit_date)
         if bp is None or ep is None or bp.cp is None or ep.cp is None:
             continue
+        zone = (zone_label if zone_label is not None
+                else (t.zone if hasattr(t, "zone") else ""))
         s = attribute_one(
             cp0=bp.cp, cp1=ep.cp,
             pe0=bp.pe, pe1=ep.pe,
@@ -233,7 +258,7 @@ def summarize_attribution(trades: Sequence,
             ps0=bp.ps, ps1=ep.ps,
             mc0=getattr(bp, "mc", None), mc1=getattr(ep, "mc", None),
             rcp0=bp.r_cp, rcp1=ep.r_cp,
-            zone=t.zone if hasattr(t, "zone") else "",
+            zone=zone,
             quarters=t.quarters,
             start=t.buy_date, end=t.exit_date,
         )
@@ -241,7 +266,8 @@ def summarize_attribution(trades: Sequence,
 
     out: dict[tuple[str, int], AttributionSet] = {}
     for key, items in buckets.items():
-        out[key] = _average_sets(items, zone=key[0], quarters=key[1])
+        out[key] = _average_sets(items, zone=key[0], quarters=key[1],
+                                 suite=suite, sample_metric=sample_metric)
     return out
 
 
@@ -250,12 +276,16 @@ def _avg(vals: Sequence[float | None]) -> float | None:
     return sum(xs) / len(xs) if xs else None
 
 
-def _average_sets(items: Sequence[AttributionSet], *, zone: str, quarters: int
+def _average_sets(items: Sequence[AttributionSet], *, zone: str, quarters: int,
+                  suite: str | None = None, sample_metric: str = ""
                   ) -> AttributionSet:
     res = AttributionSet(zone=zone, quarters=quarters,
                          start=min(s.start for s in items if s.start),
-                         end=max(s.end for s in items if s.end))
-    res.notes.append(f"样本高度重叠，仅作描述（§3.11）：{len(items)} 笔，不做显著性检验")
+                         end=max(s.end for s in items if s.end),
+                         sample_metric=sample_metric or (suite or ""))
+    scope = f"，样本指标 {res.sample_metric}" if res.sample_metric else ""
+    res.notes.append(
+        f"样本高度重叠，仅作描述（§3.11）：{len(items)} 笔{scope}，不做显著性检验")
 
     def avg_row(name: str, rows: Sequence[AttributionRow | None]) -> AttributionRow | None:
         rs = [r for r in rows if r is not None and r.dln_multiple is not None]
@@ -275,9 +305,15 @@ def _average_sets(items: Sequence[AttributionSet], *, zone: str, quarters: int
             fundamental1=_avg([r.fundamental1 for r in rs]),
         )
 
-    res.pe = avg_row("PE", [s.pe for s in items])
-    res.pb = avg_row("PB", [s.pb for s in items])
-    res.ps = avg_row("PS", [s.ps for s in items])
+    for name, attr in (("PE", "pe"), ("PB", "pb"), ("PS", "ps")):
+        if suite is not None and name != suite:
+            continue
+        setattr(res, attr, avg_row(name, [getattr(s, attr) for s in items]))
+        if suite == name:
+            res.n_samples = sum(
+                1 for s in items
+                if getattr(s, attr) is not None
+                and getattr(s, attr).dln_multiple is not None)
     for r in (res.pe, res.pb, res.ps):
         if r is not None and r.residual is not None:
             r.residual_alert = abs(r.residual) > RESIDUAL_ALERT

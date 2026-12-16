@@ -1,3 +1,61 @@
+## v394 · 2026-12-16
+
+按 DSH 代码评审报告修复全部 32 条（高11/中13/低8）：归因按 PE/PB/PS 独立分区并新增 3-(4) 买入区间归因；ETF 仅 L4、统一 as_of、postclose 不采实时 IOPV，降级/落后数据未判定，全市场池覆盖校验，atlas 不吞中止；release 版本锁与回滚事务、publish 假成功/泄漏、凭据上传、junction 越界清理、凭据扫描与 CI 全量回归；DYR 方向、circular block bootstrap、财务自然季度暖机、离线财务可见性、token 多行解析及文档口径。
+
+改动文件：
+- `.github/workflows/ci.yml`
+- `.pre-commit-config.yaml`
+- `.tdrive.json`
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `cache_gc.py`
+- `check_no_secret.py`
+- `ci_check.py`
+- `config.py`
+- `conftest.py`
+- `distribution.py`
+- `etf_data.py`
+- `iia_cleanup.py`
+- `index_universe.py`
+- `keystore.py`
+- `manifest.json`
+- `onboarding_check.py`
+- `precompute.py`
+- `publish.py`
+- `release.py`
+- `remote_sync.py`
+- `report.py`
+- `report_backtest.py`
+- `run.py`
+- `screen.py`
+- `serve.py`
+- `stats/attribution.py`
+- `stats/backtest.py`
+- `stats/fundamentals.py`
+- `stats/stats_hold.py`
+- `stats/test_backtest.py`
+- `stats/test_etf_data.py`
+- `stats/test_platform.py`
+- `stats/test_review_core.py`
+- `stats/test_review_platform.py`
+- `stats/test_review_screen.py`
+- `stats/test_review_security.py`
+- `stats/test_review_stats.py`
+- `stats/test_stats.py`
+- `sync_checkpoint.py`
+- `token_pool.py`
+- `token_restore.py`
+- `version_consistency.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v393 · 2026-12-15
 
 关键文档正文与代码事实对齐：修正旧买入区间、旧条件3窗宽、旧报告文件名、错别字与尾注日期；SKILL 触发词和架构方案运行事实改为自动块，版本日期随升版刷新

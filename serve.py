@@ -24,7 +24,8 @@
 - 默认只绑 127.0.0.1；`--host 0.0.0.0` 才进局域网。**无鉴权**，不要暴露到公网。
 - 服务进程继承环境变量（`LIXINGER_TOKEN` 等）——不要把服务跑在不可信机器上。
 - **v84 鉴权**：设 `--auth-token` 或 `IIA_SERVE_TOKEN` 后，除 `/healthz` 外都要
-  `X-Auth-Token` 头或 `?token=`；公网部署还应加 HTTPS 反代。
+  `X-Auth-Token` 头或 `?token=`；兼容 query token，但访问日志会把 `token`
+  查询参数脱敏；公网部署还应加 HTTPS 反代。
 - **v84 缓存**：同日同参数的报告会被复用（`reports_server/index.json`），
   加 `?force=1` 或 `--no-cache` 可强制重跑。
 - 分析是同步阻塞的（单进程锁），一次一个请求；长任务请用队列（本版不做）。
@@ -33,10 +34,12 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hmac
 import html
 import json
 import os
 import pathlib
+import re
 import sys
 import threading
 import urllib.parse
@@ -53,6 +56,36 @@ _AUTH_TOKEN = os.environ.get("IIA_SERVE_TOKEN", "").strip()
 _CACHE_INDEX = BASE / "reports_server" / "index.json"
 _CACHE_LOCK = threading.Lock()
 _CACHE_ENABLED = True
+
+
+def _constant_time_equals(candidate: str, expected: str) -> bool:
+    """常量时间比较鉴权 token（避免按字符提前返回的时序差异）。"""
+    try:
+        return hmac.compare_digest(
+            str(candidate).encode("utf-8"), str(expected).encode("utf-8"))
+    except Exception:                                       # noqa: BLE001
+        return False
+
+
+def _safe_log_target(path: str) -> str:
+    """日志里的请求目标：把 `token` 等查询参数的值脱敏，路径/其他参数保留。"""
+    try:
+        parsed = urllib.parse.urlsplit(path)
+        pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+        if pairs:
+            cleaned = [
+                (k, "<redacted>" if "token" in k.lower() else v)
+                for k, v in pairs
+            ]
+            query = urllib.parse.urlencode(cleaned, doseq=True, safe="<>")
+            parsed = parsed._replace(query=query)
+        return urllib.parse.urlunsplit(parsed)
+    except Exception:                                       # noqa: BLE001
+        return path
+
+
+_TOKEN_QUERY_LOG_RE = re.compile(
+    r"(?i)([?&;][^=\s&;\"']*token[^=\s&;\"']*=)[^&;\s\"']*")
 
 INDEX = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <title>指数投资分析 · 本地服务</title>
@@ -132,9 +165,9 @@ class Handler(BaseHTTPRequestHandler):
             return True
         parsed = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(parsed.query)
-        if (qs.get("token") or [""])[0] == _AUTH_TOKEN:
+        if _constant_time_equals((qs.get("token") or [""])[0], _AUTH_TOKEN):
             return True
-        return self.headers.get("X-Auth-Token", "") == _AUTH_TOKEN
+        return _constant_time_equals(self.headers.get("X-Auth-Token", ""), _AUTH_TOKEN)
 
     def _send(self, code: int, body: str, ctype: str) -> None:
         raw = body.encode("utf-8", "replace")
@@ -180,8 +213,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(404, "not found", "text/plain; charset=utf-8")
 
+    def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
+        """用脱敏后的请求目标记录访问日志，替换默认 log_request 的完整 self.requestline。"""
+        if isinstance(code, int):
+            code = str(code)
+        target = _safe_log_target(getattr(self, "path", "") or "")
+        command = getattr(self, "command", "")
+        version = getattr(self, "request_version", "")
+        line = f"{command} {target} {version}".strip() if target else getattr(self, "requestline", "")
+        self.log_message('"%s" %s %s', line, str(code), str(size))
+
     def log_message(self, fmt: str, *args) -> None:
-        sys.stderr.write("[serve] " + (fmt % args) + "\n")
+        msg = _TOKEN_QUERY_LOG_RE.sub(r"\1<redacted>", fmt % args)
+        sys.stderr.write("[serve] " + msg + "\n")
 
 
 def _version() -> str:
@@ -226,7 +270,6 @@ def main(argv: list[str] | None = None) -> int:
         _AUTH_TOKEN = args.auth_token.strip()
     if args.no_cache:
         _CACHE_ENABLED = False
-    serve(args.host, args.port)
     serve(args.host, args.port)
     return 0
 

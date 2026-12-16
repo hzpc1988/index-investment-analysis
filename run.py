@@ -285,6 +285,85 @@ def _latest_percentile(pcts: Sequence[float | None]) -> float | None:
     return None
 
 
+def _collect_zone_attributions(
+    daily: Sequence[contracts.DailyPoint],
+    pcts_gated: dict[str, list[float | None]],
+    cal: TradingCalendar,
+    by_date: dict[dt.date, contracts.DailyPoint],
+    *,
+    max_quarters: int,
+    degraded: list[tuple[str, str]],
+) -> dict[tuple[str, str, int], attr_mod.AttributionSet]:
+    """3-(2) 五分区归因：**每个指标用自己的分位分区连续抽样**。
+
+    R-09：PB 的「低区」只能是 PB 分位进入低区、且 PB 已过分区门控的交易日；
+    PS 同理。三套样本彼此不同，因此结果按 ``(metric, zone, quarters)`` 分开存放，
+    每格只汇总该指标自己的那一套（``suite=metric``），不允许再拿 PE 的样本
+    给 PB/PS 列凑数。单指标失败只降级该指标，不影响其余两套。
+    """
+    out: dict[tuple[str, str, int], attr_mod.AttributionSet] = {}
+    for m in ("PE", "PB", "PS"):
+        seq = pcts_gated.get(m) or [None] * len(daily)
+        if not any(v is not None for v in seq):
+            continue
+        try:
+            tbz = stats_hold.collect_trades(
+                daily, seq, cal, zone_index_fn=pct_mod.zone_index,
+                max_quarters=max_quarters)
+            flat = [t for trades in tbz.values() for t in trades]
+            sm = attr_mod.summarize_attribution(
+                flat, by_date, max_quarters=max_quarters,
+                suite=m, sample_metric=m)
+            for (zone, n), s in sm.items():
+                out[(m, zone, n)] = s
+        except Exception as e:  # noqa: BLE001 - 单指标降级，其余两套照常出
+            msg = f"{type(e).__name__}: {e}"
+            degraded.append((f"{m} 分区归因", msg))
+            print(f"  ⚠️ {m} 分区归因降级：{msg}", file=sys.stderr)
+    return out
+
+
+def _collect_window_attributions(
+    daily: Sequence[contracts.DailyPoint],
+    pcts: dict[str, list[float | None]],
+    latest_pct: dict[str, float | None],
+    cal: TradingCalendar,
+    by_date: dict[dt.date, contracts.DailyPoint],
+    *,
+    max_quarters: int,
+    degraded: list[tuple[str, str]],
+) -> dict[tuple[str, int], attr_mod.AttributionSet]:
+    """3-(4) 最新分位 ±2.5pp 买入区间的归因：只取**落窗交易日**自己的样本。
+
+    M-08：对每个指标分别用 ``in_buy_window(分位, 最新分位)`` 过滤信号日，
+    再对这些交易做该指标自己的归因（与 3-(3) 持有期统计同一批交易）。
+    返回 ``(metric, quarters) -> AttributionSet``；没有可用交易时该指标/期限
+    不出现，由报告层明确显示「数据不足」，绝不用全样本 4.2 代替。
+    """
+    out: dict[tuple[str, int], attr_mod.AttributionSet] = {}
+    for m in ("PE", "PB", "PS"):
+        p = latest_pct.get(m)
+        seq = pcts.get(m)
+        if p is None or not seq:
+            continue
+        try:
+            tbz = stats_hold.collect_trades(
+                daily, seq, cal, zone_index_fn=pct_mod.zone_index,
+                max_quarters=max_quarters,
+                mask=lambda _d, v, _p=p: pct_mod.in_buy_window(v, _p))
+            flat = [t for trades in tbz.values() for t in trades]
+            wa = attr_mod.summarize_attribution(
+                flat, by_date, max_quarters=max_quarters,
+                suite=m, sample_metric=m, zone_label="买入区间")
+            for (_zone, n), s in wa.items():
+                out[(m, n)] = s
+        except Exception as e:  # noqa: BLE001 - 单指标降级，其余两套照常出
+            msg = f"{type(e).__name__}: {e}"
+            degraded.append((f"{m} 买入区间归因", msg))
+            print(f"  ⚠️ {m} 买入区间归因降级：{msg}", file=sys.stderr)
+    return out
+
+
 def run(
     query: str,
     *,
@@ -468,11 +547,32 @@ def run(
         token_status = config.token_status()
         cache_notes = precompute.cache_status(area, code)
 
+    # M-07：日频按请求区间统一裁剪（离线缓存不会自己截断；在线返回亦不假设已截断）。
+    # 这样行情、财务、分位、归因、回测全部落在同一个「截止日 as-of」上。
+    if start is not None:
+        daily = [p for p in daily if p.date >= start]
+    if end is not None:
+        daily = [p for p in daily if p.date <= end]
     if not daily:
-        return RunOutcome(reason="无日频数据，无法生成报告")
+        return RunOutcome(reason="无日频数据，无法生成报告（请求区间内没有交易日）")
+    # 截止日以裁剪后的最后一个交易日为准，不取请求 end 本身：
+    # 若 end 落在周末/节假日，as-of 应是之前最后一个有行情的交易日。
+    data_through = daily[-1].date
+    cutoff = data_through
+
+    # M-07：财务可见性统一入口。§5.7 只认 reportDate（contracts.FinPoint.visible_from），
+    # 任何在 cutoff 当日尚未披露的记录都不能进入摘要/分位/环比或其它基本面路径。
+    # 之前离线分支把 fs 缓存全量交给 fundamentals.build，行情月底而财报次月才披露时
+    # 就会把「未来才可见」的年报当成最新值；在线历史 --to 也缺这层兜底。
+    _fin_total = len(fin)
+    fin = [r for r in fin if r.visible_from <= cutoff]
+    fin_trimmed = _fin_total - len(fin)
+    if fin_trimmed:
+        print(f"  ⚠️ 财务可见性：按截止日 {cutoff} 过滤，剔除 {fin_trimmed} 条"
+              f"披露日（reportDate）晚于截止日的记录", file=sys.stderr)
 
     print(f"⑤ 日频 {len(daily)} 个交易日（{daily[0].date} ~ {daily[-1].date}）"
-          f"，财务 {len(fin)} 季")
+          f"，财务 {len(fin)} 季（截止日 {cutoff}）")
 
     # ---------------- 分位
     cal = TradingCalendar(p.date for p in daily)
@@ -529,6 +629,7 @@ def run(
 
     # ---------------- §六 段4 买入区间
     print("⑦ 最新分位买入区间…")
+    by_date = {p.date: p for p in daily}
     buy_window: dict[str, tuple[float, float]] = {}
     buy_hits: dict[str, int] = {}
     window_blocks: dict[tuple[str, int], stats_hold.IndicatorBlock] = {}
@@ -553,6 +654,14 @@ def run(
                 window_blocks[(m, n)] = stats_hold.summarize(
                     sub, holding_days=hd, bootstrap_rounds=bootstrap_rounds)
 
+    # M-08 / 3-(4)：窗口归因与上面的窗口持有期统计用同一批「落窗交易日」样本；
+    # 每个指标只用自己的 ±2.5pp 窗口 + 自己那一套归因，不拿 4.2 的全分区结果冒充。
+    print("⑦b 买入区间归因（3-(4)，按各指标自身窗口样本）…")
+    window_attribution: dict[tuple[str, int], attr_mod.AttributionSet] = {}
+    window_attribution = _collect_window_attributions(
+        daily, pcts, latest_pct, cal, by_date,
+        max_quarters=max_quarters, degraded=degraded)
+
     # v80：把「分位 ±2.5 个百分点」换算成**历史估值区间**，让买入区间可读。
     # 注意：这不是价格触发线（价格 = 估值 × 盈利，还要看盈利变化）；
     # 报告里必须写明「估值中枢变化时同一价格对应不同估值」。
@@ -571,20 +680,15 @@ def run(
             buy_value_range[m] = (min(vals), max(vals))
 
     # ---------------- §六 段6 归因
-    print("⑧ 归因（PE/PB/PS 三套）…")
-    attribution: dict[tuple[str, int], attr_mod.AttributionSet] = {}
+    print("⑧ 归因（PE/PB/PS 各按自身分位分区独立取样）…")
+    attribution: dict[tuple[str, str, int], attr_mod.AttributionSet] = {}
     attr_alerts: list[str] = []
-    with _guard(degraded, "归因"):
-        by_date = {p.date: p for p in daily}
-        # 用 PE 分位的分档做主分组（三套共用同一批交易日；v100 起只用已进入分区的日）
-        seq = pcts_gated.get("PE") or [None] * len(daily)
-        tbz = stats_hold.collect_trades(daily, seq, cal,
-                                        zone_index_fn=pct_mod.zone_index,
-                                        max_quarters=max_quarters)
-        # collect_trades 已把 zone 写进 Trade.zone，这里只需摊平
-        flat = [t for trades in tbz.values() for t in trades]
-        attribution = attr_mod.summarize_attribution(flat, by_date,
-                                                     max_quarters=max_quarters)
+    # R-09：每个指标分别用 pcts_gated[m] 生成交易，再汇总该指标自己的一套。
+    # 返回键 (metric, zone, quarters)；report 按指标分表，不再「一套 PE 左端配三套」。
+    attribution = _collect_zone_attributions(
+        daily, pcts_gated, cal, by_date,
+        max_quarters=max_quarters, degraded=degraded)
+    with _guard(degraded, "归因自检"):
         # ① 闭合检查：只能抓浮点/None 顶替（残差数学上恒为 0）
         for s in attribution.values():
             attr_alerts.extend(attr_mod.closure_check(
@@ -616,6 +720,9 @@ def run(
             fin_qoq[fld] = fund_mod.qoq_distribution(pts, fld)
         if not pts:
             fin_warn = "无可用财务记录（可能超出接口免费额度可回溯范围）"
+            if fin_trimmed:
+                fin_warn = (f"截至 {cutoff} 无已披露财务记录：已按 reportDate 剔除 "
+                            f"{fin_trimmed} 条晚于日频截止日的记录（前视过滤）")
 
     # ---------------- 回测（v56 并入旧技能口径）
     # 这一段**不影响**上面任何一段，失败只让本段显示「数据不足」。
@@ -690,14 +797,16 @@ def run(
         funds=funds, funds_note=funds_note,
         funds_missing=funds_missing, funds_fields=funds_fields,
         buy_window=buy_window, buy_window_hits=buy_hits,
-        window_blocks=window_blocks, matrix=matrix,
+        window_blocks=window_blocks, window_attribution=window_attribution,
+        matrix=matrix,
         attribution=attribution, attr_alerts=attr_alerts,
         zone_spans=zone_spans,
         corr_cells=corr_cells, fin_summary=fin_summary, fin_qoq=fin_qoq,
         fin_points=fin_points,
         fin_warn=fin_warn,
         version=_read_version(),
-        notes=_build_notes(daily, fin, fin_stats, degraded, synthetic),
+        notes=_build_notes(daily, fin, fin_stats, degraded, synthetic,
+                           fin_trimmed=fin_trimmed, cutoff=cutoff),
         bt_html=(bt_view.render_backtest(
             bt_results, bt_bounds,
             caveat=(bt_mod.summarize(next(iter(bt_results.values())))["caveat"]
@@ -824,7 +933,8 @@ def _read_version() -> str:
         return ""
 
 
-def _build_notes(daily, fin, fin_stats, degraded, synthetic) -> list[str]:
+def _build_notes(daily, fin, fin_stats, degraded, synthetic, *,
+                 fin_trimmed: int = 0, cutoff: dt.date | None = None) -> list[str]:
     notes: list[str] = []
     if synthetic:
         notes.append("本报告使用合成数据（非真实行情），全部数字仅用于验证计算链路，不可用于任何实际判断。")
@@ -839,6 +949,11 @@ def _build_notes(daily, fin, fin_stats, degraded, synthetic) -> list[str]:
             notes.append(
                 "财务记录规整计数：" + "、".join(f"{k}={v}" for k, v in fin_stats.items())
                 + "（`no_report_date` 表示因缺披露日被丢弃——这是防未来函数的必要丢弃）。")
+    if fin_trimmed:
+        notes.append(
+            f"财务可见性：按日频截止日 {cutoff or (daily[-1].date if daily else '—')} "
+            f"（reportDate 判据 visible_from ≤ 截止日）过滤，剔除 {fin_trimmed} 条"
+            f"晚于截止日才披露的记录；财务摘要、分位、环比与归因均不使用被剔除记录。")
     if degraded:
         notes.append("以下环节降级/失败，相关段落已显示「数据不足 + 原因」："
                      + "；".join(f"{k}（{v}）" for k, v in degraded))

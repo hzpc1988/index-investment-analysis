@@ -145,6 +145,18 @@ def main(argv=None) -> int:
     except Exception as e:  # noqa: BLE001
         print(f"⚠️ 冲突裁决未完成：{type(e).__name__}: {e}", file=sys.stderr)
         return 6
+    # R-02 第二道防线：即使有人绕过 remote_sync.local_files，也在上传子进程前
+    # 再做一次路径 + 内容级凭据扫描；命中则整次拒绝（不删除远端、不上传）。
+    try:
+        problems = remote_sync.scan_upload_secrets(changed + added)
+    except Exception as e:  # noqa: BLE001
+        print(f"✗ 凭据扫描无法完成，拒绝同步：{type(e).__name__}: {e}", file=sys.stderr)
+        return 7
+    if problems:
+        print("✗ 检查点同步前凭据扫描命中敏感文件/内容，拒绝上传：", file=sys.stderr)
+        for x in problems[:30]:
+            print("  - " + x, file=sys.stderr)
+        return 7
     cmd = [sys.executable, "remote_sync.py", "push", "-m", "checkpoint: sync",
            "--branch", "main"]
     env = dict(__import__("os").environ)

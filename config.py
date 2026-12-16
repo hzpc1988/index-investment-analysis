@@ -410,12 +410,17 @@ def _token_from_file(p: Path) -> str:
     让人以为是 token 本身坏了。
 
     所以这里按格式分两路：
-      · 以 `lixinger_tokens=` 开头的 → 按镜像解析，取第一颗；
-      · 其它 → 整文件就是一个裸 token（`~/.lixinger_token` 的老格式）。
+      · 存在 `lixinger_tokens=...` 镜像行 → 与 `token_pool.shadow_tokens()` 同规则：
+        跳过注释/空行/其它键，取第一颗逗号分隔的非空 token；
+      · 其它裸 token 文件（`~/.lixinger_token` 老格式或标准池 `~/.lixinger_tokens`）
+        → 与 `token_pool._read_lines()` 同规则：逐行跳过空行/`#` 注释，取**第一行**，
+        不能把整份文件（含注释和后续 token）当成一颗 token（v393 评审 M-01）。
     """
     try:
-        raw = p.read_text(encoding="utf-8")
-    except OSError:
+        # v393 残余 L-04/BOM：Windows 记事本等工具可能写入 UTF-8 BOM，必须用
+        # utf-8-sig 读取，否则裸 token 会带 \ufeff 前缀、JSON 直接解析失败。
+        raw = p.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
         return ""
     if p.suffix.lower() == ".json":
         try:
@@ -428,20 +433,31 @@ def _token_from_file(p: Path) -> str:
                 if isinstance(v, str) and v.strip():
                     return v.strip()
         return ""
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
+    lines = [line.strip() for line in raw.splitlines()
+             if line.strip() and not line.lstrip().startswith("#")]
+    mirror_seen = False
+    for line in lines:
+        # 镜像行允许 `lixinger_tokens = T1,T2` 这样的空白；键仍必须是这个精确名字。
+        if "=" not in line:
             continue
-        if line.startswith("lixinger_tokens="):
-            val = line.partition("=")[2]
-            for t in val.split(","):
-                t = t.strip()
-                if t:
-                    return t
-            return ""
-        # 裸 token 文件：整份内容就是 token，不按行拆（token 不含换行）
-        return raw.strip()
-    return ""
+        key, _, val = line.partition("=")
+        key = key.strip()
+        if key not in ("lixinger_tokens", "lixinger_saved_at"):
+            continue
+        mirror_seen = True
+        if key != "lixinger_tokens":
+            continue
+        for t in val.split(","):
+            t = t.strip()
+            if t:
+                return t
+    if mirror_seen:
+        # 有镜像键但没有任何 token：不能退回去把 `lixinger_tokens=` 或
+        # `lixinger_saved_at=...` 当裸 token 返回，交给下一个候选文件。
+        return ""
+    # 裸 token 文件：与 token_pool._read_lines 一致，逐行取第一条非空非注释行。
+    # 旧实现 `return raw.strip()` 会把多行池文件连同注释/换行整份返回成一颗 token。
+    return lines[0] if lines else ""
 
 
 def read_token() -> str:

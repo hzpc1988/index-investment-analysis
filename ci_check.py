@@ -10,17 +10,19 @@ Gitee Go / GitHub Actions 可以跑，但**本机中文 Windows 没有 git 也�
   ① 语法：`compileall`（全仓库）
   ② 版本一致性：VERSION / manifest.version / SKILL.md version 三者相等；
      且四份文档指纹与 manifest.docs_sha256 一致（防止「改了文档没升版」）。
-  ③ 平台回归：`pytest stats/test_platform.py`（跨平台/结论单位/路由/缓存/安全）
-  ④ 凭据扫描：`check_no_secret.py`（无 git 时回落到目录遍历）
+  ③ 生成文档版本/路径与版本锁（完整模式）
+  ④ 平台回归：`pytest stats/test_platform.py` 等（完整模式）
+  ⑤ 凭据扫描：`check_no_secret.py`（无 git 时回落到目录遍历；**quick 也跑**）
 
 用法：
-  python ci_check.py --quick     # 只做 ① ②（秒级；提交前用）
+  python ci_check.py --quick     # ① ② 生成文档检查 + 凭据扫描（秒级；提交前用）
   python ci_check.py             # 全部（CI 用）
 退出码：0 通过 / 1 失败
 """
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -36,9 +38,13 @@ except Exception:  # noqa: BLE001
 
 
 def _run(cmd: list[str], timeout: int = 600) -> tuple[int, str]:
+    # 子进程（docs_current/compileall/check_no_secret/pytest/selfcheck）也用 UTF-8，
+    # 否则中文 Windows 默认 GBK 管道会在打印 ✓/中文说明时 UnicodeEncodeError。
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     try:
         r = subprocess.run(cmd, cwd=BASE, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout)
+                           encoding="utf-8", errors="replace", timeout=timeout,
+                           env=env)
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except FileNotFoundError:
         return -1, f"命令不存在：{cmd[0]}"
@@ -47,7 +53,18 @@ def _run(cmd: list[str], timeout: int = 600) -> tuple[int, str]:
 
 
 def step_compile() -> bool:
-    rc, out = _run([sys.executable, "-m", "compileall", "-q", "."], timeout=300)
+    # 只编译源码 .py，跳过缓存/报告/测试临时目录：这些目录可能正在被测试写入，
+    # 或在 DSH 沙箱里权限不可读，不能让 `compileall .` 因遍历它们而误红。
+    skip_dirs = {".git", "__pycache__", ".pytest_tmp", ".test_tmp", ".pytest_cache",
+                 "cache", "reports", "_sync_conflicts"}
+    files: list[str] = []
+    for dp, dns, fns in os.walk(BASE, topdown=True, followlinks=False):
+        dns[:] = [d for d in dns
+                  if d not in skip_dirs and not d.startswith("reports_")]
+        for fn in fns:
+            if fn.endswith(".py"):
+                files.append(str(pathlib.Path(dp) / fn))
+    rc, out = _run([sys.executable, "-m", "compileall", "-q", *files], timeout=300)
     ok = rc == 0
     print(("  ✓" if ok else "  ✗") + " 语法检查（compileall）")
     if not ok:
@@ -107,12 +124,12 @@ def step_version_lock() -> bool:
 
 
 def step_tests() -> bool:
-    rc, out = _run([sys.executable, "-m", "pytest",
-                    "stats/test_platform.py", "stats/test_number_contract.py", "stats/test_properties.py", "stats/test_backtest.py",
-                    "stats/test_cache_gc.py", "stats/test_hygiene.py", "stats/test_distribution_median.py", "stats/test_valuation_order.py", "stats/test_contract_sentinel.py", "stats/test_report_static.py", "stats/test_sync_resolve.py", "stats/test_snapshot_target.py", "stats/test_distribution_cache.py", "stats/test_etf_data.py",
+    # v394：不再用手工白名单——新增的 test_review_*.py 曾因漏登记而不在闸门里。
+    # 自动发现整个 stats/，新增测试文件无需再改闸门；当前全量在本地/CI 均通过。
+    rc, out = _run([sys.executable, "-m", "pytest", "stats",
                     "-q", "-p", "no:cacheprovider", "-p", "no:tmpdir"], timeout=600)
     ok = rc == 0
-    print(("  ✓" if ok else "  ✗") + " 平台回归（test_platform）")
+    print(("  ✓" if ok else "  ✗") + " 全量回归（stats/）")
     if not ok:
         print(out[-1500:])
     return ok
@@ -134,9 +151,10 @@ def main(argv: list[str] | None = None) -> int:
         print(__doc__)
         return 0
     print(f"ci_check（{'quick' if quick else 'full'}）")
-    results = [step_compile(), step_version(), step_docs_current()]
+    # 凭据扫描必须始终在闸门里：quick / pre-commit 也不得跳过（M-13）。
+    results = [step_compile(), step_version(), step_docs_current(), step_secrets()]
     if not quick:
-        results += [step_version_lock(), step_tests(), step_secrets()]
+        results += [step_version_lock(), step_tests()]
     failed = not all(results)
     print("\n" + ("✗ CI 未通过" if failed else "✓ CI 通过"))
     return 1 if failed else 0

@@ -13,11 +13,17 @@ v18 初始化仓库时，`复核证据/verify_pb_gap.py` 里写死了一个理�
 ## 检查什么
 
 只看**会被提交的东西**（`git ls-files` 的清单 + 未跟踪的新文件），
-逐文件扫三类模式：
+逐文件扫这些模式：
 
 1. UUID v4 形态的串（理杏仁 token 就是这种格式），排除已知的假样例；
-2. `token = "xxxx"` / `TOKEN: 'xxxx'` 这类赋值里带 8 位以上长串的；
-3. `Authorization:` 头里带长 base64 的。
+2. `token = "xxxx"` / `TOKEN: 'xxxx'` / `GITEE_TOKEN="..."` / JSON
+   `"gitee_token": "..."` / 带前后缀或下划线的变量名，以及 `.env` 里未加引号的
+   高熵赋值；
+3. `https://user:<PAT>@gitee.com/...` 这类 URL userinfo 内嵌凭据；
+4. `Authorization:` 头里带长 base64 的，以及 COS/OSS 签名组合。
+
+显式占位符、环境变量引用、URL/路径配置、中文说明与截断示例不算凭据；
+白名单只放明确的假 UUID，不放宽真实凭据模式。
 
 **不扫** `.git/`、二进制、以及白名单里明确写了「这是假样例」的文件。
 
@@ -29,6 +35,8 @@ v18 初始化仓库时，`复核证据/verify_pb_gap.py` 里写死了一个理�
 """
 from __future__ import annotations
 
+import html as _html
+import os
 import re
 import subprocess
 import sys
@@ -81,13 +89,32 @@ SKIP_EXT = {
     ".woff", ".woff2", ".zip", ".gz", ".pdf", ".pyc",
 }
 
+#: 凭据字段名里的关键词（只让关键词大小写不敏感，保留 camelCase 边界判断）
+_CRED_WORD = r"(?i:token|api[_-]?key|apikey|secret|passw(?:or)?d|passwd|credential)"
+#: 允许前缀/下划线/连字符/camelCase 后缀，例如 GITEE_TOKEN、gitee_token、
+#: MY_GITEE_TOKEN_PROD、lixinger_tokens、clientSecret、X-Api-Key。
+#: 不允许把 tokenizer 的 `izer` 当后缀（大写边界或 _/- 才能继续）。
+_CRED_NAME = (
+    r"\b(?:[A-Za-z_][A-Za-z0-9_]*?)?" + _CRED_WORD
+    + r"(?:s|es)?(?:[_-][A-Za-z0-9_]+|[A-Z][A-Za-z0-9]*)*\b"
+)
+
 PATTERNS = [
     # UUID v4：8-4-4-4-12，第三段以 4 开头，第四段以 8/9/a/b 开头
     ("UUID 形态凭据", re.compile(
         r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\b")),
-    # token = "..." / TOKEN: '...' / api_key="..."
+    # token = "..." / TOKEN: '...' / api_key="..." / GITEE_TOKEN="..." /
+    # JSON "gitee_token": "..." / MY_GITEE_TOKEN_PROD=... 等带前后缀的变量名。
     ("token 赋值字面量", re.compile(
-        r"(?i)\b(?:token|api[_-]?key|secret|passw(?:or)?d)\b\s*[:=]\s*['\"]([^'\"]{8,})['\"]")),
+        _CRED_NAME + r"['\"]?\s*[:=]\s*['\"]([^'\"]{8,})['\"]")),
+    # .env / YAML / INI 中未加引号的写法：GITEE_TOKEN=32位PAT、gitee_token: xxx。
+    # 值至少 16 位且调用方还会要求同时含字母与数字，避免把数字阈值误当凭据。
+    ("token 赋值（未加引号）", re.compile(
+        _CRED_NAME + r"['\"]?[ \t]*[:=][ \t]*(?!['\"])([A-Za-z0-9_.\-]{16,})(?![A-Za-z0-9_.\-])")),
+    # URL userinfo：https://user:<PAT>@gitee.com/...（密码至少 8 位，避免把
+    # 文档里的 https://user:PAT@gitee.com 三字母占位示例误报）。
+    ("URL 内嵌凭据", re.compile(
+        r"(?i)https?://[^\s/:@'\"<>]+:([^\s/@'\"<>]{8,})@")),
     # Authorization: Bearer xxxx / COS 签名串
     #
     # v58 修正：字符类里**原来没有 `&`**，于是腾讯 COS 的签名
@@ -112,6 +139,86 @@ PATTERNS = [
     ("对象存储签名", re.compile(
         r"q-sign-algorithm=.{0,200}?q-ak=AKID|q-ak=AKID.{0,200}?q-sign-algorithm=")),
 ]
+
+#: 这些后缀说明变量存的是位置/名称/配置而不是凭据（如 TOKEN_ENV="LIXINGER_TOKEN"）。
+_NON_SECRET_NAME_SUFFIXES = (
+    "_env", "_url", "_uri", "_file", "_path", "_dir", "_header", "_name", "_type",
+    "_hint", "_help", "_doc", "_docs", "_description", "_desc", "_format",
+    "_template", "_label", "_placeholder", "_example", "_length", "_limit",
+    "_count", "_ttl", "_expires", "_timeout", "_prefix", "_suffix", "_pool",
+    "_dead",
+)
+
+#: 明显的占位词（整值精确匹配；不做通配，避免把带 fake/test 前缀的真 PAT 放过）。
+_PLACEHOLDER_VALUES = {
+    "token", "secret", "password", "passwd", "api_key", "apikey", "your_token",
+    "your_token_here", "your-token-here", "placeholder", "example", "changeme",
+    "change_me", "xxx", "xxxx", "redacted", "none", "null", "undefined", "required",
+    # 论证过程记录里明确标注的假令牌示例（精确值，不做 fake* 通配）。
+    "fake_bad_token_12345",
+}
+
+
+def _name_from_match(m) -> str:
+    """从「字段名 + 赋值符 + 值」的匹配文本里取字段名（小写）。"""
+    head = re.split(r"\s*[:=]", m.group(0), maxsplit=1)[0]
+    return head.strip().strip("'\"").lower()
+
+
+def _is_placeholder_secret(hit: str) -> bool:
+    """占位符判断：同时看原文与 HTML 反转义后的值（文档 HTML 里 `<token>` 会变成 `&lt;token&gt;`）。"""
+    for candidate in (hit, _html.unescape(hit)):
+        low = candidate.lower().strip()
+        if not low:
+            return True
+        if low[0] in "$%{<" or "{" in low or "}" in low:
+            return True
+        if "..." in low or "…" in low:
+            return True
+        if low in _PLACEHOLDER_VALUES:
+            return True
+    return False
+
+
+def _secret_like_value(hit: str) -> bool:
+    """值是否像凭据（排除 URL、占位符、中文说明、环境变量名等明显非凭据）。"""
+    if not hit or len(hit) < 8:
+        return False
+    if any(ord(ch) < 33 or ord(ch) > 126 for ch in hit):
+        return False
+    # 普通句子/说明文字不是凭据；但显式以 Bearer/Basic 开头的头值仍要拦。
+    if any(ch.isspace() for ch in hit) and not hit.lower().startswith(("bearer ", "basic ")):
+        return False
+    if "://" in hit:
+        return False
+    # 占位符/环境变量引用/截断示例/HTML 转义占位符不是完整凭据
+    if _is_placeholder_secret(hit):
+        return False
+    # 全大写的环境变量名引用，例如 TOKEN_ENV="LIXINGER_TOKEN"
+    if re.fullmatch(r"[A-Z][A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL)", hit):
+        return False
+    return True
+
+
+def _skip_token_literal(m, hit: str, *, unquoted: bool) -> bool:
+    name = _name_from_match(m)
+    if any(name.endswith(s) for s in _NON_SECRET_NAME_SUFFIXES):
+        return True
+    if "token" in name and (name.startswith(("max_", "min_")) or name in ("max_tokens", "min_tokens")):
+        return True
+    if not _secret_like_value(hit):
+        return True
+    if unquoted and not (any(c.isdigit() for c in hit) and any(c.isalpha() for c in hit)):
+        return True
+    return False
+
+
+def _skip_url_credential(hit: str) -> bool:
+    if any(ch.isspace() or ord(ch) < 33 or ord(ch) > 126 for ch in hit):
+        return True
+    if _is_placeholder_secret(hit):
+        return True
+    return False
 
 
 #: 只放**定位信息，不放授权信息**的文件名。
@@ -166,32 +273,35 @@ def tracked_files() -> list[Path]:
     """
     out: list[Path] = []
     git_ok = False
-    for args in (["ls-files"], ["ls-files", "--others", "--exclude-standard"]):
+    # 用 -z 拿 NUL 分隔的原始路径：默认文本输出会按 core.quotePath 把中文/特殊
+    # 字符路径写成 C 风格引号转义（"\350\256..."），导致中文 tracked 文件被丢掉。
+    # -z 下路径不转义，直接按 NUL 切分即可（包括含空格/换行的路径；rename 在
+    # index 中只登记新路径，新路径会在这里出现）。
+    for args in (["ls-files", "-z"], ["ls-files", "--others", "--exclude-standard", "-z"]):
         try:
             r = subprocess.run(["git", *args], cwd=BASE, capture_output=True,
-                               text=True, encoding="utf-8", errors="replace")
+                               text=True, encoding="utf-8", errors="surrogateescape")
         except FileNotFoundError:
             break
         if r.returncode != 0:
             continue
         git_ok = True
-        for line in r.stdout.splitlines():
-            line = line.strip()
-            if line:
-                out.append(BASE / line)
+        for raw in (r.stdout or "").split("\0"):
+            if raw:
+                out.append(BASE / raw)
     # git 可用但清单为空也不能直接放行：目录可能是被忽略的测试目录，
     # 或 BASE 被指到一个未被 git 跟踪的路径。此时回落到遍历目录。
     if not git_ok or not out:
         skip_dirs = {".git", "__pycache__", ".pytest_cache", ".pytest_tmp", ".test_tmp", "cache", "reports", "_sync_conflicts"}
-        for p in BASE.rglob("*"):
-            try:
-                rel_parts = p.relative_to(BASE).parts
-            except ValueError:
-                rel_parts = p.parts
-            if any(part in skip_dirs for part in rel_parts):
-                continue
-            if p.is_file():
-                out.append(p)
+        for dp, dns, fns in os.walk(BASE, topdown=True, followlinks=False):
+            # 先剪枝再下降：临时目录可能是沙箱里不可读的/正在被测试写入的。
+            dns[:] = [d for d in dns
+                      if d not in skip_dirs and not d.startswith("reports_")]
+            base = Path(dp)
+            for fn in fns:
+                p = base / fn
+                if p.is_file():
+                    out.append(p)
     # 去重且只留存在且非二进制的
     seen, keep = set(), []
     for p in out:
@@ -235,6 +345,13 @@ def scan_file(p: Path) -> list[tuple[int, str, str]]:
                 hit = m.group(1) if m.groups() else m.group(0)
                 if hit in ALLOWED:
                     continue
+                # 明显的非凭据：元数据字段名/URL 值/中文说明/环境变量引用/占位符。
+                if label == "token 赋值字面量" and _skip_token_literal(m, hit, unquoted=False):
+                    continue
+                if label == "token 赋值（未加引号）" and _skip_token_literal(m, hit, unquoted=True):
+                    continue
+                if label == "URL 内嵌凭据" and _skip_url_credential(hit):
+                    continue
                 # 允许占位符/环境变量引用
                 if hit.startswith(("$", "%", "{")) or hit.upper() in {"LIXINGER_TOKEN", "TOKEN"}:
                     continue
@@ -276,6 +393,12 @@ def check() -> list[str]:
 
 
 def main() -> int:
+    # 与其它入口一致：中文 Windows 的 GBK 管道/终端也能打印 ✓/✗ 与中文提示。
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:                                         # noqa: BLE001
+        pass
     problems = check()
     if not problems:
         print("✓ 未发现凭据明文")

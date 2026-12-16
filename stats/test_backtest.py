@@ -603,6 +603,30 @@ def test_register_check_compares_origin_not_path():
     assert sc._register_target("`/code`") is None, "半截路径 /code 不该被当成仓库目录"
 
 
+# ---------------------------------------------------------------- v393 评审回归
+#
+# 评审 M-09 / M-10 / L-02 的细粒度回归放在独立文件 `stats/test_review_stats.py`。
+# `ci_check.py` 当前只显式列出已有测试文件；这里把那些测试函数导入本模块并登记
+# 到 `_TEST_NAMES`，让现有 CI/`run_all()` 入口无需改动就能真正跑到它们。
+# （后续把 `stats/test_review_stats.py` 加进 ci_check 的文件清单后，重复收集也无害。）
+from stats.test_review_stats import (  # noqa: E402
+    test_bootstrap_equal_length_blocks_and_full_coverage,
+    test_bootstrap_mean_expectation_matches_full_sample,
+    test_bootstrap_n_blocks_floor_and_disclosure_gate,
+    test_bootstrap_public_interface_is_deterministic,
+    test_dyr_missing_positions_keep_trading_day_warmup,
+    test_dyr_monotone_falling_is_high_percentile_and_sells,
+    test_dyr_monotone_rising_is_low_percentile_and_buys,
+    test_dyr_round_trip_buys_cheap_and_sells_expensive,
+    test_fin_no_hole_values_match_percentile_formula,
+    test_fin_percentiles_no_lookahead_and_global_window_untouched,
+    test_fin_summarize_accepts_one_shot_iterables,
+    test_fin_summarize_empty_points_and_missing_field_notes,
+    test_fin_warmup_by_quarter_index_with_early_holes,
+    test_pe_pb_ps_percentile_direction_unchanged,
+)
+
+
 # ---------------------------------------------------------------- runner
 
 #: 显式白名单。**不要改成 `globals()` 扫描**——`test_stats.py` 的注释里
@@ -627,6 +651,20 @@ _TEST_NAMES = (
     "test_task_state_invalid_is_explained_not_misread",
     "test_duplicate_remote_name_is_a_failure_not_a_detail",
     "test_register_check_compares_origin_not_path",
+    "test_bootstrap_equal_length_blocks_and_full_coverage",
+    "test_bootstrap_mean_expectation_matches_full_sample",
+    "test_bootstrap_n_blocks_floor_and_disclosure_gate",
+    "test_bootstrap_public_interface_is_deterministic",
+    "test_dyr_missing_positions_keep_trading_day_warmup",
+    "test_dyr_monotone_falling_is_high_percentile_and_sells",
+    "test_dyr_monotone_rising_is_low_percentile_and_buys",
+    "test_dyr_round_trip_buys_cheap_and_sells_expensive",
+    "test_fin_no_hole_values_match_percentile_formula",
+    "test_fin_percentiles_no_lookahead_and_global_window_untouched",
+    "test_fin_summarize_accepts_one_shot_iterables",
+    "test_fin_summarize_empty_points_and_missing_field_notes",
+    "test_fin_warmup_by_quarter_index_with_early_holes",
+    "test_pe_pb_ps_percentile_direction_unchanged",
 )
 
 
@@ -673,4 +711,3 @@ def test_entry_and_exit_execute_at_next_day_close():
         assert rows[i - 1].action in ("买入", "卖出", "买入信号", "卖出信号"), (
             f"第 {i} 行成交前一行不是信号/执行：{rows[i - 1].action}")
         assert rows[i].d_shares != 0 and rows[i].amount > 0
-

@@ -31,11 +31,11 @@ v52–v66 的 token 机制全部假设「这台机器上**已经**有一颗 toke
 
 ## 它怎么解决
 
-一句话：**让 token 跟着仓库的另一个通道走**（项目网盘），而不是跟着人的手走。
+一句话：**把 token 池加密后走私有/网盘通道搬运；引导密钥不随密文走。**
 
     ┌─ 本机 ────────────────────────┐        ┌─ 项目网盘 ─┐
-    │ ~/.lixinger_tokens (600, 明文) │──加密──▶│ lixinger   │
-    │  ~/.lixinger_secrets (镜像)    │◀─解密──│  _secrets  │
+    │ ~/.lixinger_tokens (600, 明文) │─boot加密▶│ lixinger   │
+    │  ~/.lixinger_secrets (镜像)    │◀boot解密─│  _secrets  │
     └───────────────────────────────┘        └────────────┘
 
 ## 为什么加密，而不是直接存
@@ -45,28 +45,28 @@ v52–v66 的 token 机制全部假设「这台机器上**已经**有一颗 toke
 而不是仅限你本人。本地 600 文件需要拿到你的机器，网盘只需要拿到你的会话——
 **这是质变，不是量变。** 所以不能明文放上去。
 
-## v67 最终形态：**箱子里带着钥匙**
+## 引导密钥从哪来（v78 起 fail-closed）
 
-初版设计是「钥匙留本机、箱子上网盘」——安全最高，但**换沙箱就废了**：
-沙箱一换家目录清空，钥匙没了，箱子在网盘上也打不开，
-于是又回到「让人再粘一次 token」。这和「跨终端」这个目标直接矛盾。
+- 真正的主密钥/引导密钥必须来自私有渠道，优先级固定：
 
-所以改成：**钥匙和箱子一起上**。这不是偷懒，是目标决定的必然：
-只要「恢复」需要任何本机残留，就不叫跨终端。代价是网盘泄漏 = 全泄漏。
+  1. `IIA_BOOT_KEY` 环境变量 —— 沙箱/CI 里由平台注入，不落盘，最优
+  2. `~/.lixinger_boot` —— 本机常驻，600
+  3. 都没有 → **fail-closed：直接失败**，不回落到任何公开常量
+
+- **引导密钥不在密文里**，也不在仓库里。只拿到网盘上的
+  `lixinger_secrets.enc`，没有同一引导密钥就解不开；跨机器恢复必须另外
+  通过私密渠道提供 `IIA_BOOT_KEY` 或 `~/.lixinger_boot` 的同一份值。
+- `~/.lixinger_key`（`KEY_FILE`）只是历史兼容保留的本地派生密钥文件：
+  `load()` 会写它供旧调用方读取，但 `boot_key()`/`unpack()` **从不读取它**，
+  它不是解密来源；删掉它不会影响用 `IIA_BOOT_KEY`/`~/.lixinger_boot` 解密。
 
 泄漏面用三层挡：
 
 | 层 | 作用 | 挡得住什么 |
 |---|---|---|
-| **引导密钥**（`IIA_BOOT_KEY` 环境变量 / `~/.lixinger_boot`） | 真正的主密钥，只在这一步用 | 光有网盘文件、不知道引导密钥，解不开 |
+| **引导密钥**（`IIA_BOOT_KEY` 环境变量 / `~/.lixinger_boot`） | 真正的主密钥，只在加密/解密这一步用，不在箱子里 | 光有网盘文件、不知道引导密钥，解不开 |
 | **HMAC-SHA256 计数器流 + SIV** | 校验不过不返回半截明文 | 密文被改一个字节就整体拒绝 |
 | **token 本身的能力上限** | 最坏后果 = 日配额被吃光 + 需重置 | 这是安全专家给的结论，不是自我安慰 |
-
-引导密钥的取值顺序（第一条命中即用）：
-
-1. `IIA_BOOT_KEY` 环境变量 —— 沙箱/CI 里由平台注入，不落盘，最优
-2. `~/.lixinger_boot` —— 本机常驻，600
-3. 都没有 → **fail-closed：直接报错**，不再回落到任何公开常量
 
 如需跨机器恢复，请通过私密渠道提供 `IIA_BOOT_KEY` 或本机密钥文件；
 公开仓库不会保存可自行解密的凭据密文。
@@ -83,9 +83,9 @@ v52–v66 的 token 机制全部假设「这台机器上**已经**有一颗 toke
 
 ## 用法
 
-    python3 keystore.py --save     # 把本机 token 加密后写到 /tmp，等助手搬上网盘
-    python3 keystore.py --load     # 从网盘下载的密文恢复（幂等；已有则不覆盖）
-    python3 keystore.py --status   # 只报告状态，不联网
+    python3 keystore.py --save     # 用引导密钥加密本机 token 后写到临时落地文件，等助手搬上网盘
+    python3 keystore.py --load     # 用同一引导密钥解密网盘落地密文（幂等；已有则不覆盖）
+    python3 keystore.py --status   # 只报告状态（含引导密钥是否可用、KEY_FILE 仅兼容），不联网
 """
 from __future__ import annotations
 
@@ -178,13 +178,11 @@ def open_sealed(blob: bytes, key: bytes, magic: bytes = MAGIC) -> bytes:
 
 # ---------------------------------------------------------------- 密钥
 #
-# 两层密钥：
-#   引导密钥（boot）→ 直接用来 seal/unseal 主密钥（KEY_FILE 的内容）
-#   主密钥（key）  → 直接用来 seal/unseal token 池
-#
-# 为什么要两层而不是一层：主密钥要能被「重新生成 + 重新加密」而不用改引导密钥；
-# 而且引导密钥可以来自环境变量（不落盘），主密钥必须落盘给 token_pool 用。
-# 一层也能做，但两层之后「换引导密钥」只影响一个 32 字节的字段。
+# 两层密钥（v78 起的实际模型）：
+#   引导密钥（boot）→ 只从 IIA_BOOT_KEY / ~/.lixinger_boot 读取，直接用来
+#                     seal/unseal 密文里的主密钥段与 token 池；不在密文/仓库里。
+#   主密钥（key）  → 由引导密钥派生并随密文封存；load 时写一份到 KEY_FILE
+#                     仅作历史兼容，**不参与解密**（boot_key()/unpack() 不读它）。
 
 #: 引导密钥的文件位置（本机常驻）。
 BOOT_FILE = pathlib.Path.home() / ".lixinger_boot"
@@ -292,7 +290,7 @@ def write_shadow(tokens: list[str]) -> pathlib.Path:
 
 # ---------------------------------------------------------------- 双层信封
 def pack(tokens: list[str], raw_key: bytes) -> bytes:
-    """把 token 池和主密钥一起封进一个自包含密文。
+    """把 token 池和主密钥段一起封进密文（必须持有外部引导密钥才能解密）。
 
     布局：  MAGIC | 长度(4) | sealed(主密钥) | sealed(池)
 
@@ -304,26 +302,15 @@ def pack(tokens: list[str], raw_key: bytes) -> bytes:
     为什么还要那段「长度」：两段密文要能各自定位，否则只能靠魔数扫描找边界，
     而密文里出现假魔数的概率不为零。
 
-    ⚠️ v74：`raw_key` 这只参数**已被忽略**，主密钥固定由 `boot_key()` 派生。
+    ⚠️ v74：`raw_key` 这只参数**已被忽略**。密文只由 `boot_key()` 提供的
+    引导密钥（`IIA_BOOT_KEY` / `~/.lixinger_boot`）加密；没有该引导密钥
+    就无法解密。**引导密钥本身不进密文**——密文里封的是同一引导密钥派生/
+    解出的主密钥段与 token 池，不是可公开恢复的钥匙。
 
-    改动的原因，以及我一开始**说错的地方**（2026-10-22 实测纠正）：
-
-    老实现里 `save()` 用 `load_key(create=True)` 生成 32 字节随机数当「主密钥」，
-    再把它封进头部。我一度以为「所以陌生机器解不开」——**这个判断是错的**。
-    实测：解密用的是 `boot`（箱子本身就用 `boot` 封的），
-    `raw_key` 只是**一起被装箱归档**。陌生机器只要 `boot_key()` 能派生，
-    照样解得开。所以 v73 那次「全新克隆能恢复」的验证**是真的**，不是假的。
-
-    真正的问题是另一件事，小但确实是毛病：
-    箱子里存的主密钥 = 本地随机数，与实际解密用的 `boot` 不是同一个。
-    后果是 `load()` 恢复后会写出一个**与箱子内密钥不一致**的 `~/.lixinger_key`，
-    而 `load()` 的报告却写着「主密钥已还原」——**报告与事实不符**。
-    这次改动让两者恒等，那句话才成立。
-
-    语义上这也更干净：密文只绑定「源码派生密钥」这一个东西，
-    不再同时依赖「本机碰巧还留着某个随机文件」。
+    密文头部封存的主密钥段与 `boot_key()` 的值恒等；`load()` 只把这份值
+    写到 `KEY_FILE` 作历史兼容，后续解密仍只认引导密钥，不读 `KEY_FILE`。
     """
-    del raw_key  # 见上：不再接受外部主密钥，避免「密文与源码派生不一致」再次发生
+    del raw_key  # 见上：不再接受外部主密钥，避免「密文与引导密钥派生值不一致」再次发生
     boot, _ = boot_key()
     head = seal(boot, boot, magic=KMAGIC)
     body = seal(bundle(tokens), boot)
@@ -331,7 +318,7 @@ def pack(tokens: list[str], raw_key: bytes) -> bytes:
 
 
 def unpack(blob: bytes) -> tuple[list[str], bytes]:
-    """解开自包含密文，返回 (tokens, 主密钥)。**任何一步不对就整体 ValueError。**"""
+    """用外部引导密钥解密密文，返回 (tokens, 主密钥)。**任何一步不对就整体 ValueError。**"""
     boot, _ = boot_key()
     if not blob.startswith(MAGIC):
         raise ValueError("不是本模块产出的密文（魔数不符）")
@@ -359,7 +346,10 @@ def save(out: pathlib.Path | None = None) -> tuple[bool, str]:
     # 老写法 `load_key(create=True)` 会让密文绑死这台机器（见 pack 的说明）。
     # 这里仍把派生值传给 pack（pack 会忽略它并自行派生），保持函数签名不变，
     # 免得别处调用点跟着改。
-    raw_key, _ = boot_key()
+    try:
+        raw_key, src = boot_key()
+    except RuntimeError as e:
+        return False, f"无法加密：{e}\n  引导密钥必须来自 {BOOT_ENV} 或 {BOOT_FILE}；{KEY_FILE} 不参与解密。"
     blob = pack(toks, raw_key)
     dst = pathlib.Path(out) if out else pathlib.Path("/tmp") / REMOTE_NAME
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -373,10 +363,9 @@ def save(out: pathlib.Path | None = None) -> tuple[bool, str]:
     # 池文件被人删了（换沙箱就会发生），镜像就是唯一的活口；而且
     # `token_pool.candidates()` 从 v67 起会读它，不写等于「存了但自己用不上」。
     write_shadow(toks)
-    _, src = boot_key()
     return True, (f"已加密 {len(toks)} 颗（{fps}）→ {dst}（{len(blob)} 字节）；"
                   f"本机镜像 {token_pool.SECRETS}；"
-                  f"**密钥已装箱**（引导密钥来源：{src}）")
+                  f"引导密钥来源：{src}（引导密钥本身不在密文中；恢复时须提供同一引导密钥）")
 
 
 
@@ -398,18 +387,28 @@ def load(src: pathlib.Path | None = None, force: bool = False) -> tuple[bool, st
                        "覆盖会把一颗还活着的换掉。")
     try:
         toks, raw_key = unpack(path.read_bytes())
+    except RuntimeError as e:
+        return False, (f"无法解密：缺可用的引导密钥。\n  {e}\n"
+                       f"  引导密钥只来自 {BOOT_ENV} 环境变量或 {BOOT_FILE} 本机文件；"
+                       f"{KEY_FILE} 不是解密来源。")
     except ValueError as e:
-        _, src_desc = boot_key()
+        try:
+            _, src_desc = boot_key()
+        except RuntimeError:
+            src_desc = "无（引导密钥缺失或不可读）"
         return False, (f"解不开：{e}\n"
                        f"  当前引导密钥来源：{src_desc}\n"
                        f"  如果这颗箱子是用**别的**引导密钥存出来的，"
                        f"就要把当时那个值放进 {BOOT_ENV} 或 {BOOT_FILE} 再来一次。")
+    except OSError as e:
+        return False, f"读不到密文 {path}：{type(e).__name__}: {e}"
     if not toks:
         return False, "密文里没有任何 token"
     p = write_shadow(toks)
     _write_key(raw_key)
     return True, (f"已从网盘恢复 {len(toks)} 颗 → {p}（600）；"
-                  f"主密钥已还原到 {KEY_FILE}（600）；token_pool 直接可用")
+                  f"兼容密钥文件 {KEY_FILE} 已更新（600，仅兼容保留，不参与解密）；"
+                  f"token_pool 直接可用")
 
 
 def load_from_bundle(src: pathlib.Path | None = None, force: bool = False) -> tuple[bool, str]:
@@ -453,23 +452,39 @@ def load_from_bundle(src: pathlib.Path | None = None, force: bool = False) -> tu
 
 
 def status() -> tuple[bool, str]:
+    """报告状态；返回值的旧契约是「本机是否已有可用 token」（不是秘密箱能否解密）。
+
+    无引导密钥时仍能清楚报告本地 token 可用性，并在文案中明确告警密文不可恢复；
+    ``--load`` 才是真正需要引导密钥且缺密钥必然失败的恢复动作。
+    """
     n_local = len([t for t in token_pool.candidates() if t])
     has_key = KEY_FILE.is_file()
     has_cache = CACHE.is_file()
-    _, boot_src = boot_key()
+    boot_ok = True
+    try:
+        _, boot_src = boot_key()
+    except RuntimeError:
+        boot_ok = False
+        boot_src = f"缺失（{BOOT_ENV} 与 {BOOT_FILE} 都不可用）"
     parts = [
         f"本机可候选 token：{n_local} 颗",
-        f"主密钥 {KEY_FILE}：{'有' if has_key else '没有'}",
+        f"兼容密钥文件 {KEY_FILE}：{'有（仅兼容保留，不参与解密）' if has_key else '没有'}",
         f"引导密钥来源：{boot_src}",
         f"网盘落地文件 {CACHE}：{'有' if has_cache else '没有'}",
     ]
-    if n_local == 0 and has_cache:
-        parts.append("→ 跑 `python3 keystore.py --load` 就能恢复（密钥在箱子里，不需要额外搬）")
+    if not boot_ok:
+        parts.append("⚠️ 缺引导密钥：密文不能恢复。请设置 IIA_BOOT_KEY 或提供 ~/.lixinger_boot；"
+                     "KEY_FILE 不是解密来源。")
+        parts.append("  " + BOOT_REQUIRED_HINT)
+    elif n_local == 0 and has_cache:
+        parts.append("→ 已有引导密钥；跑 `python3 keystore.py --load` 才能恢复"
+                     "（引导密钥必须来自 IIA_BOOT_KEY 或 ~/.lixinger_boot，不在密文里）")
     elif n_local == 0:
         parts.append("→ 本机空且没有落地文件：让助手会话按 .tdrive.json 的 "
                      "bundle_file_id 下载一次，再 --load")
     elif not has_cache:
-        parts.append("→ 跑 `python3 keystore.py --save` 存一份到网盘，换机器才不用再粘")
+        parts.append("→ 跑 `python3 keystore.py --save` 存一份到网盘；换机器恢复时"
+                     "还须通过私有渠道提供同一引导密钥（IIA_BOOT_KEY 或 ~/.lixinger_boot）")
     return n_local > 0, "\n".join(parts)
 
 
@@ -480,20 +495,24 @@ def main() -> int:
     g.add_argument("--load", action="store_true", help="从网盘落地文件恢复")
     g.add_argument("--load-bundle", action="store_true",
                    help="从网盘下载的 lixinger_bundle.json 一步恢复（推荐新终端用这个）")
-    g.add_argument("--status", action="store_true", help="只报告状态")
+    g.add_argument("--status", action="store_true",
+                   help="只报告状态（退出码 0=本机已有可用 token，1=没有可用 token；缺引导密钥不影响该判据，但会明确告警密文不可恢复）")
     ap.add_argument("--file", help="指定文件路径（--load 用裸密文；--load-bundle 用 json）")
     ap.add_argument("--force", action="store_true", help="--load 时覆盖已有的")
     args = ap.parse_args()
 
-    if args.save:
-        ok, msg = save(pathlib.Path(args.file) if args.file else None)
-    elif args.load:
-        ok, msg = load(pathlib.Path(args.file) if args.file else None, force=args.force)
-    elif args.load_bundle:
-        ok, msg = load_from_bundle(pathlib.Path(args.file) if args.file else None,
-                                   force=args.force)
-    else:
-        ok, msg = status()
+    try:
+        if args.save:
+            ok, msg = save(pathlib.Path(args.file) if args.file else None)
+        elif args.load:
+            ok, msg = load(pathlib.Path(args.file) if args.file else None, force=args.force)
+        elif args.load_bundle:
+            ok, msg = load_from_bundle(pathlib.Path(args.file) if args.file else None,
+                                       force=args.force)
+        else:
+            ok, msg = status()
+    except Exception as e:                                   # noqa: BLE001
+        ok, msg = False, f"{type(e).__name__}: {e}"
     print(("✓ " if ok else "✗ ") + msg)
     return 0 if ok else 1
 

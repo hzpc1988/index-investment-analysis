@@ -53,7 +53,9 @@ import argparse
 import datetime as dt
 import gzip
 import json
+import os
 import shutil
+import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -125,20 +127,127 @@ def _stat_size_mtime(p: Path) -> tuple[int, float] | None:
     return st.st_size, st.st_mtime
 
 
-def _iter_files(root: Path) -> Iterable[Path]:
-    """遍历缓存文件；跳过 ``cache/.gc/``（本工具自己的审计清单）。"""
+def _is_link(path: Path) -> bool:
+    """是否为符号链接或 Windows junction/其他重解析点。
+
+    Windows 上 ``Path.is_symlink()`` 对 junction 返回 False（Python 3.12
+    实测），所以必须同时检查 ``os.path.isjunction`` 与 lstat 的重解析点属性。
+    这些路径一律不跟随、不进入候选、不删除。
+    """
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        pass
+    try:
+        isjunction = getattr(os.path, "isjunction", None)
+        if isjunction is not None and isjunction(path):
+            return True
+    except OSError:
+        pass
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(attrs & reparse)
+
+
+def _note_link(warnings: list[str] | None, root: Path, path: Path) -> None:
+    if warnings is None:
+        return
+    try:
+        rel = str(path.relative_to(root))
+    except ValueError:
+        rel = str(path)
+    warnings.append(f"跳过链接/重解析点 {rel}（不跟随、不回收）")
+
+
+def _unsafe_reason(root: Path, p: Path, *, kind: str = "file") -> str | None:
+    """检查路径是否可安全操作：普通路径、父段无链接、解析后仍在 cache 根内。
+
+    返回 None 表示安全；否则返回人话原因（调用方记 warning 并跳过，不计入已回收）。
+    """
+    try:
+        rel = p.relative_to(root)
+    except ValueError:
+        try:
+            rel = p.resolve().relative_to(root.resolve())
+        except (OSError, ValueError):
+            return "不在 cache 根内（越界）"
+    if not rel.parts or ".." in rel.parts:
+        return "路径为空或含 ..（越界）"
+    cur = root
+    for part in rel.parts[:-1]:
+        cur = cur / part
+        if _is_link(cur):
+            return f"父路径含链接/重解析点（{part}）"
+    if _is_link(p):
+        return "是链接/重解析点"
+    try:
+        resolved_root = root.resolve()
+        resolved = p.resolve(strict=False)
+    except OSError:
+        return "无法解析路径"
+    if not _is_relative_to(resolved, resolved_root):
+        return "解析后位于 cache 根之外（越界）"
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return "不存在"
+    except OSError as e:
+        return f"无法读取元数据（{type(e).__name__}）"
+    if kind == "file" and not stat.S_ISREG(st.st_mode):
+        return "不是普通文件"
+    if kind == "dir" and not stat.S_ISDIR(st.st_mode):
+        return "不是普通目录"
+    return None
+
+
+def _iter_files(root: Path, warnings: list[str] | None = None) -> Iterable[Path]:
+    """遍历缓存文件；跳过 ``cache/.gc/``（本工具自己的审计清单）。
+
+    使用 topdown ``os.walk`` 并在下降前剪掉 symlink/junction 目录——不能直接
+    用 ``rglob``：它会在 Windows 上穿过 junction 进入缓存之外的真实目录。
+    """
     if not root.is_dir():
         return
-    for p in root.rglob("*"):
-        try:
-            if not p.is_file():
+    if _is_link(root):
+        _note_link(warnings, root, root)
+        return
+    for dp, dns, fns in os.walk(root, topdown=True, followlinks=False):
+        base = Path(dp)
+        keep_dirs: list[str] = []
+        for name in dns:
+            child = base / name
+            if _is_link(child):
+                _note_link(warnings, root, child)
                 continue
-            rel = p.relative_to(root)
-        except (OSError, ValueError):
-            continue
-        if rel.parts and rel.parts[0] == GC_DIR:
-            continue
-        yield p
+            if base == root and name == GC_DIR:
+                continue
+            keep_dirs.append(name)
+        dns[:] = keep_dirs
+        for name in fns:
+            p = base / name
+            try:
+                rel = p.relative_to(root)
+            except ValueError:
+                continue
+            if rel.parts and rel.parts[0] == GC_DIR:
+                continue
+            if _is_link(p):
+                _note_link(warnings, root, p)
+                continue
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            yield p
 
 
 def layer_of(rel: Path) -> str:
@@ -172,11 +281,11 @@ class CacheSnapshot:
         return self.by_layer_files.get(layer, 0)
 
 
-def scan(root: Path | None = None) -> CacheSnapshot:
+def scan(root: Path | None = None, warnings: list[str] | None = None) -> CacheSnapshot:
     """只读扫描缓存，返回分层快照。"""
     root = Path(root) if root is not None else default_cache_dir()
     snap = CacheSnapshot(root=root)
-    for p in _iter_files(root):
+    for p in _iter_files(root, warnings):
         got = _stat_size_mtime(p)
         if got is None:
             continue
@@ -258,7 +367,8 @@ def _mirror_main_path(root: Path, mirror: Path) -> Path | None:
 
 
 def scan_mirrors(root: Path, *, grace_seconds: float = DEFAULT_MIRROR_GRACE_SECONDS,
-                 verify_content: bool = False) -> MirrorScan:
+                 verify_content: bool = False,
+                 warnings: list[str] | None = None) -> MirrorScan:
     """判定镜像能否安全回收。
 
     可回收 = 主缓存存在 且 ``主缓存 mtime + grace >= 镜像 mtime``。
@@ -271,6 +381,9 @@ def scan_mirrors(root: Path, *, grace_seconds: float = DEFAULT_MIRROR_GRACE_SECO
     out = MirrorScan()
     if not root.is_dir():
         return out
+    if _is_link(root):
+        _note_link(warnings, root, root)
+        return out
 
     data_files: list[Path] = []
     meta_files: dict[Path, Path] = {}       # data_path -> meta_path
@@ -278,20 +391,38 @@ def scan_mirrors(root: Path, *, grace_seconds: float = DEFAULT_MIRROR_GRACE_SECO
         aroot = root / area
         if not aroot.is_dir():
             continue
-        for p in aroot.rglob("*"):
-            try:
-                if not p.is_file():
+        if _is_link(aroot):
+            _note_link(warnings, root, aroot)
+            continue
+        for dp, dns, fns in os.walk(aroot, topdown=True, followlinks=False):
+            base = Path(dp)
+            keep_dirs: list[str] = []
+            for name in dns:
+                child = base / name
+                if _is_link(child):
+                    _note_link(warnings, root, child)
                     continue
-            except OSError:
-                continue
-            if p.name.endswith(".json.meta.json"):
-                data_path = p.with_name(p.name[:-len(".meta.json")])
-                meta_files[data_path] = p
-                continue
-            if p.suffix != ".json":
-                out.unexpected.append(p)
-                continue
-            data_files.append(p)
+                keep_dirs.append(name)
+            dns[:] = keep_dirs
+            for name in fns:
+                p = base / name
+                if _is_link(p):
+                    _note_link(warnings, root, p)
+                    continue
+                try:
+                    st = os.lstat(p)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                if p.name.endswith(".json.meta.json"):
+                    data_path = p.with_name(p.name[:-len(".meta.json")])
+                    meta_files[data_path] = p
+                    continue
+                if p.suffix != ".json":
+                    out.unexpected.append(p)
+                    continue
+                data_files.append(p)
 
     for mirror in sorted(data_files):
         got = _stat_size_mtime(mirror)
@@ -300,9 +431,13 @@ def scan_mirrors(root: Path, *, grace_seconds: float = DEFAULT_MIRROR_GRACE_SECO
             continue
         size, mirror_mtime = got
         main = _mirror_main_path(root, mirror)
-        if main is None or not main.is_file():
+        main_safe = main is not None and _unsafe_reason(root, main) is None
+        if main is not None and _is_link(main):
+            _note_link(warnings, root, main)
+        if not main_safe:
             out.no_main.append(Reclaim(
-                mirror, size, LAYER_MIRROR, "没有主缓存副本（唯一数据，保留）"))
+                mirror, size, LAYER_MIRROR,
+                "没有可用的主缓存副本（唯一数据或主缓存不安全，保留）"))
             continue
         main_st = _stat_size_mtime(main)
         if main_st is None:
@@ -336,19 +471,22 @@ def scan_mirrors(root: Path, *, grace_seconds: float = DEFAULT_MIRROR_GRACE_SECO
         if data_path in candidate_paths:
             out.meta.append(Reclaim(
                 meta_path, got[0], LAYER_MIRROR, "随镜像回收的元数据 sidecar"))
-        elif not data_path.is_file():
+        elif _is_link(data_path):
+            _note_link(warnings, root, data_path)
+        elif _unsafe_reason(root, data_path) == "不存在":
             out.meta.append(Reclaim(
                 meta_path, got[0], LAYER_MIRROR, "镜像已不存在，元数据残留"))
     return out
 
 
 def scan_tmp(root: Path, *, age_hours: float = DEFAULT_TMP_AGE_HOURS,
-             now: float | None = None) -> list[Reclaim]:
+             now: float | None = None,
+             warnings: list[str] | None = None) -> list[Reclaim]:
     """回收中断的 ``*.tmp``：只清「足够旧」的，避免误删正在写的文件。"""
     now = time.time() if now is None else now
     limit = max(0.0, age_hours) * 3600.0
     out: list[Reclaim] = []
-    for p in _iter_files(root):
+    for p in _iter_files(root, warnings):
         if p.suffix != ".tmp":
             continue
         got = _stat_size_mtime(p)
@@ -361,33 +499,55 @@ def scan_tmp(root: Path, *, age_hours: float = DEFAULT_TMP_AGE_HOURS,
     return out
 
 
-def _derived_candidates(root: Path) -> list[tuple[float, int, Path]]:
+def _derived_candidates(root: Path,
+                        warnings: list[str] | None = None) -> list[tuple[float, int, Path]]:
     droot = root / DERIVED_DIR
     if not droot.is_dir():
         return []
+    if _is_link(droot):
+        _note_link(warnings, root, droot)
+        return []
+    if _unsafe_reason(root, droot, kind="dir") is not None:
+        return []
     out: list[tuple[float, int, Path]] = []
-    for p in droot.rglob("*"):
-        try:
-            if not p.is_file() or p.suffix == ".tmp":
+    for dp, dns, fns in os.walk(droot, topdown=True, followlinks=False):
+        base = Path(dp)
+        keep_dirs: list[str] = []
+        for name in dns:
+            child = base / name
+            if _is_link(child):
+                _note_link(warnings, root, child)
                 continue
-        except OSError:
-            continue
-        got = _stat_size_mtime(p)
-        if got is not None:
-            out.append((got[1], got[0], p))
+            keep_dirs.append(name)
+        dns[:] = keep_dirs
+        for name in fns:
+            p = base / name
+            if p.suffix == ".tmp":
+                continue
+            if _is_link(p):
+                _note_link(warnings, root, p)
+                continue
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            out.append((st.st_mtime, st.st_size, p))
     out.sort(key=lambda t: (t[0], str(t[2])))
     return out
 
 
 def plan_derived(root: Path, *, base_total: int, target_bytes: int, ttl_days: float,
-                 keep_derived: bool, now: float | None = None
+                 keep_derived: bool, now: float | None = None,
+                 warnings: list[str] | None = None
                  ) -> tuple[list[Reclaim], int, int]:
     """为派生缓存生成回收计划：先按 TTL，再按 LRU 清到目标容量。
 
     返回 ``(回收项, 派生缓存总字节, 派生缓存文件数)``。
     """
     now = time.time() if now is None else now
-    files = _derived_candidates(root)
+    files = _derived_candidates(root, warnings)
     total = sum(size for _m, size, _p in files)
     if keep_derived or not files:
         return [], total, len(files)
@@ -436,6 +596,7 @@ class Plan:
     verify_content: bool
     projected_after: int
     created_at: float = field(default_factory=time.time)
+    link_warnings: list[str] = field(default_factory=list)
 
     @property
     def target_bytes(self) -> int:
@@ -467,16 +628,19 @@ def build_plan(root: Path | None = None, *,
     """只读扫描 + 生成清扫计划（不修改任何文件）。"""
     root = Path(root) if root is not None else default_cache_dir()
     now = time.time() if now is None else now
-    snap = scan(root)
-    tmp = scan_tmp(root, age_hours=tmp_age_hours, now=now)
+    link_warnings: list[str] = []
+    snap = scan(root, warnings=link_warnings)
+    tmp = scan_tmp(root, age_hours=tmp_age_hours, now=now, warnings=link_warnings)
     mirrors = scan_mirrors(root, grace_seconds=mirror_grace_seconds,
-                           verify_content=verify_content)
+                           verify_content=verify_content, warnings=link_warnings)
     prefix_reclaim = sum(r.size for r in tmp + mirrors.candidates + mirrors.meta)
     base_total = snap.total - prefix_reclaim
     target_bytes = max(0, int(target_mb * 1024 * 1024))
     derived_selected, derived_total, derived_files = plan_derived(
         root, base_total=base_total, target_bytes=target_bytes,
-        ttl_days=derived_ttl_days, keep_derived=keep_derived, now=now)
+        ttl_days=derived_ttl_days, keep_derived=keep_derived, now=now,
+        warnings=link_warnings)
+    link_warnings = list(dict.fromkeys(link_warnings))
     projected = base_total - sum(r.size for r in derived_selected)
     return Plan(
         root=root, snapshot=snap, tmp=tmp, mirrors=mirrors,
@@ -486,7 +650,7 @@ def build_plan(root: Path | None = None, *,
         mirror_grace_seconds=mirror_grace_seconds,
         derived_ttl_days=derived_ttl_days, keep_derived=keep_derived,
         verify_content=verify_content,
-        projected_after=projected, created_at=now)
+        projected_after=projected, created_at=now, link_warnings=link_warnings)
 
 
 # ---------------------------------------------------------------- 输出
@@ -543,6 +707,8 @@ def render_plan(plan: Plan) -> list[str]:
     else:
         lines.append(f"  [derived] 无需回收（共 {_mb(plan.derived_total_bytes)}）")
 
+    for w in plan.link_warnings:
+        lines.append(f"  [!] {w}")
     if not plan.reclaim_items:
         lines.append("  （没有可回收项）")
     lines.append(f"预计清扫后：{_mb(plan.projected_after)}"
@@ -597,6 +763,14 @@ def _execute(items: Sequence[Reclaim], root: Path, archive_dir: Path | None,
              warnings: list[str]) -> list[AppliedItem]:
     done: list[AppliedItem] = []
     for item in items:
+        # 计划期与执行期之间可能被替换成链接；每一层删除前都重新验证父路径、
+        # 解析后位置与普通文件类型，绝不沿 junction/symlink 删到缓存外。
+        reason = _unsafe_reason(root, item.path)
+        if reason == "不存在":
+            continue
+        if reason is not None:
+            warnings.append(f"跳过回收（{reason}）：{item.path}")
+            continue
         try:
             if archive_dir is not None:
                 rel = item.path.relative_to(root)
@@ -606,9 +780,15 @@ def _execute(items: Sequence[Reclaim], root: Path, archive_dir: Path | None,
                 done.append(AppliedItem(item.path, item.size, item.layer,
                                         item.reason, "archived", dest))
             else:
-                item.path.unlink(missing_ok=True)
+                st = os.lstat(item.path)
+                if not stat.S_ISREG(st.st_mode):
+                    warnings.append(f"跳过回收（不是普通文件）：{item.path}")
+                    continue
+                os.unlink(item.path)
                 done.append(AppliedItem(item.path, item.size, item.layer,
                                         item.reason, "deleted"))
+        except FileNotFoundError:
+            continue
         except OSError as e:                       # noqa: BLE001 - 单个失败不拖垮整次清扫
             warnings.append(f"回收失败 {item.path}：{type(e).__name__} {e}")
     return done
@@ -621,15 +801,30 @@ def _prune_empty_dirs(root: Path) -> None:
     for base in bases:
         if not base.is_dir():
             continue
-        dirs = sorted((p for p in base.rglob("*") if p.is_dir()),
-                      key=lambda p: len(p.parts), reverse=True)
+        if _is_link(base) or _unsafe_reason(root, base, kind="dir") is not None:
+            continue
+        dirs: list[Path] = []
+        for dp, dns, _fns in os.walk(base, topdown=True, followlinks=False):
+            cur = Path(dp)
+            keep_dirs: list[str] = []
+            for name in dns:
+                child = cur / name
+                if _is_link(child):
+                    continue
+                keep_dirs.append(name)
+                dirs.append(child)
+            dns[:] = keep_dirs
+        dirs.sort(key=lambda p: len(p.parts), reverse=True)
         for d in dirs:
+            if _is_link(d) or _unsafe_reason(root, d, kind="dir") is not None:
+                continue
             try:
-                d.rmdir()
+                os.rmdir(d)
             except OSError:
                 pass
         try:
-            base.rmdir()          # area / derived 整体空了就收掉
+            if not _is_link(base) and _unsafe_reason(root, base, kind="dir") is None:
+                os.rmdir(base)          # area / derived 整体空了就收掉
         except OSError:
             pass
 
@@ -656,7 +851,7 @@ def _write_manifest(root: Path, payload: dict) -> Path:
 def apply_plan(plan: Plan, *, archive_dir: Path | None = None) -> ApplyReport:
     """执行计划。删除/归档失败只记 warning，不中断其余回收。"""
     root = plan.root
-    warnings: list[str] = []
+    warnings: list[str] = list(plan.link_warnings)
 
     # 1) tmp + 镜像 + 镜像元数据
     items = _execute(plan.tmp + plan.mirrors.candidates + plan.mirrors.meta,
@@ -666,14 +861,19 @@ def apply_plan(plan: Plan, *, archive_dir: Path | None = None) -> ApplyReport:
     #    所以派生阶段必须基于刚扫到的真实大小，而不是预测值）
     mid = scan(root)
     target_bytes = plan.target_bytes
+    late_warnings: list[str] = []
     derived_selected, _total, _files = plan_derived(
         root, base_total=mid.total, target_bytes=target_bytes,
         ttl_days=plan.derived_ttl_days, keep_derived=plan.keep_derived,
-        now=time.time())
+        now=time.time(), warnings=late_warnings)
+    for w in late_warnings:
+        if w not in warnings:
+            warnings.append(w)
     items += _execute(derived_selected, root, archive_dir, warnings)
 
     _prune_empty_dirs(root)
     after = scan(root)
+    warnings = list(dict.fromkeys(warnings))
 
     record = {
         "created_at": dt.datetime.now().isoformat(timespec="seconds"),
