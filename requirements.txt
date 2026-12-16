@@ -1,0 +1,7 @@
+# 运行时依赖极少：核心只用标准库。以下为可选/开发用途。
+# 文档 HTML 生成（release.py 第②步 / build_html.py）
+markdown>=3.4
+# Parquet 缓存后端（不装则自动回落 JSON；v78 起仓库不再提交 parquet 缓存）
+pyarrow>=14; python_version >= '3.9'
+# 回归测试
+pytest>=8

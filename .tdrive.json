@@ -1,0 +1,60 @@
+{
+  "_说明": "网盘发布目标目录。只记**定位**，不记**授权**——真正的上传凭证是 file_upload 返回的临时签名（一次性、约 2 小时过期），任何人拿到这里的值也传不了文件。",
+  "dir_id": "QSJBnVwQCagz",
+  "parent_dir_id": "QndSqQzqvoly",
+  "_这是什么": "项目网盘「指数投资分析技能-架构方案」目录（位于项目根 QndSqQzqvoly 之下）。v59 由 dir_list 实测确认存在，当时有 98 个历史版本文件、最新为 v55。",
+  "verified_by": "dir_list(dir_id=QndSqQzqvoly) → entries 中找到 name='指数投资分析技能-架构方案' file_id=QSJBnVwQCagz",
+  "verified_at": "2026-10-20",
+  "_历史教训（不要删）": "v58 曾从历史 file_upload 返回的 COS path 反解 dir_id，得到 AAAAAAAquGxmrjhogQbJabcWy13adf4f09f5dae5a00065e2ff76142，传 dir_list 返回 11510 not exist fileID。原因：COS 的 path 里那段是**对象存储键**，不是网盘目录 ID。两者都是 AAAAAAA 开头的长串，像，但不是一回事。正确来源只有一个——从上层目录 dir_list 结果里的 file_id 取。",
+  "_为什么不干脆删掉这个文件": "留着它，是为了让下一个接手的人看到「这里曾经有人猜过、猜错了、猜错的方式是什么」。删掉之后，下一个人会重新猜一遍 AAAAAAA，然后重新撞一次 11510。",
+  "bundle_file_id": "QkKDSwizCABb",
+  "bundle_file_name": "lixinger_bundle.json",
+  "_bundle是什么": "理杏仁 token 秘密箱（v67）。**自包含**：密文里既有 token 池、也有主密钥段，所以换终端时不需要额外搬钥匙。恢复流程只有两步：① tdrive.file_download(file_id=QkKDSwizCABb) 把 json 存到本地；② 取 json 里的 box_b64，base64 解码后写到 /tmp/_tdrive_lixinger.enc，跑 python3 keystore.py --load。",
+  "_bundle尺寸变化史": "v67 第一版 396 字节（v:1，box_b64 + 独立 key_b64）；v67 修正版 530 字节（v:2，只有 box_b64，密钥段已并入密文）——**请以 file_id 对应的大小为准，不要按记录里的旧数字判断**。",
+  "_bundle修订_at": "2026-10-21",
+  "docs_v68_file_id": {
+    "_说明": "四份交付文档在网盘的对象 ID（overwrite 语义：同名对象 ID 不变，内容被替换）。落库核对用 download+sha256，不用 dir_list 的 size（E81 会滞后）。",
+    "架构论证方案.md": "QHVthfwftKPI",
+    "架构论证方案.html": "QEQwjLaWEDvZ",
+    "论证过程记录.md": "QbxGvtElTPPO",
+    "论证过程记录.html": "QRYwHZezzJuA"
+  },
+  "docs_verified": {
+    "version": "71",
+    "at": "2026-10-21",
+    "method": "file_download → curl → cmp/sha256 与本地逐字节比对",
+    "result": "4/4 相同",
+    "sizes": {
+      "架构论证方案.md": 138570,
+      "架构论证方案.html": 185158,
+      "论证过程记录.md": 170273,
+      "论证过程记录.html": 227867
+    },
+    "sha256": {
+      "架构论证方案.md": "6473dea6d4eee2bec3a6366f3c1575498c64ac8ac8f834f518765b1dcbdd9591",
+      "架构论证方案.html": "1d7f95e07e113c6c9fccc87a6cbc270d202e286f37e5fd090ceb054c89b7dc34",
+      "论证过程记录.md": "cc75e386daa8ec4d7a22c4071733ebd5728ffd90277d050423dabb2c88599136",
+      "论证过程记录.html": "b20d92431e034ae4ac6358bd46418c1d0657fee57387fd74767fb3e5789a2c0b"
+    },
+    "listing": {
+      "total_num": 105,
+      "pages": 6,
+      "next_cursor": "",
+      "_说明": "满足 E80 三字段判据"
+    }
+  },
+  "docs_v70_file_id": {
+    "_说明": "v70 四份交付文档的网盘对象 ID（新对象，未复用 v69）。核对用 download+sha256，不用 dir_list 的 size（E81 滞后）与 dir_list 页数（E80 total_num=97 分页拿不全）。",
+    "架构论证方案.md": "QeiPHAWSFlzU",
+    "架构论证方案.html": "QbMIZDBqfVDk",
+    "论证过程记录.md": "QdNluSvfNQbc",
+    "论证过程记录.html": "QEQwviyosZtA"
+  },
+  "docs_v71_file_id": {
+    "_说明": "v71 四份交付文档的网盘对象 ID。**注意**：v71 首次上传（10:52–10:54）之后我又修了 E91（核对报告把 4 份印成 8 份），架构论证方案 md/html 因此重传，file_id 不变（同名对象覆盖）但对象存储键换了；论证过程记录 md/html 未再变动。核对一律走 download+sha256，不用 dir_list 的 size（E81 会滞后：本次两格至今仍显示旧值 137138 / 183497）。",
+    "架构论证方案.md": "QnBcUIkXoBCp",
+    "架构论证方案.html": "QCnckBPFsNey",
+    "论证过程记录.md": "QGZSnsQjCxER",
+    "论证过程记录.html": "QAnINNshlljE"
+  }
+}

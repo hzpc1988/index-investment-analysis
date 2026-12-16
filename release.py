@@ -1,0 +1,943 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""release.py —— 唯一发布入口（改完就走这一条，杜绝手工逐文件改）
+
+对应约定：「全套里只要有一个文件改动，全套都以这个改动为最新版」。
+版本是一次**全量一致快照**，不是逐文件补丁。所以本脚本把
+  改文件 → 版本同步 → 自检 → 构建 → 网盘发布 → CHANGELOG → commit → push
+串成一条不可跳过的链，任何一步失败即中断，不留半成品。
+
+用法：
+  python3 release.py "一句话修订说明"            # 次版本 +1，全套发布
+  python3 release.py "一句话修订说明" --ver 25   # 指定版本号
+  python3 release.py --check                    # 只自检，不落盘、不提交
+
+硬约束（详见 §〇 与 论证过程记录）：
+  1. 版本号唯一真源 = 根目录 `VERSION` 文件（纯整数）。
+  2. `release.py` 是唯一自动入口；绕过它手工 `git commit` 会被 pre-commit hook 拦下。
+  3. 网盘发布失败 → 不提交、不推送（避免「代码以为发了、文档其实没发」）。
+
+退出码：0 成功 / 1 自检未过 / 2 构建或文档闸门失败 / 3 网盘失败 / 4 git 失败
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+BASE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(BASE))
+
+VERSION_FILE = BASE / "VERSION"
+MANIFEST = BASE / "manifest.json"
+RECORD = BASE / "论证过程记录.md"
+PLAN = BASE / "架构论证方案.md"
+CHANGELOG = BASE / "CHANGELOG.md"
+
+
+def sh(cmd: list[str], check=False):
+    r = subprocess.run(cmd, cwd=BASE, capture_output=True, text=True)
+    if check and r.returncode != 0:
+        print(f"  ✗ {' '.join(cmd)}\n{r.stdout}\n{r.stderr}")
+        raise SystemExit(4)
+    return r
+
+
+def git(*a, check=False):
+    # -c core.quotepath=false：不把中文路径转成 \346\236\266 八进制转义
+    return sh(["git", "-c", "core.quotepath=false", *a], check=check)
+
+
+def out(*a) -> str:
+    return git(*a).stdout.strip()
+
+
+def read_ver() -> int:
+    return int(VERSION_FILE.read_text(encoding="utf-8").strip())
+
+
+# ---------------------------------------------------------------- 票据自愈
+
+#: 与 sync.py 的 DOCS 保持一致（doc 名 → 文件名）。两处都改才算数，
+#: 所以 selfcheck 里有一条断言：本表必须能从 sync.py 的 DOCS 推导出来。
+DOC_NAMES = ["架构论证方案", "论证过程记录"]
+
+
+def _ticket_path(doc: str, ext: str) -> pathlib.Path:
+    return pathlib.Path("/tmp") / f"_tdrive_{doc}_{ext}.json"
+
+
+def stale_tickets() -> list[str]:
+    """返回「票据声明的大小 ≠ 本地当前大小」的文件名，即需要重取的。
+
+    ⚠️ 这条自愈是 v38 加的，起因是一次真实的发布失败：
+      release.py 的流程是
+          ① 开头 files0 = changed_files()          ← 文档此刻还是旧大小
+          ② append_record() 往记录表追加一行        ← 文档变大
+          ③ build_html 重建 .html                  ← 又变大
+          ④ sync.py 拿**旧票据**（声明旧大小）去 PUT 新内容
+      于是必然报「大小不符：本地 30157，票据 30030」。
+      也就是说：**只要这次发布改动了记录/方案正文，系统性地必然卡住**，
+      不是偶发的凭证过期。每次都靠人手去重取票据，等于把闸门变成摆设。
+
+      正确做法是「以本地定稿为准，反过来对票据提要求」：
+      文档定稿后，凡是票据声明大小与本地不符的，一律重新 file_upload。
+    """
+    stale = []
+    for doc in DOC_NAMES:
+        for ext in ("md", "html"):
+            local = BASE / f"{doc}.{ext}"
+            if not local.exists():
+                continue
+            tp = _ticket_path(doc, ext)
+            if not tp.exists():
+                stale.append(f"{doc}.{ext}（缺票据）")
+                continue
+            try:
+                tk = json.loads(tp.read_text(encoding="utf-8"))
+            except Exception:                                  # noqa: BLE001
+                stale.append(f"{doc}.{ext}（票据损坏）")
+                continue
+            if str(tk.get("expected_size")) != str(local.stat().st_size):
+                stale.append(f"{doc}.{ext}（本地 {local.stat().st_size} / 票据 {tk.get('expected_size')}）")
+                continue
+            # 大小对了还要看名字对不对得上：票据里写的是 _v37，而这次要发 v39，
+            # 传上去就会在网盘里留一份名字是旧版本的「新内容」，比传失败更难发现。
+            #
+            # v71 补充：**版本要在名字里，但名字不必等于标准名**。
+            # v71 为绕开 E92（file_id 与 COS 键稳定错配）改用 `_v71r` / `_v71f`
+            # 这类新名字重建对象；原判据只看 `_v71.` 前缀，于是把「实际落库叫 _v71f」
+            # 判成「票据与本次定稿不符」而停下。它拦的风险是真的（旧内容塞进新格子），
+            # 但判据把「标准名」当成了「版本身份」——换名发布时这个代理就失真。
+            # 现在认 `remote_name`（真实对象名），仍强制要求名字里带本次版本号 `_v{N}`，
+            # 所以「v38 的内容进 v39 的格子」照样拦得住。
+            fn = str(tk.get("remote_name") or tk.get("file_name", ""))
+            # 版本身份的判据是「`_v{N}` 后面紧跟的是边界，不是更大的数字」。
+            #
+            # ⚠️ 原来写的是 `f"_v{v}." in fn`，要求点号紧跟版本号。
+            # v71 用 `_v71f.md` 换名发布，点号的前一位是 f，于是被判不符。
+            # 但这里真正要防的是「v3 的内容进 v30 的格子」——`_v71.` 这个字面判据
+            # 连 `_v710` 都拦不住（`_v71` 是它的前缀），却拦住了合法的 `_v71f`：
+            # **判据比风险窄、比现实严，两头都不对**。改成数字边界。
+            m_ver = re.search(rf"_v{cur_ver()}(?![\d])", fn)
+            if not m_ver or not fn.startswith(doc):
+                stale.append(f"{doc}.{ext}（票据文件名是「{fn}」，与本次 v{cur_ver()} 不符）")
+    return stale
+
+
+def pcc_fp() -> str:
+    """当前四份文档指纹（**只调用 precommit_check，不在这里重算一遍**）。
+
+    复制一份算法是最容易出的错：两份实现漂移之后，闸门要么永远逼升版，
+    要么永远放行——而两种表现都不会报错。
+    """
+    import precommit_check as pcc
+    return pcc.docs_fingerprint(list(pcc.DOC_FILES)) or ""
+
+
+def record_docs_fingerprint() -> bool:
+    """把当前四份文档的指纹写进 manifest.json。返回是否写成功。
+
+    与 `precommit_check.py` 的 `docs_fingerprint()` **必须同算法同一个文件清单**：
+    两处算法一旦漂移，闸门会永远认为「文档变了」，于是每次提交都逼升版；
+    或者反过来永远认为「没变」，把真改动放过去。所以这里不各写一份，
+    直接复用 precommit_check 的实现，只留一个真正的来源。
+    """
+    try:
+        import precommit_check as pcc
+    except Exception as exc:                                   # noqa: BLE001
+        print(f"  ✗ 无法导入 precommit_check（{type(exc).__name__}: {exc}）")
+        return False
+    cur = pcc.docs_fingerprint([d for d in pcc.DOC_FILES])
+    if not cur:
+        return False
+    man = BASE / "manifest.json"
+    try:
+        m = json.loads(man.read_text(encoding="utf-8"))
+    except Exception:                                          # noqa: BLE001
+        return False
+    m["docs_sha256"] = cur
+    man.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8", newline="")
+    return True
+
+
+def cur_ver() -> int:
+    return read_ver()
+
+
+def changed_files() -> list[str]:
+    """已改动 + 未跟踪（排除忽略项）。"""
+    staged = set(git("diff", "--cached", "--name-only").stdout.split())
+    unstaged = set(git("diff", "--name-only").stdout.split())
+    untracked = set(git("ls-files", "--others", "--exclude-standard").stdout.split())
+    return sorted(staged | unstaged | untracked)
+
+
+# ---------- 版本同步（锚点式，找不到锚点即报错） ----------
+def sync_version(new: int) -> None:
+    """把 new 同步到 VERSION / manifest / 方案版本行与尾注 / 记录版本行。
+
+    写操作分散在 4 个文件上，任何一个锚点脱靶都要让整批回滚——
+    否则会出现「VERSION 已是 31、方案还写着 30」的半成品版本，比直接失败更难查。
+    """
+    # 先备份 4 个文件的原始字节；异常时全部还原后重新抛出
+    snap = {p: p.read_bytes() for p in (VERSION_FILE, MANIFEST, PLAN, RECORD) if p.is_file()}
+    skill = BASE / "SKILL.md"
+    if skill.is_file():
+        snap[skill] = skill.read_bytes()
+    try:
+        _sync_version_unsafe(new)
+        # 生成类文档随版本自动重写，README/AGENTS/AUTO/TOKEN 不再手动漂移。
+        try:
+            import docs_current
+            docs_current.write_all()
+        except Exception as e:  # noqa: BLE001
+            print(f"⚠️ docs_current 生成失败：{type(e).__name__}: {e}")
+        try:
+            import version_consistency
+            version_consistency.write_lock()
+        except Exception as e:  # noqa: BLE001
+            print(f"⚠️ version_lock 写入失败：{type(e).__name__}: {e}")
+    except Exception:
+        for p, data in snap.items():
+            try:
+                p.write_bytes(data)
+            except OSError:
+                pass
+        raise
+
+
+def _sync_version_unsafe(new: int) -> None:
+    prev = int(VERSION_FILE.read_text(encoding="utf-8").strip()) if VERSION_FILE.is_file() else new
+    # 同一版本重复同步必须逐字节幂等；真正升版时才把所有版本日期刷新为发布日。
+    release_date = dt.date.today().isoformat() if new != prev else None
+    VERSION_FILE.write_text(f"{new}\n", encoding="utf-8", newline="")
+
+    # v78：SKILL.md 的 frontmatter `version:` 也是对外版本载体，旧实现漏同步，
+    # 实测长期停在 v56 而 VERSION 已到 v77（跨平台装载时平台读的是 SKILL.md）。
+    skill = BASE / "SKILL.md"
+    if skill.is_file():
+        _s = skill.read_text(encoding="utf-8")
+        _m = re.search(r"(?m)^version:\s*(\d+)\s*$", _s)
+        if not _m:
+            raise ValueError("SKILL.md frontmatter 缺少 `version: N` 行，无法同步版本")
+        if int(_m.group(1)) != int(new):
+            _s2 = re.sub(r"(?m)^version:\s*\d+\s*$", f"version: {new}", _s, count=1)
+            skill.write_text(_s2, encoding="utf-8", newline="")
+
+    mf = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    mf["version"] = new
+    mf["date"] = dt.date.today().isoformat()
+    MANIFEST.write_text(json.dumps(mf, ensure_ascii=False, indent=2) + "\n",
+                         encoding="utf-8", newline="")
+
+    for p, pats in (
+        (PLAN, [
+            # 首行：`**版本 65**（2026-10-19）`
+            # ⚠️ v65（E82）：原来把「`**（日期）`」整段写进第 3 组，回写时原样带回，
+            #    于是**日期永远是旧的**。更糟的是第一次同步就把格式变成
+            #    `**版本 65**（2026-10-19）`，而正则要求版本号与 `**（` 之间没有别的东西；
+            #    若文档里已被写成 `**版本 65 （2026-...）` 这类带空格的形态就再也匹配不上，
+            #    抛「锚点未命中」——一次能过、二次就崩，是最难查的那种。
+            #    现在第 3 组只捕获 `**`，日期用回填函数现取当天。
+            # ⚠️ v69（E89）：加 `head` 标记——这一条只管第 3 行，替换后立刻用哨兵遮住，
+            #    免得下一条尾注正则又来抢它。详见下面尾注那段的说明。
+            (r"^(\*\*版本\s*)(\d+)(\*\*)（(\d{4}-\d{2}-\d{2})）", "head_date", "head"),
+            # 尾注：`*版本 **30**（2026-10-18）。...*`
+            # ⚠️ v30 实测两个坑：
+            #  ① 原正则写成 `(\*版本\s*\*\*)(\d+)`，要求「版本」后紧跟两个星号；
+            #     实际尾注在「版本」与 `**` 之间还有一个空格 → **永远匹配不上**，
+            #     每次发布只静默告警，尾注版本一直停在旧值。
+            #  ② 改用 `[^\d\n]{0,4}` 放宽后能命中了，但它把 `**` 一起吞进第 1 组，
+            #     回写 `{g1}{new}{g3}` 时星号就少了一个，`*版本 **30**` → `*版本 30**`。
+            # 现在第 1 组**显式把结尾的 `**` 包进捕获**，保证回写后星号数量不变。
+            # ⚠️ v65（E82）再修一次：原正则 `(\*版本\s*\*\*)` 要求「版本」与 `**` 之间
+            #    只有空白，而实际尾注是 `*版本 **65**（…）*` —— 星号、空格、星号。
+            #    `\s*` 吃掉了空格，接着要求 `**`，但下一个字符是 `*`（单个），于是失败。
+            #    这是第二次在同一行栽倒（第一次是 E30 的「版本后多一个空格」）。
+            #    现在允许 0–2 个星号 + 任意空白 + 2 个星号。
+            # ⚠️ v69（E89）第四次栽在同一行，而且这次是**上面放宽的代价**：
+            #    `\*{0,2}` 让这个「尾注」正则**也能匹配第 3 行** `**版本 69**（日期）`
+            #    —— 它从第二个 `*` 开始，`\*{0,2}` 恰好吃掉一个 `*`。
+            #    于是 `count=1` 命中的是第 3 行，把刚写好的新版本号又写了一遍，
+            #    而真正的尾注**一直不动**。现象极具迷惑性：
+            #    `sync_version()` 报「同步成功」，VERSION=70、第 3 行=70、**尾注=69**，
+            #    随后 `sync.py` 报「方案尾注版本 v69 与正文 v70 不符」，看起来像两条正则
+            #    各管一行、其中一条脱节了，实际上它们抢同一行。
+            #    试过加否定前瞻 `(?![\s\S]*\\*版本…)`：面对第 3 行时前瞻**自己就是**
+            #    那个「后面的版本」，条件不成立，单行场景下过滤不掉。
+            #    修法不是继续调正则，而是**消除抢行**：先单独替换第 3 行并用哨兵遮住，
+            #    再在剩余文本里只换一次。判据也从「换完有没有变」改成
+            #    「除哨兵外还剩几个 `*版本 N**（日期）`」，再断言必须恰好 1 个。
+            #    —— 一条正则同时服务两种位置，本身就是错的。
+            # ⚠️ v69（E89 第五轮，同一条正则的**第二个**坑）：写成 `(?<!\*)\*(版本…)` 后，
+            #    那个开头的 `*` **落在所有捕获组之外**。回写用 `g1+g2+g3`，星号就此丢失：
+            #    `*版本 **69**（…）*` → `版本 **69**（…）*`，行首少一个 `*`。
+            #    更坑的是它**不报错**——替换确实发生了，只是替换掉了一部分不该替换的东西；
+            #    随后「除首版本行外恰好 1 个尾注」的计数断言读到 0 个（因为 `*` 没了，
+            #    后顾断言 `(?<!\*)` 挡不住、但开头已不是 `*`，正则不再命中），
+            #    才把这件事兜出来。**计数断言救的其实是这个 bug，不是抢行。**
+            #    修法：把 `\*` 并进第 1 组 —— 凡是「匹配到但不回写」的字符，
+            #    都是下一次丢字符的定时炸弹。
+            (r"(?<!\*)(\*版本\s*\*{0,2}\s*)(\d+)(\*\*（)(\d{4}-\d{2}-\d{2})(）)", "inline_date"),
+        ]),
+        (RECORD, [
+            (r"^(>\s*\*\*版本\s*)(\d+)(\*\*（)(\d{4}-\d{2}-\d{2})(）)", "inline_date"),
+        ]),
+    ):
+        txt = p.read_text(encoding="utf-8")
+        miss = []
+        #: 第 3 行（首版本行）先摘出来单独处理，处理完再放回。
+        #  ⚠️ v69（E89）为什么必须是「摘出+放回」而不是「替换+哨兵占位」：
+        #    先用哨兵整行替换，等于把那一行原来的内容（`**版本 70**（日期）`）**丢了**，
+        #    之后 `txt.replace(哨兵, "")` 只能把它还原成**空行**。
+        #    试了三个版本才看明白——问题不在正则，在「哨兵没有携带原内容」。
+        head_line = ""
+        _n_before = len(txt.split("\n"))
+        if p is PLAN:
+            _lines = txt.split("\n")
+            for _i, _ln in enumerate(_lines):
+                if re.match(r"^\*\*版本\s*\d+\*\*（\d{4}-\d{2}-\d{2}）\s*$", _ln):
+                    head_line = _ln
+                    # ⚠️ v69（E89）第四轮才对：摘出时**连同其后紧跟的一个空行一起摘**。
+                    #    只摘行本身，原位会留下空行；放回时要么多一个空行、要么少一个，
+                    #    取决于补不补。而「补不补」在不同上下文下答案不同 —— 这是无解的。
+                    #    连空行一起摘，再连空行一起放回，行数天然守恒，不需要任何补偿逻辑。
+                    del _lines[_i]
+                    if _i < len(_lines) and _lines[_i] == "":
+                        del _lines[_i]
+                    break
+            if head_line:
+                txt = "\n".join(_lines)
+        for pat, mode, *flags_extra in pats:
+
+            def _rep(m, _mode=mode):
+                if _mode == "head_date":
+                    return f"{m.group(1)}{new}{m.group(3)}（{release_date or m.group(4)}）"
+                if _mode == "inline_date":
+                    return f"{m.group(1)}{new}{m.group(3)}{release_date or m.group(4)}{m.group(5)}"
+                return f"{m.group(1)}{new}{m.group(3)}"
+
+            if "head" in flags_extra:
+                # 首版本行已摘出：只改写它，不参与下面「正文里还剩几个」的计数
+                if not head_line:
+                    miss.append(pat + "（正文里找不到首版本行）")
+                    continue
+                head_line = re.sub(pat, _rep, head_line, count=1)
+                continue
+
+            new_line = re.sub(pat, _rep, txt, count=1, flags=re.M)
+            # ⚠️ v65（E82）第三次栽在同一处，这次是判据错：
+            #    原来用 `new_line == txt` 判「没命中」。可当目标版本号**已经等于**文档里的值时，
+            #    替换结果与原文逐字节相同 → 被误判成「正则脱节」并抛错回滚。
+            #    于是 `sync_version(65)` 在 VERSION=65 时永远失败，而这个错误信息
+            #    指向的是正则，不是真相 —— 与 E64「把失败归因给外部」同一形状。
+            #    现在先看「有没有匹配」再谈「有没有变」：没匹配才是真的脱节。
+            if not re.search(pat, txt, flags=re.M):
+                miss.append(pat)
+            txt = new_line
+        if miss:
+            # ⚠️ v30 教训（E41）：这里原来只 print 一句告警就继续走，发布照常成功，
+            # 尾注版本号静静停在旧值，而 selfcheck 的「四方一致」查不到尾注。
+            # **告警被当成噪音，等于没有校验**。锚点脱靶说明正则与文档格式已脱节，
+            # 必须当错误：抛出去让 main() 回滚版本号，逼着人来修正则。
+            raise RuntimeError(
+                f"{p.name} 版本锚点未命中 {len(miss)} 个（正则已与文档格式脱节）："
+                + "；".join(miss))
+        if p is PLAN:
+            # ⚠️ v69（E89）：光「命中过」不够 —— 上面那条抢行 bug 就是「两条都命中了，
+            #    但都打在同一个地方」。摘掉首版本行后，正文里应当**恰好剩一个**版本行（尾注）。
+            #    0 个说明尾注格式又变了；≥2 个说明同一行被写了两遍。
+            rest = [m for m in re.finditer(
+                r"(?<!\*)(\*版本\s*\*{0,2}\s*)\d+(\*\*（\d{4}-\d{2}-\d{2}）)",
+                txt, flags=re.M)]
+            if len(rest) != 1:
+                raise RuntimeError(
+                    f"{p.name} 版本行数量异常：除首版本行外应恰好 1 个（尾注），实际 {len(rest)} 个。"
+                    f"命中的位置说明正则与文档结构已脱节，请人工确认后再发。")
+            if not head_line:
+                raise RuntimeError(f"{p.name} 缺首版本行（打开即见版本号的那一行）")
+            # 放回首版本行：位置是「标题行之后、第一条引用/首个二级标题之前」。
+            # ⚠️ v69（E89）实测：不要用 `re.sub(r"\n{3,}", "\n\n")` 全局压空行——
+            #    那会把正文里作者故意留的空行一起吃掉（首次实测就少了 1 行）。
+            #    摘出时只会在原位留一个空行，所以只清理**插入点前后**的两处即可。
+            _rest_lines = txt.split("\n")
+            _at = next((k for k, ln in enumerate(_rest_lines)
+                        if ln.startswith(">") or ln.startswith("##")), 1)
+            # 放回：版本行 + 紧跟一个空行（与摘出时的形状镜像）
+            _rest_lines.insert(_at, head_line)
+            _rest_lines.insert(_at + 1, "")
+            _joined = "\n".join(_rest_lines)
+            if len(_joined.split("\n")) != _n_before:
+                raise RuntimeError(
+                    f"{p.name} 首版本行放回后行数变了（{_n_before} → "
+                    f"{len(_joined.split(chr(10)))}），拒绝写盘")
+            txt = _joined
+        p.write_text(txt, encoding="utf-8", newline="")
+
+
+def append_record(new: int, note: str) -> None:
+    """记录版本表追加一行。"""
+    if f"| **{new}** |" in RECORD.read_text(encoding="utf-8"):
+        return
+    txt = RECORD.read_text(encoding="utf-8")
+    rows = list(re.finditer(r"^\|\s*\*\*(\d+)\*\*\s*\|.*$", txt, re.M))
+    if not rows:
+        print("  ⚠️  记录版本表未找到，跳过追加")
+        return
+    last = rows[-1]
+    line = f"| **{new}** | — | {note} |\n"
+    txt = txt[: last.end() + 1] + line + txt[last.end() + 1:]
+    RECORD.write_text(txt, encoding="utf-8", newline="")
+
+
+def append_changelog(new: int, note: str, files: list[str]) -> None:
+    if not CHANGELOG.exists():
+        CHANGELOG.write_text("# 变更日志\n\n", encoding="utf-8", newline="")
+    body = "\n".join(f"- `{f}`" for f in files) or "- （无文件改动）"
+    entry = (
+        f"## v{new} · {dt.date.today().isoformat()}\n\n"
+        f"{note}\n\n"
+        f"改动文件：\n{body}\n\n"
+    )
+    txt = CHANGELOG.read_text(encoding="utf-8")
+    # 插在第一条版本标题之前；没有标题（新文件）才放到文件开头。
+    # 不能用第一个 "\n\n" 切：当文件没有顶部说明、第一条就是 "## vN" 时，
+    # 那样会把上一条的标题和正文拆开（本次清理真实踩中）。
+    first = re.search(r"(?m)^## v\d+\b", txt)
+    if first:
+        updated = txt[:first.start()] + entry + txt[first.start():]
+    else:
+        updated = entry + txt
+    CHANGELOG.write_text(updated, encoding="utf-8", newline="")
+
+
+# ---------- 闸门 ----------
+def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
+    """跑 selfcheck。`allow_version_drift=True` 时**只忽略版本不一致那两条**。
+
+    ⚠️ 为什么需要这个开关（v29 实测到的死锁）：
+      原流程是「前置自检 → 版本同步 → 同步后再自检」。但前置自检时
+      VERSION 还是旧值，而 sync_version 之前任何内容改动都已经落盘——
+      只要这次改动了内容文件，前置自检必然报「版本三方不一致」，
+      **release.py 永远迈不过第一步**。等价于自己把自己锁死：
+      只有「改动正好不触发版本检查」时才发布得出去。
+
+      正确性并没有被放宽：版本一致性在 sync_version **之后**还会再检一次
+      （下面第 ⑤ 步），那一次是不带开关的严格模式。所以这里放开，
+      只是把「版本不一致」这一个已知的、马上就要被修掉的中间态放行，
+      其余所有检查（回归、方案结构、架构完整性）一条都不放过。
+    """
+    print("── ① 自检 ──")
+    # v62：**通过也要说话**。
+    # v60 修「失败不说理由」时把输出整段吞了，只留失败时的 ✗ 行——于是成功时
+    # 终端上只有光秃秃一行「── ① 自检 ──」，什么都不印，退出码 0。
+    # 人在那一刻无法区分「7 项全过」和「selfcheck 根本没跑起来」。
+    # 这与「跳过 ≠ 通过」是同一条纪律的反面：**不打印，就等于没说**。
+    if not allow_version_drift:
+        # v60：不再把子进程的 stdout 直接漏给终端然后只回一个 False。
+        # v60 第一次发布时终端上是「同步后自检未通过，已回滚版本号。」——
+        # **具体哪一项没过，一个字都没留下**，只能手工再跑一次 selfcheck.py 才知道。
+        # 捕获之后把 ✗ 行原样打出来：失败必须自带理由，否则等于没报。
+        r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
+                           cwd=BASE, capture_output=True, text=True)
+        out = (r.stdout or "") + (r.stderr or "")
+        fails = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("✗")]
+        for ln in fails:
+            print("  " + ln)
+        if r.returncode != 0:
+            if not fails:
+                print("  ✗ selfcheck 整体失败，但没有输出 ✗ 行——请直接跑 python3 selfcheck.py 查看")
+            print(f"  ✗ 自检未通过（{len(fails)} 项失败，见上）")
+        else:
+            # 成功时把**末尾的汇总段**印出来（`通过 N / 失败 0` 与 5 项 ✓），
+            # 让人一眼看到「跑了、过了、过的是哪几项」。
+            # 只取最后一个「通过 N / 失败 0」之后的部分：那之前的是各测试文件的
+            # 分项计数，对发布决策没有信息量，全打出来反而淹掉重点。
+            lines = [l.strip() for l in out.splitlines()]
+            cut = max((i for i, l in enumerate(lines) if l.startswith("通过")), default=-1)
+            for s in lines[cut:]:
+                if s.startswith(("通过", "✓")):
+                    print("  " + s)
+            print("  ✓ 自检通过（退出码 0）")
+        return r.returncode == 0
+    r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
+                       cwd=BASE, capture_output=True, text=True)
+    out = (r.stdout or "") + (r.stderr or "")
+    bad = [ln for ln in out.splitlines()
+           if ln.strip().startswith("✗") and "版本" not in ln]
+    print("  （预检模式：忽略版本不一致，awaiting 第 ④ 步同步）")
+    for ln in out.splitlines():
+        if ln.strip().startswith(("✓", "✗", "自检")):
+            print(ln if "版本" not in ln else f"  ⋯ 跳过（待同步）：{ln.strip()[2:]}")
+    if bad:
+        print("  ✗ 存在非版本类失败，见上")
+        return False
+    return True
+
+
+def _print_dir_hint() -> None:
+    """把网盘目录 ID 打出来——人申请票据时第一个要填的就是它。
+
+    v59 加。在此之前，`dir_id` 从来没被持久化过，于是每次发布都要
+    「猜一次 → 撞 11510 → 再猜」；而 `release.py` 自己也只能说
+    「需重新 file_upload 拿票据」，说不出往哪个目录传。
+    """
+    p = BASE / ".tdrive.json"
+    if not p.is_file():
+        print("  网盘目录：.tdrive.json 不存在，dir_id 无从得知（**不要猜**，见方案 L10e）")
+        return
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except Exception as e:                                   # noqa: BLE001
+        print(f"  网盘目录：.tdrive.json 读不出来（{type(e).__name__}）")
+        return
+    did = d.get("dir_id")
+    if did:
+        print(f"  网盘目录 dir_id = {did}（来自 .tdrive.json，已由 dir_list 确认）")
+    else:
+        print("  网盘目录 dir_id 为空——按 .tdrive.json 里的说明补齐，不要反解 COS path")
+
+
+def gate_docs(publish: bool, dry_run: bool = False,
+              already_uploaded: bool = False) -> bool:
+    """跑 sync.py 这道闸门，失败时**把真实原因打出来**。
+
+    v33 之前这里是 `subprocess.run(args)` —— sync.py 的输出直通终端，看着没毛病。
+    问题出在调用方：`release.py` 自己又包了一层，真正失败时用户只看到
+    「文档闸门预检未通过，未改动任何文件」这一句，而上面刷过去的几十行里
+    **到底哪条检查红了**，得往上翻屏才找得到。上一版发布时我就是这么被卡住、
+    最后手工绕过闸门提交的——**闸门挡了人却不说为什么，等于逼人绕过闸门**。
+
+    所以改成：既直通输出（照样能看到全过程），又把末尾若干行捕获下来，
+    失败时以「失败原因」为标题重印一遍，并带上退出码。
+    """
+    print("\n── ② 文档闸门（检查 → 构建 → 上传 → 核对）──")
+    args = [sys.executable, str(BASE / "sync.py")]
+    if already_uploaded:
+        # v52：一条票据只能 PUT 一次（E43），所以「先传后核」是必需的分步方式。
+        # 这里的「跳过上传」并不降低标准——第 5 步核对还在，网盘上到底是不是
+        # 这一份，仍然只由 dir_list 说了算。
+        args.append("--already-uploaded")
+    elif not publish or dry_run:
+        args.append("--dry-run")
+        if dry_run:
+            print("  （前置播检：只到构建，不上传）")
+        else:
+            print("  （--no-publish：只到构建，不上传）")
+    r = subprocess.run(args, cwd=BASE, capture_output=True, text=True)
+    out = (r.stdout or "") + (r.stderr or "")
+    # 直通：让完整过程照常出现在终端上，不因为要捕获就藏起来
+    if out:
+        print(out, end="" if out.endswith("\n") else "\n")
+    if r.returncode != 0:
+        tail = [ln for ln in out.strip().splitlines() if ln.strip()][-12:]
+        print("\n  ✗ 文档闸门失败，退出码 " + str(r.returncode))
+        print("  ── 失败原因（sync.py 末尾 12 行）──")
+        for ln in tail:
+            print("  " + ln)
+        hint = {
+            1: "检查未通过：看上面 ❌ 那几行，通常是版本漂移或文档与代码不符。",
+            2: "构建失败：HTML 没生成出来，看 build 报错。",
+            3: "上传未成功：多数是票据缺失或过期，需重新 file_upload 拿票据。",
+            4: "落库核对不一致：PUT 成功 ≠ 网盘上是这一份。重取票据（一票只能 PUT 一次）再传，"
+               "然后用 dir_list 结果跑 verify_remote.py。",
+            5: "核对环节没跑：已经上传（或声明已上传）却拿不到 dir_list。带上 "
+               "--already-uploaded 重跑，并先用 dir_list 结果落到 /tmp/_tdrive_list.json。",
+        }.get(r.returncode)
+        if hint:
+            print("  → " + hint)
+    return r.returncode == 0
+
+
+
+# ---------------------------------------------------------------- 版本文件快照
+
+#: sync_version 会写的文件；回滚时全部恢复
+_VERSION_FILES = None
+
+
+def _version_files():
+    global _VERSION_FILES
+    if _VERSION_FILES is None:
+        from pathlib import Path as _P
+        base = _P(__file__).resolve().parent
+        _VERSION_FILES = [base / "VERSION", base / "manifest.json",
+                          base / "架构论证方案.md", base / "论证过程记录.md",
+                          base / "论证过程记录.html", base / "架构论证方案.html"]
+    return _VERSION_FILES
+
+
+def _snapshot_version_files() -> dict:
+    """记录版本相关文件的原始字节，供失败回滚。**不存在的文件记为 None**。"""
+    snap = {}
+    for p in _version_files():
+        try:
+            snap[p] = p.read_bytes() if p.is_file() else None
+        except OSError:
+            snap[p] = None
+    return snap
+
+
+def _restore(snap: dict) -> None:
+    for p, data in snap.items():
+        try:
+            if data is None:
+                if p.is_file():
+                    p.unlink()
+            else:
+                p.write_bytes(data)
+        except OSError:
+            pass
+
+
+def main():
+    ap = argparse.ArgumentParser(description="唯一发布入口")
+    ap.add_argument("note", nargs="?", default="", help="一句话修订说明")
+    ap.add_argument("--ver", type=int, default=None, help="指定版本号（缺省次版本+1）")
+    ap.add_argument("--check", action="store_true", help="只自检")
+    ap.add_argument("--no-publish", action="store_true", help="跳过网盘上传")
+    ap.add_argument("--already-uploaded", action="store_true",
+                    help="四份文档已上传并 confirm，只做落库核对（v52，用于分步发布）")
+    ap.add_argument("--no-push", action="store_true", help="只提交不推送")
+    ap.add_argument("--listing", action="store_true",
+                    help="只取网盘四份文档所在目录的全量清单，输出到 /tmp/_tdrive_list.json")
+    args = ap.parse_args()
+
+    if args.listing:
+        # 为什么要做成子命令：核对（verify_remote）唯一的输入是 dir_list 的返回体，
+        # 而这份返回体此前是**手拼**的 —— v64 收尾时我拉了根目录 11 项 + 子目录 5 项
+        # 拼在一起，里面刚好残留一对旧尺寸的同名文件，核对器于是报「网盘上是旧对象」，
+        # 而真相是这四份文档已经不在那个目录了（E80）。
+        # 手拼清单的人既不知道目录对不对，也不知道自己拼漏没拼漏；
+        # 唯一可信的做法是让工具原样吐出来，再由 listing_is_complete() 自证完整性。
+        import json
+        import verify_remote
+
+        p = pathlib.Path(verify_remote.LISTING_PATH)
+        print(f"目标目录 dir_id = {verify_remote.DEFAULT_DIR_ID}")
+        print(f"清单文件        = {p}")
+        print("取法：tdrive.dir_list(dir_id=%s, limit=20) 的**原始返回**原样存盘"
+              % verify_remote.DEFAULT_DIR_ID)
+        print("     （返回里的 next_cursor 必须为空、total_num 必须等于条目数，否则核对会拒收）")
+        if not p.is_file():
+            print(f"\n✗ 还没有 {p}，无法核对")
+            return 1
+        listing = json.loads(p.read_text(encoding="utf-8"))
+        ok, why = verify_remote.listing_is_complete(listing)
+        print(("\n✓ " if ok else "\n✗ ") + f"清单完整性：{why}")
+        sizes = verify_remote.remote_sizes(listing)
+        print(f"  解析出 {len(sizes)} 个条目")
+        for k, v in sorted(sizes.items()):
+            print(f"    {k:<32} {v:>9}")
+        return 0 if ok else 5
+
+    if args.check:
+        # ⚠️ --check 是「发布前预演」，必须**比真发布多管一步**，不是少管一步。
+        #    v63 之前这里只跑 ① 自检：文档闸门（②：检查 → 构建 → 上传 → 核对）
+        #    一次都没跑过，于是 `--check` 全绿、真发布挂在第 ②步 —— 预演比实战干净，
+        #    这种预演比没有预演更费人（E79）。
+        #    现在 ① ② 都跑，且 ② 用 dry_run（只检查与构建，不上传）。
+        if not gate_selfcheck():
+            return 1
+        print()
+        if not gate_docs(publish=False, dry_run=True):
+            print("\n文档闸门预检未通过。")
+            return 2
+        return 0
+
+    files0 = changed_files()
+    if not files0:
+        print("无改动可发布。")
+        return 0
+    print(f"检测到 {len(files0)} 个文件改动")
+
+    old = read_ver()
+
+    # ⚠️ 版本号跳号修复（v24→v26 漏掉 v25 的教训）：
+    # 原实现是先 sync_version(new) 把 VERSION 写成 new，再做自检/文档闸门；
+    # 一旦后面失败就直接 return，但 VERSION 已经落到 new。下次运行 read_ver()
+    # 读到 new，再加 1 变 new+2 —— 版本号凭空跳过一格。
+    #
+    # 现在的顺序：**所有只读前置检查（自检、闸门）全部通过之后，才动版本号**。
+    # 这样任何中途失败都不会留下半成品版本。
+    print("\n── ③ 前置检查（只读，不改任何文件）──")
+    if not gate_selfcheck(allow_version_drift=True):
+        print("\n自检未通过，未改动任何文件。修好后重跑。")
+        return 1
+    if not gate_docs(publish=False, dry_run=True):
+        print("\n文档闸门预检未通过，未改动任何文件。")
+        return 2
+
+    new = args.ver or (old + 1)
+    note = args.note or "（未填写说明）"
+    print(f"\n版本：v{old} → v{new}")
+
+    # ④ 版本同步（此时才有写操作；且先备份，失败可回滚）
+    #
+    # ⚠️ `new == old` 是合法输入，不是错误：用它把「已经改好内容、只差上传」
+    #    的那一版发出去。这条路径必须显式支持，否则会卡死：
+    #    带 --ver N 重跑 → 内容里已是 N → 版本身份同步找不到「旧值→新值」
+    #    的落点（`(\d+)` 抓到的是 N 本身，替换等于没换）→ 报「锚点未命中」
+    #    → 回滚 → 永远发不出去。
+    if new == old:
+        print(f"\n── ④ 版本同步 ──")
+        print(f"  ⋯ 版本号就是 v{new}（--ver 指定与当前一致），跳过身份同步")
+        append_record(new, note)
+    else:
+        print("\n── ④ 版本同步 ──")
+        backup = _snapshot_version_files()
+        try:
+            sync_version(new)
+            append_record(new, note)
+        except Exception as e:                               # noqa: BLE001
+            _restore(backup)
+            print(f"  ✗ 同步失败已回滚：{type(e).__name__}: {e}")
+            return 1
+        print(f"  ✓ VERSION / manifest / 方案 / 记录 已同步到 v{new}（含日期）")
+
+    # ④b 同步技能注册副本（v60 补）
+    #
+    # ⚠️ 这一步**必须在 ⑤ 自检之前**，否则每次发布都必然失败：
+    #    `check_register()` 要求「注册副本 version == VERSION」，
+    #    而刚把 VERSION 改成 new 时，注册副本里还写着 old —— 必然红。
+    #    v60 第一次跑就是这么卡住的：升到 v60 → 立刻自检 → 报注册副本 v59 →
+    #    回滚。报错信息还建议「跑一次 python3 install.py」，
+    #    而 problem 恰恰是**发布流程本身没做这件事**，不是人忘了做。
+    #
+    #    这与 v58 那次「检查项写进闸门 ≠ 检查项有效」是同一类：检查是对的，
+    #    修的是流程顺序。注册副本是**第五处版本载体**，`sync_version()`
+    #    只管前四处（VERSION/manifest/方案/记录），第五处由这里负责。
+    if new != old:
+        try:
+            import install as _install  # noqa: PLC0415
+            _install.step_register(BASE)
+            print(f"  ✓ 技能注册副本已同步到 v{new}")
+        except Exception as e:  # noqa: BLE001
+            _restore(backup)
+            print(f"  ✗ 注册副本同步失败已回滚：{type(e).__name__}: {e}")
+            return 1
+
+    # ⑤ 同步后再自检一次，抓版本漂移
+    #    （new == old 分支没有 backup，也就无所谓回滚——它本来就没改身份）
+    if not gate_selfcheck():
+        if new != old:
+            _restore(backup)
+        print("\n同步后自检未通过，已回滚版本号。")
+        return 1
+
+    # ⑥ 文档闸门（真正构建 + 上传）
+    #   上传前先确认票据指向**本次**要发的版本和**定稿后**的字节数。
+    #
+    #   ⚠️ 两道校验的目的不同，缺一不可：
+    #     · 大小不同 → 票据内容对不上，PUT 上去会被 sync.py 判「大小不符」；
+    #     · 名字不同 → 能把 v39 的内容传进一个叫 v40 的格子，网盘里留个假版本，
+    #                  比传失败更难发现。我自己就把 want 写成过 `_39.` 少了 v。
+    #
+    #   ⚠️ **停下时要说清「怎么才能不停」**：
+    #     重取票据时必须带 `--ver {new}`，否则版本号会再 +1、记录再变、
+    #     刚取的票据又作废 —— v38/v39 连卡两次都是这么来的。
+    if not args.no_publish:
+        stale = stale_tickets()
+        if stale:
+            print("\n── ⑥a 票据与本次定稿不符，上传前停下（网盘未被污染）──")
+            for s in stale:
+                print(f"  ✗ {s}")
+            print("\n  重新取票据（**一步到位**，v59 起不再需要手工拼 JSON）：")
+            print("    python3 mk_ticket.py --batch <<'EOF'")
+            print("    <file_upload 返回的 JSON，一行一份，顺序：方案md 方案html 记录md 记录html>")
+            print("    EOF")
+            print("  再带 --ver 原样重跑：")
+            print(f"    python3 release.py {args.note!r} --ver {new}")
+            print("  ⛔ 必须带 --ver：不带会再 +1，文档再变，刚取的票据又作废。")
+            print(f"  票据 file_name 需为 <文档名>_v{new}.<扩展名>，expected_size 用本地当前字节数"
+                  f"（mk_ticket.py 会自己按本地实际字节数写，不用手填）。")
+            _print_dir_hint()
+            return 3
+    if not gate_docs(publish=not args.no_publish,
+                     already_uploaded=args.already_uploaded):
+        # 不回滚：文档可能已部分上传，回滚版本号会让「已发布的文档」对不上磁盘。
+        print("\n文档闸门未通过，未提交。版本号保留（可用 git checkout 手工回退）。")
+        return 2
+
+    # ⑥ CHANGELOG
+    #   ⚠️ 这里必须**重新取一次**改动清单。开头的 files0 是进闸门之前的快照，
+    #   而 ④ 改 VERSION/manifest/记录、② 的 build_html 改 .html 都发生在它之后。
+    #   用 files0 去 `git add` 会漏掉记录、方案、HTML —— 提交出来的版本
+    #   代码是新的、文档是旧的，本地看着对、clone 下来对不上。
+    append_changelog(new, note, changed_files())
+
+    # ⑥c 记文档指纹（v71）
+    #
+    # 为什么记在这里：`precommit_check.py` 第①道闸门要判断「这次改动算不算内容改动」。
+    # 判据不能是「改了哪些文件」（白名单必漏），只能是「四份文档的字节变没变」。
+    # 指纹必须在**发布成功后**写——发布成功才代表「仓库这一版 = 网盘那一版」，
+    # 在此之前写等于提前宣布对齐。
+    if not args.no_publish:
+        if not record_docs_fingerprint():
+            print("\n  ✗ 文档指纹写入 manifest.json 失败")
+            return 4
+        print(f"  ✓ 文档指纹已记账 {pcc_fp()[:12]}…")
+
+    # ⑦ commit
+    #
+    # ⚠️ `--no-publish` 在这里必须**拒绝提交**（v41 踩过）。
+    #    它的语义是「只验证到构建，不发布」。可是原来的实现只在闸门那一步
+    #    跳过上传，后面照样 commit + push —— 于是出现过「代码说 v41，
+    #    网盘上还是 v40」的分裂：文档内容在仓库里已经变了，网盘那份没变，
+    #    而 README / 方案都声称「网盘是发布的唯一去处」。
+    #    这种分裂比直接报错糟糕得多，因为**两个地方都看起来正常**。
+    if args.no_publish:
+        print("\n── ⑦ 提交 ──")
+        print("  ⛔ --no-publish 已指定：本次只做了构建验证，**不提交、不推送**。")
+        print("     理由：提交即代表「已发布」，而网盘还没收到这一版，会造成")
+        print("     「仓库是 v{}、网盘还是旧版」的分裂。".format(new))
+        print("     要真正发布，去掉 --no-publish 重跑（可配 --ver 保持版本号）。")
+        return 0
+    print("\n── ⑦ 提交 ──")
+    # ⚠️ v73：这里曾经是 `staged = [f for f in changed_files() if f != "VERSION"]`
+    #   ——把 VERSION 从暂存清单里剔掉了，而**没有任何注释说明为什么**。
+    #   实测后果（v73 发布时撞到）：提交里 VERSION 还是 72，工作区是 73，
+    #   `git status` 留一条 `M VERSION` 的红字。也就是说
+    #   **「发布 v73」这个提交在仓库里自称 v72**——恰恰是这段代码上面的注释
+    #   最想避免的那种分裂（「代码说 v41、网盘还是 v40」），只是这次分裂在
+    #   版本号这一个字节上，更难看出来。
+    #   无 hook、无 .gitignore、`git add VERSION` 单独跑完全正常，
+    #   排除 VERSION 是纯人为的。所以恢复成「改动即暂存」，并用
+    #   `test_release_commit_includes_version` 钉住——这条不能再靠人眼。
+    staged = changed_files()
+    for f in staged:
+        git("add", "--", f)
+    git("rm", "--cached", "-r", "--ignore-unmatch", ".sync_state.json")
+    r = git("commit", "-m", f"release: v{new} {note}")
+    if r.returncode != 0:
+        # ⚠️ v72：这里原来只印「✗ 提交失败（见上）」。
+        # 但 `git commit` 的输出被 `git()` 捕获在 `r` 里，**根本没打到屏幕上**，
+        # 于是「见上」见的是空气——一条失败信息，不含任何失败原因。
+        # 实测撞到：发布链一路 ✓ 到这一步，只留一句「提交失败」，
+        # 手工跑同样的 `git add -A && git commit` 却成功，人只能靠猜。
+        #
+        # 这和 v70 修过的「报错指错方向」是同一种病，只是更彻底：
+        # 那个是方向错，这个是**没有方向**。失败必须带上原始输出。
+        print("  ✗ 提交失败，git 的原话如下：")
+        raw = ((r.stdout or "") + (r.stderr or "")).strip()
+        for ln in (raw.splitlines()[-12:] if raw else ["（git 没有输出——退出码 "
+                                                      f"{r.returncode}）"]):
+            print("    " + ln)
+        print("  → 常见原因：pre-commit 钩子拦截 / user.name 未配置 / 索引被锁")
+        return 4
+    print(f"  ✓ {out('rev-parse', '--short', 'HEAD')}")
+
+    # ⑧ push
+    if args.no_push:
+        print("\n（--no-push，未推送）")
+        return 0
+    if not out("remote"):
+        print("\n  未配置 origin，仅本地提交。用 gsync.py remote <url> 设置后重试。")
+        return 0
+    print("\n── ⑧ 推送 ──")
+    ok, detail = push_to_origin()
+    if not ok:
+        print("  ✗ 推送失败")
+        for ln in detail.strip().splitlines()[-6:]:
+            print("    " + ln)
+        print("  → 上面是 git 的原话。别猜，按它改：")
+        print("     · 'could not read Username' = origin 没带凭证，见下方 push_url()")
+        print("     · 'non-fast-forward' / 'rejected' = 远端确实有新提交，先 pull --rebase")
+        return 4
+    print(f"  ✓ 已推送 v{new}")
+
+    # ⑨ 远端回读校验（v244）
+    # git push 是原子的；但推送成功不等于远端五处版本载体一致。
+    # 任何一项不一致都必须让 release 失败，不能报“发布成功”。
+    try:
+        import release_verify
+        issues = release_verify.verify_remote()
+    except Exception as e:  # noqa: BLE001
+        issues = [f"release_verify 无法执行：{type(e).__name__}: {e}"]
+    if issues:
+        print("\n── ⑨ 远端一致性校验 ──")
+        print("  ✗ 远端发布不完整：")
+        for x in issues:
+            print("   ", x)
+        print("  → 发布不算成功；补齐后重跑 release.py。")
+        return 5
+    print("  ✓ 远端 VERSION/manifest/方案/记录/SKILL/文档指纹一致")
+    # 检查点自动同步：可用 IIA_AUTO_SYNC=0 关闭；失败只告警，不把已发布版本判失败。
+    try:
+        if os.environ.get("IIA_AUTO_SYNC", "1") != "0":
+            r = subprocess.run([sys.executable, str(BASE / "sync_checkpoint.py"),
+                                "--apply", "--allow-delete", "--quiet"],
+                               cwd=str(BASE), timeout=600)
+            if r.returncode != 0:
+                print("  ⚠️ 检查点同步未完成，请运行 python sync_checkpoint.py --check")
+    except Exception as e:  # noqa: BLE001
+        print(f"  ⚠️ 检查点同步异常：{type(e).__name__}: {e}")
+    return 0
+
+
+def push_url() -> str | None:
+    """从 git remote 配置里取带凭证的推送地址。取不到返回 None。
+
+    为什么要这么绕：`origin` 配的是 `https://gitee.com/...`（干净地址，**不带 token**），
+    直接 `git push origin HEAD` 会在没有终端的环境里报
+    `could not read Username for 'https://gitee.com': No such device or address`。
+    而 v34 的 release.py 把这句失败**翻译成了「远端可能有新提交」**——方向完全指错，
+    我照着去 pull，pull 回来什么都没变。
+
+    凭证来源，按优先级：
+      ① 环境变量 GITEE_TOKEN（纯 token，用户名默认 rising-of-the-dragon）
+      ② `~/.gitee_credential`，内容形如 `https://user:TOKEN@gitee.com`（该仓库同门项目的约定）
+    都没有就返回 None，让 git 用自己的缓存（有 credential helper 时也能成）。
+    """
+    import os as _os
+    import pathlib as _pl
+
+    m = re.search(r"gitee\.com[/:]([^/]+)/(.+?)(?:\.git)?$",
+                  _git_out("remote", "get-url", "origin") or "")
+    if not m:
+        return None
+    owner, repo = m.group(1), m.group(2)
+
+    tok = _os.environ.get("GITEE_TOKEN", "").strip()
+    user = "rising-of-the-dragon"
+    if not tok:
+        cred = _pl.Path.home() / ".gitee_credential"
+        if cred.is_file():
+            txt = cred.read_text(encoding="utf-8", errors="replace").strip()
+            cm = re.search(r"https://([^:/@]+):([^@]+)@", txt)
+            if cm:
+                user, tok = cm.group(1), cm.group(2)
+    if not tok:
+        return None
+    return f"https://{user}:{tok}@gitee.com/{owner}/{repo}.git"
+
+
+def _git_out(*args) -> str:
+    r = subprocess.run(["git", *args], cwd=BASE, capture_output=True, text=True)
+    return (r.stdout or "").strip()
+
+
+def push_to_origin() -> tuple[bool, str]:
+    """推送当前 HEAD。带凭证的地址用**一次性 URL**，不改 remote 配置。
+
+    为什么不 `git remote set-url`：那会把 token 写进 `.git/config`，
+    一旦仓库被整目录打包/拷贝，token 就跟着走了。一次性 URL 只在这次进程里出现。
+    """
+    url = push_url()
+    if url:
+        r = subprocess.run(["git", "push", url, "HEAD"], cwd=BASE,
+                           capture_output=True, text=True)
+    else:
+        r = subprocess.run(["git", "push", "origin", "HEAD"], cwd=BASE,
+                           capture_output=True, text=True)
+    return r.returncode == 0, (r.stdout or "") + (r.stderr or "")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

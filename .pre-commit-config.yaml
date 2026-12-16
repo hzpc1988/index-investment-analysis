@@ -1,0 +1,17 @@
+# v84：pre-commit 钩子（本地安装：pip install pre-commit && pre-commit install）
+# 与 ci_check.py / 平台 CI 跑的是同一条最小闸门，避免三套判据。
+repos:
+  - repo: local
+    hooks:
+      - id: iia-ci-quick
+        name: iia ci_check --quick（语法 + 版本/文档指纹）
+        entry: python ci_check.py --quick
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.6.9
+    hooks:
+      - id: ruff
+        args: [--fix]
+        files: '\.py$'

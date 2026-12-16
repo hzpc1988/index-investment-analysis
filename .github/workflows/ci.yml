@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: install dev deps
+        run: python -m pip install pytest ruff
+      - name: compile
+        run: python -m compileall -q .
+      - name: platform regression
+        run: python -m pytest stats/test_platform.py stats/test_number_contract.py stats/test_backtest.py stats/test_valuation_order.py stats/test_distribution_median.py stats/test_hygiene.py stats/test_cache_gc.py stats/test_contract_sentinel.py stats/test_report_static.py stats/test_sync_resolve.py stats/test_snapshot_target.py stats/test_distribution_cache.py stats/test_etf_data.py -q -p no:cacheprovider

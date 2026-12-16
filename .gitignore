@@ -1,0 +1,37 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+pytest-cache-files-*/
+.sync_state.json
+*.log
+.DS_Store
+reports/
+# 文档 HTML 由 build_html.py 本地生成（v78 移出入库）
+架构论证方案.html
+论证过程记录.html
+# 运行产物：缓存/报告不入库（v78 瘦身：cache/ 曾占提交体积 80%）
+cache/
+*.parquet
+# 凭据：绝不进库
+.gitee_credential
+gitee_credential.txt
+*.token
+*_credential.txt
+.secrets/
+_secrets/
+# 同步状态/临时物
+.iia_sync.json
+*.tmp
+# v83：token 导出文件绝不进库
+lixinger_token.txt
+*_token.txt
+reports_*/
+*.log
+.test_tmp/
+pytest-of-*/
+_snapshots/
+holdings.json
+
+.pytest_tmp/
+
+_sync_conflicts/

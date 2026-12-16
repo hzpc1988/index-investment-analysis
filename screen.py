@@ -1,0 +1,2632 @@
+# -*- coding: utf-8 -*-
+"""功能二：全市场「低区 + 高胜率 + 高盈亏比」ETF 筛选（§1.3 / §四）。
+
+用法：
+    python screen.py --screen-only                     # 单功能调试：全量 557 只
+    python screen.py --screen-only --codes 931021,000300
+    python screen.py --screen-only --limit 20 --resume
+    python screen.py 选基                              # 触发词自动转 atlas（功能一+二）
+
+输出：reports_screen/<日期>/ 下 选指报告_<日期>.html / report.md / selected.csv /
+rejected.csv / unjudged.csv / size_unknown.csv / results.json
+入选清单按 A 降序：A 只取当前 2/3 个低估指标的 ±2.5pp 窄窗（0/20 截断），
+每个“指标 × 实际 N/N+1”块分别算扣费后净期望均值折季、样本真实收益中位折季；
+所有块的均值等权平均为 M，所有块的真实中位等权平均为 T，A=(M+T)/2。
+不含净期望中位、历史全低区 H、胜率、规模、费率。
+报告“入选清单”处提供折叠按钮，展开只展示排名结果表，不展示公式。
+退出码：0 全部判定；3 有未判定（≤5%）；4 中止（未判定 >5%）。
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import bisect
+import csv
+import datetime as dt
+from decimal import Decimal, ROUND_HALF_UP
+import hashlib
+import html
+import json
+import math
+import pathlib
+import re
+import urllib.request
+import sys
+import threading
+
+
+class FeeUnavailable(RuntimeError):
+    """ETF 实际管理费/托管费取不到：本次筛选不允许放行。"""
+
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, asdict
+from typing import Any
+
+import config
+import contracts
+import data_source
+import etf_data
+import fund_enrich
+import index_universe
+from stats import criteria, percentile
+
+BASE = pathlib.Path(__file__).resolve().parent
+CACHE_DIR = BASE / "cache" / "screen"
+ETF_CACHE_DIR = BASE / "cache" / "etf"
+
+#: 功能二全部阈值；任何一项改动都会改变 params_hash，旧缓存自动失效
+AREA_ORDER = {"cn": 0, "hk": 1, "us": 2}
+AREA_LABEL = {"cn": "A股", "hk": "港股", "us": "美股"}
+
+
+#: 功能二缓存规则指纹：取 screen.py 全文件源码 hash。
+#: 任何判定/展示/缓存代码变化都会自动失效，避免忘升手工版本。
+def _screen_source_hash() -> str:
+    from logic_hash import logic_hash_file
+    h = hashlib.sha256(logic_hash_file(pathlib.Path(__file__)).encode("utf-8"))
+    for rel in ("contracts.py", "config.py", "data_source.py", "stats/percentile.py",
+                "stats/market_data.py", "stats/criteria.py", "stats/stats_hold.py"):
+        fp = BASE / rel
+        if fp.is_file():
+            h.update(rel.encode()); h.update(fp.read_bytes())
+    return h.hexdigest()[:16]
+
+
+SCREEN_SOURCE_HASH = _screen_source_hash()
+
+PARAMS: dict[str, Any] = {
+    "low_zone": 0.20,
+    "zone_gate_low": 0.20,
+    "zone_gate_high": 0.80,
+    "max_quarters": 8,
+    "current_window": 0.025,
+    "etf_size_min_yi": 2.0,
+    "etf_exchanges": ["sh", "sz"],
+    "min_low_metrics": 2,
+    "trade_cost": 0.001,
+    "require_c5_fin_growth": True,
+    "rule_version": "src-" + SCREEN_SOURCE_HASH,
+}
+PARAMS_HASH = hashlib.sha256(
+    json.dumps(PARAMS, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+
+from triggers import ALL as ALL_TRIGGERS, FEATURE2 as TRIGGERS
+RETRIES = 3
+
+
+# ---------------------------------------------------------------- 数据对象
+def _retry(fn, *, attempts: int = RETRIES, base_delay: float = 0.6):
+    last = None
+    for k in range(attempts):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001
+            last = e
+            time.sleep(base_delay * (2 ** k))
+    raise last if last else RuntimeError("unknown")
+
+
+def c3_ok(low_metrics: list[str]) -> bool:
+    """条件3 的“当下低区”：至少 N 个指标 ≤20%（N=2）。"""
+    return len([m for m in low_metrics if m]) >= PARAMS["min_low_metrics"]
+
+
+def c4_all_ok(low_metrics: list[str], passed_metrics: list[str]) -> bool:
+    """条件3 的“窄窗”部分：所有当前低区指标都必须通过。"""
+    return bool(low_metrics) and all(m in passed_metrics for m in low_metrics)
+
+
+def c5_all_ok(passed_metrics: list[str]) -> bool:
+    """条件4：PE/PB/PS 三个指标都必须通过。"""
+    return set(passed_metrics) == {"PE", "PB", "PS"}
+
+
+def _quarter_idx(d) -> int:
+    return d.year * 4 + (d.month - 1) // 3
+
+
+def _fin_streak(fin, fld: str, daily=None) -> int:
+    """连续多少个报告期的 TTM/时点值环比上升（严格大于，且报告期连续）。"""
+    def value_of(point):
+        if fld == "equity":
+            eq = getattr(point, "equity", None)
+            if eq is not None:
+                return eq
+            if daily:
+                for d in daily:
+                    if d.date >= point.visible_from and d.mc and d.pb:
+                        return d.mc / d.pb
+            return None
+        return getattr(point, fld, None)
+
+    pts = sorted(fin, key=lambda x: x.period)
+    vals = [(x.period, value_of(x)) for x in pts]
+    vals = [(p, v) for p, v in vals if v is not None]
+    if len(vals) < 2:
+        return 0
+    n = 0
+    j = len(vals) - 1
+    while j > 0:
+        if _quarter_idx(vals[j][0]) - _quarter_idx(vals[j - 1][0]) != 1:
+            break
+        if vals[j][1] <= vals[j - 1][1]:
+            break
+        n += 1
+        j -= 1
+    return n
+
+
+def c5_financial_growth(fin, low_metrics: list[str], daily=None,
+                        as_of: dt.date | None = None) -> dict[str, Any]:
+    """条件5：每个当前低区指标，对应财务指标最新报告期必须 > 上一报告期。
+
+    优先归母净资产 q.bs.tetshaoehopc.t；缺失时用总权益 q.bs.toe.t；
+    再无时才按同一时点的指数口径 mc/pb 反推，避免缺字段直接判未判定。
+    """
+    fields = {"PE": ("np_ttm", "归母净利润TTM"),
+              "PB": ("equity", "归母净资产"),
+              "PS": ("revenue_ttm", "营业总收入TTM")}
+
+    def equity_of(point):
+        eq = getattr(point, "equity", None)
+        if eq is not None:
+            return eq
+        if not daily:
+            return None
+        for d in daily:
+            if d.date >= point.visible_from and d.mc and d.pb:
+                return d.mc / d.pb
+        return None
+    if as_of is None and daily:
+        as_of = daily[-1].date
+    # 只用数据截止日前已经披露的报告；visible_from 缺失视为不可用。
+    eligible = [p for p in fin
+                if getattr(p, "visible_from", None) is not None
+                and (as_of is None or p.visible_from <= as_of)]
+    if len(eligible) < 2:
+        return {"passed": False, "status": "unjudged", "reason": "财务报告不足两期",
+                "detail": "财务数据不足（按可见日截断）", "metrics": list(low_metrics),
+                "parts": {}, "streaks": {}}
+    prev, latest = eligible[-2], eligible[-1]
+    parts, streaks, bad, missing = {}, {}, [], []
+    for m in low_metrics:
+        fld, label = fields[m]
+        if fld == "equity":
+            a = equity_of(prev)
+            b = equity_of(latest)
+        else:
+            a, b = getattr(prev, fld, None), getattr(latest, fld, None)
+        if a is None or b is None:
+            missing.append(m)
+            parts[m] = f"{label}：缺数据"
+            streaks[m] = 0
+            continue
+        streaks[m] = _fin_streak(eligible, fld, daily)
+        chg = (b / a - 1) * 100 if a else None
+        if chg is None or b <= a:
+            bad.append(m)
+            parts[m] = (f"{label}：{chg:+.2f}%" if chg is not None
+                        else f"{label}：未上升")
+        else:
+            parts[m] = f"{label}：{chg:+.2f}%"
+    detail = "；".join(f"{parts[m]}（连涨{streaks.get(m, 0)}季）" for m in parts)
+    if missing:
+        return {"passed": False, "status": "unjudged", "reason": "财务字段缺失",
+                "detail": detail, "metrics": list(low_metrics), "parts": parts, "streaks": streaks,
+                "periods": [str(prev.period), str(latest.period)]}
+    if bad:
+        return {"passed": False, "status": "rejected", "reason": "c5_financial_decline",
+                "detail": detail, "metrics": bad, "parts": parts, "streaks": streaks,
+                "periods": [str(prev.period), str(latest.period)]}
+    return {"passed": True, "status": "pass", "reason": "",
+            "detail": detail, "metrics": list(low_metrics), "parts": parts, "streaks": streaks,
+            "periods": [str(prev.period), str(latest.period)]}
+
+
+def _gate_info(seq: list[float | None]) -> dict[str, Any]:
+    return percentile.zone_gate_status(seq)
+
+
+def _expanding_pcts(values: list[float]) -> list[float | None]:
+    """单指数分位；排序键集中在 stats.percentile.valuation_key。"""
+    s = [float(v) for v in values]
+    for k, v in enumerate(s):
+        if v != v:
+            raise ValueError(f"序列第 {k} 个值是 NaN")
+    return percentile.expanding_percentiles(s)
+
+
+def _pcts(daily: list, key: str | None = None) -> tuple[
+        dict[str, list[float | None]], dict[str, list[bool]], dict[str, float | None]]:
+    from stats import market_data
+    pcts, masks = market_data.cached(daily, key)
+    current: dict[str, float | None] = {}
+    for label in ("PE", "PB", "PS"):
+        seq = pcts[label]
+        current[label] = seq[-1] if seq else None
+    return pcts, masks, current
+
+
+# ---------------------------------------------------------------- ETF
+def _is_listed_etf(row: dict[str, Any]) -> bool:
+    """真的 ETF：在沪深交易所交易，且名称/类型是 ETF，不是 LOF/联接。
+
+    ⚠️ 实测纠正：`exchange` 单独不够——LOF 也在 sh/sz 交易
+    （如 160625「鹏华中证800证券保险指数型证券投资基金（LOF）」`exchange=sz`），
+    只看 exchange 会把 LOF 错当 ETF。
+    """
+    ex = str(row.get("exchange") or "").lower()
+    if ex not in PARAMS["etf_exchanges"]:
+        return False
+    name = str(row.get("name") or row.get("shortName") or "")
+    if "联接" in name or "LOF" in name.upper():
+        return False
+    return ("ETF" in name.upper()) or ("交易型开放式" in name)
+
+
+_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
+
+
+def _http_text(url: str) -> str:
+    req = urllib.request.Request(url, headers={
+        "User-Agent": _UA,
+        "Referer": "https://fund.eastmoney.com/",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+    })
+    raw = urllib.request.urlopen(req, timeout=25).read()
+    return raw.decode("utf-8", "replace")
+
+
+def _parse_size_text(text: str) -> tuple[float | None, str | None]:
+    """从基金页面解析规模（亿元）与日期；支持千分位、`<span>` 等标签。"""
+    plain = re.sub(r"<[^>]+>", " ", text)
+    pats = (
+        r"净资产规模\s*[：:]\s*([\d,]+(?:\.\d+)?)\s*亿元\s*[（(]?\s*(?:截止至[：:])?\s*(\d{4}-\d{2}-\d{2})?",
+        r"基金规模\s*[：:]?\s*([\d,]+(?:\.\d+)?)\s*亿元\s*[（(]?\s*(?:截止至[：:])?\s*(\d{4}-\d{2}-\d{2})?",
+        r"规模\s*[：:]\s*([\d,]+(?:\.\d+)?)\s*亿元\s*[（(]?\s*(?:截止至[：:])?\s*(\d{4}-\d{2}-\d{2})?",
+    )
+    for pat in pats:
+        m = re.search(pat, plain)
+        if m:
+            try:
+                return float(m.group(1).replace(",", "")), (
+                    m.group(2) if m.lastindex and m.lastindex >= 2 else None)
+            except ValueError:
+                pass
+    return None, None
+
+
+def _parse_fee_components(text: str) -> dict[str, float]:
+    """解析实际年费率（百分数）：管理费/托管费/销售服务费/其他费用/税费。"""
+    parts: dict[str, float] = {}
+    for label in ("管理费率", "托管费率", "销售服务费率", "其他费用", "税费"):
+        m = re.search(label + r"</th>\s*<td>\s*([\d.]+)\s*%", text)
+        if m:
+            parts[label] = float(m.group(1))
+    return parts
+
+
+def _fee_complete(rec: dict[str, Any]) -> bool:
+    """管理费、托管费是 ETF 必备项；缺一即视为费率不可用。"""
+    parts = rec.get("fee_parts") or {}
+    return "管理费率" in parts and "托管费率" in parts
+
+
+def _read_etf_cache(code: str) -> dict[str, Any] | None:
+    p = ETF_CACHE_DIR / f"{code}.json"
+    try:
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        saved = dt.datetime.fromisoformat(obj["saved"])
+        rec = obj.get("data")
+        if isinstance(rec, dict) and (dt.datetime.now() - saved).days <= 7:
+            return rec
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _write_etf_cache(code: str, rec: dict[str, Any]) -> None:
+    if not (rec.get("size") is not None and rec.get("fee_complete")):
+        return
+    try:
+        ETF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        p = ETF_CACHE_DIR / f"{code}.json"
+        p.write_text(json.dumps({"saved": dt.datetime.now().isoformat(),
+                                 "data": rec}, ensure_ascii=False),
+                     encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _latest_etf_size(code: str) -> dict[str, Any] | None:
+    """最新交易日 ETF 总市值（份额×收盘价），返回 {size,date}。
+
+    腾讯行情字段 44/45 = 总市值/流通市值（亿元），字段 30 = 最新行情时间；
+    比基金页的季报净资产更及时。腾讯接口不可用时返回 None，保留基金页规模。
+    """
+    if not (len(code) == 6 and code.isdigit()):
+        return None
+    prefix = "sh" if code[0] in "56" else "sz"
+    u = f"https://qt.gtimg.cn/q={prefix}{code}"
+    try:
+        import urllib.request
+        req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=6) as r:
+            text = r.read().decode("gbk", "replace")
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        payload = text.split('="', 1)[1].rsplit('";', 1)[0]
+        fields = payload.split("~")
+    except (IndexError, ValueError):
+        return None
+    size = None
+    for idx in (44, 45):
+        try:
+            v = float(fields[idx])
+        except (IndexError, TypeError, ValueError):
+            continue
+        if v > 0:
+            size = v
+            break
+    if size is None:
+        return None
+    date = None
+    ts = fields[30] if len(fields) > 30 else ""
+    if len(ts) >= 8 and ts[:8].isdigit():
+        date = f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}"
+    return {"size": round(size, 4), "date": date}
+
+
+def _latest_etf_sizes(codes: list[str]) -> dict[str, dict[str, Any]]:
+    """批量取腾讯行情总市值（亿元）+ 行情日期；失败返回空，不猜。"""
+    valid = [c for c in dict.fromkeys(codes) if len(c) == 6 and c.isdigit()]
+    out: dict[str, dict[str, Any]] = {}
+    import re
+    import urllib.request
+    for i in range(0, len(valid), 50):
+        part = valid[i:i + 50]
+        query = ",".join(("sh" if c[0] in "56" else "sz") + c for c in part)
+        try:
+            req = urllib.request.Request("https://qt.gtimg.cn/q=" + query,
+                                         headers={"User-Agent": "Mozilla/5.0"})
+            text = urllib.request.urlopen(req, timeout=8).read().decode("gbk", "replace")
+        except Exception:  # noqa: BLE001
+            continue
+        for m in re.finditer(r'v_([a-z]{2})(\d{6})="([^"]*)"', text):
+            code, payload = m.group(2), m.group(3)
+            fields = payload.split("~")
+            size = None
+            for idx in (44, 45):
+                try:
+                    v = float(fields[idx])
+                except (IndexError, TypeError, ValueError):
+                    continue
+                if v > 0:
+                    size = v
+                    break
+            if size is None:
+                continue
+            ts = fields[30] if len(fields) > 30 else ""
+            date = f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}" if len(ts) >= 8 and ts[:8].isdigit() else ""
+            out[code] = {"size": round(size, 4), "date": date}
+    return out
+
+
+def _previous_weekday(d: dt.date) -> dt.date:
+    d -= dt.timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= dt.timedelta(days=1)
+    return d
+
+
+def _refresh_etf_sizes(rows: list["Row"]) -> None:
+    """在写报告前统一刷新一次；报告渲染阶段仍不联网。"""
+    codes = [str((r.etf or {}).get("code") or "") for r in rows]
+    quotes = _latest_etf_sizes(codes)
+    if not quotes:
+        return
+    checked = dt.datetime.now().isoformat(timespec="seconds")
+    from stats.tradingcal import TradingCalendar
+    base = RUN_END or dt.date.today()
+    expected_prev = _previous_weekday(base)
+    for r in rows:
+        etf = r.etf or {}
+        code = str(etf.get("code") or "")
+        q = quotes.get(code)
+        if not q:
+            etf = dict(etf)
+            etf["size"] = None
+            etf["date"] = ""
+            etf["size_stale"] = True
+            etf["size_source"] = "quote-unavailable"
+            r.etf = etf
+            r.status = "unjudged"
+            r.fail_reason = "ETF实时规模未取到"
+            r.note = "实时行情不可用；不使用旧规模"
+            r.a_speed = 0.0
+            continue
+        etf = dict(etf)
+        etf["size"] = q["size"]
+        etf["date"] = q.get("date") or etf.get("date") or ""
+        etf["size_source"] = "eastmoney-quote"
+        etf["size_checked_at"] = checked
+        try:
+            qdate = dt.date.fromisoformat(str(etf.get("date") or "")[:10])
+        except ValueError:
+            qdate = None
+        # 最低要求：至少上一交易日；早于该日只标记，不伪装成最新。
+        etf["size_stale"] = not (qdate and qdate >= expected_prev)
+        r.etf = etf
+        if etf["size_stale"]:
+            r.status = "unjudged"
+            r.fail_reason = "ETF规模行情早于上一交易日"
+            r.note = f"行情日期 {etf.get('date') or '缺失'}；不使用旧规模"
+            r.a_speed = 0.0
+            continue
+        # 条件2 的硬门槛用刷新后的规模重新确认，避免“报告显示新规模、状态还是旧判定”。
+        if etf.get("size") is not None and float(etf["size"]) <= PARAMS["etf_size_min_yi"]:
+            r.status = "rejected"
+            r.fail_reason = "etf_size_below"
+            r.note = f"刷新后规模 {etf['size']} 亿 <= {PARAMS['etf_size_min_yi']} 亿"
+            r.a_speed = 0.0
+
+
+def _fetch_fund_info(code: str) -> dict[str, Any]:
+    """ETF 规模/费率多源抓取；7 天内命中磁盘缓存，不重复抓公开页。"""
+    cached = _read_etf_cache(code)
+    if cached is not None:
+        rec = dict(cached)
+        q = _latest_etf_size(code)
+        if q:
+            rec["size"] = q["size"]
+            rec["date"] = q.get("date") or rec.get("date")
+            rec["size_source"] = "eastmoney-quote"
+        else:
+            # 实时行情不可用：不拿基金页/旧缓存的规模冒充当前规模。
+            rec["size"] = None
+            rec["date"] = ""
+            rec["size_source"] = "quote-unavailable"
+        return rec
+    rec: dict[str, Any] = {"source": "eastmoney"}
+    # 先读 jbgk 页：同一页同时有实际规模与分项费率
+    try:
+        jb_text = _retry(
+            lambda: _http_text(f"https://fundf10.eastmoney.com/jbgk_{code}.html"),
+            attempts=2, base_delay=0.5)
+    except Exception:  # noqa: BLE001
+        jb_text = ""
+    if jb_text:
+        size, date = _parse_size_text(jb_text)
+        if size is not None:
+            rec["size"] = size
+            if date:
+                rec["date"] = date
+        fees = _parse_fee_components(jb_text)
+        if fees and "管理费率" in fees and "托管费率" in fees:
+            rec["fee_parts"] = fees
+            rec["fee"] = round(sum(fees.values()), 4)
+            rec["fee_source"] = "基金概况页实际分项"
+            rec["fee_complete"] = True
+    if not (rec.get("size") is not None and rec.get("fee_complete")):
+        try:
+            got = fund_enrich.fetch_fund(code)
+            for k, v in got.items():
+                if v is not None and k not in rec:
+                    rec[k] = v
+        except Exception:  # noqa: BLE001
+            pass
+
+    sources = (
+        f"https://fund.eastmoney.com/{code}.html",
+        f"https://fund.eastmoney.com/f10/jbgk_{code}.html",
+        f"https://fundf10.eastmoney.com/jjfl_{code}.html",
+        f"https://fundf10.eastmoney.com/gmbd_{code}.html",
+    )
+    for url in sources:
+        try:
+            text = _retry(lambda u=url: _http_text(u), attempts=2, base_delay=0.5)
+        except Exception:  # noqa: BLE001
+            continue
+        size, date = _parse_size_text(text)
+        if size is not None:
+            rec["size"] = size
+            if date:
+                rec["date"] = date
+            rec["source"] = "eastmoney-page"
+        fees = _parse_fee_components(text)
+        if fees and "管理费率" in fees and "托管费率" in fees:
+            rec["fee_parts"] = fees
+            rec["fee"] = round(sum(fees.values()), 4)
+            rec["fee_complete"] = True
+            rec["fee_source"] = "基金页面实际分项"
+        if rec.get("size") is not None and rec.get("fee_complete"):
+            break
+    q = _latest_etf_size(code)
+    if q:
+        rec["size"] = q["size"]
+        rec["date"] = q.get("date") or rec.get("date")
+        rec["size_source"] = "eastmoney-quote"
+    _write_etf_cache(code, rec)
+    return rec
+
+
+def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> dict[str, Any]:
+    """条件 2：返回 {status: pass/reject/size_unknown, reason, etf, etfs, note}。"""
+    r = _retry(lambda: ds.fetch_tracking_funds(info.code, area=info.area))
+    if not r.ok:
+        # 接口明确“暂无跟踪基金数据”是事实：该指数没有可交易 ETF，属否决；
+        # 超时/429/结构异常才是“没查成”，记未判定。
+        if "暂无跟踪基金数据" in (r.reason or ""):
+            return {"status": "reject", "reason": "no_etf_listed",
+                    "etf": None, "etfs": [], "note": "接口明确返回空"}
+        return {"status": "unjudged", "reason": f"跟踪基金取数失败：{r.reason or '未知'}",
+                "etf": None, "etfs": []}
+    rows = [x for x in (r.data or []) if isinstance(x, dict)]
+    if not rows:
+        return {"status": "reject", "reason": "no_etf_listed",
+                "etf": None, "etfs": [], "note": "接口明确返回空"}
+    etfs = [x for x in rows if _is_listed_etf(x)]
+    if not etfs:
+        return {"status": "reject", "reason": "no_etf_listed",
+                "etf": None, "etfs": [], "note": "基金列表全部为场外（jj）"}
+
+    out_etfs: list[dict[str, Any]] = []
+    unknown: list[dict[str, Any]] = []
+    stale: list[dict[str, Any]] = []
+    for x in etfs:
+        code = str(x.get("stockCode") or "").strip()
+        rec = {"code": code,
+               "name": str(x.get("shortName") or x.get("name") or ""),
+               "full_name": str(x.get("name") or x.get("shortName") or ""),
+               "exchange": str(x.get("exchange") or "").lower(), "size": None, "date": None}
+        if len(code) == 6 and code.isdigit():
+            # 理杏仁基金接口：规模/管托费/成交额/净值优先。
+            try:
+                m = etf_data.fetch(code, mode=os.environ.get("IIA_ETF_MODE", "postclose"),
+                                   as_of=str(_cached_end(info)))
+                rec["size_yi"] = m.get("size_yi")
+                rec["size_date"] = m.get("size_date")
+                rec["trade_date"] = m.get("trade_date")
+                rec["volume"] = m.get("volume")
+                rec["amount"] = m.get("amount")
+                rec["close"] = m.get("close")
+                rec["nav"] = m.get("nav")
+                rec["nav_date"] = m.get("nav_date")
+                rec["premium_pct"] = m.get("premium_pct")
+                rec["premium_basis"] = m.get("premium_basis")
+                rec["premium_date"] = m.get("premium_date")
+                rec["premium_reason"] = m.get("premium_reason")
+                rec["manage_fee"] = m.get("manage_fee")
+                rec["custody_fee"] = m.get("custody_fee")
+                rec["sales_fee"] = m.get("sales_fee")
+                rec["fee_complete"] = bool(m.get("fee_complete"))
+                rec["tier"] = m.get("tier")
+                if rec["size_yi"] is not None:
+                    rec["size"] = rec["size_yi"]
+                    rec["date"] = rec.get("size_date") or ""
+                    rec["size_source"] = "lixinger-fund"
+            except Exception:
+                pass
+            try:
+                got = _retry(lambda c=code: _fetch_fund_info(c), attempts=3, base_delay=0.6)
+                if got.get("size") is not None:
+                    rec["size"] = float(got["size"])
+                rec["date"] = got.get("date") or got.get("size_date")
+                if rec.get("fee") is None:
+                    rec["fee"] = got.get("fee")
+                    rec["fee_source"] = "基金接口汇总（分项未解析）"
+                if rec.get("fee_parts") is None:
+                    rec["fee_parts"] = got.get("fee_parts")
+                rec["fee_complete"] = bool(got.get("fee_complete"))
+                rec["tracking_error"] = got.get("tracking_error") or rec.get("tracking_error")
+            except Exception as e:  # noqa: BLE001
+                rec["note"] = f"规模取数失败：{type(e).__name__}"
+            if not rec.get("trade_date"):
+                try:
+                    m = etf_data.fetch(code, force=True,
+                                       mode=os.environ.get("IIA_ETF_MODE", "postclose"),
+                                       as_of=str(_cached_end(info)))
+                    for k in ("trade_date", "close", "volume", "amount", "nav", "nav_date",
+                              "premium_pct", "premium_basis", "premium_reason",
+                              "premium_date", "size_yi", "size_date"):
+                        if m.get(k) is not None:
+                            rec[k] = m[k]
+                    if m.get("size_yi") is not None:
+                        rec["size"] = m["size_yi"]
+                    rec["tier"] = m.get("tier") or rec.get("tier")
+                except Exception:
+                    pass
+            if rec.get("size") is not None:
+                # 东财报价规模是当前实时规模（亿元），覆盖更旧的 f_as。
+                rec["size_yi"] = float(rec["size"])
+                rec["size_source"] = rec.get("size_source") or "eastmoney-size"
+            try:
+                rec["tier"] = etf_data.tier(rec)
+            except Exception:
+                pass
+        if rec["size"] is None:
+            d = _date(rec.get("date"))
+            if d is not None and (dt.date.today() - d).days > 365:
+                rec["_stale"] = True
+                stale.append(rec)
+            else:
+                unknown.append(rec)
+        out_etfs.append(rec)
+
+    return _decide_etf(out_etfs)
+
+
+def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
+    """条件 2 的纯决策（不取数，便于单测）。
+
+    etfs 每项含 size（亿或 None）/ date；返回 pass / size_unknown /
+    etf_delisted / size_below_2yi 与选中的 ETF。
+    """
+    known = [x for x in etfs if x.get("size") is not None]
+    unknown = [x for x in etfs if x.get("size") is None and not x.get("_stale")]
+    l4 = [x for x in known if x.get("tier") == "L4"]
+    if l4:
+        best = max(l4, key=lambda x: x["size"])
+        return {"status": "pass", "reason": "", "etf": best, "etfs": etfs,
+                "note": "同日折溢价合格、规模≥2亿、管托费完整"}
+    # 不再有 L4-ref/L4-proxy/L4-unverified 放行。
+    if any(x.get("tier") == "L2" for x in etfs):
+        return {"status": "reject", "reason": "etf_premium_over_5",
+                "etf": max(known, key=lambda x: x["size"]) if known else None,
+                "etfs": etfs, "note": "折溢价绝对值超过 5%"}
+    if any(x.get("tier") == "L3" for x in etfs):
+        return {"status": "reject", "reason": "size_below_2yi",
+                "etf": max(known, key=lambda x: x["size"]) if known else None,
+                "etfs": etfs, "note": "规模不足 2 亿元"}
+    if any(x.get("tier") == "L1" for x in etfs):
+        return {"status": "reject", "reason": "etf_not_tradable",
+                "etf": max(known, key=lambda x: x["size"]) if known else None,
+                "etfs": etfs, "note": "停牌/无成交"}
+    if any(x.get("tier") in ("L0", "L3.5") for x in etfs):
+        # 数据不完整是未判定，不是否决；不得混入否决清单。
+        return {"status": "unjudged", "reason": "etf_data_incomplete",
+                "etf": max(known, key=lambda x: x["size"]) if known else None,
+                "etfs": etfs, "note": "ETF 规模/净值数据不完整，待补齐"}
+    if known:
+        best = max(known, key=lambda x: x["size"])
+        if best["size"] > PARAMS["etf_size_min_yi"]:
+            return {"status": "pass", "reason": "", "etf": best, "etfs": etfs,
+                    "note": "规模最大 ETF 已超过 2 亿元"}
+    if unknown:
+        # 规模是硬数据，缺失说明本次取数未完成；不允许用“规模未核实”当结果。
+        return {"status": "unjudged", "reason": "size_fetch_failed",
+                "etf": max(known, key=lambda x: x["size"]) if known else None,
+                "etfs": etfs,
+                "note": f"有 ETF 但 {len(unknown)} 只规模多源重试仍取不到"}
+    if etfs and all(x.get("_stale") for x in etfs):
+        return {"status": "reject", "reason": "etf_delisted", "etf": None,
+                "etfs": etfs, "note": "全部 ETF 规模/净值超过 1 年未更新"}
+    return {"status": "reject", "reason": "size_below_2yi",
+            "etf": max(known, key=lambda x: x["size"]) if known else None,
+            "etfs": etfs, "note": "规模最大 ETF ≤2 亿元"}
+
+
+def _date(s: Any) -> dt.date | None:
+    try:
+        return dt.date.fromisoformat(str(s)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------- 单指数
+@dataclass
+class Row:
+    area: str
+    code: str
+    name: str
+    status: str = "unjudged"          # selected / rejected / unjudged / size_unknown
+    fail_reason: str = ""
+    note: str = ""
+    current_pcts: dict[str, float | None] = field(default_factory=dict)
+    current_values: dict[str, float | None] = field(default_factory=dict)
+    data_end: str = ""                    # 实际最后交易日；不是运行日
+    low_metrics: list[str] = field(default_factory=list)
+    c4_metrics: list[str] = field(default_factory=list)
+    c5_metrics: list[str] = field(default_factory=list)
+    c4: dict[str, Any] = field(default_factory=dict)
+    c5: dict[str, Any] = field(default_factory=dict)
+    c6: dict[str, Any] = field(default_factory=dict)
+    gate: dict[str, Any] = field(default_factory=dict)
+    etf: dict[str, Any] | None = None
+    etfs: list[dict[str, Any]] = field(default_factory=list)
+    a_speed: float = 0.0                 # 入选清单排序用；不展示计算过程
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _true_median_stat(r: Row) -> float:
+    """当前低区：样本真实收益中位（扣费后），逐块按 N 折成每季后平均。"""
+    vals: list[float] = []
+    for m in r.low_metrics:
+        c = (r.c4 or {}).get(m) or {}
+        qs = {q.get("quarter"): q for q in (c.get("quarters") or [])}
+        for n in (c.get("best_pair") or []):
+            q = qs.get(n)
+            if not q:
+                continue
+            tm = q.get("true_median_net")
+            if tm is None:
+                continue
+            base = 1.0 + float(tm)
+            if base > 0:
+                vals.append(base ** (1.0 / n) - 1.0)
+    return sum(vals) / len(vals) if vals else 0.0
+
+
+def _a_speed(r: Row) -> float:
+    """A = 每季净期望均值与样本真实收益中位的等权平均。
+
+    净期望均值：C 的每季净期望均值，按 2/3 个指标、N/N+1 全部等权；
+    真实中位：C 的样本真实收益中位（扣费后），逐块折季后平均。
+    不含净期望中位、H、胜率、规模/费率。
+    """
+    cmean, _ = _speed_stats(r, "c4")
+    return (cmean + _true_median_stat(r)) / 2.0
+
+
+def _speed_stats(r: Row, source: str) -> tuple[float, float]:
+    """当前/历史低区：只取低估值指标，实际 N/N+1，每季净期望的均值、中位。"""
+    means: list[float] = []
+    meds: list[float] = []
+    for m in r.low_metrics:
+        c = (getattr(r, source) or {}).get(m) or {}
+        pair = c.get("best_pair") or []
+        qs = {q.get("quarter"): q for q in (c.get("quarters") or [])}
+        for n in pair:
+            q = qs.get(n)
+            if not q:
+                continue
+            for key, out in (("ev_mean_net", means), ("ev_med_net", meds)):
+                ev = q.get(key)
+                if ev is None:
+                    continue
+                base = 1.0 + float(ev)
+                if base > 0:
+                    out.append(base ** (1.0 / n) - 1.0)
+    return (sum(means) / len(means) if means else 0.0,
+            sum(meds) / len(meds) if meds else 0.0)
+
+
+def _pct2(x: float) -> str:
+    d = Decimal(str(x * 100.0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return f"{d:+.2f}%"
+
+
+def _hist_note(cmean: float, cmed: float, hmean: float, hmed: float) -> str:
+    """仅展示用的历史佐证，不参与 A，不影响排序。"""
+    if hmean > cmean * 2 and hmed > cmed * 2:
+        return "历史远强"
+    if hmean > cmean and hmed > cmed:
+        return "历史更强"
+    if cmean > hmean and cmed > hmed:
+        if cmean > hmean * 1.3 and cmed > hmed * 1.3:
+            return "当下更强"
+    return "一致"
+
+
+def _load_holdings() -> dict[str, dict]:
+    """本地持仓配置：仓库根目录 holdings.json。文件不入库。"""
+    f = pathlib.Path(__file__).resolve().parent / "holdings.json"
+    try:
+        data = json.loads(f.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    if isinstance(data, dict):
+        data = data.get("holdings") or []
+    out: dict[str, dict] = {}
+    for x in data if isinstance(data, list) else []:
+        if isinstance(x, dict) and x.get("code"):
+            out[str(x["code"])] = x
+    return out
+
+
+def _load_previous_snapshot(out_dir: pathlib.Path) -> tuple[str, list[Row]]:
+    """读取当前输出目录之前最近一次 results.json；没有则返回 ("", [])。"""
+    parent = out_dir.parent
+    if not parent.is_dir():
+        return "", []
+    import re as _re
+    dirs = sorted((d for d in parent.iterdir()
+                   if d.is_dir() and _re.fullmatch(r"\d{8}", d.name)),
+                  key=lambda d: d.name, reverse=True)
+    for d in dirs:
+        if d.name >= out_dir.name:
+            continue
+        f = d / "results.json"
+        if not f.is_file():
+            continue
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        fields = Row.__dataclass_fields__
+        rows = [Row(**{k: v for k, v in x.items() if k in fields})
+                for x in data.get("rows") or [] if isinstance(x, dict)]
+        if rows:
+            return str(data.get("counts", {}).get("data_cutoff") or d.name), rows
+    return "", []
+
+
+def _constituent_set(code: str, area: str = "cn") -> tuple[set[str], str]:
+    """只读本地成分缓存；报告生成阶段禁止联网。"""
+    try:
+        cached = data_source._read_cache("constituents", area, code, ttl=float("inf"))
+        rows = (cached or {}).get("data") if isinstance(cached, dict) else cached
+        if not rows:
+            return set(), "本地无成分缓存（报告不联网）"
+        return {str(x.get("stockCode")) for x in rows
+                if isinstance(x, dict) and x.get("stockCode")}, ""
+    except Exception as e:  # noqa: BLE001
+        return set(), f"{type(e).__name__}：{e}"
+
+
+def _fmt_money(x: float | None) -> str:
+    return "—" if x is None else f"{x:,.2f}"
+
+
+def _report_path(out_dir: pathlib.Path, date: str | None = None) -> pathlib.Path:
+    d = date or dt.date.today().isoformat()
+    return out_dir / f"选指报告_{d}.html"
+
+
+def _atomic_write_text(path: pathlib.Path, text: str, encoding: str = "utf-8") -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding=encoding)
+    tmp.replace(path)
+
+
+def _fetch_start(info: index_universe.IndexInfo) -> dt.date:
+    """从指数上市日开始取数，避免为“上市前”白建 10 年分片。
+
+    上市日缺失/异常时退回 2000-01-01（宁可多取，不误删历史）。
+    数据层按 ≤10 年切片；2022 年上市的指数从 2000 取要 3 片，从上市日取只要 1 片。
+    """
+    raw = str(getattr(info, "launch_date", "") or "")[:10]
+    try:
+        d = dt.date.fromisoformat(raw)
+    except ValueError:
+        return dt.date(2000, 1, 1)
+    return max(d, dt.date(2000, 1, 1))
+
+
+RUN_END: dt.date | None = None
+
+
+def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
+    """数据请求终点：本次运行统一截止日；未设置时取最近工作日。
+
+    不再把「7 天内缓存」直接当今天——那会让新交易日最多 7 天不刷新。
+    周末回退到周五；A 股节假日由 data_source 的空增量自然处理。
+    """
+    if RUN_END is not None:
+        return RUN_END
+    raw = os.environ.get(f"IIA_DATA_END_{info.area.upper()}") or os.environ.get("IIA_DATA_END") or ""
+    if raw:
+        try:
+            return dt.date.fromisoformat(raw[:10])
+        except ValueError:
+            pass
+    d = dt.date.today()
+    while d.weekday() >= 5:
+        d -= dt.timedelta(days=1)
+    return d
+
+def _tracking_has_etf(info: index_universe.IndexInfo,
+                      ds: data_source.DataSource) -> bool | None:
+    """只查跟踪基金，不抓基金页面：确认有没有场内 ETF。
+
+    返回 True=有 ETF，False=接口明确无 ETF，None=没查成。
+    """
+    try:
+        r = _retry(lambda: ds.fetch_tracking_funds(info.code, area=info.area))
+    except Exception:  # noqa: BLE001
+        return None
+    if not r.ok:
+        if "暂无跟踪基金数据" in (r.reason or ""):
+            return False
+        return None
+    rows = [x for x in (r.data or []) if isinstance(x, dict)]
+    return any(_is_listed_etf(x) for x in rows)
+
+
+def _fund_lookup(points, field):
+    """日期 -> 当时可见的最新财报值（reportDate <= date）。"""
+    pairs = sorted((p.visible_from, getattr(p, field, None)) for p in points
+                   if getattr(p, field, None) is not None)
+    dates = [x[0] for x in pairs]
+    vals = [x[1] for x in pairs]
+
+    def lookup(d):
+        i = bisect.bisect_right(dates, d) - 1
+        return vals[i] if i >= 0 else None
+    return lookup
+
+
+def _refresh_actual_attribution(row, daily, pcts, masks, current, annual_fee, fin_points):
+    lookups = {
+        "PE": _fund_lookup(fin_points, "np_ttm"),
+        "PB": _fund_lookup(fin_points, "equity"),
+        "PS": _fund_lookup(fin_points, "revenue_ttm"),
+    }
+    tests2 = criteria.summary_for_screen(
+        daily, pcts, masks, current,
+        max_quarters=PARAMS["max_quarters"],
+        annual_fee=annual_fee,
+        trade_cost=PARAMS["trade_cost"],
+        fundamental_lookup=lookups)
+    row.c5 = {m: tests2[m]["c5"] for m in ("PE", "PB", "PS")}
+    row.c4 = {m: tests2[m]["c4"] for m in ("PE", "PB", "PS")}
+
+
+
+def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Row:
+    row = Row(area=info.area, code=info.code, name=info.name)
+    # 条件2 的无 ETF 分支先判：没有场内 ETF 的指数不必再取日频/算分位。
+    has_etf = _tracking_has_etf(info, ds)
+    if has_etf is False:
+        row.status = "rejected"
+        if index_universe.is_hk_related(info):
+            row.fail_reason = "hk_etf_out_of_scope"
+            row.note = "仅境外账户 ETF 或接口未覆盖；本报告选指暂不纳入，不等于无 ETF"
+        else:
+            row.fail_reason = "no_etf_listed"
+            row.note = "跟踪基金接口未返回沪深场内 ETF"
+        return row
+    if has_etf is None:
+        row.status, row.fail_reason = "unjudged", "跟踪基金取数失败"
+        return row
+    end = _cached_end(info) or dt.date.today()
+    try:
+        r = _retry(lambda: ds.fetch_fundamental(
+            info.code, _fetch_start(info), end, area=info.area))
+    except Exception as e:  # noqa: BLE001
+        row.status, row.fail_reason = "unjudged", f"日频取数失败：{type(e).__name__}: {e}"
+        return row
+    if not r.ok or not r.daily:
+        row.status, row.fail_reason = "unjudged", f"日频取数失败：{r.reason or '无数据'}"
+        return row
+    daily = r.daily
+    if len(daily) < 120:
+        row.status, row.fail_reason = "unjudged", f"历史不足（{len(daily)} 个交易日）"
+        return row
+
+    pcts, masks, current = _pcts(daily, f"{info.area}_{info.code}")
+    row.current_pcts = current
+    last = daily[-1]
+    row.data_end = str(getattr(last, "date", "") or "")
+    row.current_values = {"PE": last.pe, "PB": last.pb, "PS": last.ps}
+    gates = {m: _gate_info(pcts[m]) for m in ("PE", "PB", "PS")}
+    row.gate = gates
+    if not any(g.get("ready") for g in gates.values()):
+        row.status, row.fail_reason = "rejected", "c1_no_zone"
+        row.note = "三指标均未进入估值分区"
+        return row
+
+    low_metrics = [m for m in ("PE", "PB", "PS")
+                   if current.get(m) is not None and current[m] <= PARAMS["low_zone"]]
+    row.low_metrics = low_metrics
+    if not c3_ok(low_metrics):
+        row.status, row.fail_reason = "rejected", "c3_not_low"
+        row.note = (f"低区指标 {len(low_metrics)} 个（{('、'.join(low_metrics) or '无')}），"
+                    f"要求 ≥{PARAMS['min_low_metrics']} 个")
+        return row
+
+    # 条件3/4 的净期望需要实际 ETF 费率，所以先过 ETF（条件2/规模/费率），再算 EV
+    try:
+        ej = _etf_judge(info, ds)
+    except Exception as e:  # noqa: BLE001
+        row.status, row.fail_reason = "unjudged", f"ETF 取数失败：{type(e).__name__}: {e}"
+        return row
+    row.etf = ej.get("etf")
+    row.etfs = ej.get("etfs") or []
+    st = ej.get("status")
+    if st == "reject":
+        row.status, row.fail_reason = "rejected", ej.get("reason") or "no_etf_listed"
+        row.note = ej.get("note") or ""
+        return row
+    if st != "pass":
+        row.status, row.fail_reason = "unjudged", ej.get("reason") or "ETF 未判定"
+        row.note = ej.get("note") or ""
+        return row
+    etf = row.etf or {}
+    tier = str(etf.get("tier") or "")
+    if tier == "L1":
+        row.status, row.fail_reason = "rejected", "etf_not_tradable"
+        row.note = "ETF 停牌/无成交（L1）"
+        return row
+    if tier == "L2":
+        row.status, row.fail_reason = "rejected", "etf_premium_over_5"
+        row.note = "ETF 折溢价绝对值超过 5%（L2）"
+        return row
+    if etf.get("fee_complete") and etf.get("fee") is None and not etf.get("manage_fee"):
+        etf["fee_complete"] = False
+    fee_pct = etf.get("fee")
+    if fee_pct is None and etf.get("manage_fee") is not None and etf.get("custody_fee") is not None:
+        fee_pct = (float(etf["manage_fee"]) + float(etf["custody_fee"])) * 100.0
+        etf["fee"] = round(fee_pct, 4)
+        etf["fee_source"] = "理杏仁 fees（管+托）"
+    if fee_pct is None or not etf.get("fee_complete"):
+        raise FeeUnavailable(
+            f"{info.area}/{info.code} {info.name} 的 ETF {etf.get('code', '')} "
+            f"实际管理费/托管费取不到（已多源重试）；本次筛选不允许放行")
+    try:
+        annual_fee = float(fee_pct) / 100.0
+    except (TypeError, ValueError):
+        raise FeeUnavailable(
+            f"{info.area}/{info.code} 的 ETF 费率不是数值：{fee_pct!r}")
+
+    from stats import criteria_cache
+    tests = criteria_cache.get_or_compute(
+        info.area, info.code, daily, pcts, masks, current,
+        annual_fee, PARAMS)
+    row.c5 = {m: tests[m]["c5"] for m in ("PE", "PB", "PS")}
+    row.c4 = {m: tests[m]["c4"] for m in ("PE", "PB", "PS")}
+    c5_passed = [m for m in ("PE", "PB", "PS") if tests[m]["_c5"].passed]
+    if not c5_all_ok(c5_passed):
+        row.status, row.fail_reason = "rejected", "c5_ev_not_positive"
+        row.note = ("条件4：PE/PB/PS 三个指标须全部通过全低区净期望；"
+                    f"当前通过 {('、'.join(c5_passed) or '无')}")
+        return row
+
+    c4_passed = [m for m in low_metrics
+                 if tests[m]["_c4"] is not None and tests[m]["_c4"].passed]
+    if not c4_all_ok(low_metrics, c4_passed):
+        row.status, row.fail_reason = "rejected", "c4_ev_not_positive"
+        row.note = ("条件3：所有当前 ≤20% 的指标都须通过窄窗净期望；"
+                    f"当前低区 {('、'.join(low_metrics) or '无')}，"
+                    f"通过 {('、'.join(c4_passed) or '无')}")
+        return row
+    row.c5_metrics = ["PE", "PB", "PS"]
+    row.c4_metrics = list(low_metrics)
+    # 条件5：当前低分位指标不论 2 个还是 3 个，对应财务都必须严格上升。
+    # 三个分位均 ≤20% 不再直接通过；缺财报/不足两期记未判定。
+    try:
+        fin_metrics = list(config.FIN_METRICS) + ["q.bs.toe.t"]
+        fr = _retry(lambda: ds.fetch_fs(
+            info.code, _fetch_start(info), _cached_end(info),
+            area=info.area, metrics=fin_metrics))
+    except Exception as e:  # noqa: BLE001
+        row.status, row.fail_reason = "unjudged", f"c5财务取数失败：{type(e).__name__}: {e}"
+        return row
+    if not fr.ok or not fr.fin:
+        row.status, row.fail_reason = "unjudged", "c5财务取数失败：" + (fr.reason or "无财务数据")
+        return row
+    fin_points, _ = contracts.normalize_fin(
+        fr.data, code=info.code, allow_total_equity_fallback=True)
+    _as_of = None
+    try:
+        _as_of = dt.date.fromisoformat(str(row.data_end)[:10]) if row.data_end else None
+    except ValueError:
+        _as_of = None
+    c5f = c5_financial_growth(fin_points, low_metrics, daily, as_of=_as_of)
+    row.c6 = c5f
+    if c5f["status"] == "unjudged":
+        row.status, row.fail_reason = "unjudged", "c5财务字段缺失：" + c5f["reason"]
+        return row
+    if not c5f["passed"]:
+        row.status, row.fail_reason = "rejected", "c5_financial_decline"
+        row.note = "条件5：" + c5f["detail"]
+        return row
+    _refresh_actual_attribution(row, daily, pcts, masks, current, annual_fee, fin_points)
+    row.status = "selected"
+    return row
+
+
+# ---------------------------------------------------------------- 缓存
+def _cache_path(info: index_universe.IndexInfo) -> pathlib.Path:
+    return CACHE_DIR / info.area / f"{info.code}.json"
+
+
+def _read_cache(info: index_universe.IndexInfo) -> dict | None:
+    p = _cache_path(info)
+    if not p.is_file():
+        return None
+    try:
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        if obj.get("params_hash") != PARAMS_HASH:
+            return None
+        if obj.get("data_cutoff") != str(_cached_end(info)):
+            return None
+        return obj.get("row")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _write_cache(info: index_universe.IndexInfo, row: Row) -> None:
+    p = _cache_path(info)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"params_hash": PARAMS_HASH,
+                              "data_cutoff": str(_cached_end(info)),
+                              "row": row.as_dict()},
+                              ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(p)
+
+
+# ---------------------------------------------------------------- 输出
+def _fmt_pct(x: Any, d: int = 2) -> str:
+    return "—" if x is None else f"{float(x) * 100:.{d}f}%"
+
+
+def _fmt_size(x: Any) -> str:
+    return "—" if x is None else f"{float(x):.2f} 亿"
+
+
+def _pct_pair(q1: dict, q2: dict, key: str) -> str:
+    a, b = q1.get(key), q2.get(key)
+    return "—" if a is None or b is None else f"{a * 100:.1f}% / {b * 100:.1f}%"
+
+
+def _num_pair(q1: dict, q2: dict, key: str) -> str:
+    a, b = q1.get(key), q2.get(key)
+    return "—" if a is None or b is None else f"{a:.2f} / {b:.2f}"
+
+
+def _div_pair(q1: dict, q2: dict) -> str:
+    """分红展示：逐笔（全收益−点位）均值；只展示，不参与条件。"""
+    vals = [q.get("avg_div") for q in (q1, q2)]
+    return ("—" if any(v is None for v in vals)
+            else f"{vals[0] * 100:+.2f}% / {vals[1] * 100:+.2f}%")
+
+
+FLAG_TEXT = {
+    "sample_negligible": "样本极少，仅作描述",
+    "sample_thin": "样本偏少",
+    "pl_inf": "盈亏比含无亏损期，已封顶",
+    "pl_thin_display": "亏损样本少，盈亏比不稳定",
+    "ev_unestimable": "历史旧标记：EV不可算（v173 起不再产生）",
+    "sample_empty": "无样本",
+    "no_forward": "未来数据不足",
+    "window_left_truncated": "窗口下界截断（0%）",
+    "window_right_truncated": "窗口上界截断（20%）",
+}
+
+
+def _condition_view(block: dict[str, Any], metric: str) -> dict[str, Any]:
+    d = (block or {}).get(metric)
+    if not d or not d.get("best_pair"):
+        return {"metric": "", "pair": "", "win": "", "plr": "", "sample": "",
+                "ev": "", "cost": "", "div": "", "clips": "", "years": "", "flags": ""}
+    qmap = {q["quarter"]: q for q in d.get("quarters") or []}
+    n1, n2 = d["best_pair"]
+    q1, q2 = qmap.get(n1, {}), qmap.get(n2, {})
+
+    def _pct_pair(key: str) -> str:
+        a, b = q1.get(key), q2.get(key)
+        return "—" if a is None or b is None else f"{a * 100:.1f}% / {b * 100:.1f}%"
+
+    def _num_pair(key: str) -> str:
+        a, b = q1.get(key), q2.get(key)
+        if key in ("plr", "plr_med"):
+            def one(q, v):
+                if v is not None:
+                    return f"{v:.2f}"
+                return "∞" if q.get("pl_inf") else "—"
+            return f"{one(q1, a)} / {one(q2, b)}"
+        return "—" if a is None or b is None else f"{a:.2f} / {b:.2f}"
+
+    def _signed_pair(key: str) -> str:
+        a, b = q1.get(key), q2.get(key)
+        return "—" if a is None or b is None else f"{a * 100:+.2f}% / {b * 100:+.2f}%"
+
+    def _signed_pair_field(key: str) -> str:
+        a, b = q1.get(key), q2.get(key)
+        return "—" if a is None or b is None else f"{a * 100:+.2f}% / {b * 100:+.2f}%"
+
+    def _diff_pair(k1: str, k2: str) -> str:
+        a, b = q1.get(k1), q1.get(k2)
+        c, d2 = q2.get(k1), q2.get(k2)
+        if None in (a, b, c, d2):
+            return "—"
+        return f"{(a - b) * 100:+.2f}% / {(c - d2) * 100:+.2f}%"
+
+    def _div_pair() -> str:
+        vals = [q.get("avg_div") for q in (q1, q2)]
+        return "—" if any(v is None for v in vals) else f"{vals[0] * 100:+.2f}% / {vals[1] * 100:+.2f}%"
+
+    flags = [f for f in (d.get("flags") or [])
+             if f not in ("pl_inf", "pl_thin_display")]
+    inf_ns = [str(n) for n, q in ((n1, q1), (n2, q2)) if q.get("pl_inf")]
+    if inf_ns:
+        flags.append("N=" + "、".join(inf_ns) + " 无亏损样本，盈亏比为∞（不封顶）")
+
+    return {"metric": metric, "pair": f"N={n1}~{n2}",
+            "win": _pct_pair("win_rate"), "plr": _num_pair("plr"),
+            "plr_med": _num_pair("plr_med"),
+            "val": _signed_pair_field("val_contrib_mean"),
+            "fund": _signed_pair_field("fund_contrib_mean"),
+            "resid": _signed_pair_field("residual_mean"),
+            "price": _signed_pair_field("price_contrib_mean"),
+            "price_actual": _signed_pair_field("actual_price_mean"),
+            "rev": _diff_pair("price_contrib_mean", "val_contrib_mean"),
+            "sample": (f"{q1.get('n', 0)}/{q2.get('n', 0)}笔"
+                       f"（亏损 {q1.get('loss_n', 0)}/{q2.get('loss_n', 0)}笔）"),
+            "ev_mean": _signed_pair("ev_mean_net"),
+            "ev_med": _signed_pair("ev_med_net"),
+            "ev_true": _signed_pair("true_median_net"),
+            "div": _div_pair(),
+            "flags": "、".join(FLAG_TEXT.get(f, f) for f in flags)}
+
+
+def _metric_detail(block: dict[str, Any], metric: str) -> str:
+    """一个指标的完整明细（CSV/Markdown 用）。"""
+    v = _condition_view(block, metric)
+    if not v.get("pair"):
+        return f"{metric}：—"
+    div = f"；分红 {v['div']}" if v.get("div") not in (None, "", "—") else ""
+    return (f"{metric}：{v['pair']}；样本 {v['sample']}；"
+            f"净期望（扣费后）均值 {v['ev_mean']}；中位 {v['ev_med']}；"
+            f"样本真实收益中位（扣费后） {v['ev_true']}；"
+            f"胜率 {v['win']}；盈亏比 均值 {v['plr']}；中位 {v['plr_med']}；"
+            f"平均实际收益（扣费前） {v['price_actual']}；"
+            f"归因合计Δln {v['price']}；"
+            f"估值贡献 {v['val']}；反推基本面 {v['rev']}；"
+            f"其中真实基本面 {v['fund']}；残差 {v['resid']}{div}")
+
+
+def _condition_details(block: dict[str, Any], metrics: list[str]) -> str:
+    return "\n".join(_metric_detail(block, m) for m in metrics)
+
+
+def _current_values(r: Row) -> dict[str, float | None]:
+    """results.json 来自旧版本时也能补出当前估值倍数（只读 fundamental 缓存）。"""
+    if r.current_values:
+        return r.current_values
+    try:
+        p = pathlib.Path("cache/fundamental") / r.area / f"{r.code}.json"
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        rows = obj.get("data") or []
+        if rows:
+            last = rows[-1]
+            return {"PE": last.get("pe_ttm.mcw"), "PB": last.get("pb.mcw"),
+                    "PS": last.get("ps_ttm.mcw")}
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def _pct_value(pct: float | None, value: float | None) -> str:
+    p = _fmt_pct(pct)
+    if value is None:
+        return p
+    return f"{p} / {value:.2f}"
+
+
+def _etf_short(name: str) -> str:
+    """把基金全称压成可读的 ETF 简称。"""
+    s = str(name or "").strip()
+    if not s:
+        return ""
+    for suffix in ("交易型开放式指数证券投资基金", "交易型开放式指数基金",
+                   "交易型开放式指数", "指数证券投资基金", "证券投资基金",
+                   "指数型发起式证券投资基金", "指数型证券投资基金"):
+        if s.endswith(suffix):
+            s = s[:-len(suffix)] + "ETF"
+            break
+    s = s.replace("（LOF）", "").replace("(LOF)", "")
+    return s
+
+
+def _condition_html(block: dict[str, Any], metrics: list[str]) -> str:
+    """条件明细：交易指标在上，归因分解在下，分红最后。"""
+    out = []
+    for m in metrics:
+        v = _condition_view(block, m)
+        if not v.get("pair"):
+            out.append(f'<div class="cond-item"><b>{m}</b><span class="cond-na">—</span></div>')
+            continue
+        tip = (f' title="{html.escape(v["flags"], quote=True)}"'
+               if v.get("flags") else "")
+        sample = f'<span class="cond-sample">样本{v["sample"]}</span>'
+        div_line = (f'<div class="cond-line cond-divline"><span class="cond-k">分红</span>'
+                    f'{v["div"]}</div>' if v.get("div") not in (None, "", "—") else "")
+        # 真实基本面和残差折叠在“反推基本面”下面，默认不展开。
+        attr_rows = []
+        if v.get("fund") not in (None, "", "—"):
+            attr_rows.append(f'<div class="cond-attr-row"><span class="cond-k">真实基本面</span>'
+                             f'{v["fund"]}</div>')
+        if v.get("resid") not in (None, "", "—"):
+            attr_rows.append(f'<div class="cond-attr-row"><span class="cond-k">残差</span>'
+                             f'{v["resid"]}</div>')
+        attr_detail = (f'<details class="cond-attr"><summary>其中：真实基本面 / 残差</summary>'
+                       + "".join(attr_rows) + '</details>') if attr_rows else ""
+        out.append(
+            f'<div class="cond-item">'
+            f'<div class="cond-top"><b>{m}</b>&nbsp;&nbsp;'
+            f'<span class="cond-pair"{tip}>{v["pair"]}</span>&nbsp;&nbsp;'
+            f'{sample}</div>'
+            f'<div class="cond-line cond-ev cond-nowrap"><span class="cond-k">净期望（扣费后）</span>'
+            f'均值 {v["ev_mean"]}　中位 {v["ev_med"]}</div>'
+            f'<div class="cond-line"><span class="cond-k">样本真实收益中位（扣费后）</span>'
+            f'{v["ev_true"]}</div>'
+            f'<div class="cond-line cond-wl">'
+            f'<span class="cond-k">胜率</span>{v["win"]}'
+            f'<span class="cond-sep">盈亏比</span>均值 {v["plr"]}　中位 {v["plr_med"]}</div>'
+            f'<div class="cond-line"><span class="cond-k">平均实际收益（扣费前）</span>'
+            f'{v["price_actual"]}</div>'
+            f'<div class="cond-line"><span class="cond-k">归因合计Δln</span>'
+            f'{v["price"]}</div>'
+            f'<div class="cond-line"><span class="cond-k">估值贡献</span>{v["val"]}</div>'
+            f'<div class="cond-line"><span class="cond-k">反推基本面</span>{v["rev"]}</div>'
+            f'{attr_detail}'
+            f'{div_line}'
+            f'</div>')
+    return "".join(out) or '<span class="cond-na">—</span>'
+
+
+def _valuation_text(r: Row) -> str:
+    """当下估值/分位：PE/PB/PS 三行，供 CSV/MD 单列使用。"""
+    lines = []
+    for m in ("PE", "PB", "PS"):
+        pct = r.current_pcts.get(m)
+        val = (r.current_values or {}).get(m)
+        ps = "—" if pct is None else f"{pct * 100:.1f}%"
+        vs = "—" if val is None else f"{val:.1f}×"
+        lines.append(f"{m} {vs}  {ps}")
+    return "\n".join(lines)
+
+
+def _index_etf_lines(x: dict[str, Any]) -> tuple[str, str, str, str, str]:
+    """解析首列多行：名称/代码、ETF代码/简称、规模。"""
+    lines = str(x.get("指数/ETF/规模", "")).splitlines()
+    while len(lines) < 3:
+        lines.append("")
+    raw = lines[0].strip()
+    parts = raw.rsplit(" ", 1)
+    name, code = (parts[0], parts[1]) if len(parts) == 2 and any(c.isdigit() for c in parts[1]) else (raw, "")
+    etf_raw = lines[1].strip()
+    ep = etf_raw.split(" ", 1)
+    ecode, ename = (ep[0], ep[1]) if len(ep) == 2 and ep[0].isdigit() else ("", etf_raw)
+    return name, code, ecode, ename, lines[2].strip()
+
+def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
+    out = []
+    holdings = _load_holdings()
+    for r in sorted(rows, key=lambda x: (AREA_ORDER.get(x.area, 9),
+                                          -(x.a_speed or _a_speed(x)), x.name or x.code)):
+        etf = r.etf or {}
+        # 报告只读冻结结果，渲染阶段不再请求 ETF 规模。
+        r.current_values = _current_values(r)
+        etf_code = str(etf.get("code", "") or "")
+        etf_name = _etf_short(etf.get("name", "") or "")
+        out.append({
+            "区域": r.area,
+            "指数/ETF/规模": (f"{r.name} {r.code}\n{etf_code} {etf_name}\n"
+                              f"{_fmt_size(etf.get('size'))}"),
+            "持有": (holdings.get(r.code, {}) or {}).get("etf", "已持有") if r.code in holdings else "",
+            "A 综合/季": _pct2(r.a_speed or _a_speed(r)),
+            "当下估值/分位": _valuation_text(r),
+            "历史当下估值买入统计": _condition_details(r.c4, r.c4_metrics),
+            "历史低估区买入统计": _condition_details(r.c5, ["PE", "PB", "PS"]),
+            "业绩增长": (r.c6 or {}).get("detail", ""),
+        })
+    return out
+
+
+def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    selected = [r for r in rows if r.status == "selected"]
+    rejected = [r for r in rows if r.status == "rejected"]
+    unjudged = [r for r in rows if r.status == "unjudged"]
+    size_unknown = [r for r in rows if r.status == "size_unknown"]
+    area_end: dict[str, str] = {}
+    area_count: dict[str, int] = {}
+    for r in rows:
+        area_count[r.area] = area_count.get(r.area, 0) + 1
+        if r.data_end:
+            area_end[r.area] = max(area_end.get(r.area, ""), r.data_end)
+    for r in selected:
+        r.a_speed = _a_speed(r)
+    counts = {"total": len(rows), "selected": len(selected),
+              "rejected": len(rejected), "unjudged": len(unjudged),
+              "size_unknown": len(size_unknown),
+              "judged": len(selected) + len(rejected),
+              "data_cutoff": max(area_end.values(), default=str(dt.date.today())),
+              "data_end_by_area": area_end,
+              "counts_by_area": area_count}
+    _atomic_write_text(out_dir / "results.json", json.dumps(
+        {"params": PARAMS, "params_hash": PARAMS_HASH,
+         "build_id": os.environ.get("IIA_BUILD_ID", ""), "counts": counts,
+         "rows": [r.as_dict() for r in rows]}, ensure_ascii=False, indent=1))
+
+    def _csv(name: str, items: list[dict[str, Any]], cols: list[str]) -> None:
+        tmp = out_dir / (name + ".tmp")
+        with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(items)
+        tmp.replace(out_dir / name)
+
+    _csv("selected.csv", _selected_rows(selected),
+         ["区域", "指数/ETF/规模", "持有", "A 综合/季", "当下估值/分位",
+          "历史当下估值买入统计", "历史低估区买入统计", "业绩增长"])
+    _csv("rejected.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
+                           "否决原因": r.fail_reason, "说明": r.note} for r in rejected],
+         ["区域", "代码", "名称", "否决原因", "说明"])
+    try:
+        (out_dir / "build_info.json").write_text(json.dumps({
+            "build_id": os.environ.get("IIA_BUILD_ID", ""),
+            "version": (BASE / "VERSION").read_text(encoding="utf-8").strip(),
+            "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        }, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
+    except Exception:
+        pass
+    _csv("unjudged.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
+                           "原因": r.fail_reason} for r in unjudged],
+         ["区域", "代码", "名称", "原因"])
+    _csv("size_unknown.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
+                               "已确认ETF": (r.etf or {}).get("code", ""),
+                               "说明": r.note} for r in size_unknown],
+         ["区域", "代码", "名称", "已确认ETF", "说明"])
+
+    _write_md(out_dir, rows, counts)
+    _write_html(out_dir, rows, counts)
+    return counts
+
+
+def _write_md(out_dir, rows, counts):
+    lines = [f"# 选指报告 {dt.date.today().isoformat()}", ""]
+    _area_names = {"cn": "A股", "hk": "港股", "us": "美股"}
+    _ends = counts.get("data_end_by_area") or {}
+    _date_text = " · ".join(f"{_area_names.get(a, a)} {_ends[a]}" for a in ("cn", "hk", "us") if a in _ends)
+    lines += ["**五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。**",
+              f"**数据截止：{_date_text or counts.get('data_cutoff', '')}。**", ""]
+    lines += ["第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。ETF规模=份额×收盘价。PC估值排序：非负值在前、负值在后，负值按更高估值处理。", ""]
+    lines += [f"- 本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、"
+              f"未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。",
+              f"- 参数：{json.dumps(PARAMS, ensure_ascii=False)}", ""]
+    sel = _selected_rows([r for r in rows if r.status == "selected"])
+    lines += ["## 入选清单", ""]
+    if sel:
+        lines.append("| 指数/ETF/规模 | A 综合/季 | 当下估值/分位 | 历史当下估值买入统计 | 历史低估区买入统计 | 业绩增长 |")
+        lines.append("|---|---:|---|---|---|---|")
+        for x in sel:
+            first = str(x["指数/ETF/规模"]).replace("\n", "<br>")
+            a = str(x.get("A 综合/季", "")).replace("\n", "<br>")
+            val = str(x["当下估值/分位"]).replace("\n", "<br>")
+            c4 = str(x["历史当下估值买入统计"]).replace("\n", "<br>")
+            c5 = str(x["历史低估区买入统计"]).replace("\n", "<br>")
+            c6 = str(x.get("业绩增长", "")).replace("\n", "<br>")
+            lines.append(f"| {first} | {a} | {val} | {c4} | {c5} | {c6} |")
+    else:
+        lines.append("（本次无入选）")
+    for title, st in (("否决清单", "rejected"), ("未判定清单", "unjudged")):
+        lines += ["", f"## {title}", ""]
+        items = [r for r in rows if r.status == st]
+        if items:
+            lines.append("| 指数 | 代码 | 原因 | 说明 |")
+            lines.append("|---|---|---|---|")
+            for r in items:
+                lines.append(f"| {r.name} | {r.code} | {r.fail_reason} | {r.note} |")
+        else:
+            lines.append("（无）")
+    lines += ["", "## 规模未核实清单", ""]
+    items = [r for r in rows if r.status == "size_unknown"]
+    if items:
+        lines.append("| 指数 | 代码 | 已确认 ETF | 说明 |")
+        lines.append("|---|---|---|---|")
+        for r in items:
+            lines.append(f"| {r.name} | {r.code} | {(r.etf or {}).get('code', '')} | {r.note} |")
+    else:
+        lines.append("（无）")
+    _atomic_write_text(out_dir / "report.md", "\n".join(lines) + "\n")
+
+
+def _write_html(out_dir, rows, counts):
+    esc = html.escape
+    report_date = dt.date.today().isoformat()
+
+    def table(items, cols):
+        if not items:
+            return "<p class='empty'>（无）</p>"
+        head = "".join(f"<th>{esc(c)}</th>" for c in cols)
+        body = ""
+        for x in items:
+            body += "<tr>" + "".join(
+                f"<td>{esc(str(x.get(c, ''))).replace(chr(10), '<br>')}</td>"
+                for c in cols) + "</tr>"
+        return f"<div class='table-wrap'><table class='plain'><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
+
+    sel_rows = sorted([r for r in rows if r.status in ("selected",)],
+                      key=lambda x: (AREA_ORDER.get(x.area, 9),
+                                     -(x.a_speed or _a_speed(x)), x.name or x.code))
+    for r in sel_rows:
+        r.a_speed = _a_speed(r)
+    holdings = _load_holdings()
+    held_items = [(c, h) for c, h in holdings.items()
+                  if str(h.get("state") or "held") == "held"]
+    watch_items = [(c, h) for c, h in holdings.items()
+                   if str(h.get("state") or "held") == "watch"]
+    held_codes = {c for c, _ in held_items}
+    watch_codes = {c for c, _ in watch_items}
+
+    prev_date, prev_rows = _load_previous_snapshot(out_dir)
+    prev_sel = [r for r in prev_rows if r.status == "selected"]
+    prev_by = {r.code: r for r in prev_rows}
+    curr_codes = {r.code for r in sel_rows}
+    prev_codes = {r.code for r in prev_sel}
+    new_codes = (curr_codes - prev_codes) if prev_date else set()
+    drop_codes = (prev_codes - curr_codes) if prev_date else set()
+    def _area_ranks(items):
+        out = {}
+        seq = {}
+        for x in items:
+            seq[x.area] = seq.get(x.area, 0) + 1
+            out[x.code] = (x.area, seq[x.area])
+        return out
+
+    curr_rank = _area_ranks(sel_rows)
+    prev_rank = _area_ranks(sorted(prev_sel, key=lambda x: (AREA_ORDER.get(x.area, 9),
+                                                             -(x.a_speed or _a_speed(x)),
+                                                             x.name or x.code)))
+
+    def _change_flags(r: Row) -> list[str]:
+        flags: list[str] = []
+        if not prev_date:
+            return flags
+        p = prev_by.get(r.code)
+        if r.code in new_codes:
+            flags.append("本期新进")
+        if p is None:
+            return flags
+        if r.code in prev_rank and r.code in curr_rank and prev_rank[r.code] != curr_rank[r.code]:
+            pa, pn = prev_rank[r.code]
+            ca, cn = curr_rank[r.code]
+            if pa == ca:
+                flags.append(f"A 排名 {pn}→{cn}")
+        old_low = "/".join(p.low_metrics) or "—"
+        new_low = "/".join(r.low_metrics) or "—"
+        if old_low != new_low:
+            flags.append(f"低估指标 {old_low}→{new_low}")
+        for m in ("PE", "PB", "PS"):
+            a, b = (p.current_pcts or {}).get(m), (r.current_pcts or {}).get(m)
+            if a is None or b is None:
+                continue
+            if abs(float(b) - float(a)) * 100 >= 0.1:
+                flags.append(f"{m}分位 {a*100:.1f}%→{b*100:.1f}%")
+        return flags
+
+    change_rows: list[str] = []
+    for r in sel_rows:
+        flags = _change_flags(r)
+        if not flags:
+            continue
+        kind = "本期新进" if r.code in new_codes else "调整"
+        change_rows.append(
+            "<tr><td class='hname'>" + esc(r.name) + "</td><td>" + esc(r.code) +
+            "</td><td>" + kind + "</td><td>" + esc("；".join(flags)) + "</td></tr>")
+    for code in sorted(drop_codes):
+        r = prev_by.get(code)
+        if r is None:
+            continue
+        change_rows.append(
+            "<tr><td class='hname'>" + esc(r.name) + "</td><td>" + esc(code) +
+            "</td><td>本期掉出</td><td>上期入选，本期未入选</td></tr>")
+
+    change_section = ""
+    if prev_date:
+        change_section = (
+            "<div class='section'><h2>本期变化 <span class='count'>" +
+            str(len(change_rows)) + "</span></h2>"
+            f"<p class='sub'>对比上期：{esc(prev_date)}；新进 {len(new_codes)}，掉出 {len(drop_codes)}。</p>"
+            "<div class='hold-scroll'><table class='holdtable'><thead><tr>"
+            "<th>指数</th><th>代码</th><th>类型</th><th>变化</th></tr></thead><tbody>"
+            + ("".join(change_rows) if change_rows else
+               "<tr><td colspan='4' class='hreason'>本期无变化</td></tr>")
+            + "</tbody></table></div></div>"
+        )
+
+    # 持仓/关注计数条属于赘述，报告不再展示；实际持仓表保留。
+    hold_strip = ""
+
+    def _status_and_change(code: str) -> tuple[str, str, float | None]:
+        r = next((x for x in rows if x.code == code), None)
+        if r is None:
+            return "不在本次清单", "未扫描", None
+        if r.status != "selected":
+            return "本次未入选", (r.fail_reason or r.note or "未通过"), None
+        a = _a_speed(r)
+        if not prev_date:
+            return "仍在入选", "—", a
+        if code in new_codes:
+            return "仍在入选", "本期新进", a
+        p = prev_by.get(code)
+        if p is not None and code in prev_rank:
+            pa, pn = prev_rank[code]
+            ca, cn = curr_rank.get(code, (pa, 0))
+            d = pn - cn if pa == ca else 0
+            return "仍在入选", (f"A 排名 {pn}→{cn}" if d else "排名不变"), a
+        return "仍在入选", "—", a
+
+    hrows: list[str] = []
+    total_mv = 0.0
+    total_pnl = 0.0
+    for code, h in held_items:
+        r = next((x for x in rows if x.code == code), None)
+        state, change, a = _status_and_change(code)
+        mv = h.get("market_value")
+        if mv is not None:
+            total_mv += float(mv)
+        if h.get("pnl") is not None:
+            total_pnl += float(h["pnl"])
+        low = "/".join(r.low_metrics) if r is not None else "—"
+        note = "；".join(x for x in (str(h.get("note") or ""), str(h.get("review") or "")) if x) or "—"
+        hrows.append(
+            "<tr data-code='" + esc(code) + "'><td class='hname'>" + esc(str(h.get("name") or (r.name if r else code))) +
+            "<span class='hold-badge'>已持有</span></td>"
+            f"<td>{esc(str(h.get('etf') or '—'))}</td><td>{esc(state)}</td>"
+            f"<td>{_pct2(a) if a is not None else '—'}</td>"
+            f"<td>{esc(low)}</td><td class='hreason'>{esc(change + '；' + note if note != '—' else change)}</td></tr>")
+
+    overlap_html = ""
+    if held_items:
+        cset: dict[str, set[str]] = {}
+        cerr: list[str] = []
+        for code, _ in held_items:
+            hr = next((x for x in rows if x.code == code), None)
+            s, err = _constituent_set(code, hr.area if hr else "cn")
+            if s:
+                cset[code] = s
+            elif err:
+                cerr.append(f"{code}: {err}")
+        if len(cset) >= 2:
+            names = {code: str(h.get("name") or code) for code, h in held_items}
+            pairs = []
+            codes = list(cset)
+            for i, a in enumerate(codes):
+                for b in codes[i + 1:]:
+                    inter = cset[a] & cset[b]
+                    if inter:
+                        pairs.append((names.get(a, a), names.get(b, b), len(inter),
+                                      len(inter) / len(cset[a]) * 100,
+                                      len(inter) / len(cset[b]) * 100))
+            if pairs:
+                pair_rows = "".join(
+                    f"<tr><td>{esc(a)}</td><td>{esc(b)}</td><td>{n}</td>"
+                    f"<td>{pa:.1f}%</td><td>{pb:.1f}%</td></tr>"
+                    for a, b, n, pa, pb in pairs)
+                overlap_html = (
+                    "<div class='overlap-title'>成分股重叠</div>"
+                    "<div class='table-wrap'><table class='holdtable'><thead><tr>"
+                    "<th>指数 A</th><th>指数 B</th><th>共同样本</th><th>占 A</th><th>占 B</th>"
+                    "</tr></thead><tbody>" + pair_rows + "</tbody></table></div>")
+            else:
+                overlap_html = "<div class='overlap-title'>成分股重叠：未发现共同样本</div>"
+        elif cerr:
+            overlap_html = "<div class='overlap-title'>成分股重叠：样本不可用（" + esc("；".join(cerr)) + "）</div>"
+        else:
+            overlap_html = "<div class='overlap-title'>成分股重叠：样本不足</div>"
+
+    hold_section = ""
+    if held_items:
+        dup = len(held_items) - len({c for c, _ in held_items})
+        overlap = ("指数层面：" + (f"发现 {dup} 个重复" if dup else f"{len(held_items)} 个不同指数，无重复")
+                   + "；成分股重叠见下表")
+        hold_section = (
+            "<div class='section'><h2>我的持仓 <span class='count'>" + str(len(held_items)) + "</span></h2>"
+            + f"<div class='hold-overlap'>{esc(overlap)}</div>"
+            "<div class='hold-scroll'><table class='holdtable'><thead><tr>"
+            "<th>持仓标的</th><th>跟踪标的</th><th>本次状态</th><th>A 综合/季</th>"
+            "<th>低估值指标</th><th>变化 / 说明</th>"
+            "</tr></thead><tbody>" + "".join(hrows) + "</tbody></table></div>"
+            + overlap_html + "</div>"
+        )
+
+    watch_section = ""
+    if watch_items:
+        wrows = []
+        for code, h in watch_items:
+            r = next((x for x in rows if x.code == code), None)
+            selected = bool(r and r.status == "selected")
+            wrows.append(
+                "<tr data-code='" + esc(code) + "'><td class='hname'>" +
+                esc(str(h.get("name") or (r.name if r else code))) +
+                "<span class='watch-badge'>已关注</span></td>"
+                f"<td>{esc(str(h.get('etf') or '—'))}</td>"
+                f"<td>{'本次入选' if selected else '本次未入选'}</td>"
+                f"<td>{_pct2(_a_speed(r)) if selected and r else '—'}</td>"
+                "<td><button type='button' class='watch-remove' data-code='" +
+                esc(code) + "'>移除</button></td></tr>")
+        watch_section = (
+            "<div class='section'><h2>我的关注 <span class='count'>" + str(len(watch_items)) + "</span></h2>"
+            "<p class='sub'>仅观察，不代表持仓。点入选清单星标可临时加入本页关注。</p>"
+            "<div class='hold-scroll'><table class='holdtable'><thead><tr>"
+            "<th>关注标的</th><th>跟踪标的</th><th>本次状态</th><th>A 综合/季</th><th>操作</th>"
+            "</tr></thead><tbody>" + "".join(wrows) + "</tbody></table></div></div>"
+        )
+
+    def _sel_tools() -> str:
+        return (
+            "<div class='sel-tools'><b>筛选</b>"
+            f"<button type='button' class='sel-filter active' data-kind='all'>全部 {len(sel_rows)}</button>"
+            f"<button type='button' class='sel-filter' data-kind='held'>已持有 {len(held_codes)}</button>"
+            f"<button type='button' class='sel-filter' data-kind='watch'>已关注 <span id='watch-btn-count'>{len(watch_codes)}</span></button>"
+            "</div>"
+        )
+
+    # 供 JS 使用
+    watch_json = json.dumps(sorted(watch_codes), ensure_ascii=False)
+    held_json = json.dumps(sorted(held_codes), ensure_ascii=False)
+
+    sel = _selected_rows(sel_rows)
+    rej = [{"名称/代码": f"{r.name} {r.code}", "否决原因": r.fail_reason, "说明": r.note}
+           for r in rows if r.status == "rejected"]
+    unj = [{"名称/代码": f"{r.name} {r.code}", "原因": r.fail_reason}
+           for r in rows if r.status == "unjudged"]
+    unk = [{"名称/代码": f"{r.name} {r.code}", "已确认ETF": (r.etf or {}).get("code", ""),
+            "说明": r.note} for r in rows if r.status == "size_unknown"]
+
+    def _pct_cell(txt):
+        raw = str(txt or "").strip()
+        if not raw or raw == "—":
+            return "<td class='metric one' title='—'><span class='na'>—</span></td>"
+        parts = [x.strip() for x in raw.split(" / ", 1)]
+        pct = parts[0]
+        val = parts[1] if len(parts) > 1 else ""
+        try:
+            num = float(pct.rstrip("%"))
+        except ValueError:
+            num = 999
+        cls = "z-low" if num <= 20 else "z-low2" if num <= 35 else "z-mid" if num <= 65 else "z-high2" if num <= 80 else "z-high"
+        try:
+            pshow = f"{num:.1f}%"
+        except Exception:  # noqa: BLE001
+            pshow = pct
+        try:
+            vshow = f"{float(val):.1f}×"
+        except Exception:  # noqa: BLE001
+            vshow = (val + "×") if val else ""
+        return (f"<td class='metric' title='{esc(pct)} / {esc(val)}'>"
+                f"<span class='metric-pct {cls}'>{esc(pshow)}</span>"
+                f"<span class='metric-val'>{esc(vshow)}</span></td>")
+
+    def _name_cell(txt):
+        raw = str(txt or "").strip()
+        parts = raw.rsplit(" ", 1)
+        if len(parts) == 2 and any(ch.isdigit() for ch in parts[1]):
+            return (f"<td class='name-cell'><div class='name'>{esc(parts[0])}</div>"
+                    f"<div class='code'>{esc(parts[1])}</div></td>")
+        return f"<td class='name-cell'><div class='name'>{esc(raw)}</div></td>"
+
+    def _etf_cell(txt):
+        raw = str(txt or "").strip()
+        parts = raw.split(" ", 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            return (f"<td class='etf-cell'><span class='etf-code'>{esc(parts[0])}</span>"
+                    f"<div class='etf-name'>{esc(parts[1])}</div></td>")
+        return f"<td class='etf-cell'><div class='etf-name'>{esc(raw)}</div></td>"
+
+    def _etf_size_cell(txt, size):
+        raw = str(txt or "").strip()
+        parts = raw.split(" ", 1)
+        code = parts[0] if len(parts) == 2 and parts[0].isdigit() else ""
+        name = parts[1] if code else raw
+        badge = f"<span class='etf-code'>{esc(code)}</span>" if code else ""
+        return (f"<td class='etf-cell'>{badge}<div class='etf-name'>{esc(name)}</div>"
+                f"<div class='etf-size-big'>{esc(str(size or '—'))}</div></td>")
+
+    selected_html = ""
+    for x, r in zip(sel, sel_rows):
+        name, code, ecode, ename, size_txt = _index_etf_lines(x)
+        held_mark = ("<span class='hold-badge'>已持有</span>" if r.code in held_codes else "")
+        watch_mark = ("<span class='watch-badge'>已关注</span>" if r.code in watch_codes else "")
+        watch_star = (
+            f"<button type='button' class='watch-star' data-code='{esc(r.code)}' "
+            f"title='加入/移除本页关注'>☆</button>")
+        first_html = (
+            f"<td class='idxcell' rowspan='3'>"
+            f"<div class='idx-name'>{esc(name)}{held_mark}{watch_mark}{watch_star}</div>"
+            f"<div class='idx-code'>{esc(code)}</div>"
+            f"<div class='idx-etfcode'>{esc(ecode)}</div>"
+            f"<div class='idx-etfname'>{esc(ename)}</div>"
+            f"<div class='idx-size'>{esc(size_txt)}</div>"
+            f"</td>"
+        )
+        c6parts = (r.c6 or {}).get("parts", {})
+        for k, m in enumerate(("PE", "PB", "PS")):
+            pct = r.current_pcts.get(m)
+            val = (r.current_values or {}).get(m)
+            vs = "—" if val is None else f"{val:.1f}×"
+            ps = "—" if pct is None else f"{pct * 100:.1f}%"
+            pcls = "pct-low" if pct is not None and pct <= PARAMS["low_zone"] else ""
+            vline = (f"<div class='vline'><b>{m}</b><span>{vs}</span>"
+                     f"<span class='{pcls}'>{ps}</span></div>")
+            cond3 = (_condition_html(r.c4, [m]) if m in r.c4_metrics
+                     else "<span class='cond-na'>—</span>")
+            cond4 = _condition_html(r.c5, [m])
+            c6_text = c6parts.get(m, "—") if m in r.low_metrics else "—"
+            if c6_text and c6_text != "—" and "：" in c6_text:
+                glabel, _, gval = c6_text.partition("：")
+                gcls = "pos" if gval.startswith("+") else ("neg" if gval.startswith("-") else "")
+                streak = (r.c6 or {}).get("streaks", {}).get(m, 0)
+                c6_inner = (f"<div class='glabel'>{esc(glabel)}</div>"
+                            f"<div class='gnum {gcls}'>{esc(gval)}</div>"
+                            f"<div class='gstreak'>连涨{int(streak)}季</div>")
+            else:
+                c6_inner = "<div class='gna'>—</div>"
+            c6_cell = f"<td class='c6cell'>{c6_inner}</td>"
+            cells = (f"<td class='valcell'>{vline}</td>"
+                     f"<td class='cond'>{cond3}</td>"
+                     f"<td class='cond'>{cond4}</td>"
+                     f"{c6_cell}")
+            row_attr = f" class='sel-row' data-code='{esc(r.code)}'"
+            if k == 0:
+                selected_html += "<tr" + row_attr + ">" + first_html + cells + "</tr>"
+            else:
+                selected_html += "<tr" + row_attr + ">" + cells + "</tr>"
+
+    if not sel_rows:
+        selected_html = "<tr><td colspan='5' class='empty'>（本次无入选）</td></tr>"
+
+    rank_html = ""
+    _area_seq = {}
+    for r in sel_rows:
+        _area_seq[r.area] = _area_seq.get(r.area, 0) + 1
+        i = _area_seq[r.area]
+        cmean, cmed = _speed_stats(r, "c4")
+        hmean, hmed = _speed_stats(r, "c5")
+        true_med = _true_median_stat(r)
+        a = (cmean + true_med) / 2.0
+        rank_html += (
+            "<tr>"
+            f"<td class='rk'>{i}</td>"
+            f"<td class='ra'>{esc(AREA_LABEL.get(r.area, r.area))}</td>"
+            f"<td class='rn'>{esc(r.name)} <span class='rc'>{esc(r.code)}</span></td>"
+            f"<td class='rn'>{len(r.low_metrics)}</td>"
+            f"<td><b>{_pct2(a)}</b></td>"
+            f"<td>{_pct2(cmean)}</td><td>{_pct2(true_med)}</td>"
+            f"<td>{_pct2(cmed)}</td>"
+            f"<td>{_pct2(hmean)}</td><td>{_pct2(hmed)}</td>"
+            f"<td class='rh'>{_hist_note(cmean, cmed, hmean, hmed)}</td>"
+            "</tr>"
+        )
+    rank_panel = (
+        "<div class='rank-panel' id='rankcalc'><div class='table-wrap'>"
+        "<table class='rankcalc'><thead><tr>"
+        "<th>名次</th><th>区域</th><th>指数</th><th>低估数</th><th>A 综合/季</th>"
+        "<th>净期望均值/季</th><th>真实中位/季</th><th>C 中位/季</th>"
+        "<th>H 均值/季</th><th>H 中位/季</th>"
+        "<th>历史佐证</th></tr></thead><tbody>" + rank_html + "</tbody></table></div></div>"
+    )
+
+    css = r"""
+    :root{--bg:#f6f3ea;--panel:#fffdf8;--panel2:#f7f3e9;--line:#e4ddcd;
+      --text:#1e2b22;--muted:#6d7a6e;--accent:#2f6b47;--good:#1d7d52;
+      --warn:#a66a18;--bad:#b23a34}
+    body{background:
+      radial-gradient(1100px 620px at 8% -10%,#e8f0df 0%,transparent 58%),
+      radial-gradient(900px 520px at 100% 0%,#f7e9d9 0%,transparent 55%),var(--bg);
+      color:var(--text);font:13.5px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",
+      "Noto Sans CJK SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+    .wrap{max-width:1680px;margin:0 auto;padding:34px 28px 70px}
+    .top{margin:0 0 8px}
+    h1{font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif;font-size:36px;
+      line-height:1.18;letter-spacing:-.9px;color:#1b2b21;margin:0 0 6px}
+    .date{color:#fffdf7;background:#20352a;border:0;font-size:12px;font-weight:700;
+      padding:4px 11px;border-radius:999px;margin-left:8px;vertical-align:middle}
+    .sub{color:#738176;font-size:12px;margin:0}
+    h2{font-family:Georgia,"Songti SC",serif;font-size:23px;color:#1e3025;
+      margin:0 0 6px;letter-spacing:-.2px;display:flex;align-items:center;gap:8px}
+    .count{display:inline-flex;align-items:center;justify-content:center;min-width:26px;
+      height:22px;padding:0 8px;border-radius:999px;background:#e7f1e6;
+      color:#2f6b47;font-size:11.5px;font-weight:800}
+    .section{margin-top:30px}
+    .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;
+      margin:16px 0 18px;background:rgba(255,253,248,.7);border:1px solid var(--line);
+      border-radius:14px;padding:7px}
+    .kpi{display:flex;align-items:baseline;gap:8px;background:#fbf8ef;
+      border:1px solid #e8e1d2;border-radius:10px;padding:8px 11px}
+    .kpi b{display:inline;color:#6f7c71;font-size:10px;font-weight:700;white-space:nowrap}
+    .kpi strong{font-size:19px;font-weight:750;color:#23382a;line-height:1.1}
+    .kpi.good{border-left:2px solid var(--good)}.kpi.good strong{color:var(--good)}
+    .kpi.warn{border-left:2px solid var(--warn)}.kpi.warn strong{color:var(--warn)}
+    .table-wrap{background:var(--panel);border:1px solid var(--line);border-radius:16px;
+      box-shadow:0 12px 32px rgba(60,50,25,.06);margin-top:14px;overflow:auto}
+    table.selected{font-size:11.5px;background:var(--panel)}
+    table.selected thead th{background:#efe9dc;color:#536656;border-bottom:2px solid #ddd3c0;
+      font-size:10px;font-weight:700;padding:9px 8px;letter-spacing:.02em;position:sticky;top:0;z-index:4}
+    table.selected thead tr:first-child th{text-align:center}
+    table.selected thead th:first-child{text-align:left}
+    table.selected td{border-bottom:1px solid #ece6d8;padding:8px 8px;vertical-align:top;background:var(--panel)}
+    table.selected tbody tr:nth-child(even) td{background:#fbf8f0}
+    table.selected tbody tr:hover td:not(.idxcell){background:#f2f7ee}
+    table.selected td:first-child,table.selected th:first-child{position:sticky;left:0;z-index:3;
+      background:#fcfaf5;box-shadow:1px 0 0 #e8e0d0}
+    table.selected thead th:first-child{background:#efe9dc;z-index:5}
+    table.selected td:nth-child(-n+5){padding:6px 6px}
+    .name{color:#1f3326;font-size:11.5px;font-weight:700;white-space:normal;line-height:1.25}
+    .code{color:#869289;font-size:9.5px;margin-top:2px}
+    .metric{padding:5px 3px!important;text-align:left;white-space:nowrap}
+    .metric-pct{display:block;font-size:10.5px;font-weight:750;line-height:1.35;
+      padding:0 3px;border-radius:4px;width:max-content}
+    .metric-val{display:block;color:#7e8b81;font-size:9px;line-height:1.3;margin-top:1px}
+    .z-low{color:#052e16;background:#86efac}.z-low2{color:#1a2e05;background:#bef264}
+    .z-mid{color:#334155;background:#e2e8f0}.z-high2{color:#451a03;background:#fcd34d}
+    .z-high{color:#450a0a;background:#fca5a5}
+    .lowcell{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .lowtext{display:inline-block;max-width:fit-content;color:#2f6b47;background:#e7f1e6;
+      border:1px solid #c7ddca;border-radius:4px;padding:0 4px;font-size:8.5px;white-space:nowrap}
+    .etf-code{display:inline-block;color:#23506b;background:#e8f2f7;border:1px solid #c7dce8;
+      border-radius:5px;padding:0 4px;font-size:9.5px}
+    .etf-name{color:#4c5d51;font-size:10.5px;margin-top:3px;line-height:1.35}
+    .etf-size-big{color:#1e3828;font-size:12px;font-weight:750;margin-top:4px}
+    table.selected thead th.condcol{width:252px;min-width:252px;max-width:252px}
+    table.selected thead th.c6col{width:190px;min-width:190px;max-width:190px}
+    table.selected{min-width:1120px;table-layout:fixed}
+    table.selected th:nth-child(1){width:205px}
+    table.selected th:nth-child(2){width:112px}
+    table.selected th:nth-child(3),table.selected th:nth-child(4){width:335px}
+    table.selected th:nth-child(5){width:165px}
+    td.idxcell{width:205px;min-width:205px;max-width:205px;padding:10px 9px;
+      background:linear-gradient(180deg,#fcfaf4,#f6f1e5)!important;vertical-align:middle}
+    .idx-name{font-size:13px;font-weight:800;color:#1e3828;line-height:1.3}
+    .idx-code{font-size:10px;color:#7c8a7f;letter-spacing:.03em;margin:1px 0 6px}
+    .idx-etfcode{display:inline-block;font-size:10px;font-weight:700;color:#23506b;
+      background:#e8f2f7;border:1px solid #c7dce8;border-radius:5px;padding:0 5px}
+    .idx-etfname{font-size:10.5px;color:#4c5d51;line-height:1.35;margin-top:3px}
+    .idx-size{font-size:13px;font-weight:800;color:#1e3828;margin-top:4px;
+      font-variant-numeric:tabular-nums}
+    td.cond{width:335px;min-width:335px;max-width:335px;padding:6px 7px}
+    td.c6cell{width:165px;min-width:165px;max-width:165px}
+    td.valcell{width:112px;min-width:112px;max-width:112px;padding:8px 7px;
+      font-variant-numeric:tabular-nums;vertical-align:middle}
+    .vline{display:block;font-size:11px;line-height:1.35;white-space:nowrap}
+    .vline b,.vline span{display:block}
+    .vline b{color:#536656;font-size:10px;font-weight:700;line-height:1.2}
+    .vline .vval{color:#1e3828;font-weight:750;font-size:11.5px}
+    .vline .pct-low{color:#1d7d52;font-weight:800;background:#e7f3ea;border-radius:4px;padding:0 4px;width:max-content}
+    td.c6cell{white-space:normal;width:190px;min-width:190px;max-width:190px;
+      padding:6px 7px;color:#3f6650;font-size:10.5px;line-height:1.45;
+      background:#f5f9f2 !important}
+    td.c6cell .na{color:#9aa498}
+    td.cond{white-space:normal;width:252px;min-width:252px;max-width:252px;padding:5px 6px}
+    .cond-item{background:#fbf8ef;border:1px solid #ebe3d3;border-left:2px solid #8eb79a;
+      border-radius:7px;padding:5px 7px 4px;margin:3px 0}
+    .cond-top{display:grid;grid-template-columns:auto minmax(48px,48px) minmax(0,1fr);
+      align-items:center;gap:5px;font-size:11px;color:#2c4635;line-height:1.28}
+    .cond-top b{color:#1e3828;white-space:nowrap}
+    .cond-pair{justify-self:end;text-align:right;white-space:nowrap;
+      color:#5b7162;font-size:10px;font-variant-numeric:tabular-nums;
+      background:#f0ece1;padding:0 5px;border-radius:999px}
+    .cond-line{display:flex;align-items:baseline;gap:5px;flex-wrap:wrap;color:#6b796e;
+      font-size:10.5px;line-height:1.42;margin-top:1px}
+    .cond-k{color:#8b978d;font-size:9px;min-width:30px;flex:0 0 30px}
+    .cond-ev{color:#2d5740;font-size:10.5px}
+    .cond-ev .cond-k{color:#397a53}
+    .cond-sep{color:#9aa498;font-size:8.5px;margin-left:6px}
+    .cond-divline{color:#397a53}
+    details summary{color:#4b7a5c;font-size:9.5px;cursor:pointer;margin-top:2px}
+    .cond-extra{color:#7d8b80;font-size:9.5px;margin-top:2px;line-height:1.42}
+    .cond-na{color:#9aa498}
+    details.fold{margin-top:18px;border:1px solid var(--line);border-radius:14px;
+      background:var(--panel);overflow:hidden;box-shadow:0 5px 18px rgba(60,50,25,.035)}
+    details.fold>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;
+      padding:10px 14px;color:#2c4635;font-size:13px;font-weight:700}
+    details.fold>summary::-webkit-details-marker{display:none}
+    details.fold>summary:before{content:"▸";color:#7cae89;font-size:12px}
+    details.fold[open]>summary:before{content:"▾"}
+    details.fold>summary b{color:#7c8a7f;font-size:11px;font-weight:650}
+    details.fold>summary .fold-hint{margin-left:auto;color:#98a399;font-size:10px}
+    details.fold .fold-body{padding:0 10px 10px}
+    details.fold .table-wrap{margin-top:2px;border:0;box-shadow:none}
+    .empty-line{color:#7c8a7f;font-size:11px;margin-top:14px;padding:8px 11px;
+      background:#fbf8ef;border:1px dashed #ddd5c5;border-radius:9px}
+    .empty-line b{color:#2c4635}
+    table.plain{background:var(--panel);font-size:11.5px}
+    table.plain th{background:#efe9dc;color:#536656;border-bottom:2px solid #ddd3c0;text-align:left}
+    table.plain td{border-bottom:1px solid #ece6d8;color:#4b5d50;text-align:left}
+    table.plain tbody tr:nth-child(even) td{background:#fbf8f0}
+    .empty{color:#8b978d;padding:16px}
+    .foot{color:#8e9a90;font-size:10.5px;margin-top:34px;border-top:1px solid #e4ddcd;padding-top:14px}
+    @media(max-width:900px){.wrap{padding:22px 12px 50px}.kpis{grid-template-columns:repeat(2,1fr)}
+      h1{font-size:28px}.date{font-size:10px}}
+    """
+
+    def fold(title, count, body, cls=""):
+        return (f"<details class='fold {cls}'><summary><span>{title}</span>"
+                f"<b>{count}</b><span class='fold-hint'>点击展开</span></summary>"
+                f"<div class='fold-body'>{body}</div></details>")
+
+    tail = []
+    if rej:
+        tail.append(fold("否决清单", len(rej), table(rej, ["名称/代码", "否决原因", "说明"])))
+    if unj:
+        tail.append(fold("未判定清单", len(unj), table(unj, ["名称/代码", "原因"])))
+    if unk:
+        tail.append(fold("规模未核实清单", len(unk), table(unk, ["名称/代码", "已确认ETF", "说明"])))
+    empty_n = []
+    if not unj:
+        empty_n.append("未判定 <b>0</b>")
+    if not unk:
+        empty_n.append("规模未核实 <b>0</b>")
+    if empty_n:
+        tail.append(f"<div class='empty-line'>{' · '.join(empty_n)}</div>")
+    tail_sections = "".join(tail)
+
+    css += r"""
+    table.selected{min-width:932px!important;table-layout:fixed!important}
+    table.selected th:nth-child(1){width:120px!important}
+    table.selected th:nth-child(2){width:72px!important}
+    table.selected th:nth-child(3),table.selected th:nth-child(4){width:320px!important}
+    table.selected th:nth-child(5){width:100px!important}
+    table.selected th:nth-child(n+2),table.selected td:nth-child(n+2){text-align:left!important}
+    td.idxcell{width:120px!important;min-width:120px!important;max-width:120px!important;
+      padding:5px 6px!important;vertical-align:middle!important}
+    .idx-head{display:flex;align-items:baseline;gap:4px;flex-wrap:nowrap;line-height:1.15}
+    .idx-name{font-size:11px!important;font-weight:800;white-space:nowrap}
+    .idx-code{font-size:8px!important;color:#8a978b;margin-left:auto}
+    .idx-etf{display:flex;align-items:baseline;gap:3px;margin-top:2px;line-height:1.2;overflow:hidden}
+    .idx-etfcode{font-size:8px!important;padding:0 3px!important}
+    .idx-etfname{font-size:8.5px!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .idx-size{font-size:11px!important;font-weight:800;margin-top:2px;line-height:1.15}
+    td.valcell{width:72px!important;min-width:72px!important;max-width:72px!important;
+      padding:9px 3px 3px!important;text-align:left!important;vertical-align:top!important}
+    .vline{display:flex;flex-direction:column;align-items:flex-start;gap:0;line-height:1.12}
+    .vline b{font-size:11px!important;letter-spacing:.06em}
+    .vline .vval{font-size:13px!important;font-weight:800}
+    .vline .pct-low{font-size:11px!important;padding:0 3px!important;margin-top:0}
+    td.cond{width:320px!important;min-width:320px!important;max-width:320px!important;
+      padding:4px 5px!important;vertical-align:top!important}
+    td.c6cell{width:100px!important;min-width:100px!important;max-width:100px!important;
+      padding:9px 6px 3px!important;text-align:left!important;vertical-align:top!important}
+    .glabel{font-size:9.5px!important;line-height:1.15;white-space:nowrap;color:#7d8b80}
+    .gnum{font-size:13px!important;line-height:1.15;margin-top:0}
+    .gstreak{font-size:9.5px!important;line-height:1.2;color:#6f8f78;margin-top:1px;white-space:nowrap}
+    .gbypass{font-size:9.5px!important;line-height:1.2;color:#1d7d52;font-weight:800;white-space:nowrap}
+    td.cond .cond-item{padding:3px 5px 2px!important;margin:2px 0!important}
+    td.cond .cond-top{font-size:10px!important;line-height:1.15!important}
+    td.cond .cond-line{font-size:9.5px!important;line-height:1.3!important;margin-top:1px!important;gap:4px!important}
+    td.cond .cond-k{font-size:8.5px!important;min-width:28px!important}
+    td.cond .cond-ev{font-size:10px!important}
+    td.cond details summary{font-size:8.5px!important;margin-top:1px!important}
+    td.cond .cond-extra{font-size:8.5px!important;line-height:1.35!important}
+
+    """
+
+    css += r"""
+    table.selected th:nth-child(n+2),table.selected td:nth-child(n+2){text-align:left!important}
+    table.selected th:nth-child(n+2){padding-left:9px!important}
+    td.valcell{padding-left:9px!important;padding-right:3px!important}
+    td.cond{padding-left:0!important;padding-right:0!important}
+    td.cond .cond-item{padding-left:9px!important;padding-right:7px!important}
+    td.c6cell{padding-left:9px!important;padding-right:4px!important}
+    """
+
+    css += r"""
+    /* v219: same-line key metrics; fold attribution detail; narrower growth col */
+    table.selected{min-width:900px!important}
+    table.selected th:nth-child(3),table.selected th:nth-child(4){width:312px!important}
+    td.cond{width:312px!important;min-width:312px!important;max-width:312px!important}
+    table.selected th:nth-child(5){width:92px!important}
+    td.c6cell{width:92px!important;min-width:92px!important;max-width:92px!important;
+      padding-left:5px!important;padding-right:2px!important}
+    td.c6cell .glabel{font-size:8px!important}
+    td.c6cell .gnum{font-size:9.5px!important;margin-left:2px!important;font-weight:800!important}
+    td.c6cell .gstreak{font-size:8px!important}
+    td.cond .cond-nowrap{white-space:nowrap!important}
+    td.cond .cond-wl{white-space:nowrap!important;font-size:8px!important;gap:4px!important}
+    td.cond .cond-wl .cond-k{font-size:7.5px!important}
+    td.cond .cond-attr{margin-top:1px!important}
+    td.cond .cond-attr summary{font-size:7.5px!important;color:#8b978d!important;
+      cursor:pointer;line-height:1.2;list-style:none}
+    td.cond .cond-attr summary::-webkit-details-marker{display:none}
+    td.cond .cond-attr summary:before{content:"▸ ";color:#9aa498}
+    td.cond .cond-attr[open] summary:before{content:"▾ "}
+    td.cond .cond-attr-row{padding-left:9px!important;font-size:8px!important;
+      line-height:1.25!important;color:#6b796e!important;white-space:nowrap!important}
+    """
+
+    css += r"""
+    /* v219 final table */
+    table.selected{min-width:908px!important;table-layout:fixed!important}
+    table.selected thead th{font-size:9.5px!important;font-weight:700!important;
+      padding:6px 4px!important;white-space:nowrap!important;line-height:1.2!important;
+      letter-spacing:.02em!important}
+    table.selected th:nth-child(1){width:120px!important}
+    table.selected th:nth-child(2){width:72px!important;font-size:9.5px!important}
+    table.selected th:nth-child(3),table.selected th:nth-child(4){width:312px!important}
+    table.selected th:nth-child(5){width:92px!important}
+    td.idxcell{width:120px!important;min-width:120px!important;max-width:120px!important;
+      padding:5px 6px!important;vertical-align:middle!important}
+    td.valcell{width:72px!important;min-width:72px!important;max-width:72px!important;
+      padding:5px 4px 4px!important;vertical-align:top!important;
+      font-variant-numeric:tabular-nums}
+    td.valcell .vline{display:flex!important;flex-direction:column!important;
+      align-items:flex-start!important;gap:0!important;white-space:nowrap!important;
+      line-height:1.08!important}
+    td.valcell .vline b{display:block!important;font-size:8px!important;font-weight:650!important;
+      color:#8a978b!important;letter-spacing:.13em!important;line-height:1.1!important}
+    td.valcell .vline span{display:block!important}
+    td.valcell .vline span:not(.pct-low){font-size:12px!important;font-weight:800!important;
+      color:#1e3828!important;line-height:1.15!important;margin-top:1px!important}
+    td.valcell .pct-low{display:inline-block!important;font-size:9px!important;font-weight:800!important;
+      color:#1d7d52!important;background:#e9f4ec!important;border-radius:3px!important;
+      padding:0 3px!important;margin-top:1px!important;line-height:1.35!important;
+      width:max-content!important}
+    td.cond{width:312px!important;min-width:312px!important;max-width:312px!important;
+      padding:3px 5px 3px 8px!important;vertical-align:top!important}
+    td.cond .cond-item{background:none!important;border:0!important;border-radius:0!important;
+      box-shadow:none!important;padding:2px 0!important;margin:0!important}
+    td.cond .cond-item + .cond-item{border-top:1px solid #eee7d8!important;
+      margin-top:3px!important;padding-top:3px!important}
+    td.cond .cond-top{display:flex!important;align-items:baseline!important;gap:6px!important;
+      flex-wrap:wrap!important;line-height:1.2!important}
+    td.cond .cond-pair{background:none!important;border:0!important;border-radius:0!important;
+      padding:0!important;color:#5b7162!important}
+    td.cond .cond-sample{font-size:8.5px!important;color:#6f8f78!important;white-space:nowrap!important}
+    td.cond .cond-flags{display:none!important}
+    td.cond .cond-line{display:flex!important;align-items:baseline!important;gap:4px!important;
+      flex-wrap:wrap!important;font-size:9.5px!important;line-height:1.3!important;
+      margin-top:1px!important;color:#6b796e!important}
+    td.cond .cond-k{font-size:8.5px!important;min-width:0!important;flex:0 0 auto!important;
+      white-space:nowrap!important;color:#8b978d!important}
+    td.cond .cond-ev{color:#2d5740!important}
+    td.cond .cond-nowrap{white-space:nowrap!important}
+    td.cond .cond-wl{white-space:nowrap!important;font-size:8px!important;gap:4px!important}
+    td.cond .cond-wl .cond-k{font-size:7.5px!important}
+    td.cond .cond-attr{margin-top:1px!important}
+    td.cond .cond-attr summary{font-size:7.5px!important;color:#8b978d!important;
+      cursor:pointer;line-height:1.2;list-style:none}
+    td.cond .cond-attr summary::-webkit-details-marker{display:none}
+    td.cond .cond-attr summary:before{content:"▸ ";color:#9aa498}
+    td.cond .cond-attr[open] summary:before{content:"▾ "}
+    td.cond .cond-attr-row{padding-left:9px!important;font-size:8px!important;
+      line-height:1.25!important;color:#6b796e!important;white-space:nowrap!important}
+    td.cond .cond-divline{color:#397a53!important}
+    td.c6cell{width:92px!important;min-width:92px!important;max-width:92px!important;
+      padding:6px 2px 4px 5px!important;vertical-align:top!important}
+    td.c6cell .glabel{display:inline!important;font-size:8px!important;white-space:nowrap!important}
+    td.c6cell .gnum{display:inline!important;font-size:9.5px!important;margin-left:2px!important;
+      font-weight:800!important}
+    td.c6cell .gstreak{display:block!important;font-size:8px!important;margin-top:0!important;
+      white-space:nowrap!important}
+    """
+
+    css += r"""
+    /* v222: first column 100px; free width to condition columns */
+    table.selected{min-width:908px!important}
+    table.selected thead th:first-child{text-align:left!important;white-space:nowrap!important}
+    table.selected th:nth-child(1){width:100px!important}
+    table.selected th:nth-child(3),table.selected th:nth-child(4){width:322px!important}
+    td.idxcell{width:100px!important;min-width:100px!important;max-width:100px!important;
+      padding:5px 5px!important;text-align:left!important;vertical-align:middle!important}
+    td.idxcell .idx-name{font-size:11px!important;line-height:1.15!important;
+      white-space:nowrap!important;overflow:hidden;text-overflow:ellipsis}
+    td.idxcell .idx-code{font-size:8px!important;line-height:1.1!important;margin:1px 0 3px!important}
+    td.idxcell .idx-etfcode{font-size:8px!important;padding:0 3px!important;line-height:1.25!important}
+    td.idxcell .idx-etfname{font-size:8px!important;line-height:1.15!important;
+      margin-top:2px!important;white-space:normal!important;overflow:hidden!important;
+      text-overflow:clip!important;display:-webkit-box!important;
+      -webkit-line-clamp:2!important;-webkit-box-orient:vertical!important;
+      overflow-wrap:anywhere!important}
+    td.idxcell .idx-size{font-size:11px!important;line-height:1.15!important;margin-top:3px!important}
+    td.cond{width:322px!important;min-width:322px!important;max-width:322px!important}
+    """
+
+    css += r"""
+    /* v223: 净期望与胜率/盈亏比强制单行 */
+    td.cond .cond-ev{display:flex!important;flex-wrap:nowrap!important;
+      white-space:nowrap!important;gap:2px!important;font-size:9px!important;
+      overflow:hidden!important}
+    td.cond .cond-ev .cond-k{font-size:8px!important;flex:0 0 auto!important}
+    td.cond .cond-ev .cond-k + *{flex:0 0 auto!important}
+    td.cond .cond-wl{display:flex!important;flex-wrap:nowrap!important;
+      white-space:nowrap!important;gap:3px!important;font-size:7.8px!important;
+      overflow:hidden!important}
+    td.cond .cond-wl .cond-k{font-size:7.2px!important;flex:0 0 auto!important}
+    """
+
+    css += r"""
+    /* v224: narrower 2/5 columns; left headers; compact first line */
+    table.selected{min-width:908px!important}
+    table.selected th:nth-child(2),
+    table.selected th:nth-child(5){text-align:left!important;white-space:nowrap!important}
+    table.selected th:nth-child(2){width:70px!important}
+    table.selected th:nth-child(5){width:80px!important}
+    table.selected th:nth-child(3),table.selected th:nth-child(4){width:329px!important}
+    td.valcell{width:70px!important;min-width:70px!important;max-width:70px!important}
+    td.cond{width:329px!important;min-width:329px!important;max-width:329px!important}
+    td.c6cell{width:80px!important;min-width:80px!important;max-width:80px!important}
+    td.cond .cond-top{display:flex!important;align-items:baseline!important;
+      gap:0!important;column-gap:0!important;flex-wrap:nowrap!important;
+      white-space:nowrap!important;line-height:1.15!important}
+    td.cond .cond-top b{font-size:10px!important;flex:0 0 auto!important}
+    td.cond .cond-pair{font-size:8.5px!important;flex:0 0 auto!important;
+      margin:0!important;padding:0!important}
+    td.cond .cond-sample{font-size:8px!important;flex:0 0 auto!important;
+      margin:0!important;padding:0!important}
+    """
+
+    css += r"""
+    /* v225: first line fields start immediately after each other */
+    td.cond .cond-top{display:flex!important;justify-content:flex-start!important;
+      align-items:baseline!important;gap:4px!important;column-gap:4px!important;
+      flex-wrap:nowrap!important;white-space:nowrap!important;line-height:1.15!important}
+    td.cond .cond-top > *{flex:0 0 auto!important}
+    td.cond .cond-pair{margin-left:0!important}
+    td.cond .cond-sample{margin-left:0!important}
+    """
+
+    css += r"""
+    /* v226: exactly two spaces between the three top fields */
+    td.cond .cond-top{gap:0!important;column-gap:0!important}
+    td.cond .cond-top > *{margin-left:0!important;margin-right:0!important}
+    """
+
+    css += r"""
+    /* v248: selected table fits viewport; no horizontal scrollbar */
+    .table-wrap{overflow-x:hidden!important}
+    table.selected{width:100%!important;min-width:0!important;table-layout:fixed!important}
+    table.selected th:nth-child(1),
+    td.idxcell{width:80px!important;min-width:80px!important;max-width:80px!important;
+      padding-left:5px!important;padding-right:5px!important}
+    table.selected th:nth-child(2),
+    td.valcell{width:64px!important;min-width:64px!important;max-width:64px!important}
+    table.selected th:nth-child(3),
+    table.selected th:nth-child(4),
+    td.cond{width:auto!important;min-width:0!important;max-width:none!important}
+    table.selected th:nth-child(5),
+    td.c6cell{width:78px!important;min-width:78px!important;max-width:78px!important}
+    """
+
+    css += r"""
+    /* v249: second header left aligned, wrap instead of clip; 64 -> 66px */
+    table.selected thead th:nth-child(2){
+      width:66px!important;min-width:66px!important;max-width:66px!important;
+      text-align:left!important;padding:5px 2px 5px 3px!important;
+      white-space:normal!important;overflow:visible!important;
+      text-overflow:clip!important;font-size:8.8px!important;line-height:1.15!important;
+      letter-spacing:0!important}
+    table.selected td.valcell{width:66px!important;min-width:66px!important;max-width:66px!important}
+    """
+
+    css += r"""
+    table.rankcalc{width:100%;border-collapse:collapse;font-size:11px;font-variant-numeric:tabular-nums}
+    table.rankcalc th,table.rankcalc td{padding:5px 7px;border-bottom:1px solid #ece6d8;text-align:right;white-space:nowrap}
+    table.rankcalc th:first-child,table.rankcalc td:first-child,
+    table.rankcalc th:nth-child(2),table.rankcalc td:nth-child(2),
+    table.rankcalc th:nth-child(3),table.rankcalc td:nth-child(3),
+    table.rankcalc th:last-child,table.rankcalc td:last-child{text-align:left}
+    table.rankcalc thead th{background:#efe9dc;color:#536656;font-weight:700}
+    table.rankcalc .rc{color:#869289;font-size:9px}
+    table.rankcalc .rh{color:#4b7a5c}
+    h2 .list-toggle{border:0;background:none;color:inherit;font:inherit;letter-spacing:inherit;
+      padding:0;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+    h2 .list-toggle:after{content:"▸";color:#7cae89;font-size:13px}
+    h2 .list-toggle.open:after{content:"▾"}
+    .rank-panel{display:none;margin-top:10px}
+    .rank-panel.on{display:block}
+    """
+    css += r"""
+    /* v260: selected table column rebalance
+       第三/第四列各缩 1~2 个汉字，把宽度让给第五列“业绩增长” */
+    table.selected th:nth-child(3),
+    table.selected th:nth-child(4),
+    td.cond{width:310px!important;min-width:310px!important;max-width:310px!important}
+    table.selected th:nth-child(5),
+    td.c6cell{width:225px!important;min-width:225px!important;max-width:225px!important}
+    """
+
+    css += r"""
+    .hold-strip{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:10px 0 2px;
+      padding:10px 14px;border:1px solid #c9ddcf;border-radius:10px;background:#f1f8f2;
+      color:#315b42;font-size:12.5px}
+    .hold-strip b{font-size:13px;color:#1e4a31}
+    .hold-strip span{color:#5d7865}
+    .hold-badge{display:inline-block;margin-left:5px;padding:1px 6px;border-radius:999px;
+      background:#e5f2e7;color:#1f6b4a;border:1px solid #b9d8c2;font-size:10px;
+      font-weight:700;vertical-align:middle;white-space:nowrap}
+    table.holdtable{width:100%;border-collapse:collapse;font-size:12px}
+    table.holdtable th,table.holdtable td{padding:8px 9px;border-bottom:1px solid var(--line);text-align:left}
+    table.holdtable th{background:var(--panel2);color:var(--muted);font-size:10.5px}
+    table.holdtable td.hname{font-weight:800;color:#1f2d24!important;font-size:13px!important;
+      line-height:1.35;white-space:normal}
+    table.holdtable td.hreason{font-size:10.5px;color:#a9bfd4;white-space:normal}
+    """
+
+    css += r"""
+    .sel-tools{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin:8px 0 6px;
+      color:#9fb2c4;font-size:11px}
+    .sel-tools b{font-size:10px;letter-spacing:.08em;color:#7f95a8}
+    .sel-filter{border:1px solid #304255;background:#15212d;color:#b8c9d8;
+      border-radius:999px;padding:3px 10px;font-size:11px;cursor:pointer}
+    .sel-filter.active{background:#1f6b4a;border-color:#3b9b6a;color:#fff}
+    .sel-empty{display:none;padding:18px 12px;color:#9fb2c4;font-size:12px;text-align:center}
+    .watch-star{border:0;background:transparent;color:#f0c15a;font-size:15px;cursor:pointer;
+      padding:0 2px;vertical-align:middle;line-height:1}
+    .watch-badge{display:inline-block;margin-left:5px;padding:1px 6px;border-radius:999px;
+      background:#fff4d7;color:#8a611c;border:1px solid #e5c98b;font-size:10px;
+      font-weight:700;vertical-align:middle;white-space:nowrap}
+    .hold-scroll{overflow-x:auto!important;max-height:none;border:1px solid var(--line);
+      border-radius:10px}
+    .overlap-title{font-size:11px;font-weight:700;color:#9fb2c4;margin:12px 0 6px;
+      letter-spacing:.04em}
+    .hold-overlap{font-size:11.5px;color:#8fa3ba;margin:2px 0 10px;padding:8px 11px;
+      border-left:2px solid #b98a3c;background:rgba(185,138,60,.07)}
+    .watch-remove{border:1px solid #4a5a68;background:#17242f;color:#9fb2c4;
+      border-radius:6px;padding:2px 7px;font-size:10px;cursor:pointer}
+    table.holdtable{min-width:760px}
+    """
+
+    _area_labels = {"cn": "A股", "hk": "港股", "us": "美股"}
+    _ends = counts.get("data_end_by_area") or {}
+    _area_counts = counts.get("counts_by_area") or {}
+    _date_bits = [f"{_area_labels.get(a, a)}（{_area_counts[a]}） {_ends.get(a, '—')}"
+                  for a in ("cn", "hk", "us") if a in _area_counts]
+    _date_text = " · ".join(_date_bits) or f"数据截止 {counts.get('data_cutoff', '')}"
+    _complete = ("完整" if counts.get("unjudged", 0) == 0
+                 else f"不完整：{counts['unjudged']} 只未判定")
+
+    css += r"""
+    /* v266: 指数名称不再省略，折行显示 */
+    table.selected td.idxcell .idx-name{
+      white-space:normal!important;
+      overflow:visible!important;
+      text-overflow:clip!important;
+      display:block!important;
+      line-height:1.35!important;
+      overflow-wrap:anywhere!important;
+      word-break:break-word!important;
+      max-width:100%!important;
+    }
+    """
+
+    # v304：取消第一列固定宽度；第五列不再被 hidden overflow 裁掉。
+    css += r"""
+    .table-wrap{overflow-x:auto!important;overflow-y:auto!important}
+    table.selected{width:100%!important;min-width:0!important;table-layout:auto!important}
+    table.selected th:nth-child(1),
+    table.selected td.idxcell{
+      width:auto!important;min-width:0!important;max-width:none!important;
+      white-space:normal!important;overflow:visible!important;text-overflow:clip!important;
+    }
+    table.selected th:nth-child(3),
+    table.selected th:nth-child(4),
+    table.selected th:nth-child(5),
+    table.selected td.cond,
+    table.selected td.c6cell{
+      width:auto!important;min-width:0!important;max-width:none!important;
+      white-space:normal!important;overflow:visible!important;text-overflow:clip!important;
+    }
+    table.selected th:nth-child(5){white-space:normal!important;line-height:1.25!important}
+    table.selected td.c6cell{word-break:break-word!important;overflow-wrap:anywhere!important}
+    """
+
+    css += r"""
+    /* v380: 可读性/聚焦/悬停，仅颜色与状态，不改文字、间距、列宽、顺序 */
+    :root{--muted:#5f6c61}
+    ::selection{background:#dcebdc;color:#17291e}
+    a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid #2f6b47;outline-offset:2px}
+    table.selected tbody tr:hover td:not(.idxcell){background:#f2f7ee!important}
+    table.selected tbody tr.sel-row.row-hover td:not(.idxcell){background:#eaf3e6!important}
+    @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+    """
+
+    h = (
+        "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<title>选指报告 {report_date}</title><style>{css}</style></head><body>"
+        "<div class='wrap'>"
+        "<div class='top'><div>"
+        "<h1>选指报告</h1>"
+        f"<p class='sub'>数据日期：{_date_text}。数据完整度：{_complete}。</p>"
+        + "</div></div>"
+        "<div class='kpis'>"
+        f"<div class='kpi'><b>扫描指数</b><strong>{counts['total']}</strong></div>"
+        f"<div class='kpi good'><b>入选</b><strong>{counts['selected']}</strong></div>"
+        f"<div class='kpi warn'><b>否决</b><strong>{counts['rejected']}</strong></div>"
+        f"<div class='kpi'><b>未判定 / 规模未核实</b><strong>{counts['unjudged']} / {counts['size_unknown']}</strong></div>"
+        "</div>"
+        + hold_strip
+        + f"<div class='section'><h2><button type='button' class='list-toggle' onclick='toggleRank(this)'>入选清单 <span class='count'>{counts['selected']}</span></button></h2>"
+        "<p class='sub'>第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。ETF规模=份额×收盘价。</p>"
+        + rank_panel
+        + _sel_tools()
+        + "<div class='table-wrap'><table class='selected'><thead>"
+        "<tr><th>指数/ETF/规模</th><th>当下估值/分位</th>"
+        "<th class='condcol'>历史当下估值买入统计</th>"
+        "<th class='condcol'>历史低估区买入统计</th>"
+        "<th class='c6col'>业绩增长</th></tr>"
+        f"</thead><tbody>{selected_html}</tbody></table></div></div>"
+        + "<div id='sel-empty' class='sel-empty'>当前筛选没有符合条件的指数</div>"
+        + hold_section
+        + watch_section
+        + tail_sections
+        + "<script>function toggleRank(b){var p=document.getElementById('rankcalc');p.classList.toggle('on');b.classList.toggle('open');}</script>"
+        f"<script>(function(){{const held=new Set({held_json});let watch=new Set({watch_json});"
+        "try{const raw=localStorage.getItem('iia_watch_v1');if(raw){for(const c of JSON.parse(raw))watch.add(c)}}catch(e){}"
+        "function save(){try{localStorage.setItem('iia_watch_v1',JSON.stringify([...watch]))}catch(e){}}"
+        "function paint(){document.querySelectorAll('.watch-star').forEach(b=>{b.textContent=watch.has(b.dataset.code)?'★':'☆'});"
+        "const hc=document.getElementById('hold-watch-count');if(hc)hc.textContent='我的关注 '+watch.size;"
+        "const wc=document.getElementById('watch-btn-count');if(wc)wc.textContent=watch.size;"
+        "let a=document.querySelector('.sel-filter.active');if(a)apply(a.dataset.kind);}"
+        "function apply(kind){let n=0;document.querySelectorAll('tr.sel-row').forEach(tr=>{"
+        "const c=tr.dataset.code;let ok=kind==='all'||(kind==='held'&&held.has(c))||(kind==='watch'&&watch.has(c));"
+        "tr.style.display=ok?'':'none';if(ok)n++;});"
+        "const e=document.getElementById('sel-empty');if(e)e.style.display=n?'none':'block';}"
+        "document.querySelectorAll('.watch-star').forEach(b=>b.addEventListener('click',()=>{"
+        "const c=b.dataset.code;if(watch.has(c))watch.delete(c);else watch.add(c);save();paint();}));"
+        "document.querySelectorAll('.sel-filter').forEach(b=>b.addEventListener('click',()=>{"
+        "document.querySelectorAll('.sel-filter').forEach(x=>x.classList.remove('active'));b.classList.add('active');apply(b.dataset.kind);}));"
+        "document.querySelectorAll('.watch-remove').forEach(b=>b.addEventListener('click',()=>{watch.delete(b.dataset.code);save();"
+        "b.closest('tr').style.display='none';paint();}));paint();})();"
+        "<script>(function(){"
+        "document.querySelectorAll('tr.sel-row').forEach(tr=>{"
+        "tr.addEventListener('mouseenter',()=>{const c=tr.dataset.code;document.querySelectorAll('tr.sel-row').forEach(x=>{if(x.dataset.code===c)x.classList.add('row-hover')})});"
+        "tr.addEventListener('mouseleave',()=>{const c=tr.dataset.code;document.querySelectorAll('tr.sel-row').forEach(x=>{if(x.dataset.code===c)x.classList.remove('row-hover')})});"
+        "});})();</script></div></body></html>"
+    )
+    _report_file = _report_path(out_dir)
+    _atomic_write_text(_report_file, h)
+    try:
+        import number_display
+        number_display.write_manifest(_report_file, "功能二")
+        import birth_certificate
+        birth_certificate.write(out_dir, "功能二")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        (out_dir / "number_manifest.json").write_text(json.dumps({
+            "feature": "功能二",
+            "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+            "counts": counts,
+            "selected": [
+                {"name": r.name, "code": r.code, "area": r.area,
+                 "current_pcts": r.current_pcts, "current_values": r.current_values,
+                 "etf": (r.etf or {}).get("code"), "etf_size": (r.etf or {}).get("size")}
+                for r in sorted(rows, key=lambda x: (x.name or x.code))
+                if r.status == "selected"],
+        }, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ---------------------------------------------------------------- CLI
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    if argv and argv[0] in TRIGGERS:
+        argv = argv[1:]
+    p = argparse.ArgumentParser(description="功能二：筛选指数基金ETF")
+    p.add_argument("--codes", default="", help="逗号分隔的代码；默认全量 557 只")
+    p.add_argument("--limit", type=int, default=0, help="只跑前 N 只（调试用）")
+    p.add_argument("--resume", action="store_true", help="复用同参数缓存")
+    p.add_argument("--out", default="", help="输出目录；默认 reports_screen/<YYYYMMDD>")
+    p.add_argument("--workers", type=int, default=1,
+                   help="并发取数线程数（默认 1；全量建议 8，仍受 36次/2秒 全局限流）")
+    p.add_argument("--explain", action="store_true", help="打印每只的判定细节")
+    p.add_argument("--screen-only", action="store_true", help=argparse.SUPPRESS)
+    return p.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] in ALL_TRIGGERS:
+        return __import__("atlas").main(raw)
+    # v245：旧技能/旧脚本如果直接调用 screen.py（没有触发词），也统一转到 atlas，
+    # 避免 WorkBuddy 只输出功能二。--help / --screen-only 保留原生行为。
+    if (os.environ.get("IIA_ATLAS_CHILD") != "1"
+            and not any(a in ("-h", "--help", "--screen-only") for a in raw)):
+        return __import__("atlas").main(["选指"])
+    config.ensure_utf8_stdio()
+    args = _parse_args(raw)
+    try:
+        u = index_universe.get_universe()
+    except Exception as e:  # noqa: BLE001
+        print(f"❌ 指数清单加载失败：{e}", file=sys.stderr)
+        return 1
+    items = u.items
+    if args.codes:
+        codes = [x.strip() for x in args.codes.split(",") if x.strip()]
+        items = [it for it in items if it.code in codes or f"{it.area}:{it.code}" in codes]
+        if not items:
+            print("❌ --codes 没有匹配到任何指数", file=sys.stderr)
+            return 2
+    if args.limit:
+        items = items[:args.limit]
+    global RUN_END
+    RUN_END = None if any(os.environ.get(f"IIA_DATA_END_{a.upper()}")
+                          for a in ("cn", "hk", "us")) else (
+        _cached_end(items[0]) if items else dt.date.today())
+    ds = data_source.DataSource(use_cache=True, allow_degraded=True)
+    if args.out:
+        out_dir = pathlib.Path(args.out)
+    elif args.codes or args.limit:
+        out_dir = pathlib.Path(f"reports_screen/{dt.date.today():%Y%m%d}/_debug")
+    else:
+        out_dir = pathlib.Path(f"reports_screen/{dt.date.today():%Y%m%d}")
+    rows: list[Row] = []
+    t0 = time.time()
+
+    def _one(info, ds_local):
+        cached = _read_cache(info) if args.resume else None
+        if cached:
+            return Row(**cached), True
+        row = screen_one(info, ds_local)
+        try:
+            _write_cache(info, row)
+        except Exception:  # noqa: BLE001
+            pass
+        return row, False
+
+    if args.workers <= 1:
+        for i, info in enumerate(items, 1):
+            try:
+                row, cached = _one(info, ds)
+            except FeeUnavailable as e:
+                print(f"❌ 费率取不到：{e}", file=sys.stderr)
+                print("本次筛选中止（退出码 4）；请检查网络/数据源后重试。", file=sys.stderr)
+                return 4
+            print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  "
+                  f"{'cached ' if cached else ''}{row.status}"
+                  f"{(' / ' + row.fail_reason) if row.fail_reason else ''}", flush=True)
+            if args.explain:
+                print("   ", json.dumps({"current_pcts": row.current_pcts,
+                                         "low": row.low_metrics, "c4": row.c4_metrics,
+                                         "c5": row.c5_metrics, "etf": row.etf},
+                                        ensure_ascii=False)[:1000])
+            rows.append(row)
+    else:
+        # 每个线程一个 DataSource（限流令牌桶全进程共享），按输入顺序保存结果
+        _tls = threading.local()
+
+        def _thread_ds():
+            if not hasattr(_tls, "ds"):
+                _tls.ds = data_source.DataSource(use_cache=True, allow_degraded=True)
+            return _tls.ds
+
+        def _task(info):
+            return _one(info, _thread_ds())
+
+        with ThreadPoolExecutor(max_workers=args.workers) as ex:
+            futs = [ex.submit(_task, info) for info in items]
+            for i, (info, fut) in enumerate(zip(items, futs), 1):
+                try:
+                    row, cached = fut.result()
+                except FeeUnavailable as e:
+                    print(f"❌ 费率取不到：{e}", file=sys.stderr)
+                    print("本次筛选中止（退出码 4）。", file=sys.stderr)
+                    return 4
+                except Exception as e:  # noqa: BLE001
+                    row = Row(area=info.area, code=info.code, name=info.name,
+                              status="unjudged", fail_reason=f"{type(e).__name__}: {e}")
+                    cached = False
+                print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  "
+                      f"{'cached ' if cached else ''}{row.status}"
+                      f"{(' / ' + row.fail_reason) if row.fail_reason else ''}", flush=True)
+                if args.explain:
+                    print("   ", json.dumps({"current_pcts": row.current_pcts,
+                                             "low": row.low_metrics, "c4": row.c4_metrics,
+                                             "c5": row.c5_metrics, "etf": row.etf},
+                                            ensure_ascii=False)[:1000])
+                rows.append(row)
+    for r in rows:
+        if r.status == "rejected" and not (r.fail_reason or "").strip():
+            r.status = "unjudged"
+            r.fail_reason = "reason_missing"
+            r.note = "否决理由缺失，不能作为否决"
+    _refresh_etf_sizes([r for r in rows if r.status == "selected"])
+    counts = write_outputs(rows, out_dir)
+    print(f"\n完成：{counts['total']} 只，判定 {counts['judged']}，未判定 {counts['unjudged']}，"
+          f"规模未核实 {counts['size_unknown']}；用时 {time.time() - t0:.0f}s")
+    print(f"报告：{_report_path(out_dir)}（另见 report.md / selected.csv / rejected.csv）")
+    if counts["total"] and counts["unjudged"] / counts["total"] > 0.05:
+        return 4
+    return 3 if counts["unjudged"] else 0
+
+
+def _cli() -> int:
+    """命令行入口壳（v385）：开始前与结束（成功或异常）后各清理一次；atlas 内部子进程由 atlas 统一清理。"""
+    import iia_cleanup
+    return iia_cleanup.run_guarded_cli("screen", main)
+
+
+if __name__ == "__main__":
+    sys.exit(_cli())
