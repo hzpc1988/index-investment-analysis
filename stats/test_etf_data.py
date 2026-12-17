@@ -14,8 +14,21 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import pathlib
+import shutil
+import tempfile
 
 import pytest
+
+
+@pytest.fixture
+def tmp_path():
+    """ci_check 以 no:tmpdir 运行，本文件自备临时目录（与 pytest 内置同名）。"""
+    d = pathlib.Path(tempfile.mkdtemp(prefix="iia-etf-data-"))
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 # ------------------------------------------------------------------ 纯规则 tier
