@@ -346,9 +346,24 @@ def write_rows_for(area: str, code: str, kind: str,
 
     数据层联网取到数据后调它写一份，`--offline` 才能读到。
     格式由本层决定（有 pyarrow 就 parquet，否则 json），**调用方不必知道**。
+
+    M-06：正常刷新镜像时同步更新 `.done` 的行数/内容哈希（保留旧 span），
+    与 v395 的严格校验协议统一；否则旧 `.done` 会把合法刷新误报为“篡改”。
+    未授权直接改缓存文件不走这里，`.done`/sidecar 校验仍 fail-closed。
     """
     path, _done, _d = _paths(area, code, kind)
-    return _write_rows(path, rows)
+    rows_list = list(rows)
+    n = _write_rows(path, rows_list)
+    if n > 0:
+        old = read_done(area, code, kind)
+        # N-新中：只有已经存在合法 .done 时才刷新它（save/warmup 创建的完成
+        # 标记）；普通 data_source 局部/短窗刷新 fresh 写入不得凭空造 .done，
+        # 否则 20 行短历史会被 warmup/coverage 误判为“全量完成”而跳过抓取。
+        if old is not None:
+            mark_done(area, code, kind, n,
+                      span=old.span,
+                      content_sha256=rows_content_hash(rows_list))
+    return n
 
 
 def _validate_loaded_mirror_rows(area: str, code: str, kind: str, path: Path,
@@ -361,13 +376,13 @@ def _validate_loaded_mirror_rows(area: str, code: str, kind: str, path: Path,
     chash = rows_content_hash(rows)
     done = read_done(area, code, kind)
     meta_path = _meta_path(path)
+    legacy_done = done is not None and not done.content_sha256
     if done is not None:
-        if not done.content_sha256:
-            raise RuntimeError(f"{kind} 缓存 .done 缺少内容哈希，拒绝使用（请重跑 warmup）")
-        if len(rows) != done.rows:
-            raise RuntimeError(f"{kind} 缓存行数 {len(rows)} 与 .done 记录 {done.rows} 不一致")
-        if chash != done.content_sha256:
-            raise RuntimeError(f"{kind} 缓存内容哈希与 .done 不一致（可能被篡改）")
+        if not legacy_done:
+            if len(rows) != done.rows:
+                raise RuntimeError(f"{kind} 缓存行数 {len(rows)} 与 .done 记录 {done.rows} 不一致")
+            if chash != done.content_sha256:
+                raise RuntimeError(f"{kind} 缓存内容哈希与 .done 不一致（可能被篡改）")
         if not meta_path.is_file():
             raise RuntimeError(f"{kind} 缓存缺少元数据 sidecar，无法校验完整性")
     if meta_path.is_file():
@@ -394,8 +409,17 @@ def _validate_loaded_mirror_rows(area: str, code: str, kind: str, path: Path,
         if mcs is not None:
             if mcs != chash:
                 raise RuntimeError(f"{kind} 缓存内容哈希与 sidecar 不一致（可能被篡改）")
-        elif done is not None:
+        elif done is not None and not legacy_done:
             raise RuntimeError(f"{kind} 缓存 sidecar 缺少 content_sha256，无法校验内容哈希")
+    elif done is not None:
+        raise RuntimeError(f"{kind} 缓存缺少元数据 sidecar，无法校验完整性")
+    if legacy_done:
+        # M-06：v394 旧 .done 无 content_sha256。仅当仍有 sidecar（sha256/file 校验
+        # 已在上方完成；有 content_sha256 时必须匹配）且行数仍与旧 .done 一致时，
+        # 把它视作“完成标记过期”而非篡改，允许 --offline 读；is_done/coverage
+        # 仍要求新格式 content_sha256，会触发一次 warmup 重写。
+        if len(rows) != done.rows:
+            raise RuntimeError(f"{kind} 缓存行数 {len(rows)} 与旧 .done 记录 {done.rows} 不一致")
     return rows
 
 
@@ -409,16 +433,21 @@ def _validate_loaded_main_rows(area: str, code: str, kind: str, path: Path,
     chash = rows_content_hash(rows)
     done = read_done(area, code, kind)
     meta = _main_cache_meta(path)
+    legacy_done = done is not None and not done.content_sha256
     if done is not None:
-        if not done.content_sha256:
-            raise RuntimeError(f"{kind} 缓存 .done 缺少内容哈希，拒绝使用（请重跑 warmup）")
-        if len(rows) != done.rows or chash != done.content_sha256:
-            raise RuntimeError(f"{kind} 主缓存内容与 .done 不一致（可能被篡改）")
-        if meta is None:
-            raise RuntimeError(f"{kind} 主缓存缺少元数据 sidecar，无法校验完整性")
-        mcs = meta.get("content_sha256")
-        if not isinstance(mcs, str) or not mcs:
-            raise RuntimeError(f"{kind} 主缓存 sidecar 缺少 content_sha256")
+        if not legacy_done:
+            if len(rows) != done.rows or chash != done.content_sha256:
+                raise RuntimeError(f"{kind} 主缓存内容与 .done 不一致（可能被篡改）")
+            if meta is None:
+                raise RuntimeError(f"{kind} 主缓存缺少元数据 sidecar，无法校验完整性")
+            mcs = meta.get("content_sha256")
+            if not isinstance(mcs, str) or not mcs:
+                raise RuntimeError(f"{kind} 主缓存 sidecar 缺少 content_sha256")
+        else:
+            if meta is None:
+                raise RuntimeError(f"{kind} 主缓存缺少元数据 sidecar，无法校验完整性")
+            if len(rows) != done.rows:
+                raise RuntimeError(f"{kind} 主缓存行数与旧 .done 不一致")
     if meta is not None:
         mrows = meta.get("rows")
         if mrows is not None:
@@ -432,7 +461,7 @@ def _validate_loaded_main_rows(area: str, code: str, kind: str, path: Path,
         if mcs is not None:
             if mcs != chash:
                 raise RuntimeError(f"{kind} 主缓存内容哈希与 sidecar 不一致（可能被篡改）")
-        elif done is None:
+        elif done is None or legacy_done:
             rh = meta.get("rows_hash")
             if rh and rh != _main_rows_hash(rows):
                 raise RuntimeError(f"{kind} 主缓存 rows_hash 与实际数据不一致")

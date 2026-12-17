@@ -378,13 +378,14 @@ PCT_BINS: tuple[tuple[str, float, float], ...] = (
     ("[99%,100%]", 0.99, 1.0000001),
 )
 
-#: P18 表2/表4 的环比六段（单位 %，左闭右开，最后一段开口）
+#: P18 表2/表4 的环比六段（单位 %；前五段左闭右开，8% 归入 [4%,8%]，
+#: 最后一段严格 >8%，覆盖全部实数且不重不漏）
 QOQ_BINS: tuple[tuple[str, float | None, float | None], ...] = (
     ("<0% 下降", None, 0.0),
     ("[0,1%)", 0.0, 1.0),
     ("[1%,2%)", 1.0, 2.0),
     ("[2%,4%)", 2.0, 4.0),
-    ("[4%,8%)", 4.0, 8.0),
+    ("[4%,8%]", 4.0, 8.0),
     (">8% 高速", 8.0, None),
 )
 
@@ -396,6 +397,16 @@ def _in_bin(x: float, lo: float | None, hi: float | None) -> bool:
     if hi is not None and x >= hi:
         return False
     return True
+
+
+def _stable_qoq_for_bin(value: float) -> float:
+    """QoQ 分档前的稳定舍入：消除 1→1.08 这类二进制浮点尾差。
+
+    `(1.08-1)/1*100 = 8.000000000000007`，显示为 +8.0% 却会被 >8 判走；
+    统一按 9 位小数舍入后再分档（等价于 1e-9 个百分点的容差），真实 >8
+    如 8.0001 不受影响。只用于分档/上涨判定，不改写均值/中位原值。
+    """
+    return round(float(value), 9)
 
 
 def pct_distribution(points: Sequence[QuarterPoint], fld: str) -> dict[str, object]:
@@ -438,20 +449,46 @@ def qoq_bins(points: Sequence[QuarterPoint], fld: str) -> dict[str, object]:
 
     说明里的 N/A 计数只统计**实际有报告的季度**；为铺齐自然季度骨架补的
     占位季（`QuarterPoint.placeholder=True`）不冒充报告期，避免把“45 个
-    骨架位”写成“45 期上期为 0/缺失”。
+    骨架位”写成“45 期上期为 0/缺失”。N/A 原因分别列为：本期缺失、上期缺失、
+    上期为 0、首期无上期；无法归类的旧手工点单列“环比不可算”。
+    最后一段严格为 >8%：恰好 8% 归入 `[4%,8%]`，与标签/方案边界一致。
 
     ⚠️ 负基数样本（上期 < 0）的环比是「变化倍数」不是收益率（Q29），
     放进增速分箱会误导——所以本函数**排除负基数样本**，并把排除数写进 note。
     """
+    pts = list(points)
     xs: list[float] = []
     excluded_neg = 0
-    excluded_zero = 0
-    for p in points:
+    na_current = 0
+    na_prev_missing = 0
+    na_prev_zero = 0
+    na_first = 0
+    na_other = 0
+    for idx, p in enumerate(pts):
         g = p.qoq.get(fld)
         sg = p.base_sign.get(fld, 0)
         if g is None:
-            if sg == 0 and not p.placeholder:
-                excluded_zero += 1
+            if sg != 0 or p.placeholder:
+                continue
+            values = p.values or {}
+            if fld not in values:
+                na_other += 1                    # 旧手工构造点，没有 values 可追因
+                continue
+            if values.get(fld) is None:
+                na_current += 1                  # 实际报告期存在，但本期该字段缺失
+                continue
+            if idx == 0:
+                na_first += 1                    # 首期有值，但自然没有上期
+                continue
+            prev = pts[idx - 1]
+            prev_values = prev.values or {}
+            if prev.placeholder or fld not in prev_values \
+                    or prev_values.get(fld) is None:
+                na_prev_missing += 1
+            elif prev_values.get(fld) == 0:
+                na_prev_zero += 1
+            else:
+                na_other += 1
             continue
         if sg < 0:
             excluded_neg += 1
@@ -462,23 +499,40 @@ def qoq_bins(points: Sequence[QuarterPoint], fld: str) -> dict[str, object]:
     note_parts = []
     if excluded_neg:
         note_parts.append(f"已排除 {excluded_neg} 期负基数（环比为变化倍数非收益率，Q29）")
-    if excluded_zero:
-        note_parts.append(f"{excluded_zero} 期上期为 0/缺失记 N/A")
+    if na_current:
+        note_parts.append(f"{na_current} 期本期缺失记 N/A")
+    if na_prev_missing:
+        note_parts.append(f"{na_prev_missing} 期上期缺失记 N/A")
+    if na_prev_zero:
+        note_parts.append(f"{na_prev_zero} 期上期为 0 记 N/A")
+    if na_first:
+        note_parts.append(f"{na_first} 期首期无上期记 N/A")
+    if na_other:
+        note_parts.append(f"{na_other} 期环比不可算记 N/A")
 
     if n == 0:
         return {"n": 0, "bins": [], "up_share": None, "median": None, "mean": None,
                 "p10": None, "p90": None, "note": "；".join(note_parts) or "无有效环比"}
 
     bins = []
+    xs_bin = [_stable_qoq_for_bin(v) for v in xs]
     for label, lo, hi in QOQ_BINS:
-        k = sum(1 for v in xs if _in_bin(v, lo, hi))
+        if label.startswith(">"):
+            # 最后一段严格大于下界（>8%），与标签和方案一致。
+            k = sum(1 for v in xs_bin if lo is not None and v > lo)
+        elif label.endswith("]"):
+            # 上一档含右端点：恰好 8% 归 [4%,8%]，不落入 >8%。
+            k = sum(1 for v in xs_bin
+                    if _in_bin(v, lo, hi) or (hi is not None and v == hi))
+        else:
+            k = sum(1 for v in xs_bin if _in_bin(v, lo, hi))
         bins.append({"label": label, "count": k, "share": k / n})
 
     srt = sorted(xs)
     return {
         "n": n,
         "bins": bins,
-        "up_share": sum(1 for v in xs if v > 0) / n,
+        "up_share": sum(1 for v in xs_bin if v > 0) / n,
         "median": median(xs),
         "mean": mean(xs),
         "p10": _pct(srt, 0.10),

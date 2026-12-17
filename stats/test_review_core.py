@@ -10,7 +10,9 @@
 """
 from __future__ import annotations
 
+import csv
 import datetime as dt
+import io
 import math
 import pathlib
 import re
@@ -632,6 +634,56 @@ def test_m07_online_historical_to_filters_returned_daily_and_fin(monkeypatch, wo
         assert banned not in html, f"在线历史截止日后数据泄漏进 HTML：{banned}"
     summary_csvs = [p for p in res.csvs if "汇总" in p.name]
     assert summary_csvs and end.strftime("%Y%m%d") in summary_csvs[0].name
+
+
+# ---------------------------------------------------------------- M-22
+
+def test_m22_backtest_full_sample_with_missing_cp_matches_main_percentiles(
+        monkeypatch, work_tmp):
+    """M-22：缺 cp 日仍参与分位/暖机/门控；回测/CSV 与主表同序列、同分位。"""
+    daily_rows, fin_rows, cutoff = _offline_fixture()
+    missing = set(list(range(10)) + [120] + [267, 268, 269])
+    for i in missing:
+        daily_rows[i]["cp"] = None
+    _patch_offline(monkeypatch, daily_rows, fin_rows)
+    res = run_mod.run(
+        "000300", offline=True, out_dir=work_tmp / "m22-out",
+        bootstrap_rounds=10, max_quarters=4, backtest=True)
+    assert res.ok, res.reason
+    daily = contracts.normalize_daily(daily_rows, code="000300")
+    assert len(daily) == 270
+    csvs = [p for p in res.csvs if "回测明细" in p.name]
+    assert len(csvs) == 3, [p.name for p in res.csvs]
+    for metric, attr in (("PE", "pe"), ("PB", "pb"), ("PS", "ps")):
+        p = next(x for x in csvs if f"回测明细_{metric}" in x.name)
+        rows = list(csv.DictReader(io.StringIO(p.read_text(encoding="utf-8-sig"))))
+        assert len(rows) == 270, (metric, len(rows))
+        assert [r["日期"] for r in rows] == [
+            d.date.isoformat() for d in daily], metric
+        assert sum(1 for r in rows if r["点位"] == "") == len(missing), metric
+        pcts = pct_mod.expanding_percentiles_missing(
+            [getattr(d, attr) for d in daily])
+        for idx, row in enumerate(rows):
+            want = pcts[idx]
+            got = row["分位(%)"]
+            if want is None:
+                assert got == "", (metric, idx, got)
+            else:
+                assert got != "" and abs(float(got) - want * 100.0) < 1e-3, (
+                    metric, idx, got, want * 100.0)
+        # 完整序列暖机：第 100 个交易日（下标 99）出分位，不因前导缺价推迟
+        assert rows[98]["分位(%)"] == "" and rows[99]["分位(%)"] != ""
+        for idx in missing:
+            assert rows[idx]["动作"] == "缺价（跳过成交）", (metric, idx)
+            assert rows[idx]["Δ份额"] == "0.000000"
+    html = res.html.read_text(encoding="utf-8")
+    assert "缺收盘价日说明" in html
+    assert "270（可成交 256，缺价 14）" in html
+    assert "共 270 个交易日" in html
+    # SVG 暖机线也必须按主样本第 100 个交易日（下标 99）定位，而非过滤后行号
+    assert (f'data-warmup-index="99" '
+            f'data-warmup-date="{daily[99].date.isoformat()}"') in html
+    # 缺收盘价日不成交、点位留空，但分位与主表一致（CSV 已逐行核对）
 
 
 # ---------------------------------------------------------------- L-01

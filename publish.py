@@ -35,6 +35,8 @@
     python3 publish.py --check-only    # 只体检 + 验证，不推
     GITEE_TOKEN=xxx python3 publish.py # 凭证走环境变量（推荐）
 """
+from __future__ import annotations
+
 import argparse
 import base64
 import json

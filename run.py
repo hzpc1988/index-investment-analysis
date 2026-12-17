@@ -736,8 +736,6 @@ def run(
     for m in ("PE", "PB", "PS"):
         bt_rows: list[dict[str, Any]] = []
         for i, p in enumerate(daily):
-            if not p.cp:
-                continue
             row = {"date": p.date.isoformat(), "cp": p.cp,
                    "pe_ttm.mcw": p.pe, "pb.mcw": p.pb,
                    "ps_ttm.mcw": p.ps, "dyr.mcw": p.dyr}

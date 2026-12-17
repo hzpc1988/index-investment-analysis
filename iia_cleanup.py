@@ -237,6 +237,77 @@ def _gc_unsafe_reason(repo: pathlib.Path) -> str | None:
     return None
 
 
+def _fixed_file_unsafe_reason(path: pathlib.Path) -> str | None:
+    """M-11：固定审计/锁文件必须是单链接普通文件，拒绝 symlink/hardlink/重解析点。"""
+    if not os.path.lexists(path):
+        return None
+    if _is_link(path):
+        return "是链接/重解析点"
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return "无法读取元数据"
+    if not stat.S_ISREG(st.st_mode):
+        return "不是普通文件"
+    if getattr(st, "st_nlink", 1) != 1:
+        return "存在多个硬链接（nlink != 1）"
+    attrs = getattr(st, "st_file_attributes", 0)
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    if attrs & reparse:
+        return "是重解析点"
+    return None
+
+
+def _gc_fixed_files_unsafe_reason(repo: pathlib.Path) -> str | None:
+    lock_path = pathlib.Path(repo) / "cache" / ".gc" / "cleanup.lock"
+    audit_path = audit_log_path(repo)
+    for path in (lock_path, audit_path):
+        reason = _fixed_file_unsafe_reason(path)
+        if reason is not None:
+            return f"{path.name} {reason}"
+    return None
+
+
+def _open_fixed_regular(path: pathlib.Path, *, append: bool = False):
+    """以不跟随链接方式打开固定文件，打开前后校验 regular/nlink==1/同 inode。"""
+    reason = _fixed_file_unsafe_reason(path)
+    if reason is not None:
+        raise OSError(f"拒绝打开不安全的固定文件 {path}：{reason}")
+    flags = os.O_RDWR | os.O_CREAT
+    if append:
+        flags |= os.O_APPEND
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+    fd = os.open(str(path), flags, 0o600)
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise OSError("固定文件不是普通文件")
+        if getattr(fst, "st_nlink", 1) != 1:
+            raise OSError("固定文件存在多个硬链接")
+        reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        if getattr(fst, "st_file_attributes", 0) & reparse:
+            raise OSError("固定文件是重解析点")
+        if _is_link(path):
+            raise OSError("固定文件打开时变成链接/重解析点")
+        try:
+            pst = os.lstat(path)
+            if (getattr(pst, "st_ino", 0) and getattr(fst, "st_ino", 0)
+                    and (pst.st_dev, pst.st_ino) != (fst.st_dev, fst.st_ino)):
+                raise OSError("固定文件路径与打开句柄身份不一致")
+        except FileNotFoundError:
+            raise OSError("固定文件路径在打开后消失")
+        if append:
+            return os.fdopen(fd, "a", encoding="utf-8", newline="\n")
+        return os.fdopen(fd, "r+b")
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
 def _run_official(repo: pathlib.Path, args: list[str]) -> tuple[int, str]:
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
@@ -450,6 +521,11 @@ def main(argv=None) -> int:
         print(f"✗ 拒绝清理：{gc_reason}（cache/.gc 不安全）；未做任何清理、未建锁、未写审计")
         print("\n结果：有 1 项失败（不能视为清理完成）")
         return 1
+    fixed_reason = _gc_fixed_files_unsafe_reason(repo)
+    if fixed_reason is not None:
+        print(f"✗ 拒绝清理：固定审计/锁文件不安全（{fixed_reason}）；未做任何清理、未建锁、未写审计")
+        print("\n结果：有 1 项失败（不能视为清理完成）")
+        return 1
 
     hygiene, herr = _hygiene(repo)
     if herr:
@@ -533,7 +609,7 @@ def main(argv=None) -> int:
                 raise OSError(f"拒绝写审计：{gc_reason}")
             log_path = audit_log_path(repo)
             log_path.parent.mkdir(parents=True, exist_ok=True)
-            with log_path.open("a", encoding="utf-8", newline="\n") as fh:
+            with _open_fixed_regular(log_path, append=True) as fh:
                 fh.write(json.dumps(record, ensure_ascii=False) + "\n")
             print(f"\n审计记录：{log_path}（追加 1 条）")
         except OSError as e:
@@ -572,7 +648,14 @@ def auto_cleanup(trigger: str = "auto", *, repo: str | os.PathLike | None = None
     if gc_reason is not None:
         msg = f"拒绝清理/不建锁不写审计：{gc_reason}"
         return {"ok": False, "skipped": False, "rc": 1, "trigger": trigger,
-                "summary": ["✗ " + msg], "output": "✗ " + msg + "\n"}
+                "audit_written": False, "summary": ["✗ " + msg],
+                "output": "✗ " + msg + "\n"}
+    fixed_reason = _gc_fixed_files_unsafe_reason(target_path)
+    if fixed_reason is not None:
+        msg = f"拒绝清理/不建锁不写审计：固定文件不安全（{fixed_reason}）"
+        return {"ok": False, "skipped": False, "rc": 1, "trigger": trigger,
+                "audit_written": False, "summary": ["✗ " + msg],
+                "output": "✗ " + msg + "\n"}
     lock = _acquire_lock(target_path)
     if lock is None:
         return {"ok": True, "skipped": True, "reason": "另一个清理进程正在运行", "rc": 0,
@@ -608,7 +691,10 @@ def report_auto(result: dict, print_fn=print) -> None:
             if s.startswith(("已删除 ", "清扫完成", "审计记录：", "⚠", "?", "[人工确认]")):
                 print_fn("    " + s)
     else:
-        print_fn(f"  ⚠ {head}：未完成（退出码 {result.get('rc', 1)}），主流程结果不受影响；失败已写审计，请处理下列项")
+        tail = ("本次未执行清理、未写审计，请处理下列项"
+                if result.get("audit_written") is False
+                else "失败已写审计，请处理下列项")
+        print_fn(f"  ⚠ {head}：未完成（退出码 {result.get('rc', 1)}），主流程结果不受影响；{tail}")
         for s in result.get("summary", []):
             if s.startswith(("✗", "⚠", "结果：")):
                 print_fn("    " + s)
@@ -624,7 +710,8 @@ def _acquire_lock(repo: pathlib.Path):
         gc.mkdir(parents=True, exist_ok=True)
         if _is_link(gc) or not _inside(repo, gc):
             return None
-        fh = open(gc / "cleanup.lock", "a+b")
+        lock_path = gc / "cleanup.lock"
+        fh = _open_fixed_regular(lock_path, append=False)
         if fh.tell() == 0:
             fh.write(b"\0")
             fh.flush()

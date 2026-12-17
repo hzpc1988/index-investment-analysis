@@ -74,6 +74,15 @@ def _fetch_start(info: index_universe.IndexInfo) -> dt.date:
 
 
 AREA_TARGETS: dict[str, dt.date] = {}
+DIRECT_TARGET_UNCONFIRMED: set[str] = set()
+
+
+def _unconfirmed_areas() -> list[str]:
+    raw = os.environ.get("IIA_TARGETS_UNCONFIRMED") or ""
+    vals = {x.strip() for x in raw.split(",")
+            if x.strip() in ("cn", "hk", "us")}
+    vals |= set(DIRECT_TARGET_UNCONFIRMED)
+    return sorted(vals)
 
 
 def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
@@ -928,6 +937,15 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     _hero_date = " · ".join(f"{_labels.get(a, a)}（{_ac[a]}） {_eb.get(a, '—')}"
                             for a in ("cn", "hk", "us") if a in _ac)
     _report_date = dt.date.today().isoformat()
+    _unconf = meta.get("target_unconfirmed") or []
+    _unc_html = ""
+    if _unconf:
+        _unc_html = (
+            "<div style='margin:10px 0;padding:9px 12px;border:1px solid #d9a441;"
+            "background:#fff8e5;color:#6b4d14;border-radius:9px;font-size:12px;"
+            "font-weight:700'>⚠️ 目标日未确认最新："
+            + html.escape("、".join(_labels.get(a, a) for a in _unconf))
+            + "。探测未确认最新交易日，本报告不能视为已确认最新。</div>")
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>估值分布 {_report_date}</title><style>{css}</style></head><body>
@@ -938,6 +956,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
       <p>数据日期：{_hero_date or ("数据截止 " + str(meta.get("end","—")))}。</p>
     </div>
   </div>
+  {_unc_html}
   <div class="meta">
     <div class="card"><b>指数总数</b><span>{meta["total"]}</span></div>
     <div class="card"><b>成功取数</b><span>{meta["loaded"]}</span></div>
@@ -961,7 +980,14 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     except Exception:  # noqa: BLE001
         pass
 
-    lines = [f"# 估值分布 {dt.date.today().isoformat()}", "",
+    _unconf_md = meta.get("target_unconfirmed") or []
+    lines = [f"# 估值分布 {dt.date.today().isoformat()}", ""]
+    if _unconf_md:
+        lines += ["⚠️ **目标日未确认最新**：" + "、".join(
+            _labels.get(a, a) for a in _unconf_md) +
+            " 的探测未确认最新交易日（可能回退缓存/保持候选日），"
+            "本报告不能视为已确认最新。", ""]
+    lines += [
              f"- 重点：{labels.get(focus, '全部')}",
              f"- 指数总数 {meta['total']}；成功取数 {meta['loaded']}；取数失败 {len(meta['failures'])}",
              f"- 日期范围 {meta.get('start', '—')} 至 {meta.get('end', '—')}",
@@ -1024,6 +1050,7 @@ def main(argv: list[str] | None = None) -> int:
         return __import__("atlas").main(["估值分布"])
     args = _parse_args(raw)
     AREA_TARGETS.clear()
+    DIRECT_TARGET_UNCONFIRMED.clear()
     focus = args.focus or _focus_of(raw)
     try:
         u = index_universe.get_universe()
@@ -1062,13 +1089,19 @@ def main(argv: list[str] | None = None) -> int:
         if (os.environ.get(f"IIA_DATA_END_{_area.upper()}")
                 or os.environ.get("IIA_DATA_END")):
             continue
+        _st: dict = {}
         try:
             AREA_TARGETS[_area] = etf_data.resolve_target_date(
                 _area, None,
                 probe=lambda a, c: etf_data.probe_market_last_trading_day(
-                    a, c, ds=ds))
+                    a, c, ds=ds), status=_st)
+            if not _st.get("confirmed", True):
+                DIRECT_TARGET_UNCONFIRMED.add(_area)
         except Exception:  # noqa: BLE001
-            pass
+            DIRECT_TARGET_UNCONFIRMED.add(_area)
+    if DIRECT_TARGET_UNCONFIRMED:
+        print("⚠️ 目标日未确认最新：" + "、".join(sorted(DIRECT_TARGET_UNCONFIRMED)) +
+              "（probe 失败/滞后，保持候选日或回退；相关数据可能被判旧/未判定）", flush=True)
     datasets: list[tuple[Any, list[dt.date], dict[str, list[float | None]],
                          dict[str, list[bool]], dict[str, list[float | None]]]] = []
     cn_dates: set[dt.date] = set()
@@ -1151,6 +1184,7 @@ def main(argv: list[str] | None = None) -> int:
     if not any(rows_by_metric.values()):
         print("❌ 没有任何有效数据，未输出报告。", file=sys.stderr)
         AREA_TARGETS.clear()
+        DIRECT_TARGET_UNCONFIRMED.clear()
         return 1
     # 报告头 / CSV / number_manifest 统一到同一最终有效日期（各指标尾部对齐）。
     _metric_ends = [rows[-1]["日期"] for rows in rows_by_metric.values() if rows]
@@ -1168,9 +1202,22 @@ def main(argv: list[str] | None = None) -> int:
     for info, dates, _pcts_, _masks_, _values_ in datasets:
         if dates:
             raw_area_end[info.area] = max(raw_area_end.get(info.area, ""), str(dates[-1]))
-    # R3：报告头逐市场显示各自实际最大有效日期；总体 meta.end / CSV / manifest
-    # 使用统一最终有效末日 final_end（见下方 meta["end"]=max(all_dates)）。
-    area_end: dict[str, str] = dict(raw_area_end)
+    # R3/M-05：报告头逐市场日期必须落在最终保留的统计日期轴/三指标共同有效范围内；
+    # 原始 datasets 末日另存 raw_data_end_by_area，不外显为“数据日期”。
+    _kept_dates = {dt.date.fromisoformat(r["日期"])
+                   for _rows in rows_by_metric.values() for r in _rows
+                   if r.get("日期")}
+    area_end: dict[str, str] = {}
+    for info, dates, _pcts_, _masks_, _values_ in datasets:
+        if not dates:
+            continue
+        _kept_market = [d for d in dates
+                        if d in _kept_dates
+                        and (not final_end or d.isoformat() <= final_end)]
+        if _kept_market:
+            area_end[info.area] = max(area_end.get(info.area, ""),
+                                      max(_kept_market).isoformat())
+    _unconf = _unconfirmed_areas()
     meta = {
         "total": len(items), "loaded": len(items) - len(failures),
         "failures": failures, "start": min(all_dates) if all_dates else "",
@@ -1186,6 +1233,8 @@ def main(argv: list[str] | None = None) -> int:
         "data_end_by_area": area_end,
         "raw_data_end_by_area": raw_area_end,
         "counts_by_area": area_count,
+        "target_unconfirmed": _unconf,
+        "target_confirmed": not _unconf,
     }
     # 数字血缘清单：记录最新日每只指数的分位与落区，供独立审计核对分母/五区。
     # 报告 CSV 的每个占比都可以回到这里的 index 级原始数字。
@@ -1209,6 +1258,8 @@ def main(argv: list[str] | None = None) -> int:
         "generated_at": f"{end_date}T00:00:00",
         "generated_at_note": "deterministic data-date timestamp; actual build time in build_info.json",
         "date": end_date,
+        "target_unconfirmed": _unconf,
+        "target_confirmed": not _unconf,
         "total": meta["total"], "loaded": meta["loaded"],
         "failures": meta["failures"],
         "metrics": {
@@ -1231,6 +1282,8 @@ def main(argv: list[str] | None = None) -> int:
         "build_id": os.environ.get("IIA_BUILD_ID", ""),
         "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
         "number_manifest_sha256": hashlib.sha256(manifest_text.encode("utf-8")).hexdigest(),
+        "target_unconfirmed": _unconf,
+        "target_confirmed": not _unconf,
     }
     (out_dir / "build_info.json").write_text(
         json.dumps(build_info, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
@@ -1261,6 +1314,7 @@ def main(argv: list[str] | None = None) -> int:
           f"用时 {elapsed:.0f}s")
     print(f"报告：{_report_path(out_dir)}（另见 report.md / distribution_PE/PB/PS.csv）")
     AREA_TARGETS.clear()
+    DIRECT_TARGET_UNCONFIRMED.clear()
     return 0
 
 

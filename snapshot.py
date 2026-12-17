@@ -28,6 +28,7 @@ import uuid
 
 import config
 import data_source
+import etf_data
 import index_universe
 
 BASE = pathlib.Path(__file__).resolve().parent
@@ -223,14 +224,21 @@ def last_data_date(area: str, code: str) -> dt.date | None:
 
 
 def _target_for(area: str, dates: list[dt.date | None], probe_dates: list[dt.date],
-                end: dt.date, probe_ok: bool = True) -> dt.date:
-    if not probe_ok:
-        return end
+                end: dt.date, probe_ok: bool = True, *,
+                candidate: dt.date | None = None) -> dt.date:
+    """目标日：候选日由市场时钟/权威休市日历确定，probe 只做确认。
+
+    H4：非降级但只到昨日的成功响应不是“休市/无新数据”证据，不得把候选日
+    降回 cache_max；保持候选日让 R-06 把昨日旧数据判未判定。
+    M3：全部 probe 请求失败时仍回退 cache_max（不推 today）；未确认状态由
+    detect_targets 的 LAST_PROBE_UNCONFIRMED/meta/报告显式传播。
+    """
     cache_max = max([d for d in dates if d], default=None)
-    new = [d for d in probe_dates if cache_max is None or d > cache_max]
-    if new:
-        return max(new)
-    return cache_max or end
+    cand = candidate or end
+    if not probe_ok:
+        # M-03：探测全失败不得把目标推到 today；有缓存回到缓存末日并明确未确认。
+        return cache_max if cache_max is not None else cand
+    return cand
 
 
 def _probe_date(info, end: dt.date) -> tuple[dt.date | None, bool]:
@@ -257,11 +265,17 @@ def _probe_date(info, end: dt.date) -> tuple[dt.date | None, bool]:
         return None, False
 
 
-def detect_targets(items=None, end: dt.date | None = None) -> dict[str, dt.date]:
-    """缓存最新日 + 每市场最多 3 只探测；探测不到新数据就停留在缓存日。
+def detect_targets(items=None, end: dt.date | None = None, *,
+                   now: dt.datetime | None = None) -> dict[str, dt.date]:
+    """按市场时钟/权威休市日历确定候选日，并用每市场最多 3 只 live 探测确认。
 
-    探测失败不会把目标推到 today，否则又会退化成 557 只空补。
+    · 显式 end（测试/指定目标日）：按该日已收盘口径求候选（周末/权威休市回退）；
+    · 默认 end=None：按当前各市场当地时钟与收盘时刻（etf_data 同口径）；
+    · 成功但滞后的响应不能确认候选日 → 保持候选日、标未确认，旧数据由 R-06 判旧；
+    · 全部 probe 失败且有缓存：回退 cache_max 并标未确认（不推 today，不静默）；
+    · 探测/更早日期都不能把“昨日”变成已确认最新；显式指定 end 时不再取缓存末日。
     """
+    end_explicit = end is not None
     end = end or dt.date.today()
     if items is None:
         _u = index_universe.get_universe()
@@ -276,8 +290,21 @@ def detect_targets(items=None, end: dt.date | None = None) -> dict[str, dt.date]
         by_area.setdefault(info.area, []).append(info)
     ds = data_source.DataSource(use_cache=True, allow_degraded=True)
     out: dict[str, dt.date] = {}
+    LAST_PROBE_UNCONFIRMED.clear()
     for area, group in by_area.items():
         dates = [last_data_date(area, x.code) for x in group]
+        if now is not None:
+            candidate = etf_data.resolve_target_date(area, None, today=end, now=now)
+        elif end_explicit:
+            # 指定 end 视为该日已收盘（跨市场用 UTC 23:59：CN/HK 次日盘前回退 end，
+            # US 当地 end 日已收盘），仍经权威休市/周末统一回退。
+            _synth_now = dt.datetime.combine(end, dt.time(23, 59),
+                                             tzinfo=dt.timezone.utc)
+            candidate = etf_data.resolve_target_date(
+                area, None, today=end, now=_synth_now)
+        else:
+            candidate = etf_data.resolve_target_date(
+                area, None, today=end, now=None)
         code_map = {x.code: x for x in group}
         probes = [code_map[c] for c in _PROBE_CODES.get(area, ()) if c in code_map]
         if not probes:
@@ -289,10 +316,25 @@ def detect_targets(items=None, end: dt.date | None = None) -> dict[str, dt.date]
             probe_ok = probe_ok or ok
             if d:
                 probe_dates.append(d)
-        out[area] = _target_for(area, dates, probe_dates, end, probe_ok)
+        cache_max = max([d for d in dates if d], default=None)
+        confirmed = bool(
+            probe_ok and (
+                (cache_max is not None and cache_max >= candidate)
+                or any(d >= candidate for d in probe_dates)))
+        out[area] = _target_for(area, dates, probe_dates, end, probe_ok,
+                                candidate=candidate)
+        if not confirmed:
+            LAST_PROBE_UNCONFIRMED.add(area)
+        _why = ("" if confirmed else
+                ("，未确认最新(回退缓存)" if not probe_ok
+                 else "，未确认最新(保持候选日)"))
         print(f"目标日期 {area}：{out[area]}（缓存 {max([d for d in dates if d], default='—')}，"
-              f"探测 {max(probe_dates) if probe_dates else '—'}）", flush=True)
+              f"探测 {max(probe_dates) if probe_dates else '—'}，候选 {candidate}"
+              f"{_why}）", flush=True)
     return out
+
+
+LAST_PROBE_UNCONFIRMED: set[str] = set()
 
 
 def _stale_items(items, targets):
@@ -318,7 +360,7 @@ def warm_daily(workers: int = 8, targets: dict[str, dt.date] | None = None) -> d
             raise RuntimeError("指数池不完整，拒绝预热全市场：" + "；".join(_problems))
     items = list(u.items)
     end = dt.date.today()
-    targets = targets or detect_targets(items, end)
+    targets = targets or detect_targets(items)
     stale, skipped = _stale_items(items, targets)
     print(f"快照计划：目标 {targets}；跳过 {skipped}/{len(items)}；待补 {len(stale)}", flush=True)
     total_ok = 0

@@ -527,31 +527,41 @@ def _refresh_etf_sizes(rows: list["Row"]) -> None:
 
     today = dt.date.today()
 
-    def _requested(r: "Row") -> dt.date | None:
+    def _request_meta(r: "Row") -> tuple[dt.date | None, str]:
         if RUN_END is not None:
-            return RUN_END
+            return RUN_END, "explicit"
         raw = (os.environ.get(f"IIA_DATA_END_{str(r.area).upper()}")
                or os.environ.get("IIA_DATA_END") or "")
         if raw:
             try:
-                return dt.date.fromisoformat(str(raw)[:10])
+                _d = dt.date.fromisoformat(str(raw)[:10])
+                _is_auto = _targets_from_auto()
+                # 与 screen 自动 probe 缓存同值的目标也按自动处理（旧测试/P2 同时注入
+                # env 与 AREA_TARGETS 的等价形状）；真实用户显式 env 时该缓存为空。
+                if r.area in AREA_TARGETS and AREA_TARGETS.get(r.area) == _d:
+                    _is_auto = True
+                return _d, ("auto" if _is_auto else "explicit")
             except ValueError:
                 pass
-        return None
+        return None, "auto"
 
     def _target_end(r: "Row") -> dt.date:
-        req = _requested(r)
-        if req is not None and req >= today:
-            # 显式现时目标保持自然日作为实时行情上界；
-            return req
-        if req is None and r.area in AREA_TARGETS:
+        req, src = _request_meta(r)
+        if req is not None:
+            if src == "auto" or req >= today:
+                # 自动目标直接采用 atlas/snapshot 确认值；显式现时目标保持自然日上界。
+                return req
+            if r.area in AREA_TARGETS:
+                return AREA_TARGETS[r.area]
+            return etf_data.resolve_target_date(r.area, req)
+        if r.area in AREA_TARGETS:
             return AREA_TARGETS[r.area]
-        return etf_data.resolve_target_date(r.area, req)
+        return etf_data.resolve_target_date(r.area, None)
 
     live_rows: list[tuple["Row", dt.date, dt.date | None]] = []
     for r in rows:
         etf = dict(r.etf or {})
-        req = _requested(r)
+        req, target_src = _request_meta(r)
         base = _target_end(r)
         # H-03/R1：价格/净值/折溢价/规模不新鲜的候选不得在收尾阶段仍保持 selected。
         _stale_price = (etf.get("data_fresh") is False
@@ -576,27 +586,33 @@ def _refresh_etf_sizes(rows: list["Row"]) -> None:
             except Exception:  # noqa: BLE001
                 pass
         if _stale_price:
+            etf["data_fresh"] = False
+            try:
+                etf["tier"] = etf_data.tier(etf)
+            except Exception:  # noqa: BLE001
+                pass
             r.etf = etf
             r.status = "unjudged"
             r.fail_reason = "ETF行情/净值/折溢价/规模未达最近交易日"
             r.note = etf.get("fresh_reason") or "ETF行情/净值/折溢价/规模未达最近交易日"
             r.a_speed = 0.0
             continue
-        # 仅显式历史截止日跳过实时刷新；自动目标（req=None）即使解析为上一已完成交易日
-        # 也属于现时报告，必须继续做收盘规模校验（R1）。
-        historical = (req is not None and req < today)
+        # H-01：仅真正用户显式历史截止日跳过实时刷新；atlas 自动探测目标即使
+        # 是前日也不得伪装为历史（IIA_TARGETS_FROM_AUTO=1）。
+        historical = (target_src == "explicit" and req is not None and req < today)
         if historical:
             # 历史/固定截止日快照：跳过当前实时规模刷新，不用未来实时值覆盖/降级已按 as_of 验证的结果。
             etf["size_refresh"] = "skipped-historical-asof"
             etf["size_refresh_base"] = base.isoformat()
             r.etf = etf
             continue
-        if req is None:
-            # 现时自动目标：上界用自然日 today，下界用刚解析出的最近已完成交易日 base。
+        if target_src == "auto":
+            # 自动目标：上界用自然日 today，下界用已确认/解析出的最近交易日 base。
             live_rows.append((r, today, base))
         else:
             live_rows.append((r, req, None))
     if not live_rows:
+        _persist_refreshed_rows(rows)
         return
     codes = [str((r.etf or {}).get("code") or "") for r, _base, _auto in live_rows]
     quotes = _latest_etf_sizes(codes) or {}
@@ -617,9 +633,17 @@ def _refresh_etf_sizes(rows: list["Row"]) -> None:
         q = quotes.get(code) if (len(code) == 6 and code.isdigit()) else None
         if not q:
             etf["size"] = None
+            etf["size_yi"] = None
             etf["date"] = ""
+            etf["size_date"] = ""
             etf["size_stale"] = True
             etf["size_source"] = "quote-unavailable"
+            etf["data_fresh"] = False
+            etf["fresh_reason"] = "ETF实时规模未取到（行情不可用，不能沿用旧规模）"
+            try:
+                etf["tier"] = etf_data.tier(etf)
+            except Exception:  # noqa: BLE001
+                pass
             r.etf = etf
             r.status = "unjudged"
             r.fail_reason = "ETF实时规模未取到"
@@ -637,8 +661,11 @@ def _refresh_etf_sizes(rows: list["Row"]) -> None:
         if not valid:
             # 不采用过期/未来行情，也不保留旧规模冒充刷新后的规模。
             etf["size"] = None
+            etf["size_yi"] = None
             etf["date"] = ""
+            etf["size_date"] = ""
             etf["size_stale"] = True
+            etf["data_fresh"] = False
             r.etf = etf
             r.status = "unjudged"
             r.a_speed = 0.0
@@ -653,10 +680,21 @@ def _refresh_etf_sizes(rows: list["Row"]) -> None:
             else:
                 r.fail_reason = "ETF规模行情早于上一交易日"
                 r.note = f"行情日期 {qdate.isoformat()}；不使用旧规模"
+            etf["fresh_reason"] = r.note
+            try:
+                etf["tier"] = etf_data.tier(etf)
+            except Exception:  # noqa: BLE001
+                pass
             continue
         etf["size"] = q["size"]
+        etf["size_yi"] = float(q["size"])
         etf["date"] = qdate.isoformat()
+        etf["size_date"] = qdate.isoformat()
         etf["size_stale"] = False
+        try:
+            etf["tier"] = etf_data.tier(etf)
+        except Exception:  # noqa: BLE001
+            pass
         r.etf = etf
         # 条件2 的硬门槛用刷新后的规模重新确认，避免“报告显示新规模、状态还是旧判定”。
         if etf.get("size") is not None and float(etf["size"]) <= PARAMS["etf_size_min_yi"]:
@@ -664,9 +702,11 @@ def _refresh_etf_sizes(rows: list["Row"]) -> None:
             r.fail_reason = "etf_size_below"
             r.note = f"刷新后规模 {etf['size']} 亿 <= {PARAMS['etf_size_min_yi']} 亿"
             r.a_speed = 0.0
+    _persist_refreshed_rows(rows)
 
 
-def _fetch_fund_info(code: str, as_of: str | None = None) -> dict[str, Any]:
+def _fetch_fund_info(code: str, as_of: str | None = None, *,
+                     area: str | None = None) -> dict[str, Any]:
     """ETF 规模/费率多源抓取；7 天内命中磁盘缓存，不重复抓公开页。
 
     R-05：传入 as_of 时，实时规模/页面规模只有日期 <= as_of 才可用于覆盖；
@@ -679,15 +719,30 @@ def _fetch_fund_info(code: str, as_of: str | None = None) -> dict[str, Any]:
         _asof_day = dt.date.fromisoformat(str(as_of)[:10]) if as_of else None
     except ValueError:
         _asof_day = None
+    # M-02：按所属市场当前有效目标判断历史，不能用 CN 最近完成日代替 US/HK。
+    _market_area = area
+    if not _market_area:
+        # 兼容旧直接调用：6 位数字默认 A 股基金；其它代码尽量按市场标识推断。
+        if len(str(code)) == 6 and str(code).isdigit():
+            _market_area = "cn"
+        elif "." in str(code) or (str(code).isalpha() and str(code).isupper()):
+            _market_area = "us"
+        else:
+            _market_area = etf_data._area_of_code(str(code))
     if _asof_day is not None:
-        # R1：只有早于“当前最近已完成交易日”的 as_of 才属于真正历史回测；
-        # 自动目标=上一已完成交易日（通常 < today）不是历史，仍可读当前页面/费率。
-        try:
-            _latest_completed = (AREA_TARGETS.get("cn")
-                                 or etf_data.resolve_target_date("cn", None))
-        except Exception:  # noqa: BLE001
+        # R1/H-01/M-02：只有早于该市场当前有效目标的 as_of 才是真正历史回测；
+        # 自动目标（含 atlas 自动探测传入）即使早于 today 也不是历史。
+        _latest_completed = _current_market_target(_market_area)
+        if _latest_completed is None:
             _latest_completed = dt.date.today()
-        if _asof_day < _latest_completed:
+        _is_historical = _asof_day < _latest_completed
+        if _is_historical and area is None:
+            # 旧无 area 参数直调：若另一个市场当前自动目标正是 as_of，则按该当前快照处理。
+            # 正式调用方（_etf_judge）始终显式传指数所属 area。
+            if any(a != _market_area and d == _asof_day
+                   for a, d in AREA_TARGETS.items()):
+                _is_historical = False
+        if _is_historical:
             return {"source": "historical-unavailable", "size": None, "date": "",
                     "size_source": "historical-no-undated-info",
                     "fee": None, "fee_parts": None, "manage_fee": None,
@@ -779,15 +834,21 @@ def _fetch_fund_info(code: str, as_of: str | None = None) -> dict[str, Any]:
     return rec
 
 
-def _call_fetch_fund_info(code: str, as_of: str) -> dict[str, Any]:
-    """调用 `_fetch_fund_info`，兼容只接收 code 的测试桩/旧调用方。"""
+def _call_fetch_fund_info(code: str, as_of: str,
+                          area: str | None = None) -> dict[str, Any]:
+    """调用 `_fetch_fund_info`，兼容只接收 code/as_of 的测试桩/旧调用方。"""
     import inspect
     try:
         sig = inspect.signature(_fetch_fund_info)
         accepts_asof = ("as_of" in sig.parameters or any(
             p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()))
+        accepts_area = ("area" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()))
     except (TypeError, ValueError):
         accepts_asof = False
+        accepts_area = False
+    if accepts_area:
+        return _fetch_fund_info(code, as_of=as_of, area=area)
     if accepts_asof:
         return _fetch_fund_info(code, as_of=as_of)
     return _fetch_fund_info(code)
@@ -860,7 +921,7 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
             except Exception:
                 pass
             try:
-                got = _retry(lambda c=code: _call_fetch_fund_info(c, as_of_str),
+                got = _retry(lambda c=code: _call_fetch_fund_info(c, as_of_str, info.area),
                              attempts=3, base_delay=0.6)
                 _got_size_date = str(got.get("date") or got.get("size_date") or "")[:10]
                 _rec_size_date = str(rec.get("size_date") or "")[:10]
@@ -987,8 +1048,12 @@ def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
         return max(known, key=lambda x: x["size"]) if known else None
 
     def _is_fresh(x):
-        return (x.get("data_fresh") is not False
-                and not str(x.get("fresh_reason") or "").strip())
+        # H-02：只有明确新鲜且带 size_date 的候选才能进入规模/折溢价/停牌定性。
+        # 缺失 data_fresh、fresh_reason、缺 size_date 或旧数据一律 unresolved。
+        return (not x.get("_stale")
+                and x.get("data_fresh") is True
+                and not str(x.get("fresh_reason") or "").strip()
+                and bool(str(x.get("size_date") or "").strip()))
 
     # R-04/H-03：显式白名单 + 新鲜度；仅新鲜 L4 且规模 >2 亿可放行。
     l4 = [x for x in known
@@ -1005,6 +1070,9 @@ def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
     for x in etfs:
         if x.get("_stale"):
             continue
+        if not _is_fresh(x):
+            unresolved.append(x)
+            continue
         tier = x.get("tier")
         if x.get("size") is None:
             unresolved.append(x)
@@ -1012,9 +1080,6 @@ def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
         sz = float(x["size"])
         if sz <= min_size:
             definite.append(("size_below_2yi", x))
-            continue
-        if not _is_fresh(x):
-            unresolved.append(x)
             continue
         if tier == "L2":
             definite.append(("etf_premium_over_5", x))
@@ -1257,6 +1322,40 @@ def _fetch_start(info: index_universe.IndexInfo) -> dt.date:
 RUN_END: dt.date | None = None
 #: S1：本次 main 入口经 live probe/数据确认后的逐市场实际目标（仅无显式目标时使用）。
 AREA_TARGETS: dict[str, dt.date] = {}
+#: N4：直接入口本次 probe 未确认（失败/滞后/仅缓存证据）的市场，写入报告告警。
+DIRECT_TARGET_UNCONFIRMED: set[str] = set()
+
+
+def _targets_from_auto() -> bool:
+    """H-01：atlas/自动探测传入的目标不是用户显式历史快照。"""
+    return os.environ.get("IIA_TARGETS_FROM_AUTO") == "1"
+
+
+def _unconfirmed_areas() -> list[str]:
+    """N2/N3：atlas/snapshot 目标未确认最新（probe 失败或仅滞后）的市场。"""
+    raw = os.environ.get("IIA_TARGETS_UNCONFIRMED") or ""
+    vals = {x.strip() for x in raw.split(",")
+            if x.strip() in ("cn", "hk", "us")}
+    vals |= set(DIRECT_TARGET_UNCONFIRMED)
+    return sorted(vals)
+
+
+def _current_market_target(area: str) -> dt.date | None:
+    """当前有效目标（区分自动来源）：用于 M-02 判断 as_of 是否真正历史。"""
+    if area in AREA_TARGETS:
+        return AREA_TARGETS[area]
+    if _targets_from_auto():
+        raw = (os.environ.get(f"IIA_DATA_END_{area.upper()}")
+               or os.environ.get("IIA_DATA_END") or "")
+        if raw:
+            try:
+                return dt.date.fromisoformat(str(raw)[:10])
+            except ValueError:
+                pass
+    try:
+        return etf_data.resolve_target_date(area, None)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
@@ -1636,6 +1735,25 @@ def _write_cache(info: index_universe.IndexInfo, row: Row) -> None:
     tmp.replace(p)
 
 
+def _persist_refreshed_rows(rows: list[Row]) -> None:
+    """M-04：收尾实时规模/新鲜度刷新后的 Row 同步回已有 resume 缓存。
+
+    只覆盖本次实际存在行缓存文件的标的（不凭空为直接单测新建缓存）；
+    `_write_cache` 会重算 cache_sig，下一轮 --resume 读到 rejected/unjudged
+    或更新后规模，不会复活刷新前的 selected。
+    """
+    for r in rows:
+        try:
+            if not getattr(r, "code", ""):
+                continue
+            info = index_universe.IndexInfo(area=r.area, code=r.code, name=r.name)
+            if not _cache_path(info).is_file():
+                continue
+            _write_cache(info, r)
+        except Exception:  # noqa: BLE001
+            continue
+
+
 # ---------------------------------------------------------------- 输出
 def _fmt_pct(x: Any, d: int = 2) -> str:
     return "—" if x is None else f"{float(x) * 100:.{d}f}%"
@@ -1978,9 +2096,12 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
               "data_end_max_by_area": area_end_max,
               "data_lag_rows": data_lag_rows,
               "counts_by_area": area_count}
+    _unconf_areas = _unconfirmed_areas()
     _atomic_write_text(out_dir / "results.json", json.dumps(
         {"params": PARAMS, "params_hash": PARAMS_HASH,
          "build_id": os.environ.get("IIA_BUILD_ID", ""), "counts": counts,
+         "target_unconfirmed": _unconf_areas,
+         "target_confirmed": not _unconf_areas,
          "rows": [r.as_dict() for r in rows]}, ensure_ascii=False, indent=1))
 
     def _csv(name: str, items: list[dict[str, Any]], cols: list[str]) -> None:
@@ -2002,6 +2123,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
             "build_id": os.environ.get("IIA_BUILD_ID", ""),
             "version": (BASE / "VERSION").read_text(encoding="utf-8").strip(),
             "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+            "target_unconfirmed": _unconf_areas,
+            "target_confirmed": not _unconf_areas,
         }, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
     except Exception:
         pass
@@ -2025,6 +2148,11 @@ def _write_md(out_dir, rows, counts):
     _date_text = " · ".join(f"{_area_names.get(a, a)} {_ends[a]}" for a in ("cn", "hk", "us") if a in _ends)
     lines += ["**五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。**",
               f"**数据截止：{_date_text or counts.get('data_cutoff', '')}。**", ""]
+    _unconf = _unconfirmed_areas()
+    if _unconf:
+        lines += ["⚠️ **目标日未确认最新**：" + "、".join(_unconf) +
+                  " 的探测未确认最新交易日（可能回退缓存/保持候选日），"
+                  "本报告不能视为已确认最新。", ""]
     _lag = counts.get("data_lag_rows") or []
     if _lag:
         lines += ["**数据截止落后/不一致行（不计入已判定）**：" + "、".join(
@@ -2915,6 +3043,15 @@ def _write_html(out_dir, rows, counts):
     _date_text = " · ".join(_date_bits) or f"数据截止 {counts.get('data_cutoff', '')}"
     _complete = ("完整" if counts.get("unjudged", 0) == 0
                  else f"不完整：{counts['unjudged']} 只未判定")
+    _unconf = _unconfirmed_areas()
+    _warn_html = ""
+    if _unconf:
+        _warn_html = (
+            "<div style='margin:10px 0;padding:9px 12px;border:1px solid #d9a441;"
+            "background:#fff8e5;color:#6b4d14;border-radius:9px;font-size:12px;"
+            "font-weight:700'>⚠️ 目标日未确认最新："
+            + esc("、".join(_area_labels.get(a, a) for a in _unconf))
+            + "。探测未确认最新交易日，本报告不能视为已确认最新。</div>")
 
     css += r"""
     /* v266: 指数名称不再省略，折行显示 */
@@ -2970,6 +3107,8 @@ def _write_html(out_dir, rows, counts):
         "<h1>选指报告</h1>"
         f"<p class='sub'>数据日期：{_date_text}。数据完整度：{_complete}。</p>"
         + "</div></div>"
+        + _warn_html
+        +
         "<div class='kpis'>"
         f"<div class='kpi'><b>扫描指数</b><strong>{counts['total']}</strong></div>"
         f"<div class='kpi good'><b>入选</b><strong>{counts['selected']}</strong></div>"
@@ -3068,6 +3207,7 @@ def main(argv: list[str] | None = None) -> int:
     config.ensure_utf8_stdio()
     args = _parse_args(raw)
     AREA_TARGETS.clear()
+    DIRECT_TARGET_UNCONFIRMED.clear()
     try:
         u = index_universe.get_universe()
     except Exception as e:  # noqa: BLE001
@@ -3108,13 +3248,19 @@ def main(argv: list[str] | None = None) -> int:
                          or bool(os.environ.get("IIA_DATA_END")))
         if _has_explicit:
             continue
+        _st: dict = {}
         try:
             AREA_TARGETS[_area] = etf_data.resolve_target_date(
                 _area, None,
                 probe=lambda a, c: etf_data.probe_market_last_trading_day(
-                    a, c, ds=ds))
+                    a, c, ds=ds), status=_st)
+            if not _st.get("confirmed", True):
+                DIRECT_TARGET_UNCONFIRMED.add(_area)
         except Exception:  # noqa: BLE001
-            pass
+            DIRECT_TARGET_UNCONFIRMED.add(_area)
+    if DIRECT_TARGET_UNCONFIRMED:
+        print("⚠️ 目标日未确认最新：" + "、".join(sorted(DIRECT_TARGET_UNCONFIRMED)) +
+              "（probe 失败/滞后，保持候选日或回退；相关数据可能被判旧/未判定）", flush=True)
     if args.out:
         out_dir = pathlib.Path(args.out)
     elif args.codes or args.limit:
@@ -3143,6 +3289,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"❌ 费率取不到：{e}", file=sys.stderr)
                 print("本次筛选中止（退出码 4）；请检查网络/数据源后重试。", file=sys.stderr)
                 AREA_TARGETS.clear()
+                DIRECT_TARGET_UNCONFIRMED.clear()
                 return 4
             print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  "
                   f"{'cached ' if cached else ''}{row.status}"
@@ -3174,6 +3321,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"❌ 费率取不到：{e}", file=sys.stderr)
                     print("本次筛选中止（退出码 4）。", file=sys.stderr)
                     AREA_TARGETS.clear()
+                    DIRECT_TARGET_UNCONFIRMED.clear()
                     return 4
                 except Exception as e:  # noqa: BLE001
                     row = Row(area=info.area, code=info.code, name=info.name,
@@ -3199,6 +3347,7 @@ def main(argv: list[str] | None = None) -> int:
           f"规模未核实 {counts['size_unknown']}；用时 {time.time() - t0:.0f}s")
     print(f"报告：{_report_path(out_dir)}（另见 report.md / selected.csv / rejected.csv）")
     AREA_TARGETS.clear()
+    DIRECT_TARGET_UNCONFIRMED.clear()
     if counts["total"] and counts["unjudged"] / counts["total"] > 0.05:
         return 4
     return 3 if counts["unjudged"] else 0

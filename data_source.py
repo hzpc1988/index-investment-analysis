@@ -229,6 +229,26 @@ def _write_cache(kind: str, area: str, code: str, payload: dict[str, Any]) -> No
         except OSError:
             # 镜像失败不该拖垮主流程：联网模式下数据已经拿到手了
             pass
+    elif isinstance(rows, list) and rows:
+        # M-06：镜像开关关闭时全新缓存仍不建镜像目录（保持既有行为）；但若旧
+        # 镜像/旧 .done 已存在（例如先 save 过），必须同步新内容哈希或更新标记，
+        # 否则旧镜像/旧 .done 会遮蔽刚写入的主缓存，离线读误报篡改。
+        try:
+            import precompute
+            mirror_path = precompute._paths(area, code, kind)[0]
+            if mirror_path.is_file():
+                try:
+                    precompute.write_rows_for(area, code, kind, rows)
+                except OSError:
+                    pass
+            else:
+                old_done = precompute.read_done(area, code, kind)
+                if old_done is not None:
+                    precompute.mark_done(area, code, kind, len(rows),
+                                         span=old_done.span,
+                                         content_sha256=precompute.rows_content_hash(rows))
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _row_date(row: dict[str, Any]) -> dt.date | None:

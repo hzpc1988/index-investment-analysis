@@ -403,9 +403,15 @@ def critical_doc_errors() -> list[str]:
         "块与块不重叠",
         "正好把重叠切干净",
         "三套并列表",
+        "[4,8)>8%",
+        "P50/当日估值；>65% 卖出",
     ):
         if stale in plan:
             errors.append(f"架构论证方案仍含与现行实现矛盾的旧表述：{stale!r}")
+    for need in ("[4%,8%]", "倒数式", "缺价日不成交",
+                 "不降低长期高水位", "fail-closed 副作用", "覆盖缩减已记录"):
+        if need not in plan:
+            errors.append(f"架构论证方案缺少现行口径说明：{need!r}")
     readme = BASE / "README.md"
     if readme.is_file() and "{states}" in readme.read_text(encoding="utf-8"):
         errors.append("README.md 仍残留未渲染占位符 {states}")

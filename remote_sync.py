@@ -55,11 +55,13 @@ import argparse
 import base64
 import fnmatch
 import hashlib
+import io
 import json
 import os
 import pathlib
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -88,6 +90,7 @@ _SECRET_FILE_PATTERNS = (
     "*_credential.txt", "*_credentials.txt", "*credential*.txt",
     "*.token", "*_token.txt", "token.txt", "tokens.txt", "lixinger_token.txt",
     "*.key", "*.pem", "*.p12", "*.pfx", "*.secret",
+    ".netrc", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "*.ppk",
     "credentials.json", "secrets.json", "token.json", "auth.json",
 )
 
@@ -297,6 +300,121 @@ def local_files(root: pathlib.Path) -> dict[str, str]:
     return out
 
 
+class _SameOriginHTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """N-01：自包含同源 HTTPS 策略（不依赖 token_restore/其它仓库模块）。
+
+    setup.ps1 全新安装只会复制 remote_sync.py 单文件到临时目录执行，因此安全
+    opener 必须只用标准库。跨源/换端口/HTTPS→HTTP 在发请求前拒绝并关闭响应。
+    """
+
+    @staticmethod
+    def _origin(parts) -> tuple[str, str, int | None]:
+        scheme = (parts.scheme or "").lower()
+        host = (parts.hostname or "").lower()
+        try:
+            port = parts.port
+        except ValueError:
+            port = None
+        if port is None:
+            port = 443 if scheme == "https" else (80 if scheme == "http" else None)
+        return scheme, host, port
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        def reject(reason: str):
+            try:
+                if fp is not None:
+                    fp.close()
+            except Exception:                              # noqa: BLE001
+                pass
+            raise urllib.error.HTTPError(req.full_url, code, reason, headers, fp)
+
+        try:
+            target = urllib.parse.urljoin(req.full_url, newurl)
+            old = urllib.parse.urlsplit(req.full_url)
+            new = urllib.parse.urlsplit(target)
+        except ValueError:
+            reject("拒绝无法解析的重定向地址")
+        if old.scheme.lower() != "https" or new.scheme.lower() != "https":
+            reject("拒绝重定向到非 https 地址")
+        if self._origin(old) != self._origin(new) or new.username or new.password:
+            reject("拒绝跨源重定向（仅允许同源 https）")
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+def _build_safe_opener():
+    """H-05/N-01：标准库自包含 opener：同源 HTTPS 重定向 + 证书校验。"""
+    return urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+        _SameOriginHTTPSRedirectHandler(),
+    )
+
+
+def _open_safe(req: urllib.request.Request, timeout: float):
+    url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+    if not url.lower().startswith("https://"):
+        raise RuntimeError("remote_sync 仅允许 https:// 初始地址（拒绝明文/降级请求）")
+    return _build_safe_opener().open(req, timeout=timeout)
+
+
+class _ClosedHTTPError(urllib.error.HTTPError):
+    """R-01：底层响应已关闭，但把错误体缓存在内存中，保持 e.read() 可读。"""
+
+    def __init__(self, original: urllib.error.HTTPError, body: bytes, fp):
+        super().__init__(
+            getattr(original, "filename", getattr(original, "url", "")),
+            original.code, original.msg, getattr(original, "hdrs", original.headers), fp)
+        self._cached_body = body
+        self._cached_pos = 0
+
+    def read(self, amt=None):
+        if amt is None or amt < 0:
+            data = self._cached_body[self._cached_pos:]
+            self._cached_pos = len(self._cached_body)
+            return data
+        data = self._cached_body[self._cached_pos:self._cached_pos + int(amt)]
+        self._cached_pos += len(data)
+        return data
+
+    def readline(self, limit=-1):
+        if self._cached_pos >= len(self._cached_body):
+            return b""
+        end = self._cached_body.find(b"\n", self._cached_pos)
+        end = len(self._cached_body) if end < 0 else end + 1
+        return self.read(end - self._cached_pos)
+
+    def readlines(self, hint=-1):
+        lines = []
+        while self._cached_pos < len(self._cached_body):
+            line = self.readline()
+            if not line:
+                break
+            lines.append(line)
+        return lines
+
+    def __iter__(self):
+        return iter(self.readlines())
+
+
+def _close_http_error_keep_body(e: urllib.error.HTTPError) -> urllib.error.HTTPError:
+    """R-01：读取错误体→关闭响应（避免 SSLSocket ResourceWarning）→返回可读缓存异常。"""
+    if isinstance(e, _ClosedHTTPError):
+        return e
+    fp = getattr(e, "fp", None)
+    try:
+        raw = e.read()
+        body = raw if isinstance(raw, (bytes, bytearray)) else bytes(raw or b"")
+    except Exception:                                     # noqa: BLE001
+        body = b""
+    try:
+        e.close()
+    except Exception:                                     # noqa: BLE001
+        pass
+    if fp is None:
+        fp = io.BytesIO()
+        fp.close()
+    return _ClosedHTTPError(e, bytes(body), fp)
+
+
 def _get(url: str, token: str | None = None, *, raw: bool = False, timeout: float = 30,
          retries: int = 4):
     """GET。对 429/451/5xx 与网络抖动做指数退避重试。
@@ -305,6 +423,8 @@ def _get(url: str, token: str | None = None, *, raw: bool = False, timeout: floa
     立刻安装 40 个文件，其中一个中文文件名先 451、1 秒后 200）。自动下载要做到
     「无人值守」，就不能让一次瞬时 451 把安装打断。
     """
+    if not isinstance(url, str) or not url.lower().startswith("https://"):
+        raise RuntimeError("remote_sync._get 仅允许 https:// 初始地址")
     headers = {"User-Agent": "iia-remote-sync/1.0"}
     if token:
         headers["Authorization"] = "Basic " + base64.b64encode(
@@ -313,14 +433,18 @@ def _get(url: str, token: str | None = None, *, raw: bool = False, timeout: floa
     for attempt in range(retries):
         try:
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with _open_safe(req, timeout=timeout) as r:
                 return r.read() if raw else json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             if e.code in (403, 429, 451, 500, 502, 503, 504) and attempt < retries - 1:
-                last = e
+                # R-01：丢弃的错误响应必须先关闭，不能只等 GC。
+                try:
+                    e.close()
+                except Exception:                         # noqa: BLE001
+                    pass
                 time.sleep(0.8 * (2 ** attempt))
                 continue
-            raise
+            raise _close_http_error_keep_body(e)
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             last = e
             if attempt < retries - 1:
@@ -783,6 +907,11 @@ def _contents_get(path: str, ref: str, token: str) -> dict | None:
         return _get(f"{API}/contents/{urllib.parse.quote(path)}?{q}")
     except urllib.error.HTTPError as e:
         if e.code == 404:
+            # R-01：404 是预期分支，不读取 body，但必须显式释放响应。
+            try:
+                e.close()
+            except Exception:                             # noqa: BLE001
+                pass
             return None
         raise
 
@@ -839,20 +968,11 @@ def scan_upload_secrets(paths) -> list[str]:
         import check_no_secret as cns
     except Exception as e:                   # noqa: BLE001
         return [f"凭据扫描器不可用（{type(e).__name__}: {e}），拒绝上传"]
-    self_path = pathlib.Path(getattr(cns, "__file__", "")).resolve()
-    selftest = set(getattr(cns, "_SELFTEST_EXEMPT", set()))
     for rel in rels:
         if _is_secret_rel(rel) or not _safe_relpath(rel):
             problems.append(f"{rel}: [敏感/非法路径] 禁止上传")
             continue
         p = base / rel
-        try:
-            if p.resolve() == self_path:
-                continue
-            if rel in selftest:
-                continue
-        except OSError:
-            pass
         if not p.is_file():
             continue
         try:
@@ -882,17 +1002,11 @@ def cmd_push(args) -> int:
         return 3
     branch = args.branch or args.ref
     forward = getattr(args, "forward", None)
-    if forward:
-        # push 到新分支：先基于 ref 建分支（已存在则继续）
-        try:
-            _post(f"{API}/branches?access_token={token}",
-                  {"branch_name": branch, "refs": args.ref}, token)
-            print(f"✓ 已创建分支 {branch}（基于 {args.ref}）")
-        except urllib.error.HTTPError as e:
-            body = e.read()[:200].decode("utf-8", "replace")
-            if e.code not in (400, 409) or ("already" not in body and "存在" not in body):
-                print(f"  分支创建返回 {e.code}：{body!r}（若已存在则继续）")
-    sha, remote = remote_snapshot(args.branch or args.ref, include_skipped=False, token=token)
+    # M-10：先完成本地候选/扫描与 dry-run 判断，再做任何远端写（含 forward 建分支）。
+    # forward 新分支基于 args.ref；在创建前按 ref 的只读快照计算上传/删除集合。
+    sha, remote = remote_snapshot(
+        args.ref if forward else (args.branch or args.ref),
+        include_skipped=False, token=token)
     local = local_files(BASE)
     changed = sorted(p for p, h in local.items()
                      if p in remote and remote[p]["sha"] != h)
@@ -912,8 +1026,25 @@ def cmd_push(args) -> int:
         for p in (upload_paths + deleted)[:50]:
             print("  ", p)
         return 0
+    if forward:
+        # push 到新分支：在扫描/干跑通过后才基于 ref 建分支（已存在则继续）
+        try:
+            _post(f"{API}/branches?access_token={token}",
+                  {"branch_name": branch, "refs": args.ref}, token)
+            print(f"✓ 已创建分支 {branch}（基于 {args.ref}）")
+        except urllib.error.HTTPError as e:
+            try:
+                body = e.read()[:200].decode("utf-8", "replace")
+            finally:
+                # R-01：读取错误体后关闭响应（_post 正常路径已包装关闭，这里兜底）。
+                e.close()
+            if e.code not in (400, 409) or ("already" not in body and "存在" not in body):
+                print(f"  分支创建返回 {e.code}：{body!r}（若已存在则继续）")
     ok = 0
     failed: list[str] = []
+    def _delete_once(u):
+        with _open_safe(urllib.request.Request(u, method="DELETE"), timeout=30) as r:
+            return r.read()
     for p in upload_paths:
         data = (BASE / p).read_bytes()
         try:
@@ -945,8 +1076,7 @@ def cmd_push(args) -> int:
             q = urllib.parse.urlencode({"access_token": token, "sha": cur["sha"],
                                         "message": f"{args.message} [del {p}]", "branch": branch})
             _write_with_retry(
-                lambda u: urllib.request.urlopen(
-                    urllib.request.Request(u, method="DELETE"), timeout=30).read(),
+                _delete_once,
                 f"{API}/contents/{urllib.parse.quote(p)}?{q}")
             ok += 1
             print(f"  ✓ 删除 {p}")
@@ -974,10 +1104,14 @@ def _write_with_retry(fn, url: str, payload: dict | None = None, *, retries: int
             return fn(url, payload) if payload is not None else fn(url)
         except urllib.error.HTTPError as e:
             if e.code in (403, 429, 500, 502, 503, 504) and attempt < retries - 1:
-                last = e
+                # R-01：重试前丢弃并关闭错误响应。
+                try:
+                    e.close()
+                except Exception:                         # noqa: BLE001
+                    pass
                 time.sleep(2.0 * (attempt + 1))
                 continue
-            raise
+            raise _close_http_error_keep_body(e)
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             last = e
             if attempt < retries - 1:
@@ -991,16 +1125,22 @@ def _post(url: str, payload: dict, token: str | None = None) -> bytes:
     req = urllib.request.Request(url, data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json",
                                           "User-Agent": "iia-remote-sync/1.0"}, method="POST")
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return r.read()
+    try:
+        with _open_safe(req, timeout=60) as r:
+            return r.read()
+    except urllib.error.HTTPError as e:
+        raise _close_http_error_keep_body(e) from e
 
 
 def _put(url: str, payload: dict, token: str | None = None) -> bytes:
     req = urllib.request.Request(url, data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json",
                                           "User-Agent": "iia-remote-sync/1.0"}, method="PUT")
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return r.read()
+    try:
+        with _open_safe(req, timeout=60) as r:
+            return r.read()
+    except urllib.error.HTTPError as e:
+        raise _close_http_error_keep_body(e) from e
 
 
 def cmd_autosync(args) -> int:

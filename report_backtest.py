@@ -23,7 +23,9 @@ SVG 内联是唯一同时满足「单文件」和「可缩放」的做法。
 from __future__ import annotations
 
 import datetime as dt
+import csv
 import html
+import io
 from typing import Any, Sequence
 
 from stats import backtest as bt
@@ -82,12 +84,24 @@ def render_equity_svg(res: bt.MetricResult, *, w: int = 1080, h: int = 390) -> s
       · 橙色（右轴）：净投入金额，说明「到这一天为止压了多少钱在里面」
     三条线各回答一个问题，谁也不能替谁说话。
     """
+    # 始终用回测的**完整交易日序列**（与主表/页头同口径），缺价日保留在 x 轴上；
+    # 前导缺价日没有可结转的前收盘价，价格曲线在该处留 None（不伪造 0 或未来价）。
     rows = res.rows
     if len(rows) < 2:
         return ""
 
-    p0 = rows[0].price
-    bh = [r.price / p0 - 1 for r in rows]
+    p0 = next((r.price for r in rows
+               if not getattr(r, "price_missing", False) and r.price and r.price > 0),
+              None)
+    if p0 is None:
+        return ""
+    bh: list[float | None] = []
+    for r in rows:
+        if r.price and r.price > 0:
+            bh.append(r.price / p0 - 1)
+        else:
+            # 仅前导缺价（price=0）无前值；中段/尾部缺价按上一有效价结转，price>0 已覆盖
+            bh.append(None)
     # 策略累计收益率：未投入时为 None（线段断开），而不是 0——
     # 画成 0 会和「投了但打平」混成一条线。
     ret: list[float | None] = []
@@ -120,9 +134,17 @@ def render_equity_svg(res: bt.MetricResult, *, w: int = 1080, h: int = 390) -> s
             if len(idxs) <= 2:
                 keep.extend(idxs)
                 continue
-            vals_all = [(bh[i], i) for i in idxs] + \
-                       [((ret[i] if ret[i] is not None else bh[i]), i) for i in idxs]
-            keep.extend({min(vals_all)[1], max(vals_all)[1], idxs[-1]})
+            vals_all: list[tuple[float, int]] = []
+            for i in idxs:
+                if bh[i] is not None:
+                    vals_all.append((bh[i], i))
+                rv = ret[i] if ret[i] is not None else bh[i]
+                if rv is not None:
+                    vals_all.append((rv, i))
+            if vals_all:
+                keep.extend({min(vals_all)[1], max(vals_all)[1], idxs[-1]})
+            else:
+                keep.append(idxs[-1])
         keep = sorted(set(keep))
     else:
         keep = list(range(len(rows)))
@@ -131,7 +153,7 @@ def render_equity_svg(res: bt.MetricResult, *, w: int = 1080, h: int = 390) -> s
         return pad_l + iw * (i / (len(rows) - 1))
 
     # 左轴（收益率 %）：两条线并集；右轴（净投入）：单独缩放
-    vals = list(bh) + [x for x in ret if x is not None]
+    vals = [x for x in bh if x is not None] + [x for x in ret if x is not None]
     lo, hi = min(vals), max(vals)
     span = (hi - lo) or 0.1
     ymin, ymax = lo - span * 0.10, hi + span * 0.10
@@ -190,7 +212,8 @@ def render_equity_svg(res: bt.MetricResult, *, w: int = 1080, h: int = 390) -> s
         segs.append(cur_pts)
 
     money_pts = " ".join(f"{px(i):.0f},{py_money(net[i]):.0f}" for i in keep)
-    bh_pts = " ".join(f"{px(i):.0f},{py(bh[i]):.0f}" for i in keep)
+    bh_pts = " ".join(f"{px(i):.0f},{py(bh[i]):.0f}"
+                      for i in keep if bh[i] is not None)
 
     # 零线：收益率 0% 的位置必须显眼，否则「正负」要靠对齐刻度去猜
     zero = ""
@@ -211,14 +234,16 @@ def render_equity_svg(res: bt.MetricResult, *, w: int = 1080, h: int = 390) -> s
     warm = ""
     if len(rows) > bt.MIN_DAYS:
         xw = px(bt.MIN_DAYS - 1)
+        warm_date = rows[bt.MIN_DAYS - 1].date.isoformat()
         warm = (f'<line x1="{xw:.1f}" y1="{pad_t}" x2="{xw:.1f}" y2="{h - pad_b}" '
+                f'data-warmup-index="{bt.MIN_DAYS - 1}" data-warmup-date="{warm_date}" '
                 f'stroke="#c58a2a" stroke-width="1" stroke-dasharray="4 4" opacity=".55"/>'
                 f'<text x="{xw + 5:.1f}" y="{h - pad_b - 5}" fill="#a87424" font-size="10.5">'
                 f'暖机 {bt.MIN_DAYS} 日 →</text>')
 
     # 最新端点圆点
     last_ret_i = next((i for i in reversed(keep) if ret[i] is not None), None)
-    last_bh_i = keep[-1] if keep else None
+    last_bh_i = next((i for i in reversed(keep) if bh[i] is not None), None)
     last_money_i = keep[-1] if keep else None
     dots = ""
     if last_ret_i is not None:
@@ -397,8 +422,30 @@ def render_backtest(results: dict[str, bt.MetricResult],
         return ('<div class="banner miss"><strong>数据不足</strong><br>'
                 '<span class="sub">回测未产出任何口径的结果。</span></div>')
 
-    buy_max, sell_min = bt.BUY_MAX, bt.SELL_MIN
+    b = bt._validate_bounds(bounds)
+    buy_max, sell_min = b[0], b[3]
     rows = {m: bt.summarize(r) for m, r in results.items()}
+
+    # 份额规则必须按 P50 符号动态展示：正号沿用原式；同号负值（全负 PE/PB/PS
+    # 或反向指标取负后）明确展示倒数式。混合时同时说明两种分支。
+    p50_values = [row.p50 for res in results.values() for row in res.rows
+                  if row.p50 is not None]
+    has_neg_branch = any(bt.uses_reciprocal_ratio(x) for x in p50_values)
+    has_pos_branch = any(x > 0 for x in p50_values)
+    if has_neg_branch and not has_pos_branch:
+        buy_formula = (f'<code>{bt.share_formula(-1.0, "buy")}</code>'
+                       '（同号负值倒数式；v_now 为当日估值）')
+        sell_formula = (f'<code>{bt.share_formula(-1.0, "sell")}</code>'
+                        '（同号负值倒数式；v_now 为当日估值）')
+    elif has_neg_branch and has_pos_branch:
+        buy_formula = (f'<code>{bt.share_formula(1.0, "buy")}</code>（P50&gt;0）；'
+                       f'同号负值 <code>{bt.share_formula(-1.0, "buy")}</code>')
+        sell_formula = (f'<code>{bt.share_formula(1.0, "sell")}</code>（P50&gt;0）；'
+                        f'同号负值 <code>{bt.share_formula(-1.0, "sell")}</code>')
+    else:
+        # 正 P50 的默认/历史文本保持原样，避免既有正 PE/PB/PS 报告措辞漂移。
+        buy_formula = '<code>P50 / 当日估值</code>'
+        sell_formula = '<code>min(当日估值 / P50, 当前持仓)</code>'
 
     def _cal_days(res: "bt.MetricResult") -> int:
         start = getattr(res, "bh_start_date", None) or (res.rows[0].date if res.rows else None)
@@ -421,9 +468,9 @@ def render_backtest(results: dict[str, bt.MetricResult],
         '<strong>规则（策略模拟，T 日收盘信号、T+1 日收盘成交；非完整账户模型）</strong>'
         '<ul style="margin:8px 0 6px 18px;padding:0">'
         f'<li><b>买入</b>：当日分位 ≤{buy_max:g}%（低区）→ 按 '
-        '<code>P50 / 当日估值</code> 买入<b>名义份额</b>（模拟单位：1 名义份额 = 1 个指数点的名义金额；不是 ETF 份额，也不是手数）。</li>'
+        f'{buy_formula} 买入<b>名义份额</b>（模拟单位：1 名义份额 = 1 个指数点的名义金额；不是 ETF 份额，也不是手数）。</li>'
         f'<li><b>卖出</b>：当日分位 &gt;{sell_min:g}%（高区）→ 按 '
-        '<code>min(当日估值 / P50, 当前持仓)</code> 卖出名义份额；卖光即收回本金，本轮结束。</li>'
+        f'{sell_formula} 卖出名义份额；卖光即收回本金，本轮结束。</li>'
         '<li><b>持有</b>：次低区、中区、次高区不动；不追涨、不补仓。</li>'
         '<li><b>暖机</b>：前 100 个交易日只积累历史；未进入估值分区的交易日不产生信号。</li>'
         '<li><b>分区门控</b>：只有该指标已进入估值分区时才可能产生买卖信号，'
@@ -431,8 +478,15 @@ def render_backtest(results: dict[str, bt.MetricResult],
         '</ul>'
         '<div class="sub">P50 = 该估值指标自数据起点至当日的<b>扩张中位数</b>'
         '（估值指标按 §1.1 B 序，反向指标按自然序）；'
-        '分位为扩张窗口分位（≤20% 为低区，&gt;80% 为高区）；'
-        'PC估值排序：负值按更高估值处理；估值/P50 不可比时不成交。</div>'
+        f'分位为扩张窗口分位（≤{buy_max:g}% 为低区，&gt;{sell_min:g}% 为高区）；'
+        'PC估值排序：负值按更高估值处理；'
+        + ('P50 与当日估值同号且均非零才可比，同号负值用倒数式；'
+           '异号或任一方为 0 时暂停并标明原因。'
+           if has_neg_branch else
+           '估值/P50 不可比时不成交（P50 与当日估值须同号且均非零）。')
+        + 'P50状态：成交行（T+1 买入/卖出）取生成该动作的信号日 T 估值；'
+          '非成交行取当日估值；CSV 同时给出「P50状态时点」与「信号日」。'
+        + '</div>'
         '</div>')
 
     # ---------------- 汇总表
@@ -446,8 +500,11 @@ def render_backtest(results: dict[str, bt.MetricResult],
         win = ("—" if s["win_rate"] is None
                else f"{s['win_rate'] * 100:.0f}%（{s['closed_trades']}）")
         cls = ' class="warnrow"' if s["zero_hold_days"] == s["days"] else ""
+        sample_txt = str(s["days"])
+        if s.get("n_price_missing"):
+            sample_txt += f"（可成交 {s['n_tradable_days']}，缺价 {s['n_price_missing']}）"
         trs.append(
-            f"<tr{cls}><td><b>{_esc(m)}</b></td><td>{s['days']}</td>"
+            f"<tr{cls}><td><b>{_esc(m)}</b></td><td>{sample_txt}</td>"
             f"<td>{s['trades']}</td><td>{s['closed_trades']}</td>"
             f"<td>{win}</td><td class='mono'>{_pct_or_dash(s['xirr'])}</td>"
             f"<td class='mono'>{_pct_or_dash(s.get('bh_same_start'))}</td>"
@@ -464,6 +521,15 @@ def render_backtest(results: dict[str, bt.MetricResult],
         '<b>已平仓 &lt;5 轮时仅作记录、不具统计意义</b>；'
         'XIRR 为资金流年化内部收益率，与累计收益不可直接比大小；'
         '逐笔买卖金额与累计列已交叉核对；“累计买入流水”是毛流水，不是最大本金；若某口径为空仓，整行以警示色标出。</div>')
+    missing_notes = [f"{m} {res.n_price_missing} 日"
+                     for m, res in results.items() if res.n_price_missing]
+    if missing_notes:
+        parts.append(
+            '<div class="sub" style="margin:6px 0 12px">'
+            '<b>缺收盘价日说明</b>：' + "、".join(missing_notes) + ' 无有效收盘价，'
+            '不成交（昨日待执行信号顺延到下一有效收盘价日）；缺价日仍参与分位/暖机/分区门控，'
+            '点位按上一有效收盘价结转（无前值按 0，此时必为空仓），不引入未来价。'
+            '回测与页头主表使用同一交易日序列，CSV 分位与主表同口径；缺价日 CSV 点位留空。</div>')
 
     # ---------------- 口径说明（不做跑赢/跑输裁决）
     parts.append(
@@ -518,7 +584,10 @@ def render_backtest(results: dict[str, bt.MetricResult],
             '三条线各回答一个问题：策略赚没赚、机会成本多少、压了多少钱。</div>')
         closed = [x for x in res.trades if x.closed]
         last_date = res.rows[-1].date if res.rows else None
-        last_price = res.rows[-1].price if res.rows else 0.0
+        valid_price_rows = [r for r in res.rows
+                            if not getattr(r, "price_missing", False)
+                            and r.price and r.price > 0]
+        last_price = valid_price_rows[-1].price if valid_price_rows else 0.0
 
         def _trade_row(x):
             end = x.close_date or last_date or x.open_date
@@ -559,28 +628,33 @@ def write_csv(out_dir, results: dict[str, bt.MetricResult]) -> list:
     written = []
     cols = ["日期", "点位", "估值", "分位(%)", "P50", "P50口径注", "P50状态", "动作", "Δ份额",
             "发生金额", "持仓份额", "累计买入", "累计回收", "净投入",
-            "市值", "浮盈"]
+            "市值", "浮盈", "P50状态时点", "信号日"]
     for m, res in results.items():
         if not res.rows:
             continue
         p = out_dir / f"回测明细_{m}.csv"
-        lines = [",".join(cols)]
+        buf = io.StringIO(newline="")
+        writer = csv.writer(buf, lineterminator="\n")
+        writer.writerow(cols)
         for r in res.rows:
-            lines.append(",".join([
+            writer.writerow([
                 r.date.isoformat(),
-                f"{r.price:.4f}",
+                "" if getattr(r, "price_missing", False) else f"{r.price:.4f}",
                 "" if r.value is None else f"{r.value:.6f}",
                 "" if r.pct is None else f"{r.pct:.4f}",
                 "" if r.p50 is None else f"{r.p50:.6f}",
                 # DYR 是「越大越便宜」，算分位前取负。P50 存的是取负后的值，
                 # 与左列「估值」不同号，不注释读者会以为表坏了。
-                ("取负后(越大越便宜)" if r.inverted else ""),
+                bt.p50_csv_note(r.inverted, r.p50),
                 r.p50_status,
                 r.action,
                 f"{r.d_shares:.6f}", f"{r.amount:.2f}", f"{r.shares:.6f}",
                 f"{r.invested:.2f}", f"{r.recovered:.2f}", f"{r.net:.2f}",
                 f"{r.market_value:.2f}", f"{r.pnl:.2f}",
-            ]))
-        p.write_text("\n".join(lines), encoding="utf-8-sig")
+                getattr(r, "p50_status_basis", "当日"),
+                (r.signal_date.isoformat()
+                 if getattr(r, "signal_date", None) is not None else ""),
+            ])
+        p.write_text(buf.getvalue(), encoding="utf-8-sig")
         written.append(p)
     return written

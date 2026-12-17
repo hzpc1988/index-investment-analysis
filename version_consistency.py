@@ -36,7 +36,7 @@ EXCLUDE_DIRS = {".git", "cache", "__pycache__", ".test_tmp", ".pytest_tmp",
 #:   · HTML 由 sync.py 在发布/预检时本地构建，不入 git；若计入，发布机写出的锁
 #:     在干净 clone（没有 HTML）上必然校验失败；
 #:   · 凭据/同步状态永不提交，也不该让本机锁与远端/克隆树不一致或把秘密哈希带进锁。
-EXCLUDE_FILES = {".tdrive.json", ".gitee_credential", "version_lock.json",
+EXCLUDE_FILES = {".gitee_credential", "version_lock.json",
                  "架构论证方案.html", "论证过程记录.html"}
 EXCLUDE_FILE_PATTERNS = ("gitee_credential.txt", "*_credential.txt", "*_credentials.txt",
                          "*.token", "*_token.txt", "lixinger_token.txt", ".env", ".env.*",
@@ -44,7 +44,8 @@ EXCLUDE_FILE_PATTERNS = ("gitee_credential.txt", "*_credential.txt", "*_credenti
 #: R-01 残余（锁可复现性）：这些是被 `.gitignore` 忽略、只在本地出现的文件/目录，
 #: 无 git 回落时必须显式排除，否则发布机有 `holdings.json` 时写出的锁在干净 clone
 #: 上校验失败。有 git 时优先用 `git ls-files`（天然遵守 `.gitignore`）。
-EXCLUDE_LOCAL_FILES = {".iia_sync.json", ".sync_state.json", "holdings.json"}
+EXCLUDE_LOCAL_FILES = {".iia_sync.json", ".sync_state.json", "holdings.json",
+                       ".DS_Store"}
 EXCLUDE_DIR_PREFIXES = ("reports", "pytest-of-", "pytest-cache-files-")
 EXCLUDE_SUFFIXES = {".pyc", ".log", ".parquet", ".tmp"}
 _BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".parquet",
@@ -91,8 +92,9 @@ def _excluded_name(name: str) -> bool:
         return True
     if any(fnmatch.fnmatchcase(name.lower(), pat) for pat in EXCLUDE_FILE_PATTERNS):
         return True
-    if name.startswith(".") and name not in (".gitignore", ".gitattributes"):
-        return True
+    # 低10：不再无条件排除所有点文件。已跟踪的仓库级点文件
+    # （.pre-commit-config.yaml / .tdrive.json / .gitignore / .gitattributes 等）
+    # 属于可提交树，必须纳入 code_hash；本地凭据/临时点文件由上面显式清单排除。
     if pathlib.PurePosixPath(name).suffix.lower() in EXCLUDE_SUFFIXES:
         return True
     return False

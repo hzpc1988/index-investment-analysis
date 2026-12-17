@@ -8,8 +8,14 @@ import types
 import snapshot
 
 
-def test_target_stops_at_cache_when_probe_has_no_new():
-    assert snapshot._target_for("cn", [dt.date(2026, 12, 4)], [], dt.date(2026, 12, 5)) == dt.date(2026, 12, 4)
+def test_target_keeps_candidate_when_probe_has_no_candidate_confirmation():
+    # H4：成功但未确认候选日（或空探测）不得把候选日降回旧缓存；保持候选日让旧数据判旧。
+    assert snapshot._target_for("cn", [dt.date(2026, 12, 4)], [], dt.date(2026, 12, 5)) == dt.date(2026, 12, 5)
+    assert snapshot._target_for(
+        "cn", [dt.date(2026, 12, 16)], [dt.date(2026, 12, 16)], dt.date(2026, 12, 17)) == dt.date(2026, 12, 17)
+    # M3：全部 probe 失败时仍回退缓存末日（不推 today）。
+    assert snapshot._target_for(
+        "cn", [dt.date(2026, 12, 15)], [], dt.date(2026, 12, 17), probe_ok=False) == dt.date(2026, 12, 15)
 
 
 def test_target_moves_when_probe_has_new():

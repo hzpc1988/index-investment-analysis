@@ -54,9 +54,14 @@ def _cache_fingerprint() -> str:
             st = f.stat()
             h.update((f.relative_to(BASE).as_posix() + "|" +
                       str(st.st_size) + "|" + str(st.st_mtime_ns)).encode())
-    # M-04：ETF 主指标缓存（etf_data.CACHE = cache/etf_metrics/v394）必须进入指纹。
+    # M-04/低15：ETF 主指标缓存只认当前版本目录（etf_data.CACHE.name），旧版本孤儿隔离。
     # 以数据体（忽略 saved 时间戳噪声）与 TTL 到期状态为准，内容/TTL 变化都会失效。
-    etf_root = BASE / "cache" / "etf_metrics"
+    try:
+        import etf_data as _etf_mod
+        _etf_ver_dir = _etf_mod.CACHE.name
+    except Exception:  # noqa: BLE001
+        _etf_ver_dir = "v394"
+    etf_root = BASE / "cache" / "etf_metrics" / _etf_ver_dir
     if etf_root.exists():
         now = dt.datetime.now()
         for f in sorted(etf_root.rglob("*")):
@@ -86,8 +91,13 @@ def _cache_fingerprint() -> str:
 
 
 def _etf_metrics_expired(targets: dict | None = None) -> bool:
-    """R4：只看与当前目标日期相关的 ETF 指标缓存 TTL，忽略历史孤儿旧文件。"""
-    root = BASE / "cache" / "etf_metrics"
+    """R4/低15：只看当前版本目录、当前目标日期的 ETF 指标缓存 TTL；旧版本/旧日期隔离。"""
+    try:
+        import etf_data as _etf_mod
+        _etf_ver_dir = _etf_mod.CACHE.name
+    except Exception:  # noqa: BLE001
+        _etf_ver_dir = "v394"
+    root = BASE / "cache" / "etf_metrics" / _etf_ver_dir
     if not root.exists():
         return False
     now = dt.datetime.now()
@@ -193,7 +203,8 @@ def _targets_ok(out: pathlib.Path, targets: dict | None) -> bool:
 
 
 def _write_meta(out: pathlib.Path, scr_dir: pathlib.Path, dist_dir: pathlib.Path,
-                trigger: str, build_id: str = "", cache_fp: str | None = None) -> None:
+                trigger: str, build_id: str = "", cache_fp: str | None = None,
+                target_unconfirmed: list[str] | None = None) -> None:
     import json as _json
     out.mkdir(parents=True, exist_ok=True)
     counts: dict = {}
@@ -214,15 +225,37 @@ def _write_meta(out: pathlib.Path, scr_dir: pathlib.Path, dist_dir: pathlib.Path
         "params_hash": _r.get("params_hash") if "_r" in locals() else "",
         "data_end_by_area": counts.get("data_end_by_area") or {},
         "counts_by_area": counts.get("counts_by_area") or {},
+        "target_unconfirmed": list(target_unconfirmed or []),
+        "target_confirmed": not bool(target_unconfirmed),
     }
     tmp = _meta_path(out).with_name(".atlas_meta.json.tmp")
     tmp.write_text(_json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(_meta_path(out))
 
 
+def _mark_unconfirmed_outputs(out: pathlib.Path,
+                              unconfirmed: list[str]) -> None:
+    """N2/N3：复用旧报告时也把本次未确认状态写入 meta/build_info（机器可读）。"""
+    for name in (".atlas_meta.json", "build_info.json"):
+        p = out / name
+        if not p.is_file():
+            continue
+        try:
+            obj = json.loads(p.read_text(encoding="utf-8"))
+            obj["target_unconfirmed"] = list(unconfirmed or [])
+            obj["target_confirmed"] = not bool(unconfirmed)
+            tmp = p.with_name(p.name + ".tmp")
+            tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=1),
+                           encoding="utf-8")
+            tmp.replace(p)
+        except Exception:  # noqa: BLE001
+            continue
+
+
 def _write_combined(out: pathlib.Path, trigger: str,
                     scr_dir: pathlib.Path, dist_dir: pathlib.Path,
-                    build_id: str = "") -> None:
+                    build_id: str = "",
+                    target_unconfirmed: list[str] | None = None) -> None:
     """单文件合并页：两份报告以 srcdoc 内嵌，不依赖相对路径。"""
     import html as _html
 
@@ -257,6 +290,15 @@ def _write_combined(out: pathlib.Path, trigger: str,
     report_date = _html.escape(dt.date.today().isoformat())
     scr_link = _html.escape(scr_report.resolve().as_uri(), quote=True)
     dist_link = _html.escape(dist_report.resolve().as_uri(), quote=True)
+    _unconf = [str(a) for a in (target_unconfirmed or []) if str(a)]
+    _area_names = {"cn": "A股", "hk": "港股", "us": "美股"}
+    _warn_html = ""
+    if _unconf:
+        _warn_html = (
+            "<div class='target-warn' role='alert'>⚠️ 目标日未确认最新："
+            + _html.escape("、".join(_area_names.get(a, a) for a in _unconf))
+            + "。探测未确认最新交易日（可能回退缓存/保持候选日），"
+              "本报告不能视为已确认最新；请查看元数据 target_unconfirmed。</div>")
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="build-id" content="{build_id}">
@@ -295,11 +337,14 @@ iframe.on{{display:block}}
 button:focus-visible,a:focus-visible{{outline:2px solid #24583a;outline-offset:2px}}
 @media(prefers-reduced-motion:reduce){{*,*::before,*::after{{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}}}
 .note{{font-size:10px;color:var(--muted);margin:7px 2px 0}}
+.target-warn{{margin:10px 0;padding:9px 12px;border:1px solid #d9a441;
+  background:#fff8e5;color:#6b4d14;border-radius:9px;font-size:12px;font-weight:700}}
 @media(max-width:800px){{h1{{font-size:24px}}iframe{{height:calc(100vh - 250px);min-height:560px}}}}
 </style></head><body><div class="wrap">
 <div class="hero"><div>
   <h1>估值分布与选指报告 <span class="date">{report_date}</span></h1>
 </div></div>
+{_warn_html}
 <div class="toolbar">
   <div class="tabs"><button class="tab on" onclick="showTab('dist',this)">估值分布</button>
   <button class="tab" onclick="showTab('scr',this)">选指报告</button></div>
@@ -449,20 +494,26 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     import snapshot
     targets = None
-    if not refresh:
-        try:
-            targets = snapshot.detect_targets()
-        except Exception as e:  # noqa: BLE001
-            print(f"⚠️ 目标日探测失败：{type(e).__name__}: {e}", flush=True)
+    try:
+        targets = snapshot.detect_targets()
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠️ 目标日探测失败：{type(e).__name__}: {e}", flush=True)
+    _unconfirmed = (sorted(getattr(snapshot, "LAST_PROBE_UNCONFIRMED", set()))
+                    if targets is not None else [])
     _bid = build_id.compute(targets, _cache_fingerprint())
     # 数据快照未变且报告已覆盖目标日时，才复用。
-    if (not refresh and _cache_can_reuse(out, scr_dir, dist_dir, trigger,
+    # N4/R1：未确认最新时禁用旧报告复用，强制重算子报告并传播告警，防止旧
+    # child build_info/HTML 仍标 target_confirmed=True。
+    if (not refresh and not _unconfirmed
+            and _cache_can_reuse(out, scr_dir, dist_dir, trigger,
                                          build_id=_bid, targets=targets)
             and _targets_ok(out, targets)):
         _reuse_rc = _reuse_screen_rc(scr_dir)
         if _reuse_rc is not None:
             try:
-                _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid)
+                _mark_unconfirmed_outputs(out, _unconfirmed)
+                _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid,
+                                target_unconfirmed=_unconfirmed)
             except Exception as e:  # noqa: BLE001
                 print(f"❌ 复用合并报告失败：{e}", file=sys.stderr)
                 return 1
@@ -475,6 +526,8 @@ def main(argv: list[str] | None = None) -> int:
     os.environ["IIA_BUILD_ID"] = _bid
     _old_end = os.environ.get("IIA_DATA_END")
     _old_area_ends = {a: os.environ.get(f"IIA_DATA_END_{a.upper()}") for a in ("cn", "hk", "us")}
+    _old_auto = os.environ.get("IIA_TARGETS_FROM_AUTO")
+    _old_unconfirmed = os.environ.get("IIA_TARGETS_UNCONFIRMED")
 
     def _restore_env() -> None:
         if _old_end is None:
@@ -490,11 +543,27 @@ def main(argv: list[str] | None = None) -> int:
             os.environ.pop("IIA_BUILD_ID", None)
         else:
             os.environ["IIA_BUILD_ID"] = _old_bid
+        if _old_auto is None:
+            os.environ.pop("IIA_TARGETS_FROM_AUTO", None)
+        else:
+            os.environ["IIA_TARGETS_FROM_AUTO"] = _old_auto
+        if _old_unconfirmed is None:
+            os.environ.pop("IIA_TARGETS_UNCONFIRMED", None)
+        else:
+            os.environ["IIA_TARGETS_UNCONFIRMED"] = _old_unconfirmed
 
     if targets:
         os.environ["IIA_DATA_END"] = max(targets.values()).isoformat()
         for _a, _d in targets.items():
             os.environ[f"IIA_DATA_END_{_a.upper()}"] = _d.isoformat()
+        # H-01：这些目标是 atlas 自动探测所得，不是用户显式历史快照；
+        # screen 据此仍执行收尾实时规模校验（不按 req<today 跳过）。
+        os.environ["IIA_TARGETS_FROM_AUTO"] = "1"
+        # N3：未确认最新状态传给子报告/合并页/meta，不能只留终端。
+        if _unconfirmed:
+            os.environ["IIA_TARGETS_UNCONFIRMED"] = ",".join(_unconfirmed)
+        else:
+            os.environ.pop("IIA_TARGETS_UNCONFIRMED", None)
     # v299：预取阶段关闭镜像双写。主缓存已足够 screen/distribution 复用，
     # 镜像可由 cache_gc 的离线回落路径替代；否则每只指数要序列化/写两份全量。
     _prev_mirror = os.environ.get("IIA_CACHE_MIRROR")
@@ -584,8 +653,10 @@ def main(argv: list[str] | None = None) -> int:
     # R6：父 meta/build_info/合并页与子报告统一使用预热后固定、传给子进程的
     # _run_fp/_bid；若子进程运行期间又改了 ETF 缓存，磁盘当前指纹与 meta 不符，
     # 下次复用会整体失效重算，而不是静默拼接不同 build_id 的产物。
-    _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid)
-    _write_meta(out, scr_dir, dist_dir, trigger, build_id=_bid, cache_fp=_run_fp)
+    _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid,
+                    target_unconfirmed=_unconfirmed)
+    _write_meta(out, scr_dir, dist_dir, trigger, build_id=_bid, cache_fp=_run_fp,
+                target_unconfirmed=_unconfirmed)
     _restore_env()
     try:
         (out / "build_info.json").write_text(json.dumps({
@@ -593,6 +664,8 @@ def main(argv: list[str] | None = None) -> int:
             "version": (BASE / "VERSION").read_text(encoding="utf-8").strip(),
             "targets": {k: str(v) for k, v in (targets or {}).items()},
             "cache_fingerprint": _run_fp,
+            "target_unconfirmed": list(_unconfirmed),
+            "target_confirmed": not bool(_unconfirmed),
             "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
         }, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
     except Exception:

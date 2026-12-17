@@ -1864,3 +1864,564 @@ def test_r2_verify_committed_ignores_crlf_only_but_rejects_real_uncommitted(tmp,
     _git(root, "add", "--", "real_committed.txt", check=True)
     ok3, problems3 = release._verify_committed({"real_committed.txt"}, base_head)
     assert not ok3 and any("暂存" in p for p in problems3), problems3
+
+
+# ---------------------------------------------------------------- v395 复审 M-06：正常镜像刷新协议
+def test_m06_normal_mirror_refresh_updates_done_and_tamper_still_fails(tmp, monkeypatch):
+    import data_source
+    import precompute as pc
+
+    pc = _pc(monkeypatch, tmp)
+    rows1 = [{"date": "2026-01-01", "cp": 2}, {"date": "2026-01-02", "cp": 3}]
+    rows2 = [{"date": "2026-01-01", "cp": 9}, {"date": "2026-01-02", "cp": 8}]
+    assert pc.save("cn", "000330", "fundamental", rows1).ok
+    assert pc.load("cn", "000330", "fundamental") == rows1
+
+    # 同长度/同值域合法刷新：write_rows_for 同步更新 .done，load/离线读通过
+    assert pc.write_rows_for("cn", "000330", "fundamental", rows2) == 2
+    assert pc.is_done("cn", "000330", "fundamental") is True
+    assert pc.load("cn", "000330", "fundamental") == rows2
+    assert pc.verify_coverage([("cn", "000330")], "fundamental").complete
+
+    # 行数变化合法刷新
+    rows3 = rows2 + [{"date": "2026-01-03", "cp": 7}]
+    assert pc.write_rows_for("cn", "000330", "fundamental", rows3) == 3
+    assert pc.load("cn", "000330", "fundamental") == rows3
+    assert pc.is_done("cn", "000330", "fundamental") is True
+
+    # 未授权直接改镜像文件（同长度）：仍必须 fail-closed，不得当正常刷新
+    mirror = pc._paths("cn", "000330", "fundamental")[0]
+    tampered = rows3[:]
+    tampered[0] = {"date": "2026-01-01", "cp": 1}
+    mirror.write_text(json.dumps(tampered, ensure_ascii=False), encoding="utf-8")
+    assert pc.is_done("cn", "000330", "fundamental") is False
+    assert not pc.verify_coverage([("cn", "000330")], "fundamental").complete
+    with pytest.raises(RuntimeError):
+        pc.load("cn", "000330", "fundamental")
+
+    # fs：data_source._write_cache 正常刷新（走 write_rows_for）后 load 通过
+    fs_rows1 = [{"reportDate": "2025-01-01", "q": 11},
+                {"reportDate": "2025-02-01", "q": 22}]
+    fs_rows2 = [{"reportDate": "2025-01-01", "q": 99},
+                {"reportDate": "2025-02-01", "q": 88}]
+    assert pc.save("cn", "000331", "fs", fs_rows1).ok
+    assert pc.load("cn", "000331", "fs") == fs_rows1
+    data_source._write_cache("fs", "cn", "000331", {"saved": "now", "data": fs_rows2})
+    assert pc.is_done("cn", "000331", "fs") is True
+    assert pc.load("cn", "000331", "fs") == fs_rows2
+    assert pc.verify_coverage([("cn", "000331")], "fs").complete
+
+    # 镜像开关关闭但旧镜像/旧 .done 已存在：刷新主缓存也不能让旧镜像遮蔽
+    assert pc.save("cn", "000334", "fs", fs_rows1).ok
+    monkeypatch.setenv("IIA_CACHE_MIRROR", "0")
+    data_source._write_cache("fs", "cn", "000334", {"saved": "now", "data": fs_rows2})
+    assert pc.load("cn", "000334", "fs") == fs_rows2
+    assert pc.is_done("cn", "000334", "fs") is True
+    monkeypatch.setenv("IIA_CACHE_MIRROR", "1")
+
+    # fundamental 主缓存（gzip）重新联网写入 + 镜像回退仍校验内容哈希
+    main_rows = [{"date": "2025-03-01", "cp": 10}, {"date": "2025-03-02", "cp": 20}]
+    data_source._write_cache("fundamental", "cn", "000332",
+                             {"saved": "now", "data": main_rows})
+    # fresh 局部主缓存写入没有 .done（必须由 warmup 建立完成标记）
+    assert pc.is_done("cn", "000332", "fundamental") is False
+    d = pc.partition_dir("cn", "000332")
+    (d / "fundamental.json").unlink()
+    (d / "fundamental.json.meta.json").unlink()
+    assert pc.load("cn", "000332", "fundamental") == main_rows
+    assert pc.is_done("cn", "000332", "fundamental") is False
+    main = pc.main_cache_path("cn", "000332", "fundamental")
+    bad_main = [{"date": "2025-03-01", "cp": 99}, {"date": "2025-03-02", "cp": 88}]
+    main.write_text(json.dumps({"saved": "now", "data": bad_main},
+                               ensure_ascii=False), encoding="utf-8")
+    assert pc.is_done("cn", "000332", "fundamental") is False
+    with pytest.raises(RuntimeError):
+        pc.load("cn", "000332", "fundamental")
+
+    # 旧 v394 .done 无 content_sha256：sidecar 校验完整时可迁移 --offline 读，
+    # 但 is_done 仍为 False（触发 warmup 重写新格式标记），不是放宽篡改检测。
+    legacy_rows = [{"date": "2025-04-01", "cp": 5}]
+    assert pc.save("cn", "000333", "fundamental", legacy_rows).ok
+    done_path = pc._paths("cn", "000333", "fundamental")[1]
+    obj = json.loads(done_path.read_text(encoding="utf-8"))
+    obj.pop("content_sha256", None)
+    done_path.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+    assert pc.is_done("cn", "000333", "fundamental") is False
+    assert pc.load("cn", "000333", "fundamental") == legacy_rows
+    assert not pc.verify_coverage([("cn", "000333")], "fundamental").complete
+    legacy_mirror = pc._paths("cn", "000333", "fundamental")[0]
+    legacy_mirror.write_text(json.dumps([{"date": "2025-04-01", "cp": 9}],
+                                        ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        pc.load("cn", "000333", "fundamental")
+
+
+# ---------------------------------------------------------------- v395 复审 低09/低10/低12/低13
+def test_low09_gate_selfcheck_noemoji_real_subprocess_and_parser(tmp, monkeypatch, capsys):
+    import release
+
+    # 1) 父环境 IIA_NO_EMOJI=1：内部 selfcheck 子进程 env 被固定清空；解析也兼容 [X]
+    monkeypatch.setenv("IIA_NO_EMOJI", "1")
+    seen: dict = {}
+
+    def fake_noemoji(cmd, **kw):
+        seen.update(kw)
+        return subprocess.CompletedProcess(
+            cmd, 1,
+            stdout="  [X] 注册副本 version=395，而仓库是 v396——路标说错了版本\n\n"
+                   "自检未通过：1 项错误\n",
+            stderr="")
+
+    monkeypatch.setattr(release.subprocess, "run", fake_noemoji)
+    assert release.gate_selfcheck(allow_version_drift=True) is True
+    assert (seen.get("env") or {}).get("IIA_NO_EMOJI") == ""
+    assert os.environ.get("IIA_NO_EMOJI") == "1"
+    monkeypatch.setattr(
+        release.subprocess, "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(
+            cmd, 1, stdout="  [X] 架构完整性失败\n\n自检未通过：1 项错误\n", stderr=""))
+    assert release.gate_selfcheck(allow_version_drift=True) is False
+    capsys.readouterr()
+    # 还原真实的 subprocess.run，下面用真实子进程；IIA_NO_EMOJI 父环境保持为 1
+    monkeypatch.setattr(release.subprocess, "run", release._ORIGINAL_SUBPROCESS_RUN)
+
+    # 2) 真实子进程：fake selfcheck 按 config 语义在 IIA_NO_EMOJI=1 时输出 [X]；
+    #    gate 传入清空后的 env，所以输出 ✗；非版本失败仍必须 False。
+    fake_base = tmp / "fake_selfcheck"
+    fake_base.mkdir()
+    script = fake_base / "selfcheck.py"
+    script.write_text(
+        "import os, pathlib, sys\n"
+        "here = pathlib.Path(__file__).resolve().parent\n"
+        "(here / 'seen_env.txt').write_text(repr(os.environ.get('IIA_NO_EMOJI', '')), encoding='utf-8')\n"
+        "noemoji = os.environ.get('IIA_NO_EMOJI', '').strip().lower() in ('1', 'true', 'yes', 'on')\n"
+        "mark = '[X]' if noemoji else '✗'\n"
+        "mode = (here / 'mode.txt').read_text(encoding='utf-8').strip()\n"
+        "if mode == 'nonversion':\n"
+        "    print('  ' + mark + ' 架构完整性失败')\n"
+        "else:\n"
+        "    print('  ' + mark + ' 注册副本 version=395，而仓库是 v396——路标说错了版本')\n"
+        "print()\n"
+        "print('自检未通过：1 项错误')\n"
+        "sys.exit(1)\n",
+        encoding="utf-8")
+    monkeypatch.setattr(release, "BASE", fake_base)
+    (fake_base / "mode.txt").write_text("version", encoding="utf-8")
+    assert release.gate_selfcheck(allow_version_drift=True) is True
+    assert (fake_base / "seen_env.txt").read_text(encoding="utf-8") == "''"
+    (fake_base / "mode.txt").write_text("nonversion", encoding="utf-8")
+    assert release.gate_selfcheck(allow_version_drift=True) is False
+
+
+def test_low10_version_lock_includes_tracked_dotfiles(tmp, monkeypatch):
+    root = _copy_repo(tmp)
+    release, _docs_current, vc = _bind_release(root, monkeypatch)
+    assert vc._excluded_name(".pre-commit-config.yaml") is False
+    assert vc._excluded_name(".tdrive.json") is False
+    assert vc._excluded_name(".gitignore") is False
+    assert vc._excluded_name(".gitee_credential") is True
+    assert vc._excluded_name(".env") is True
+    assert vc._excluded_dir(".git") is True
+    assert vc._excluded_dir("cache") is True
+
+    release._refresh_manifest_docs_sha()
+    vc.write_lock()
+    ok, msgs, _info = vc.check()
+    assert ok, msgs
+
+    pre = root / ".pre-commit-config.yaml"
+    td = root / ".tdrive.json"
+    pre_orig = pre.read_bytes()
+    td_orig = td.read_bytes()
+    pre.write_bytes(pre_orig + b"\n# lock must include tracked dotfiles\n")
+    ok, msgs, _info = vc.check()
+    assert not ok and any("code" in m or "代码" in m or "锁" in m for m in msgs), msgs
+    pre.write_bytes(pre_orig)
+    assert vc.check()[0] is True
+
+    td.write_bytes(td_orig + b"\n")
+    ok2, msgs2, _info = vc.check()
+    assert not ok2 and any("代码" in m or "锁" in m for m in msgs2), msgs2
+    td.write_bytes(td_orig)
+    assert vc.check()[0] is True
+
+
+def test_low12_token_pool_mirror_lines_match_config(tmp, monkeypatch):
+    import config
+    import token_pool
+
+    a, b, c = "a" * 36, "b" * 36, "c" * 36
+    monkeypatch.delenv("LIXINGER_TOKEN", raising=False)
+    monkeypatch.delenv("GITEE_TOKEN", raising=False)
+    main = tmp / ".lixinger_token"
+    pool = tmp / ".lixinger_tokens"
+    monkeypatch.setattr(token_pool, "MAIN", main)
+    monkeypatch.setattr(token_pool, "POOL", pool)
+    monkeypatch.setattr(token_pool, "SECRETS", tmp / "missing_secrets")
+    monkeypatch.setattr(token_pool, "DEAD", tmp / "missing_dead")
+    monkeypatch.setattr(token_pool, "HIST", tmp / "missing_hist")
+    monkeypatch.setattr(config, "TOKEN_FILE_CANDIDATES", (main, pool))
+    monkeypatch.setattr(config, "TOKEN_JSON_CANDIDATES", ())
+
+    main.write_text(f"# mirror\nlixinger_saved_at=2026-01-01\nlixinger_tokens={a},{b}\n",
+                    encoding="utf-8")
+    pool.write_bytes(b"\xef\xbb\xbf" + f"# pool mirror\nlixinger_tokens = {c},{a}\n".encode())
+    cands = token_pool.candidates()
+    assert cands[:3] == [a, b, c], cands
+    assert all("=" not in t and not t.startswith("lixinger_") for t in cands)
+    assert config.read_token() == cands[0] == a
+    assert token_pool.rotate(a) == b
+
+    # MAIN 裸 token + POOL 镜像行：rotate(A) 必须得到镜像中的下一颗 B，不是整行畸形串
+    main.write_text(a + "\n", encoding="utf-8")
+    pool.write_text(f"lixinger_tokens={b},{c}\n", encoding="utf-8")
+    assert config.read_token() == a
+    cands2 = token_pool.candidates()
+    assert cands2[:3] == [a, b, c], cands2
+    assert token_pool.rotate(a) == b
+    assert all("=" not in t and not t.startswith("lixinger_") for t in cands2)
+
+
+def test_low13_push_tree_timeout_hard_bound_with_grandchild(tmp, monkeypatch):
+    import time
+    import release
+
+    monkeypatch.delenv("GITEE_TOKEN", raising=False)
+    script = tmp / "hang_git.py"
+    script.write_text(
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'])\n"
+        "print('spawned', flush=True)\n"
+        "time.sleep(8)\n",
+        encoding="utf-8")
+    started = time.monotonic()
+    rc, out, timed_out = release._run_git_push_tree(
+        [sys.executable, str(script)], dict(os.environ), 0.6)
+    elapsed = time.monotonic() - started
+    assert timed_out and rc is None
+    assert elapsed < 5.0, f"超时被孙进程继承句柄拖长：{elapsed:.2f}s"
+    assert "spawned" in out
+
+    # push_to_origin(短超时) 传短 timeout 且仍对输出脱敏
+    fake = "secret" + "-" + "push-" + "token"
+    monkeypatch.setenv("GITEE_TOKEN", fake)
+    monkeypatch.setattr(release, "push_url", lambda: "https://gitee.com/o/r.git")
+    seen_timeout: dict = {}
+
+    def fake_tree(argv, env, timeout):
+        seen_timeout["v"] = timeout
+        seen_timeout["env"] = dict(env)
+        return None, "leak " + fake + "\n", True
+
+    monkeypatch.setattr(release, "_run_git_push_tree", fake_tree)
+    ok, detail = release.push_to_origin(timeout=0.5)
+    assert ok is False and seen_timeout["v"] == 0.5
+    assert "超时" in detail and fake not in detail and "***" in detail
+    assert "GITEE_TOKEN" not in seen_timeout["env"]
+
+
+# ---------------------------------------------------------------- v395 复审 M-15：push 认证/URL 边界
+def test_m15_push_url_protocol_port_and_credential_availability(monkeypatch):
+    import release
+
+    fake = "fake" + "-" + "gitee-" + "token"
+    monkeypatch.setenv("GITEE_TOKEN", fake)
+    monkeypatch.setattr(release, "_gitee_credentials",
+                        lambda: ("rising-of-the-dragon", fake))
+    cases = [
+        ("https://gitee.com:443/example-owner/example-repo.git",
+         "https://gitee.com/example-owner/example-repo.git"),
+        ("https://gitee.com/example-owner/example-repo",
+         "https://gitee.com/example-owner/example-repo.git"),
+        ("https://gitee.com:8443/example-owner/example-repo.git",
+         "https://gitee.com:8443/example-owner/example-repo.git"),
+        ("ssh://git@gitee.com:22/example-owner/example-repo.git", None),
+        ("git@gitee.com:example-owner/example-repo.git", None),
+        ("https://gitlab.com/example-owner/example-repo.git", None),
+    ]
+    for origin, expected in cases:
+        monkeypatch.setattr(release, "_git_out", lambda *a, _o=origin: _o)
+        assert release.push_url() == expected, (origin, release.push_url())
+
+    # 无任何 env/file token：Gitee HTTPS 也不重写，回落 origin 自身认证
+    monkeypatch.delenv("GITEE_TOKEN", raising=False)
+    monkeypatch.setattr(release, "_gitee_credentials", lambda: None)
+    for origin in ("https://gitee.com/example-owner/example-repo.git",
+                   "https://user:embedded@example.com/example-owner/example-repo.git",
+                   "ssh://git@gitee.com:22/example-owner/example-repo.git"):
+        monkeypatch.setattr(release, "_git_out", lambda *a, _o=origin: _o)
+        assert release.push_url() is None, origin
+
+
+def test_m15_push_to_origin_auth_env_fallback_and_file_token(tmp, monkeypatch):
+    import base64
+    import release
+
+    fake = "fake" + "-" + "push-" + "token"
+    calls: list[tuple[list[str], dict]] = []
+    orig_creds = release._gitee_credentials
+
+    def fake_run(cmd, **kw):
+        calls.append((list(cmd), dict(kw.get("env") or {})))
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(release.subprocess, "run", fake_run)
+    monkeypatch.setenv("GITEE_TOKEN", fake)
+    monkeypatch.setattr(release, "_gitee_credentials",
+                        lambda: ("alice", fake))
+    monkeypatch.setattr(release, "_git_out",
+                        lambda *a: "https://gitee.com:443/example-owner/example-repo.git")
+    ok, detail = release.push_to_origin()
+    assert ok, detail
+    cmd, env = calls[-1]
+    assert cmd == ["git", "push", "https://gitee.com/example-owner/example-repo.git", "HEAD"]
+    assert fake not in " ".join(cmd)
+    assert "GITEE_TOKEN" not in env
+    assert all(fake not in str(v) for v in env.values())
+    hdr = env["GIT_CONFIG_VALUE_0"]
+    assert hdr.startswith("Authorization: Basic ")
+    assert base64.b64decode(hdr.split(" ", 2)[2]).decode() == "alice:" + fake
+    # 父进程 env 不被注入 GIT_CONFIG，GITEE_TOKEN 保留
+    assert os.environ.get("GITEE_TOKEN") == fake
+    assert "GIT_CONFIG_VALUE_0" not in os.environ
+
+    # 无 token + URL 内嵌凭据：回落 origin，保留 URL 内嵌认证，不注入 Basic 头
+    calls.clear()
+    monkeypatch.delenv("GITEE_TOKEN", raising=False)
+    monkeypatch.setattr(release, "_gitee_credentials", lambda: None)
+    embedded = "https://alice:embedded-pass@gitee.com/example-owner/example-repo.git"
+    monkeypatch.setattr(release, "_git_out", lambda *a: embedded)
+    assert release.push_url() is None
+    assert release.push_to_origin()[0] is True
+    cmd, env = calls[-1]
+    assert cmd == ["git", "push", "origin", "HEAD"]
+    assert "GIT_CONFIG_VALUE_0" not in env and "GITEE_TOKEN" not in env
+
+    # 有 token 但 origin 是 SSH / scp 式 / 非 Gitee：全部回落 origin 且 child 无 token
+    monkeypatch.setenv("GITEE_TOKEN", fake)
+    monkeypatch.setattr(release, "_gitee_credentials", lambda: ("alice", fake))
+    for origin in ("ssh://git@gitee.com:22/example-owner/example-repo.git",
+                   "git@gitee.com:example-owner/example-repo.git",
+                   "https://gitlab.com/example-owner/example-repo.git"):
+        calls.clear()
+        monkeypatch.setattr(release, "_git_out", lambda *a, _o=origin: _o)
+        assert release.push_url() is None, origin
+        assert release.push_to_origin()[0] is True
+        cmd, env = calls[-1]
+        assert cmd == ["git", "push", "origin", "HEAD"], (origin, cmd)
+        assert "GITEE_TOKEN" not in env, origin
+        assert "GIT_CONFIG_VALUE_0" not in env, origin
+        assert os.environ.get("GITEE_TOKEN") == fake
+
+    # 带非默认端口的 Gitee HTTPS：保留端口、owner 不误成端口，仍 env 认证
+    calls.clear()
+    origin = "https://gitee.com:8443/example-owner/example-repo.git"
+    monkeypatch.setattr(release, "_git_out", lambda *a: origin)
+    assert release.push_url() == origin
+    assert release.push_to_origin()[0] is True
+    cmd, env = calls[-1]
+    assert cmd == ["git", "push", origin, "HEAD"]
+    assert "GIT_CONFIG_VALUE_0" in env
+
+    # 文件凭据 ~/.gitee_credential（无 env token）
+    calls.clear()
+    monkeypatch.setattr(release, "_gitee_credentials", orig_creds)
+    monkeypatch.delenv("GITEE_TOKEN", raising=False)
+    home = tmp / "fake_home"
+    home.mkdir()
+    file_tok = "file" + "-" + "gitee-" + "token"
+    (home / ".gitee_credential").write_text(
+        "https://fileuser:" + file_tok + "@gitee.com/example-owner/example-repo.git\n",
+        encoding="utf-8")
+    monkeypatch.setattr(pathlib.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(release, "_git_out",
+                        lambda *a: "https://gitee.com/example-owner/example-repo.git")
+    assert release.push_url() == "https://gitee.com/example-owner/example-repo.git"
+    assert release.push_to_origin()[0] is True
+    cmd, env = calls[-1]
+    assert cmd[2] == "https://gitee.com/example-owner/example-repo.git"
+    assert file_tok not in " ".join(cmd)
+    assert all(file_tok not in str(v) for v in env.values())
+    hdr = env["GIT_CONFIG_VALUE_0"]
+    assert base64.b64decode(hdr.split(" ", 2)[2]).decode() == "fileuser:" + file_tok
+
+
+# ---------------------------------------------------------------- v395 复审 M-13：已暂存删除/重命名
+@pytest.mark.parametrize("scenario", [
+    "staged_rm", "staged_mv", "worktree_rename", "similar_delete_add",
+])
+def test_m13_git_deletion_and_rename_release_succeeds(tmp, monkeypatch, scenario):
+    root = _copy_repo(tmp)
+    release, _docs_current, _vc = _bind_release(root, monkeypatch)
+    old = release.read_ver()
+    _init_git_repo(root)
+    src = root / "release_verify.py"
+    renamed = root / "release_verify_renamed.py"
+    if scenario == "staged_rm":
+        _git(root, "rm", "-q", "release_verify.py", check=True)
+    elif scenario == "staged_mv":
+        _git(root, "mv", "release_verify.py", "release_verify_renamed.py", check=True)
+    elif scenario == "worktree_rename":
+        src.rename(renamed)
+    else:
+        content = src.read_bytes()
+        src.unlink()
+        renamed.write_bytes(content)
+    _stub_release_gates(monkeypatch, release)
+    monkeypatch.setattr(sys, "argv", ["release.py", f"M13 {scenario}", "--no-push"])
+    rc = release.main()
+    assert rc == 0, f"{scenario}: release rc={rc}"
+    assert release.read_ver() == old + 1
+    status = _git(root, "status", "--porcelain").stdout.strip()
+    assert status == "", f"{scenario}: status 未清理：{status}"
+    head = _git(root, "ls-tree", "-r", "--name-only", "HEAD").stdout.splitlines()
+    assert "release_verify.py" not in head
+    if scenario != "staged_rm":
+        assert "release_verify_renamed.py" in head
+    assert _git(root, "show", "HEAD:VERSION").stdout.strip() == str(old + 1)
+    assert _git(root, "diff", "--cached", "--name-only").stdout.strip() == ""
+
+
+# ---------------------------------------------------------------- v395 复审 M-14：bump_version→release 闭环
+def test_m14_bump_version_then_real_release_end_to_end(tmp, monkeypatch, capsys):
+    import re as _re
+    import install
+
+    root = _copy_repo(tmp)
+    release, _docs_current, _vc = _bind_release(root, monkeypatch)
+    old = release.read_ver()
+    new = old + 1
+    _init_git_repo(root)
+    target = install.SKILLS_HOME / install.SKILL_ID
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "SKILL.md").write_text(
+        "---\nname: index-investment-analysis\nversion: " + str(old)
+        + "\n---\nold registration\n", encoding="utf-8")
+    (target / ".points_to").write_text(str(root) + "\n", encoding="utf-8")
+
+    # bump_version.py --next 等价路径：只调用 release.sync_version(new)
+    release.sync_version(new)
+    rec = (root / "论证过程记录.md").read_text(encoding="utf-8")
+    assert f"| **{new}** |" in rec
+    assert release._RECORD_PLACEHOLDER in rec
+
+    def local_check_docs() -> bool:
+        # 真实 sync.py 的 Checker（覆盖“记录版本表缺少第 N 行”）；本沙箱读
+        # .tools 里 markdown 受 ACL 限制，故只跑 --check 不跑 HTML 构建。
+        r = subprocess.run([sys.executable, str(root / "sync.py"), "--check"],
+                           cwd=root, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+        if r.returncode != 0:
+            print(r.stdout)
+            print(r.stderr)
+        return r.returncode == 0
+
+    # 预检 docs 闸门必须能在占位行存在时通过（真实 sync.py Checker）
+    assert local_check_docs() is True
+
+    calls: list[tuple[bool, int | None, int, bool]] = []
+
+    def fake_selfcheck(*, allow_version_drift=False):
+        ver = release.read_ver()
+        text = (target / "SKILL.md").read_text(encoding="utf-8")
+        m = _re.search(r"(?m)^version:\s*(\d+)\s*$", text)
+        reg = int(m.group(1)) if m else None
+        rec_text = (root / "论证过程记录.md").read_text(encoding="utf-8")
+        ok = reg == ver and f"| **{ver}** |" in rec_text
+        calls.append((allow_version_drift, reg, ver, ok))
+        return True if allow_version_drift else ok
+
+    monkeypatch.setattr(release, "gate_selfcheck", fake_selfcheck)
+    def local_gate_docs(publish, dry_run=False, already_uploaded=False):
+        return local_check_docs()
+
+    monkeypatch.setattr(release, "gate_docs", local_gate_docs)
+    monkeypatch.setattr(release, "stale_tickets", lambda: [])
+    monkeypatch.setattr(sys, "argv",
+                        ["release.py", "bump 后发布", "--ver", str(new), "--no-push"])
+    rc = release.main()
+    assert rc == 0
+    assert release.read_ver() == new
+    assert f"version: {new}" in (target / "SKILL.md").read_text(encoding="utf-8")
+    rec_after = (root / "论证过程记录.md").read_text(encoding="utf-8")
+    rows = [ln for ln in rec_after.splitlines() if f"| **{new}** |" in ln]
+    assert len(rows) == 1 and "bump 后发布" in rows[0], rows
+    assert release._RECORD_PLACEHOLDER not in rows[0]
+    assert any(c[0] is True for c in calls), calls
+    assert any(c[0] is False and c[3] for c in calls), calls
+    assert _git(root, "show", "HEAD:VERSION").stdout.strip() == str(new)
+    assert _git(root, "status", "--porcelain").stdout.strip() == ""
+
+
+# ---------------------------------------------------------------- v396 残响：M06 fresh 局部缓存不得造 .done
+def test_n_medium_fresh_partial_cache_not_done_and_warmup_fetches(tmp, monkeypatch):
+    import data_source
+    import precompute as pc
+
+    pc = _pc(monkeypatch, tmp)
+    base_date = _real_dt.date(2026, 1, 1)
+    rows20 = [{
+        "date": (base_date + _real_dt.timedelta(days=i)).isoformat(),
+        "cp": 10.0 + i, "pe_ttm.mcw": 10.0 + i,
+        "pb.mcw": 1.0 + i / 100.0, "ps_ttm.mcw": 2.0,
+    } for i in range(20)]
+
+    # 普通 data_source 局部/短窗写入：镜像/sidecar 可读，但绝不能创建 .done
+    data_source._write_cache("fundamental", "cn", "000336",
+                             {"saved": "now", "data": rows20})
+    assert pc.is_done("cn", "000336", "fundamental") is False
+    cov = pc.verify_coverage([("cn", "000336")], "fundamental")
+    assert cov.present == 0 and not cov.complete
+    assert "cn/000336" in cov.missing
+    assert pc.load("cn", "000336", "fundamental") == rows20
+
+    # 已有局部缓存但无完成标记：warmup 必须抓取，不能 done_before=1 跳过
+    data_source._write_cache("fundamental", "cn", "000337",
+                             {"saved": "now", "data": rows20})
+    calls: list[tuple[str, str, str]] = []
+
+    def fetcher(area, code, kind):
+        calls.append((area, code, kind))
+        return rows20
+
+    rep = pc.warmup_batch([("cn", "000337")], fetcher, kind="fundamental")
+    assert calls == [("cn", "000337", "fundamental")], calls
+    assert rep.done_before == 0 and rep.newly_ok == 1
+    assert pc.is_done("cn", "000337", "fundamental") is True
+    assert pc.verify_coverage([("cn", "000337")], "fundamental").complete
+
+    # 真实 fetch_fundamental 短窗（20 天）只写局部缓存，不应建立全量 .done
+    ds = data_source.DataSource(token="fake" + "-" + "token",
+                                use_cache=True, allow_degraded=False)
+
+    def fake_call(url, body_of):
+        body_of("fake-token")
+        return {"data": rows20}
+
+    monkeypatch.setattr(ds, "_call", fake_call)
+    res = ds.fetch_fundamental("000338", base_date, base_date + _real_dt.timedelta(days=19),
+                               area="cn")
+    assert res.ok
+    assert len(pc.load("cn", "000338", "fundamental")) == 20
+    assert pc.is_done("cn", "000338", "fundamental") is False
+    assert not pc.verify_coverage([("cn", "000338")], "fundamental").complete
+
+
+# ---------------------------------------------------------------- v396 残响：M13 Windows 仅大小写改名
+def test_n_low_case_only_git_mv_release_succeeds(tmp, monkeypatch):
+    root = _copy_repo(tmp)
+    release, _docs_current, _vc = _bind_release(root, monkeypatch)
+    old = release.read_ver()
+    _init_git_repo(root)
+    _git(root, "mv", "-f", "release_verify.py", "Release_Verify.py", check=True)
+    _stub_release_gates(monkeypatch, release)
+    monkeypatch.setattr(sys, "argv", ["release.py", "case-only rename", "--no-push"])
+    rc = release.main()
+    assert rc == 0, f"仅大小写改名发布失败 rc={rc}"
+    assert release.read_ver() == old + 1
+    assert _git(root, "status", "--porcelain").stdout.strip() == ""
+    head = _git(root, "ls-tree", "-r", "--name-only", "HEAD").stdout.splitlines()
+    assert "Release_Verify.py" in head
+    assert "release_verify.py" not in head
+    assert _git(root, "show", "HEAD:VERSION").stdout.strip() == str(old + 1)
+    assert _git(root, "diff", "--cached", "--name-only").stdout.strip() == ""

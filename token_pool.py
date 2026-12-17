@@ -78,6 +78,41 @@ def _read_lines(p: pathlib.Path) -> list[str]:
     return out
 
 
+def _parse_token_file(p: pathlib.Path) -> list[str]:
+    """解析 MAIN/POOL 的 token 文件，与 config._token_from_file 同源。
+
+    低12：若文件含 `lixinger_tokens=...` / `lixinger_saved_at=...` 镜像键，则按
+    逗号拆出镜像 token（忽略其它行/注释/空行）；否则按裸 token 文件逐行取
+    非空非注释行。utf-8-sig 去 BOM。绝不把 `lixinger_tokens=A,B` 整行当 token。
+    """
+    if not p.is_file():
+        return []
+    try:
+        raw = p.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return []
+    lines = [line.strip() for line in raw.splitlines()
+             if line.strip() and not line.lstrip().startswith("#")]
+    mirror_seen = False
+    mirror_tokens: list[str] = []
+    for line in lines:
+        if "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        key = key.strip()
+        if key not in ("lixinger_tokens", "lixinger_saved_at"):
+            continue
+        mirror_seen = True
+        if key == "lixinger_tokens":
+            for tok in val.split(","):
+                tok = tok.strip()
+                if tok:
+                    mirror_tokens.append(tok)
+    if mirror_seen:
+        return mirror_tokens
+    return lines
+
+
 def fingerprint(tok: str) -> str:
     """只取前 8 位。死 token 记录里不许出现完整串（§4.3 L5 的同一套纪律）。"""
     return tok[:8] if len(tok) >= 8 else tok
@@ -186,9 +221,9 @@ def candidates() -> list[str]:
     # M-11：MAIN 与 config._token_from_file 同源——逐行跳过空行/注释（utf-8-sig），
     # 第一颗是 config.read_token() 的值；后续行也加入候选池供 rotate 使用，
     # 不再把整份多行文件 `.strip()` 成一颗畸形 token。
-    for t in _read_lines(MAIN):
+    for t in _parse_token_file(MAIN):
         add(t)
-    for t in _read_lines(POOL):
+    for t in _parse_token_file(POOL):
         add(t)
     # v67：网盘镜像放最后。它和池里那一份通常是同一颗（会被去重），
     # 真正起作用的是「池空了 / 换了新机器」那种处境——那时前面全空，只剩它。

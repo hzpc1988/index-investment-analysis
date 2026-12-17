@@ -24,15 +24,18 @@
 
 | 项 | 口径 |
 |---|---|
-| 份额 | `Δ份额 = P50 / 当日估值`（买入）；卖出 `Δ份额 = min(估值 / P50, 持仓)` |
+| 份额（P50>0） | 买入 `Δ份额 = P50 / 当日估值`；卖出 `Δ份额 = min(当日估值 / P50, 持仓)` |
+| 份额（同号 P50<0） | 倒数式：买入 `Δ份额 = v_now / P50`；卖出 `Δ份额 = min(P50 / v_now, 持仓)`（`v_now` 为当日估值；DYR 为取负后） |
 | 金额 | `金额 = 份额 × 当日点位`。**不存在点位平方**——份额只由估值比决定 |
 | 估值 | `pe_ttm.mcw` / `pb.mcw` / `ps_ttm.mcw`；DYR 越高越便宜，算分位前**取负** |
 | P50 | 截至当日（含）的历史估值中位数（**值**，不是分位） |
+| 可比条件 | P50 与 `v_now` 同号且均非零（`is_comparable`）；异号、任一为 0 时暂停并写明原因 |
 | 分位 | 扩张窗口 `(秩−1)/(n−1)`（`stats.percentile（自然序/估值序分流）`），**绝无未来数据** |
 | 起步 | 第 100 个交易日（`MIN_DAYS`）起才有信号 |
 | 边界 | 默认 `L1,L2,L3,L4 = 20,35,65,80`；`[0,L1]` 低区、`(L3,L4]` 次高区 |
 | 卖出 | 卖到持仓=0 为止，不出现负持仓 |
 | 成交 | **T 日收盘信号、T+1 日收盘成交**（与持有期统计一致，防未来函数） |
+| 缺收盘价 | 缺 `cp` 的交易日仍参与分位/暖机/门控；**不成交**（待执行信号顺延到下一有效收盘价日），估值按上一有效收盘价结转（无前值按 0，此时必为空仓），不引入未来价 |
 
 ## 已知口径差（必须写在报告里，不能藏）
 
@@ -124,6 +127,14 @@ class DayRow:
     #: 股息率中位数，然后以为数据坏了。放最后是因为 dataclass 要求默认值在后。
     inverted: bool = False
     p50_status: str = ""
+    #: 当日原始收盘价缺失/非正：price 存上一有效收盘价（无前值则 0）供结转估值；
+    #: 本日不成交，仍保留在完整交易日样本里参与分位/暖机/门控与 CSV/图表。
+    price_missing: bool = False
+    #: 成交行（买入/卖出）所依据的 T 日信号日期；非成交行为 None。
+    signal_date: dt.date | None = None
+    #: P50 状态对应时点：成交行 = 生成该动作的信号日 T（"信号日T"）；
+    #: 其余行 = 当日估值（"当日"）。避免 T+1 成交日估值反转时状态与动作矛盾。
+    p50_status_basis: str = "当日"
 
 
 @dataclass
@@ -151,6 +162,12 @@ class MetricResult:
     #: 恒等式自检的最大绝对误差（应 ≤ 1e-6 量级）
     identity_err: float = 0.0
     note: str = ""
+    #: 回测接收的完整交易日样本数（与主表同序列；包含缺收盘价日）。
+    n_sample_days: int = 0
+    #: 其中原始收盘价有效、可成交的交易日数。
+    n_tradable_days: int = 0
+    #: 缺收盘价日数（不成交；仍参与分位/暖机/门控并结转估值）。
+    n_price_missing: int = 0
 
 
 def _validate_bounds(bounds: Sequence[float]) -> tuple[float, float, float, float]:
@@ -185,6 +202,44 @@ def strategy_action(pct: float, *, buy_max: float = BUY_MAX,
     return "持有"
 
 
+def is_comparable(p50: float | None, v_now: float | None) -> bool:
+    """P50 与当日估值是否可计算份额：同号且均非零。
+
+    状态列（`p50_status`）与“是否放假/暂停”必须共用这一判据。
+    仅看 `p50 > 0` 会把全负 PE/PB/PS 已成交的行误标不可比，也解释不了 DYR 的 0。
+    """
+    if p50 is None or v_now is None:
+        return False
+    if p50 == 0 or v_now == 0:
+        return False
+    return (p50 > 0) == (v_now > 0)
+
+
+def p50_incomparable_reason(p50: float | None, v_now: float | None) -> str:
+    """不可比时给读者的明确原因（可比时返回空串）。"""
+    if p50 is None or v_now is None:
+        return "估值缺失不可比"
+    if p50 == 0:
+        return "P50=0不可比"
+    if v_now == 0:
+        return "当前估值=0不可比"
+    if (p50 > 0) != (v_now > 0):
+        return "P50与估值异号不可比"
+    return ""
+
+
+def p50_status_for(p50: float | None, v_now: float | None) -> str:
+    """CSV/明细里的 P50 状态：与成交/暂停共用 `is_comparable`。"""
+    if is_comparable(p50, v_now):
+        return "可比"
+    return p50_incomparable_reason(p50, v_now) or "不可比"
+
+
+def uses_reciprocal_ratio(p50: float | None) -> bool:
+    """同号负值分支（P50<0）的份额公式为倒数式；计算与显示共用的单一判据。"""
+    return p50 is not None and p50 < 0
+
+
 def _buy_ratio(p50: float, v_now: float) -> float:
     """同号前提下「越便宜买越多」的买入份额比例。
 
@@ -193,12 +248,37 @@ def _buy_ratio(p50: float, v_now: float) -> float:
       越低（越便宜）；v_now / p50 才随便宜程度增大而增大。直接沿用 p50 / v_now
       会变成「越便宜买越少」。
     """
-    return p50 / v_now if p50 > 0 else v_now / p50
+    return v_now / p50 if uses_reciprocal_ratio(p50) else p50 / v_now
 
 
 def _sell_ratio(p50: float, v_now: float) -> float:
     """同号前提下「越贵卖越多」的卖出份额比例（未与持仓封顶）。"""
-    return v_now / p50 if p50 > 0 else p50 / v_now
+    return p50 / v_now if uses_reciprocal_ratio(p50) else v_now / p50
+
+
+def share_formula(p50: float | None, side: str) -> str:
+    """报告规则展示用的份额公式；与 `_buy_ratio` / `_sell_ratio` 共用符号分流。"""
+    reciprocal = uses_reciprocal_ratio(p50)
+    if side == "buy":
+        return "v_now / P50" if reciprocal else "P50 / 当日估值"
+    if side == "sell":
+        return ("min(P50 / v_now, 当前持仓)" if reciprocal
+                else "min(当日估值 / P50, 当前持仓)")
+    raise ValueError(f"未知方向：{side!r}（应为 buy / sell）")
+
+
+def p50_csv_note(inverted: bool, p50: float | None) -> str:
+    """CSV「P50口径注」：正号沿用原口径（留空），同号负值显式说明倒数式。"""
+    parts: list[str] = []
+    if inverted:
+        parts.append("取负后(越大越便宜)")
+    if uses_reciprocal_ratio(p50):
+        parts.append(
+            f"同号负值倒数式：买 {share_formula(p50, 'buy')}；"
+            f"卖 {share_formula(p50, 'sell')}")
+    elif p50 == 0:
+        parts.append("P50=0不可比")
+    return "；".join(parts)
 
 
 def zone_action(pct: float, bounds: Sequence[float]) -> str:
@@ -313,7 +393,8 @@ def run(days: list[dict], metric: str = "PE", *,
         med = P.median(window) if invert else P.valuation_median(window)
         if med is not None:
             p50_by_pos[i] = med
-            p50_status[i] = "可比" if (invert or med > 0) else "P50≤0 不可比"
+            # 状态与成交/暂停共用同一可比性判据：同号且均非零才算「可比」。
+            p50_status[i] = p50_status_for(med, eff_vals[pos])
 
     shares = 0.0
     invested = 0.0
@@ -322,41 +403,67 @@ def run(days: list[dict], metric: str = "PE", *,
     flows: list[tuple[dt.date, float]] = []
     # T 日收盘产生信号，T+1 日收盘执行；pending 保存“昨日信号”。
     pending: dict | None = None
+    last_valid_price: float | None = None
+    missing_price_days = 0
 
     for i, r in enumerate(days):
         d = dt.date.fromisoformat(str(r["date"])[:10])
-        price = float(r["cp"])
+        raw_cp = r.get("cp")
+        price_now: float | None = None
+        if raw_cp is not None:
+            try:
+                cp_f = float(raw_cp)
+            except (TypeError, ValueError):
+                cp_f = None
+            if cp_f is not None and cp_f > 0:
+                price_now = cp_f
+        price_missing = price_now is None
+        if price_missing:
+            missing_price_days += 1
+            # 按规则结转估值：用上一有效收盘价（不取未来价）；无前值时必为空仓，取 0。
+            mark_price = last_valid_price if last_valid_price is not None else 0.0
+        else:
+            last_valid_price = price_now
+            mark_price = price_now
         raw = vals[i]
         pct = pct_by_pos.get(i)
         p50 = p50_by_pos.get(i)
         action, d_sh, amount = "观望", 0.0, 0.0
         executed = False
+        exec_signal_date: dt.date | None = None
+        exec_signal_status: str | None = None
 
-        # 先执行**昨日**信号：成交价 = 今日收盘价。
-        if pending is not None and price is not None:
+        # 先执行**昨日**信号：成交价 = 今日有效收盘价。缺价日不成交，pending 保留
+        # 到下一有效收盘价日（若当日又产生新信号，以最新信号为准），不引入未来价。
+        if pending is not None and price_now is not None:
             sig = pending
             pending = None
-            if sig["act"] == "买入" and sig["p50"] * sig["v_now"] > 0:
+            if sig["act"] == "买入" and is_comparable(sig["p50"], sig["v_now"]):
                 d_sh = _buy_ratio(sig["p50"], sig["v_now"])
-                amount = d_sh * price
+                amount = d_sh * price_now
                 if d_sh > 0:
                     shares += d_sh
                     invested += amount
                     flows.append((d, -amount))
                     action = "买入"
                     executed = True
+                    exec_signal_date = sig.get("date")
+                    exec_signal_status = p50_status_for(sig["p50"], sig["v_now"])
                     if cur is None:
                         cur = Trade(open_date=d)
                     cur.buy_days += 1
                     cur.bought += amount
-            elif sig["act"] == "卖出" and shares > 0 and sig["p50"] * sig["v_now"] > 0:
+            elif (sig["act"] == "卖出" and shares > 0
+                  and is_comparable(sig["p50"], sig["v_now"])):
                 d_sh = -min(_sell_ratio(sig["p50"], sig["v_now"]), shares)
-                amount = abs(d_sh) * price
+                amount = abs(d_sh) * price_now
                 shares += d_sh
                 recovered += amount
                 flows.append((d, amount))
                 action = "卖出"
                 executed = True
+                exec_signal_date = sig.get("date")
+                exec_signal_status = p50_status_for(sig["p50"], sig["v_now"])
                 if cur is not None:
                     cur.sell_days += 1
                     cur.sold += amount
@@ -379,7 +486,7 @@ def run(days: list[dict], metric: str = "PE", *,
             _sell = sell_min if sell_min is not None else b[3]
             act = strategy_action(pct, buy_max=_buy, sell_min=_sell)
             if act in ("买入", "卖出"):
-                if p50 * v_now > 0:
+                if is_comparable(p50, v_now):
                     pending = {"act": act, "date": d, "pct": pct,
                                "p50": p50, "v_now": v_now}
                     if not executed:
@@ -387,7 +494,12 @@ def run(days: list[dict], metric: str = "PE", *,
                 else:
                     res.p50_blocked += 1
                     if not executed:
-                        action = "暂停（P50不可比）"
+                        action = f"暂停（{p50_incomparable_reason(p50, v_now)}）"
+
+        # 缺收盘价日显式跳过成交：不执行昨日信号、不产生今日成交，但保留估值/分位/
+        # 暖机/门控参与，并在下一有效价日按 pending 规则处理（若当日新信号则覆盖）。
+        if price_missing and not executed:
+            action = "缺价（跳过成交）"
 
         if not executed and action in ("观望", "空仓"):
             if shares > 0:
@@ -395,14 +507,20 @@ def run(days: list[dict], metric: str = "PE", *,
             else:
                 action = "观望" if ready else "空仓"
 
-        mv = shares * price
+        mv = shares * mark_price
         net = invested - recovered
         res.rows.append(DayRow(
-            date=d, price=price, value=raw, pct=pct, p50=p50,
-            inverted=invert, p50_status=p50_status.get(i, "缺失"), action=action,
+            date=d, price=mark_price, price_missing=price_missing,
+            value=raw, pct=pct, p50=p50,
+            inverted=invert,
+            p50_status=(exec_signal_status if exec_signal_status is not None
+                        else p50_status.get(i, "缺失")),
+            action=action,
             d_shares=d_sh, amount=amount, shares=shares,
             invested=invested, recovered=recovered, net=net,
             market_value=mv, pnl=mv - net,
+            signal_date=exec_signal_date if executed else None,
+            p50_status_basis="信号日T" if exec_signal_status is not None else "当日",
         ))
         if shares == 0:
             res.zero_hold_days += 1
@@ -414,6 +532,9 @@ def run(days: list[dict], metric: str = "PE", *,
         res.trades.append(cur)
 
     last = res.rows[-1]
+    res.n_sample_days = len(days)
+    res.n_price_missing = missing_price_days
+    res.n_tradable_days = len(days) - missing_price_days
     res.shares = last.shares
     res.invested = last.invested
     res.recovered = last.recovered
@@ -442,12 +563,14 @@ def run(days: list[dict], metric: str = "PE", *,
         bh_flows.append((last.date, bh_units * last.price))
     res.bh_same_cashflow_xirr = _xirr(bh_flows)
 
-    p0, p1 = res.rows[0].price, res.rows[-1].price
-    res.bh_return = p1 / p0 - 1
+    priced_rows = [x for x in res.rows if not x.price_missing and x.price > 0]
+    p1 = priced_rows[-1].price if priced_rows else None
+    if priced_rows and p1 is not None:
+        res.bh_return = p1 / priced_rows[0].price - 1
     # 买入持有必须与策略同起始：策略可能到第 100 个交易日之后才首买，
     # 用全样本首日做基准会把策略空仓期的指数涨幅算给基准，比较失真。
     first_buy = next((d for d, f in flows if f < 0), None)
-    if first_buy is not None:
+    if first_buy is not None and p1 is not None:
         start_rows = [x for x in res.rows if x.date == first_buy]
         if start_rows:
             res.bh_start_date = first_buy
@@ -485,6 +608,9 @@ def summarize(res: MetricResult) -> dict:
         "pnl": res.market_value - (res.invested - res.recovered),
         "zero_hold_days": res.zero_hold_days,
         "identity_err": res.identity_err,
+        "n_sample_days": res.n_sample_days or len(res.rows),
+        "n_tradable_days": res.n_tradable_days,
+        "n_price_missing": res.n_price_missing,
         # 口径差必须随摘要一起走，不能只写在文档里
         "caveat": "T 日收盘信号、T+1 日收盘成交（与持有期统计一致）",
         "note": res.note,
