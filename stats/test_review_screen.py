@@ -875,6 +875,9 @@ def test_r08_stale_cache_and_fallback_preserve_status(monkeypatch, tmp):
     import index_universe as iu
     import data_source as ds
     monkeypatch.setattr(iu, "CACHE_DIR", tmp / "universe")
+    # 干净 CI 没有真实 token；明确给假 token，确保走已打桩的传输层而不是在
+    # config.read_token() 里提前抛 TokenMissing（否则会误判为 missing/partial）。
+    monkeypatch.setattr(iu.config, "read_token", lambda: "fake-token")
 
     def boom(*a, **k):
         raise RuntimeError("401 Unauthorized")
@@ -1526,18 +1529,19 @@ def test_m02_cached_end_resolves_holiday_weekend_and_markets(monkeypatch):
     cal_cn = [d for d in cn_cal if d <= dt.date(2026, 12, 15)]
     cal_hk = _weekdays(dt.date(2026, 9, 1), dt.date(2026, 12, 15))
     cal_us = _weekdays(dt.date(2026, 9, 1), dt.date(2026, 12, 14))
-    now_pre = dt.datetime(2026, 12, 17, 0, 43)  # 北京时间：A/HK 盘前，US 仍在 12-16 盘中
+    bjt = dt.timezone(dt.timedelta(hours=8))
+    now_pre = dt.datetime(2026, 12, 17, 0, 43, tzinfo=bjt)  # 北京时间：A/HK 盘前，US 仍在 12-16 盘中
     assert etf_data.resolve_target_date("cn", None, today=today, dates=cal_cn, now=now_pre) == dt.date(2026, 12, 16)
     assert etf_data.resolve_target_date("hk", None, today=today, dates=cal_hk, now=now_pre) == dt.date(2026, 12, 16)
     assert etf_data.resolve_target_date("us", None, today=today, dates=cal_us, now=now_pre) == dt.date(2026, 12, 15)
-    now_cn_close = dt.datetime(2026, 12, 17, 16, 0)  # A股收盘后：今日已完成；US 当地仍 03:00 盘前
+    now_cn_close = dt.datetime(2026, 12, 17, 16, 0, tzinfo=bjt)  # A股收盘后：今日已完成；US 当地仍 03:00 盘前
     assert etf_data.resolve_target_date("cn", None, today=today, dates=cal_cn, now=now_cn_close) == dt.date(2026, 12, 17)
     assert etf_data.resolve_target_date("us", None, today=today, dates=cal_us, now=now_cn_close) == dt.date(2026, 12, 16)
     # 周中假期（2026-10-07）：默认目标回退到节前最后交易日 09-30。
     assert etf_data.resolve_target_date(
         "cn", None, today=dt.date(2026, 10, 7),
         dates=[d for d in cn_cal if d <= dt.date(2026, 12, 15)],
-        now=dt.datetime(2026, 10, 7, 10, 0)) == dt.date(2026, 9, 30)
+        now=dt.datetime(2026, 10, 7, 10, 0, tzinfo=bjt)) == dt.date(2026, 9, 30)
 
 
 def test_m02_screen_one_and_write_outputs_accept_holiday_target(monkeypatch, tmp):
