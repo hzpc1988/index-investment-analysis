@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
-"""ETF 交易可用性数据：规模、管托费、成交额、净值/折溢价。
+"""ETF 交易可用性数据：官方份额×最新官方净值的估算基金净资产、管托费、成交额、净值/折溢价。
 
-数据源：理杏仁开放平台（需 token）。
-不猜：取不到就 None；折溢价只在价格/净值同日时才算数。
+数据源：沪深交易所正式日度总份额、理杏仁/东方财富官方单位净值与日线。
+不猜：取不到就 None；不使用盘中估算值、实时价、腾讯快照份额或场内总市值作门槛。
+价格只取目标日已完成交易的收盘价；最新官方净值允许早于目标日，但必须保留真实
+nav_date 并明确标记，禁止未来数据。
 """
 from __future__ import annotations
 
@@ -13,14 +15,44 @@ import hashlib
 import json
 import os
 import pathlib
+import threading
 import urllib.request
 
 import config
 
 API = "https://open.lixinger.com/api"
 # R-05：旧缓存可能是按 today 取数、未按 as_of 截断的结果，升级缓存目录强制重取。
-CACHE = config.CACHE_DIR / "etf_metrics" / "v394"
+CACHE = config.CACHE_DIR / "etf_metrics" / "v399"
 TTL_HOURS = 12
+_SHARES_MAP_CACHE: dict[str, dict] = {}
+_SHARES_MAP_LOCK = threading.Lock()
+
+
+def _official_shares_map(target_iso: str) -> dict:
+    """一次性取得 ≤target 的最新交易所正式日度份额（全市场映射）；目标日未发布时回退最近已披露日并保留真实日期。"""
+    with _SHARES_MAP_LOCK:
+        if target_iso in _SHARES_MAP_CACHE:
+            return _SHARES_MAP_CACHE[target_iso]
+        import etf_shares
+        rows: dict = {}
+        try:
+            rows = etf_shares.load_official_shares(target_iso) or {}
+        except Exception:
+            rows = {}
+        if not rows:
+            d0 = dt.date.fromisoformat(target_iso)
+            for back in range(1, 11):
+                dp = d0 - dt.timedelta(days=back)
+                if dp.weekday() >= 5:
+                    continue
+                try:
+                    rows = etf_shares.load_official_shares(dp.isoformat()) or {}
+                except Exception:
+                    rows = {}
+                if rows:
+                    break
+        _SHARES_MAP_CACHE[target_iso] = rows
+        return rows
 try:
     CACHE.mkdir(parents=True, exist_ok=True)
 except Exception:
@@ -70,8 +102,8 @@ def _rows_asof(rows, cutoff: str) -> list[dict]:
     return out
 
 
-def _path(code: str, mode: str, as_of: str | None = None) -> pathlib.Path:
-    return CACHE / f"{code}_{mode}_{as_of or 'auto'}.json"
+def _path(code: str, as_of: str | None = None) -> pathlib.Path:
+    return CACHE / f"{code}_{as_of or 'auto'}.json"
 
 
 #: 各市场实际交易日历的本地基准（来自已缓存主日频，独立于待校验 ETF 的行情）。
@@ -478,24 +510,37 @@ def expected_trade_date(area: str, target: dt.date, *,
 
 def _apply_freshness(out: dict, target: dt.date, *, area: str,
                      code: str) -> dict:
-    """H-03/R1：按市场交易日历重新计算价格/净值/折溢价/规模新鲜度与 tier。"""
+    """v399：价格必须为目标日收盘；份额用目标日正式披露；净值允许最新已公布滞后并标记。"""
     try:
         expected = expected_trade_date(area, target, code=code)
     except Exception:  # noqa: BLE001
         expected = target
     expected_iso = expected.isoformat()
-    dates = {k: str(out.get(k) or "")[:10]
-             for k in ("trade_date", "nav_date", "premium_date", "size_date")}
-    stale_keys: list[str] = []
-    for k, v in dates.items():
-        if (not v or v < expected_iso):
-            stale_keys.append(k)
+    trade_date = str(out.get("trade_date") or "")[:10]
+    nav_date = str(out.get("nav_date") or "")[:10]
+    shares_date = str(out.get("shares_date") or "")[:10]
+    bad: list[str] = []
+    # 价格只接受目标日已完成收盘；旧价格不能参与规模/折溢价否决。
+    if trade_date != expected_iso:
+        bad.append(f"trade_date={trade_date or '缺失'}")
+    # 份额：交易所最新正式披露的日度总份额（允许目标日正式值尚未发布时用最近已披露值，
+    # 但必须保留真实 shares_date，不得写成目标日/未来）。
+    if not shares_date or shares_date > expected_iso:
+        bad.append(f"shares_date={shares_date or '缺失'}")
+    # 净值：最新已公布官方单位净值，允许早于目标日（QDII），但不得缺失或未来。
+    if not nav_date or nav_date > expected_iso:
+        bad.append(f"nav_date={nav_date or '缺失'}")
     out["expected_trade_date"] = expected_iso
-    out["data_fresh"] = not stale_keys
-    if stale_keys:
-        out["fresh_reason"] = (
-            f"ETF行情/净值/折溢价/规模未达最近交易日 {expected_iso}（"
-            + "、".join(f"{k}={dates.get(k) or '缺失'}" for k in stale_keys) + "）")
+    out["data_fresh"] = not bad
+    if nav_date and nav_date <= expected_iso:
+        out["nav_date_relation"] = "same_day" if nav_date == expected_iso else "lagged"
+        out["nav_lag_days"] = (
+            dt.date.fromisoformat(expected_iso) - dt.date.fromisoformat(nav_date)).days
+    else:
+        out.pop("nav_date_relation", None)
+        out.pop("nav_lag_days", None)
+    if bad:
+        out["fresh_reason"] = "ETF数据不完整或日期不符：" + "；".join(bad)
     else:
         out.pop("fresh_reason", None)
     out["tier"] = tier(out)
@@ -522,8 +567,7 @@ def metric_cache_state(codes: list[str]) -> str:
                     saved = dt.datetime.fromisoformat(str(obj.get("saved") or ""))
                 except Exception:  # noqa: BLE001
                     saved = None
-                ttl = dt.timedelta(seconds=60) if "_intraday_" in f.name else dt.timedelta(hours=TTL_HOURS)
-                expired = bool(saved is None or now - saved >= ttl)
+                expired = bool(saved is None or now - saved >= dt.timedelta(hours=TTL_HOURS))
                 parts.append(f"{f.name}|{body}|{st.st_mtime_ns}|{int(expired)}")
             except Exception:  # noqa: BLE001
                 try:
@@ -532,31 +576,6 @@ def metric_cache_state(codes: list[str]) -> str:
                 except Exception:  # noqa: BLE001
                     continue
     return ";".join(parts)
-
-
-def _tencent_live(code: str) -> dict:
-    """腾讯快照：price/iopv/shares/asof。免费、批量、仅快照。"""
-    prefix = "sh" if code[:1] in ("5", "6") else "sz"
-    try:
-        u = f"https://qt.gtimg.cn/q={prefix}{code}"
-        raw = urllib.request.urlopen(urllib.request.Request(
-            u, headers={"User-Agent": "Mozilla/5.0"}), timeout=10).read()
-        txt = raw.decode("gbk", "replace")
-        a = txt.split("~")
-        if len(a) < 79:
-            return {}
-        out = {"live_price": float(a[3]) if a[3] else None,
-               "live_iopv": float(a[78]) if a[78] else None,
-               "live_asof": str(a[30] or ""),
-               "shares": float(a[72]) if a[72] else None,
-               "quote_source": "tencent-snapshot"}
-        if out["live_price"] and out["live_iopv"]:
-            out["live_premium_pct"] = (out["live_price"] / out["live_iopv"] - 1) * 100
-        if out["shares"] and out["live_price"]:
-            out["live_size_yi"] = out["shares"] * out["live_price"] / 1e8
-        return out
-    except Exception:
-        return {}
 
 
 def _tencent_daily(code: str, as_of: str | None = None) -> dict:
@@ -589,10 +608,11 @@ def _tencent_daily(code: str, as_of: str | None = None) -> dict:
     return {}
 
 
-def fetch(code: str, *, force: bool = False, mode: str = "auto",
-          as_of: str | None = None, area: str | None = None) -> dict:
+def fetch(code: str, *, force: bool = False, as_of: str | None = None,
+          area: str | None = None) -> dict:
+    """v399：官方日度份额×最新官方净值；不使用盘中估算值、实时价或腾讯快照份额。"""
     as_of_iso = _asof_iso(as_of)
-    p = _path(code, mode, as_of_iso)
+    p = _path(code, as_of_iso)
     today = dt.date.today()
     try:
         end_date = min(today, dt.date.fromisoformat(as_of_iso)) if as_of_iso else today
@@ -604,39 +624,28 @@ def fetch(code: str, *, force: bool = False, mode: str = "auto",
         if not force:
             raw = json.loads(p.read_text(encoding="utf-8"))
             saved = dt.datetime.fromisoformat(raw.get("saved", ""))
-            ttl = dt.timedelta(seconds=60) if mode == "intraday" else dt.timedelta(hours=TTL_HOURS)
-            if dt.datetime.now() - saved < ttl:
+            if dt.datetime.now() - saved < dt.timedelta(hours=TTL_HOURS):
                 cached = dict(raw.get("data") or {})
                 if cached:
-                    # H-03：缓存命中也要按当前目标日重新校验新鲜度；旧的半缓存不得 12h 直返。
                     _apply_freshness(cached, end_date, area=area, code=code)
                     if cached.get("data_fresh") is not False:
                         return cached
     except Exception:
         pass
-    out: dict = {"code": code, "mode": mode, "as_of": as_of_iso}
+    out: dict = {"code": code, "as_of": as_of_iso, "source_warnings": []}
     start = end_date - dt.timedelta(days=370)
-    # R-05：实时快照只在显式盘中模式拉取，且必须与目标截止日同日才允许用于覆盖。
-    live: dict = {}
-    if mode == "intraday":
-        _live = _tencent_live(code) or {}
-        _live_day = str(_live.get("live_asof") or "").replace("-", "")[:8]
-        if _live_day and _live_day == end_date.strftime("%Y%m%d"):
-            live = _live
-    # 所有来源统一按 as_of 截断：请求窗口以 as_of 结尾，返回行再按日期硬截断。
+    # 1) 正式份额：沪深交易所官方日度总份额（含自己的基准日）；失败不拿其它来源冒充。
     try:
-        rows = _post("/cn/fund/hot/f_as", {"stockCodes": [code], "pageIndex": 0}) or []
-        if isinstance(rows, dict):
-            rows = [rows]
-        def _fas_date(r):
-            return str(r.get("fet_as_d") or r.get("f_tas_d") or "")[:10]
-        rows = [r for r in rows if isinstance(r, dict)
-                and _fas_date(r) and _fas_date(r) <= end_iso]
-        row = max(rows, key=_fas_date) if rows else {}
-        out["size"] = row.get("fet_as") or row.get("f_tas")
-        out["size_date"] = _fas_date(row)
-    except Exception:
-        pass
+        sh = _official_shares_map(end_iso).get(code)
+        if sh:
+            out["shares"] = float(sh["shares"])
+            out["shares_date"] = str(sh["shares_date"])[:10]
+            out["shares_source"] = str(sh.get("shares_source") or "")
+            out["shares_raw_unit"] = "万份"
+            out["shares_raw_value"] = sh.get("raw_value")
+    except Exception as e:  # noqa: BLE001
+        out["source_warnings"].append(f"官方份额:{type(e).__name__}:{e}")
+    # 2) 费用（理杏仁收盘后可得字段；失败由网页面费率补，页面只取费率，不取规模）。
     try:
         rows = _post("/cn/fund/fees", {"stockCode": code,
                                        "startDate": start.isoformat(),
@@ -646,10 +655,10 @@ def fetch(code: str, *, force: bool = False, mode: str = "auto",
         out["manage_fee"] = latest.get("m_f_r")
         out["custody_fee"] = latest.get("c_f_r")
         out["fee_date"] = str(latest.get("date") or "")[:10]
-    except Exception:
-        pass
+    except Exception as e:  # noqa: BLE001
+        out["source_warnings"].append(f"ly fees:{type(e).__name__}")
+    # 3) 已完成交易日日线收盘：优先理杏仁，失败用腾讯历史日线（绝不是实时快照）。
     bars = []
-    navs = []
     try:
         rows = bars = _post("/cn/fund/candlestick", {"stockCode": code,
                                               "startDate": (end_date - dt.timedelta(days=15)).isoformat(),
@@ -661,23 +670,31 @@ def fetch(code: str, *, force: bool = False, mode: str = "auto",
         out["close"] = latest.get("close")
         out["volume"] = latest.get("volume")
         out["amount"] = latest.get("amount")
-    except Exception:
-        pass
+        out["trade_source"] = "lixinger-candlestick"
+    except Exception as e:  # noqa: BLE001
+        out["source_warnings"].append(f"ly bars:{type(e).__name__}")
     if not out.get("close") or not out.get("volume"):
-        out.update(_tencent_daily(code, end_iso))
+        try:
+            d = _tencent_daily(code, end_iso) or {}
+            if d:
+                out.update(d)
+                out["trade_source"] = d.get("trade_source") or "tencent-day"
+        except Exception as e:  # noqa: BLE001
+            out["source_warnings"].append(f"tencent day:{type(e).__name__}")
+    # 4) 最新官方单位净值：理杏仁 net-value + 东财 lsjz；只取 <= end_iso 的最大日期。
+    navs = []
     try:
         rows = navs = _post("/cn/fund/net-value", {"stockCode": code,
-                                             "startDate": (end_date - dt.timedelta(days=15)).isoformat(),
-                                             "endDate": end_iso}) or []
+                                              "startDate": (end_date - dt.timedelta(days=15)).isoformat(),
+                                              "endDate": end_iso}) or []
         rows = _rows_asof(rows, end_iso)
         navs = rows
         latest = max(rows, key=lambda r: str(r.get("date") or "")) if rows else {}
         out["nav_date"] = str(latest.get("date") or "")[:10]
         out["nav"] = latest.get("netValue")
         out["nav_source"] = "lixinger-net-value"
-    except Exception:
-        pass
-    # 理杏仁净值可能滞后；以东财最新公布净值为准补同日。
+    except Exception as e:  # noqa: BLE001
+        out["source_warnings"].append(f"ly nav:{type(e).__name__}")
     try:
         import urllib.parse
         q = urllib.parse.urlencode({"fundCode": code, "pageIndex": 1, "pageSize": 5,
@@ -699,66 +716,39 @@ def fetch(code: str, *, force: bool = False, mode: str = "auto",
                 out["nav_date"] = d
                 out["nav"] = float(v) if v not in (None, "") else None
                 out["nav_source"] = "eastmoney-lsjz"
-    except Exception:
-        pass
-    for k in ("size", "manage_fee", "custody_fee", "close", "volume", "amount", "nav"):
+    except Exception as e:  # noqa: BLE001
+        out["source_warnings"].append(f"eastmoney nav:{type(e).__name__}")
+    # 5) 数值归一和派生指标。规模=官方份额(份)×最新官方单位净值(元/份)的估算基金净资产。
+    for k in ("shares", "manage_fee", "custody_fee", "close", "volume", "amount", "nav"):
         if out.get(k) is not None:
             try:
                 out[k] = float(out[k])
             except (TypeError, ValueError):
                 out[k] = None
-    size = out.get("size")
-    out["size_yi"] = size / 1e8 if isinstance(size, (int, float)) else None
+    out["size_label"] = "基金净资产规模（估算）"
+    shares, nav = out.get("shares"), out.get("nav")
+    sd, nd = str(out.get("shares_date") or "")[:10], str(out.get("nav_date") or "")[:10]
+    if shares and nav and shares > 0 and sd and nd and sd <= end_iso and nd <= end_iso:
+        out["size_yi"] = round(shares * nav / 1e8, 6)
+        out["size_source"] = "沪深交易所正式日度份额×最新官方单位净值（估算）"
+    else:
+        out["size_yi"] = None
+        out.pop("size_source", None)
     mf, cf = out.get("manage_fee"), out.get("custody_fee")
     out["fee_complete"] = mf is not None and cf is not None
-    out["sales_fee"] = None  # 理杏仁 fees 不提供销售服务费
+    out["sales_fee"] = None
     close, nav = out.get("close"), out.get("nav")
-    if close and nav and out.get("trade_date") and out.get("trade_date") == out.get("nav_date"):
+    trade_date, nav_date = str(out.get("trade_date") or "")[:10], str(out.get("nav_date") or "")[:10]
+    if close and nav and trade_date and nav_date and nav_date <= end_iso:
         out["premium_pct"] = (close / nav - 1.0) * 100.0
-        out["premium_reason"] = "same_day"
-        out["premium_basis"] = "same_day_nav"
-        out["premium_date"] = out.get("trade_date")
+        out["premium_reason"] = "official_nav"
+        out["premium_basis"] = ("official_nav_same_day" if trade_date == nav_date
+                                else "official_nav_lagged")
+        out["nav_is_target_day"] = (nav_date == trade_date)
     else:
-        # 同日净值未出：用最近一个价格/净值同日的对子，明示为参考。
-        pair = {}
-        bmap = {str(b.get("date") or "")[:10]: b for b in bars if b.get("date")}
-        nmap = {str(n.get("date") or "")[:10]: n for n in navs if n.get("date")}
-        for d in sorted(set(bmap) & set(nmap), reverse=True):
-            c, nv = bmap[d].get("close"), nmap[d].get("netValue")
-            if c and nv:
-                pair = {"date": d, "close": float(c), "nav": float(nv)}
-                break
-        if pair:
-            out["premium_pct"] = (pair["close"] / pair["nav"] - 1.0) * 100.0
-            out["premium_reason"] = "last_same_day"
-            out["premium_basis"] = "last_same_day_nav"
-            out["premium_date"] = pair["date"]
-        elif close and nav:
-            # 无同日对：用最新价格/最新净值做代理，必须标明跨日。
-            out["premium_pct"] = (float(close) / float(nav) - 1.0) * 100.0
-            out["premium_reason"] = "cross_day_proxy"
-            out["premium_basis"] = "cross_day_proxy"
-            out["premium_date"] = out.get("nav_date")
-        else:
-            out["premium_pct"] = None
-            out["premium_reason"] = "nav_missing"
-    # R-05：默认 postclose/auto 永远以官方同日净值为准，不得被实时 IOPV 覆盖；
-    # 只有显式 intraday 且快照日==目标截止日时才采用实时值（上面已过滤 live）。
-    if mode == "intraday" and live:
-        out.update({k: live.get(k) for k in
-                    ("live_price", "live_iopv", "live_asof", "live_premium_pct",
-                     "live_size_yi", "shares") if live.get(k) is not None})
-        if live.get("live_premium_pct") is not None:
-            out["premium_pct"] = float(live["live_premium_pct"])
-            out["premium_basis"] = "iopv_live"
-            out["premium_reason"] = "intraday_iopv"
-            out["premium_date"] = end_iso
-        if live.get("live_size_yi") is not None:
-            out["size_yi"] = float(live["live_size_yi"])
-            out["size"] = out["size_yi"] * 1e8
-            out["size_source"] = "tencent-shares*price"
-            out["size_asof"] = live.get("live_asof")
-            out["size_date"] = end_iso
+        out["premium_pct"] = None
+        out["premium_reason"] = "nav_missing"
+        out["premium_basis"] = None
     _apply_freshness(out, end_date, area=area, code=code)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -770,12 +760,10 @@ def fetch(code: str, *, force: bool = False, mode: str = "auto",
 
 
 def tier(r: dict) -> str:
-    """L0-L4；缺失字段一律不冒充通过。"""
+    """内部分层：数据日期不符/缺失→未核实；只有完整官方净值（可滞后并标记）才 L4。"""
     if r.get("data_fresh") is False or str(r.get("fresh_reason") or "").strip():
-        # H-03：行情/净值/折溢价未达最近交易日，不得给 L4 或据此做失败定性。
         return "L4-unverified" if r.get("trade_date") else "L0"
     if not r.get("trade_date"):
-        # 没有行情数据 ≠ 停牌；规模/费率齐全时标未核实候选，不直接判 L1。
         if r.get("size_yi") is not None and r.get("fee_complete"):
             return "L4-unverified"
         return "L0"
@@ -792,12 +780,6 @@ def tier(r: dict) -> str:
         return "L3.5"
     if p is None:
         return "L4-unverified"
-    basis = r.get("premium_basis")
-    if basis == "same_day_nav":
+    if r.get("premium_basis") in ("official_nav_same_day", "official_nav_lagged"):
         return "L4"
-    if basis == "last_same_day_nav":
-        return "L4-ref"
-    if basis == "cross_day_proxy":
-        return "L4-proxy"
-    # 未知/缺 basis（包括 iopv_live、旧缓存缺字段）：不得默认当成 L4。
     return "L4-unverified"
