@@ -2311,37 +2311,39 @@ def test_s1_holiday_target_when_cached_calendar_ends_before_holiday():
     import etf_data
     cal = _weekdays(dt.date(2026, 9, 1), dt.date(2026, 9, 30))
     today = dt.date(2026, 10, 7)
+    # 测试时钟固定为市场本地时区，避免宿主机为 UTC 时把北京时间盘前误算成盘后。
+    cst = dt.timezone(dt.timedelta(hours=8))
     # 真实周中假期当天：缓存日历只到 09-30，没有任何未来日期可“证明”假期。
     assert etf_data.resolve_target_date(
         "cn", None, today=today, dates=cal,
-        now=dt.datetime(2026, 10, 7, 10, 0)) == dt.date(2026, 9, 30)
+        now=dt.datetime(2026, 10, 7, 10, 0, tzinfo=cst)) == dt.date(2026, 9, 30)
     assert etf_data.resolve_target_date(
         "cn", None, today=today, dates=cal,
-        now=dt.datetime(2026, 10, 7, 17, 0)) == dt.date(2026, 9, 30)
+        now=dt.datetime(2026, 10, 7, 17, 0, tzinfo=cst)) == dt.date(2026, 9, 30)
     # 节后首日盘前：最近已完成交易日仍是节前 09-30（10-07 是假期）。
     assert etf_data.resolve_target_date(
         "cn", None, today=dt.date(2026, 10, 8), dates=cal,
-        now=dt.datetime(2026, 10, 8, 10, 0)) == dt.date(2026, 9, 30)
+        now=dt.datetime(2026, 10, 8, 10, 0, tzinfo=cst)) == dt.date(2026, 9, 30)
     # R2：普通新交易日不能被冻结到缓存末日；live probe 发现 12-16 仍主动推进。
     cal_new = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 12, 15))
     assert etf_data.resolve_target_date(
         "cn", None, today=dt.date(2026, 12, 17), dates=cal_new,
-        now=dt.datetime(2026, 12, 17, 0, 43)) == dt.date(2026, 12, 16)
+        now=dt.datetime(2026, 12, 17, 0, 43, tzinfo=cst)) == dt.date(2026, 12, 16)
     probe_calls = []
     assert etf_data.resolve_target_date(
         "cn", None, today=today, dates=cal,
-        now=dt.datetime(2026, 10, 7, 10, 0),
+        now=dt.datetime(2026, 10, 7, 10, 0, tzinfo=cst),
         probe=lambda area, cand: (probe_calls.append((area, cand)) or dt.date(2026, 9, 30))
     ) == dt.date(2026, 9, 30)
     assert probe_calls == [("cn", dt.date(2026, 10, 6))]
     assert etf_data.resolve_target_date(
         "cn", None, today=dt.date(2026, 12, 17), dates=cal_new,
-        now=dt.datetime(2026, 12, 17, 0, 43),
+        now=dt.datetime(2026, 12, 17, 0, 43, tzinfo=cst),
         probe=lambda area, cand: dt.date(2026, 12, 16)) == dt.date(2026, 12, 16)
     # 探测失败但属于已知休市：仍回退节前日；非休市则按待确认交易日保守尝试。
     assert etf_data.resolve_target_date(
         "cn", None, today=today, dates=cal,
-        now=dt.datetime(2026, 10, 7, 17, 0),
+        now=dt.datetime(2026, 10, 7, 17, 0, tzinfo=cst),
         probe=lambda area, cand: None) == dt.date(2026, 9, 30)
 
 
@@ -3100,7 +3102,7 @@ def test_h4_snapshot_lagging_success_to_atlas_chain_never_fresh_l4(monkeypatch, 
 
 def test_n1_authoritative_market_holidays_hk_us_2027_2028_and_scope(tmp, monkeypatch):
     import etf_data
-    assert etf_data._market_holiday_through("cn") == dt.date(2026, 12, 31)
+    assert etf_data._market_holiday_through("cn") == dt.date(2027, 12, 31)
     assert etf_data._market_holiday_through("hk") == dt.date(2035, 12, 31)
     assert etf_data._market_holiday_through("us") == dt.date(2035, 12, 31)
     assert etf_data._is_known_holiday("hk", dt.date(2026, 12, 25))
@@ -3108,7 +3110,11 @@ def test_n1_authoritative_market_holidays_hk_us_2027_2028_and_scope(tmp, monkeyp
     assert etf_data._is_known_holiday("hk", dt.date(2028, 1, 26))
     assert etf_data._is_known_holiday("us", dt.date(2028, 1, 17))
     assert etf_data._is_known_holiday("cn", dt.date(2026, 1, 1))
-    assert not etf_data._is_known_holiday("cn", dt.date(2027, 1, 1))
+    # 官方 2027 节假日安排（国办发明电〔2026〕10号）已补齐 A 股 2027 工作日休市：
+    assert etf_data._is_known_holiday("cn", dt.date(2027, 1, 1))
+    assert etf_data._is_known_holiday("cn", dt.date(2027, 2, 5))
+    assert etf_data._is_known_holiday("cn", dt.date(2027, 10, 7))
+    assert not etf_data._is_known_holiday("cn", dt.date(2027, 2, 15))
 
     hk_cal = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 12, 24))
     # 权威 HK 圣诞休市：默认盘后/周六、显式 12-25 与 expected 同口径回退 12-24。
@@ -3153,27 +3159,36 @@ def test_n1_authoritative_market_holidays_hk_us_2027_2028_and_scope(tmp, monkeyp
         "us", None, today=dt.date(2028, 1, 17), dates=us28,
         now=dt.datetime(2028, 1, 17, 22, 0, tzinfo=dt.timezone.utc),
         probe=lambda a, c: None) == dt.date(2028, 1, 14)
-    # 超范围 CN 2027：无权威日历 → 保持候选（旧数据 R-06 判旧），不能乱回退为错 L4。
+    # 已补齐 CN 2027：2027-01-01 元旦休市 → 目标回退到 2026-12-31 最后交易日。
     cn27 = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 12, 31))
     got27 = etf_data.resolve_target_date(
         "cn", None, today=dt.date(2027, 1, 1), dates=cn27,
         now=dt.datetime(2027, 1, 1, 9, 0, tzinfo=dt.timezone.utc),
         probe=lambda a, c: None)
-    assert got27 == dt.date(2027, 1, 1)
+    assert got27 == dt.date(2026, 12, 31)
     assert etf_data.expected_trade_date(
-        "cn", got27, dates=cn27) == dt.date(2027, 1, 1)
-    old = {"trade_date": "2026-12-31", "nav_date": "2026-12-31",
-           "premium_date": "2026-12-31", "size_date": "2026-12-31",
+        "cn", got27, dates=cn27) == dt.date(2026, 12, 31)
+    # 超范围 CN 2028：无权威日历 → 保持候选（旧数据 R-06 判旧），不能乱回退为错 L4。
+    cn28 = _weekdays(dt.date(2027, 11, 2), dt.date(2027, 12, 31))
+    got28 = etf_data.resolve_target_date(
+        "cn", None, today=dt.date(2028, 1, 3), dates=cn28,
+        now=dt.datetime(2028, 1, 3, 9, 0, tzinfo=dt.timezone.utc),
+        probe=lambda a, c: None)
+    assert got28 == dt.date(2028, 1, 3)
+    assert etf_data.expected_trade_date("cn", got28, dates=cn28) == dt.date(2028, 1, 3)
+    old = {"trade_date": "2027-12-31", "nav_date": "2027-12-31",
+           "premium_date": "2027-12-31", "size_date": "2027-12-31",
            "volume": 1.0, "size_yi": 3.0, "fee_complete": True,
            "premium_pct": 0.0, "premium_basis": "same_day_nav"}
-    monkeypatch.setattr(etf_data, "market_trading_dates", lambda *a, **k: list(cn27))
-    fresh27 = etf_data._apply_freshness(old, got27, area="cn", code="510300")
-    assert fresh27["data_fresh"] is False and fresh27["tier"] != "L4"
+    monkeypatch.setattr(etf_data, "market_trading_dates", lambda *a, **k: list(cn28))
+    fresh28 = etf_data._apply_freshness(old, got28, area="cn", code="510300")
+    assert fresh28["data_fresh"] is False and fresh28["tier"] != "L4"
     # JSON 缺失/损坏：安全回退内置表（CN 2026 国庆仍生效；HK 未知保持 fail-closed）。
     monkeypatch.setattr(etf_data, "_HOLIDAY_FILE", tmp / "missing.json")
     etf_data._load_holiday_catalog.cache_clear()
     assert etf_data._is_known_holiday("cn", dt.date(2026, 10, 1))
     assert etf_data._market_holiday_through("cn") == dt.date(2026, 12, 31)
+    assert not etf_data._is_known_holiday("cn", dt.date(2027, 1, 1))
     assert not etf_data._is_known_holiday("hk", dt.date(2026, 12, 25))
 
 

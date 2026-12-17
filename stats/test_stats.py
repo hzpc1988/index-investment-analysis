@@ -766,7 +766,15 @@ def test_fs_table_type_is_per_index_not_per_market():
     assert a != b, "不同报表类型拼出了同一个地址，等于没生效"
     assert a.endswith("/non_financial") and b.endswith("/hybrid"), (a, b)
 
-    uni = iu.get_universe()
+    # 该测试验证的是“逐指数 fs_table_type 能保留并被 resolve 使用”，
+    # 不应依赖某台机器联网/已缓存的全市场清单（干净 CI 没有 cache/）。
+    # 用代表真实差异的最小清单：CS创新药 non_financial，沪深300 hybrid。
+    uni = iu.Universe([
+        iu.IndexInfo(area="cn", code="931152", name="CS创新药",
+                     fs_table_type="non_financial"),
+        iu.IndexInfo(area="cn", code="000300", name="沪深300",
+                     fs_table_type="hybrid"),
+    ])
     cn = [it for it in uni.items if it.area == "cn"]
     assert cn, "清单里没有 cn 指数"
     kinds = {it.fs_table_type for it in cn if it.fs_table_type}

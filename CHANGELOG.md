@@ -1,3 +1,28 @@
+## v397 · 2026-12-17
+
+真实边界实测修正：GitHub Actions 六矩阵首跑暴露的时区敏感测试、Python 3.11 Windows junction 重解析点识别、离线财务表类型测试依赖本机缓存；真实 Parquet 后端下 cache_gc 支持 .parquet 镜像回收与内容校验；按国办发明电〔2026〕10号补 CN 2027 休市日（through 2027-12-31），2028+ 无公开日历保持 fail-closed。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `cache_gc.py`
+- `manifest.json`
+- `market_holidays.json`
+- `remote_sync.py`
+- `stats/test_cache_gc.py`
+- `stats/test_review_screen.py`
+- `stats/test_review_security.py`
+- `stats/test_stats.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v396 · 2026-12-17
 
 修复 PR #1 v395 独立复审全部 47 条（高8/中22/低17）：目标来源与新鲜度顺序、不可变指数池高水位、安全 opener/非 UTF-8 扫描/白名单移除、发布删除重命名与 bump→release 闭环、版本锁纳入点文件与 LF 指纹、全负估值报告口径与缺价回测统一、CI tzdata、无 pytest fail-closed、测试隔离与文档同步。

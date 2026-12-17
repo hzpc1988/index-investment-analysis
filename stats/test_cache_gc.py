@@ -251,7 +251,8 @@ def test_offline_load_falls_back_to_main_after_mirror_gc(tmp, monkeypatch, capsy
     data_source._write_cache("fundamental", "cn", "000300",
                              {"saved": "now", "data": rows})
 
-    mirror = precompute.partition_dir("cn", "000300") / "fundamental.json"
+    # 后端可能是 Parquet（真实安装 pyarrow 时）或 JSON 回落；路径由 precompute 唯一决定。
+    mirror = precompute._paths("cn", "000300", "fundamental")[0]
     assert mirror.is_file(), "写入方应镜像一份到预计算层路径"
     assert precompute.load("cn", "000300", "fundamental") == rows
 
