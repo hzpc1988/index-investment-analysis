@@ -401,8 +401,25 @@ def _json_rows(path: Path) -> list | None:
     return obj if isinstance(obj, list) else None
 
 
+def _mirror_rows(path: Path) -> list | None:
+    """读镜像行用于内容比对；Parquet 需本机 pyarrow，读不出则保守返回 None。"""
+    if path.suffix == ".parquet":
+        try:
+            import precompute
+            rows = precompute._read_rows(path)
+        except Exception:  # noqa: BLE001
+            return None
+        return rows if isinstance(rows, list) else None
+    return _json_rows(path)
+
+
 def _mirror_main_path(root: Path, mirror: Path) -> Path | None:
-    """镜像文件 -> 对应主缓存路径；结构不符合 ``cache/{area}/{code}/{kind}.json`` 返回 None。"""
+    """镜像文件 -> 对应主缓存路径；结构不符合 `cache/{area}/{code}/{kind}.{json,parquet}` 返回 None。
+
+    主缓存永远是数据层 JSON（真源）；预计算镜像在有 pyarrow 的机器上是
+    ``{kind}.parquet``，缺 pyarrow 时是 ``{kind}.json``。两者都应可回收，
+    不能把 Parquet 镜像误判为“结构异常”永久保留。
+    """
     try:
         rel = mirror.relative_to(root)
     except ValueError:
@@ -411,9 +428,12 @@ def _mirror_main_path(root: Path, mirror: Path) -> Path | None:
     if len(parts) != 3:
         return None
     area, code_dir, name = parts
-    if not name.endswith(".json"):
+    if name.endswith(".json"):
+        kind = name[:-len(".json")]
+    elif name.endswith(".parquet"):
+        kind = name[:-len(".parquet")]
+    else:
         return None
-    kind = name[:-len(".json")]
     return root / kind / area / f"{code_dir}.json"
 
 
@@ -474,7 +494,7 @@ def scan_mirrors(root: Path, *, grace_seconds: float = DEFAULT_MIRROR_GRACE_SECO
                     data_path = p.with_name(p.name[:-len(".meta.json")])
                     meta_files[data_path] = p
                     continue
-                if p.suffix != ".json":
+                if p.suffix not in (".json", ".parquet"):
                     out.unexpected.append(p)
                     continue
                 data_files.append(p)
@@ -502,7 +522,7 @@ def scan_mirrors(root: Path, *, grace_seconds: float = DEFAULT_MIRROR_GRACE_SECO
         delta = main_st[1] - mirror_mtime
         if delta + grace_seconds >= 0:
             if verify_content and mirror_mtime > main_st[1]:
-                mrows = _json_rows(mirror)
+                mrows = _mirror_rows(mirror)
                 drow = _json_rows(main)
                 if mrows is None or drow is None or mrows != drow:
                     out.content_conflict.append(Reclaim(

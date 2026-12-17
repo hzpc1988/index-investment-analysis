@@ -1277,6 +1277,10 @@ def test_remote_sync_download_to_rejects_target_junction_and_no_state(
     linked = dest / "linked"
     if not _make_dir_link(linked, outside):
         pytest.skip("当前环境无法创建 junction/symlink")
+    if os.name == "nt":
+        # Python 3.11 没有 os.path.isjunction；必须仍用 lstat 重解析点属性识别。
+        monkeypatch.setattr(os.path, "isjunction", None, raising=False)
+        assert rs._is_linkish(linked), "Windows junction 在无 isjunction 环境被漏检"
     good = b"good"
     install = b"installed"
     mapping = {"ok.txt": good, "linked/install.py": install}

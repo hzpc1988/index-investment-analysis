@@ -62,6 +62,7 @@ import pathlib
 import re
 import shutil
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -160,6 +161,16 @@ def _is_linkish(p: pathlib.Path) -> bool:
                 return True
         except OSError:
             pass
+    # Python 3.11 的 os.path 没有 isjunction；Windows 上仍必须靠 lstat 的
+    # FILE_ATTRIBUTE_REPARSE_POINT 识别 junction（3.11 CI 曾因此漏检目标内 junction）。
+    try:
+        st = os.lstat(p)
+        attrs = getattr(st, "st_file_attributes", 0)
+        reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        if attrs & reparse:
+            return True
+    except OSError:
+        pass
     return False
 
 
