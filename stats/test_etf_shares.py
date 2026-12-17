@@ -4,6 +4,8 @@ import datetime as dt
 import json
 import pathlib
 import re
+import shutil
+import tempfile
 import threading
 import time
 import urllib.error
@@ -20,16 +22,21 @@ _ORIGINAL_HTTP_GET_JSON = etf_shares._http_get_json
 
 
 @pytest.fixture(autouse=True)
-def _offline_and_isolated(monkeypatch, tmp_path):
-    monkeypatch.setattr(etf_shares, "CACHE_DIR", tmp_path / "etf_shares")
+def _offline_and_isolated(monkeypatch):
+    # ci_check 用 `-p no:tmpdir` 跑全量，不能依赖 pytest 的 tmp_path/tmpdir 插件。
+    td = pathlib.Path(tempfile.mkdtemp(prefix="iia-etf-shares-"))
+    monkeypatch.setattr(etf_shares, "CACHE_DIR", td / "etf_shares")
     etf_shares.clear_memory_cache()
 
     def no_network(*args, **kwargs):  # noqa: ARG001
         raise AssertionError("离线单测意外触发真实网络请求")
 
     monkeypatch.setattr(etf_shares, "_http_get_json", no_network)
-    yield
-    etf_shares.clear_memory_cache()
+    try:
+        yield
+    finally:
+        etf_shares.clear_memory_cache()
+        shutil.rmtree(td, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------

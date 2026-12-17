@@ -1,3 +1,21 @@
+## v400 · 2026-12-17
+
+修复新增 etf_shares 单测依赖 pytest tmp_path 在 ci_check -p no:tmpdir 下 setup 报错：改用独立临时目录并清理；其余 v399 ETF 口径不变。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `stats/test_etf_shares.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v399 · 2026-12-17
 
 选基 ETF 口径 v399：基金净资产规模（估算）=沪深交易所正式日度总份额×最新已公布官方单位净值，明确标注最新正式份额日期/最新官方净值日期；允许已发生已公布的滞后官方净值并标注；每个指数只判定规模最大 ETF；删除盘中估算/实时价/腾讯快照份额/场内总市值口径与收尾刷新未来日期缺陷；新增沪深官方份额模块及回归测试。
