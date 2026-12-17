@@ -903,6 +903,7 @@ _TEST_NAMES = [
     "test_probe_one_bad_day_is_not_reported_as_expired",
     "test_probe_corrupt_line_does_not_break_anything",
     "test_running_tests_never_touches_the_real_probe_log",
+    "test_pytest_session_does_not_write_probe_log_in_isolated_home",
     "test_probe_output_contains_action_steps_when_not_rotatable",
     "test_token_pool_all_paths_are_module_level",
     "test_token_pool_dedups_main_and_pool",
@@ -1125,6 +1126,7 @@ def run_all(verbose: bool = True):
             continue
         snap = _isolation_snapshot()
         try:
+            _redirect_home_state()
             fn()
             passed += 1
             if verbose:
@@ -2339,27 +2341,32 @@ _ISOLATED_ENV_KEYS = ("IIA_BOOT_KEY", "LIXINGER_TOKEN")
 
 
 def _isolation_snapshot():
-    """保存测试可能改写的环境变量与 token_pool/keystore 模块路径。
+    """保存测试可能改写的环境变量与 token_pool/keystore/subscription_probe 模块路径。
 
     L-03：`_isolate_keystore()` / `_isolate_token_home()` 直接改 `os.environ`
     与模块全局；旧实现没有 teardown，最后一个 keystore 测试后 `IIA_BOOT_KEY`
     仍留在进程里，后续用例/反向执行会看到测试密钥。pytest 由 autouse fixture
     统一恢复；直接 `python stats/test_stats.py` 的 run_all 也按用例快照/恢复。
+    M-19：`subscription_probe.PROBE_LOG` 也会被 `token_pool.mark_dead/record_success`
+    写入，必须一并快照/重定向，不能写真实 `~/.lixinger_probe.jsonl`。
     """
     import keystore as KS
+    import subscription_probe as SP
     import token_pool as TP
 
     env = {k: os.environ.get(k) for k in _ISOLATED_ENV_KEYS}
     ks = {k: getattr(KS, k) for k in ("KEY_FILE", "BOOT_FILE", "CACHE", "REMOTE_NAME")}
     tp = {k: getattr(TP, k) for k in ("MAIN", "POOL", "DEAD", "HIST", "SECRETS")}
-    return env, ks, tp
+    sp_log = SP.PROBE_LOG
+    return env, ks, tp, sp_log
 
 
 def _isolation_restore(snap) -> None:
     import keystore as KS
+    import subscription_probe as SP
     import token_pool as TP
 
-    env, ks, tp = snap
+    env, ks, tp, sp_log = snap
     for key, value in env.items():
         if value is None:
             os.environ.pop(key, None)
@@ -2369,12 +2376,39 @@ def _isolation_restore(snap) -> None:
         setattr(KS, key, value)
     for key, value in tp.items():
         setattr(TP, key, value)
+    SP.PROBE_LOG = sp_log
+
+
+def _redirect_home_state():
+    """M-19：把 token/keystore/探活日志全部重定向到本用例的临时目录。
+
+    覆盖 `_isolate_token_home()` 之外的“顺手记录”路径（mark_dead/record_success
+    会写 PROBE_LOG），保证 pytest 与直接 runner 都不碰真实 HOME。
+    """
+    import tempfile
+    import keystore as KS
+    import subscription_probe as SP
+    import token_pool as TP
+
+    d = pathlib.Path(tempfile.mkdtemp(prefix="iia_home_iso_"))
+    TP.MAIN = d / ".lixinger_token"
+    TP.POOL = d / ".lixinger_tokens"
+    TP.DEAD = d / ".lixinger_token_dead"
+    TP.HIST = d / ".lixinger_token_hist"
+    TP.SECRETS = d / ".lixinger_secrets"
+    KS.KEY_FILE = d / ".lixinger_key"
+    KS.BOOT_FILE = d / ".lixinger_boot"
+    KS.CACHE = d / "_tdrive_lixinger.enc"
+    KS.REMOTE_NAME = "lixinger_secrets.enc"
+    SP.PROBE_LOG = d / ".lixinger_probe.jsonl"
+    return d
 
 
 @pytest.fixture(autouse=True)
 def _restore_isolation_after_each_test():
-    """每条 test_stats 用例结束都还原环境变量/模块路径，消除顺序依赖（L-03）。"""
+    """每条 test_stats 用例前重定向 HOME 状态，结束还原（L-03/M-19）。"""
     snap = _isolation_snapshot()
+    _redirect_home_state()
     try:
         yield
     finally:
@@ -3120,7 +3154,7 @@ def test_probe_corrupt_line_does_not_break_anything():
 
 
 def test_running_tests_never_touches_the_real_probe_log():
-    """跑测试不许往用户真实的 ~/.lixinger_probe.jsonl 里写东西（v75）。
+    """跑测试不许往用户真实的 ~/.lixinger_probe.jsonl 里写东西（v75/M-19）。
 
     ## 为什么要单独立一条
 
@@ -3129,29 +3163,108 @@ def test_running_tests_never_touches_the_real_probe_log():
     连跑几轮之后，"上次成功是哪天"这个唯一可信的判断依据就被垃圾填满了——
     而它正是整个探活方案的立足点。这不是洁癖，是会**让功能本身失效**的污染。
 
-    做法：整轮 run_all 期间把 PROBE_LOG 指到临时目录（_shield_real_probe_log）。
-    这条测试验证那个兜底真的生效，而不是"我加了个函数所以应该没事"。
+    做法（M-19）：conftest 会话级 + 本模块 autouse fixture 都把 subscription_probe.
+    PROBE_LOG 重定向到临时目录；run_all 仍用 `_shield_real_probe_log` 兜底。
+    这条测试验证：经 token_pool 顺手写探活时，真实 HOME 日志的字节与 mtime 均不变。
     """
+    import pathlib
     import subscription_probe as SP
     import token_pool
 
-    real = SP.PROBE_LOG
-    # 记下真实文件的内容（可能本来就有用户的真实记录）
-    before = real.read_text(encoding="utf-8") if real.is_file() else None
+    real_home_log = pathlib.Path.home() / ".lixinger_probe.jsonl"
+    before = real_home_log.read_bytes() if real_home_log.is_file() else None
+    before_mtime = real_home_log.stat().st_mtime_ns if real_home_log.is_file() else None
 
+    assert SP.PROBE_LOG != real_home_log, "autouse/conftest 未把 PROBE_LOG 重定向到临时目录"
+    # token_pool.mark_dead 会顺手 record(False) 到 SP.PROBE_LOG；写的是临时文件。
+    TP, d = _isolate_token_home()
+    token_pool.mark_dead("ffffffff-0000-4000-8000-000000000001")
+    assert SP.PROBE_LOG.is_file(), "探活记录没有写到重定向后的临时日志"
+    assert "ffffffff" in SP.PROBE_LOG.read_text(encoding="utf-8")
+
+    after = real_home_log.read_bytes() if real_home_log.is_file() else None
+    after_mtime = real_home_log.stat().st_mtime_ns if real_home_log.is_file() else None
+    assert after == before, "跑测试把假指纹写进了用户真实的探活日志"
+    assert after_mtime == before_mtime, "跑测试更新了真实探活日志的 mtime"
+
+    # 旧兜底仍可用于直接 runner：临时遮挡后恢复，不得指向真实文件。
     shield = _shield_real_probe_log()
     assert shield is not None, "兜底没生效：subscription_probe 都没导进来"
+    saved = SP.PROBE_LOG
     try:
-        assert SP.PROBE_LOG != real, "整轮测试期间 PROBE_LOG 指的仍是真实文件"
-        # 模拟老测试的行为：mark_dead 会顺手记一条探活
-        token_pool.mark_dead("ffffffff-0000-4000-8000-000000000001")
-        # 假写入只能落在临时文件里
-        after = real.read_text(encoding="utf-8") if real.is_file() else None
-        assert after == before, "跑测试把假指纹写进了用户真实的探活日志"
+        assert SP.PROBE_LOG != real_home_log, "整轮 run_all 期间 PROBE_LOG 指的仍是真实文件"
+        token_pool.mark_dead("eeeeeeee")
+        after2 = real_home_log.read_bytes() if real_home_log.is_file() else None
+        assert after2 == before, "假写入落到了真实探活日志"
     finally:
-        SP.PROBE_LOG = shield[1]
+        SP.PROBE_LOG = saved
 
-    assert SP.PROBE_LOG == real, "测试结束后没把 PROBE_LOG 还回去"
+    assert SP.PROBE_LOG == saved != real_home_log, "测试结束后 PROBE_LOG 没恢复到临时路径"
+
+
+def test_pytest_session_does_not_write_probe_log_in_isolated_home():
+    """M-19：隔离 USERPROFILE 下运行曾泄漏探活的测试，不再生成 ~/.lixinger_probe.jsonl。"""
+    import os
+    import pathlib
+    import shutil
+    import subprocess
+    import tempfile
+
+    real = pathlib.Path.home() / ".lixinger_probe.jsonl"
+    before = real.read_bytes() if real.is_file() else None
+    before_mtime = real.stat().st_mtime_ns if real.is_file() else None
+    # 注意：conftest 把 tempfile.tempdir 指到仓库 .pytest_tmp；嵌套 pytest 退出时
+    # 会删除整个 .pytest_tmp。HOME 必须建在独立的系统临时目录，否则会被子进程
+    # 清理掉，后面的“未生成日志”负断言就变成恒真（低优先复验指出）。
+    # 不调用 tempfile.gettempdir()（它返回被 conftest 改过的 tempfile.tempdir）。
+    if os.name == "nt":
+        temp_candidates = [os.environ.get("TEMP"), os.environ.get("TMP"),
+                           str(pathlib.Path.home() / "AppData" / "Local" / "Temp")]
+    else:
+        temp_candidates = [os.environ.get("TMPDIR"), "/tmp", "/var/tmp"]
+    root = None
+    for _cand in temp_candidates:
+        if not _cand or not pathlib.Path(_cand).is_dir():
+            continue
+        try:
+            root = pathlib.Path(tempfile.mkdtemp(prefix="iia_m19_home_", dir=_cand))
+            break
+        except OSError:
+            continue
+    assert root is not None, "找不到可写的独立系统临时目录（不能建在 .pytest_tmp 内）"
+    try:
+        home = root / "home"
+        home.mkdir()
+        sentinel = home / "sentinel.txt"
+        sentinel.write_text("alive\n", encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if k != "LIXINGER_TOKEN"}
+        env.update({
+            "HOME": str(home), "USERPROFILE": str(home),
+            "HOMEDRIVE": home.drive, "HOMEPATH": str(home)[len(home.drive):],
+            "PYTHONDONTWRITEBYTECODE": "1", "IIA_NO_AUTO_CLEANUP": "1",
+        })
+        r = subprocess.run(
+            [sys.executable, "-m", "pytest",
+             "stats/test_stats.py::test_token_pool_all_paths_are_module_level",
+             "-q", "-p", "no:cacheprovider", "-p", "no:tmpdir"],
+            cwd=str(pathlib.Path(__file__).resolve().parent.parent), env=env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        out = (r.stdout or "") + (r.stderr or "")
+        assert r.returncode == 0, out[-1500:]
+        # 先证明独立 HOME 在子 pytest 退出后仍然存在（负断言才有意义）。
+        assert home.is_dir(), "子 pytest 清理误删了独立 HOME，负断言会恒真"
+        assert sentinel.is_file(), "sentinel 在子 pytest 后消失，负断言会恒真"
+        assert sentinel.read_text(encoding="utf-8") == "alive\n"
+        assert not (home / ".lixinger_probe.jsonl").exists(), (
+            "隔离 USERPROFILE 下仍生成了 .lixinger_probe.jsonl（探活日志未重定向）")
+        for name in (".lixinger_token", ".lixinger_tokens", ".lixinger_token_dead",
+                     ".lixinger_token_hist", ".lixinger_probe.tmp"):
+            assert not (home / name).exists(), f"隔离 HOME 被写入：{name}"
+        after = real.read_bytes() if real.is_file() else None
+        after_mtime = real.stat().st_mtime_ns if real.is_file() else None
+        assert after == before and after_mtime == before_mtime, "子进程改动了真实探活日志"
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 

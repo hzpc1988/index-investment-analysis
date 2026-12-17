@@ -130,6 +130,10 @@ def docs_fingerprint(files: list[str]) -> str | None:
       用指纹而不是给 `.py` 开白名单，是因为白名单会漏（新增脚本就漏一个），
       而且给代码开一个笼统的口子，等于把「内容变了必须升版」也一起放松了。
       **判结果，不判过程。**
+
+      低11：文本按 CRLF→LF 归一化后入哈希（与 version_consistency._hash_bytes /
+      release_verify 的文本口径一致）。`.gitattributes` 要求 LF 入库；Windows
+      工具若把工作副本写成 CRLF-only，git diff 为空却按原始字节算会假红。
     """
     import hashlib
 
@@ -139,7 +143,7 @@ def docs_fingerprint(files: list[str]) -> str | None:
         if not fp.is_file():
             return None
         h.update(name.encode("utf-8"))
-        h.update(fp.read_bytes())
+        h.update(fp.read_bytes().replace(b"\r\n", b"\n"))
     return h.hexdigest()
 
 
@@ -233,9 +237,11 @@ def main() -> int:
     # 病根是「把『无改动』当成了『有改动』的补集」——它不是，
     # 它属于**第三种状态：没什么可检查的**。三态必须分开写，不能用 if/else 硬压成两态。
     if not files:
-        print("ℹ️  工作区没有改动，无需检查版本。")
-        return 0
-    if not staged_version_bumped():
+        # M-17：无改动只意味着「跳过是否升号」——版本锁、selfcheck、凭据检查
+        # 必须继续跑。native pre-push 正是在提交后干净工作树上调用本脚本：
+        # 旧实现在这里 return 0，让已提交的坏锁/坏测试完全绕过兜底。
+        print("ℹ️  工作区没有改动：跳过“版本升号”判断，继续执行版本锁/自检/凭据检查。")
+    elif not staged_version_bumped():
         cur = docs_fingerprint(files)
         rec = recorded_fingerprint()
         if not content:

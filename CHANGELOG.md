@@ -1,3 +1,59 @@
+## v396 · 2026-12-17
+
+修复 PR #1 v395 独立复审全部 47 条（高8/中22/低17）：目标来源与新鲜度顺序、不可变指数池高水位、安全 opener/非 UTF-8 扫描/白名单移除、发布删除重命名与 bump→release 闭环、版本锁纳入点文件与 LF 指纹、全负估值报告口径与缺价回测统一、CI tzdata、无 pytest fail-closed、测试隔离与文档同步。
+
+改动文件：
+- `.github/workflows/ci.yml`
+- `.gitignore`
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `cache_gc.py`
+- `check_no_secret.py`
+- `conftest.py`
+- `data_source.py`
+- `distribution.py`
+- `docs_current.py`
+- `etf_data.py`
+- `iia_cleanup.py`
+- `index_universe.py`
+- `manifest.json`
+- `market_holidays.json`
+- `precommit_check.py`
+- `precompute.py`
+- `publish.py`
+- `release.py`
+- `remote_sync.py`
+- `report_backtest.py`
+- `run.py`
+- `screen.py`
+- `selfcheck.py`
+- `snapshot.py`
+- `stats/backtest.py`
+- `stats/fundamentals.py`
+- `stats/test_backtest.py`
+- `stats/test_platform.py`
+- `stats/test_review_core.py`
+- `stats/test_review_platform.py`
+- `stats/test_review_screen.py`
+- `stats/test_review_security.py`
+- `stats/test_review_stats.py`
+- `stats/test_snapshot_target.py`
+- `stats/test_stats.py`
+- `token_pool.py`
+- `token_restore.py`
+- `verify_remote.py`
+- `version_consistency.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v395 · 2026-12-16
 
 修复 PR #1 独立评审全部 30 条（高6/中21/低3）：凭据/清理链接与日志脱敏、ETF 新鲜度与分布主基准、发布路径/提交事务回滚/锁定可复现、CI 全量门禁与 UTF-8、atlas 复用状态与缓存指纹、筛选/指数池完整性、QoQ 相邻季与自然季度暖机、DYR 份额公式、预计算内容哈希、版本锁 fail-closed 与文档口径同步。

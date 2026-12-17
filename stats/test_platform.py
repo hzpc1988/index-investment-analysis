@@ -461,14 +461,19 @@ def test_secure_io_harden_never_raises(tmp):
     assert "Windows" in secure_io.describe() or "POSIX" in secure_io.describe()
 
 
-def test_ci_check_help_and_quick():
+def test_ci_check_help_and_quick(tmp):
     import subprocess
     h = subprocess.run([sys.executable, str(BASE / "ci_check.py"), "--help"],
                        cwd=str(BASE), capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     assert h.returncode == 0 and "ci_check" in h.stdout
-    q = subprocess.run([sys.executable, str(BASE / "ci_check.py"), "--quick"],
-                       cwd=str(BASE), capture_output=True, text=True,
+    # 低08：--quick 在隔离副本中跑（先让副本的文档记账/版本锁与副本树自洽），
+    # 不依赖真实工作树是否干净。
+    copy_dir = _refresh_copy_state(_copy_for_gate(tmp))
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp),
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    q = subprocess.run([sys.executable, str(copy_dir / "ci_check.py"), "--quick"],
+                       cwd=str(copy_dir), env=env, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=300)
     assert q.returncode == 0, (q.stdout + q.stderr)[-1200:]
 
@@ -788,16 +793,31 @@ def test_shellhook_restored_and_never_guesses():
     assert rc("") == 127
 
 
-def test_selfcheck_passes_in_clean_repo():
-    """v89：D1 代码自检必须在干净仓库/无网络依赖下通过。"""
+def test_selfcheck_passes_in_clean_repo(tmp):
+    """v89/低06：在隔离副本用微型 stats 回归真实跑 selfcheck，避免递归重复全量。"""
     import os
     if os.environ.get("IIA_IN_SELFCHECK"):
         pytest.skip("当前已由 selfcheck 调用，跳过以避免递归")
     import subprocess
-    r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
-                       cwd=str(BASE), capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=600)
-    assert r.returncode == 0, (r.stdout + r.stderr)[-1500:]
+
+    copy_dir = _copy_for_gate(tmp)
+    stats_dir = copy_dir / "stats"
+    for p in list(stats_dir.iterdir()):
+        if p.is_file() and (p.name.startswith("test_") or p.name.endswith("_test.py")):
+            p.unlink()
+    (stats_dir / "test_selfcheck_smoke.py").write_text(
+        "def test_smoke():\n    assert 1 + 1 == 2\n", encoding="utf-8")
+    home = tmp / "empty_home"
+    home.mkdir()
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home),
+           "PYTHONDONTWRITEBYTECODE": "1", "IIA_NO_AUTO_CLEANUP": "1"}
+    r = subprocess.run([sys.executable, str(copy_dir / "selfcheck.py")],
+                       cwd=str(copy_dir), env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=180)
+    out = (r.stdout or "") + (r.stderr or "")
+    assert r.returncode == 0, out[-1500:]
+    assert "自动发现 1 个测试文件" in out, out[-800:]
+    assert "代码回归通过" in out, out[-800:]
 
 
 # ---------------------------------------------------------------- 20. v90：只读家目录容错
@@ -1361,27 +1381,30 @@ def test_screen_decides_etf_without_network():
     """条件 2：只有显式 L4 通过；非 L4 大规模不得走规模兜底。"""
     import screen
 
-    pass_case = [{"code": "1", "size": 2.16, "tier": "L4"},
-                 {"code": "2", "size": 1.18, "tier": "L4"}]
+    # H-02 新契约：候选必须有明确 data_fresh=True + size_date 才能做规模/折溢价定性。
+    fresh = {"data_fresh": True, "size_date": "2026-12-15"}
+    pass_case = [{"code": "1", "size": 2.16, "tier": "L4", **fresh},
+                 {"code": "2", "size": 1.18, "tier": "L4", **fresh}]
     r = screen._decide_etf(pass_case)
     assert r["status"] == "pass" and r["etf"]["code"] == "1"
 
     # R-04：没有 tier / 非 L4 的一律不得按“规模>2亿”兜底 pass。
     legacy = [{"code": "1", "size": 2.16}, {"code": "2", "size": 1.18}]
     assert screen._decide_etf(legacy)["status"] == "unjudged"
-    non_l4 = [{"code": "1", "size": 10.0, "tier": "L4-unverified"}]
+    non_l4 = [{"code": "1", "size": 10.0, "tier": "L4-unverified", **fresh}]
     assert screen._decide_etf(non_l4)["status"] == "unjudged"
     assert screen._decide_etf(non_l4)["reason"] == "etf_data_incomplete"
 
-    unknown = [{"code": "1", "size": 2.16, "tier": "L4"}, {"code": "2", "size": None}]
+    unknown = [{"code": "1", "size": 2.16, "tier": "L4", **fresh},
+               {"code": "2", "size": None}]
     # 已知已经 >2 亿，仍可通过（未知不会推翻已知规模）
     assert screen._decide_etf(unknown)["status"] == "pass"
 
-    only_unknown = [{"code": "1", "size": None}]
+    only_unknown = [{"code": "1", "size": None, **fresh}]
     assert screen._decide_etf(only_unknown)["status"] == "unjudged"
     assert screen._decide_etf(only_unknown)["reason"] == "size_fetch_failed"
 
-    small = [{"code": "1", "size": 1.99}, {"code": "2", "size": 0.2}]
+    small = [{"code": "1", "size": 1.99, **fresh}, {"code": "2", "size": 0.2, **fresh}]
     assert screen._decide_etf(small)["status"] == "reject"
     assert screen._decide_etf(small)["reason"] == "size_below_2yi"
 
@@ -2535,9 +2558,31 @@ def _copy_for_gate(tmp):
     return dst
 
 
+def _refresh_copy_state(copy_dir):
+    """让隔离副本的 manifest.docs_sha256 与 version_lock 对齐副本当前树。
+
+    低08：测试不应要求真实工作树处于已发布干净状态；副本内自洽即可验证门禁行为。
+    """
+    code = (
+        "import json, pathlib, sys; root=pathlib.Path(sys.argv[1]); sys.path.insert(0, str(root)); "
+        "import precommit_check as pcc, version_consistency as vc; pcc.BASE=root; vc.BASE=root; "
+        "vc.LOCK=root/'version_lock.json'; live=pcc.docs_fingerprint(list(pcc.DOC_FILES)); "
+        "mp=root/'manifest.json'; mf=json.loads(mp.read_text(encoding='utf-8')); "
+        "mf['docs_sha256']=live; mp.write_text(json.dumps(mf, ensure_ascii=False, indent=2)+'\\n', "
+        "encoding='utf-8', newline=''); vc.write_lock()"
+    )
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(copy_dir.parent),
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    r = subprocess.run([sys.executable, "-c", code, str(copy_dir)], cwd=str(copy_dir),
+                       env=env, capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=60)
+    assert r.returncode == 0, (r.stdout + r.stderr)[-1200:]
+    return copy_dir
+
+
 def test_v395_quick_and_full_gates_reject_stale_version_lock(tmp):
     """M-18：改受控源文件不更新 version_lock 时，quick 与完整 CI 入口都非零。"""
-    copy_dir = _copy_for_gate(tmp)
+    copy_dir = _refresh_copy_state(_copy_for_gate(tmp))
     env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp),
            "PYTHONDONTWRITEBYTECODE": "1"}
     # 篡改源码但不更新锁（release.py 属于受控树）
@@ -2618,8 +2663,10 @@ def test_v395_selfcheck_discovers_all_stats_tests_and_guards_recursion(monkeypat
         return _R()
 
     monkeypatch.setattr(selfcheck.subprocess, "run", fake_run)
-    selfcheck.errors.clear()
-    selfcheck.oks.clear()
+    # 低08：用 monkeypatch 换新列表，测试结束自动恢复原对象，绝不残留假错误/假成功。
+    monkeypatch.setattr(selfcheck, "errors", [])
+    monkeypatch.setattr(selfcheck, "oks", [])
+    monkeypatch.setattr(selfcheck, "warns", [])
     selfcheck.check_stats()
     cmd = captured["cmd"]
     assert "stats" in cmd, cmd
@@ -2636,7 +2683,8 @@ def test_v395_selfcheck_discovers_all_stats_tests_and_guards_recursion(monkeypat
         stderr = ""
 
     monkeypatch.setattr(selfcheck.subprocess, "run", lambda *a, **k: _F())
-    selfcheck.errors.clear()
+    monkeypatch.setattr(selfcheck, "errors", [])
+    monkeypatch.setattr(selfcheck, "oks", [])
     selfcheck.check_stats()
     joined = "\n".join(selfcheck.errors)
     assert "代码回归失败" in joined and "test_gate_probe.py" in joined, joined
@@ -2667,10 +2715,14 @@ def test_v395_docs_readme_states_and_arch_sync_with_implementation():
                   "未判定：数据不足，不构成否决"):
         assert label in readme, label
     plan = (BASE / "架构论证方案.md").read_text(encoding="utf-8")
-    for stale in ("块与块不重叠", "正好把重叠切干净", "三套并列表"):
+    for stale in ("块与块不重叠", "正好把重叠切干净", "三套并列表",
+                  "[4,8)>8%", "P50/当日估值；>65% 卖出"):
         assert stale not in plan, stale
     for need in ("circular moving block", "回绕", "可重叠", "floor(n/H)", "ceil(n/H)",
-                 "4.2.1", "4.2.2", "4.2.3", "自身分位", "落窗交易日"):
+                 "4.2.1", "4.2.2", "4.2.3", "自身分位", "落窗交易日",
+                 "[4%,8%]", "倒数式", "v_now / P50", "min(P50 / v_now, 持仓)",
+                 "缺价日不成交", "上一有效收盘价", "is_comparable",
+                 "不降低长期高水位", "fail-closed 副作用", "覆盖缩减已记录"):
         assert need in plan, need
     assert not docs_current.critical_doc_errors()
     assert not docs_current.check()
@@ -2739,9 +2791,11 @@ def test_v395_direct_cli_commands_survive_gbk_pipe(tmp):
     """M-17：强制 GBK 管道 + 去掉 PYTHONUTF8，关键直接命令输出预期结果不崩。"""
     import shutil
 
+    # 低08：所有依赖版本锁/文档指纹的命令都在自洽的隔离副本里跑，不依赖真实树干净。
+    copy_dir = _refresh_copy_state(_copy_for_gate(tmp))
     env = _gbk_env({"GIT_CEILING_DIRECTORIES": str(tmp)})
 
-    def run(args, *, cwd=BASE, timeout=120):
+    def run(args, *, cwd=copy_dir, timeout=120):
         r = subprocess.run([sys.executable, *args], cwd=str(cwd), env=env,
                            capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=timeout)
@@ -2865,3 +2919,264 @@ def test_v395_parent_run_helpers_decode_utf8_under_gbk():
     out = (r.stdout or "") + (r.stderr or "")
     assert r.returncode == 0 and "HELPERS_OK" in out, out[-1500:]
     assert "UnicodeDecodeError" not in out and "Exception in thread" not in out, out
+
+
+# ================================================================ v396 集成门禁回归
+def _git_run(root, *args, timeout=60):
+    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=timeout)
+    return r
+
+
+def _git_ok(root, *args):
+    r = _git_run(root, *args)
+    assert r.returncode == 0, (args, r.stdout, r.stderr)
+    return r
+
+
+def _git_init_commit(root):
+    _git_ok(root, "init", "-q")
+    _git_ok(root, "config", "user.name", "gate-test")
+    _git_ok(root, "config", "user.email", "gate-test@example.invalid")
+    _git_ok(root, "config", "core.autocrlf", "false")
+
+
+def _mini_gate_repo(tmp, *, stub_selfcheck=True):
+    """最小 git 仓库：含 precommit/版本锁/凭据扫描所需文件，避免真实树与长 selfcheck。"""
+    import shutil as _shutil
+
+    root = tmp / "mini_repo"
+    root.mkdir()
+    for rel in ("precommit_check.py", "version_consistency.py", "check_no_secret.py",
+                "config.py", "VERSION", "manifest.json", "SKILL.md",
+                "架构论证方案.md", "论证过程记录.md",
+                "githooks/pre-push", "githooks/pre-commit"):
+        dst = root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        _shutil.copy2(BASE / rel, dst)
+    if stub_selfcheck:
+        (root / "selfcheck.py").write_text(
+            "import os, pathlib\n"
+            "m = os.environ.get('IIA_SELFCHECK_MARKER')\n"
+            "if m:\n"
+            "    pathlib.Path(m).write_text('ran', encoding='utf-8')\n"
+            "print('✓ stub selfcheck: fast gate')\n"
+            "raise SystemExit(0)\n", encoding="utf-8")
+    _git_init_commit(root)
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp),
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    r = subprocess.run(
+        [sys.executable, "-c",
+         "import json, pathlib, sys; sys.path.insert(0, '.'); "
+         "import precommit_check as pcc, version_consistency as vc; "
+         "root=pathlib.Path('.'); live=pcc.docs_fingerprint(list(pcc.DOC_FILES)); "
+         "mp=root/'manifest.json'; mf=json.loads(mp.read_text(encoding='utf-8')); "
+         "mf['docs_sha256']=live; mp.write_text(json.dumps(mf, ensure_ascii=False, indent=2)+'\\n', "
+         "encoding='utf-8', newline=''); vc.write_lock()"],
+        cwd=str(root), env=env, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=60)
+    assert r.returncode == 0, (r.stdout + r.stderr)[-1200:]
+    _git_ok(root, "add", "-A")
+    _git_ok(root, "commit", "-q", "-m", "baseline")
+    return root
+
+
+def _sh_python3_wrapper(tmp):
+    """给 native git hook 准备 `python3`：临时 bin 里的 sh 包装脚本指向 sys.executable。"""
+    import shutil as _shutil
+    if os.name == "nt":
+        candidates = [r"C:\Program Files\Git\bin\bash.exe",
+                      r"C:\Program Files\Git\bin\sh.exe",
+                      _shutil.which("bash"), _shutil.which("sh")]
+    else:
+        candidates = [_shutil.which("sh"), _shutil.which("bash")]
+    shell = next((c for c in candidates if c and os.path.isfile(c)), None)
+    if shell is None:
+        return None, None
+    wd = tmp / "shbin"
+    wd.mkdir()
+    exe = sys.executable.replace("\\", "/")
+    (wd / "python3").write_bytes(
+        ("#!/bin/sh\nexec \"%s\" \"$@\"\n" % exe).encode("utf-8"))
+    try:
+        os.chmod(wd / "python3", 0o755)
+    except OSError:
+        pass
+    return shell, wd
+
+
+def test_h08_workflow_install_includes_tzdata_and_zoneinfo_control(tmp):
+    """H-08/低07：解析 workflow 实际安装命令；Windows 上真实做无 tzdata 失败对照。"""
+    import re
+    import shlex
+
+    wf = (BASE / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    lines = wf.splitlines()
+    install_run = None
+    for i, ln in enumerate(lines):
+        if re.match(r"^\s*-\s+name:\s*install dev deps\s*$", ln):
+            for nxt in lines[i + 1:]:
+                if re.match(r"^\s*-\s+name:", nxt):
+                    break
+                m = re.match(r"^\s*run:\s*(.+?)\s*$", nxt)
+                if m:
+                    install_run = m.group(1)
+            break
+    assert install_run, "workflow 没有 install dev deps 的 run 步骤"
+    tokens = shlex.split(install_run)
+    assert tokens[:3] == ["python", "-m", "pip"] and tokens[3] == "install", tokens
+    pkgs = {}
+    for tok in tokens[4:]:
+        name = re.split(r"[<>=!~\[; ]", tok, 1)[0].lower()
+        pkgs[name] = tok
+    for need in ("pytest", "ruff", "markdown", "tzdata"):
+        assert need in pkgs, f"CI 实际安装命令缺少依赖 {need}: {tokens}"
+    assert "2024.1" in pkgs["tzdata"], pkgs
+    req = (BASE / "requirements.txt").read_text(encoding="utf-8")
+    assert "tzdata>=2024.1" in req
+
+    if sys.platform == "win32":
+        # Windows 无系统 IANA tzdb：阻断 tzdata import 后，ZoneInfo 必须真失败。
+        blocker = tmp / "block_tzdata"
+        blocker.mkdir()
+        (blocker / "sitecustomize.py").write_text(
+            "import sys\n"
+            "class _BlockTzdata:\n"
+            "    def find_spec(self, fullname, path=None, target=None):\n"
+            "        if fullname == 'tzdata' or fullname.startswith('tzdata.'):\n"
+            "            raise ModuleNotFoundError('No module named tzdata (test blocker)')\n"
+            "        return None\n"
+            "sys.meta_path.insert(0, _BlockTzdata())\n", encoding="utf-8")
+        base_env = dict(os.environ)
+        old_pp = base_env.get("PYTHONPATH", "")
+        shadow_env = dict(base_env, PYTHONPATH=(
+            str(blocker) + (os.pathsep + old_pp if old_pp else "")))
+        target = "stats/test_review_screen.py::test_m02_direct_main_uses_per_market_targets"
+        r = subprocess.run(
+            [sys.executable, "-m", "pytest", target, "-q",
+             "-p", "no:cacheprovider", "-p", "no:tmpdir"],
+            cwd=str(BASE), env=shadow_env, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=120)
+        out = (r.stdout or "") + (r.stderr or "")
+        assert r.returncode != 0 and "ZoneInfoNotFoundError" in out, out[-1500:]
+        # 对照：tzdata 可用（workflow 已安装）时同一节点必须通过。
+        r2 = subprocess.run(
+            [sys.executable, "-m", "pytest", target, "-q",
+             "-p", "no:cacheprovider", "-p", "no:tmpdir"],
+            cwd=str(BASE), env=base_env, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=120)
+        assert r2.returncode == 0, ((r2.stdout or "") + (r2.stderr or ""))[-1500:]
+
+
+def test_v396_docs_fingerprint_normalizes_crlf_and_quick_gate(tmp):
+    """低11：CRLF-only 文档指纹与 LF 同口径，--check/quick 通过；内容改变仍失败。"""
+    copy_dir = _refresh_copy_state(_copy_for_gate(tmp))
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp),
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    docs = ("架构论证方案.md", "论证过程记录.md")
+    for name in docs:
+        p = copy_dir / name
+        p.write_bytes(p.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    r = subprocess.run([sys.executable, str(copy_dir / "docs_current.py"), "--check"],
+                       cwd=str(copy_dir), env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=60)
+    assert r.returncode == 0, (r.stdout + r.stderr)[-1200:]
+    q = subprocess.run([sys.executable, str(copy_dir / "ci_check.py"), "--quick"],
+                       cwd=str(copy_dir), env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=180)
+    qout = (q.stdout or "") + (q.stderr or "")
+    assert q.returncode == 0, qout[-1500:]
+    assert "版本一致性 v" in qout and "版本/文档/代码锁" in qout
+    # 改文档内容但不更新 manifest 指纹/锁 → quick 必须非零（含 --check 的版本/文档指纹）
+    plan = copy_dir / "架构论证方案.md"
+    plan.write_bytes(plan.read_bytes() + " ".encode("utf-8"))
+    q2 = subprocess.run([sys.executable, str(copy_dir / "ci_check.py"), "--quick"],
+                        cwd=str(copy_dir), env=env, capture_output=True, text=True,
+                        encoding="utf-8", errors="replace", timeout=180)
+    q2out = (q2.stdout or "") + (q2.stderr or "")
+    assert q2.returncode != 0, q2out[-1500:]
+    assert "文档指纹不一致" in q2out or "文档/代码锁" in q2out, q2out[-1500:]
+
+
+def test_m17_precommit_clean_tree_checks_lock_and_native_prepush(tmp):
+    """M-17：干净工作树不再提前 return；坏锁提交被 precommit 与 native pre-push 拦下。"""
+    root = _mini_gate_repo(tmp)
+    marker = tmp / "selfcheck_ran.marker"
+    env = {**os.environ, "IIA_SELFCHECK_MARKER": str(marker),
+           "GIT_CEILING_DIRECTORIES": str(tmp), "PYTHONDONTWRITEBYTECODE": "1"}
+    r = subprocess.run([sys.executable, str(root / "precommit_check.py")],
+                       cwd=str(root), env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=60)
+    out = (r.stdout or "") + (r.stderr or "")
+    assert r.returncode == 0, out[-1500:]
+    assert marker.is_file(), "干净工作树没有继续执行 selfcheck（提前 return 了）"
+    assert "工作区没有改动" in out and "version_lock" in out, out
+    assert "闸门通过" in out, out
+
+    # 在干净提交里把锁改坏（模拟绕过 pre-commit 的提交），pre-push 必须兜底拒绝。
+    lock = root / "version_lock.json"
+    obj = json.loads(lock.read_text(encoding="utf-8"))
+    obj["code_sha256"] = "0" * 64
+    lock.write_text(json.dumps(obj, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    _git_ok(root, "add", "version_lock.json")
+    _git_ok(root, "commit", "-q", "-m", "bad lock")
+    assert _git_run(root, "status", "--porcelain").stdout.strip() == ""
+    marker.unlink(missing_ok=True)
+    r2 = subprocess.run([sys.executable, str(root / "precommit_check.py")],
+                        cwd=str(root), env=env, capture_output=True, text=True,
+                        encoding="utf-8", errors="replace", timeout=60)
+    out2 = (r2.stdout or "") + (r2.stderr or "")
+    assert r2.returncode != 0, out2[-1500:]
+    assert "version_lock" in out2 and "闸门通过" not in out2, out2
+    assert not marker.exists(), "锁检查失败前不应依赖 selfcheck"
+
+    shell, wd = _sh_python3_wrapper(tmp)
+    if shell is not None:
+        hook_env = {**env, "PATH": str(wd) + os.pathsep + env.get("PATH", "")}
+        r3 = subprocess.run([shell, "githooks/pre-push"], cwd=str(root), env=hook_env,
+                            capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=60)
+        out3 = (r3.stdout or "") + (r3.stderr or "")
+        assert r3.returncode != 0, out3[-1500:]
+        assert "version_lock" in out3, out3[-1500:]
+
+
+def test_m16_selfcheck_and_precommit_fail_closed_without_pytest(tmp):
+    """M-16：隔离无 pytest 环境 selfcheck 非零；precommit 随 selfcheck 失败而拒绝。"""
+    if os.environ.get("IIA_IN_SELFCHECK"):
+        pytest.skip("内层 selfcheck 已带 pytest；无 pytest 对照用独立环境")
+    copy_dir = _copy_for_gate(tmp)
+    # 无 pytest：-S 不加载 site-packages，且清掉可能带 pytest 的 PYTHONPATH。
+    env_nopytest = {k: v for k, v in os.environ.items()
+                    if k not in ("PYTHONPATH", "PYTHONSTARTUP")}
+    env_nopytest.update({"PYTHONDONTWRITEBYTECODE": "1",
+                         "IIA_NO_AUTO_CLEANUP": "1",
+                         "GIT_CEILING_DIRECTORIES": str(tmp)})
+    r = subprocess.run([sys.executable, "-S", "-X", "utf8", str(copy_dir / "selfcheck.py")],
+                       cwd=str(copy_dir), env=env_nopytest, capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", timeout=120)
+    out = (r.stdout or "") + (r.stderr or "")
+    assert r.returncode != 0, out[-1500:]
+    assert "pytest" in out and "fail-closed" in out, out[-1500:]
+    assert "自检通过" not in out, out[-1500:]
+
+    # precommit：真实 selfcheck 在无 pytest 的隔离 git 副本中必须拒绝。
+    root = copy_dir
+    _git_init_commit(root)
+    _refresh_copy_state(root)
+    _git_ok(root, "add", "-A")
+    _git_ok(root, "commit", "-q", "-m", "baseline")
+    fake = tmp / "fake_no_pytest"
+    fake.mkdir()
+    (fake / "pytest.py").write_text(
+        "raise ImportError('simulated missing pytest (M-16 test)')\n", encoding="utf-8")
+    old_pp = os.environ.get("PYTHONPATH", "")
+    env = {**os.environ, "PYTHONPATH": str(fake) + (os.pathsep + old_pp if old_pp else ""),
+           "PYTHONDONTWRITEBYTECODE": "1", "GIT_CEILING_DIRECTORIES": str(root.parent)}
+    r2 = subprocess.run([sys.executable, str(root / "precommit_check.py")],
+                        cwd=str(root), env=env, capture_output=True, text=True,
+                        encoding="utf-8", errors="replace", timeout=120)
+    out2 = (r2.stdout or "") + (r2.stderr or "")
+    assert r2.returncode != 0, out2[-1500:]
+    assert "selfcheck 未通过" in out2 and "pytest" in out2, out2[-1500:]
+    assert "闸门通过" not in out2, out2[-1500:]

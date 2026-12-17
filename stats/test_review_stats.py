@@ -18,12 +18,16 @@
 from __future__ import annotations
 
 import datetime as dt
+import csv
+import io
 import json
 import math
 import os
 import pathlib
 import random
+import shutil
 import sys
+import uuid
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
@@ -34,6 +38,7 @@ from stats import fundamentals as F  # noqa: E402
 from stats import percentile as P  # noqa: E402
 from stats import stats_hold as sh  # noqa: E402
 from contracts import FinPoint  # noqa: E402
+import report_backtest  # noqa: E402
 
 
 # ---------------------------------------------------------------- helpers
@@ -98,6 +103,32 @@ def _fin_record(period: dt.date, visible_from: dt.date, npv: float):
         return FinPoint(period=period, visible_from=visible_from)
     return FinPoint(period=period, visible_from=visible_from,
                     np_ttm=npv, equity=npv * 10.0, revenue_ttm=npv * 2.0)
+
+
+def _bt_days(values, field: str = "pe_ttm.mcw", *,
+             cp=None) -> list[dict]:
+    """回测日频夹具；cp 可为常数、None（全部缺价）或逐日可调用。"""
+    start = dt.date(2020, 1, 1)
+    out = []
+    for i, v in enumerate(values):
+        if callable(cp):
+            price = cp(i)
+        else:
+            price = cp
+        out.append({"date": (start + dt.timedelta(days=i)).isoformat(),
+                    "cp": price, field: v})
+    return out
+
+
+def _semiannual_records(count: int, start: dt.date):
+    """count 条半年一期 FinPoint（每 2 个自然季度一条），模拟 930604 等缓存结构。"""
+    q0 = _qidx(start)
+    recs = []
+    for k in range(count):
+        p = _qend(q0 + 2 * k)
+        recs.append(_fin_record(p, p + dt.timedelta(days=100),
+                                100.0 + 7 * k))
+    return recs
 
 
 # ---------------------------------------------------------------- M-09 DYR
@@ -597,7 +628,8 @@ def test_fin_qoq_requires_adjacent_natural_quarters_after_asof_filter():
     qb = F.qoq_bins(pts, "np_ttm")
     assert qb["n"] == 2, qb
     assert abs(qb["mean"] - (want_q2 + want_q3) / 2) < 1e-12
-    assert "上期为 0/缺失" in qb["note"] and "N/A" in qb["note"]
+    assert "1 期上期缺失记 N/A" in qb["note"]
+    assert "1 期首期无上期记 N/A" in qb["note"]
 
 
 def test_fin_missing_whole_quarter_gets_placeholder_and_blocks_qoq():
@@ -671,27 +703,17 @@ def test_fin_semiannual_records_use_natural_quarter_skeleton():
 
 
 def test_fin_real_cache_natural_quarter_skeleton_and_qoq_readonly():
-    """真实缓存只读回归：930604/930625/930796/H30533 自然季度暖机 + 000827 as-of 断档。"""
+    """半年一期自然季度暖机（内嵌 fixture 始终跑；本机有真实缓存时再只读交叉核对）。"""
     fs_dir = pathlib.Path(_ROOT) / "cache" / "fs" / "cn"
     cases = {
-        "930604": (45, dt.date(2020, 6, 30), 13),
-        "930625": (41, dt.date(2021, 6, 30), 11),
-        "930796": (41, dt.date(2021, 6, 30), 11),
-        "H30533": (47, dt.date(2019, 12, 31), 14),
+        "930604": (23, dt.date(2015, 6, 30), 45, dt.date(2020, 6, 30), 13),
+        "930625": (21, dt.date(2016, 6, 30), 41, dt.date(2021, 6, 30), 11),
+        "930796": (21, dt.date(2016, 6, 30), 41, dt.date(2021, 6, 30), 11),
+        "H30533": (24, dt.date(2014, 12, 31), 47, dt.date(2019, 12, 31), 14),
     }
-    if not all((fs_dir / f"{code}.json").is_file() for code in cases):
-        return                                  # 干净 checkout/CI 无离线缓存时跳过
-    import contracts
 
-    def _load(code: str):
-        payload = json.loads((fs_dir / f"{code}.json").read_text(encoding="utf-8"))
-        rows = payload.get("data", payload) if isinstance(payload, dict) else payload
-        fin, _stats = contracts.normalize_fin(
-            rows, code=code, allow_us_fallback=True)
-        return fin
-
-    for code, (n_skeleton, first_period, n_pct) in cases.items():
-        pts = F.build(_load(code))
+    def _check(code: str, pts, n_skeleton: int, first_period: dt.date,
+               n_pct: int) -> None:
         assert len(pts) == n_skeleton, (code, len(pts), n_skeleton)
         assert pts[20].period == first_period, (code, pts[20].period)
         assert pts[20].percentile.get("np_ttm") is not None, code
@@ -705,22 +727,48 @@ def test_fin_real_cache_natural_quarter_skeleton_and_qoq_readonly():
         assert all(p.base_sign.get("np_ttm", 0) == 0 for p in pts), code
         assert F.qoq_bins(pts, "np_ttm")["n"] == 0, code
 
-    p827 = fs_dir / "000827.json"
-    if p827.is_file():
-        fin = _load("000827")
-        cutoff = dt.date(2020, 4, 30)
-        pts = F.build([r for r in fin if r.visible_from <= cutoff])
-        placeholder = [p for p in pts if p.period == dt.date(2019, 12, 31)]
-        assert len(placeholder) == 1
-        for fld, _ in F.FIN_FIELDS:
-            assert placeholder[0].values.get(fld) is None
-            assert pts[-1].qoq.get(fld) is None
-            assert pts[-1].base_sign.get(fld, 0) == 0
-        assert pts[-1].period == dt.date(2020, 3, 31)
+    # ① 内嵌 fixture（始终执行，不依赖 ignored cache）：逐项复现 4 个真实缓存的
+    # 报告期分布与自然季度骨架规模。CI 在干净 clone 中也会真正跑这些断言。
+    for code, (n_records, start, n_skeleton, first_period, n_pct) in cases.items():
+        recs = _semiannual_records(n_records, start)
+        pts = F.build(recs)
+        _check(code, pts, n_skeleton, first_period, n_pct)
         s = next(x for x in F.summarize(pts) if x.field == "np_ttm")
-        assert s.latest_qoq is None and s.latest_base_sign == 0
-        assert F.qoq_bins(pts, "np_ttm")["n"] == 24
-        assert F.qoq_distribution(pts, "np_ttm")["正基数"]["count"] == 24
+        assert s.quarters == n_records, code
+
+    # ② 本机若存在原始缓存，再做同一组只读核对（条件分支，不提前 return；
+    # 即使干净 clone 无缓存，① 的核心断言也已全部执行）。
+    if all((fs_dir / f"{code}.json").is_file() for code in cases):
+        import contracts
+
+        def _load(code: str):
+            payload = json.loads(
+                (fs_dir / f"{code}.json").read_text(encoding="utf-8"))
+            rows = payload.get("data", payload) if isinstance(payload, dict) else payload
+            fin, _stats = contracts.normalize_fin(
+                rows, code=code, allow_us_fallback=True)
+            return fin
+
+        for code, (_n_records, _start, n_skeleton, first_period, n_pct) in cases.items():
+            pts = F.build(_load(code))
+            _check(code, pts, n_skeleton, first_period, n_pct)
+
+        p827 = fs_dir / "000827.json"
+        if p827.is_file():
+            fin = _load("000827")
+            cutoff = dt.date(2020, 4, 30)
+            pts = F.build([r for r in fin if r.visible_from <= cutoff])
+            placeholder = [p for p in pts if p.period == dt.date(2019, 12, 31)]
+            assert len(placeholder) == 1
+            for fld, _ in F.FIN_FIELDS:
+                assert placeholder[0].values.get(fld) is None
+                assert pts[-1].qoq.get(fld) is None
+                assert pts[-1].base_sign.get(fld, 0) == 0
+            assert pts[-1].period == dt.date(2020, 3, 31)
+            s = next(x for x in F.summarize(pts) if x.field == "np_ttm")
+            assert s.latest_qoq is None and s.latest_base_sign == 0
+            assert F.qoq_bins(pts, "np_ttm")["n"] == 24
+            assert F.qoq_distribution(pts, "np_ttm")["正基数"]["count"] == 24
 
 
 def test_l01_review_tests_not_recollected_by_test_backtest():
@@ -752,7 +800,9 @@ def test_qoq_bins_na_note_excludes_skeleton_placeholders():
     assert sum(1 for p in pts if not p.placeholder) == 22
     qb = F.qoq_bins(pts, "np_ttm")
     assert qb["n"] == 0
-    assert "22 期上期为 0/缺失记 N/A" in qb["note"], qb["note"]
+    assert "21 期上期缺失记 N/A" in qb["note"], qb["note"]
+    assert "1 期首期无上期记 N/A" in qb["note"], qb["note"]
+    assert "22 期" not in qb["note"]  # 22 个实际报告期被拆成 21 上期缺失 + 1 首期
     assert "43 期" not in qb["note"]
 
     # 缺整季 fixture：4 个实际报告期 + 1 个骨架占位；N/A 只数 2 个实际报告期
@@ -766,41 +816,421 @@ def test_qoq_bins_na_note_excludes_skeleton_placeholders():
     assert len(pts2) == 5 and sum(1 for p in pts2 if p.placeholder) == 1
     qb2 = F.qoq_bins(pts2, "np_ttm")
     assert qb2["n"] == 2
-    assert "2 期上期为 0/缺失记 N/A" in qb2["note"], qb2["note"]
-    assert "3 期上期为 0/缺失" not in qb2["note"]
+    assert "1 期上期缺失记 N/A" in qb2["note"], qb2["note"]
+    assert "1 期首期无上期记 N/A" in qb2["note"], qb2["note"]
 
-    # 真实缓存只读：930604 实际报告期 23 个（不是骨架 45 个）；
-    # 000827 cutoff 后 N/A 实际报告期 6 个（不是含占位的 7 个）。
+    # 内嵌 930604 形 fixture（23 个半年报告期 / 45 个骨架位）：
+    # 实际报告期 23 个，N/A 应拆成 22 期上期缺失 + 1 期首期无上期，不是 45 期。
+    pts_23 = F.build(_semiannual_records(23, dt.date(2015, 6, 30)))
+    assert len(pts_23) == 45
+    qb_23 = F.qoq_bins(pts_23, "np_ttm")
+    assert qb_23["n"] == 0
+    assert "22 期上期缺失记 N/A" in qb_23["note"], qb_23["note"]
+    assert "1 期首期无上期记 N/A" in qb_23["note"], qb_23["note"]
+    assert "45 期" not in qb_23["note"]
+
+    # 真实缓存只读补充（先有上面的 fixture 断言，故无缓存也不是零断言 pass）：
+    # 930604 实际报告期 23 个（不是骨架 45 个）；000827 cutoff 后 N/A 实际报告期 6 个。
     fs_dir = pathlib.Path(_ROOT) / "cache" / "fs" / "cn"
-    if not (fs_dir / "930604.json").is_file():
-        return
-    import contracts
+    if (fs_dir / "930604.json").is_file():
+        import contracts
 
-    def _load(code: str):
-        payload = json.loads((fs_dir / f"{code}.json").read_text(encoding="utf-8"))
-        rows = payload.get("data", payload) if isinstance(payload, dict) else payload
-        fin, _stats = contracts.normalize_fin(
-            rows, code=code, allow_us_fallback=True)
-        return fin
+        def _load(code: str):
+            payload = json.loads(
+                (fs_dir / f"{code}.json").read_text(encoding="utf-8"))
+            rows = payload.get("data", payload) if isinstance(payload, dict) else payload
+            fin, _stats = contracts.normalize_fin(
+                rows, code=code, allow_us_fallback=True)
+            return fin
 
-    pts3 = F.build(_load("930604"))
-    qb3 = F.qoq_bins(pts3, "np_ttm")
-    assert qb3["n"] == 0
-    assert "23 期上期为 0/缺失记 N/A" in qb3["note"], qb3["note"]
-    assert "45 期" not in qb3["note"]
+        pts3 = F.build(_load("930604"))
+        qb3 = F.qoq_bins(pts3, "np_ttm")
+        assert qb3["n"] == 0
+        assert "22 期上期缺失记 N/A" in qb3["note"], qb3["note"]
+        assert "1 期首期无上期记 N/A" in qb3["note"], qb3["note"]
+        assert "45 期" not in qb3["note"]
 
-    if (fs_dir / "000827.json").is_file():
-        cutoff = dt.date(2020, 4, 30)
-        pts4 = F.build([r for r in _load("000827")
-                        if r.visible_from <= cutoff])
-        qb4 = F.qoq_bins(pts4, "np_ttm")
-        actual_na = sum(
-            1 for p in pts4
-            if not p.placeholder and p.qoq.get("np_ttm") is None
-            and p.base_sign.get("np_ttm", 0) == 0)
-        assert actual_na == 6
-        assert "6 期上期为 0/缺失记 N/A" in qb4["note"], qb4["note"]
-        assert "7 期上期为 0/缺失" not in qb4["note"]
+        if (fs_dir / "000827.json").is_file():
+            cutoff = dt.date(2020, 4, 30)
+            pts4 = F.build([r for r in _load("000827")
+                            if r.visible_from <= cutoff])
+            qb4 = F.qoq_bins(pts4, "np_ttm")
+            actual_na = sum(
+                1 for p in pts4
+                if not p.placeholder and p.qoq.get("np_ttm") is None
+                and p.base_sign.get("np_ttm", 0) == 0)
+            assert actual_na == 6
+            # 具体原因是本期缺失/上期缺失混合；总数 6 必须由分项相加得到（无占位）
+            assert sum(int(tok.split(" 期")[0])
+                       for tok in qb4["note"].split("；")
+                       if " 期" in tok and "负基数" not in tok) == 6
+            assert "本期缺失记 N/A" in qb4["note"], qb4["note"]
+            assert "上期缺失记 N/A" in qb4["note"], qb4["note"]
+
+
+def _work_tmp(name: str) -> pathlib.Path:
+    d = (pathlib.Path(_ROOT) / ".pytest_tmp"
+         / f"review_stats_{name}_{uuid.uuid4().hex}")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def test_negative_valuation_ratio_html_csv_and_status_end_to_end():
+    """全负 PE/PB/PS：倒数式买卖 + HTML 规则/CSV 状态/口径注端到端一致。"""
+    # 先 -10 建历史中位数，再 -20 更便宜（买入 2 份），回升到 -5 更贵（卖出 2 份）平仓
+    vals = ([-10.0] * 100 + [-20.0, -20.0, -20.0, -15.0, -10.0, -5.0]
+            + [-5.0] * 7)
+    results = {}
+    for metric, fld in (("PE", "pe_ttm.mcw"), ("PB", "pb.mcw"),
+                        ("PS", "ps_ttm.mcw")):
+        res = bt.run(_bt_days(vals, fld, cp=100.0), metric=metric)
+        buys = [r for r in res.rows if r.action == "买入"]
+        sells = [r for r in res.rows if r.action == "卖出"]
+        assert [round(r.d_shares, 12) for r in buys] == [2.0, 2.0, 2.0, 1.5], metric
+        assert [round(r.d_shares, 12) for r in sells] == [-2.0, -2.0, -2.0, -1.5], metric
+        assert res.shares == 0.0 and res.trades and res.trades[0].closed is True
+        # 全负同号：状态必须全部“可比”，不得“可比”却成交/暂停矛盾
+        assert all(r.p50_status == "可比" for r in res.rows), metric
+        for r in res.rows:
+            assert bt.is_comparable(r.p50, r.value)
+            assert r.p50_status == bt.p50_status_for(r.p50, r.value)
+            if r.action != "观望":
+                assert r.action in ("买入信号", "卖出信号", "买入", "卖出")
+        results[metric] = res
+
+    # 单一符号分流显示：全负结果只展示倒数式，不能再说旧式或“不可比时不成交”
+    html = report_backtest.render_backtest(results, (20, 35, 65, 80))
+    assert "v_now / P50" in html
+    assert "min(P50 / v_now, 当前持仓)" in html
+    assert "P50 / 当日估值" not in html
+    assert "min(当日估值 / P50" not in html
+    assert "估值/P50 不可比时不成交" not in html
+    assert "同号负值倒数式" in html
+
+    # CSV：状态与实际可比性一致；口径注解释倒数式
+    tmp = _work_tmp("neg_ratio")
+    try:
+        files = report_backtest.write_csv(tmp, results)
+        assert len(files) == 3
+        for p in files:
+            text = p.read_text(encoding="utf-8-sig")
+            rows = list(csv.DictReader(io.StringIO(text)))
+            buy = next(r for r in rows if r["动作"] == "买入")
+            sell = next(r for r in rows if r["动作"] == "卖出")
+            assert buy["P50状态"] == "可比" and sell["P50状态"] == "可比"
+            assert "同号负值倒数式" in buy["P50口径注"]
+            assert "v_now / P50" in buy["P50口径注"]
+            assert "min(P50 / v_now, 当前持仓)" in buy["P50口径注"]
+            assert "P50≤0" not in text
+            assert not any(r["P50状态"] == "不可比" for r in rows)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_positive_valuation_backtest_report_text_unchanged():
+    """正 P50 的 PE/PB/PS：旧规则文本、份额结果保持原样，不混入倒数式。"""
+    res = bt.run(_bt_days([10.0] * 100 + [8.0, 6.0, 4.0, 2.0, 2.0],
+                          "pe_ttm.mcw", cp=100.0), metric="PE")
+    buys = [r for r in res.rows if r.action == "买入"]
+    assert [round(r.d_shares, 4) for r in buys] == [1.25, 1.6667, 2.5, 5.0]
+    assert all(r.p50_status == "可比" for r in res.rows if r.p50 is not None)
+    html = report_backtest.render_backtest({"PE": res}, (20, 35, 65, 80))
+    assert "<code>P50 / 当日估值</code>" in html
+    assert "<code>min(当日估值 / P50, 当前持仓)</code>" in html
+    assert "估值/P50 不可比时不成交" in html
+    assert "v_now / P50" not in html
+    assert "min(P50 / v_now" not in html
+    assert bt.p50_csv_note(False, res.rows[-1].p50) == ""
+
+
+def test_p50_status_matches_comparability_and_zero_reasons():
+    """L-01：状态与成交/暂停共用 is_comparable；零 DYR/P50、异号均给明确原因。"""
+    # 当前 DYR=0：不能再显示“可比 + 暂停（P50不可比）”
+    r = bt.run(_bt_days([2.0] * 100 + [0.0, 0.0, 0.0], "dyr.mcw", cp=100.0),
+               metric="DYR")
+    zero_rows = [x for x in r.rows if x.value == 0.0]
+    assert zero_rows
+    assert all(x.p50_status == "当前估值=0不可比" for x in zero_rows)
+    assert any(x.action == "暂停（当前估值=0不可比）" for x in zero_rows)
+    for x in r.rows:
+        v_now = None if x.value is None else -x.value
+        if x.p50 is not None and v_now is not None:
+            assert x.p50_status == bt.p50_status_for(x.p50, v_now)
+        if x.action.startswith("暂停"):
+            assert x.p50_status != "可比"
+
+    # 中位 DYR=0（取负后 -0.0）：P50=0 不可比，暂停原因明确
+    r0 = bt.run(_bt_days([0.0] * 100 + [2.0, 2.0, 2.0], "dyr.mcw", cp=100.0),
+                metric="DYR")
+    z = [x for x in r0.rows if x.p50 == 0.0]
+    assert z
+    assert all(x.p50_status == "P50=0不可比" for x in z)
+    assert any(x.action == "暂停（P50=0不可比）" for x in z)
+
+    # 正 P50 遇到负当前估值：异号不可比，暂停原因明确（不再笼统“P50不可比”）
+    rn = bt.run(_bt_days([10.0] * 100 + [-5.0, -5.0, -5.0], "pe_ttm.mcw",
+                         cp=100.0), metric="PE")
+    bad = [x for x in rn.rows if x.value is not None and x.value < 0]
+    assert bad and all(x.p50 is not None and x.p50 > 0 for x in bad)
+    assert all(x.p50_status == "P50与估值异号不可比" for x in bad)
+    assert any(x.action == "暂停（P50与估值异号不可比）" for x in bad)
+    assert not any(x.p50_status == "可比" and x.action.startswith("暂停")
+                   for x in rn.rows)
+    assert bt.is_comparable(-2.0, -3.0) is True
+    assert bt.is_comparable(2.0, -3.0) is False
+    assert bt.is_comparable(0.0, -3.0) is False
+
+
+def test_custom_bounds_are_rendered_in_backtest_rules():
+    """L-02：--bounds 传入的买卖端点必须进入报告规则，不硬编码 20/80。"""
+    vals = [10.0 + ((i * 7) % 23) for i in range(140)]
+    res = bt.run(_bt_days(vals, "pe_ttm.mcw", cp=100.0), metric="PE",
+                 bounds=(10, 30, 70, 90))
+    html = report_backtest.render_backtest({"PE": res}, (10, 30, 70, 90))
+    assert "≤10%" in html and "&gt;90%" in html
+    assert "≤20%" not in html and "&gt;80%" not in html
+    assert "20,35,65,80" not in html
+    # 默认参数文本保持 20/80
+    h_default = report_backtest.render_backtest({"PE": res}, (20, 35, 65, 80))
+    assert "≤20%" in h_default and "&gt;80%" in h_default
+
+
+def test_qoq_bins_exact_8_boundary_and_boundary_values():
+    """L-03：恰好 8% 归 [4%,8%]，只有严格 >8% 才进“>8% 高速”。"""
+    vals = [-0.1, 0.0, 4.0, 8.0, 8.0001]
+    pts = []
+    for k, g in enumerate(vals):
+        d = _qend(_qidx(dt.date(2020, 3, 31)) + k)
+        pts.append(F.QuarterPoint(period=d, visible_from=d,
+                                  values={"np_ttm": 1.0},
+                                  qoq={"np_ttm": g},
+                                  base_sign={"np_ttm": 1}))
+    d = F.qoq_bins(pts, "np_ttm")
+    counts = {b["label"]: b["count"] for b in d["bins"]}
+    assert d["n"] == 5
+    assert counts["<0% 下降"] == 1
+    assert counts["[0,1%)"] == 1
+    assert counts["[4%,8%]"] == 2
+    assert counts[">8% 高速"] == 1
+    assert sum(counts.values()) == d["n"]
+    assert abs(sum(b["share"] for b in d["bins"]) - 1.0) < 1e-12
+    # 由真实 qoq_change 计算出的恰好 8% 也归上一档
+    recs = [_fin_record(_qend(_qidx(dt.date(2020, 3, 31))), dt.date(2020, 4, 30), 100.0),
+            _fin_record(_qend(_qidx(dt.date(2020, 3, 31)) + 1), dt.date(2020, 8, 30), 108.0)]
+    pts2 = F.build(recs)
+    assert abs(pts2[1].qoq["np_ttm"] - 8.0) < 1e-12
+    d2 = F.qoq_bins(pts2, "np_ttm")
+    got2 = {b["label"]: b["count"] for b in d2["bins"]}
+    assert got2["[4%,8%]"] == 1 and got2[">8% 高速"] == 0
+    # 浮点反例：1→1.08 / 3→3.24 / 10→10.8 的原始 g 都是 8.000000000000007，
+    # 但显示为 +8.0%，必须在分档前稳定舍入归入 [4%,8%]；真实 >8 仍进高速。
+    for prev, cur in ((1.0, 1.08), (3.0, 3.24), (10.0, 10.8), (100.0, 108.0)):
+        g, _sg = F.qoq_change(prev, cur)
+        recs3 = [_fin_record(_qend(_qidx(dt.date(2020, 3, 31))),
+                             dt.date(2020, 4, 30), prev),
+                 _fin_record(_qend(_qidx(dt.date(2020, 3, 31)) + 1),
+                             dt.date(2020, 8, 30), cur)]
+        pts3 = F.build(recs3)
+        assert abs(pts3[1].qoq["np_ttm"] - g) < 1e-15
+        counts3 = {b["label"]: b["count"] for b in F.qoq_bins(pts3, "np_ttm")["bins"]}
+        assert counts3["[4%,8%]"] == 1, (prev, cur, g, counts3)
+        assert counts3[">8% 高速"] == 0, (prev, cur, g, counts3)
+    for prev, cur in ((1.0, 1.080001), (10.0, 10.80001)):
+        recs4 = [_fin_record(_qend(_qidx(dt.date(2020, 3, 31))),
+                             dt.date(2020, 4, 30), prev),
+                 _fin_record(_qend(_qidx(dt.date(2020, 3, 31)) + 1),
+                             dt.date(2020, 8, 30), cur)]
+        pts4 = F.build(recs4)
+        counts4 = {b["label"]: b["count"] for b in F.qoq_bins(pts4, "np_ttm")["bins"]}
+        assert counts4[">8% 高速"] == 1, (prev, cur, counts4)
+        assert counts4["[4%,8%]"] == 0, (prev, cur, counts4)
+    recs_below = [_fin_record(_qend(_qidx(dt.date(2020, 3, 31))),
+                              dt.date(2020, 4, 30), 1.0),
+                  _fin_record(_qend(_qidx(dt.date(2020, 3, 31)) + 1),
+                              dt.date(2020, 8, 30), 1.079999)]
+    pts_below = F.build(recs_below)
+    counts_below = {b["label"]: b["count"]
+                    for b in F.qoq_bins(pts_below, "np_ttm")["bins"]}
+    assert counts_below["[4%,8%]"] == 1 and counts_below[">8% 高速"] == 0
+
+
+def test_svg_warmup_line_uses_full_sample_date_with_missing_cp():
+    """SVG 暖机线按主样本第 100 个交易日定位，不按过滤缺价后的行号。"""
+    n = 140
+    vals = [10.0 + ((i * 7) % 23) for i in range(n)]
+    days = [{"date": (dt.date(2020, 1, 1) + dt.timedelta(days=i)).isoformat(),
+             "cp": None if i < 12 else 100.0 + i, "pe_ttm.mcw": v}
+            for i, v in enumerate(vals)]
+    res = bt.run(days, metric="PE")
+    svg = report_backtest.render_equity_svg(res)
+    import re
+    m = re.search(r'<line x1="([0-9.]+)"[^>]*data-warmup-index="99" '
+                  r'data-warmup-date="([^"]+)"', svg)
+    assert m, "SVG 缺暖机线定位属性（应标记第100个主样本交易日）"
+    x = float(m.group(1))
+    assert m.group(2) == res.rows[99].date.isoformat(), (m.group(2), res.rows[99].date)
+    # 140 行主样本、画布 1080 宽、pad_l=64、pad_r=82 → 第100日(下标99)像素位置
+    expected_x = 64 + (1080 - 64 - 82) * 99 / (len(res.rows) - 1)
+    assert abs(x - expected_x) < 0.11, (x, expected_x)
+    # 首笔买入发生在主样本第100日之后，不再被画到暖机线之前
+    first_buy_i = next(i for i, r in enumerate(res.rows) if r.action == "买入")
+    assert first_buy_i > 99
+    assert res.rows[99].date < res.rows[first_buy_i].date
+
+
+def test_t_plus_1_execution_status_uses_signal_day_valuation():
+    """T+1 成交行 P50 状态取信号日 T，不因成交日估值反转而与动作矛盾。"""
+    res = bt.run(_bt_days([10.0] * 100 + [6.0, -5.0, -5.0],
+                          "pe_ttm.mcw", cp=100.0), metric="PE")
+    signal = res.rows[100]
+    assert signal.action == "买入信号" and signal.p50_status == "可比"
+    assert signal.p50_status_basis == "当日" and signal.signal_date is None
+    exec_row = res.rows[101]
+    assert exec_row.action == "买入"
+    assert abs(exec_row.d_shares - 10.0 / 6.0) < 1e-12
+    # 成交日自身估值已与 P50 异号，但动作由 T=100 信号生成 → 状态必须是信号日“可比”
+    assert bt.p50_status_for(exec_row.p50, exec_row.value) == "P50与估值异号不可比"
+    assert exec_row.p50_status == "可比"
+    assert exec_row.p50_status_basis == "信号日T"
+    assert exec_row.signal_date == signal.date
+
+    # 零边界：信号日 DYR=3 可比并买入，成交日 DYR=0；成交行状态仍按信号日可比
+    rd = bt.run(_bt_days([2.0] * 100 + [3.0, 0.0, 0.0],
+                         "dyr.mcw", cp=100.0), metric="DYR")
+    sig_d = rd.rows[100]
+    assert sig_d.action == "买入信号" and sig_d.p50_status == "可比"
+    exec_d = rd.rows[101]
+    assert exec_d.action == "买入" and exec_d.p50_status == "可比"
+    assert exec_d.p50_status_basis == "信号日T"
+    assert exec_d.signal_date == sig_d.date
+    assert bt.p50_status_for(exec_d.p50, -exec_d.value) == "当前估值=0不可比"
+    assert rd.rows[102].p50_status_basis == "当日"
+    assert rd.rows[102].p50_status == "当前估值=0不可比"
+
+    # CSV 同时给出状态时点与信号日，成交行不再与状态矛盾
+    import report_backtest
+    tmp = _work_tmp("t1_status")
+    try:
+        p = report_backtest.write_csv(tmp, {"PE": res})[0]
+        rows = list(csv.DictReader(io.StringIO(p.read_text(encoding="utf-8-sig"))))
+        buy = next(r for r in rows if r["动作"] == "买入")
+        assert buy["P50状态"] == "可比"
+        assert buy["P50状态时点"] == "信号日T"
+        assert buy["信号日"] == signal.date.isoformat()
+        sig_row = next(r for r in rows if r["动作"] == "买入信号")
+        assert sig_row["P50状态时点"] == "当日" and sig_row["信号日"] == ""
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_qoq_bins_na_reasons_distinguish_current_and_previous():
+    """L-04：本期缺失、上期缺失、上期为 0、首期无上期分别计数说明。"""
+    q0 = _qidx(dt.date(2019, 3, 31))
+    recs = [
+        _fin_record(_qend(q0 + 0), dt.date(2019, 4, 30), 100.0),   # 首期有值无上期
+        _fin_record(_qend(q0 + 1), dt.date(2019, 8, 30), 110.0),   # 有效 +10%
+        _fin_record(_qend(q0 + 2), dt.date(2019, 10, 30), None),   # 本期缺失
+        _fin_record(_qend(q0 + 3), dt.date(2020, 4, 30), 130.0),   # 上期缺失
+        _fin_record(_qend(q0 + 4), dt.date(2020, 4, 30), 140.0),   # 有效 +7.69%
+        _fin_record(_qend(q0 + 5), dt.date(2020, 8, 30), 0.0),     # 有效 -100%
+        _fin_record(_qend(q0 + 6), dt.date(2020, 10, 30), 50.0),   # 上期为 0
+    ]
+    pts = F.build(recs)
+    d = F.qoq_bins(pts, "np_ttm")
+    assert d["n"] == 3
+    note = d["note"]
+    for want in ("1 期本期缺失记 N/A", "1 期上期缺失记 N/A",
+                 "1 期上期为 0 记 N/A", "1 期首期无上期记 N/A"):
+        assert want in note, (want, note)
+    assert "上期为 0/缺失" not in note
+    assert sum(int(tok.split(" 期")[0]) for tok in note.split("；")) == 4
+
+
+def test_backtest_missing_cp_leading_keeps_full_sample_percentiles():
+    """M-22 前导缺价：仍进入分位/暖机/门控；不成交，基准按首个有效价起算。"""
+    n = 140
+    vals = [10.0 + ((i * 7) % 23) for i in range(n)]
+    days = [{"date": (dt.date(2020, 1, 1) + dt.timedelta(days=i)).isoformat(),
+             "cp": None if i < 12 else 100.0 + i, "pe_ttm.mcw": v}
+            for i, v in enumerate(vals)]
+    res = bt.run(days, metric="PE")
+    assert len(res.rows) == n
+    assert res.n_sample_days == n and res.n_price_missing == 12
+    assert res.n_tradable_days == n - 12
+    expected = P.expanding_percentiles_missing(vals)
+    for i in (0, 98, 99, 100, 120, 139):
+        got = res.rows[i].pct
+        want = None if expected[i] is None else expected[i] * 100.0
+        if want is None:
+            assert got is None, i
+        else:
+            assert got is not None and abs(got - want) < 1e-12, (i, got, want)
+    assert res.rows[98].pct is None and res.rows[99].pct is not None
+    for i in range(12):
+        r = res.rows[i]
+        assert r.price_missing is True and r.price == 0.0
+        assert r.action == "缺价（跳过成交）" and r.d_shares == 0
+    assert all(not r.price_missing for r in res.rows[12:])
+    assert abs(res.bh_return - ((100.0 + 139) / (100.0 + 12) - 1)) < 1e-12
+    assert res.identity_err < 1e-9
+
+
+def test_backtest_missing_cp_middle_skips_execution_and_carries_signal():
+    """M-22 夹心缺价：当日不成交、待执行信号顺延；分位仍按完整样本重算。"""
+    vals = [10.0] * 100 + [8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]
+    days = [{"date": (dt.date(2020, 1, 1) + dt.timedelta(days=i)).isoformat(),
+             "cp": 100.0 + i, "pe_ttm.mcw": v}
+            for i, v in enumerate(vals)]
+    days[101]["cp"] = None
+    res = bt.run(days, metric="PE")
+    expected = P.expanding_percentiles_missing(vals)
+    assert abs(res.rows[101].pct - expected[101] * 100.0) < 1e-12
+    missing = res.rows[101]
+    assert missing.price_missing is True and missing.price == days[100]["cp"]
+    assert missing.action == "缺价（跳过成交）"
+    assert missing.d_shares == 0 and missing.shares == 0 and missing.invested == 0
+    # 100 日信号在 101 缺价日无法成交；101 日的新信号覆盖 pending，102 日成交
+    exec_row = res.rows[102]
+    assert exec_row.action == "买入" and exec_row.price_missing is False
+    assert abs(exec_row.p50 - 10.0) < 1e-12
+    assert abs(exec_row.d_shares - 10.0 / 7.0) < 1e-12
+    assert abs(exec_row.amount - (10.0 / 7.0) * days[102]["cp"]) < 1e-9
+    assert res.n_price_missing == 1
+
+
+def test_backtest_missing_cp_tail_carries_valuation_without_trade():
+    """M-22 尾部缺价：保留行与持仓，按上一有效收盘价结转，不成交、不取未来价。"""
+    vals = [10.0] * 100 + [8.0, 6.0, 4.0, 2.0, 2.0] + [2.0] * 5
+    days = [{"date": (dt.date(2020, 1, 1) + dt.timedelta(days=i)).isoformat(),
+             "cp": 100.0 + i, "pe_ttm.mcw": v}
+            for i, v in enumerate(vals)]
+    for i in range(105, 110):
+        days[i]["cp"] = None
+    res = bt.run(days, metric="PE")
+    assert len(res.rows) == 110
+    assert res.n_price_missing == 5
+    last_valid = res.rows[104]
+    assert last_valid.shares > 0
+    for r in res.rows[105:]:
+        assert r.price_missing is True
+        assert r.price == last_valid.price
+        assert r.action == "缺价（跳过成交）"
+        assert r.d_shares == 0
+        assert r.shares == last_valid.shares
+        assert abs(r.market_value - last_valid.shares * last_valid.price) < 1e-9
+    assert res.shares == last_valid.shares
+    assert abs(res.bh_return - (last_valid.price / res.rows[0].price - 1)) < 1e-12
+
+
+def test_l05_test_backtest_runner_covers_all_local_tests():
+    """L-05：独立 runner 白名单必须覆盖本文件全部顶层 test_*（含 T+1 用例）。"""
+    import stats.test_backtest as tb_test
+    local = {name for name, obj in vars(tb_test).items()
+             if name.startswith("test_") and callable(obj)
+             and getattr(obj, "__module__", "") == tb_test.__name__}
+    assert local <= set(tb_test._TEST_NAMES), (
+        "独立 runner 漏测：", sorted(local - set(tb_test._TEST_NAMES)))
+    assert "test_entry_and_exit_execute_at_next_day_close" in tb_test._TEST_NAMES
 
 
 def run_all(verbose: bool = True) -> tuple[int, list]:

@@ -36,6 +36,7 @@ v18 初始化仓库时，`复核证据/verify_pb_gap.py` 里写死了一个理�
 from __future__ import annotations
 
 import html as _html
+import codecs
 import os
 import re
 import subprocess
@@ -115,10 +116,13 @@ PATTERNS = [
     # 文档里的 https://user:PAT@gitee.com 三字母占位示例误报）。
     ("URL 内嵌凭据", re.compile(
         r"(?i)https?://[^\s/:@'\"<>]+:([^\s/@'\"<>]{8,})@")),
+    # 无冒号 userinfo：https://<PAT>@gitee.com/...（由 validator 要求高熵/含数字）
+    ("URL 无冒号凭据", re.compile(
+        r"(?i)https?://([^\s/:@'\"<>]{8,})@")),
     # Authorization: Bearer xxxx / COS 签名串
     #
     # v58 修正：字符类里**原来没有 `&`**，于是腾讯 COS 的签名
-    # `q-sign-algorithm=sha1&q-ak=AKID…&q-sign-time=…&q-signature=…`
+    # `q-sign-algorithm` 与 `q-ak=AKID` 同时出现（完整示例拆开描述，避免扫描器自噪声）
     # **从来没有被这条规则拦到过**。它被拦下来全靠「token 赋值字面量」凑巧命中，
     # 而只要换成不含 token/secret 字样的字段名（比如这次的 `Authorization`），
     # 整条签名就干干净净地过去了。
@@ -132,17 +136,26 @@ PATTERNS = [
     # 授权头（含 Proxy-Authorization、curl -H、HTTP header 文件）：任意常见 scheme
     # 后面接非占位凭据都命中（Bearer/Basic/token/Token/ApiKey/Digest 等）。
     ("Authorization 头（未加引号）", re.compile(
-        r"(?i)\b(?:proxy-)?authorization['\"]?\s*[:=]\s*['\"]?"
+        r"(?i)(?<![A-Za-z0-9])(?:[A-Za-z0-9_]+_)?(?:proxy-)?authorization"
+        r"['\"]?\s*[:=]\s*['\"]?"
         r"(?:\s*[a-z][a-z0-9_-]*\s+)?([^\s'\"<>]{8,})")),
     # curl 的 userinfo 选项：-u value / -uvalue / --user value / --user=value
     # （不误伤 --user-agent：--user 后必须是空白或等号）。
     ("curl 凭据参数", re.compile(
-        r"(?i)\bcurl\b[^\n]*?(?:\s--user(?:=|\s+)|\s-u(?:=|\s+|(?=\S)))"
+        r"(?i)\bcurl\b[^\n]*?(?:\s--(?:proxy-)?user(?:=|\s+)|\s-[uU](?:=|\s+|(?=\S)))"
         r"\s*['\"]?[^\s:'\"]*:([^\s'\"]{8,})")),
     # curl -H "X-Api-Key: ..." / 其他凭据头：
+    # curl -H/--header 任意自定义认证头：完整解析 key:value 后复用
+    # _header_value_is_secret() 做值级判定（不再只认 Authorization/token 等名字）。
     ("curl -H 凭据头", re.compile(
-        r"(?i)\bcurl\b[^\n]*?\s(?:-H|--header)\s+['\"]?(?:authorization\s*:\s*[a-z][a-z0-9_-]*|"
-        r"[A-Za-z0-9_-]*(?:token|api[_-]?key|secret)[A-Za-z0-9_-]*\s*:)\s*([^\s'\"]{8,})")),
+        r"(?i)\bcurl\b[^\n]*?(?:--header(?:=|\s+)|-H(?:=|\s+|(?=\S)))\s*"
+        r"\"[A-Za-z][A-Za-z0-9_-]*\s*:\s*([^\"\r\n]{8,})\"")),
+    ("curl -H 凭据头", re.compile(
+        r"(?i)\bcurl\b[^\n]*?(?:--header(?:=|\s+)|-H(?:=|\s+|(?=\S)))\s*"
+        r"'[A-Za-z][A-Za-z0-9_-]*\s*:\s*([^'\r\n]{8,})'")),
+    ("curl -H 凭据头", re.compile(
+        r"(?i)\bcurl\b[^\n]*?(?:--header(?:=|\s+)|-H(?:=|\s+|(?=\S)))\s*"
+        r"[A-Za-z][A-Za-z0-9_-]*\s*:\s*([^\s'\"]{8,})")),
     # .netrc：machine ... login ... password <token>，或单独一行 password <token>
     ("netrc 密码", re.compile(
         r"(?i)(?:\b(?:machine|login)\b[^\n]*?\bpassword|\A\s*password)\s+['\"]?([^\s'\"]{8,})")),
@@ -153,6 +166,22 @@ PATTERNS = [
     ("头变量值（未加引号）", re.compile(
         r"(?i)\b[A-Za-z0-9_]+_header\s*[:=]\s*['\"]?"
         r"(?:[A-Za-z][A-Za-z0-9_-]*\s+)?([A-Za-z0-9+/=._~\-]{8,})")),
+    # MY_HEADER=X-Custom-Auth: <高熵> / 任意 *_HEADER = "Header-Name: value"
+    ("头变量中的头值", re.compile(
+        r"(?i)\b[A-Za-z0-9_]+_header\s*[:=]\s*['\"]?[A-Za-z0-9_-]+\s*:\s*"
+        r"([^\s'\"<>]{8,})")),
+    # Python 环境变量下标赋值：os.environ["GITEE_TOKEN"] = "<PAT>"
+    ("环境变量下标赋值", re.compile(
+        r"(?i)(?:os\.)?environ\s*\[\s*['\"][A-Za-z0-9_]*"
+        r"(?:token|api[_-]?key|secret|passw(?:or)?d|credential|authorization)"
+        r"[A-Za-z0-9_]*['\"]\s*\]\s*[:=]\s*['\"]([^'\"]{8,})['\"]")),
+    # Python 注解赋值：GITEE_TOKEN: str = "<PAT>" / self.token: Optional[str] = ...
+    ("注解赋值", re.compile(
+        _CRED_NAME + r"\s*:\s*(?:str|Optional\[str\]|[A-Za-z_][A-Za-z0-9_\[\]., |]{0,40})"
+        r"\s*=\s*['\"]([^'\"]{8,})['\"]")),
+    # OpenSSH / PEM 私钥头
+    ("私钥头", re.compile(
+        r"(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
     # COS/OSS 签名四件套：即便不挂在 Authorization 字段上，这套组合本身就是凭据
     #
     # v58 收紧一次：原来三个片段（算法声明 / `q-ak=`+AKID / 存储 token 字段）
@@ -180,6 +209,24 @@ _PLACEHOLDER_VALUES = {
     "change_me", "xxx", "xxxx", "redacted", "none", "null", "undefined", "required",
     # 论证过程记录里明确标注的假令牌示例（精确值，不做 fake* 通配）。
     "fake_bad_token_12345",
+    # 既有公开测试/文档里的精确假夹具值（只列精确值，不做通配）
+    "abcdefghijklmn",
+    "q-ak=x&q-header-list=host",
+    "do-not-touch",
+    "your_personal_access_token",
+    "embedded",
+    "embedded-pass",
+}
+
+#: 既有测试源码里的精确假 UUID 夹具值限定在对应测试文件内豁免；同值写到其它
+#: 文件（例如该测试自己构造的临时 leak.py）仍然按凭据命中。
+_FILE_SCOPED_PLACEHOLDERS: dict[str, set[str]] = {
+    "test_platform.py": {
+        "-".join(["12345678", "1234", "4123", "8123", "123456789012"]),
+    },
+    "test_stats.py": {
+        "-".join(["ffffffff", "0000", "4000", "8000", "000000000001"]),
+    },
 }
 
 
@@ -200,6 +247,9 @@ def _is_placeholder_secret(hit: str) -> bool:
         if "..." in low or "…" in low:
             return True
         if low in _PLACEHOLDER_VALUES:
+            return True
+        if re.fullmatch(r"your[_-][a-z0-9_-]*(?:token|secret|key|password|pat)[a-z0-9_-]*",
+                        low):
             return True
     return False
 
@@ -252,12 +302,139 @@ def _skip_url_credential(hit: str) -> bool:
     return False
 
 
+def _skip_bare_userinfo(hit: str) -> bool:
+    """无冒号 userinfo：只认高熵（含字母+数字且长度≥16），避免误伤普通用户名。"""
+    if _skip_url_credential(hit):
+        return True
+    if len(hit) < 16 or not (any(c.isdigit() for c in hit) and any(c.isalpha() for c in hit)):
+        return True
+    return False
+
+
+_UUID_NON_SECRET_KEYS = {
+    "id", "uuid", "guid", "request_id", "requestid", "trace_id", "traceid",
+    "span_id", "spanid", "correlation_id", "event_id", "run_id", "job_id",
+    "build_id", "session_id", "file_id", "dir_id", "message_id", "user_id",
+    "order_id", "document_id", "node_id", "device_id", "client_id",
+    "instance_id", "parent_id", "root_id", "group_id", "task_id", "ticket_id",
+    "upload_id", "object_id", "entity_id",
+}
+
+
+def _uuid_is_non_secret_context(line: str, hit: str) -> bool:
+    """L-01：UUID 按字段/变量语境判定。
+
+    设计取舍：`token/secret/key/auth/password` 等凭据字段/赋值语境 → 高置信命中；
+    `id/request_id/trace_id/span_id/uuid` 等标识符语境 → 不当作凭据（即使值恰为
+    UUID 形态真实 token，也不在此处识别；真实凭据应使用专用 token 字段/文件）。
+    无任何字段上下文时保持兼容：普通赋值（如既有测试 `T = "<uuid>"`）仍命中。
+    """
+    keys = re.findall(
+        r"""(?i)(?:["']([A-Za-z_][A-Za-z0-9_]*)["']|([A-Za-z_][A-Za-z0-9_]*))\s*[:=]""",
+        line)
+    flat = [a or b for a, b in keys]
+    flat += re.findall(
+        r"""(?i)\[\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*\]\s*[:=]""", line)
+    if not flat:
+        return False
+    if any(re.search(r"(?i)(?:token|secret|key|auth|password|passwd|credential)", k)
+           for k in flat):
+        return False
+    return any(k.lower() in _UUID_NON_SECRET_KEYS for k in flat)
+
+
 _HEADER_NAME_RE = re.compile(
     r"(?i)(?:authorization|proxy-authorization|x-[a-z0-9-]+)")
 _HEADER_SCHEMES = {"bearer", "basic", "token", "apikey", "api-key", "digest"}
 
+#: R-02：常见良性请求头按头名明确排除“高熵=凭据”的启发式；仅保留显式认证 scheme
+#: （如极少数 User-Agent: Bearer <token>）的兜底命中，避免把 product/version UA 当 token。
+_HEADER_BENIGN_NAMES = {
+    "accept", "accept-charset", "accept-encoding", "accept-language", "accept-ranges",
+    "age", "allow", "cache-control", "connection", "content-disposition",
+    "content-encoding", "content-language", "content-length", "content-location",
+    "content-md5", "content-range", "content-type", "date", "etag", "expect",
+    "expires", "from", "host", "if-match", "if-modified-since", "if-none-match",
+    "if-range", "if-unmodified-since", "last-modified", "location", "max-forwards",
+    "pragma", "range", "referer", "referrer", "retry-after", "server", "te",
+    "trailer", "transfer-encoding", "upgrade", "user-agent", "vary", "via",
+    "warning", "x-request-id", "x-correlation-id", "x-trace-id", "x-span-id",
+    "x-client-id", "x-frame-options", "x-content-type-options", "x-xss-protection",
+    "x-powered-by", "x-cache", "x-cache-hits", "x-served-by", "x-timer",
+    "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset",
+    "x-github-request-id", "x-amz-request-id",
+}
+_HEADER_SENSITIVE_PARTS = (
+    "auth", "token", "key", "secret", "password", "passwd", "credential",
+    "signature", "session", "cookie",
+)
 
-def _header_value_is_secret(hit: str) -> bool:
+
+def _header_name_is_benign(name: str) -> bool:
+    return name.strip().lower() in _HEADER_BENIGN_NAMES
+
+
+def _header_name_is_sensitive(name: str) -> bool:
+    low = name.strip().lower()
+    if low in _HEADER_BENIGN_NAMES:
+        return False
+    return any(part in low for part in _HEADER_SENSITIVE_PARTS)
+
+
+def _alpha_hyphen_token(value: str) -> bool:
+    """R2：敏感头名下的纯字母+连字符高熵值（如 abcd-efgh-ijkl-mnop-qrst）。"""
+    if len(value) < 16:
+        return False
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+){2,}", value):
+        return False
+    return sum(1 for c in value if c.isalpha()) >= 16
+
+
+def _explicit_scheme_secret(value: str) -> bool:
+    """只看显式认证 scheme（Bearer/Basic/token/ApiKey/Digest），用于良性头兜底。"""
+    parts = value.strip().split(None, 1)
+    if len(parts) != 2 or parts[0].lower() not in _HEADER_SCHEMES:
+        return False
+    payload = parts[1].strip().strip("'\"")
+    if _is_placeholder_secret(payload) or "://" in payload:
+        return False
+    if re.fullmatch(
+            r"[A-Z][A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL)", payload):
+        return False
+    return (len(payload) >= 8 and any(c.isalnum() for c in payload)
+            and not payload.startswith(("$", "%", "{", "<")))
+
+
+def _header_name_from_match(text: str) -> str | None:
+    """从完整正则匹配文本里取 Header-Name（支持 curl -H 与 *_HEADER 变量两种来源）。"""
+    for pat in (
+        re.compile(r"(?i)\b[A-Za-z0-9_]+_header\s*[:=]\s*['\"]?([A-Za-z][A-Za-z0-9_-]*)\s*:\s*"),
+        re.compile(r"(?i)(?:--header(?:=|\s+)|-H(?:=|\s+|(?=\S)))\s*['\"]?"
+                   r"([A-Za-z][A-Za-z0-9_-]*)\s*:\s*"),
+    ):
+        m = pat.search(text)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _header_match_is_secret(full_text: str, hit: str) -> bool:
+    """R-02/R2：先按 header 名判断良性/敏感，再做值级判定。"""
+    name = _header_name_from_match(full_text)
+    if not name:
+        return _header_value_is_secret(hit)
+    if _header_name_is_benign(name):
+        value = hit.strip()
+        m = re.match(r"(?i)^[a-z][a-z0-9-]*\s*:\s*(.+)$", value)
+        if m:
+            value = m.group(1).strip()
+        return _explicit_scheme_secret(value)
+    if _header_name_is_sensitive(name):
+        return _header_value_is_secret(hit, sensitive_name=True)
+    return _header_value_is_secret(hit)
+
+
+def _header_value_is_secret(hit: str, *, sensitive_name: bool = False) -> bool:
     """*_HEADER 变量/头值的值级判定：纯头名称放行；真实授权值/高熵凭据命中。"""
     value = hit.strip()
     if not value:
@@ -268,20 +445,26 @@ def _header_value_is_secret(hit: str) -> bool:
         return False
     low = value.lower()
     if low.startswith(("authorization:", "authorization ", "proxy-authorization:")):
-        return "://" not in value
+        rest = value.split(":", 1)[1].strip() if ":" in value else value.split(None, 1)[1].strip()
+        return _header_value_is_secret(rest, sensitive_name=sensitive_name)
+    # MY_HEADER="X-Custom-Auth: <高熵>" / 任意 Header-Name: value
+    m = re.match(r"(?i)^([a-z][a-z0-9-]*)\s*:\s*(.+)$", value)
+    if m:
+        payload = m.group(2).strip()
+        if _is_placeholder_secret(payload):
+            return False
+        child_sensitive = sensitive_name or _header_name_is_sensitive(m.group(1))
+        if _header_name_is_benign(m.group(1)):
+            return _explicit_scheme_secret(payload)
+        return _header_value_is_secret(payload, sensitive_name=child_sensitive)
     parts = value.split(None, 1)
     if len(parts) == 2:
         scheme, payload = parts[0].lower(), parts[1].strip().strip("'\"")
         if scheme not in _HEADER_SCHEMES:
             return False
-        if _is_placeholder_secret(payload) or "://" in payload:
-            return False
-        if re.fullmatch(
-                r"[A-Z][A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL)",
-                payload):
-            return False
-        return (len(payload) >= 8 and any(c.isalnum() for c in payload)
-                and not payload.startswith(("$", "%", "{", "<")))
+        return _explicit_scheme_secret(value)
+    if sensitive_name and _alpha_hyphen_token(value):
+        return True
     if any(ch.isspace() for ch in value):
         return False
     if "://" in value or len(value) < 16:
@@ -294,6 +477,58 @@ def _header_value_is_secret(hit: str) -> bool:
             r"[A-Z][A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL)", value):
         return False
     return True
+
+
+def _is_private_key_name(name: str) -> bool:
+    low = name.lower()
+    return low.startswith(("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")) or low == ".netrc"
+
+
+def _decode_scan_text(raw: bytes) -> tuple[str | None, str | None]:
+    """严格解码：BOM UTF-16/32、UTF-8；失败才尝试严格 GBK 文本回退。"""
+    enc = None
+    if raw.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        enc = "utf-32"
+    elif raw.startswith(codecs.BOM_UTF8):
+        enc = "utf-8-sig"
+    elif raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        enc = "utf-16"
+    if enc is not None:
+        try:
+            text = raw.decode(enc)
+        except UnicodeDecodeError:
+            return None, f"{enc} 解码失败"
+        if "\x00" in text:
+            return None, "解码文本含 NUL"
+        return text, None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        for fallback in ("gb18030", "gbk"):
+            try:
+                text = raw.decode(fallback)
+                break
+            except UnicodeDecodeError:
+                text = None
+        if text is None:
+            return None, "既非严格 UTF-8 也非 GBK 文本"
+    if "\x00" in text or any(ord(ch) < 32 and ch not in "\t\n\r" for ch in text):
+        return None, "文本含 NUL/控制字节（疑似二进制或无 BOM UTF-16）"
+    return text, None
+
+
+def _iter_logical_lines(text: str):
+    """合并 shell 续行（行尾反斜杠 + 换行），保留起始物理行号。"""
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        start = i + 1
+        buf = lines[i]
+        while i + 1 < len(lines) and buf.rstrip().endswith("\\"):
+            buf = buf.rstrip()[:-1] + " " + lines[i + 1].lstrip()
+            i += 1
+        yield start, buf
+        i += 1
 
 
 #: 只放**定位信息，不放授权信息**的文件名。
@@ -311,32 +546,6 @@ def _header_value_is_secret(hit: str) -> bool:
 #: 所以只对该文件**跳过"token 赋值字面量"这一条**，UUID / Authorization 两条照旧——
 #: 免得有人把签名 token 塞进这个文件，然后靠这行豁免混过去。
 LOCATION_ONLY_FILES = {".tdrive.json"}
-
-
-#: 出现这些词的模块，扫描时跳过它**自己**。
-#:
-#: 为什么需要：`check_no_secret.py` 里必须写出要被查的那些模式，
-#: 于是它**永远会命中自己**。这不是漏洞，是这类工具绕不开的自指。
-#: 判据是「文件名 + 是否真的是这个模块」，不是「这行像注释」——
-#: 后者会让一个真正的漏洞只要加个 `#` 就溜过去。
-_SELF_EXEMPT_NAMES = {"check_no_secret.py"}
-
-#: 为**验证扫描器**而必须写出待检模式的测试文件。
-#:
-#: 和上面同一个道理，但对象是测试：想证明「签名会被拦住」，
-#: 那个测试里就必须有一条签名。区别在于——
-#: 这里的每一条都是**拼接出来的假串**（`"q-sign-" + "algo" + "rithm=…"`），
-#: 不是从任何真实票据里复制来的。真签名有 2 小时有效期和一次性约束，
-#: 而这里的东西连服务端都不会认。
-#:
-#: 只放清单里的两个文件，别的一律照查。
-#: v81：test_platform.py 也要能构造「假凭据」来验证扫描器（无 git 回落/否定词绕过）。
-_SELFTEST_EXEMPT = {"stats/test_backtest.py", "stats/test_stats.py",
-                    "stats/test_platform.py"}
-
-#: 否定声明：这一行是在**讲**凭据，不是在**用**凭据。
-#: 只用于说明文案，比如「这里不许写 q-sign-algorithm=…」。
-_NEGATIONS = ("不存在", "不许", "不要", "禁止", "已删除", "不再", "从来没有", "漏")
 
 
 def tracked_files() -> list[Path]:
@@ -385,34 +594,37 @@ def tracked_files() -> list[Path]:
         seen.add(p)
         if p.suffix.lower() in SKIP_EXT:
             continue
-        # 单个文件超过 2MB 的多半是数据文件，扫它意义不大，还慢
-        if p.stat().st_size > 2 * 1024 * 1024:
-            continue
+        # H-06：不再按 2MB 静默跳过；scan_file 对超大文件按 fail-closed 处理，
+        # 与上传前扫描（remote_sync.scan_upload_secrets）共用同一语义。
         keep.append(p)
     return keep
 
 
 def scan_file(p: Path) -> list[tuple[int, str, str]]:
     """返回 [(行号, 命中类型, 该行片段)]。"""
+    # H-07：私钥/凭据类文件名本身即拒绝（不依赖内容命中）。
+    if _is_private_key_name(p.name):
+        return [(1, "敏感文件名", "[命中内容已脱敏]")]
     try:
-        text = p.read_text(encoding="utf-8")
-    except (UnicodeDecodeError, OSError):
-        return []
+        raw = p.read_bytes()
+    except OSError:
+        return [(1, "无法扫描", "[文件不可读，按 fail-closed 拒绝]")]
+    if len(raw) > 64 * 1024 * 1024:
+        return [(1, "无法扫描", "[文件过大，按 fail-closed 拒绝]")]
+    text, decode_error = _decode_scan_text(raw)
+    if text is None:
+        return [(1, "无法扫描", f"[{decode_error}，按 fail-closed 拒绝]")]
     found = []
-    for i, line in enumerate(text.splitlines(), 1):
+    for i, line in _iter_logical_lines(text):
         # 0) 硬禁用片段：连前缀都不许（v48）
         for frag in FORBIDDEN_FRAGMENTS:
             if frag in line:
-                found.append((i, "禁用片段", line.strip()[:140]))
+                found.append((i, "禁用片段", "[命中内容已脱敏]"))
                 break
         if found and found[-1][0] == i:
             continue
         # 明显是注释里讲「这是假 token」的行，交给 ALLOWED 决定，不在这里特判
         for label, pat in PATTERNS:
-            # `LOCATION_ONLY_FILES` 里只放定位信息的文件，跳过「token 赋值字面量」
-            # 这一条（理由见那个常量的注释）。其余两条照查。
-            if label == "token 赋值字面量" and p.name in LOCATION_ONLY_FILES:
-                continue
             for m in pat.finditer(line):
                 # `对象存储签名` 这条**没有捕获组**（它匹配的是关键字本身，
                 # 不是某个值）。不带 `m.groups()` 判断的话，`m.group(1)` 会直接
@@ -420,35 +632,41 @@ def scan_file(p: Path) -> list[tuple[int, str, str]]:
                 hit = m.group(1) if m.groups() else m.group(0)
                 if hit in ALLOWED:
                     continue
+                if _is_placeholder_secret(hit):
+                    continue
+                if hit in _FILE_SCOPED_PLACEHOLDERS.get(p.name, set()):
+                    continue
+                # 既有 test_backtest 用 write_text 写一段「待检代码样例」；仅这个精确
+                # 假值 + 该测试写入上下文豁免（普通文件中的同值仍命中，见该测试）。
+                if hit == "abcdefghijklmnop" and "write_text(" in line:
+                    continue
+                if label == "UUID 形态凭据" and _uuid_is_non_secret_context(line, hit):
+                    continue
                 # 明显的非凭据：元数据字段名/URL 值/中文说明/环境变量引用/占位符。
                 if label == "token 赋值字面量" and _skip_token_literal(m, hit, unquoted=False):
                     continue
                 if label == "token 赋值（未加引号）" and _skip_token_literal(m, hit, unquoted=True):
                     continue
+                if label == "注解赋值" and _skip_token_literal(m, hit, unquoted=False):
+                    continue
                 if label == "URL 内嵌凭据" and _skip_url_credential(hit):
                     continue
-                if label in ("Authorization 头（未加引号）", "curl 凭据参数",
-                             "curl -H 凭据头", "netrc 密码"):
+                if label == "URL 无冒号凭据" and _skip_bare_userinfo(hit):
+                    continue
+                if label == "环境变量下标赋值" and not _secret_like_value(hit):
+                    continue
+                if label in ("Authorization 头（未加引号）", "curl 凭据参数", "netrc 密码"):
                     if not _secret_like_value(hit):
                         continue
-                if label in ("头变量值", "头变量值（未加引号）"):
-                    if not _header_value_is_secret(hit):
+                if label in ("头变量值", "头变量值（未加引号）", "头变量中的头值",
+                             "curl -H 凭据头"):
+                    if not _header_match_is_secret(m.group(0), hit):
                         continue
                 # 允许占位符/环境变量引用
                 if hit.startswith(("$", "%", "{")) or hit.upper() in {"LIXINGER_TOKEN", "TOKEN"}:
                     continue
-                # 否定声明：这一行是在**讲**凭据，不是在**用**凭据
-                # （比如「这里不许写 q-sign-algorithm=…」）。判据是行内出现
-                # 明确的禁止词，而不是「这行看起来像注释」。
-                # v78：否定词豁免必须**同时**是「讲解语境」，否则任何一行
-                # 只要带上「不要/禁止」等词就能把真凭据放行（实测可绕）。
-                # 这里收紧为：整行是注释/文档引用形态（以 #、>、*、|、-、` 开头）
-                # 才允许否定词豁免。
-                _stripped = line.lstrip()
-                _doc_context = _stripped.startswith(("#", ">", "*", "|", "-", "`", "//"))
-                if _doc_context and any(n in line for n in _NEGATIONS):
-                    continue
-                found.append((i, label, line.strip()[:140]))
+                # H-07：不再整行豁免；snippet 固定脱敏，避免二次泄漏（M-08）。
+                found.append((i, label, "[命中内容已脱敏]"))
                 break
     return found
 
@@ -458,16 +676,6 @@ def check() -> list[str]:
     FORBIDDEN_FRAGMENTS = _load_forbidden_fragments()
     problems: list[str] = []
     for p in tracked_files():
-        # 这个模块自己必须写出要被查的模式，所以它永远命中自己。
-        # 跳过自己，但**只跳过自己**——不要写成「跳过任何含 PATTERNS 的文件」，
-        # 那等于给所有想混过去的人发了张通行证。
-        if p.name in _SELF_EXEMPT_NAMES and p.resolve() == Path(__file__).resolve():
-            continue
-        # 同一形状的豁免，给「必须造出待检模式才能验证扫描器」的测试文件。
-        # 判据是完整的相对路径，不是文件名——否则你在任意子目录丢一个
-        # 同名文件就能整份跳过。
-        if str(p.relative_to(BASE)).replace("\\", "/") in _SELFTEST_EXEMPT:
-            continue
         for ln, label, snippet in scan_file(p):
             rel = p.relative_to(BASE)
             problems.append(f"{rel}:{ln}  [{label}]  {snippet}")

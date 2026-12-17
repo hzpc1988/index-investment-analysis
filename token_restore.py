@@ -132,19 +132,24 @@ class _SameOriginHTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
         return scheme, host, port
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        def reject(reason: str):
+            try:
+                if fp is not None:
+                    fp.close()
+            except Exception:                              # noqa: BLE001
+                pass
+            raise urllib.error.HTTPError(req.full_url, code, reason, headers, fp)
+
         try:
             target = urllib.parse.urljoin(req.full_url, newurl)
             old = urllib.parse.urlsplit(req.full_url)
             new = urllib.parse.urlsplit(target)
         except ValueError:
-            raise urllib.error.HTTPError(
-                req.full_url, code, "拒绝无法解析的重定向地址", headers, fp)
+            reject("拒绝无法解析的重定向地址")
         if old.scheme.lower() != "https" or new.scheme.lower() != "https":
-            raise urllib.error.HTTPError(
-                req.full_url, code, "拒绝重定向到非 https 地址", headers, fp)
+            reject("拒绝重定向到非 https 地址")
         if self._origin(old) != self._origin(new) or new.username or new.password:
-            raise urllib.error.HTTPError(
-                req.full_url, code, "拒绝跨源重定向（仅允许同源 https）", headers, fp)
+            reject("拒绝跨源重定向（仅允许同源 https）")
         return super().redirect_request(req, fp, code, msg, headers, target)
 
 
@@ -182,27 +187,80 @@ def _safe_url(url: str) -> str:
         return "<无法显示的地址>"
 
 
+def _scrub_forms(secret: str) -> list[str]:
+    """原值 + repr/JSON/bytes 转义形式（异常 repr 常把换行写成字面 \\\\n）。"""
+    if not secret:
+        return []
+    forms = {secret}
+    try:
+        r = repr(secret)
+        forms.add(r)
+        if len(r) >= 2:
+            forms.add(r[1:-1])
+    except Exception:                                       # noqa: BLE001
+        pass
+    try:
+        j = json.dumps(secret)
+        forms.add(j)
+        if len(j) >= 2:
+            forms.add(j[1:-1])
+    except Exception:                                       # noqa: BLE001
+        pass
+    try:
+        b = repr(secret.encode("utf-8", "surrogatepass"))
+        forms.add(b)
+        if b.startswith(("b'", 'b"')) and len(b) >= 3:
+            forms.add(b[2:-1])
+    except Exception:                                       # noqa: BLE001
+        pass
+    return sorted((f for f in forms if f), key=len, reverse=True)
+
+
 def _scrub(text: str, url: str = "", header: str = "") -> str:
-    """把异常文本里可能回显的 URL/query/敏感头值替换成脱敏占位。"""
+    """把异常文本里可能回显的 URL/query/敏感头值（含 repr 转义形式）替换成脱敏占位。"""
     out = str(text)
     if url:
-        out = out.replace(url, _safe_url(url))
+        safe = _safe_url(url)
+        for form in _scrub_forms(str(url)):
+            out = out.replace(form, safe)
         try:
             parts = urllib.parse.urlsplit(url)
+            # urlsplit 会剥掉 URL 中的 \n/\r/\t；为覆盖 repr 里保留换行的 path，
+            # 再从原始字符串手工切出未剥离控制字符的 path/query/fragment/password。
+            raw = str(url)
+            before_frag, _, raw_frag = raw.partition("#")
+            raw_base, _, raw_query = before_frag.partition("?")
+            scheme_at = raw_base.find("://")
+            raw_path = ""
+            raw_password = ""
+            if scheme_at >= 0:
+                slash_at = raw_base.find("/", scheme_at + 3)
+                if slash_at >= 0:
+                    raw_path = raw_base[slash_at:]
+                authority = raw_base[scheme_at + 3:slash_at if slash_at >= 0 else len(raw_base)]
+                if "@" in authority:
+                    userinfo = authority.rsplit("@", 1)[0]
+                    if ":" in userinfo:
+                        raw_password = userinfo.split(":", 1)[1]
             for secret in (parts.query, parts.fragment, parts.password,
-                           parts.path if len(parts.path) > 1 else ""):
+                           parts.path if len(parts.path) > 1 else "",
+                           raw_query, raw_frag, raw_path if len(raw_path) > 1 else "",
+                           raw_password):
                 if secret:
-                    out = out.replace(secret, "<已脱敏>")
+                    for form in _scrub_forms(secret):
+                        out = out.replace(form, "<已脱敏>")
         except ValueError:
             pass
     if header:
         _, _, value = header.partition(":")
         value = value.strip()
         if value:
-            out = out.replace(value, "<已脱敏>")
+            for form in _scrub_forms(value):
+                out = out.replace(form, "<已脱敏>")
             bits = value.split(None, 1)
             if len(bits) == 2 and len(bits[1]) >= 4:
-                out = out.replace(bits[1], "<已脱敏>")
+                for form in _scrub_forms(bits[1]):
+                    out = out.replace(form, "<已脱敏>")
     return out
 
 
@@ -314,8 +372,10 @@ def main(argv: list[str] | None = None) -> int:
         try:
             text = _fetch(args.url, args.header)
         except Exception as e:  # noqa: BLE001
-            detail = _scrub(f"{type(e).__name__}: {e}", args.url or "", args.header or "")
-            print(f"✗ 取不到 {_safe_url(args.url)}：{detail}", file=sys.stderr)
+            # 默认只输出类别/HTTP code，不把底层异常文本（可能含签名 URL/header）写入日志。
+            code = getattr(e, "code", None)
+            summary = type(e).__name__ + (f" HTTP {code}" if code else "")
+            print(f"✗ 取不到 {_safe_url(args.url)}：{summary}", file=sys.stderr)
             return 2
 
     tok = parse_token(text)

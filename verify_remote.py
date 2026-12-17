@@ -22,6 +22,8 @@
     python3 verify_remote.py            # 核对四份文档
     python3 verify_remote.py --json     # 输出 JSON（供 release.py 消费）
 """
+from __future__ import annotations
+
 import argparse
 import json
 import pathlib

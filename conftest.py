@@ -14,6 +14,7 @@ import tempfile
 # 不会写回用户 shell，也不影响显式传 PYTHONIOENCODING/PYTHONUTF8 的编码回归用例。
 _UTF8_ENV_KEYS = ("PYTHONUTF8", "PYTHONIOENCODING")
 _ORIGINAL_UTF8_ENV = {k: os.environ.get(k) for k in _UTF8_ENV_KEYS}
+_PROBE_LOG_ORIGINAL = None
 os.environ["PYTHONUTF8"] = "1"
 os.environ["PYTHONIOENCODING"] = "utf-8"
 
@@ -49,3 +50,27 @@ def _clean_pytest_tmp():
             os.environ.pop(key, None)
         else:
             os.environ[key] = value
+
+
+@_pytest.fixture(scope="session", autouse=True)
+def _isolate_real_probe_log():
+    """M-19：整轮 pytest 把探活日志重定向到 `.pytest_tmp`，绝不写真实 HOME。
+
+    `token_pool.mark_dead()` / `record_success()` 会经 `subscription_probe.record`
+    追加 `~/.lixinger_probe.jsonl`。只在 test_stats 里逐个用例隔离不够——
+    test_platform 的 record_success smoke、直接 runner 以及任意新用例都可能触发。
+    这里在会话级统一改模块路径，会话结束恢复原值（不写回用户环境/文件）。
+    """
+    global _PROBE_LOG_ORIGINAL
+    try:
+        import subscription_probe as _sp
+    except Exception:  # noqa: BLE001
+        _sp = None
+    if _sp is not None:
+        _PROBE_LOG_ORIGINAL = _sp.PROBE_LOG
+        probe = _BASE / "isolated_probe" / ".lixinger_probe.jsonl"
+        probe.parent.mkdir(parents=True, exist_ok=True)
+        _sp.PROBE_LOG = probe
+    yield
+    if _sp is not None and _PROBE_LOG_ORIGINAL is not None:
+        _sp.PROBE_LOG = _PROBE_LOG_ORIGINAL

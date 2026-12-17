@@ -612,10 +612,14 @@ def test_register_check_compares_origin_not_path():
 import stats.test_review_stats as _review_stats  # noqa: E402
 
 _REVIEW_TEST_NAMES = (
+    "test_backtest_missing_cp_leading_keeps_full_sample_percentiles",
+    "test_backtest_missing_cp_middle_skips_execution_and_carries_signal",
+    "test_backtest_missing_cp_tail_carries_valuation_without_trade",
     "test_bootstrap_equal_length_blocks_and_full_coverage",
     "test_bootstrap_mean_expectation_matches_full_sample",
     "test_bootstrap_n_blocks_floor_and_disclosure_gate",
     "test_bootstrap_public_interface_is_deterministic",
+    "test_custom_bounds_are_rendered_in_backtest_rules",
     "test_dyr_buy_shares_increase_as_dyr_rises",
     "test_dyr_expensive_sells_clear_position_and_close_trade",
     "test_dyr_missing_positions_keep_trading_day_warmup",
@@ -632,9 +636,17 @@ _REVIEW_TEST_NAMES = (
     "test_fin_summarize_empty_points_and_missing_field_notes",
     "test_fin_warmup_by_quarter_index_with_early_holes",
     "test_l01_review_tests_not_recollected_by_test_backtest",
+    "test_l05_test_backtest_runner_covers_all_local_tests",
     "test_negative_pe_share_direction_and_positive_pe_unchanged",
+    "test_negative_valuation_ratio_html_csv_and_status_end_to_end",
+    "test_p50_status_matches_comparability_and_zero_reasons",
     "test_pe_pb_ps_percentile_direction_unchanged",
+    "test_positive_valuation_backtest_report_text_unchanged",
+    "test_qoq_bins_exact_8_boundary_and_boundary_values",
     "test_qoq_bins_na_note_excludes_skeleton_placeholders",
+    "test_qoq_bins_na_reasons_distinguish_current_and_previous",
+    "test_svg_warmup_line_uses_full_sample_date_with_missing_cp",
+    "test_t_plus_1_execution_status_uses_signal_day_valuation",
 )
 
 
@@ -662,6 +674,7 @@ _TEST_NAMES = (
     "test_task_state_invalid_is_explained_not_misread",
     "test_duplicate_remote_name_is_a_failure_not_a_detail",
     "test_register_check_compares_origin_not_path",
+    "test_entry_and_exit_execute_at_next_day_close",
 )
 
 
@@ -701,10 +714,6 @@ def run_all(verbose: bool = True) -> tuple[int, list]:
     return passed, failed
 
 
-if __name__ == "__main__":
-    p, f = run_all()
-    sys.exit(0 if not f else 1)
-
 def test_entry_and_exit_execute_at_next_day_close():
     """信号 T 日收盘，成交必须发生在下一交易日；不能同日成交。"""
     res = bt.run(_mk(_wave(600, 10.0, 30.0)), metric="PE")
@@ -716,3 +725,8 @@ def test_entry_and_exit_execute_at_next_day_close():
         assert rows[i - 1].action in ("买入", "卖出", "买入信号", "卖出信号"), (
             f"第 {i} 行成交前一行不是信号/执行：{rows[i - 1].action}")
         assert rows[i].d_shares != 0 and rows[i].amount > 0
+
+
+if __name__ == "__main__":
+    p, f = run_all()
+    sys.exit(0 if not f else 1)

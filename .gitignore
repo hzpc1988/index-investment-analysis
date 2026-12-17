@@ -21,6 +21,13 @@ gitee_credential.txt
 _secrets/
 # H-01：所有 .env 系列环境文件（含 .env-production/.envrc 等）绝不进库
 .env*
+# M-09：SSH 私钥 / netrc 类凭据文件绝不进库
+.netrc
+id_rsa*
+id_dsa*
+id_ecdsa*
+id_ed25519*
+*.ppk
 # 同步状态/临时物
 .iia_sync.json
 *.tmp

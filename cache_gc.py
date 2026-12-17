@@ -56,6 +56,7 @@ import json
 import os
 import shutil
 import stat
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -817,6 +818,7 @@ class ApplyReport:
     target_mb: float
     fatal: str | None = None
     audit_error: str | None = None
+    failed: int = 0
 
     @property
     def reclaimed(self) -> int:
@@ -824,7 +826,7 @@ class ApplyReport:
 
     @property
     def ok(self) -> bool:
-        if self.fatal is not None or self.audit_error is not None:
+        if self.fatal is not None or self.audit_error is not None or self.failed > 0:
             return False
         return self.target_mb <= 0 or self.after.total <= int(self.target_mb * 1024 * 1024)
 
@@ -842,7 +844,7 @@ def _unique_path(dest: Path) -> Path:
 
 
 def _execute(items: Sequence[Reclaim], root: Path, archive_dir: Path | None,
-             warnings: list[str]) -> list[AppliedItem]:
+             warnings: list[str], failed: list[str] | None = None) -> list[AppliedItem]:
     done: list[AppliedItem] = []
     for item in items:
         # 计划期与执行期之间可能被替换成链接；每一层删除前都重新验证父路径、
@@ -873,6 +875,8 @@ def _execute(items: Sequence[Reclaim], root: Path, archive_dir: Path | None,
             continue
         except OSError as e:                       # noqa: BLE001 - 单个失败不拖垮整次清扫
             warnings.append(f"回收失败 {item.path}：{type(e).__name__} {e}")
+            if failed is not None:
+                failed.append(str(item.path))
     return done
 
 
@@ -911,6 +915,27 @@ def _prune_empty_dirs(root: Path) -> None:
             pass
 
 
+def _fixed_file_unsafe_reason(path: Path) -> str | None:
+    """M-11：固定路径文件必须是单链接普通文件，不能是 symlink/junction/hardlink。"""
+    if not os.path.lexists(path):
+        return None
+    if _is_link(path):
+        return "是链接/重解析点"
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return "无法读取元数据"
+    if not stat.S_ISREG(st.st_mode):
+        return "不是普通文件"
+    if getattr(st, "st_nlink", 1) != 1:
+        return "存在多个硬链接（nlink != 1）"
+    attrs = getattr(st, "st_file_attributes", 0)
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    if attrs & reparse:
+        return "是重解析点"
+    return None
+
+
 def _write_manifest(root: Path, payload: dict) -> Path:
     # M-07：.gc 本身或祖先若是 junction/symlink，禁止 mkdir/写入/glob/删除。
     reason = _gc_dir_unsafe_reason(root)
@@ -923,9 +948,59 @@ def _write_manifest(root: Path, payload: dict) -> Path:
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     out = gc_dir / f"manifest-{stamp}.json"
     text = json.dumps(payload, ensure_ascii=False, indent=1)
-    end = out.with_name(out.name + ".tmp")
-    end.write_text(text, encoding="utf-8")
-    end.replace(out)
+    # M-11：旧实现使用可预测的 manifest-<stamp>.json.tmp，攻击者可预放硬链接让
+    # write_text 截断外部 victim。改用 mkstemp 随机独占临时文件并验证 inode。
+    legacy_tmp = out.with_name(out.name + ".tmp")
+    legacy_reason = _fixed_file_unsafe_reason(legacy_tmp)
+    if legacy_reason is not None:
+        raise OSError(f"拒绝不安全的可预测临时路径 manifest-{stamp}.json.tmp：{legacy_reason}")
+    # 若目标名已被占用：安全的普通旧 manifest 换唯一名字，不安全文件直接拒绝。
+    if os.path.lexists(out):
+        target_reason = _fixed_file_unsafe_reason(out)
+        if target_reason is not None:
+            raise OSError(f"拒绝不安全的审计目标 {out.name}：{target_reason}")
+        for i in range(1, 10000):
+            cand = gc_dir / f"manifest-{stamp}-{i}.json"
+            if not os.path.lexists(cand):
+                out = cand
+                break
+            reason_cand = _fixed_file_unsafe_reason(cand)
+            if reason_cand is not None:
+                raise OSError(f"拒绝不安全的审计目标 {cand.name}：{reason_cand}")
+        else:
+            raise OSError("无法分配唯一 manifest 文件名")
+    fd = -1
+    tmp_path: Path | None = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(prefix="manifest-", suffix=".json.tmp",
+                                        dir=str(gc_dir))
+        tmp_path = Path(tmp_name)
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or getattr(fst, "st_nlink", 1) != 1:
+            raise OSError("新建审计临时文件不是单链接普通文件")
+        attrs = getattr(fst, "st_file_attributes", 0)
+        reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        if attrs & reparse:
+            raise OSError("新建审计临时文件是重解析点")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fd = -1
+            fh.write(text)
+        check_reason = _fixed_file_unsafe_reason(tmp_path)
+        if check_reason is not None:
+            raise OSError(f"审计临时文件写入后身份异常：{check_reason}")
+        os.replace(tmp_path, out)
+        tmp_path = None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
     manifests = sorted(gc_dir.glob("manifest-*.json"),
                        key=lambda p: p.stat().st_mtime, reverse=True)
     for old in manifests[KEEP_MANIFESTS:]:
@@ -960,9 +1035,10 @@ def apply_plan(plan: Plan, *, archive_dir: Path | None = None) -> ApplyReport:
                            items=[], warnings=warnings, manifest=None,
                            target_mb=plan.target_mb, fatal=msg)
 
+    failed_ops: list[str] = []
     # 1) tmp + 镜像 + 镜像元数据
     items = _execute(plan.tmp + plan.mirrors.candidates + plan.mirrors.meta,
-                     root, archive_dir, warnings)
+                     root, archive_dir, warnings, failed_ops)
 
     # 2) 重新扫描后再按「实际剩余大小」清派生缓存（计划期与执行期之间存在别的进程写入，
     #    所以派生阶段必须基于刚扫到的真实大小，而不是预测值）
@@ -976,7 +1052,7 @@ def apply_plan(plan: Plan, *, archive_dir: Path | None = None) -> ApplyReport:
     for w in late_warnings:
         if w not in warnings:
             warnings.append(w)
-    items += _execute(derived_selected, root, archive_dir, warnings)
+    items += _execute(derived_selected, root, archive_dir, warnings, failed_ops)
 
     _prune_empty_dirs(root)
     after = scan(root)
@@ -1013,7 +1089,7 @@ def apply_plan(plan: Plan, *, archive_dir: Path | None = None) -> ApplyReport:
         audit_error = f"审计清单写入失败：{type(e).__name__} {e}"
     return ApplyReport(before=plan.snapshot, after=after, items=items,
                        warnings=warnings, manifest=manifest, target_mb=plan.target_mb,
-                       audit_error=audit_error)
+                       audit_error=audit_error, failed=len(failed_ops))
 
 
 def render_result(rep: ApplyReport, archive_dir: Path | None = None) -> list[str]:
@@ -1022,8 +1098,16 @@ def render_result(rep: ApplyReport, archive_dir: Path | None = None) -> list[str
         for w in rep.warnings:
             lines.append(f"  [!] {w}")
         return list(dict.fromkeys(lines))
-    lines = [f"清扫完成：{_mb(rep.before.total)} -> {_mb(rep.after.total)}"
-             f"（回收 {_mb(rep.reclaimed)}）"]
+    if rep.failed > 0 or rep.audit_error is not None:
+        detail = f"{rep.failed} 项删除/归档失败"
+        if rep.audit_error is not None:
+            detail += ("；" if rep.failed else "") + "审计清单写入失败"
+        lines = [f"清扫未完成：{detail}（"
+                 f"{_mb(rep.before.total)} -> {_mb(rep.after.total)}，"
+                 f"回收 {_mb(rep.reclaimed)}）"]
+    else:
+        lines = [f"清扫完成：{_mb(rep.before.total)} -> {_mb(rep.after.total)}"
+                 f"（回收 {_mb(rep.reclaimed)}）"]
     deleted = sum(1 for i in rep.items if i.action == "deleted")
     archived = len(rep.items) - deleted
     lines.append(f"  删除 {deleted} 个文件"

@@ -153,9 +153,17 @@ def _write_cache(area: str, rows: list[dict], *, complete: bool = True) -> None:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     p = _cache_path(area)
     tmp = p.with_suffix(".tmp")
+    cnt = _valid_unique_count(rows)
+    # H-03：高水位不可下降；合法缩减只记录当次接受，不改写完整基线。
+    try:
+        _prev_hi = int(_known_full_baseline().get(area, 0) or 0)
+    except Exception:  # noqa: BLE001
+        _prev_hi = 0
+    _hi = max(_prev_hi, cnt, FULL_UNIVERSE_BASELINE.get(area, 0))
     tmp.write_text(json.dumps({"fetched_at": dt.date.today().isoformat(), "data": rows,
                                "complete": bool(complete),
-                               "unique_count": _valid_unique_count(rows)},
+                               "unique_count": cnt,
+                               "high_watermark": _hi},
                               ensure_ascii=False), encoding="utf-8")
     tmp.replace(p)
 
@@ -172,24 +180,32 @@ def _valid_unique_count(rows) -> int:
 
 
 def _known_full_baseline() -> dict[str, int]:
-    """已知完整基线：上次经确认完整的缓存数（允许合法增长/受控缩减）或内置基线。
+    """不可变高水位完整基线：内置实测基线、历史最大完整数/持久 high_watermark 取大。
 
-    旧缓存没有 complete 标记时只按内置/较大值处理，不把截断缓存当新基线；
-    新代码写出的 accepted 缓存带 complete=True，合法增长/记录缩减后可更新基线。
+    H-03：合法小幅缩减只接受当次 live 结果，绝不降低此高水位；下一次缓存低于
+    高水位仍需 live 确认，validate 始终以高水位为参考，防累计缩水。
     """
     base = dict(FULL_UNIVERSE_BASELINE)
     for a in REQUIRED_AREAS:
         payload = _cache_payload(a)
         rows = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(payload, dict):
+            continue
+        vals = [base.get(a, 0)]
         if isinstance(rows, list) and rows:
-            n = _valid_unique_count(rows)
-            if not n:
-                continue
-            if isinstance(payload, dict) and payload.get("complete") is True:
-                base[a] = n
-            else:
-                # 旧版缓存无完整标记：不降低内置基线，但保留增长后的较大数。
-                base[a] = max(base.get(a, 0), n)
+            vals.append(_valid_unique_count(rows))
+        try:
+            if payload.get("high_watermark") is not None:
+                vals.append(int(payload.get("high_watermark") or 0))
+        except (TypeError, ValueError):
+            pass
+        # 旧版无 high_watermark：complete/unique_count 或旧缓存行数只可抬高、不可降低。
+        try:
+            if payload.get("unique_count") is not None:
+                vals.append(int(payload.get("unique_count") or 0))
+        except (TypeError, ValueError):
+            pass
+        base[a] = max(vals)
     return base
 
 
@@ -245,8 +261,8 @@ def fetch_universe_detailed(*, force: bool = False
                         fetched = True
                         area_status[area] = "live"
                     elif _cnt > 0 and _cnt >= _need - _shrink_allowance(_need):
-                        # R5：合法小幅缩减（live 源且差异很小）受控接受并记录，
-                        # 新基线随缓存更新；不是 90% 静默放行。
+                        # R5/H-03：合法小幅缩减（live 源且差异很小）受控接受并记录；
+                        # 高水位仍保持不变，下一次仍需 live 确认，防累计缩水。
                         _write_cache(area, rows, complete=True)
                         fetched = True
                         area_status[area] = "live"

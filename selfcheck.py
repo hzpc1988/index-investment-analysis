@@ -160,12 +160,19 @@ def count_pytest_cases() -> int | None:
 
 
 def check_stats():
+    files = discover_test_files()
+    if not files:
+        err(f"代码回归失败：{TEST_TARGET}/ 下未发现任何测试文件（收集 0 条）")
+        return
     try:
         import pytest  # noqa: F401
-    except ImportError:
-        warn("未安装 pytest：跳过代码回归（pip install pytest 后再跑 selfcheck）")
+    except ImportError as e:
+        # M-16：缺 pytest 是门禁失败，不是可跳过的提示。pre-commit / release
+        # 主门禁都依赖 selfcheck 的返回码；这里 warn+return 会让测试门禁 fail-open。
+        err("未安装/无法导入 pytest：代码回归无法运行，自检按失败处理（fail-closed）。"
+            " 安装：python -m pip install \"pytest>=8\"（或 -r requirements.txt）"
+            f" [{type(e).__name__}: {e}]")
         return
-    files = discover_test_files()
     try:
         r = subprocess.run(
             [sys.executable, "-m", "pytest", TEST_TARGET, "-q",
@@ -180,9 +187,15 @@ def check_stats():
         return
     out = (r.stdout or "") + (r.stderr or "")
     if r.returncode == 0:
+        if re.search(r"no tests ran|collected 0 items|0 tests collected", out, re.I):
+            err(f"代码回归失败：{TEST_TARGET}/ 收集到 0 条测试（不可视为通过）")
+            return
         ok(f"代码回归通过：{TEST_TARGET}/ 全部测试（自动发现 {len(files)} 个测试文件）")
         return
-    err(f"代码回归失败（{TEST_TARGET}/ 自动发现 {len(files)} 个测试文件）：")
+    if r.returncode == 5:
+        err(f"代码回归失败：{TEST_TARGET}/ 收集到 0 条测试（pytest 退出码 5）：")
+    else:
+        err(f"代码回归失败（{TEST_TARGET}/ 自动发现 {len(files)} 个测试文件）：")
     for line in out.strip().splitlines()[-12:]:
         err("  " + line)
 
