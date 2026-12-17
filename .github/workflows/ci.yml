@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    env:
+      # M-20/M-17：裸 Windows/英文 runner 默认 cp1252/GBK，测试子进程与闸门输出用 UTF-8。
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: install dev deps
+        # H-08：按仓库声明装依赖——Windows 没有系统 IANA 时区库，
+        # stats/test_review_screen.py 直接构造 ZoneInfo("Asia/Shanghai")，
+        # 必须显式安装 requirements.txt 声明的 tzdata wheel（不能只靠本地预装）。
+        run: python -m pip install "pytest>=8" "ruff>=0.6" "markdown>=3.4" "tzdata>=2024.1"
+      - name: full local ci gate (compile/version/docs/lock/secrets/full tests)
+        # M-15/M-18：与本地 `python ci_check.py` 完全同源：语法、版本/文档指纹、
+        # 生成文档、version_lock、凭据扫描、stats/ 自动发现全量回归，一个都不少。
+        run: python ci_check.py
+      - name: secret scan
+        run: python check_no_secret.py

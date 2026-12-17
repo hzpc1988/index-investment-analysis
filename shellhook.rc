@@ -1,0 +1,66 @@
+# ─────────────────────────────────────────────────────────────
+# 让 shell「敲什么指数词都直接跑」，不用 zhisu、不用 ./
+#
+# 原理：zsh 找不到命令时调用 command_not_found_handler，
+#       bash 调 command_not_found_handle。原来那里只打印
+#       `command not found`，现在先问一句「这像不像指数」，
+#       像就去分析；不像再按原生语义报 127。
+#
+# ⚠️ 两条红线（破了就是灾难）：
+#   ① 真命令（ls/git/cd…）**根本不会进这里** —— 这是选这个钩子的唯一原因；
+#   ② 进来后**绝不猜**：词里没有指数名就不接管，`gti status` 照常报错。
+#
+# 装法：`[ -f <repo>/shellhook.rc ] && source <repo>/shellhook.rc`
+#       （install_shell.py 会自动挂到 ~/.zshrc / ~/.bashrc，幂等）
+#
+# 为什么 zsh/bash 共用一份：只用了两个 shell 都认的语法，
+# 各自的分支用 $ZSH_VERSION 判断。之前拆成两份，bash 读到 zsh 那段会吐
+# `zsh_eval_context: bad array subscript`。
+# ─────────────────────────────────────────────────────────────
+if [ -n "${ZSH_VERSION:-}" ]; then
+  # zsh：本文件被 source 时 ${(%):-%x} 就是自身路径
+  _zhisu_self="${(%):-%x}"
+else
+  _zhisu_self="${BASH_SOURCE[0]}"
+fi
+if [ -z "${ZHISU_HOME:-}" ]; then
+  ZHISU_HOME="$(cd "$(dirname "$_zhisu_self")" 2>/dev/null && pwd)"
+fi
+: "${ZHISU_HOME:=/workspace/指数投资分析技能}"
+export ZHISU_HOME
+unset _zhisu_self
+
+# 钩子主体。$1 是被当成命令的那个词，后面是用户跟着打的参数。
+# 返回 127 = 「这不是指数词，交回原生报错」。
+_zhisu_dispatch() {
+  # 带路径分隔符的（./x、/usr/bin/x）说明用户明确指某个文件，不接管
+  case "$1" in
+    */*) return 127 ;;
+  esac
+  [ -f "$ZHISU_HOME/_shellhook.py" ] || return 127
+  # v89：不依赖可执行位（git/网盘搬运可能丢 mode）；优先 python3。
+  if command -v python3 >/dev/null 2>&1; then
+    python3 "$ZHISU_HOME/_shellhook.py" "$@"
+  else
+    "$ZHISU_HOME/_shellhook.py" "$@"
+  fi
+  return $?
+}
+
+if [ -n "${ZSH_VERSION:-}" ]; then
+  command_not_found_handler() {
+    _zhisu_dispatch "$@"
+    local rc=$?
+    [ "$rc" -ne 127 ] && return $rc
+    print -u2 "zsh: command not found: $1"
+    return 127
+  }
+else
+  command_not_found_handle() {
+    _zhisu_dispatch "$@"
+    local rc=$?
+    [ "$rc" -ne 127 ] && return $rc
+    echo "bash: $1: command not found" >&2
+    return 127
+  }
+fi

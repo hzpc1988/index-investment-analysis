@@ -1,0 +1,702 @@
+# -*- coding: utf-8 -*-
+"""统一入口：功能一（估值分布）+ 功能二（选指）。
+
+所有触发词都走同一入口：先跑全市场筛选，再跑全指数估值分布，
+最后生成一个合并页面 reports_atlas/<日期>/估值分布与选指报告_<日期>.html（两个页签）。
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import build_id
+import hashlib
+import html
+import json
+import os
+import pathlib
+import sys
+import time
+
+BASE = pathlib.Path(__file__).resolve().parent
+if str(BASE) not in sys.path:
+    sys.path.insert(0, str(BASE))
+
+from triggers import ALL as TRIGGERS
+
+
+def _parse(argv: list[str] | None) -> tuple[str, pathlib.Path, int, bool]:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    trigger = raw[0] if raw and raw[0] in TRIGGERS else "选指"
+    if raw and raw[0] in TRIGGERS:
+        raw = raw[1:]
+    ap = argparse.ArgumentParser(description="功能一+功能二统一入口")
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--out", default="")
+    ap.add_argument("--refresh", action="store_true", help="强制重算，不使用数据指纹快路径")
+    ns = ap.parse_args(raw)
+    out = pathlib.Path(ns.out or (BASE / "reports_atlas" / f"{dt.date.today():%Y%m%d}"))
+    return trigger, out, ns.workers, ns.refresh
+
+
+def _cache_fingerprint() -> str:
+    """数据快照指纹：主缓存按路径/大小/mtime；ETF 指标缓存按有效数据体+TTL 状态。"""
+    h = hashlib.sha256()
+    roots = [BASE / "cache" / "fundamental", BASE / "cache" / "raw_fundamental",
+             BASE / "cache" / "tracking", BASE / "cache" / "fs",
+             BASE / "cache" / "etf", BASE / "cache" / "constituents",
+             BASE / "cache" / "universe"]
+    for root in roots:
+        if not root.exists():
+            continue
+        for f in sorted(root.rglob("*")):
+            if not f.is_file() or f.suffix in (".tmp", ".pyc"):
+                continue
+            st = f.stat()
+            h.update((f.relative_to(BASE).as_posix() + "|" +
+                      str(st.st_size) + "|" + str(st.st_mtime_ns)).encode())
+    # M-04/低15：ETF 主指标缓存只认当前版本目录（etf_data.CACHE.name），旧版本孤儿隔离。
+    # 以数据体（忽略 saved 时间戳噪声）与 TTL 到期状态为准，内容/TTL 变化都会失效。
+    try:
+        import etf_data as _etf_mod
+        _etf_ver_dir = _etf_mod.CACHE.name
+    except Exception:  # noqa: BLE001
+        _etf_ver_dir = "v394"
+    etf_root = BASE / "cache" / "etf_metrics" / _etf_ver_dir
+    if etf_root.exists():
+        now = dt.datetime.now()
+        for f in sorted(etf_root.rglob("*")):
+            if not f.is_file() or f.suffix in (".tmp", ".pyc"):
+                continue
+            rel = f.relative_to(BASE).as_posix()
+            try:
+                obj = json.loads(f.read_text(encoding="utf-8"))
+                data = obj.get("data") if isinstance(obj, dict) else obj
+                body = hashlib.sha256(json.dumps(
+                    data, sort_keys=True, ensure_ascii=False,
+                    separators=(",", ":")).encode()).hexdigest()
+                saved = None
+                if isinstance(obj, dict) and obj.get("saved"):
+                    try:
+                        saved = dt.datetime.fromisoformat(str(obj["saved"]))
+                    except ValueError:
+                        saved = None
+                ttl = dt.timedelta(seconds=60) if "_intraday_" in f.name else dt.timedelta(hours=12)
+                expired = bool(saved is None or now - saved >= ttl)
+                st = f.stat()
+                h.update(f"{rel}|etf|body:{body}|expired:{expired}|mtime:{st.st_mtime_ns}".encode())
+            except Exception:  # noqa: BLE001
+                st = f.stat()
+                h.update(f"{rel}|etf|raw:{st.st_size}|{st.st_mtime_ns}".encode())
+    return h.hexdigest()
+
+
+def _etf_metrics_expired(targets: dict | None = None) -> bool:
+    """R4/低15：只看当前版本目录、当前目标日期的 ETF 指标缓存 TTL；旧版本/旧日期隔离。"""
+    try:
+        import etf_data as _etf_mod
+        _etf_ver_dir = _etf_mod.CACHE.name
+    except Exception:  # noqa: BLE001
+        _etf_ver_dir = "v394"
+    root = BASE / "cache" / "etf_metrics" / _etf_ver_dir
+    if not root.exists():
+        return False
+    now = dt.datetime.now()
+    records: list[tuple[str, bool]] = []
+    for f in root.rglob("*.json"):
+        try:
+            obj = json.loads(f.read_text(encoding="utf-8"))
+            saved = dt.datetime.fromisoformat(str(obj.get("saved") or ""))
+        except Exception:  # noqa: BLE001
+            continue
+        ttl = dt.timedelta(seconds=60) if "_intraday_" in f.name else dt.timedelta(hours=12)
+        as_of = f.stem.rsplit("_", 1)[-1]
+        records.append((as_of, now - saved >= ttl))
+    if not records:
+        return False
+    if targets:
+        relevant = {str(v)[:10] for v in targets.values() if v}
+    else:
+        relevant = {max(a for a, _exp in records)}
+    return any(exp for as_of, exp in records if as_of in relevant)
+
+
+def _reuse_screen_rc(scr_dir: pathlib.Path) -> int | None:
+    """M-03：复用分支从已校验 results.counts 重算 0/3/4（与 screen.main 同口径）。"""
+    try:
+        obj = json.loads((scr_dir / "results.json").read_text(encoding="utf-8"))
+        counts = obj.get("counts")
+        rows = obj.get("rows")
+        if not isinstance(counts, dict):
+            return None
+        total = int(counts.get("total") or 0)
+        if total <= 0:
+            return None
+        if "unjudged" in counts:
+            unjudged = int(counts.get("unjudged") or 0)
+        else:
+            unjudged = max(0, total - int(counts.get("selected") or 0)
+                           - int(counts.get("rejected") or 0)
+                           - int(counts.get("size_unknown") or 0))
+        if isinstance(rows, list) and rows and total != len(rows):
+            return None
+        if unjudged / total > 0.05:
+            return 4
+        return 3 if unjudged else 0
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _dated_report(dir_path: pathlib.Path, prefix: str) -> pathlib.Path:
+    raw = dir_path.name
+    if len(raw) == 8 and raw.isdigit():
+        d = f"{raw[:4]}-{raw[4:6]}-{raw[6:]}"
+    else:
+        d = dt.date.today().isoformat()
+    return dir_path / f"{prefix}_{d}.html"
+
+
+def _meta_path(out: pathlib.Path) -> pathlib.Path:
+    return out / ".atlas_meta.json"
+
+
+def _cache_can_reuse(out: pathlib.Path, scr_dir: pathlib.Path,
+                     dist_dir: pathlib.Path, trigger: str,
+                     build_id: str | None = None,
+                     targets: dict | None = None) -> bool:
+    import json as _json
+    mf = _meta_path(out)
+    if not mf.exists():
+        return False
+    try:
+        meta = _json.loads(mf.read_text(encoding="utf-8"))
+        if meta.get("version") != (BASE / "VERSION").read_text(encoding="utf-8").strip():
+            return False
+        if meta.get("trigger") != trigger:
+            return False
+        # R-07：build_id 绑定代码/文档/目标日/缓存指纹；变化后不得静默复用旧报告。
+        if build_id is not None and str(meta.get("build_id") or "") != str(build_id):
+            return False
+        if meta.get("fingerprint") != _cache_fingerprint():
+            return False
+        if _etf_metrics_expired(targets):
+            return False
+        return ((scr_dir / "results.json").exists()
+                and _dated_report(dist_dir, "估值分布").exists()
+                and _dated_report(scr_dir, "选指报告").exists())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _targets_ok(out: pathlib.Path, targets: dict | None) -> bool:
+    """报告数据截止日是否已覆盖探测目标日。"""
+    if not targets:
+        return True
+    try:
+        meta = json.loads(_meta_path(out).read_text(encoding="utf-8"))
+        ends = meta.get("data_end_by_area") or {}
+        for area, target in targets.items():
+            if str(target) > str(ends.get(area, "")):
+                return False
+        return True
+    except Exception:
+        return True
+
+
+def _write_meta(out: pathlib.Path, scr_dir: pathlib.Path, dist_dir: pathlib.Path,
+                trigger: str, build_id: str = "", cache_fp: str | None = None,
+                target_unconfirmed: list[str] | None = None) -> None:
+    import json as _json
+    out.mkdir(parents=True, exist_ok=True)
+    counts: dict = {}
+    try:
+        _r = _json.loads((scr_dir / "results.json").read_text(encoding="utf-8"))
+        counts = _r.get("counts") or {}
+    except Exception:  # noqa: BLE001
+        pass
+    meta = {
+        "version": (BASE / "VERSION").read_text(encoding="utf-8").strip(),
+        "build_id": build_id,
+        "trigger": trigger,
+        "fingerprint": cache_fp if cache_fp is not None else _cache_fingerprint(),
+        "screen": str(scr_dir),
+        "distribution": str(dist_dir),
+        "saved": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "counts": counts,
+        "params_hash": _r.get("params_hash") if "_r" in locals() else "",
+        "data_end_by_area": counts.get("data_end_by_area") or {},
+        "counts_by_area": counts.get("counts_by_area") or {},
+        "target_unconfirmed": list(target_unconfirmed or []),
+        "target_confirmed": not bool(target_unconfirmed),
+    }
+    tmp = _meta_path(out).with_name(".atlas_meta.json.tmp")
+    tmp.write_text(_json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(_meta_path(out))
+
+
+def _mark_unconfirmed_outputs(out: pathlib.Path,
+                              unconfirmed: list[str]) -> None:
+    """N2/N3：复用旧报告时也把本次未确认状态写入 meta/build_info（机器可读）。"""
+    for name in (".atlas_meta.json", "build_info.json"):
+        p = out / name
+        if not p.is_file():
+            continue
+        try:
+            obj = json.loads(p.read_text(encoding="utf-8"))
+            obj["target_unconfirmed"] = list(unconfirmed or [])
+            obj["target_confirmed"] = not bool(unconfirmed)
+            tmp = p.with_name(p.name + ".tmp")
+            tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=1),
+                           encoding="utf-8")
+            tmp.replace(p)
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def _write_combined(out: pathlib.Path, trigger: str,
+                    scr_dir: pathlib.Path, dist_dir: pathlib.Path,
+                    build_id: str = "",
+                    target_unconfirmed: list[str] | None = None) -> None:
+    """单文件合并页：两份报告以 srcdoc 内嵌，不依赖相对路径。"""
+    import html as _html
+
+    scr_report = _dated_report(scr_dir, "选指报告")
+    dist_report = _dated_report(dist_dir, "估值分布")
+    # R-07：合并页不得用“报告缺失”占位或旧报告静默顶替；缺任一本次子报告直接拒绝。
+    _missing = []
+    for _p in (scr_report, dist_report):
+        try:
+            if not _p.is_file() or _p.stat().st_size <= 0:
+                _missing.append(str(_p))
+        except OSError:
+            _missing.append(str(_p))
+    if _missing:
+        raise FileNotFoundError("子报告缺失或为空，拒绝生成合并页：" + "；".join(_missing))
+    scr_html = scr_report.read_text(encoding="utf-8")
+    dist_html = dist_report.read_text(encoding="utf-8")
+    # 单文件内嵌两份文档，但用 JSON 文本保存，激活页签才注入 iframe，避免首屏解析两份 DOM。
+    scr_json = json.dumps(scr_html, ensure_ascii=False).replace("</", "<\\/")
+    dist_json = json.dumps(dist_html, ensure_ascii=False).replace("</", "<\\/")
+    counts = {}
+    try:
+        counts = json.loads((scr_dir / "results.json").read_text(encoding="utf-8"))["counts"]
+    except Exception:  # noqa: BLE001
+        pass
+    selected = counts.get("selected", "—")
+    total = counts.get("total", "—")
+    cutoff = counts.get("data_cutoff", "—")
+    tbl = _html.escape(str(total))
+    sel = _html.escape(str(selected))
+    cut = _html.escape(str(cutoff))
+    report_date = _html.escape(dt.date.today().isoformat())
+    scr_link = _html.escape(scr_report.resolve().as_uri(), quote=True)
+    dist_link = _html.escape(dist_report.resolve().as_uri(), quote=True)
+    _unconf = [str(a) for a in (target_unconfirmed or []) if str(a)]
+    _area_names = {"cn": "A股", "hk": "港股", "us": "美股"}
+    _warn_html = ""
+    if _unconf:
+        _warn_html = (
+            "<div class='target-warn' role='alert'>⚠️ 目标日未确认最新："
+            + _html.escape("、".join(_area_names.get(a, a) for a in _unconf))
+            + "。探测未确认最新交易日（可能回退缓存/保持候选日），"
+              "本报告不能视为已确认最新；请查看元数据 target_unconfirmed。</div>")
+    h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="build-id" content="{build_id}">
+<title>估值分布与选指报告 {report_date}</title>
+<style>
+:root{{--paper:#f5f1e7;--ink:#1d2b24;--muted:#6d786e;--line:#dcd3c1;--green:#24583a;--card:#fffdf8}}
+*{{box-sizing:border-box}}
+html,body{{margin:0;background:var(--paper);color:var(--ink)}}
+body{{font:13px/1.45 -apple-system,BlinkMacSystemFont,"Microsoft YaHei",sans-serif}}
+.wrap{{max-width:1600px;margin:0 auto;padding:16px 18px 28px}}
+.hero{{display:flex;justify-content:space-between;align-items:flex-end;gap:20px;flex-wrap:wrap;
+  padding:6px 2px 12px;border-bottom:1px solid var(--line)}}
+.eyebrow{{font-size:10px;letter-spacing:.18em;color:#8a7550;font-weight:800;margin-bottom:3px}}
+h1{{font-family:"Songti SC","Noto Serif CJK SC","SimSun",serif;font-size:30px;line-height:1.05;margin:0;letter-spacing:-.5px}}
+h1 .date{{font:inherit;color:inherit;letter-spacing:inherit;white-space:nowrap}}
+.hero .sub{{color:var(--muted);font-size:11px;margin-top:4px}}
+.stats{{display:flex;gap:7px;flex-wrap:wrap}}
+.stat{{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:6px 10px;
+  font-size:10px;color:var(--muted);line-height:1.2}}
+.stat b{{display:block;color:var(--ink);font-size:17px;line-height:1.1;margin-top:2px;
+  font-variant-numeric:tabular-nums}}
+.toolbar{{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0}}
+.tabs{{display:flex;gap:5px;background:#eee8db;border:1px solid var(--line);border-radius:999px;padding:3px}}
+.tab{{border:0;background:transparent;color:#5f6d62;border-radius:999px;padding:5px 14px;
+  font-size:11.5px;cursor:pointer}}
+.tab.on{{background:var(--green);color:#fff;box-shadow:0 3px 10px rgba(30,55,38,.16)}}
+.open-links{{display:flex;gap:12px;font-size:10.5px}}
+.open-links a{{color:var(--green);text-decoration:none;border-bottom:1px dotted #9eb3a3}}
+.frame-wrap{{position:relative;background:#fff;border:1px solid var(--line);border-radius:12px;
+  overflow:hidden;box-shadow:0 10px 28px rgba(55,45,20,.06)}}
+iframe{{display:none;width:100%;height:calc(100vh - 220px);min-height:720px;border:0;background:#fff}}
+iframe.on{{display:block}}
+/* v380: 颜色/焦点/动效，仅视觉，不改布局 */
+:root{{--muted:#5f6a61}}
+::selection{{background:#e3eadb;color:#17291e}}
+button:focus-visible,a:focus-visible{{outline:2px solid #24583a;outline-offset:2px}}
+@media(prefers-reduced-motion:reduce){{*,*::before,*::after{{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}}}
+.note{{font-size:10px;color:var(--muted);margin:7px 2px 0}}
+.target-warn{{margin:10px 0;padding:9px 12px;border:1px solid #d9a441;
+  background:#fff8e5;color:#6b4d14;border-radius:9px;font-size:12px;font-weight:700}}
+@media(max-width:800px){{h1{{font-size:24px}}iframe{{height:calc(100vh - 250px);min-height:560px}}}}
+</style></head><body><div class="wrap">
+<div class="hero"><div>
+  <h1>估值分布与选指报告 <span class="date">{report_date}</span></h1>
+</div></div>
+{_warn_html}
+<div class="toolbar">
+  <div class="tabs"><button class="tab on" onclick="showTab('dist',this)">估值分布</button>
+  <button class="tab" onclick="showTab('scr',this)">选指报告</button></div>
+</div>
+<div class="frame-wrap">
+  <iframe id="scr" loading="lazy"></iframe>
+  <iframe id="dist" class="on" loading="lazy"></iframe>
+</div>
+<script type="application/json" id="doc-scr">{scr_json}</script>
+<script type="application/json" id="doc-dist">{dist_json}</script>
+<script>
+function loadTab(id){{
+  const f=document.getElementById(id);
+  if(f && !f.getAttribute("srcdoc")){{
+    const raw=document.getElementById("doc-"+id);
+    if(raw) f.srcdoc=JSON.parse(raw.textContent);
+  }}
+}}
+function showTab(id,btn){{
+  loadTab(id);
+  document.querySelectorAll('iframe').forEach(x=>x.classList.remove('on'));
+  document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));
+  document.getElementById(id).classList.add('on'); btn.classList.add('on');
+}}
+requestAnimationFrame(()=>{{loadTab('dist');}});
+window.addEventListener('beforeprint',()=>{{loadTab('dist');loadTab('scr');}});
+</script></div></body></html>'''
+    out.mkdir(parents=True, exist_ok=True)
+    report_file = _dated_report(out, "估值分布与选指报告")
+    _tmp = report_file.with_name(report_file.name + ".tmp")
+    _tmp.write_text(h, encoding="utf-8")
+    _tmp.replace(report_file)
+    (out / "README.txt").write_text(
+        "选指报告: " + str(scr_report) + "\n估值分布: " + str(dist_report) + "\n",
+        encoding="utf-8")
+
+
+def _fresh_file(p: pathlib.Path, started_ns: int) -> bool:
+    """文件存在、非空，且 mtime 不早于本次运行开始（5ms 容差）。"""
+    try:
+        st = p.stat()
+    except OSError:
+        return False
+    return st.st_size > 0 and st.st_mtime_ns + 5_000_000 >= started_ns
+
+
+def _read_json_file(p: pathlib.Path):
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _screen_run_problems(scr_dir: pathlib.Path, bid: str, started_ns: int) -> list[str]:
+    """R-07：校验本次选指产物（results.json/日期化报告/build_id/mtime）。"""
+    problems: list[str] = []
+    results = scr_dir / "results.json"
+    report = _dated_report(scr_dir, "选指报告")
+    info = scr_dir / "build_info.json"
+    for label, p in (("选指 results.json", results), ("选指报告", report),
+                     ("选指 build_info.json", info)):
+        if not p.is_file():
+            problems.append(f"缺少{label}：{p}")
+        elif not _fresh_file(p, started_ns):
+            problems.append(f"{label}不是本次运行生成（为空或 mtime 早于本次启动）：{p}")
+    if results.is_file():
+        obj = _read_json_file(results)
+        if not isinstance(obj, dict):
+            problems.append(f"选指 results.json 无法解析：{results}")
+        else:
+            if bid and str(obj.get("build_id") or "") != bid:
+                problems.append(f"选指 results.json build_id 不匹配本次运行"
+                                f"（{obj.get('build_id')!r} != {bid!r}）")
+            counts = obj.get("counts")
+            rows = obj.get("rows")
+            if not isinstance(counts, dict) or not isinstance(rows, list) or not rows:
+                problems.append("选指 results.json 缺少完整 counts/rows")
+            elif counts.get("total") != len(rows):
+                problems.append("选指 results.json 的 rows 数量与 counts.total 不一致")
+    if info.is_file():
+        obj = _read_json_file(info)
+        if not isinstance(obj, dict):
+            problems.append(f"选指 build_info.json 无法解析：{info}")
+        elif bid and str(obj.get("build_id") or "") != bid:
+            problems.append("选指 build_info.json build_id 不匹配本次运行")
+    return problems
+
+
+def _distribution_run_problems(dist_dir: pathlib.Path, bid: str, started_ns: int) -> list[str]:
+    """R-07：校验本次估值分布产物（日期化报告/build_info/mtime）。"""
+    problems: list[str] = []
+    report = _dated_report(dist_dir, "估值分布")
+    info = dist_dir / "build_info.json"
+    for label, p in (("估值分布报告", report), ("估值分布 build_info.json", info)):
+        if not p.is_file():
+            problems.append(f"缺少{label}：{p}")
+        elif not _fresh_file(p, started_ns):
+            problems.append(f"{label}不是本次运行生成（为空或 mtime 早于本次启动）：{p}")
+    if info.is_file():
+        obj = _read_json_file(info)
+        if not isinstance(obj, dict):
+            problems.append(f"估值分布 build_info.json 无法解析：{info}")
+        elif bid and str(obj.get("build_id") or "") != bid:
+            problems.append("估值分布 build_info.json build_id 不匹配本次运行")
+    return problems
+
+
+def _run_parallel(scr_dir: pathlib.Path, dist_dir: pathlib.Path,
+                  workers: int, focus: str, resume: bool = False) -> tuple[int, int]:
+    """两个子进程并行；各自写自己的报告目录，互不覆盖。"""
+    import subprocess
+    env = os.environ.copy()
+    env["IIA_ATLAS_CHILD"] = "1"
+    # v385：子进程只做业务，不各自并发清理；由 atlas 顶层壳在开始前/结束后统一清理。
+    env["IIA_NO_AUTO_CLEANUP"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["IIA_CACHE_MIRROR"] = "0"
+    py = sys.executable
+    screen_cmd = [py, "screen.py", "--screen-only", "--workers", str(workers),
+                  "--out", str(scr_dir)]
+    if resume:
+        screen_cmd.append("--resume")
+    dist_cmd = [py, "distribution.py", "--distribution-only", "--workers", str(workers),
+                "--out", str(dist_dir), "--focus", focus]
+    p1 = subprocess.Popen(screen_cmd, cwd=str(BASE), env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, encoding="utf-8", errors="replace")
+    p2 = subprocess.Popen(dist_cmd, cwd=str(BASE), env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, encoding="utf-8", errors="replace")
+    out1, _ = p1.communicate()
+    out2, _ = p2.communicate()
+    if out1:
+        print(out1, end="", flush=True)
+    if out2:
+        print(out2, end="", flush=True)
+    return p1.returncode, p2.returncode
+
+
+def main(argv: list[str] | None = None) -> int:
+    trigger, out, workers, refresh = _parse(argv)
+    # R-07：本次运行起始时间；用于校验子报告确实由本次运行重新生成。
+    started_ns = time.time_ns()
+    date = f"{dt.date.today():%Y%m%d}"
+    scr_dir = BASE / "reports_screen" / date
+    dist_dir = BASE / "reports_distribution" / date
+    out.mkdir(parents=True, exist_ok=True)
+    import snapshot
+    targets = None
+    try:
+        targets = snapshot.detect_targets()
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠️ 目标日探测失败：{type(e).__name__}: {e}", flush=True)
+    _unconfirmed = (sorted(getattr(snapshot, "LAST_PROBE_UNCONFIRMED", set()))
+                    if targets is not None else [])
+    _bid = build_id.compute(targets, _cache_fingerprint())
+    # 数据快照未变且报告已覆盖目标日时，才复用。
+    # N4/R1：未确认最新时禁用旧报告复用，强制重算子报告并传播告警，防止旧
+    # child build_info/HTML 仍标 target_confirmed=True。
+    if (not refresh and not _unconfirmed
+            and _cache_can_reuse(out, scr_dir, dist_dir, trigger,
+                                         build_id=_bid, targets=targets)
+            and _targets_ok(out, targets)):
+        _reuse_rc = _reuse_screen_rc(scr_dir)
+        if _reuse_rc is not None:
+            try:
+                _mark_unconfirmed_outputs(out, _unconfirmed)
+                _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid,
+                                target_unconfirmed=_unconfirmed)
+            except Exception as e:  # noqa: BLE001
+                print(f"❌ 复用合并报告失败：{e}", file=sys.stderr)
+                return 1
+            print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}（数据快照未变，复用）")
+            # M-03：复用也传播 screen 的未判定状态（>5% → 4，有未判定 → 3）。
+            return _reuse_rc
+        print("⚠️ 缓存 results 校验失败，重新生成。", flush=True)
+    print(f"=== 单快照预取（{date}）===", flush=True)
+    _old_bid = os.environ.get("IIA_BUILD_ID")
+    os.environ["IIA_BUILD_ID"] = _bid
+    _old_end = os.environ.get("IIA_DATA_END")
+    _old_area_ends = {a: os.environ.get(f"IIA_DATA_END_{a.upper()}") for a in ("cn", "hk", "us")}
+    _old_auto = os.environ.get("IIA_TARGETS_FROM_AUTO")
+    _old_unconfirmed = os.environ.get("IIA_TARGETS_UNCONFIRMED")
+
+    def _restore_env() -> None:
+        if _old_end is None:
+            os.environ.pop("IIA_DATA_END", None)
+        else:
+            os.environ["IIA_DATA_END"] = _old_end
+        for _ra, _rv in _old_area_ends.items():
+            if _rv is None:
+                os.environ.pop(f"IIA_DATA_END_{_ra.upper()}", None)
+            else:
+                os.environ[f"IIA_DATA_END_{_ra.upper()}"] = _rv
+        if _old_bid is None:
+            os.environ.pop("IIA_BUILD_ID", None)
+        else:
+            os.environ["IIA_BUILD_ID"] = _old_bid
+        if _old_auto is None:
+            os.environ.pop("IIA_TARGETS_FROM_AUTO", None)
+        else:
+            os.environ["IIA_TARGETS_FROM_AUTO"] = _old_auto
+        if _old_unconfirmed is None:
+            os.environ.pop("IIA_TARGETS_UNCONFIRMED", None)
+        else:
+            os.environ["IIA_TARGETS_UNCONFIRMED"] = _old_unconfirmed
+
+    if targets:
+        os.environ["IIA_DATA_END"] = max(targets.values()).isoformat()
+        for _a, _d in targets.items():
+            os.environ[f"IIA_DATA_END_{_a.upper()}"] = _d.isoformat()
+        # H-01：这些目标是 atlas 自动探测所得，不是用户显式历史快照；
+        # screen 据此仍执行收尾实时规模校验（不按 req<today 跳过）。
+        os.environ["IIA_TARGETS_FROM_AUTO"] = "1"
+        # N3：未确认最新状态传给子报告/合并页/meta，不能只留终端。
+        if _unconfirmed:
+            os.environ["IIA_TARGETS_UNCONFIRMED"] = ",".join(_unconfirmed)
+        else:
+            os.environ.pop("IIA_TARGETS_UNCONFIRMED", None)
+    # v299：预取阶段关闭镜像双写。主缓存已足够 screen/distribution 复用，
+    # 镜像可由 cache_gc 的离线回落路径替代；否则每只指数要序列化/写两份全量。
+    _prev_mirror = os.environ.get("IIA_CACHE_MIRROR")
+    os.environ["IIA_CACHE_MIRROR"] = "0"
+    try:
+        snapshot.warm_daily(workers, targets=targets)
+    except Exception as e:  # noqa: BLE001
+        print(f"❌ 指数池不完整或快照预取失败：{type(e).__name__}: {e}", file=sys.stderr)
+        _restore_env()
+        return 1
+    finally:
+        if _prev_mirror is None:
+            os.environ.pop("IIA_CACHE_MIRROR", None)
+        else:
+            os.environ["IIA_CACHE_MIRROR"] = _prev_mirror
+    # M-04：warm_daily 可能改写主缓存；_bid 必须在预热后重算并同步给子进程，
+    # 避免首次运行 meta 指纹是预热后值而 build_id 仍是预热前派生值。
+    _run_fp = _cache_fingerprint()
+    _bid = build_id.compute(targets, _run_fp)
+    os.environ["IIA_BUILD_ID"] = _bid
+    focus = "all"
+    if "低估高估" in trigger or "高估低估" in trigger:
+        focus = "both"
+    elif "低估" in trigger:
+        focus = "low"
+    elif "高估" in trigger:
+        focus = "high"
+    if os.environ.get("IIA_ATLAS_SEQUENTIAL") == "1":
+        print(f"=== 功能二：选指数（{date}）===", flush=True)
+        import screen
+        _old_child = os.environ.get("IIA_ATLAS_CHILD")
+        os.environ["IIA_ATLAS_CHILD"] = "1"
+        os.environ["IIA_CACHE_MIRROR"] = "0"
+        try:
+            _scr_args = ["--workers", str(workers), "--out", str(scr_dir)]
+            if not refresh:
+                _scr_args.append("--resume")
+            rc1 = screen.main(_scr_args)
+        finally:
+            if _old_child is None:
+                os.environ.pop("IIA_ATLAS_CHILD", None)
+            else:
+                os.environ["IIA_ATLAS_CHILD"] = _old_child
+        if rc1 not in (0, 3, 4):
+            print(f"❌ 选指失败，退出码 {rc1}", file=sys.stderr)
+            _restore_env()
+            return rc1
+        # R-07：rc=4 可能是“未判定>5%但已写完整报告”，也可能是 FeeUnavailable 中止
+        # （未写报告）。先校验本次选指产物，缺失则不跑 distribution、不写合并页。
+        _scr_problems = _screen_run_problems(scr_dir, _bid, started_ns)
+        if _scr_problems:
+            print("❌ 本次选指报告缺失或不是本次生成，不写合并页：" +
+                  "；".join(_scr_problems), file=sys.stderr)
+            _restore_env()
+            return rc1 if rc1 == 4 else 1
+        print(f"=== 功能一：全指数估值分布（{date}）===", flush=True)
+        import distribution
+        _old_child = os.environ.get("IIA_ATLAS_CHILD")
+        os.environ["IIA_ATLAS_CHILD"] = "1"
+        try:
+            rc2 = distribution.main(["--out", str(dist_dir), "--focus", focus,
+                                     "--workers", str(workers)])
+        finally:
+            if _old_child is None:
+                os.environ.pop("IIA_ATLAS_CHILD", None)
+            else:
+                os.environ["IIA_ATLAS_CHILD"] = _old_child
+        if rc2 != 0:
+            print(f"❌ 估值分布失败，退出码 {rc2}", file=sys.stderr)
+            _restore_env()
+            return rc2
+    else:
+        print(f"=== 功能二 + 功能一并行（{date}）===", flush=True)
+        rc1, rc2 = _run_parallel(scr_dir, dist_dir, workers, focus, resume=not refresh)
+        # R-07：screen rc=4 不再直接视为成功；写合并页前必须校验本次产物。
+        if rc1 not in (0, 3, 4) or rc2 != 0:
+            print(f"❌ 子任务失败：screen={rc1} distribution={rc2}", file=sys.stderr)
+            _restore_env()
+            return rc1 if rc1 not in (0, 3, 4) else rc2
+    _artifact_problems = (_screen_run_problems(scr_dir, _bid, started_ns) +
+                          _distribution_run_problems(dist_dir, _bid, started_ns))
+    if _artifact_problems:
+        print("❌ 本次子报告校验失败（缺失/旧报告/build_id 不匹配），不生成合并页：" +
+              "；".join(_artifact_problems), file=sys.stderr)
+        _restore_env()
+        return rc1 if rc1 == 4 else 1
+    # R6：父 meta/build_info/合并页与子报告统一使用预热后固定、传给子进程的
+    # _run_fp/_bid；若子进程运行期间又改了 ETF 缓存，磁盘当前指纹与 meta 不符，
+    # 下次复用会整体失效重算，而不是静默拼接不同 build_id 的产物。
+    _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid,
+                    target_unconfirmed=_unconfirmed)
+    _write_meta(out, scr_dir, dist_dir, trigger, build_id=_bid, cache_fp=_run_fp,
+                target_unconfirmed=_unconfirmed)
+    _restore_env()
+    try:
+        (out / "build_info.json").write_text(json.dumps({
+            "build_id": _bid,
+            "version": (BASE / "VERSION").read_text(encoding="utf-8").strip(),
+            "targets": {k: str(v) for k, v in (targets or {}).items()},
+            "cache_fingerprint": _run_fp,
+            "target_unconfirmed": list(_unconfirmed),
+            "target_confirmed": not bool(_unconfirmed),
+            "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        }, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
+    except Exception:
+        pass
+    # 事件触发：只读检查，不删除任何东西；失败不影响本次报告。
+    try:
+        import hygiene
+        _h = hygiene.check(quiet=True)
+        if _h.errors:
+            print("⚠️ hygiene 检查发现安全风险：" + "；".join(_h.errors[:3]))
+    except Exception:
+        pass
+    print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}")
+    print(f"选指报告：{_dated_report(scr_dir, '选指报告')}")
+    print(f"估值分布：{_dated_report(dist_dir, '估值分布')}")
+    # R-07：有完整报告但 screen 返回 3/4（未判定/中止状态）时必须向调用方传播，不得返回 0。
+    return rc1 if rc1 in (3, 4) else 0
+
+
+def _cli() -> int:
+    """命令行入口壳（v385）：开始前与结束（成功或异常）后各清理一次；清理问题只告警到 stderr，绝不改主流程返回码/报告。"""
+    import iia_cleanup
+    return iia_cleanup.run_guarded_cli("atlas", main)
+
+
+if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
+    raise SystemExit(_cli())

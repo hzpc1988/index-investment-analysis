@@ -1,0 +1,3413 @@
+# -*- coding: utf-8 -*-
+"""v393 代码评审修复回归（R-04~R-08 / M-04 / M-05）。
+
+全部离线：不访问网络、不读凭据、不写仓库缓存/真实报告目录。
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import pathlib
+import shutil
+import sys
+import time
+import uuid
+from types import SimpleNamespace
+
+import pytest
+
+BASE = pathlib.Path(__file__).resolve().parent.parent
+if str(BASE) not in sys.path:
+    sys.path.insert(0, str(BASE))
+
+
+@pytest.fixture()
+def tmp():
+    root = BASE / ".test_tmp"
+    root.mkdir(exist_ok=True)
+    d = root / uuid.uuid4().hex
+    d.mkdir()
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+# ====================================================================== R-04
+
+
+def _etf_dec(**kw):
+    """H-02 起 _decide_etf 只对明确新鲜且带 size_date 的候选做定性。"""
+    d = {"data_fresh": True, "size_date": "2026-12-15"}
+    d.update(kw)
+    return d
+
+
+@pytest.mark.parametrize("tier", ["L4-ref", "L4-proxy", "L4-unverified",
+                                  "L0", "L3.5", "L5-future", "", None])
+def test_r04_non_l4_never_passes_via_size_fallback(tier):
+    """单只非 L4 / 未知 tier，即使规模 10 亿也不得走“规模>2亿”兜底 pass。"""
+    import screen
+    r = screen._decide_etf([_etf_dec(code="x", size=10.0, tier=tier)])
+    assert r["status"] != "pass"
+    assert r["status"] == "unjudged"
+    assert r["reason"] == "etf_data_incomplete"
+    assert r["etf"]["code"] == "x"
+
+
+def test_r04_l4_only_explicit_whitelist_and_mixed_large_non_l4():
+    import screen
+    ok = screen._decide_etf([_etf_dec(code="x", size=3.0, tier="L4")])
+    assert ok["status"] == "pass" and ok["etf"]["code"] == "x"
+
+    # 非 L4 大规模与 L4 小规模并存：只能放行 L4，不能选规模更大的非 L4。
+    mixed = screen._decide_etf([
+        _etf_dec(code="big", size=50.0, tier="L4-proxy"),
+        _etf_dec(code="small", size=3.0, tier="L4")])
+    assert mixed["status"] == "pass"
+    assert mixed["etf"]["code"] == "small"
+
+    # 全部都是非 L4 且规模很大 -> 未判定，不得 pass。
+    none_l4 = screen._decide_etf([
+        _etf_dec(code="a", size=50.0, tier="L4-ref"),
+        _etf_dec(code="b", size=30.0, tier="L4-unverified")])
+    assert none_l4["status"] == "unjudged"
+    assert none_l4["reason"] == "etf_data_incomplete"
+
+    # L4 但规模不足（手写矛盾记录）不得 pass。
+    short = screen._decide_etf([_etf_dec(code="s", size=1.5, tier="L4")])
+    assert short["status"] == "reject" and short["reason"] == "size_below_2yi"
+
+
+def test_r04_explicit_reject_tiers_still_reject():
+    import screen
+    assert screen._decide_etf([_etf_dec(code="x", size=10.0, tier="L2")])["reason"] == "etf_premium_over_5"
+    assert screen._decide_etf([_etf_dec(code="x", size=10.0, tier="L3")])["reason"] == "size_below_2yi"
+    assert screen._decide_etf([_etf_dec(code="x", size=10.0, tier="L1")])["reason"] == "etf_not_tradable"
+
+
+# ====================================================================== R-05
+
+
+class _FakeResp:
+    def __init__(self, payload):
+        self._raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+    def read(self):
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _setup_etf_env(monkeypatch, tmp, today, *, post_rows, live=None, lsjz_rows=None):
+    """离线桩：替换 etf_data 的理杏仁 _post / Tencent 实时与东财 lsjz HTTP。"""
+    import etf_data
+    monkeypatch.setattr(etf_data, "CACHE", tmp / "etf_metrics")
+    calls = []
+
+    def fake_post(path, payload):
+        calls.append((path, dict(payload)))
+        if path == "/cn/fund/hot/f_as":
+            return post_rows["f_as"]
+        if path == "/cn/fund/fees":
+            return post_rows["fees"]
+        if path == "/cn/fund/candlestick":
+            return post_rows["bars"]
+        if path == "/cn/fund/net-value":
+            return post_rows["navs"]
+        raise AssertionError("unexpected path: " + path)
+
+    monkeypatch.setattr(etf_data, "_post", fake_post)
+    monkeypatch.setattr(etf_data, "_tencent_live",
+                        lambda code: live if live is not None else (_ for _ in ()).throw(
+                            AssertionError("postclose 不应读取实时快照")))
+    monkeypatch.setattr(etf_data, "_tencent_daily",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("不应触发腾讯日线回退（本次有理杏仁日线）")))
+
+    def fake_urlopen(req, timeout=None):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        assert "api.fund.eastmoney.com/f10/lsjz" in url
+        rows = lsjz_rows if lsjz_rows is not None else []
+        return _FakeResp({"Data": {"LSJZList": rows}})
+
+    monkeypatch.setattr(etf_data.urllib.request, "urlopen", fake_urlopen)
+    return calls
+
+
+def test_r05_historical_as_of_truncates_all_sources(monkeypatch, tmp):
+    import etf_data
+    today = dt.date.today()
+    as_of = today - dt.timedelta(days=45)
+    # 固定为 as_of 当日（并由下方 pinned 日历视为交易日），不依赖 as_of 是星期几；
+    # 否则 as_of=today-45 在周一会落到周日、bar_day 落到周六，被新鲜度逻辑正确判落后。
+    bar_day = as_of
+    future_day = today
+    _pin_trading_days(monkeypatch, {"cn": [bar_day, future_day]})
+    post_rows = {
+        "f_as": [
+            {"fet_as": 9e8, "fet_as_d": future_day.isoformat()},
+            {"fet_as": 2.5e8, "fet_as_d": bar_day.isoformat()},
+        ],
+        "fees": [
+            {"date": future_day.isoformat(), "m_f_r": 0.009, "c_f_r": 0.002},
+            {"date": bar_day.isoformat(), "m_f_r": 0.005, "c_f_r": 0.001},
+        ],
+        "bars": [
+            {"date": bar_day.isoformat(), "close": 2.0, "volume": 1000, "amount": 2000},
+            {"date": (as_of + dt.timedelta(days=1)).isoformat(), "close": 2.1,
+             "volume": 1100, "amount": 2300},
+            {"date": future_day.isoformat(), "close": 3.0, "volume": 1500, "amount": 4500},
+        ],
+        "navs": [
+            {"date": bar_day.isoformat(), "netValue": 2.0},
+            {"date": (as_of + dt.timedelta(days=1)).isoformat(), "netValue": 2.2},
+            {"date": future_day.isoformat(), "netValue": 3.1},
+        ],
+    }
+    calls = _setup_etf_env(monkeypatch, tmp, today, post_rows=post_rows, lsjz_rows=[
+        {"FSRQ": future_day.isoformat(), "DWJZ": "3.1"},
+        {"FSRQ": bar_day.isoformat(), "DWJZ": "2.0"},
+    ])
+    out = etf_data.fetch("510300", force=True, mode="postclose", as_of=as_of.isoformat())
+    # 所有日期 <= as_of：绝不返回未来 trade_date/nav/fee/size。
+    assert out["trade_date"] == bar_day.isoformat()
+    assert out["nav_date"] == bar_day.isoformat()
+    assert out["fee_date"] == bar_day.isoformat()
+    assert out["size_date"] == bar_day.isoformat()
+    assert out["close"] == 2.0 and out["nav"] == 2.0
+    assert out["premium_basis"] == "same_day_nav"
+    assert abs(out["premium_pct"]) < 1e-9
+    assert out["tier"] == "L4"
+    assert out["manage_fee"] == 0.005 and out["custody_fee"] == 0.001
+    for k in ("trade_date", "nav_date", "fee_date", "size_date", "premium_date"):
+        assert str(out.get(k) or "")[:10] <= as_of.isoformat(), k
+    # 请求窗口的 endDate 也按 as_of 截断，而不是 today。
+    for path, payload in calls:
+        if path in ("/cn/fund/fees", "/cn/fund/candlestick", "/cn/fund/net-value"):
+            assert payload["endDate"] <= as_of.isoformat(), (path, payload)
+    # 缓存键绑定 as_of，不污染其它日期。
+    assert (tmp / "etf_metrics" / f"510300_postclose_{as_of.isoformat()}.json").is_file()
+
+
+def test_r05_same_day_postclose_never_uses_iopv(monkeypatch, tmp):
+    import etf_data
+    today = dt.date.today()
+    day = today.isoformat()
+    _pin_trading_days(monkeypatch, {"cn": [today]})
+    post_rows = {
+        "f_as": [{"fet_as": 3e8, "fet_as_d": day}],
+        "fees": [{"date": day, "m_f_r": 0.005, "c_f_r": 0.001}],
+        "bars": [{"date": day, "close": 2.1, "volume": 10000, "amount": 21000}],
+        "navs": [{"date": day, "netValue": 2.1}],
+    }
+    live = {"live_price": 2.333, "live_iopv": 2.1, "live_asof": today.strftime("%Y%m%d") + "150000",
+            "live_premium_pct": 11.11, "live_size_yi": 99.0, "shares": 4.2e8}
+    _setup_etf_env(monkeypatch, tmp, today, post_rows=post_rows, live=live,
+                   lsjz_rows=[{"FSRQ": day, "DWJZ": "2.1"}])
+    out = etf_data.fetch("510300", force=True, mode="postclose", as_of=day)
+    assert out["premium_basis"] == "same_day_nav"
+    assert abs(out["premium_pct"]) < 1e-9
+    assert out["tier"] == "L4"
+    assert out["size_yi"] == pytest.approx(3.0)
+    assert "live_premium_pct" not in out
+
+
+def test_r05_intraday_uses_same_day_iopv_but_tier_not_l4(monkeypatch, tmp):
+    import etf_data
+    today = dt.date.today()
+    day = today.isoformat()
+    _pin_trading_days(monkeypatch, {"cn": [today]})
+    post_rows = {
+        "f_as": [{"fet_as": 3e8, "fet_as_d": day}],
+        "fees": [{"date": day, "m_f_r": 0.005, "c_f_r": 0.001}],
+        "bars": [{"date": day, "close": 2.1, "volume": 10000, "amount": 21000}],
+        "navs": [{"date": day, "netValue": 2.1}],
+    }
+    live = {"live_price": 2.333, "live_iopv": 2.1, "live_asof": today.strftime("%Y%m%d") + "100000",
+            "live_premium_pct": 11.11, "live_size_yi": 99.0, "shares": 4.2e8}
+    _setup_etf_env(monkeypatch, tmp, today, post_rows=post_rows, live=live,
+                   lsjz_rows=[{"FSRQ": day, "DWJZ": "2.1"}])
+    out = etf_data.fetch("510300", force=True, mode="intraday", as_of=day)
+    assert out["premium_basis"] == "iopv_live"
+    assert out["premium_pct"] == pytest.approx(11.11)
+    assert out["size_yi"] == pytest.approx(99.0)
+    # tier 默认只认 same_day_nav：盘中 IOPV 不得默认变成 L4。
+    assert out["tier"] != "L4"
+
+
+def test_r05_intraday_historical_as_of_ignores_live(monkeypatch, tmp):
+    import etf_data
+    today = dt.date.today()
+    hist = today - dt.timedelta(days=10)
+    day = hist.isoformat()
+    _pin_trading_days(monkeypatch, {"cn": [hist, today]})
+    post_rows = {
+        "f_as": [{"fet_as": 3e8, "fet_as_d": day}],
+        "fees": [{"date": day, "m_f_r": 0.005, "c_f_r": 0.001}],
+        "bars": [{"date": day, "close": 2.1, "volume": 10000, "amount": 21000}],
+        "navs": [{"date": day, "netValue": 2.1}],
+    }
+    live = {"live_price": 2.5, "live_iopv": 2.1, "live_asof": today.strftime("%Y%m%d") + "100000",
+            "live_premium_pct": 19.0, "live_size_yi": 99.0, "shares": 4.2e8}
+    _setup_etf_env(monkeypatch, tmp, today, post_rows=post_rows, live=live,
+                   lsjz_rows=[{"FSRQ": day, "DWJZ": "2.1"}])
+    out = etf_data.fetch("510300", force=True, mode="intraday", as_of=day)
+    assert out["premium_basis"] == "same_day_nav"
+    assert out["size_yi"] == pytest.approx(3.0)
+    assert out["tier"] == "L4"
+
+
+def test_r05_tier_only_same_day_nav_is_l4():
+    import etf_data
+    base = {"trade_date": "2026-12-07", "volume": 1, "amount": 1,
+            "premium_pct": 1.0, "size_yi": 3, "fee_complete": True}
+    assert etf_data.tier({**base, "premium_basis": "same_day_nav"}) == "L4"
+    assert etf_data.tier({**base, "premium_basis": "last_same_day_nav"}) == "L4-ref"
+    assert etf_data.tier({**base, "premium_basis": "cross_day_proxy"}) == "L4-proxy"
+    assert etf_data.tier({**base, "premium_basis": "iopv_live"}) == "L4-unverified"
+    assert etf_data.tier(dict(base)) == "L4-unverified"
+
+
+def test_r05_cross_day_bar_and_nav_is_proxy_not_l4(monkeypatch, tmp):
+    import etf_data
+    import screen
+    today = dt.date.today()
+    as_of = today - dt.timedelta(days=30)
+    bar_day = as_of - dt.timedelta(days=1)
+    nav_day = as_of - dt.timedelta(days=3)
+    post_rows = {
+        "f_as": [{"fet_as": 3e8, "fet_as_d": bar_day.isoformat()}],
+        "fees": [{"date": bar_day.isoformat(), "m_f_r": 0.005, "c_f_r": 0.001}],
+        "bars": [{"date": bar_day.isoformat(), "close": 2.0, "volume": 1000, "amount": 2000}],
+        "navs": [{"date": nav_day.isoformat(), "netValue": 2.1}],
+    }
+    _setup_etf_env(monkeypatch, tmp, today, post_rows=post_rows,
+                   lsjz_rows=[{"FSRQ": nav_day.isoformat(), "DWJZ": "2.1"}])
+    # 本用例聚焦跨日折溢价是否为 L4-proxy；新鲜度下界固定为 nav_day 以隔离日历差异。
+    monkeypatch.setattr(etf_data, "expected_trade_date",
+                        lambda area, target, **kw: nav_day)
+    out = etf_data.fetch("510300", force=True, mode="postclose", as_of=as_of.isoformat())
+    assert out["trade_date"] == bar_day.isoformat()
+    assert out["nav_date"] == nav_day.isoformat()
+    assert out["premium_basis"] == "cross_day_proxy"
+    assert out["tier"] == "L4-proxy"
+    dec = screen._decide_etf([{"code": "510300", "size": out["size_yi"],
+                               "tier": out["tier"]}])
+    assert dec["status"] == "unjudged"
+
+
+def test_r05_refresh_etf_sizes_fail_closed_bounds(monkeypatch):
+    import screen
+    today = dt.date.today()
+    monkeypatch.delenv("IIA_DATA_END", raising=False)
+    monkeypatch.delenv("IIA_DATA_END_CN", raising=False)
+    monkeypatch.delenv("IIA_DATA_END_HK", raising=False)
+    monkeypatch.delenv("IIA_DATA_END_US", raising=False)
+    # 现时模式（base == today）仍走严格实时新鲜度校验；交易日历无数据时退回上一工作日。
+    monkeypatch.setattr(screen, "RUN_END", today)
+    monkeypatch.setattr(screen, "_market_trading_dates", lambda *a, **k: [])
+
+    def mk():
+        return screen.Row(area="cn", code="000300", name="沪深300", status="selected",
+                          data_end=today.isoformat(), a_speed=0.01,
+                          etf={"code": "510300", "size": 2.16, "date": "2025-01-01"})
+
+    future = (today + dt.timedelta(days=2)).isoformat()
+    old = (today - dt.timedelta(days=30)).isoformat()
+    # 未来行情（晚于 RUN_END）：拒绝采用并清空规模。
+    r = mk()
+    monkeypatch.setattr(screen, "_latest_etf_sizes",
+                        lambda codes: {"510300": {"size": 3.0, "date": future}})
+    screen._refresh_etf_sizes([r])
+    assert r.status == "unjudged" and "晚于截止日" in r.fail_reason
+    assert r.etf["size"] is None and r.etf["size_stale"] is True and r.a_speed == 0.0
+
+    # 批量行情整体为空：fail-closed，不保留旧规模。
+    r = mk()
+    monkeypatch.setattr(screen, "_latest_etf_sizes", lambda codes: {})
+    screen._refresh_etf_sizes([r])
+    assert r.status == "unjudged" and r.fail_reason == "ETF实时规模未取到"
+    assert r.etf["size"] is None and r.etf["size_stale"] is True
+
+    # 批量行情缺该 ETF 代码：fail-closed。
+    r = mk()
+    monkeypatch.setattr(screen, "_latest_etf_sizes",
+                        lambda codes: {"159999": {"size": 3.0, "date": today.isoformat()}})
+    screen._refresh_etf_sizes([r])
+    assert r.status == "unjudged" and r.fail_reason == "ETF实时规模未取到"
+    assert r.etf["size"] is None
+
+    # 旧行情（早于上一工作日）：fail-closed。
+    r = mk()
+    monkeypatch.setattr(screen, "_latest_etf_sizes",
+                        lambda codes: {"510300": {"size": 3.0, "date": old}})
+    screen._refresh_etf_sizes([r])
+    assert r.status == "unjudged" and "早于上一交易日" in r.fail_reason
+    assert r.etf["size"] is None and r.etf["size_stale"] is True
+
+    # 正常目标日行情：接受并更新。
+    r = mk()
+    monkeypatch.setattr(screen, "_latest_etf_sizes",
+                        lambda codes: {"510300": {"size": 3.0, "date": today.isoformat()}})
+    screen._refresh_etf_sizes([r])
+    assert r.status == "selected" and r.etf["size"] == 3.0 and r.etf["size_stale"] is False
+
+
+def test_r05_refresh_etf_sizes_skips_live_for_historical_asof(monkeypatch):
+    """历史固定截止日不得用当前腾讯实时行情刷新/降级已按 as_of 验证的入选行。"""
+    import screen
+    monkeypatch.delenv("IIA_DATA_END", raising=False)
+    monkeypatch.delenv("IIA_DATA_END_CN", raising=False)
+    monkeypatch.setattr(screen, "RUN_END", dt.date(2026, 12, 8))
+    monkeypatch.setattr(screen, "_latest_etf_sizes",
+                        lambda codes: (_ for _ in ()).throw(
+                            AssertionError("历史 as_of 不应拉取当前实时规模")))
+    r = screen.Row(area="cn", code="000300", name="沪深300", status="selected",
+                   data_end="2026-12-08", a_speed=0.01,
+                   etf={"code": "510300", "size": 2.16, "date": "2026-12-08",
+                        "fee_complete": True, "tier": "L4"})
+    screen._refresh_etf_sizes([r])
+    assert r.status == "selected"
+    assert r.etf["size"] == 2.16 and r.etf["date"] == "2026-12-08"
+    assert r.etf["size_refresh"] == "skipped-historical-asof"
+
+
+def test_r05_full_main_historical_as_of_keeps_selected(monkeypatch, tmp):
+    """历史截止日走完整 screen.main（含收尾刷新）后 selected 仍保持 selected。"""
+    import screen
+    import index_universe as iu
+    import data_source
+    as_of = dt.date(2026, 12, 8)
+    for k in ("IIA_DATA_END", "IIA_DATA_END_CN", "IIA_DATA_END_HK", "IIA_DATA_END_US"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("IIA_ATLAS_CHILD", "1")
+    monkeypatch.setenv("IIA_DATA_END", as_of.isoformat())
+    monkeypatch.setattr(screen, "RUN_END", None)
+    monkeypatch.setattr(screen, "CACHE_DIR", tmp / "screen_cache")
+    monkeypatch.setattr(screen, "ETF_CACHE_DIR", tmp / "etf_cache")
+    items = (_fake_universe_rows_indexinfo("cn", 520) +
+             _fake_universe_rows_indexinfo("hk", 36) +
+             _fake_universe_rows_indexinfo("us", 1))
+    items[0] = iu.IndexInfo(area="cn", code="000300", name="沪深300")
+    u = iu.Universe(items, "cache", area_status={"cn": "cache", "hk": "cache", "us": "cache"})
+    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: u)
+    monkeypatch.setattr(screen, "_latest_etf_sizes",
+                        lambda codes: (_ for _ in ()).throw(
+                            AssertionError("历史 as_of 不应拉取当前实时规模")))
+    monkeypatch.setattr(data_source, "DataSource", lambda *a, **k: SimpleNamespace())
+
+    def fake_screen_one(info, ds):
+        if info.code != "000300":
+            return screen.Row(area=info.area, code=info.code, name=info.name,
+                              status="rejected", fail_reason="stub")
+        return screen.Row(area="cn", code="000300", name="沪深300", status="selected",
+                          data_end=as_of.isoformat(), low_metrics=["PE"], a_speed=0.0,
+                          etf={"code": "510300", "name": "沪深300ETF", "size": 2.16,
+                               "date": as_of.isoformat(), "tier": "L4", "fee_complete": True})
+
+    monkeypatch.setattr(screen, "screen_one", fake_screen_one)
+    out = tmp / "out_hist_main"
+    rc = screen.main(["--screen-only", "--codes", "000300", "--out", str(out)])
+    assert rc == 0, rc
+    data = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    row = data["rows"][0]
+    assert row["status"] == "selected"
+    assert row["etf"]["size"] == 2.16 and row["etf"]["date"] == as_of.isoformat()
+    assert row["etf"]["size_refresh"] == "skipped-historical-asof"
+    assert data["counts"]["selected"] == 1 and data["counts"]["unjudged"] == 0
+
+
+def test_r05_fetch_fund_info_ignores_future_quote_and_undated_fee_for_historical(monkeypatch):
+    import screen
+    monkeypatch.setattr(screen, "_read_etf_cache",
+                        lambda code: (_ for _ in ()).throw(
+                            AssertionError("历史 as_of 不得读取当前无日期费率的 ETF 信息缓存")))
+    monkeypatch.setattr(screen, "_latest_etf_size",
+                        lambda code: (_ for _ in ()).throw(
+                            AssertionError("历史 as_of 不得读取当前实时规模")))
+    rec = screen._fetch_fund_info("510300", as_of="2026-11-01")
+    assert rec.get("size") is None
+    assert not rec.get("fee_complete")
+    assert rec.get("fee") is None
+
+
+def test_r05_historical_as_of_cached_complete_fee_cannot_make_l4(monkeypatch):
+    """复现：缓存当前 fee=0.9 完整 + 理杏仁 as_of 费用不完整 → 不得 pass/L4/0.9。"""
+    import screen
+    from index_universe import IndexInfo
+    monkeypatch.delenv("IIA_ETF_MODE", raising=False)
+    monkeypatch.setattr(screen, "RUN_END", dt.date(2026, 11, 1))
+    monkeypatch.setattr(screen, "_read_etf_cache",
+                        lambda code: {"size": 3.0, "date": "2026-12-15", "fee": 0.9,
+                                      "fee_complete": True, "fee_source": "基金页面实际分项",
+                                      "fee_parts": {"管理费率": 0.5, "托管费率": 0.1,
+                                                    "销售服务费率": 0.2, "其他费用": 0.1}})
+    monkeypatch.setattr(screen, "_latest_etf_size",
+                        lambda code: {"size": 3.0, "date": "2026-12-15"})
+    monkeypatch.setattr(screen.etf_data, "fetch", lambda *a, **k: {
+        "size_yi": 3.0, "size_date": "2026-10-30",
+        "trade_date": "2026-10-30", "volume": 10000, "amount": 21000.0,
+        "close": 2.1, "nav": 2.1, "nav_date": "2026-10-30",
+        "premium_pct": 0.0, "premium_basis": "same_day_nav",
+        "premium_reason": "same_day", "premium_date": "2026-10-30",
+        "manage_fee": None, "custody_fee": None, "sales_fee": None, "fee_date": "",
+        "fee_complete": False, "tier": "L3.5",
+        "expected_trade_date": "2026-10-30", "data_fresh": True,
+    })
+    info = IndexInfo(area="cn", code="000300", name="沪深300")
+    ej = screen._etf_judge(info, _TrackDS())
+    assert ej["status"] == "unjudged"
+    assert ej["reason"] == "etf_data_incomplete"
+    etf = ej["etf"]
+    assert etf["fee_complete"] is False
+    assert etf.get("fee") is None
+    assert etf["tier"] == "L3.5" and etf["tier"] != "L4"
+    assert screen._etf_fee_pct(etf) is None
+
+
+def test_r05_read_etf_cache_strips_undated_fees_for_historical_asof(monkeypatch, tmp):
+    import screen
+    today = dt.date.today()
+    hist = (today - dt.timedelta(days=10)).isoformat()
+    monkeypatch.setattr(screen, "ETF_CACHE_DIR", tmp / "etf_cache")
+    (tmp / "etf_cache").mkdir()
+    rec = {"size": 3.0, "date": (today - dt.timedelta(days=12)).isoformat(),
+           "fee": 0.9, "fee_complete": True,
+           "fee_parts": {"管理费率": 0.5, "托管费率": 0.1},
+           "fee_source": "基金页面实际分项", "fee_date": hist}
+    (tmp / "etf_cache" / "510300.json").write_text(
+        json.dumps({"saved": dt.datetime.now().isoformat(), "data": rec}), encoding="utf-8")
+    stripped = screen._read_etf_cache("510300", as_of=hist)
+    assert stripped["fee_complete"] is False
+    assert stripped.get("fee") is None and "fee_parts" not in stripped
+    live = screen._read_etf_cache("510300", as_of=today.isoformat())
+    assert live["fee_complete"] is True and live["fee"] == 0.9
+
+
+def test_previous_trading_day_handles_holiday_and_weekend(monkeypatch):
+    import screen
+    d = dt.date
+    dates = [d(2026, 9, 29), d(2026, 9, 30), d(2026, 10, 8), d(2026, 10, 9)]
+    # 周中假期：base=2026-10-07 不在交易序列，上一交易日应为 09-30（不是 10-06）。
+    assert screen._previous_trading_day(d(2026, 10, 7), dates) == d(2026, 9, 30)
+    # base 是交易日：取前一交易日。
+    assert screen._previous_trading_day(d(2026, 10, 9), dates) == d(2026, 10, 8)
+    # 周末（周一 base）→ 周五。
+    assert screen._previous_trading_day(d(2026, 10, 12), dates) == d(2026, 10, 9)
+    # 无日历时退回上一自然工作日（周日 → 周五）。
+    assert screen._previous_trading_day(d(2026, 10, 11), []) == d(2026, 10, 9)
+
+
+def test_market_trading_dates_reads_cached_daily(monkeypatch):
+    import screen
+    rows = [{"date": x} for x in ("2026-09-29", "2026-09-30", "2026-10-08", "2026-10-09")]
+    monkeypatch.setattr(screen.data_source, "_read_cache",
+                        lambda *a, **k: {"data": rows})
+    got = screen._market_trading_dates("cn", "000300", dt.date(2026, 10, 7))
+    assert [x.isoformat() for x in got] == ["2026-09-29", "2026-09-30"]
+    monkeypatch.setattr(screen.data_source, "_read_cache", lambda *a, **k: None)
+    assert screen._market_trading_dates("cn", "000300", dt.date(2026, 10, 7)) == []
+
+
+def test_refresh_etf_sizes_uses_calendar_for_holiday_quote(monkeypatch):
+    """周中假期最后交易日早于上一自然工作日，也不得误判为过期。"""
+    import screen
+    today = dt.date.today()
+    last_trade = today - dt.timedelta(days=5)
+    cal = [today - dt.timedelta(days=12), last_trade]
+    monkeypatch.delenv("IIA_DATA_END", raising=False)
+    monkeypatch.delenv("IIA_DATA_END_CN", raising=False)
+    monkeypatch.setattr(screen, "RUN_END", today)
+    monkeypatch.setattr(screen, "_market_trading_dates", lambda area, code, base: cal)
+
+    def mk():
+        return screen.Row(area="cn", code="000300", name="沪深300", status="selected",
+                          data_end=today.isoformat(), a_speed=0.01,
+                          etf={"code": "510300", "size": 2.16, "date": "2025-01-01"})
+
+    r = mk()
+    monkeypatch.setattr(screen, "_latest_etf_sizes",
+                        lambda codes: {"510300": {"size": 3.0, "date": last_trade.isoformat()}})
+    screen._refresh_etf_sizes([r])
+    assert r.status == "selected"
+    assert r.etf["size"] == 3.0 and r.etf["date"] == last_trade.isoformat()
+
+    r2 = mk()
+    older = (last_trade - dt.timedelta(days=1)).isoformat()
+    monkeypatch.setattr(screen, "_latest_etf_sizes",
+                        lambda codes: {"510300": {"size": 3.0, "date": older}})
+    screen._refresh_etf_sizes([r2])
+    assert r2.status == "unjudged" and "早于上一交易日" in r2.fail_reason
+
+
+# ====================================================================== R-06
+
+
+def _daily_ending(end: dt.date, n: int = 180):
+    start = end - dt.timedelta(days=n - 1)
+    return [SimpleNamespace(date=start + dt.timedelta(days=i),
+                            pe=10 + i * 0.01, pb=1 + i * 0.001, ps=2 + i * 0.002)
+            for i in range(n)]
+
+
+def test_r06_screen_one_rejects_degraded_and_stale_daily(monkeypatch):
+    import screen
+    from index_universe import IndexInfo
+    info = IndexInfo(area="cn", code="000300", name="沪深300")
+    monkeypatch.setattr(screen, "RUN_END", dt.date(2026, 12, 15))
+    monkeypatch.setattr(screen, "_tracking_has_etf", lambda info, ds: True)
+
+    class DS:
+        def __init__(self, daily, degraded=False):
+            self.daily = daily
+            self.degraded = degraded
+
+        def fetch_fundamental(self, *a, **k):
+            last = self.daily[-1].date.isoformat()
+            return SimpleNamespace(ok=True, daily=self.daily, degraded=self.degraded,
+                                   reason="401；已降级使用缓存" if self.degraded else "",
+                                   data_through=self.daily[-1].date, data=[])
+
+    # 降级日频：即使末日等于目标日，也不得计算统计。
+    row = screen.screen_one(info, DS(_daily_ending(dt.date(2026, 12, 15)), degraded=True))
+    assert row.status == "unjudged" and "降级" in row.fail_reason
+    assert row.data_end == "2026-12-15"
+    assert not row.current_pcts  # 未进入统计
+
+    # 非降级但末日落后于目标截止日：旧快照不得当当日。
+    row = screen.screen_one(info, DS(_daily_ending(dt.date(2026, 12, 1)), degraded=False))
+    assert row.status == "unjudged" and "未更新至目标截止日" in row.fail_reason
+    assert row.data_end == "2026-12-01"
+    assert not row.current_pcts
+
+    # 未来日频（晚于目标截止日）：同样拒绝。
+    row = screen.screen_one(info, DS(_daily_ending(dt.date(2026, 12, 20)), degraded=False))
+    assert row.status == "unjudged" and "晚于目标截止日" in row.fail_reason
+
+
+def test_r06_screen_one_rejects_degraded_financials(monkeypatch):
+    import screen
+    from index_universe import IndexInfo
+    from stats import criteria_cache
+    info = IndexInfo(area="cn", code="000300", name="沪深300")
+    monkeypatch.setattr(screen, "RUN_END", dt.date(2026, 12, 15))
+    monkeypatch.setattr(screen, "_tracking_has_etf", lambda info, ds: True)
+
+    class T:
+        passed = True
+
+    class DS:
+        def fetch_fundamental(self, *a, **k):
+            return SimpleNamespace(ok=True, daily=_daily_ending(dt.date(2026, 12, 15)),
+                                   degraded=False, reason="", data=[])
+
+        def fetch_fs(self, *a, **k):
+            return SimpleNamespace(ok=True, fin=[object()], data=[], degraded=True,
+                                   reason="401；已降级使用 2026-09-01 缓存", data_through=None)
+
+    monkeypatch.setattr(screen, "_pcts", lambda daily, key: (
+        {"PE": [0.2], "PB": [0.2], "PS": [0.5]}, {"PE": [True], "PB": [True], "PS": [True]},
+        {"PE": 0.1, "PB": 0.1, "PS": 0.5}))
+    monkeypatch.setattr(screen, "_gate_info", lambda seq: {"ready": True})
+    monkeypatch.setattr(screen, "_etf_judge", lambda info, ds: {
+        "status": "pass", "reason": "", "etfs": [{"code": "510300", "tier": "L4"}],
+        "etf": {"code": "510300", "size": 3.0, "tier": "L4", "fee_complete": True,
+                "manage_fee": 0.005, "custody_fee": 0.001}})
+    monkeypatch.setattr(criteria_cache, "get_or_compute", lambda *a, **k: {
+        m: {"c5": {}, "c4": {}, "_c5": T(), "_c4": T()} for m in ("PE", "PB", "PS")})
+    row = screen.screen_one(info, DS())
+    assert row.status == "unjudged"
+    assert "财务使用降级缓存" in row.fail_reason
+    assert row.data_end == "2026-12-15"
+
+
+def test_r06_write_outputs_downgrades_lagging_and_reports_min_cutoff(monkeypatch, tmp):
+    import screen
+    monkeypatch.delenv("IIA_DATA_END", raising=False)
+    monkeypatch.delenv("IIA_DATA_END_CN", raising=False)
+    monkeypatch.setattr(screen, "RUN_END", dt.date(2026, 12, 15))
+    old = screen.Row(area="cn", code="111111", name="老入选", status="selected",
+                     data_end="2026-12-01", low_metrics=["PE"])
+    fresh = screen.Row(area="cn", code="222222", name="新否决", status="rejected",
+                       fail_reason="c3_not_low", data_end="2026-12-15")
+    counts = screen.write_outputs([old, fresh], tmp / "out")
+    assert counts["selected"] == 0 and counts["rejected"] == 1 and counts["unjudged"] == 1
+    assert counts["judged"] == 1  # 落后入选行不再计入已判定
+    assert old.status == "unjudged" and "落后" in old.fail_reason
+    assert counts["data_end_by_area"]["cn"] == "2026-12-01"  # 最小截止日，不被 12-15 遮盖
+    assert counts["data_end_max_by_area"]["cn"] == "2026-12-15"
+    lag = counts["data_lag_rows"]
+    assert len(lag) == 1 and lag[0]["code"] == "111111" and lag[0]["target"] == "2026-12-15"
+    data = json.loads((tmp / "out" / "results.json").read_text(encoding="utf-8"))
+    assert any(r["code"] == "111111" and r["status"] == "unjudged" for r in data["rows"])
+    assert "数据截止落后" in (tmp / "out" / "report.md").read_text(encoding="utf-8")
+
+
+# ====================================================================== R-07
+
+
+def _write_screen_run(scr_dir: pathlib.Path, bid: str, iso: str):
+    scr_dir.mkdir(parents=True, exist_ok=True)
+    counts = {"total": 1, "selected": 1, "rejected": 0, "unjudged": 0,
+              "size_unknown": 0, "judged": 1, "data_cutoff": iso,
+              "data_end_by_area": {"cn": iso}, "counts_by_area": {"cn": 1}}
+    (scr_dir / "results.json").write_text(json.dumps({
+        "params": {}, "params_hash": "h", "build_id": bid, "counts": counts,
+        "rows": [{"area": "cn", "code": "000300", "name": "沪深300", "status": "selected"}],
+    }, ensure_ascii=False), encoding="utf-8")
+    (scr_dir / "build_info.json").write_text(json.dumps({"build_id": bid}), encoding="utf-8")
+    (scr_dir / f"选指报告_{iso}.html").write_text("<html><body>本次选指报告</body></html>",
+                                                 encoding="utf-8")
+
+
+def _write_dist_run(dist_dir: pathlib.Path, bid: str, iso: str):
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    (dist_dir / "build_info.json").write_text(json.dumps({"build_id": bid}), encoding="utf-8")
+    (dist_dir / f"估值分布_{iso}.html").write_text("<html><body>本次估值分布</body></html>",
+                                                 encoding="utf-8")
+
+
+def _atlas_env(monkeypatch, tmp, bid="bid-r07"):
+    import atlas
+    import snapshot
+    monkeypatch.setattr(atlas, "BASE", tmp)
+    (tmp / "VERSION").write_text("394", encoding="utf-8")
+    monkeypatch.setattr(atlas.build_id, "compute", lambda *a, **k: bid)
+    monkeypatch.setattr(snapshot, "detect_targets",
+                        lambda *a, **k: {"cn": dt.date.today()})
+    monkeypatch.setattr(snapshot, "warm_daily", lambda *a, **k: {})
+    try:
+        import hygiene
+        monkeypatch.setattr(hygiene, "check",
+                            lambda *a, **k: SimpleNamespace(errors=[]))
+    except Exception:
+        pass
+    return atlas, bid
+
+
+def test_r07_parallel_rc4_without_fresh_report_refuses_old_reports(monkeypatch, tmp, capsys):
+    import datetime as _dt
+    atlas, bid = _atlas_env(monkeypatch, tmp)
+    today = _dt.date.today()
+    iso = today.isoformat()
+    dname = f"{today:%Y%m%d}"
+    scr_dir = tmp / "reports_screen" / dname
+    dist_dir = tmp / "reports_distribution" / dname
+    # 同目录旧报告：旧 build_id + 旧 mtime。
+    _write_screen_run(scr_dir, "old-build", iso)
+    _write_dist_run(dist_dir, "old-build", iso)
+    old_ts = time.time() - 3600
+    for p in scr_dir.iterdir():
+        os.utime(p, (old_ts, old_ts))
+    for p in dist_dir.iterdir():
+        os.utime(p, (old_ts, old_ts))
+    monkeypatch.setattr(atlas, "_run_parallel", lambda *a, **k: (4, 0))
+    out = tmp / "out-par-rc4"
+    rc = atlas.main(["选指", "--out", str(out), "--refresh"])
+    assert rc == 4  # 不得把 screen rc=4 当成功返回 0
+    combined = out / f"估值分布与选指报告_{iso}.html"
+    assert not combined.exists()  # 不得用旧报告/占位符生成合并页
+    printed = capsys.readouterr()
+    assert "报告缺失" not in printed.out
+    assert "合并报告：" not in printed.out
+
+
+def test_r07_parallel_rc4_with_fresh_complete_reports_writes_and_propagates(monkeypatch, tmp):
+    import datetime as _dt
+    atlas, bid = _atlas_env(monkeypatch, tmp)
+    today = _dt.date.today()
+    iso = today.isoformat()
+    dname = f"{today:%Y%m%d}"
+    scr_dir = tmp / "reports_screen" / dname
+    dist_dir = tmp / "reports_distribution" / dname
+
+    def fake_parallel(*a, **k):
+        _write_screen_run(scr_dir, os.environ["IIA_BUILD_ID"], iso)
+        _write_dist_run(dist_dir, os.environ["IIA_BUILD_ID"], iso)
+        return (4, 0)
+
+    monkeypatch.setattr(atlas, "_run_parallel", fake_parallel)
+    out = tmp / "out-par-fresh"
+    rc = atlas.main(["选指", "--out", str(out), "--refresh"])
+    assert rc == 4
+    combined = out / f"估值分布与选指报告_{iso}.html"
+    assert combined.is_file()
+    html = combined.read_text(encoding="utf-8")
+    assert "本次选指报告" in html and "本次估值分布" in html
+    assert "报告缺失" not in html
+
+
+def test_r07_parallel_rc3_propagates_and_rc0_still_zero(monkeypatch, tmp):
+    import datetime as _dt
+    atlas, bid = _atlas_env(monkeypatch, tmp)
+    today = _dt.date.today()
+    iso = today.isoformat()
+    dname = f"{today:%Y%m%d}"
+    scr_dir = tmp / "reports_screen" / dname
+    dist_dir = tmp / "reports_distribution" / dname
+
+    def fake_parallel(*a, **k):
+        _write_screen_run(scr_dir, os.environ["IIA_BUILD_ID"], iso)
+        _write_dist_run(dist_dir, os.environ["IIA_BUILD_ID"], iso)
+        return (3, 0)
+
+    monkeypatch.setattr(atlas, "_run_parallel", fake_parallel)
+    out = tmp / "out-par-3"
+    assert atlas.main(["选指", "--out", str(out), "--refresh"]) == 3
+    assert (out / f"估值分布与选指报告_{iso}.html").is_file()
+    assert atlas.main(["选指", "--out", str(out), "--refresh"]) == 3
+
+    # 去抖动：第三段验证“本轮 rc=0 但没有本次新产物”。上一轮 fake 子进程写入的
+    # 产物可能距本次 main 开始不足 atlas._fresh_file 的 5ms 容差（Windows 上更不稳定），
+    # 因此显式把上一轮产物 mtime 调旧，不依赖两轮调用之间的墙钟耗时。
+    old_ts = time.time() - 3600
+    for _d in (scr_dir, dist_dir):
+        for _p in _d.iterdir():
+            os.utime(_p, (old_ts, old_ts))
+
+    monkeypatch.setattr(atlas, "_run_parallel", lambda *a, **k: (0, 0))
+    out0 = tmp / "out-par-0"
+    assert atlas.main(["选指", "--out", str(out0), "--refresh"]) == 1  # 无本次产物 -> 失败
+    assert not (out0 / f"估值分布与选指报告_{iso}.html").exists()
+
+
+def test_r07_sequential_propagates_rc3_and_aborts_on_missing_rc4(monkeypatch, tmp):
+    import datetime as _dt
+    import screen
+    import distribution
+    atlas, bid = _atlas_env(monkeypatch, tmp)
+    today = _dt.date.today()
+    iso = today.isoformat()
+    dname = f"{today:%Y%m%d}"
+    scr_dir = tmp / "reports_screen" / dname
+    dist_dir = tmp / "reports_distribution" / dname
+    monkeypatch.setenv("IIA_ATLAS_SEQUENTIAL", "1")
+    called = {}
+
+    def fake_screen(argv):
+        called["screen"] = True
+        _write_screen_run(scr_dir, os.environ["IIA_BUILD_ID"], iso)
+        return 3
+
+    def fake_dist(argv):
+        called["dist"] = True
+        _write_dist_run(dist_dir, os.environ["IIA_BUILD_ID"], iso)
+        return 0
+
+    monkeypatch.setattr(screen, "main", fake_screen)
+    monkeypatch.setattr(distribution, "main", fake_dist)
+    out = tmp / "out-seq-3"
+    assert atlas.main(["选指", "--out", str(out), "--refresh"]) == 3
+    assert called == {"screen": True, "dist": True}
+    assert (out / f"估值分布与选指报告_{iso}.html").is_file()
+
+    # 顺序分支：screen rc=4 未写报告 -> 不跑 distribution、不写合并页，返回 4。
+    called.clear()
+    scr2 = tmp / "reports_screen" / "never"
+    shutil.rmtree(scr_dir, ignore_errors=True)
+    shutil.rmtree(dist_dir, ignore_errors=True)
+    monkeypatch.setattr(screen, "main", lambda argv: 4)
+    monkeypatch.setattr(distribution, "main", fake_dist)
+    out2 = tmp / "out-seq-4"
+    assert atlas.main(["选指", "--out", str(out2), "--refresh"]) == 4
+    assert called == {}
+    assert not (out2 / f"估值分布与选指报告_{iso}.html").exists()
+
+
+def test_r07_write_combined_refuses_missing_reports(tmp):
+    import atlas
+    with pytest.raises(FileNotFoundError):
+        atlas._write_combined(tmp / "out", "选指", tmp / "scr", tmp / "dist")
+
+
+# ====================================================================== R-08
+
+
+def _fake_universe_rows(area: str, n: int):
+    if area == "cn":
+        return [{"stockCode": f"{600000 + i:06d}", "name": f"沪指数{i}"} for i in range(n)]
+    if area == "hk":
+        return [{"stockCode": f"HK{i:04d}", "name": f"港指数{i}"} for i in range(n)]
+    return [{"stockCode": f".US{i:04d}", "name": f"美指数{i}"} for i in range(n)]
+
+
+def _fake_universe_rows_indexinfo(area: str, n: int):
+    import index_universe as iu
+    return [iu.IndexInfo(area=area, code=r["stockCode"], name=r["name"])
+            for r in _fake_universe_rows(area, n)]
+
+
+def test_r08_partial_market_failure_not_marked_live(monkeypatch, tmp):
+    import index_universe as iu
+    import data_source as ds
+    monkeypatch.setattr(iu, "CACHE_DIR", tmp / "universe")
+    monkeypatch.setattr(iu.config, "read_token", lambda: "fake-token")
+    cn_rows = _fake_universe_rows("cn", 520)
+
+    def fake_req(url, payload):
+        if url.endswith("cn/index"):
+            return {"data": cn_rows}
+        raise RuntimeError("503 限流")
+
+    monkeypatch.setattr(ds, "_request_with_retry", fake_req)
+    items, source, status, errors = iu.fetch_universe_detailed(force=True)
+    assert source == "partial" and source != "live"
+    assert len(items) == 520 and all(it.area == "cn" for it in items)
+    assert status == {"cn": "live", "hk": "missing", "us": "missing"}
+    assert "hk" in errors and "us" in errors
+    u = iu.Universe(items, source, area_status=status, area_errors=errors)
+    problems = iu.validate_full_universe(u)
+    assert any("部分市场缺失" in p for p in problems)
+    assert any("缺少市场 hk" in p for p in problems)
+    assert any("缺少市场 us" in p for p in problems)
+    # 普通 fetch_universe 入口也不得再返回 live。
+    items2, source2 = iu.fetch_universe(force=True)
+    assert source2 == "partial"
+
+
+def test_r08_stale_cache_and_fallback_preserve_status(monkeypatch, tmp):
+    import index_universe as iu
+    import data_source as ds
+    monkeypatch.setattr(iu, "CACHE_DIR", tmp / "universe")
+    # 干净 CI 没有真实 token；明确给假 token，确保走已打桩的传输层而不是在
+    # config.read_token() 里提前抛 TokenMissing（否则会误判为 missing/partial）。
+    monkeypatch.setattr(iu.config, "read_token", lambda: "fake-token")
+
+    def boom(*a, **k):
+        raise RuntimeError("401 Unauthorized")
+
+    monkeypatch.setattr(ds, "_request_with_retry", boom)
+    items, source = iu.fetch_universe(force=True)
+    assert source == "fallback" and len(items) == 12
+    u = iu.Universe(items, source)
+    assert any("内置兜底" in p for p in iu.validate_full_universe(u))
+
+    # 过期缓存的 hk + live cn/us：整体只能是 stale，不是 live。
+    old = (dt.date.today() - dt.timedelta(days=30)).isoformat()
+    (tmp / "universe").mkdir(parents=True, exist_ok=True)
+    (tmp / "universe" / "hk.json").write_text(json.dumps({
+        "fetched_at": old, "data": _fake_universe_rows("hk", 36)}), encoding="utf-8")
+
+    def partial_req(url, payload):
+        if url.endswith("cn/index"):
+            return {"data": _fake_universe_rows("cn", 520)}
+        if url.endswith("us/index"):
+            return {"data": _fake_universe_rows("us", 1)}
+        raise RuntimeError("hk timeout")
+
+    monkeypatch.setattr(ds, "_request_with_retry", partial_req)
+    items2, source2, status2, _errs = iu.fetch_universe_detailed(force=True)
+    assert source2 == "stale" and source2 != "live"
+    assert status2["hk"] == "stale" and status2["cn"] == "live" and status2["us"] == "live"
+    u2 = iu.Universe(items2, source2, area_status=status2)
+    assert any("过期缓存" in p for p in iu.validate_full_universe(u2))
+
+
+def test_r08_full_coverage_cache_passes_validation(monkeypatch, tmp):
+    import index_universe as iu
+    rows = {}
+    for area, n in (("cn", 520), ("hk", 36), ("us", 1)):
+        rows[area] = _fake_universe_rows(area, n)
+    for area, items in rows.items():
+        (tmp / "universe").mkdir(parents=True, exist_ok=True)
+        (tmp / "universe" / f"{area}.json").write_text(json.dumps({
+            "fetched_at": dt.date.today().isoformat(), "data": items}), encoding="utf-8")
+    monkeypatch.setattr(iu, "CACHE_DIR", tmp / "universe")
+    items, source = iu.fetch_universe(force=False)
+    assert source == "cache" and len(items) == 557
+    assert iu.validate_full_universe(iu.Universe(items, source)) == []
+
+
+def test_r08_truncated_or_duplicate_live_universe_rejected(monkeypatch, tmp):
+    import index_universe as iu
+    import data_source as ds
+    # 1) M-06：旧 90% 边界 468/33/1 现在也不得通过（必须达到已知完整基线 520/36/1）。
+    cn468 = _fake_universe_rows_indexinfo("cn", 468)
+    hk33 = _fake_universe_rows_indexinfo("hk", 33)
+    us = _fake_universe_rows_indexinfo("us", 1)
+    u = iu.Universe(cn468 + hk33 + us, "live",
+                    area_status={"cn": "live", "hk": "live", "us": "live"})
+    probs = iu.validate_full_universe(u)
+    assert any("低于完整覆盖基线" in p and "市场 cn" in p for p in probs), probs
+    assert any("低于完整覆盖基线" in p and "市场 hk" in p for p in probs), probs
+
+    # 2) 三市场接口都“成功”但清单截断：fetch 必须标 partial/short，不得标 live，
+    #    且不得用截断结果覆盖已缓存的完整清单。
+    monkeypatch.setattr(iu, "CACHE_DIR", tmp / "universe")
+    monkeypatch.setattr(iu.config, "read_token", lambda: "fake-token")
+    (tmp / "universe").mkdir(parents=True, exist_ok=True)
+    full = {}
+    for area, n in (("cn", 520), ("hk", 36), ("us", 1)):
+        full[area] = _fake_universe_rows(area, n)
+        (tmp / "universe" / f"{area}.json").write_text(json.dumps({
+            "fetched_at": dt.date.today().isoformat(), "data": full[area]}), encoding="utf-8")
+
+    def fake_req(url, payload):
+        if url.endswith("cn/index"):
+            return {"data": _fake_universe_rows("cn", 468)}
+        if url.endswith("hk/index"):
+            return {"data": _fake_universe_rows("hk", 33)}
+        return {"data": _fake_universe_rows("us", 1)}
+
+    monkeypatch.setattr(ds, "_request_with_retry", fake_req)
+    items, source, status, _errors = iu.fetch_universe_detailed(force=True)
+    assert source == "partial" and source != "live"
+    assert status["cn"] == "short" and status["hk"] == "short"
+    u_live = iu.Universe(items, source, area_status=status)
+    probs_live = iu.validate_full_universe(u_live)
+    assert any("低于完整覆盖基线" in p and "市场 cn" in p for p in probs_live), probs_live
+    assert len(json.loads((tmp / "universe" / "cn.json").read_text(encoding="utf-8"))["data"]) == 520
+    assert len(json.loads((tmp / "universe" / "hk.json").read_text(encoding="utf-8"))["data"]) == 36
+
+    # 3) 520/32/1：hk 少 4 只也不得通过。
+    u_hk = iu.Universe(_fake_universe_rows_indexinfo("cn", 520) +
+                       _fake_universe_rows_indexinfo("hk", 32) + us, "live",
+                       area_status={"cn": "live", "hk": "live", "us": "live"})
+    probs_hk = iu.validate_full_universe(u_hk)
+    assert any("低于完整覆盖基线" in p and "市场 hk" in p for p in probs_hk), probs_hk
+
+    # 4) 数量够但同市场代码重复（重复项顶替了唯一项）→ 拒绝。
+    cn_full = _fake_universe_rows_indexinfo("cn", 520)
+    cn_full[-1] = iu.IndexInfo(area="cn", code=cn_full[0].code, name="重复代码")
+    u_dup = iu.Universe(cn_full + _fake_universe_rows_indexinfo("hk", 36) +
+                        _fake_universe_rows_indexinfo("us", 1), "live",
+                        area_status={"cn": "live", "hk": "live", "us": "live"})
+    probs_dup = iu.validate_full_universe(u_dup)
+    assert any("重复代码" in p and "市场 cn" in p for p in probs_dup), probs_dup
+
+    # 5) 正常全量 520/36/1 通过；合法增长到 521 也通过并更新完整基线。
+    u_ok = iu.Universe(_fake_universe_rows_indexinfo("cn", 520) +
+                       _fake_universe_rows_indexinfo("hk", 36) + us, "live",
+                       area_status={"cn": "live", "hk": "live", "us": "live"})
+    assert iu.validate_full_universe(u_ok) == []
+    monkeypatch.setattr(ds, "_request_with_retry", lambda url, payload: {
+        "data": (_fake_universe_rows("cn", 521) if url.endswith("cn/index")
+                 else _fake_universe_rows("hk", 36) if url.endswith("hk/index")
+                 else _fake_universe_rows("us", 1))})
+    items_g, source_g, status_g, _e = iu.fetch_universe_detailed(force=True)
+    assert source_g == "live" and len([it for it in items_g if it.area == "cn"]) == 521
+    assert iu.validate_full_universe(
+        iu.Universe(items_g, source_g, area_status=status_g)) == []
+    # 基线已升到 521：下一次若退回 520 视为截断/不完整。
+    u_back = iu.Universe(_fake_universe_rows_indexinfo("cn", 520) +
+                         _fake_universe_rows_indexinfo("hk", 36) + us, "live",
+                         area_status={"cn": "live", "hk": "live", "us": "live"})
+    assert any("低于完整覆盖基线" in p and "市场 cn" in p
+               for p in iu.validate_full_universe(u_back))
+
+
+def test_r08_screen_and_distribution_refuse_incomplete_full_market(monkeypatch, tmp):
+    import screen
+    import distribution
+    import index_universe as iu
+    import data_source
+    fallback = iu.Universe(
+        [iu.IndexInfo(area=a, code=c, name=n) for n, (a, c) in iu.CORE_FALLBACK.items()],
+        "fallback", area_status={"cn": "missing", "hk": "missing", "us": "missing"})
+    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: fallback)
+    monkeypatch.setattr(data_source, "DataSource",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("不应进入取数")))
+    monkeypatch.setenv("IIA_ATLAS_CHILD", "1")
+
+    s_out = tmp / "screen_out"
+    rc = screen.main(["--screen-only", "--out", str(s_out)])
+    assert rc == 1
+    assert not (s_out / "results.json").exists()
+    assert not list(s_out.glob("*.html"))
+
+    d_out = tmp / "dist_out"
+    rc = distribution.main(["--distribution-only", "--out", str(d_out)])
+    assert rc == 1
+    assert not list(d_out.glob("*.html"))
+
+
+def test_r08_targeted_single_index_still_uses_fallback(monkeypatch, tmp):
+    import screen
+    import distribution
+    import index_universe as iu
+    import data_source
+    fallback = iu.Universe(
+        [iu.IndexInfo(area=a, code=c, name=n) for n, (a, c) in iu.CORE_FALLBACK.items()],
+        "fallback", area_status={"cn": "missing", "hk": "missing", "us": "missing"})
+    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: fallback)
+    monkeypatch.setenv("IIA_ATLAS_CHILD", "1")
+    monkeypatch.setattr(screen, "CACHE_DIR", tmp / "screen_cache")
+    monkeypatch.setattr(screen, "ETF_CACHE_DIR", tmp / "etf_cache")
+    monkeypatch.setattr(screen, "RUN_END", None)
+
+    class FakeDS:
+        def __init__(self, *a, **k):
+            pass
+
+    monkeypatch.setattr(data_source, "DataSource", FakeDS)
+    monkeypatch.setattr(screen, "screen_one",
+                        lambda info, ds: screen.Row(area=info.area, code=info.code,
+                                                    name=info.name, status="rejected",
+                                                    fail_reason="stub_reject"))
+    s_out = tmp / "screen_single"
+    rc = screen.main(["--screen-only", "--codes", "000300", "--out", str(s_out)])
+    assert rc in (0, 3)
+    assert (s_out / "results.json").is_file()
+
+    # 估值分布单指数/调试查询同样可用退回清单（--codes 跑通并输出报告）。
+    today = dt.date.today()
+
+    def fake_load_one(info, ds, raw_ds=None):
+        return ([today], {"PE": [0.1], "PB": [0.2], "PS": [0.5]},
+                {"PE": [True], "PB": [True], "PS": [True]},
+                {"PE": [10.0], "PB": [1.0], "PS": [2.0]})
+
+    monkeypatch.setattr(distribution, "load_one", fake_load_one)
+    d_out = tmp / "dist_single"
+    rc2 = distribution.main(["--distribution-only", "--codes", "000300", "--out", str(d_out)])
+    assert rc2 == 0, rc2
+    assert list(d_out.glob("估值分布_*.html"))
+
+
+# ====================================================================== M-04
+
+
+def _fin_pt(period, visible, value):
+    return SimpleNamespace(period=period, visible_from=visible,
+                           np_ttm=value, equity=value, revenue_ttm=value)
+
+
+def test_m04_orders_by_period_not_disclosure_date():
+    import screen
+    fin = [
+        _fin_pt(dt.date(2025, 12, 31), dt.date(2026, 4, 29), 100.0),  # 年报后披露
+        _fin_pt(dt.date(2026, 3, 31), dt.date(2026, 4, 28), 120.0),   # 一季报先披露
+    ]
+    got = screen.c5_financial_growth(fin, ["PE"], as_of=dt.date(2026, 6, 30))
+    assert got["passed"] is True and got["status"] == "pass"
+    assert got["periods"] == ["2025-12-31", "2026-03-31"]
+    assert "+20.00%" in got["detail"]
+
+
+def test_m04_same_period_restatement_deduped_to_earliest_version():
+    import screen
+    only_same = [
+        _fin_pt(dt.date(2026, 9, 30), dt.date(2026, 10, 25), 100.0),
+        _fin_pt(dt.date(2026, 9, 30), dt.date(2026, 11, 20), 200.0),
+    ]
+    got = screen.c5_financial_growth(only_same, ["PE"], as_of=dt.date(2026, 12, 1))
+    assert got["status"] == "unjudged" and got["passed"] is False
+    assert "不足两期" in got["reason"] or "不足两期" in got["detail"]
+
+    with_prev = [
+        _fin_pt(dt.date(2026, 6, 30), dt.date(2026, 8, 20), 90.0),
+        _fin_pt(dt.date(2026, 9, 30), dt.date(2026, 10, 25), 100.0),
+        _fin_pt(dt.date(2026, 9, 30), dt.date(2026, 11, 20), 200.0),
+    ]
+    got2 = screen.c5_financial_growth(with_prev, ["PE"], as_of=dt.date(2026, 12, 1))
+    assert got2["passed"] is True
+    assert got2["periods"] == ["2026-06-30", "2026-09-30"]
+    # 取最早可见版本 100（+11.11%），不是重述后的 200（+122%）。
+    assert "+11.11%" in got2["detail"]
+
+
+def test_m04_missing_quarter_is_unjudged_not_passed():
+    import screen
+    fin = [
+        _fin_pt(dt.date(2025, 9, 30), dt.date(2025, 10, 30), 100.0),
+        _fin_pt(dt.date(2026, 3, 31), dt.date(2026, 4, 30), 200.0),  # 缺 2025-12-31
+    ]
+    got = screen.c5_financial_growth(fin, ["PE"], as_of=dt.date(2026, 6, 30))
+    assert got["status"] == "unjudged" and got["passed"] is False
+    assert got["reason"] == "财务报告期不相邻"
+    assert "不相邻" in got["detail"]
+    assert got["periods"] == ["2025-09-30", "2026-03-31"]
+
+
+def test_m04_streak_uses_cleaned_period_sequence():
+    import screen
+    fin = [
+        _fin_pt(dt.date(2026, 3, 31), dt.date(2026, 4, 25), 100.0),
+        _fin_pt(dt.date(2026, 6, 30), dt.date(2026, 8, 20), 110.0),
+        _fin_pt(dt.date(2026, 6, 30), dt.date(2026, 8, 28), 130.0),  # 重述，不参与
+        _fin_pt(dt.date(2026, 9, 30), dt.date(2026, 10, 25), 120.0),
+    ]
+    got = screen.c5_financial_growth(fin, ["PE"], as_of=dt.date(2026, 12, 1))
+    assert got["passed"] is True
+    assert got["streaks"]["PE"] == 2
+    assert "连涨2季" in got["detail"]
+
+
+# ====================================================================== M-05
+
+
+class _TrackDS:
+    def fetch_tracking_funds(self, code, area=None):
+        return SimpleNamespace(ok=True, reason="", data=[
+            {"stockCode": "510300", "exchange": "sh", "name": "沪深300ETF",
+             "shortName": "300ETF"}])
+
+
+def _etf_fetch_result(*, fee_complete, manage=None, custody=None, fee=None):
+    return {
+        "size_yi": 3.0, "size_date": "2026-12-15",
+        "trade_date": "2026-12-15", "volume": 10000, "amount": 21000.0,
+        "close": 2.1, "nav": 2.1, "nav_date": "2026-12-15",
+        "premium_pct": 0.0, "premium_basis": "same_day_nav",
+        "premium_reason": "same_day", "premium_date": "2026-12-15",
+        "manage_fee": manage, "custody_fee": custody, "sales_fee": None,
+        "fee_complete": fee_complete, "tier": "L4" if fee_complete else "L3.5",
+        "expected_trade_date": "2026-12-15", "data_fresh": True,
+    }
+
+
+def test_m05_lixinger_complete_fees_survive_eastmoney_failure(monkeypatch):
+    import screen
+    from index_universe import IndexInfo
+    monkeypatch.delenv("IIA_ETF_MODE", raising=False)
+    monkeypatch.setattr(screen, "RUN_END", dt.date(2026, 12, 15))
+    monkeypatch.setattr(screen.etf_data, "fetch",
+                        lambda *a, **k: _etf_fetch_result(
+                            fee_complete=True, manage=0.005, custody=0.001))
+    # 东财抓取只返回规模（fee_complete 缺失），甚至带着“分项未解析”的汇总 fee。
+    monkeypatch.setattr(screen, "_fetch_fund_info",
+                        lambda code, as_of=None: {"size": 3.0, "date": "2026-12-15",
+                                                  "fee": 0.9, "fee_complete": False})
+    info = IndexInfo(area="cn", code="000300", name="沪深300")
+    ej = screen._etf_judge(info, _TrackDS())
+    assert ej["status"] == "pass", ej
+    etf = ej["etf"]
+    assert etf["fee_complete"] is True
+    assert etf["manage_fee"] == 0.005 and etf["custody_fee"] == 0.001
+    assert etf.get("fee") is None  # 不采用东财“分项未解析”的汇总
+    assert etf["tier"] == "L4"
+    # screen_one 的管托兜底可达：0.005+0.001 = 0.6%。
+    fee_pct = screen._etf_fee_pct(etf)
+    assert fee_pct == pytest.approx(0.6)
+    assert etf["fee"] == pytest.approx(0.6)
+    assert "理杏仁" in etf["fee_source"]
+
+
+def test_m05_both_fee_sources_missing_stays_incomplete(monkeypatch):
+    import screen
+    from index_universe import IndexInfo
+    monkeypatch.delenv("IIA_ETF_MODE", raising=False)
+    monkeypatch.setattr(screen, "RUN_END", dt.date(2026, 12, 15))
+    monkeypatch.setattr(screen.etf_data, "fetch",
+                        lambda *a, **k: _etf_fetch_result(fee_complete=False))
+    # 兼容旧签名（只接收 code）的测试桩/调用方。
+    monkeypatch.setattr(screen, "_fetch_fund_info",
+                        lambda code: {"size": 3.0, "date": "2026-12-15"})
+    info = IndexInfo(area="cn", code="000300", name="沪深300")
+    ej = screen._etf_judge(info, _TrackDS())
+    assert ej["status"] == "unjudged"
+    assert ej["reason"] == "etf_data_incomplete"
+    etf = ej["etf"]
+    assert etf["fee_complete"] is False
+    assert etf.get("fee") is None
+    assert etf["tier"] == "L3.5"
+    assert screen._etf_fee_pct(etf) is None
+
+
+def test_m05_both_complete_prefers_eastmoney_full_fee_parts(monkeypatch):
+    """两边完整时优先东财最全分项求和（含销售服务费/其他费用），不被0.60%管托低估。"""
+    import screen
+    from index_universe import IndexInfo
+    monkeypatch.delenv("IIA_ETF_MODE", raising=False)
+    today = dt.date.today()
+    monkeypatch.setattr(screen, "RUN_END", today)
+    monkeypatch.setattr(screen.etf_data, "fetch",
+                        lambda *a, **k: _etf_fetch_result(
+                            fee_complete=True, manage=0.005, custody=0.001))
+    parts = {"管理费率": 0.5, "托管费率": 0.1, "销售服务费率": 0.2, "其他费用": 0.05}
+    got = {"size": 3.0, "date": today.isoformat(), "fee": 0.85,
+           "fee_parts": parts, "fee_complete": True, "fee_source": "基金概况页实际分项"}
+    monkeypatch.setattr(screen, "_fetch_fund_info", lambda code, as_of=None: got)
+    info = IndexInfo(area="cn", code="000300", name="沪深300")
+    ej = screen._etf_judge(info, _TrackDS())
+    assert ej["status"] == "pass", ej
+    etf = ej["etf"]
+    assert etf["fee_complete"] is True
+    assert etf["fee"] == pytest.approx(0.85)
+    assert etf["fee_parts"]["销售服务费率"] == pytest.approx(0.2)
+    assert etf["fee_parts"]["其他费用"] == pytest.approx(0.05)
+    assert etf["fee_source"] == "基金概况页实际分项"
+    assert etf["fee_date"] and str(etf["fee_date"])[:10] <= today.isoformat()
+    assert etf["tier"] == "L4"
+    assert screen._etf_fee_pct(etf) == pytest.approx(0.85)
+    assert etf["fee"] == pytest.approx(0.85)
+    assert etf["fee"] != pytest.approx(0.6)
+
+    # 东财只给完整 fee（无分项）时同样优先采用完整汇总，而不是管理+托管兜底。
+    monkeypatch.setattr(screen, "_fetch_fund_info",
+                        lambda code, as_of=None: {
+                            "size": 3.0, "date": today.isoformat(), "fee": 0.88,
+                            "fee_complete": True, "fee_source": "基金接口汇总"})
+    ej2 = screen._etf_judge(info, _TrackDS())
+    etf2 = ej2["etf"]
+    assert ej2["status"] == "pass"
+    assert etf2["fee"] == pytest.approx(0.88)
+    assert etf2["fee_source"] == "基金接口汇总"
+    assert screen._etf_fee_pct(etf2) == pytest.approx(0.88)
+
+
+def test_m05_historical_manage_custody_fallback_marks_missing_components():
+    import screen
+    etf = {"fee_complete": True, "fee": None, "manage_fee": 0.005,
+           "custody_fee": 0.001, "fee_date": "2026-10-30"}
+    fee = screen._etf_fee_pct(etf)
+    assert fee == pytest.approx(0.6)
+    assert "理杏仁" in etf["fee_source"]
+    assert "销售服务费" in etf["fee_missing_components"]
+    assert "未取得" in etf["fee_note"]
+
+
+# ===================================================== PR1 v394 residual round
+
+
+def _weekdays(start: dt.date, end: dt.date, exclude=()):
+    out, cur, ex = [], start, set(exclude)
+    while cur <= end:
+        if cur.weekday() < 5 and cur not in ex:
+            out.append(cur)
+        cur += dt.timedelta(days=1)
+    return out
+
+
+def _pin_trading_days(monkeypatch, calendars):
+    """把 etf_data 的市场交易日历固定为测试给定序列（同时供 screen 复用）。"""
+    import etf_data
+    monkeypatch.setattr(
+        etf_data, "market_trading_dates",
+        lambda area, end=None, code=None: [
+            d for d in calendars.get(area, []) if end is None or d <= end])
+    etf_data.clear_market_calendar_cache()
+
+
+def test_h03_stale_price_nav_premium_not_l4_or_pass(monkeypatch, tmp):
+    import etf_data
+    import screen
+    today = dt.date.today()
+    stale_day = dt.date(2026, 12, 10)
+    cal = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 12, 16))
+    _pin_trading_days(monkeypatch, {"cn": cal})
+    post_rows = {
+        "f_as": [{"fet_as": 3e8, "fet_as_d": stale_day.isoformat()}],
+        "fees": [{"date": stale_day.isoformat(), "m_f_r": 0.005, "c_f_r": 0.001}],
+        "bars": [{"date": stale_day.isoformat(), "close": 2.1, "volume": 10000, "amount": 21000}],
+        "navs": [{"date": stale_day.isoformat(), "netValue": 2.1}],
+    }
+    _setup_etf_env(monkeypatch, tmp, today, post_rows=post_rows,
+                   lsjz_rows=[{"FSRQ": stale_day.isoformat(), "DWJZ": "2.1"}])
+    out = etf_data.fetch("510300", force=True, mode="postclose", as_of="2026-12-16")
+    # 12-16 目标日，各源只到 12-10：即使价格/净值同日、规模/费用齐全也不得 L4/pass。
+    assert out["trade_date"] == out["nav_date"] == out["premium_date"] == "2026-12-10"
+    assert out["expected_trade_date"] == "2026-12-16"
+    assert out["data_fresh"] is False
+    assert "未达最近交易日" in out["fresh_reason"]
+    assert out["tier"] != "L4"
+    dec = screen._decide_etf([{
+        "code": "510300", "size": out["size_yi"], "tier": out["tier"],
+        "data_fresh": out["data_fresh"], "fresh_reason": out["fresh_reason"]}])
+    assert dec["status"] == "unjudged"
+    assert dec["reason"] == "etf_price_stale"
+    assert "未达最近交易日" in dec["note"]
+
+
+def test_h03_fresh_target_day_is_l4_and_pass(monkeypatch, tmp):
+    import etf_data
+    import screen
+    today = dt.date.today()
+    day = dt.date(2026, 12, 16)
+    cal = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 12, 18))
+    _pin_trading_days(monkeypatch, {"cn": cal})
+    post_rows = {
+        "f_as": [{"fet_as": 3e8, "fet_as_d": day.isoformat()}],
+        "fees": [{"date": day.isoformat(), "m_f_r": 0.005, "c_f_r": 0.001}],
+        "bars": [{"date": day.isoformat(), "close": 2.1, "volume": 10000, "amount": 21000}],
+        "navs": [{"date": day.isoformat(), "netValue": 2.1}],
+    }
+    _setup_etf_env(monkeypatch, tmp, today, post_rows=post_rows,
+                   lsjz_rows=[{"FSRQ": day.isoformat(), "DWJZ": "2.1"}])
+    out = etf_data.fetch("510300", force=True, mode="postclose", as_of="2026-12-16")
+    assert out["expected_trade_date"] == "2026-12-16" and out["data_fresh"] is True
+    assert out["tier"] == "L4"
+    dec = screen._decide_etf([{"code": "510300", "size": out["size_yi"],
+                               "tier": out["tier"], "data_fresh": out["data_fresh"],
+                               "size_date": out["size_date"]}])
+    assert dec["status"] == "pass"
+
+
+@pytest.mark.parametrize("target,last_day", [
+    ("2026-10-07", "2026-09-30"),   # 周中假期：回退到节前最后交易日
+    ("2026-11-01", "2026-10-30"),   # 周日：回退到周五
+])
+def test_h03_non_trading_target_accepts_last_trading_day(monkeypatch, tmp, target, last_day):
+    import etf_data
+    today = dt.date.today()
+    cal = _weekdays(dt.date(2026, 9, 1), dt.date(2026, 12, 16),
+                    exclude=_weekdays(dt.date(2026, 10, 1), dt.date(2026, 10, 7)))
+    _pin_trading_days(monkeypatch, {"cn": cal})
+    ld = dt.date.fromisoformat(last_day)
+    post_rows = {
+        "f_as": [{"fet_as": 3e8, "fet_as_d": last_day}],
+        "fees": [{"date": last_day, "m_f_r": 0.005, "c_f_r": 0.001}],
+        "bars": [{"date": last_day, "close": 2.1, "volume": 10000, "amount": 21000}],
+        "navs": [{"date": last_day, "netValue": 2.1}],
+    }
+    _setup_etf_env(monkeypatch, tmp, today, post_rows=post_rows,
+                   lsjz_rows=[{"FSRQ": last_day, "DWJZ": "2.1"}])
+    out = etf_data.fetch("510300", force=True, mode="postclose", as_of=target)
+    assert ld.isoformat() == last_day
+    assert out["expected_trade_date"] == last_day
+    assert out["data_fresh"] is True
+    assert out["tier"] == "L4"
+
+
+def test_h03_stale_cache_not_returned_within_ttl(monkeypatch, tmp):
+    import etf_data
+    today = dt.date.today()
+    day = dt.date(2026, 12, 16)
+    old_day = dt.date(2026, 12, 10)
+    cal = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 12, 18))
+    _pin_trading_days(monkeypatch, {"cn": cal})
+    post_rows = {
+        "f_as": [{"fet_as": 3e8, "fet_as_d": day.isoformat()}],
+        "fees": [{"date": day.isoformat(), "m_f_r": 0.005, "c_f_r": 0.001}],
+        "bars": [{"date": day.isoformat(), "close": 2.1, "volume": 10000, "amount": 21000}],
+        "navs": [{"date": day.isoformat(), "netValue": 2.1}],
+    }
+    _setup_etf_env(monkeypatch, tmp, today, post_rows=post_rows,
+                   lsjz_rows=[{"FSRQ": day.isoformat(), "DWJZ": "2.1"}])
+    # 写入一份 saved 仍是现在、TTL 内的“旧半缓存”（数据只到 12-10 且自称 L4）。
+    stale = {"code": "510300", "mode": "postclose", "as_of": "2026-12-16",
+             "trade_date": old_day.isoformat(), "nav_date": old_day.isoformat(),
+             "premium_date": old_day.isoformat(), "premium_basis": "same_day_nav",
+             "premium_pct": 0.0, "close": 2.1, "nav": 2.1, "volume": 10000,
+             "size_yi": 3.0, "fee_complete": True, "tier": "L4"}
+    cache_file = (tmp / "etf_metrics" / "510300_postclose_2026-12-16.json")
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_text(json.dumps({"saved": dt.datetime.now().isoformat(),
+                                      "data": stale}), encoding="utf-8")
+    out = etf_data.fetch("510300", force=False, mode="postclose", as_of="2026-12-16")
+    assert out["trade_date"] == "2026-12-16"
+    assert out["data_fresh"] is True and out["tier"] == "L4"
+
+
+def test_h04_load_one_rejects_degraded_and_stale(monkeypatch):
+    import distribution
+    from stats import distribution_cache
+    from index_universe import IndexInfo
+    monkeypatch.setattr(distribution_cache, "load", lambda *a, **k: None)
+    monkeypatch.setattr(distribution_cache, "save", lambda *a, **k: None)
+    monkeypatch.setenv("IIA_DATA_END_CN", "2026-12-10")
+    cal = _weekdays(dt.date(2026, 10, 1), dt.date(2026, 12, 16))
+    _pin_trading_days(monkeypatch, {"cn": cal})
+    old_daily = [SimpleNamespace(date=dt.date(2026, 6, 1) + dt.timedelta(days=i),
+                                 pe=10 + i * 0.01, pb=1 + i * 0.001,
+                                 ps=2 + i * 0.001) for i in range(191)]
+    # 旧日频末日到 12-08（< 目标 12-10）
+    old_daily = [p for p in old_daily if p.date <= dt.date(2026, 12, 8)]
+    info = IndexInfo(area="cn", code="000001", name="上证指数")
+
+    class DS:
+        def __init__(self, degraded):
+            self.degraded = degraded
+
+        def fetch_fundamental(self, *a, **k):
+            return SimpleNamespace(ok=True, daily=old_daily, data=[],
+                                   degraded=self.degraded,
+                                   reason="401；已降级旧缓存" if self.degraded else "")
+
+    with pytest.raises(RuntimeError) as ei:
+        distribution.load_one(info, DS(True))
+    assert "降级" in str(ei.value)
+    with pytest.raises(RuntimeError) as ei2:
+        distribution.load_one(info, DS(False))
+    assert "未达目标日" in str(ei2.value)
+
+
+def test_h04_distribution_main_degraded_primary_does_not_truncate_axis(monkeypatch, tmp):
+    import distribution
+    import data_source
+    import index_universe as iu
+    from stats import distribution_cache
+    monkeypatch.setattr(distribution_cache, "load", lambda *a, **k: None)
+    monkeypatch.setattr(distribution_cache, "save", lambda *a, **k: None)
+    monkeypatch.setenv("IIA_ATLAS_CHILD", "1")
+    monkeypatch.setenv("IIA_DATA_END_CN", "2026-12-10")
+    cal = _weekdays(dt.date(2026, 6, 1), dt.date(2026, 12, 16))
+    _pin_trading_days(monkeypatch, {"cn": cal})
+    items = [iu.IndexInfo(area="cn", code="000001", name="上证指数"),
+             iu.IndexInfo(area="cn", code="000300", name="沪深300")]
+    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: iu.Universe(
+        items, "cache", area_status={"cn": "cache", "hk": "cache", "us": "cache"}))
+
+    def mk_daily(end):
+        start = end - dt.timedelta(days=260)
+        return [SimpleNamespace(date=start + dt.timedelta(days=i),
+                                pe=10 + (i % 40), pb=1 + (i % 40) * 0.1,
+                                ps=2 + (i % 40) * 0.2) for i in range(261)]
+    old_daily = mk_daily(dt.date(2026, 12, 8))
+    new_daily = mk_daily(dt.date(2026, 12, 10))
+
+    class FakeDS:
+        def __init__(self, *a, **k):
+            pass
+
+        def fetch_fundamental(self, code, start, end, area=None, **k):
+            if code == "000001":
+                return SimpleNamespace(ok=True, daily=old_daily, data=[],
+                                       degraded=True, reason="401；已降级使用旧缓存")
+            return SimpleNamespace(ok=True, daily=new_daily, data=[],
+                                   degraded=False, reason="")
+
+    monkeypatch.setattr(data_source, "DataSource", FakeDS)
+    out = tmp / "dist_h04"
+    rc = distribution.main(["--distribution-only", "--codes", "000001,000300",
+                            "--out", str(out), "--workers", "1"])
+    assert rc == 0, rc
+    failures = json.loads((out / "failures.json").read_text(encoding="utf-8"))
+    assert len(failures) == 1 and failures[0]["code"] == "000001"
+    assert "降级" in failures[0]["reason"]
+    manifest = json.loads((out / "number_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["date"] == "2026-12-10"
+    assert manifest["loaded"] == 1 and manifest["total"] == 2 and len(manifest["failures"]) == 1
+    csv_lines = (out / "distribution_PE.csv").read_text(encoding="utf-8-sig").splitlines()
+    assert csv_lines[-1].split(",")[0] == "2026-12-10"
+    md = (out / "report.md").read_text(encoding="utf-8")
+    assert "成功取数 1" in md and "取数失败 1" in md
+    assert "2026-12-10" in md and "A股 2026-12-08" not in md
+    html_files = list(out.glob("估值分布_*.html"))
+    assert html_files and "2026-12-10" in html_files[0].read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("small_tier", ["L3", "L2", "L1"])
+@pytest.mark.parametrize("big_tier", ["L4-unverified", "L4-ref", "L4-proxy", "L3.5", "L0", None])
+def test_m01_large_unresolved_candidate_not_vetoed_by_small_failed(small_tier, big_tier):
+    import screen
+    etfs = [_etf_dec(code="big", size=10.0, tier=big_tier),
+            _etf_dec(code="small", size=1.0, tier=small_tier)]
+    r = screen._decide_etf(etfs)
+    assert r["status"] == "unjudged", r
+    assert r["etf"]["code"] == "big"
+    assert r["reason"] == "etf_data_incomplete"
+
+
+def test_m01_definitive_failures_reject_with_consistent_etf():
+    import screen
+    r = screen._decide_etf([_etf_dec(code="big", size=10.0, tier="L1"),
+                            _etf_dec(code="small", size=1.0, tier="L3")])
+    assert r["status"] == "reject" and r["reason"] == "etf_not_tradable"
+    assert r["etf"]["code"] == "big"
+    r2 = screen._decide_etf([_etf_dec(code="big", size=10.0, tier="L2"),
+                             _etf_dec(code="small", size=1.0, tier="L3")])
+    assert r2["status"] == "reject" and r2["reason"] == "etf_premium_over_5"
+    assert r2["etf"]["code"] == "big"
+    r3 = screen._decide_etf([_etf_dec(code="small", size=1.0, tier="L3")])
+    assert r3["status"] == "reject" and r3["reason"] == "size_below_2yi"
+    assert r3["etf"]["code"] == "small"
+
+
+def test_m02_cached_end_resolves_holiday_weekend_and_markets(monkeypatch):
+    import screen
+    from index_universe import IndexInfo
+    cn_cal = _weekdays(dt.date(2026, 9, 1), dt.date(2026, 12, 16),
+                       exclude=_weekdays(dt.date(2026, 10, 1), dt.date(2026, 10, 7)))
+    _pin_trading_days(monkeypatch, {"cn": cn_cal})
+    for _k in ("IIA_DATA_END", "IIA_DATA_END_CN", "IIA_DATA_END_HK", "IIA_DATA_END_US"):
+        monkeypatch.delenv(_k, raising=False)
+    cn_info = IndexInfo(area="cn", code="000300", name="沪深300")
+    monkeypatch.setattr(screen, "RUN_END", dt.date(2026, 10, 7))
+    assert screen._cached_end(cn_info) == dt.date(2026, 9, 30)
+    monkeypatch.setattr(screen, "RUN_END", dt.date(2026, 11, 1))
+    assert screen._cached_end(cn_info) == dt.date(2026, 10, 30)
+    # R2：默认目标按市场当地时钟与收盘时刻求最近已完成交易日，不再取缓存末日。
+    import etf_data
+    today = dt.date(2026, 12, 17)
+    cal_cn = [d for d in cn_cal if d <= dt.date(2026, 12, 15)]
+    cal_hk = _weekdays(dt.date(2026, 9, 1), dt.date(2026, 12, 15))
+    cal_us = _weekdays(dt.date(2026, 9, 1), dt.date(2026, 12, 14))
+    bjt = dt.timezone(dt.timedelta(hours=8))
+    now_pre = dt.datetime(2026, 12, 17, 0, 43, tzinfo=bjt)  # 北京时间：A/HK 盘前，US 仍在 12-16 盘中
+    assert etf_data.resolve_target_date("cn", None, today=today, dates=cal_cn, now=now_pre) == dt.date(2026, 12, 16)
+    assert etf_data.resolve_target_date("hk", None, today=today, dates=cal_hk, now=now_pre) == dt.date(2026, 12, 16)
+    assert etf_data.resolve_target_date("us", None, today=today, dates=cal_us, now=now_pre) == dt.date(2026, 12, 15)
+    now_cn_close = dt.datetime(2026, 12, 17, 16, 0, tzinfo=bjt)  # A股收盘后：今日已完成；US 当地仍 03:00 盘前
+    assert etf_data.resolve_target_date("cn", None, today=today, dates=cal_cn, now=now_cn_close) == dt.date(2026, 12, 17)
+    assert etf_data.resolve_target_date("us", None, today=today, dates=cal_us, now=now_cn_close) == dt.date(2026, 12, 16)
+    # 周中假期（2026-10-07）：默认目标回退到节前最后交易日 09-30。
+    assert etf_data.resolve_target_date(
+        "cn", None, today=dt.date(2026, 10, 7),
+        dates=[d for d in cn_cal if d <= dt.date(2026, 12, 15)],
+        now=dt.datetime(2026, 10, 7, 10, 0, tzinfo=bjt)) == dt.date(2026, 9, 30)
+
+
+def test_m02_screen_one_and_write_outputs_accept_holiday_target(monkeypatch, tmp):
+    import screen
+    from index_universe import IndexInfo
+    from stats import criteria_cache
+    cal = _weekdays(dt.date(2026, 4, 1), dt.date(2026, 12, 16),
+                    exclude=_weekdays(dt.date(2026, 10, 1), dt.date(2026, 10, 7)))
+    _pin_trading_days(monkeypatch, {"cn": cal})
+    monkeypatch.delenv("IIA_DATA_END", raising=False)
+    monkeypatch.delenv("IIA_DATA_END_CN", raising=False)
+    monkeypatch.setattr(screen, "RUN_END", dt.date(2026, 10, 7))
+    info = IndexInfo(area="cn", code="000300", name="沪深300")
+    monkeypatch.setattr(screen, "_tracking_has_etf", lambda info, ds: True)
+    monkeypatch.setattr(screen, "_pcts", lambda daily, key: (
+        {"PE": [0.2], "PB": [0.2], "PS": [0.5]},
+        {"PE": [True], "PB": [True], "PS": [True]},
+        {"PE": 0.1, "PB": 0.1, "PS": 0.5}))
+    monkeypatch.setattr(screen, "_gate_info", lambda seq: {"ready": True})
+    monkeypatch.setattr(screen, "_etf_judge", lambda info, ds: {
+        "status": "pass", "reason": "", "etfs": [{"code": "510300", "tier": "L4"}],
+        "etf": {"code": "510300", "size": 3.0, "tier": "L4", "fee_complete": True,
+                "manage_fee": 0.005, "custody_fee": 0.001, "data_fresh": True}})
+    class T:
+        passed = True
+    monkeypatch.setattr(criteria_cache, "get_or_compute", lambda *a, **k: {
+        m: {"c5": {}, "c4": {}, "_c5": T(), "_c4": T()} for m in ("PE", "PB", "PS")})
+    monkeypatch.setattr(screen, "c5_financial_growth", lambda *a, **k: {
+        "passed": True, "status": "pass", "reason": "", "detail": "ok",
+        "metrics": ["PE", "PB"], "parts": {}, "streaks": {},
+        "periods": ["2026-06-30", "2026-09-30"]})
+    monkeypatch.setattr(screen, "_refresh_actual_attribution", lambda *a, **k: None)
+    daily = [SimpleNamespace(date=dt.date(2026, 4, 1) + dt.timedelta(days=i),
+                             pe=10, pb=1, ps=2) for i in range(183)]
+    daily = [p for p in daily if p.date <= dt.date(2026, 9, 30)]
+    class DS:
+        def fetch_fundamental(self, *a, **k):
+            return SimpleNamespace(ok=True, daily=daily, degraded=False, reason="", data=[])
+        def fetch_fs(self, *a, **k):
+            return SimpleNamespace(ok=True, fin=[object()], data=[], degraded=False, reason="")
+    row = screen.screen_one(info, DS())
+    assert row.status == "selected", (row.status, row.fail_reason)
+    assert row.data_end == "2026-09-30"
+    # write_outputs 同口径：RUN_END=10-07 解析为 09-30，不把合法行降为未判定。
+    row2 = screen.Row(area="cn", code="000300", name="沪深300", status="selected",
+                      data_end="2026-09-30", low_metrics=["PE"])
+    counts = screen.write_outputs([row2], tmp / "out_holiday")
+    assert counts["selected"] == 1 and counts["unjudged"] == 0
+    assert counts["data_end_by_area"]["cn"] == "2026-09-30"
+
+
+def test_m02_direct_main_uses_per_market_targets(monkeypatch, tmp):
+    import screen
+    import index_universe as iu
+    import data_source
+    import etf_data
+    from zoneinfo import ZoneInfo
+    today = dt.date.today()
+    week = _weekdays(today - dt.timedelta(days=40), today)
+    calendars = {"cn": week, "hk": week, "us": week}
+    _pin_trading_days(monkeypatch, calendars)
+    clock = dt.datetime.combine(today, dt.time(0, 43))
+    monkeypatch.setattr(etf_data, "_clock",
+                        lambda: clock)
+    for _k in ("IIA_DATA_END", "IIA_DATA_END_CN", "IIA_DATA_END_HK", "IIA_DATA_END_US"):
+        monkeypatch.delenv(_k, raising=False)
+    monkeypatch.setenv("IIA_ATLAS_CHILD", "1")
+    monkeypatch.setattr(screen, "RUN_END", None)
+    monkeypatch.setattr(screen, "CACHE_DIR", tmp / "screen_cache")
+    monkeypatch.setattr(screen, "ETF_CACHE_DIR", tmp / "etf_cache")
+    items = [iu.IndexInfo(area="cn", code="000300", name="沪深300"),
+             iu.IndexInfo(area="hk", code="HSI", name="恒生指数"),
+             iu.IndexInfo(area="us", code=".INX", name="标普500")]
+    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: iu.Universe(
+        items, "cache", area_status={"cn": "cache", "hk": "cache", "us": "cache"}))
+    monkeypatch.setattr(data_source, "DataSource", lambda *a, **k: SimpleNamespace())
+    seen = {}
+    def fake_one(info, ds):
+        seen[info.area] = screen._cached_end(info)
+        return screen.Row(area=info.area, code=info.code, name=info.name,
+                          status="rejected", fail_reason="stub")
+    monkeypatch.setattr(screen, "screen_one", fake_one)
+    monkeypatch.setattr(screen, "_latest_etf_sizes",
+                        lambda codes: (_ for _ in ()).throw(AssertionError("无 selected 不应刷新")))
+    rc = screen.main(["--screen-only", "--codes", "000300,HSI,.INX",
+                      "--out", str(tmp / "out_direct")])
+    assert rc == 0, rc
+    assert screen.RUN_END is None
+    # 独立按各市场当地时钟+收盘时刻推期望（不依赖测试运行日 weekday）
+    local_tz = clock.astimezone().tzinfo
+    tzmap = {"cn": "Asia/Shanghai", "hk": "Asia/Hong_Kong", "us": "America/New_York"}
+    closemap = {"cn": (15, 0), "hk": (16, 0), "us": (16, 0)}
+    for area in ("cn", "hk", "us"):
+        aware = clock.replace(tzinfo=local_tz).astimezone(ZoneInfo(tzmap[area]))
+        cand = aware.date()
+        if (aware.hour, aware.minute) < closemap[area]:
+            cand -= dt.timedelta(days=1)
+        exp = max(d for d in week if d <= cand)
+        assert seen[area] == exp, (area, seen[area], exp, aware)
+
+
+def _write_custom_screen_run(scr_dir, bid, iso, *, total, unjudged):
+    scr_dir.mkdir(parents=True, exist_ok=True)
+    rows = [{"area": "cn", "code": f"{i:06d}", "name": f"指数{i}", "status":
+             ("unjudged" if i < unjudged else "selected")} for i in range(total)]
+    counts = {"total": total, "selected": total - unjudged, "rejected": 0,
+              "unjudged": unjudged, "size_unknown": 0, "judged": total - unjudged,
+              "data_cutoff": iso, "data_end_by_area": {"cn": iso}, "counts_by_area": {"cn": total}}
+    (scr_dir / "results.json").write_text(json.dumps({
+        "params": {}, "params_hash": "h", "build_id": bid, "counts": counts,
+        "rows": rows}, ensure_ascii=False), encoding="utf-8")
+    (scr_dir / "build_info.json").write_text(json.dumps({"build_id": bid}), encoding="utf-8")
+    (scr_dir / f"选指报告_{iso}.html").write_text("<html>选指</html>", encoding="utf-8")
+
+
+def _setup_reuse_case(monkeypatch, tmp, *, total, unjudged, bid="bid-reuse"):
+    import atlas, snapshot
+    monkeypatch.setattr(atlas, "BASE", tmp)
+    (tmp / "VERSION").write_text("394", encoding="utf-8")
+    monkeypatch.setattr(atlas.build_id, "compute", lambda *a, **k: bid)
+    monkeypatch.setattr(atlas, "_cache_fingerprint", lambda: "fp-reuse")
+    today = dt.date.today()
+    iso = today.isoformat()
+    dname = f"{today:%Y%m%d}"
+    scr = tmp / "reports_screen" / dname
+    dist = tmp / "reports_distribution" / dname
+    _write_custom_screen_run(scr, bid, iso, total=total, unjudged=unjudged)
+    _write_dist_run(dist, bid, iso)
+    out = tmp / "out_reuse"
+    out.mkdir(parents=True, exist_ok=True)
+    meta = {"version": "394", "build_id": bid, "trigger": "选指",
+            "fingerprint": "fp-reuse", "data_end_by_area": {"cn": iso}}
+    (out / ".atlas_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    def _clean_detect(*a, **k):
+        snapshot.LAST_PROBE_UNCONFIRMED.clear()
+        return {"cn": today}
+
+    monkeypatch.setattr(snapshot, "detect_targets", _clean_detect)
+    monkeypatch.setattr(snapshot, "warm_daily",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("复用不应预热")))
+    return atlas, out
+
+
+@pytest.mark.parametrize("total,unjudged,expected_rc", [(100, 10, 4), (100, 1, 3), (100, 0, 0)])
+def test_m03_cache_reuse_propagates_screen_rc(monkeypatch, tmp, total, unjudged, expected_rc):
+    atlas, out = _setup_reuse_case(monkeypatch, tmp, total=total, unjudged=unjudged)
+    rc = atlas.main(["选指", "--out", str(out)])  # 不带 --refresh：走复用分支
+    assert rc == expected_rc
+    assert (out / f"估值分布与选指报告_{dt.date.today().isoformat()}.html").is_file()
+
+
+def test_m04_fingerprint_tracks_etf_metrics_and_ttl(monkeypatch, tmp):
+    import atlas
+    monkeypatch.setattr(atlas, "BASE", tmp)
+    p = tmp / "cache" / "etf_metrics" / "v394" / "510300_postclose_2026-12-16.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    body = {"tier": "L3.5", "size_yi": 3.0, "fee": 0.6,
+            "trade_date": "2026-12-16", "data_fresh": True}
+    p.write_text(json.dumps({"saved": dt.datetime.now().isoformat(), "data": body},
+                            ensure_ascii=False), encoding="utf-8")
+    fp1 = atlas._cache_fingerprint()
+    body2 = {**body, "tier": "L4", "size_yi": 5.0}
+    p.write_text(json.dumps({"saved": dt.datetime.now().isoformat(), "data": body2},
+                            ensure_ascii=False), encoding="utf-8")
+    fp2 = atlas._cache_fingerprint()
+    assert fp2 != fp1
+    # 仅 mtime 变化也不得复用
+    old_ts = time.time() - 100
+    os.utime(p, (old_ts, old_ts))
+    fp3 = atlas._cache_fingerprint()
+    assert fp3 != fp2
+    # TTL 过期状态进入指纹（saved 超过 12h）
+    p.write_text(json.dumps({"saved": (dt.datetime.now() - dt.timedelta(hours=13)).isoformat(),
+                             "data": body2}, ensure_ascii=False), encoding="utf-8")
+    fp4 = atlas._cache_fingerprint()
+    assert fp4 != fp3
+    assert atlas._etf_metrics_expired() is True
+
+
+def test_m04_bid_recomputed_after_warm_and_reuse_next_run(monkeypatch, tmp):
+    import atlas, snapshot
+    today = dt.date.today()
+    iso = today.isoformat()
+    dname = f"{today:%Y%m%d}"
+    monkeypatch.setattr(atlas, "BASE", tmp)
+    (tmp / "VERSION").write_text("394", encoding="utf-8")
+    # 隔离并发文档/代码编辑对真实 build_id.compute 的影响，确定性验证同源性。
+    monkeypatch.setattr(atlas.build_id, "compute", lambda targets, fp, *a, **k: (
+        "bid-" + str(fp)[:12] + "-" +
+        ",".join(f"{k}:{v}" for k, v in sorted((targets or {}).items()))))
+    monkeypatch.setattr(snapshot, "detect_targets", lambda *a, **k: {"cn": today})
+    def warm(workers=8, targets=None):
+        p = tmp / "cache" / "fundamental" / "cn"
+        p.mkdir(parents=True, exist_ok=True)
+        (p / "000300.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(snapshot, "warm_daily", warm)
+    scr = tmp / "reports_screen" / dname
+    dist = tmp / "reports_distribution" / dname
+    calls = {"n": 0}
+    def fake_parallel(*a, **k):
+        calls["n"] += 1
+        _write_screen_run(scr, os.environ["IIA_BUILD_ID"], iso)
+        _write_dist_run(dist, os.environ["IIA_BUILD_ID"], iso)
+        return (0, 0)
+    monkeypatch.setattr(atlas, "_run_parallel", fake_parallel)
+    out = tmp / "out_m04"
+    assert atlas.main(["选指", "--out", str(out)]) == 0
+    meta = json.loads((out / ".atlas_meta.json").read_text(encoding="utf-8"))
+    fp = atlas._cache_fingerprint()
+    assert meta["fingerprint"] == fp
+    assert meta["build_id"] == atlas.build_id.compute({"cn": today}, fp)
+    bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
+    assert bi["build_id"] == meta["build_id"] and bi["cache_fingerprint"] == fp
+    assert calls["n"] == 1
+    # 第二次不加 --refresh 应真正命中复用，不重跑子进程。
+    assert atlas.main(["选指", "--out", str(out)]) == 0
+    assert calls["n"] == 1
+
+
+def test_m05_degraded_tracking_is_unjudged_not_veto(monkeypatch):
+    import screen
+    from index_universe import IndexInfo
+    info = IndexInfo(area="cn", code="000300", name="沪深300")
+
+    class DS:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def fetch_tracking_funds(self, code, area=None):
+            return SimpleNamespace(ok=True, degraded=True, from_cache=True,
+                                   reason="TimeoutError: old cache", data=self.rows)
+
+    rows_etf = [{"stockCode": "510300", "exchange": "sh",
+                 "name": "沪深300ETF", "shortName": "300ETF"}]
+    for rows in (rows_etf, []):
+        assert screen._tracking_has_etf(info, DS(rows)) is None
+        ej = screen._etf_judge(info, DS(rows))
+        assert ej["status"] == "unjudged"
+        assert ej["reason"] == "tracking_degraded"
+    # screen_one 预检也不得把降级跟踪关系当无 ETF 否决。
+    row = screen.screen_one(info, DS(rows_etf))
+    assert row.status == "unjudged" and row.fail_reason == "跟踪基金取数失败"
+
+
+def test_m06_snapshot_warm_and_detect_reject_incomplete_universe(monkeypatch):
+    import snapshot
+    import index_universe as iu
+    fallback = iu.Universe(
+        [iu.IndexInfo(area=a, code=c, name=n) for n, (a, c) in iu.CORE_FALLBACK.items()],
+        "fallback", area_status={"cn": "missing", "hk": "missing", "us": "missing"})
+    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: fallback)
+    called = []
+    monkeypatch.setattr(snapshot, "_warm",
+                        lambda *a, **k: called.append(a) or {"ok": 0, "failed": []})
+    with pytest.raises(RuntimeError) as ei:
+        snapshot.warm_daily(workers=1)
+    assert "指数池不完整" in str(ei.value)
+    assert not called
+    with pytest.raises(RuntimeError):
+        snapshot.detect_targets()
+
+
+def test_m06_atlas_warm_failure_returns_nonzero_no_combined(monkeypatch, tmp):
+    import atlas, snapshot
+    today = dt.date.today()
+    monkeypatch.setattr(atlas, "BASE", tmp)
+    (tmp / "VERSION").write_text("394", encoding="utf-8")
+    monkeypatch.setattr(snapshot, "detect_targets", lambda *a, **k: {"cn": today})
+    monkeypatch.setattr(snapshot, "warm_daily",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("指数池不完整")))
+    out = tmp / "out_warm_fail"
+    rc = atlas.main(["选指", "--out", str(out), "--refresh"])
+    assert rc == 1
+    assert not list(out.glob("估值分布与选指报告_*.html"))
+
+
+# ===================================================== residual2 (R1-R6)
+
+
+def test_r1_stale_size_fresh_price_not_l4_or_pass(monkeypatch, tmp):
+    import etf_data
+    import screen
+    target = dt.date(2026, 12, 16)
+    stale = dt.date(2026, 12, 1)
+    _pin_trading_days(monkeypatch, {"cn": [stale, target]})
+    post_rows = {
+        "f_as": [{"fet_as": 3e8, "fet_as_d": stale.isoformat()}],
+        "fees": [{"date": stale.isoformat(), "m_f_r": 0.005, "c_f_r": 0.001}],
+        "bars": [{"date": target.isoformat(), "close": 2.1, "volume": 10000, "amount": 21000}],
+        "navs": [{"date": target.isoformat(), "netValue": 2.1}],
+    }
+    _setup_etf_env(monkeypatch, tmp, dt.date.today(), post_rows=post_rows,
+                   lsjz_rows=[{"FSRQ": target.isoformat(), "DWJZ": "2.1"}])
+    out = etf_data.fetch("510300", force=True, mode="postclose", as_of="2026-12-16")
+    assert out["trade_date"] == out["nav_date"] == out["premium_date"] == "2026-12-16"
+    assert out["size_date"] == "2026-12-01"
+    assert out["expected_trade_date"] == "2026-12-16"
+    assert out["data_fresh"] is False
+    assert "size_date" in out["fresh_reason"]
+    assert out["tier"] != "L4"
+    dec = screen._decide_etf([{"code": "510300", "size": out["size_yi"],
+                               "tier": out["tier"], "data_fresh": out["data_fresh"],
+                               "fresh_reason": out["fresh_reason"]}])
+    assert dec["status"] == "unjudged" and dec["reason"] == "etf_price_stale"
+
+
+def test_r1_historical_asof_stale_size_also_unjudged(monkeypatch, tmp):
+    import etf_data
+    target = dt.date(2026, 11, 20)
+    stale = dt.date(2026, 11, 1)
+    _pin_trading_days(monkeypatch, {"cn": [stale, target]})
+    post_rows = {
+        "f_as": [{"fet_as": 3e8, "fet_as_d": stale.isoformat()}],
+        "fees": [{"date": stale.isoformat(), "m_f_r": 0.005, "c_f_r": 0.001}],
+        "bars": [{"date": target.isoformat(), "close": 2.1, "volume": 10000, "amount": 21000}],
+        "navs": [{"date": target.isoformat(), "netValue": 2.1}],
+    }
+    _setup_etf_env(monkeypatch, tmp, dt.date.today(), post_rows=post_rows,
+                   lsjz_rows=[{"FSRQ": target.isoformat(), "DWJZ": "2.1"}])
+    out = etf_data.fetch("510300", force=True, mode="postclose", as_of="2026-11-20")
+    assert out["size_date"] == "2026-11-01"
+    assert out["data_fresh"] is False and out["tier"] != "L4"
+
+
+def test_r1_auto_target_live_refresh_and_stale_size_blocked(monkeypatch):
+    import etf_data
+    import screen
+    today = dt.date.today()
+    cal = _weekdays(today - dt.timedelta(days=30), today)
+    target = max(d for d in cal if d < today)
+    _pin_trading_days(monkeypatch, {"cn": cal})
+    monkeypatch.setattr(etf_data, "_clock",
+                        lambda: dt.datetime.combine(today, dt.time(0, 43)))
+    for _k in ("IIA_DATA_END", "IIA_DATA_END_CN"):
+        monkeypatch.delenv(_k, raising=False)
+    monkeypatch.setattr(screen, "RUN_END", None)
+
+    def mk(**over):
+        etf = {"code": "510300", "size": 3.0, "date": "2025-01-01",
+               "trade_date": target.isoformat(), "nav_date": target.isoformat(),
+               "premium_date": target.isoformat(), "size_date": target.isoformat(),
+               "expected_trade_date": target.isoformat(),
+               "data_fresh": True, "tier": "L4"}
+        etf.update(over)
+        return screen.Row(area="cn", code="000300", name="沪深300",
+                          status="selected", data_end=target.isoformat(),
+                          a_speed=0.01, etf=etf)
+
+    # 自动目标模式下，旧 size_date 即使 data_fresh 误标 True 也必须在收尾被拦截。
+    r = mk(size_date="2026-12-01")
+    monkeypatch.setattr(screen, "_latest_etf_sizes",
+                        lambda codes: (_ for _ in ()).throw(
+                            AssertionError("旧规模行不应继续走实时刷新")))
+    screen._refresh_etf_sizes([r])
+    assert r.status == "unjudged" and "未达最近交易日" in r.fail_reason
+
+    # 自动目标（今天盘前=上一已完成交易日）不能被当作历史而跳过收尾刷新。
+    r2 = mk()
+    calls = []
+
+    def fake_sizes(codes):
+        calls.append(list(codes))
+        return {"510300": {"size": 3.6, "date": target.isoformat()}}
+
+    monkeypatch.setattr(screen, "_latest_etf_sizes", fake_sizes)
+    screen._refresh_etf_sizes([r2])
+    assert calls and calls[0] == ["510300"]
+    assert r2.status == "selected"
+    assert r2.etf["size"] == 3.6
+    assert r2.etf.get("size_refresh") != "skipped-historical-asof"
+
+
+def test_r2_default_target_beyond_cache_requests_new_day(monkeypatch):
+    import etf_data
+    import screen
+    from index_universe import IndexInfo
+    from stats import criteria_cache
+    today = dt.date.today()
+    prev = max(d for d in _weekdays(today - dt.timedelta(days=20), today) if d < today)
+    cal_end = max(d for d in _weekdays(today - dt.timedelta(days=30), prev) if d <= prev - dt.timedelta(days=5))
+    cal = [d for d in _weekdays(today - dt.timedelta(days=40), today) if d <= cal_end]
+    _pin_trading_days(monkeypatch, {"cn": cal})
+    monkeypatch.setattr(etf_data, "_clock",
+                        lambda: dt.datetime.combine(today, dt.time(0, 43)))
+    for _k in ("IIA_DATA_END", "IIA_DATA_END_CN"):
+        monkeypatch.delenv(_k, raising=False)
+    monkeypatch.setattr(screen, "RUN_END", None)
+    info = IndexInfo(area="cn", code="000300", name="沪深300")
+    assert screen._cached_end(info) == prev
+    assert prev > cal_end  # 目标已经越过缓存末日，而不是等于缓存日历最后一天
+    monkeypatch.setattr(screen, "_tracking_has_etf", lambda info, ds: True)
+
+    class T:
+        passed = True
+
+    monkeypatch.setattr(screen, "_pcts", lambda daily, key: (
+        {"PE": [0.2], "PB": [0.2], "PS": [0.5]},
+        {"PE": [True], "PB": [True], "PS": [True]},
+        {"PE": 0.1, "PB": 0.1, "PS": 0.5}))
+    monkeypatch.setattr(screen, "_gate_info", lambda seq: {"ready": True})
+    monkeypatch.setattr(screen, "_etf_judge", lambda info, ds: {
+        "status": "pass", "reason": "", "etfs": [{"code": "510300", "tier": "L4"}],
+        "etf": {"code": "510300", "size": 3.0, "tier": "L4", "fee_complete": True,
+                "manage_fee": 0.005, "custody_fee": 0.001}})
+    monkeypatch.setattr(criteria_cache, "get_or_compute", lambda *a, **k: {
+        m: {"c5": {}, "c4": {}, "_c5": T(), "_c4": T()} for m in ("PE", "PB", "PS")})
+    monkeypatch.setattr(screen, "c5_financial_growth", lambda *a, **k: {
+        "passed": True, "status": "pass", "reason": "", "detail": "ok",
+        "metrics": ["PE", "PB"], "parts": {}, "streaks": {},
+        "periods": ["2026-06-30", "2026-09-30"]})
+    monkeypatch.setattr(screen, "_refresh_actual_attribution", lambda *a, **k: None)
+
+    class DS:
+        def __init__(self, degraded):
+            self.degraded = degraded
+            self.ends = []
+
+        def fetch_fundamental(self, code, start, end, area=None, **k):
+            self.ends.append(end)
+            last = cal_end if self.degraded else end
+            daily = [SimpleNamespace(date=last - dt.timedelta(days=i),
+                                     pe=10 + (i % 40), pb=1 + (i % 40) * 0.1,
+                                     ps=2 + (i % 40) * 0.2) for i in range(180)][::-1]
+            return SimpleNamespace(ok=True, daily=daily, degraded=self.degraded,
+                                   reason="401；已降级旧缓存" if self.degraded else "", data=[])
+
+        def fetch_fs(self, *a, **k):
+            return SimpleNamespace(ok=True, fin=[object()], data=[],
+                                   degraded=False, reason="")
+
+    ok_ds = DS(False)
+    row = screen.screen_one(info, ok_ds)
+    assert ok_ds.ends == [prev]  # 今日 > 缓存末日时请求了下一应有交易日
+    assert row.status == "selected" and row.data_end == prev.isoformat()
+    bad_ds = DS(True)
+    row2 = screen.screen_one(info, bad_ds)
+    assert bad_ds.ends == [prev]
+    assert row2.status == "unjudged" and "降级" in row2.fail_reason
+
+
+def test_r3_distribution_per_market_area_end_keeps_real_dates(monkeypatch, tmp):
+    import distribution
+    import data_source
+    import index_universe as iu
+    from stats import distribution_cache
+    monkeypatch.setattr(distribution_cache, "load", lambda *a, **k: None)
+    monkeypatch.setattr(distribution_cache, "save", lambda *a, **k: None)
+    # 本用例聚焦逐市场日期/共享末日一致性，关闭尾部未齐日期裁剪避免 2 只指数分母差。
+    monkeypatch.setattr(distribution, "trim_incomplete_tail",
+                        lambda rows, **k: (rows, []))
+    monkeypatch.setenv("IIA_ATLAS_CHILD", "1")
+    monkeypatch.setenv("IIA_DATA_END_CN", "2026-12-16")
+    monkeypatch.setenv("IIA_DATA_END_US", "2026-12-15")
+    cn_cal = _weekdays(dt.date(2026, 6, 1), dt.date(2026, 12, 16))
+    us_cal = _weekdays(dt.date(2026, 6, 1), dt.date(2026, 12, 15))
+    _pin_trading_days(monkeypatch, {"cn": cn_cal, "us": us_cal})
+    items = [iu.IndexInfo(area="cn", code="000001", name="上证指数"),
+             iu.IndexInfo(area="us", code=".INX", name="标普500")]
+    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: iu.Universe(
+        items, "cache", area_status={"cn": "cache", "hk": "cache", "us": "cache"}))
+
+    def mk_daily(end):
+        return [SimpleNamespace(date=end - dt.timedelta(days=260 - i),
+                                pe=10 + (i % 40), pb=1 + (i % 40) * 0.1,
+                                ps=2 + (i % 40) * 0.2) for i in range(261)]
+    d_cn = mk_daily(dt.date(2026, 12, 16))
+    d_us = mk_daily(dt.date(2026, 12, 15))
+
+    class FakeDS:
+        def __init__(self, *a, **k):
+            pass
+
+        def fetch_fundamental(self, code, start, end, area=None, **k):
+            return SimpleNamespace(ok=True, daily=(d_cn if area == "cn" else d_us),
+                                   data=[], degraded=False, reason="")
+
+    monkeypatch.setattr(data_source, "DataSource", FakeDS)
+    out = tmp / "dist_r3"
+    rc = distribution.main(["--distribution-only", "--codes", "000001,.INX",
+                            "--out", str(out), "--workers", "1"])
+    assert rc == 0, rc
+    failures = json.loads((out / "failures.json").read_text(encoding="utf-8"))
+    assert failures == []
+    manifest = json.loads((out / "number_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["date"] == "2026-12-16" and manifest["loaded"] == 2
+    csv_lines = (out / "distribution_PE.csv").read_text(encoding="utf-8-sig").splitlines()
+    assert csv_lines[-1].split(",")[0] == "2026-12-16"
+    md = (out / "report.md").read_text(encoding="utf-8")
+    assert "A股 2026-12-16" in md and "美股 2026-12-15" in md
+    html_files = list(out.glob("估值分布_*.html"))
+    assert html_files
+    html = html_files[0].read_text(encoding="utf-8")
+    assert "A股（1） 2026-12-16" in html and "美股（1） 2026-12-15" in html
+
+
+def test_r4_resume_old_selected_refreshed_and_new_cache_reused(monkeypatch, tmp):
+    import etf_data
+    import screen
+    import index_universe as iu
+    import data_source
+    today = dt.date.today()
+    prev = max(d for d in _weekdays(today - dt.timedelta(days=20), today) if d < today)
+    cal = _weekdays(today - dt.timedelta(days=40), prev)
+    _pin_trading_days(monkeypatch, {"cn": cal})
+    monkeypatch.setattr(etf_data, "_clock",
+                        lambda: dt.datetime.combine(today, dt.time(0, 43)))
+    monkeypatch.setattr(etf_data, "CACHE", tmp / "etf_metrics")
+    (tmp / "etf_metrics").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("IIA_ATLAS_CHILD", "1")
+    for _k in ("IIA_DATA_END", "IIA_DATA_END_CN"):
+        monkeypatch.delenv(_k, raising=False)
+    monkeypatch.setattr(screen, "RUN_END", None)
+    monkeypatch.setattr(screen, "CACHE_DIR", tmp / "screen_cache")
+    monkeypatch.setattr(screen, "ETF_CACHE_DIR", tmp / "etf_cache")
+    info = iu.IndexInfo(area="cn", code="000300", name="沪深300")
+    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: iu.Universe(
+        [iu.IndexInfo(area="cn", code="000300", name="沪深300")], "cache",
+        area_status={"cn": "cache", "hk": "cache", "us": "cache"}))
+    monkeypatch.setattr(data_source, "DataSource", lambda *a, **k: SimpleNamespace())
+    metric_file = tmp / "etf_metrics" / f"510300_postclose_{prev.isoformat()}.json"
+    metric_file.write_text(json.dumps({
+        "saved": dt.datetime.now().isoformat(),
+        "data": {"tier": "L4", "size_yi": 3.0, "trade_date": prev.isoformat(),
+                 "size_date": prev.isoformat(), "data_fresh": True}}), encoding="utf-8")
+    old_row = screen.Row(
+        area="cn", code="000300", name="沪深300", status="selected",
+        data_end=prev.isoformat(), a_speed=0.01, low_metrics=["PE"],
+        etf={"code": "510300", "name": "300ETF", "size": 3.0, "date": "2026-12-01",
+             "size_date": "2026-12-01", "trade_date": prev.isoformat(),
+             "nav_date": prev.isoformat(), "premium_date": prev.isoformat(),
+             "expected_trade_date": prev.isoformat(), "data_fresh": True,
+             "tier": "L4", "fee_complete": True, "manage_fee": 0.005,
+             "custody_fee": 0.001})
+    screen._write_cache(info, old_row)
+    # ETF 指标缓存变化（内容/TTL 状态）：旧 resume 行缓存必须失效。
+    metric_file.write_text(json.dumps({
+        "saved": dt.datetime.now().isoformat(),
+        "data": {"tier": "L4", "size_yi": 3.5, "trade_date": prev.isoformat(),
+                 "size_date": prev.isoformat(), "data_fresh": True}}), encoding="utf-8")
+    calls = {"screen_one": 0, "live": 0}
+    fresh_etf = {"code": "510300", "name": "300ETF", "size": 3.5,
+                 "date": prev.isoformat(), "size_date": prev.isoformat(),
+                 "trade_date": prev.isoformat(), "nav_date": prev.isoformat(),
+                 "premium_date": prev.isoformat(),
+                 "expected_trade_date": prev.isoformat(), "data_fresh": True,
+                 "tier": "L4", "fee_complete": True, "manage_fee": 0.005,
+                 "custody_fee": 0.001}
+
+    def fake_one(info, ds):
+        calls["screen_one"] += 1
+        return screen.Row(area="cn", code="000300", name="沪深300",
+                          status="selected", data_end=prev.isoformat(),
+                          a_speed=0.01, low_metrics=["PE"], etf=dict(fresh_etf))
+
+    def fake_sizes(codes):
+        calls["live"] += 1
+        return {"510300": {"size": 3.6, "date": prev.isoformat()}}
+
+    monkeypatch.setattr(screen, "screen_one", fake_one)
+    monkeypatch.setattr(screen, "_latest_etf_sizes", fake_sizes)
+    out = tmp / "out_resume"
+    rc = screen.main(["--screen-only", "--codes", "000300", "--resume",
+                      "--out", str(out)])
+    assert rc == 0, rc
+    assert calls["screen_one"] == 1 and calls["live"] >= 1
+    data = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    row = data["rows"][0]
+    assert row["status"] == "selected" and row["etf"]["size"] == 3.6
+    assert row["etf"]["size_date"] == prev.isoformat()
+    cache_obj = json.loads(screen._cache_path(info).read_text(encoding="utf-8"))
+    assert "cache_sig" in cache_obj
+    assert cache_obj["row"]["etf"]["size_date"] == prev.isoformat()
+    assert cache_obj["row"]["etf"]["size"] in (3.5, 3.6)
+    # 成功重取覆盖旧行后，下一次 resume 可正常复用（不会永久失效）。
+    calls["screen_one"] = 0
+    rc2 = screen.main(["--screen-only", "--codes", "000300", "--resume",
+                       "--out", str(out)])
+    assert rc2 == 0 and calls["screen_one"] == 0
+
+
+def test_r4_atlas_ignores_orphan_expired_etf_cache_for_current_target(monkeypatch, tmp):
+    import atlas, snapshot
+    monkeypatch.setattr(atlas, "BASE", tmp)
+    (tmp / "VERSION").write_text("395", encoding="utf-8")
+    etf_dir = tmp / "cache" / "etf_metrics" / "v394"
+    etf_dir.mkdir(parents=True, exist_ok=True)
+    today = dt.date.today()
+    target = today
+    fresh = etf_dir / f"510300_postclose_{today.isoformat()}.json"
+    orphan_date = (today - dt.timedelta(days=15)).isoformat()
+    orphan = etf_dir / f"159999_postclose_{orphan_date}.json"
+    fresh.write_text(json.dumps({"saved": dt.datetime.now().isoformat(),
+                                 "data": {"tier": "L4"}}), encoding="utf-8")
+    orphan.write_text(json.dumps({"saved": (dt.datetime.now() - dt.timedelta(hours=13)).isoformat(),
+                                  "data": {"tier": "L4"}}), encoding="utf-8")
+    assert atlas._etf_metrics_expired({"cn": target}) is False
+    assert atlas._etf_metrics_expired() is False
+    # 构造匹配当前指纹的缓存报告，main 无 refresh 应复用成功而不是被孤儿阻塞。
+    iso = today.isoformat()
+    dname = f"{today:%Y%m%d}"
+    scr = tmp / "reports_screen" / dname
+    dist = tmp / "reports_distribution" / dname
+    _write_custom_screen_run(scr, "bid-orphan", iso, total=100, unjudged=0)
+    _write_dist_run(dist, "bid-orphan", iso)
+    out = tmp / "out_orphan"
+    out.mkdir(parents=True, exist_ok=True)
+    fp = atlas._cache_fingerprint()
+    (out / ".atlas_meta.json").write_text(json.dumps({
+        "version": "395", "build_id": "bid-orphan", "trigger": "选指",
+        "fingerprint": fp, "data_end_by_area": {"cn": iso}}), encoding="utf-8")
+    monkeypatch.setattr(atlas.build_id, "compute", lambda *a, **k: "bid-orphan")
+    monkeypatch.setattr(snapshot, "detect_targets", lambda *a, **k: {"cn": target})
+    monkeypatch.setattr(snapshot, "warm_daily",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("复用不应预热")))
+    assert atlas.main(["选指", "--out", str(out)]) == 0
+    # 当前目标文件过期才失效
+    fresh.write_text(json.dumps({"saved": (dt.datetime.now() - dt.timedelta(hours=13)).isoformat(),
+                                 "data": {"tier": "L4"}}), encoding="utf-8")
+    assert atlas._etf_metrics_expired({"cn": target}) is True
+
+
+def test_r5_short_fresh_cache_triggers_live_and_large_shrink_rejected(monkeypatch, tmp):
+    import index_universe as iu
+    import data_source as ds
+    monkeypatch.setattr(iu.config, "read_token", lambda: "tok")
+    now = dt.date.today().isoformat()
+
+    # 1) 新鲜短缓存 468/36/1：必须尝试 live 并成功恢复 520。
+    monkeypatch.setattr(iu, "CACHE_DIR", tmp / "u1")
+    (tmp / "u1").mkdir(parents=True, exist_ok=True)
+    for area, n in (("cn", 468), ("hk", 36), ("us", 1)):
+        (tmp / "u1" / f"{area}.json").write_text(json.dumps({
+            "fetched_at": now, "data": _fake_universe_rows(area, n)}), encoding="utf-8")
+    calls = []
+
+    def fake_req(url, payload):
+        calls.append(url)
+        if url.endswith("cn/index"):
+            return {"data": _fake_universe_rows("cn", 520)}
+        if url.endswith("hk/index"):
+            return {"data": _fake_universe_rows("hk", 36)}
+        return {"data": _fake_universe_rows("us", 1)}
+
+    monkeypatch.setattr(ds, "_request_with_retry", fake_req)
+    items, source, status, errors = iu.fetch_universe_detailed(force=False)
+    assert any("cn/index" in c for c in calls)
+    assert source == "live" and status["cn"] == "live" and len(items) == 557
+    payload = json.loads((tmp / "u1" / "cn.json").read_text(encoding="utf-8"))
+    assert payload.get("complete") is True and len(payload["data"]) == 520
+    assert iu.validate_full_universe(
+        iu.Universe(items, source, area_status=status)) == []
+
+    # 2) live 仍短 468/33/1：拒绝并保留诊断，不覆盖缓存。
+    def short_req(url, payload):
+        if url.endswith("cn/index"):
+            return {"data": _fake_universe_rows("cn", 468)}
+        if url.endswith("hk/index"):
+            return {"data": _fake_universe_rows("hk", 33)}
+        return {"data": _fake_universe_rows("us", 1)}
+
+    monkeypatch.setattr(iu, "CACHE_DIR", tmp / "u2")
+    monkeypatch.setattr(ds, "_request_with_retry", short_req)
+    items2, source2, status2, errors2 = iu.fetch_universe_detailed(force=True)
+    assert source2 == "partial"
+    assert status2["cn"] == "short" and status2["hk"] == "short"
+    assert "覆盖不足" in errors2["cn"] and "覆盖不足" in errors2["hk"]
+    assert not (tmp / "u2" / "cn.json").exists()
+    probs2 = iu.validate_full_universe(iu.Universe(items2, source2, area_status=status2))
+    assert any("低于完整覆盖基线" in p and "市场 cn" in p for p in probs2)
+    assert any("低于完整覆盖基线" in p and "市场 hk" in p for p in probs2)
+
+
+def test_r5_legal_small_shrink_live_accepted_and_cached(monkeypatch, tmp):
+    import index_universe as iu
+    import data_source as ds
+    monkeypatch.setattr(iu, "CACHE_DIR", tmp / "u_shrink")
+    monkeypatch.setattr(iu.config, "read_token", lambda: "tok")
+
+    def req(url, payload):
+        if url.endswith("cn/index"):
+            return {"data": _fake_universe_rows("cn", 519)}
+        if url.endswith("hk/index"):
+            return {"data": _fake_universe_rows("hk", 35)}
+        return {"data": _fake_universe_rows("us", 1)}
+
+    monkeypatch.setattr(ds, "_request_with_retry", req)
+    items, source, status, errors = iu.fetch_universe_detailed(force=True)
+    assert source == "live"
+    assert sum(1 for it in items if it.area == "cn") == 519
+    assert sum(1 for it in items if it.area == "hk") == 35
+    assert "覆盖缩减已记录：520->519" in errors["cn"]
+    assert "覆盖缩减已记录：36->35" in errors["hk"]
+    assert iu.validate_full_universe(
+        iu.Universe(items, source, area_status=status, area_errors=errors)) == []
+    # H-03：缩减不改写高水位；下一次无 force 缓存 519/35 低于高水位仍必须 live 复核，
+    # 复核仍为 519/35（当次合法小幅缩减）才再次接受，validate 继续以高水位为参考。
+    assert iu._known_full_baseline()["cn"] == 520
+    assert iu._known_full_baseline()["hk"] == 36
+    items2, source2, status2, errors2 = iu.fetch_universe_detailed(force=False)
+    assert source2 == "live" and len(items2) == 519 + 35 + 1
+    assert "覆盖缩减已记录：520->519" in errors2["cn"]
+    assert iu.validate_full_universe(
+        iu.Universe(items2, source2, area_status=status2, area_errors=errors2)) == []
+
+
+def test_r6_child_writes_etf_cache_all_artifacts_share_build_id(monkeypatch, tmp):
+    import atlas, snapshot
+    today = dt.date.today()
+    iso = today.isoformat()
+    dname = f"{today:%Y%m%d}"
+    monkeypatch.setattr(atlas, "BASE", tmp)
+    (tmp / "VERSION").write_text("395", encoding="utf-8")
+    monkeypatch.setattr(snapshot, "detect_targets", lambda *a, **k: {"cn": today})
+    monkeypatch.setattr(snapshot, "warm_daily", lambda *a, **k: {})
+    monkeypatch.setattr(atlas.build_id, "compute", lambda targets, fp, *a, **k: (
+        "bid-" + str(fp)[:10] + "-" +
+        ",".join(f"{k}:{v}" for k, v in sorted((targets or {}).items()))))
+    scr = tmp / "reports_screen" / dname
+    dist = tmp / "reports_distribution" / dname
+    out = tmp / "out_r6"
+    state = {}
+
+    def fake_parallel(*a, **k):
+        state["fp_before"] = atlas._cache_fingerprint()
+        bid = os.environ["IIA_BUILD_ID"]
+        state["child_bid"] = bid
+        _write_screen_run(scr, bid, iso)
+        _write_dist_run(dist, bid, iso)
+        # 子进程运行期间写 ETF 指标缓存 -> 磁盘当前指纹变化。
+        etf_dir = tmp / "cache" / "etf_metrics" / "v394"
+        etf_dir.mkdir(parents=True, exist_ok=True)
+        (etf_dir / "510300_postclose_2026-12-16.json").write_text(json.dumps({
+            "saved": dt.datetime.now().isoformat(),
+            "data": {"tier": "L4", "size_yi": 3.0}}), encoding="utf-8")
+        return (0, 0)
+
+    monkeypatch.setattr(atlas, "_run_parallel", fake_parallel)
+    assert atlas.main(["选指", "--out", str(out)]) == 0
+    meta = json.loads((out / ".atlas_meta.json").read_text(encoding="utf-8"))
+    atlas_bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
+    scr_res = json.loads((scr / "results.json").read_text(encoding="utf-8"))
+    scr_bi = json.loads((scr / "build_info.json").read_text(encoding="utf-8"))
+    dist_bi = json.loads((dist / "build_info.json").read_text(encoding="utf-8"))
+    bid = state["child_bid"]
+    assert meta["build_id"] == bid == atlas_bi["build_id"]
+    assert scr_res["build_id"] == bid == scr_bi["build_id"] == dist_bi["build_id"]
+    assert meta["fingerprint"] == state["fp_before"]
+    assert meta["build_id"] == atlas.build_id.compute({"cn": today}, meta["fingerprint"])
+    combined = (out / f"估值分布与选指报告_{iso}.html").read_text(encoding="utf-8")
+    assert bid in combined
+    # 子进程改缓存导致当前指纹与 meta 不一致：下一次不加 refresh 必须重算，不能静默复用。
+    assert atlas._cache_fingerprint() != meta["fingerprint"]
+    state["calls"] = 0
+
+    def fake_parallel2(*a, **k):
+        state["calls"] += 1
+        bid2 = os.environ["IIA_BUILD_ID"]
+        _write_screen_run(scr, bid2, iso)
+        _write_dist_run(dist, bid2, iso)
+        return (0, 0)
+
+    monkeypatch.setattr(atlas, "_run_parallel", fake_parallel2)
+    assert atlas.main(["选指", "--out", str(out)]) == 0
+    assert state["calls"] == 1
+
+
+# ===================================================== residual3 (S1/S2)
+
+
+def test_s1_holiday_target_when_cached_calendar_ends_before_holiday():
+    import etf_data
+    cal = _weekdays(dt.date(2026, 9, 1), dt.date(2026, 9, 30))
+    today = dt.date(2026, 10, 7)
+    # 测试时钟固定为市场本地时区，避免宿主机为 UTC 时把北京时间盘前误算成盘后。
+    cst = dt.timezone(dt.timedelta(hours=8))
+    # 真实周中假期当天：缓存日历只到 09-30，没有任何未来日期可“证明”假期。
+    assert etf_data.resolve_target_date(
+        "cn", None, today=today, dates=cal,
+        now=dt.datetime(2026, 10, 7, 10, 0, tzinfo=cst)) == dt.date(2026, 9, 30)
+    assert etf_data.resolve_target_date(
+        "cn", None, today=today, dates=cal,
+        now=dt.datetime(2026, 10, 7, 17, 0, tzinfo=cst)) == dt.date(2026, 9, 30)
+    # 节后首日盘前：最近已完成交易日仍是节前 09-30（10-07 是假期）。
+    assert etf_data.resolve_target_date(
+        "cn", None, today=dt.date(2026, 10, 8), dates=cal,
+        now=dt.datetime(2026, 10, 8, 10, 0, tzinfo=cst)) == dt.date(2026, 9, 30)
+    # R2：普通新交易日不能被冻结到缓存末日；live probe 发现 12-16 仍主动推进。
+    cal_new = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 12, 15))
+    assert etf_data.resolve_target_date(
+        "cn", None, today=dt.date(2026, 12, 17), dates=cal_new,
+        now=dt.datetime(2026, 12, 17, 0, 43, tzinfo=cst)) == dt.date(2026, 12, 16)
+    probe_calls = []
+    assert etf_data.resolve_target_date(
+        "cn", None, today=today, dates=cal,
+        now=dt.datetime(2026, 10, 7, 10, 0, tzinfo=cst),
+        probe=lambda area, cand: (probe_calls.append((area, cand)) or dt.date(2026, 9, 30))
+    ) == dt.date(2026, 9, 30)
+    assert probe_calls == [("cn", dt.date(2026, 10, 6))]
+    assert etf_data.resolve_target_date(
+        "cn", None, today=dt.date(2026, 12, 17), dates=cal_new,
+        now=dt.datetime(2026, 12, 17, 0, 43, tzinfo=cst),
+        probe=lambda area, cand: dt.date(2026, 12, 16)) == dt.date(2026, 12, 16)
+    # 探测失败但属于已知休市：仍回退节前日；非休市则按待确认交易日保守尝试。
+    assert etf_data.resolve_target_date(
+        "cn", None, today=today, dates=cal,
+        now=dt.datetime(2026, 10, 7, 17, 0, tzinfo=cst),
+        probe=lambda area, cand: None) == dt.date(2026, 9, 30)
+
+
+def _run_s1_screen_main_case(monkeypatch, tmp, today, now, cache_end, data_last, expected):
+    import etf_data, screen, data_source
+    import index_universe as iu
+    from stats import criteria_cache
+    orig_date = dt.date
+
+    class FakeDate(orig_date):
+        @classmethod
+        def today(cls):
+            return orig_date(today.year, today.month, today.day)
+
+    monkeypatch.setattr(dt, "date", FakeDate)
+    cal = _weekdays(today - dt.timedelta(days=60), cache_end)
+    _pin_trading_days(monkeypatch, {"cn": cal})
+    monkeypatch.setattr(etf_data, "_clock", lambda: now)
+    for _k in ("IIA_DATA_END", "IIA_DATA_END_CN"):
+        monkeypatch.delenv(_k, raising=False)
+    monkeypatch.setattr(screen, "RUN_END", None)
+    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: iu.Universe(
+        [iu.IndexInfo(area="cn", code="000300", name="沪深300")], "cache",
+        area_status={"cn": "cache", "hk": "cache", "us": "cache"}))
+    monkeypatch.setattr(screen, "_tracking_has_etf", lambda info, ds: True)
+
+    class T:
+        passed = True
+
+    monkeypatch.setattr(screen, "_pcts", lambda daily, key: (
+        {"PE": [0.2], "PB": [0.2], "PS": [0.5]},
+        {"PE": [True], "PB": [True], "PS": [True]},
+        {"PE": 0.1, "PB": 0.1, "PS": 0.5}))
+    monkeypatch.setattr(screen, "_gate_info", lambda seq: {"ready": True})
+    monkeypatch.setattr(screen, "_etf_judge", lambda info, ds: {
+        "status": "pass", "reason": "", "etfs": [{"code": "510300", "tier": "L4"}],
+        "etf": {"code": "510300", "size": 3.0, "tier": "L4", "fee_complete": True,
+                "manage_fee": 0.005, "custody_fee": 0.001}})
+    monkeypatch.setattr(criteria_cache, "get_or_compute", lambda *a, **k: {
+        m: {"c5": {}, "c4": {}, "_c5": T(), "_c4": T()} for m in ("PE", "PB", "PS")})
+    monkeypatch.setattr(screen, "c5_financial_growth", lambda *a, **k: {
+        "passed": True, "status": "pass", "reason": "", "detail": "ok",
+        "metrics": ["PE", "PB"], "parts": {}, "streaks": {},
+        "periods": ["2026-06-30", "2026-09-30"]})
+    monkeypatch.setattr(screen, "_refresh_actual_attribution", lambda *a, **k: None)
+    instances = []
+
+    class FakeDS:
+        def __init__(self, *a, **k):
+            self.calls = []
+            instances.append(self)
+
+        def fetch_fundamental(self, code, start, end, area=None, **k):
+            self.calls.append((code, end))
+            daily = [SimpleNamespace(date=data_last - dt.timedelta(days=i),
+                                     pe=10 + (i % 40), pb=1 + (i % 40) * 0.1,
+                                     ps=2 + (i % 40) * 0.2) for i in range(180)][::-1]
+            return SimpleNamespace(ok=True, daily=daily, degraded=False, reason="", data=[])
+
+        def fetch_fs(self, *a, **k):
+            return SimpleNamespace(ok=True, fin=[object()], data=[],
+                                   degraded=False, reason="")
+
+    monkeypatch.setattr(data_source, "DataSource", FakeDS)
+    monkeypatch.setattr(screen, "_latest_etf_sizes", lambda codes: {
+        "510300": {"size": 3.0, "date": data_last.isoformat()}})
+    out = tmp / f"out_{today:%m%d}"
+    rc = screen.main(["--screen-only", "--codes", "000300", "--out", str(out)])
+    assert rc == 0, rc
+    data = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    row = data["rows"][0]
+    assert row["status"] == "selected"
+    assert row["data_end"] == expected.isoformat()
+    # 入口 probe 确实请求了候选日（假期 10-07 或新交易日 12-16），未冻结缓存末日。
+    assert instances and instances[0].calls
+    local_date, before = etf_data._market_clock("cn", today, now)
+    candidate = local_date - dt.timedelta(days=1) if before else local_date
+    assert instances[0].calls[0] == ("000300", candidate)
+    return instances[0].calls
+
+
+def test_s1_screen_main_holiday_and_new_day_use_probe(monkeypatch, tmp):
+    calls_holiday = _run_s1_screen_main_case(
+        monkeypatch, tmp, dt.date(2026, 10, 7),
+        dt.datetime(2026, 10, 7, 17, 0), dt.date(2026, 9, 30),
+        dt.date(2026, 9, 30), dt.date(2026, 9, 30))
+    assert any(end == dt.date(2026, 10, 7) for _code, end in calls_holiday)
+    assert any(end == dt.date(2026, 9, 30) for _code, end in calls_holiday)
+    calls_new = _run_s1_screen_main_case(
+        monkeypatch, tmp, dt.date(2026, 12, 17),
+        dt.datetime(2026, 12, 17, 0, 43), dt.date(2026, 12, 15),
+        dt.date(2026, 12, 16), dt.date(2026, 12, 16))
+    assert any(end == dt.date(2026, 12, 16) for _code, end in calls_new)
+
+
+def test_s1_distribution_main_holiday_uses_probe_target(monkeypatch, tmp):
+    import etf_data, distribution, data_source
+    import index_universe as iu
+    from stats import distribution_cache
+    today = dt.date(2026, 10, 7)
+    orig_date = dt.date
+
+    class FakeDate(orig_date):
+        @classmethod
+        def today(cls):
+            return orig_date(2026, 10, 7)
+
+    monkeypatch.setattr(dt, "date", FakeDate)
+    cal = _weekdays(dt.date(2026, 7, 1), dt.date(2026, 9, 30))
+    _pin_trading_days(monkeypatch, {"cn": cal})
+    monkeypatch.setattr(etf_data, "_clock", lambda: dt.datetime(2026, 10, 7, 17, 0))
+    for _k in ("IIA_DATA_END", "IIA_DATA_END_CN"):
+        monkeypatch.delenv(_k, raising=False)
+    monkeypatch.setattr(distribution_cache, "load", lambda *a, **k: None)
+    monkeypatch.setattr(distribution_cache, "save", lambda *a, **k: None)
+    monkeypatch.setenv("IIA_ATLAS_CHILD", "1")
+    items = [iu.IndexInfo(area="cn", code="000001", name="上证指数",
+                          launch_date="2010-01-01")]
+    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: iu.Universe(
+        items, "cache", area_status={"cn": "cache", "hk": "cache", "us": "cache"}))
+    last = dt.date(2026, 9, 30)
+
+    class FakeDS:
+        calls = []
+
+        def __init__(self, *a, **k):
+            pass
+
+        def fetch_fundamental(self, code, start, end, area=None, **k):
+            FakeDS.calls.append((code, end))
+            daily = [SimpleNamespace(date=last - dt.timedelta(days=260 - i),
+                                     pe=10 + (i % 40), pb=1 + (i % 40) * 0.1,
+                                     ps=2 + (i % 40) * 0.2) for i in range(261)]
+            return SimpleNamespace(ok=True, daily=daily, data=[], degraded=False, reason="")
+
+    monkeypatch.setattr(data_source, "DataSource", FakeDS)
+    out = tmp / "dist_holiday"
+    rc = distribution.main(["--distribution-only", "--codes", "000001",
+                            "--out", str(out), "--workers", "1"])
+    assert rc == 0, rc
+    manifest = json.loads((out / "number_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["date"] == "2026-09-30" and manifest["loaded"] == 1
+    assert manifest["failures"] == []
+    md = (out / "report.md").read_text(encoding="utf-8")
+    assert "2026-09-30" in md
+    assert any(end == dt.date(2026, 10, 7) for _code, end in FakeDS.calls)
+    assert any(code == "000001" and end == dt.date(2026, 9, 30)
+               for code, end in FakeDS.calls)
+
+
+def test_s2_market_clock_falls_back_without_tzdata(monkeypatch):
+    import sys
+    import etf_data
+    monkeypatch.setitem(sys.modules, "zoneinfo", None)
+    utc = dt.datetime(2026, 12, 17, 8, 0, tzinfo=dt.timezone.utc)
+    # CN 16:00 已收盘；US 当地 03:00 仍在盘中（EST UTC-5）。
+    assert etf_data._market_clock("cn", dt.date(2026, 12, 17), utc) == (
+        dt.date(2026, 12, 17), False)
+    assert etf_data._market_clock("hk", dt.date(2026, 12, 17), utc) == (
+        dt.date(2026, 12, 17), False)
+    assert etf_data._market_clock("us", dt.date(2026, 12, 17), utc) == (
+        dt.date(2026, 12, 17), True)
+    # 夏令时 UTC-4：2026-07-01 20:00 UTC = 16:00 EDT，恰好收盘（非盘前）。
+    summer = dt.datetime(2026, 7, 1, 20, 0, tzinfo=dt.timezone.utc)
+    assert etf_data._market_clock("us", dt.date(2026, 7, 1), summer) == (
+        dt.date(2026, 7, 1), False)
+
+
+def test_s2_requirements_declares_tzdata():
+    req = (pathlib.Path(__file__).resolve().parent.parent / "requirements.txt").read_text(encoding="utf-8")
+    assert "tzdata>=2024.1" in req
+
+
+# ===================================================== v395 复审 (H-01..H-04 / M-01..M-05 / 低15)
+
+
+def _fresh_row_for(target, *, code="510300", size=3.0):
+    import screen
+    _d = target.isoformat()
+    return screen.Row(
+        area="cn", code="000300", name="沪深300", status="selected",
+        data_end=_d, a_speed=0.01, low_metrics=["PE"],
+        etf={"code": code, "name": "300ETF", "size": size, "size_yi": size,
+             "date": _d, "size_date": _d, "trade_date": _d, "nav_date": _d,
+             "premium_date": _d, "expected_trade_date": _d, "data_fresh": True,
+             "tier": "L4", "fee_complete": True, "volume": 10000, "amount": 21000.0,
+             "premium_pct": 0.0, "premium_basis": "same_day_nav"})
+
+
+def test_h01_atlas_auto_target_env_still_enforces_live_size_gate(monkeypatch, tmp):
+    """真实 atlas 自动目标(前日)路径：子 screen 仍做实时规模校验，不得 skipped/selected 复活。"""
+    import atlas, snapshot, screen
+    today = dt.date.today()
+    target = max(d for d in _weekdays(today - dt.timedelta(days=20), today) if d < today)
+    monkeypatch.setattr(atlas, "BASE", tmp)
+    (tmp / "VERSION").write_text("395", encoding="utf-8")
+    monkeypatch.setattr(atlas.build_id, "compute", lambda *a, **k: "bid-h01")
+    monkeypatch.setattr(snapshot, "detect_targets", lambda *a, **k: {"cn": target})
+    monkeypatch.setattr(snapshot, "warm_daily", lambda *a, **k: {})
+    iso = today.isoformat()
+    dname = f"{today:%Y%m%d}"
+    scr = tmp / "reports_screen" / dname
+    dist = tmp / "reports_distribution" / dname
+    out = tmp / "out_h01"
+    seen = {}
+
+    def fake_parallel(*a, **k):
+        seen["env_target"] = os.environ.get("IIA_DATA_END_CN")
+        seen["auto_flag"] = os.environ.get("IIA_TARGETS_FROM_AUTO")
+        bid = os.environ["IIA_BUILD_ID"]
+        _write_screen_run(scr, bid, iso)
+        _write_dist_run(dist, bid, iso)
+        old_run, old_targets = screen.RUN_END, dict(screen.AREA_TARGETS)
+        screen.RUN_END = None
+        screen.AREA_TARGETS.clear()
+        try:
+            for name, quotes in (
+                    ("missing", {}),
+                    ("small", {"510300": {"size": 1.5, "date": target.isoformat()}}),
+                    ("stale", {"510300": {"size": 3.0, "date": "2025-01-01"}}),
+                    ("fresh", {"510300": {"size": 3.0, "date": target.isoformat()}})):
+                r = _fresh_row_for(target)
+                monkeypatch.setattr(screen, "_latest_etf_sizes",
+                                    lambda codes, q=quotes: q)
+                screen._refresh_etf_sizes([r])
+                seen[name] = (r.status, r.fail_reason,
+                              (r.etf or {}).get("size_refresh"))
+        finally:
+            screen.RUN_END = old_run
+            screen.AREA_TARGETS.clear()
+            screen.AREA_TARGETS.update(old_targets)
+        return (0, 0)
+
+    monkeypatch.setattr(atlas, "_run_parallel", fake_parallel)
+    rc = atlas.main(["选指", "--out", str(out)])
+    assert rc == 0, rc
+    assert seen["auto_flag"] == "1"
+    assert seen["env_target"] == target.isoformat()
+    assert seen["missing"][0] == "unjudged"
+    assert seen["small"][0] == "rejected" and seen["small"][1] == "etf_size_below"
+    assert seen["stale"][0] == "unjudged"
+    assert seen["fresh"][0] == "selected"
+    assert all(v[2] != "skipped-historical-asof" for v in seen.values() if isinstance(v, tuple))
+    assert os.environ.get("IIA_TARGETS_FROM_AUTO") is None
+
+
+def test_h01_explicit_historical_still_skips_live(monkeypatch):
+    import screen, etf_data
+    today = dt.date.today()
+    target = max(d for d in _weekdays(today - dt.timedelta(days=20), today) if d < today)
+    cal = _weekdays(today - dt.timedelta(days=40), target)
+    _pin_trading_days(monkeypatch, {"cn": cal})
+    monkeypatch.setattr(etf_data, "_clock",
+                        lambda: dt.datetime.combine(today, dt.time(0, 43)))
+    monkeypatch.delenv("IIA_TARGETS_FROM_AUTO", raising=False)
+    monkeypatch.setenv("IIA_DATA_END_CN", target.isoformat())
+    monkeypatch.setattr(screen, "RUN_END", None)
+    r = _fresh_row_for(target)
+    monkeypatch.setattr(screen, "_latest_etf_sizes",
+                        lambda codes: (_ for _ in ()).throw(
+                            AssertionError("真正显式历史不应读实时行情")))
+    screen._refresh_etf_sizes([r])
+    assert r.status == "selected"
+    assert r.etf.get("size_refresh") == "skipped-historical-asof"
+
+
+def test_h02_decide_freshness_checked_before_any_definite_reject():
+    import screen
+    # stale 小规模（1.5亿）不得按规模确定否决；stale 的各 tier 都只能 unresolved。
+    for tier in ("L4", "L3", "L2", "L1", "L4-unverified"):
+        r = screen._decide_etf([_etf_dec(code="s", size=1.5, tier=tier,
+                                          data_fresh=False)])
+        assert r["status"] == "unjudged", (tier, r)
+        assert r["reason"] == "etf_price_stale"
+    r = screen._decide_etf([_etf_dec(code="s", size=1.5, tier="L3",
+                                      fresh_reason="ETF行情未达最近交易日")])
+    assert r["status"] == "unjudged" and r["reason"] == "etf_price_stale"
+    # 缺 size_date（即使 data_fresh=True/规模小）同样 unresolved，绝不 definite。
+    r = screen._decide_etf([_etf_dec(code="s", size=1.5, tier="L4", size_date="")])
+    assert r["status"] == "unjudged"
+    # 新鲜小规模 1.5 按规则 reject；新鲜 L2 折溢价 reject。
+    r = screen._decide_etf([_etf_dec(code="s", size=1.5, tier="L4")])
+    assert r["status"] == "reject" and r["reason"] == "size_below_2yi"
+    r = screen._decide_etf([_etf_dec(code="p", size=10.0, tier="L2")])
+    assert r["status"] == "reject" and r["reason"] == "etf_premium_over_5"
+    # stale 折溢价/停牌/大规模也全部 unresolved（不能漏到 definite）。
+    for tier, reason in (("L2", "etf_premium_over_5"), ("L1", "etf_not_tradable"),
+                         ("L3", "size_below_2yi")):
+        r = screen._decide_etf([_etf_dec(code="x", size=10.0, tier=tier,
+                                          data_fresh=False)])
+        assert r["status"] == "unjudged" and r["reason"] == "etf_price_stale", (tier, reason, r)
+
+
+def test_h03_baseline_high_watermark_stops_cumulative_shrink(monkeypatch, tmp):
+    import index_universe as iu
+    import data_source as ds
+    monkeypatch.setattr(iu, "CACHE_DIR", tmp / "universe_hi")
+    monkeypatch.setattr(iu.config, "read_token", lambda: "tok")
+    state = {"cn": 520}
+
+    def req(url, payload):
+        if url.endswith("cn/index"):
+            return {"data": _fake_universe_rows("cn", state["cn"])}
+        if url.endswith("hk/index"):
+            return {"data": _fake_universe_rows("hk", 36)}
+        return {"data": _fake_universe_rows("us", 1)}
+
+    monkeypatch.setattr(ds, "_request_with_retry", req)
+    items, source, status, errors = iu.fetch_universe_detailed(force=True)
+    assert source == "live" and len([it for it in items if it.area == "cn"]) == 520
+    assert iu._known_full_baseline()["cn"] == 520
+    # 第一次减 10 条（2% 内）可作为当次受控缩减，但高水位仍 520。
+    state["cn"] = 510
+    items1, source1, status1, errors1 = iu.fetch_universe_detailed(force=True)
+    assert len([it for it in items1 if it.area == "cn"]) == 510
+    assert iu._known_full_baseline()["cn"] == 520
+    assert "覆盖缩减已记录：520->510" in errors1["cn"]
+    assert iu.validate_full_universe(iu.Universe(
+        items1, source1, area_status=status1, area_errors=errors1)) == []
+    payload = json.loads((tmp / "universe_hi" / "cn.json").read_text(encoding="utf-8"))
+    assert payload["high_watermark"] == 520
+    # 再减 10 条（累计 -20，超出 2% 高水位容差）必须拒绝，缓存仍保留 510，绝不能到 1。
+    state["cn"] = 500
+    items2, source2, status2, errors2 = iu.fetch_universe_detailed(force=True)
+    assert len([it for it in items2 if it.area == "cn"]) == 500
+    assert source2 == "partial" and status2["cn"] == "short"
+    assert errors2["cn"].startswith("清单覆盖不足：500/520")
+    probs2 = iu.validate_full_universe(iu.Universe(
+        items2, source2, area_status=status2, area_errors=errors2))
+    assert any("低于完整覆盖基线 520" in p for p in probs2)
+    payload2 = json.loads((tmp / "universe_hi" / "cn.json").read_text(encoding="utf-8"))
+    assert len(payload2["data"]) == 510 and payload2["high_watermark"] == 520
+    assert iu._known_full_baseline()["cn"] == 520
+    # 继续从 500 往下尝试不能越过高水位；模拟循环到 1 也必须停在首个超限处。
+    n = 500
+    while n > 1:
+        n = max(1, n - iu._shrink_allowance(n))
+        state["cn"] = n
+        its, src, sts, ers = iu.fetch_universe_detailed(force=True)
+        cn_n = len([it for it in its if it.area == "cn"])
+        assert cn_n == n
+        if n < 500:
+            assert src == "partial" and sts.get("cn") == "short"
+            assert iu.validate_full_universe(iu.Universe(
+                its, src, area_status=sts, area_errors=ers))
+            break
+    assert iu._known_full_baseline()["cn"] == 520
+
+
+def test_h04_lagging_non_degraded_probe_cannot_make_yesterday_l4(monkeypatch):
+    import etf_data
+    cal = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 12, 16))
+    today = dt.date(2026, 12, 17)
+    calls = []
+
+    def lag(area, candidate):
+        calls.append((area, candidate))
+        return dt.date(2026, 12, 16)  # 非降级但只到昨日，不能证明休市
+
+    got = etf_data.resolve_target_date(
+        "cn", None, today=today, dates=cal,
+        now=dt.datetime(2026, 12, 17, 16, 30), probe=lag)
+    assert calls == [("cn", today)] and got == today
+    assert etf_data.expected_trade_date("cn", got, dates=cal) == today
+    out = {"trade_date": "2026-12-16", "nav_date": "2026-12-16",
+           "premium_date": "2026-12-16", "size_date": "2026-12-16",
+           "volume": 100.0, "size_yi": 3.0, "fee_complete": True,
+           "premium_pct": 0.0, "premium_basis": "same_day_nav"}
+    monkeypatch.setattr(etf_data, "market_trading_dates", lambda *a, **k: list(cal))
+    fresh = etf_data._apply_freshness(out, got, area="cn", code="510300")
+    assert fresh["data_fresh"] is False and fresh["tier"] != "L4"
+    assert fresh["expected_trade_date"] == today.isoformat()
+
+    # probe 层：缓存派生/非降级滞后一律 None；只有 live 当日数据确认 candidate。
+    class DS:
+        def __init__(self, daily, **flags):
+            self.daily, self.flags = daily, flags
+        def fetch_fundamental(self, code, start, end, area=None, **k):
+            return SimpleNamespace(ok=True, daily=[SimpleNamespace(date=d) for d in self.daily],
+                                   degraded=False, from_cache=False, data=[], **self.flags)
+
+    cand = dt.date(2026, 12, 17)
+    assert etf_data.probe_market_last_trading_day("cn", cand, ds=DS([dt.date(2026, 12, 16)])) is None
+    assert etf_data.probe_market_last_trading_day("cn", cand, ds=DS([cand], from_cache=True)) is None
+    assert etf_data.probe_market_last_trading_day("cn", cand, ds=DS([cand])) == cand
+    # 已确认休市仍可合法回退（CN 国庆，cal 截断到 09-30）。
+    cal_cn = _weekdays(dt.date(2026, 9, 1), dt.date(2026, 9, 30))
+    assert etf_data.resolve_target_date(
+        "cn", None, today=dt.date(2026, 10, 7), dates=cal_cn,
+        now=dt.datetime(2026, 10, 7, 10, 0),
+        probe=lambda area, c: dt.date(2026, 9, 30)) == dt.date(2026, 9, 30)
+
+
+def test_m01_unified_explicit_weekend_holiday_targets():
+    import etf_data
+    cn_cal = _weekdays(dt.date(2026, 9, 1), dt.date(2026, 9, 30))
+    assert etf_data.resolve_target_date(
+        "cn", dt.date(2026, 10, 1), today=dt.date(2026, 10, 5),
+        dates=cn_cal) == dt.date(2026, 9, 30)
+    assert etf_data.expected_trade_date(
+        "cn", dt.date(2026, 10, 1), dates=cn_cal) == dt.date(2026, 9, 30)
+    assert etf_data.resolve_target_date(
+        "cn", dt.date(2026, 10, 3), today=dt.date(2026, 10, 5),
+        dates=cn_cal) == dt.date(2026, 9, 30)
+    assert etf_data.expected_trade_date(
+        "cn", dt.date(2026, 10, 3), dates=cn_cal) == dt.date(2026, 9, 30)
+    us_cal = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 12, 24))
+    calls = []
+
+    def probe(area, candidate):
+        calls.append((area, candidate))
+        return dt.date(2026, 12, 24)
+
+    got = etf_data.resolve_target_date(
+        "us", None, today=dt.date(2026, 12, 28), dates=us_cal,
+        now=dt.datetime(2026, 12, 28, 14, 0, tzinfo=dt.timezone.utc),
+        probe=probe)
+    assert got == dt.date(2026, 12, 24)
+    assert calls == [("us", dt.date(2026, 12, 25))]
+    assert etf_data.expected_trade_date(
+        "us", dt.date(2026, 12, 25), dates=us_cal) == dt.date(2026, 12, 24)
+    calls.clear()
+    got2 = etf_data.resolve_target_date(
+        "us", None, today=dt.date(2026, 12, 26), dates=us_cal,
+        now=dt.datetime(2026, 12, 26, 22, 0, tzinfo=dt.timezone.utc),
+        probe=probe)
+    assert got2 == dt.date(2026, 12, 24)
+    assert calls == [("us", dt.date(2026, 12, 25))]
+    assert etf_data.resolve_target_date(
+        "us", dt.date(2026, 12, 25), today=dt.date(2026, 12, 28),
+        dates=us_cal) == dt.date(2026, 12, 24)
+
+
+def test_m02_fetch_fund_info_uses_index_market_current_target(monkeypatch):
+    import screen
+    rec = {"size": 3.0, "date": "2026-12-16", "size_source": "eastmoney-quote",
+           "fee": 0.9, "fee_complete": True,
+           "fee_parts": {"管理费率": 0.5, "托管费率": 0.1,
+                         "销售服务费率": 0.2, "其他费用": 0.1},
+           "fee_source": "基金页面实际分项", "fee_date": "2026-12-16"}
+    monkeypatch.setattr(screen, "_read_etf_cache", lambda code: dict(rec))
+    monkeypatch.setattr(screen, "_latest_etf_size",
+                        lambda code: {"size": 3.0, "date": "2026-12-16"})
+    monkeypatch.delenv("IIA_TARGETS_FROM_AUTO", raising=False)
+    monkeypatch.setattr(screen, "AREA_TARGETS",
+                        {"cn": dt.date(2026, 12, 17), "us": dt.date(2026, 12, 16)},
+                        raising=False)
+    # 旧无 area 直调兼容：US 当前目标恰为 12-16，不应按 CN 12-17 误判历史。
+    us_legacy = screen._fetch_fund_info("510300", as_of="2026-12-16")
+    assert us_legacy.get("size") == 3.0 and us_legacy.get("fee") == pytest.approx(0.9)
+    assert us_legacy.get("fee_complete") is True
+    assert us_legacy.get("source") != "historical-unavailable"
+    us = screen._fetch_fund_info("510300", as_of="2026-12-16", area="us")
+    assert us.get("size") == 3.0 and us.get("fee_complete") is True
+    # 显式所属 CN 时 as_of 12-16 早于 CN 当前目标 12-17 → 仍是历史，隔离当前缓存/费用。
+    cn_hist = screen._fetch_fund_info("510300", as_of="2026-12-16", area="cn")
+    assert cn_hist.get("source") == "historical-unavailable"
+    assert cn_hist.get("size") is None and cn_hist.get("fee") is None
+    # CN 当前目标也到 12-16 时恢复当前读取。
+    monkeypatch.setattr(screen, "AREA_TARGETS",
+                        {"cn": dt.date(2026, 12, 16), "us": dt.date(2026, 12, 16)},
+                        raising=False)
+    cn = screen._fetch_fund_info("510300", as_of="2026-12-16", area="cn")
+    assert cn.get("size") == 3.0 and cn.get("fee_complete") is True
+
+
+def test_m03_detect_targets_probe_failure_falls_back_to_cache_not_today(monkeypatch):
+    import snapshot
+    from index_universe import IndexInfo
+    cached = dt.date(2026, 12, 15)
+    end = dt.date(2026, 12, 17)
+    assert snapshot._target_for("cn", [cached], [], end, probe_ok=False) == cached
+    item = IndexInfo(area="cn", code="000300", name="沪深300")
+    monkeypatch.setattr(snapshot, "last_data_date", lambda area, code: cached)
+    monkeypatch.setattr(snapshot, "_probe_date", lambda info, e: (None, False))
+    out = snapshot.detect_targets(items=[item], end=end)
+    assert out == {"cn": cached}
+    assert "cn" in snapshot.LAST_PROBE_UNCONFIRMED
+
+
+def test_m04_refresh_result_persisted_across_two_resume_rounds(monkeypatch, tmp):
+    import screen, etf_data, data_source
+    import index_universe as iu
+    today = dt.date.today()
+    target = max(d for d in _weekdays(today - dt.timedelta(days=20), today) if d < today)
+    cal = _weekdays(today - dt.timedelta(days=40), today)
+    _pin_trading_days(monkeypatch, {"cn": cal})
+    monkeypatch.setattr(etf_data, "_clock",
+                        lambda: dt.datetime.combine(today, dt.time(0, 43)))
+    monkeypatch.setattr(etf_data, "CACHE", tmp / "etf_metrics")
+    (tmp / "etf_metrics").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("IIA_ATLAS_CHILD", "1")
+    for _k in ("IIA_DATA_END", "IIA_DATA_END_CN", "IIA_TARGETS_FROM_AUTO"):
+        monkeypatch.delenv(_k, raising=False)
+    monkeypatch.setattr(screen, "RUN_END", None)
+    monkeypatch.setattr(screen, "CACHE_DIR", tmp / "screen_cache")
+    monkeypatch.setattr(screen, "ETF_CACHE_DIR", tmp / "etf_cache")
+    monkeypatch.setattr(data_source, "_cache_path",
+                        lambda kind, area, code: tmp / "ds_cache" / kind / area / f"{code}.json")
+    info = iu.IndexInfo(area="cn", code="000300", name="沪深300")
+    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: iu.Universe(
+        [iu.IndexInfo(area="cn", code="000300", name="沪深300")], "cache",
+        area_status={"cn": "cache", "hk": "cache", "us": "cache"}))
+    monkeypatch.setattr(data_source, "DataSource", lambda *a, **k: SimpleNamespace())
+    calls = {"screen_one": 0, "live": 0}
+
+    def fake_one(info, ds):
+        calls["screen_one"] += 1
+        return _fresh_row_for(target, size=3.0)
+
+    monkeypatch.setattr(screen, "screen_one", fake_one)
+
+    def small_quotes(codes):
+        calls["live"] += 1
+        return {"510300": {"size": 1.5, "date": target.isoformat()}}
+
+    monkeypatch.setattr(screen, "_latest_etf_sizes", small_quotes)
+    out = tmp / "out_m04"
+    rc = screen.main(["--screen-only", "--codes", "000300", "--resume",
+                      "--out", str(out)])
+    assert rc == 0, rc
+    assert calls == {"screen_one": 1, "live": 1}
+    data = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    row = data["rows"][0]
+    assert row["status"] == "rejected" and row["fail_reason"] == "etf_size_below"
+    assert row["etf"]["size"] == 1.5 and row["etf"]["size_yi"] == 1.5
+    assert row["etf"]["size_date"] == target.isoformat() and row["etf"]["date"] == target.isoformat()
+    assert row["etf"]["tier"] == "L3"
+    cached = json.loads(screen._cache_path(info).read_text(encoding="utf-8"))
+    assert cached["row"]["status"] == "rejected"
+    assert cached["row"]["etf"]["size_yi"] == 1.5
+    assert cached["row"]["etf"]["size_date"] == target.isoformat()
+    # 第二轮 --resume：刷新后 rejected 已写回，不再调用 screen_one/实时行情，也不复活。
+    monkeypatch.setattr(screen, "screen_one",
+                        lambda info, ds: (_ for _ in ()).throw(
+                            AssertionError("rejected 缓存不应重取指数")))
+    monkeypatch.setattr(screen, "_latest_etf_sizes",
+                        lambda codes: (_ for _ in ()).throw(
+                            AssertionError("rejected 缓存不应重跑实时规模")))
+    rc2 = screen.main(["--screen-only", "--codes", "000300", "--resume",
+                       "--out", str(out)])
+    assert rc2 == 0, rc2
+    data2 = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    row2 = data2["rows"][0]
+    assert row2["status"] == "rejected" and row2["fail_reason"] == "etf_size_below"
+    assert row2["etf"]["size"] == 1.5 and row2["etf"]["size_date"] == target.isoformat()
+
+
+def test_m05_distribution_area_end_uses_effective_trimmed_dates(monkeypatch, tmp):
+    import distribution
+    import index_universe as iu
+    from stats import distribution_cache
+    monkeypatch.setenv("IIA_ATLAS_CHILD", "1")
+    monkeypatch.setenv("IIA_DATA_END_CN", "2026-12-16")
+    monkeypatch.setenv("IIA_TARGETS_UNCONFIRMED", "cn")
+    monkeypatch.setattr(distribution_cache, "load", lambda *a, **k: None)
+    monkeypatch.setattr(distribution_cache, "save", lambda *a, **k: None)
+    items = [iu.IndexInfo(area="cn", code="000001", name="上证指数"),
+             iu.IndexInfo(area="cn", code="000002", name="测试指数")]
+    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: iu.Universe(
+        items, "cache", area_status={"cn": "cache", "hk": "cache", "us": "cache"}))
+    dates = _weekdays(dt.date(2026, 11, 16), dt.date(2026, 12, 16))
+    n = len(dates)
+    cutoff = dt.date(2026, 12, 10)
+    pcts = {m: [0.5] * n for m in ("PE", "PB", "PS")}
+    masks = {m: [True] * n for m in ("PE", "PB", "PS")}
+    masks["PS"] = [d <= cutoff for d in dates]
+    pcts["PS"] = [0.5 if ok else None for ok in masks["PS"]]
+    values = {m: [10.0 + i * 0.01 for i in range(n)] for m in ("PE", "PB", "PS")}
+
+    def fake_load(info, ds, raw_ds):
+        return (list(dates), {m: list(pcts[m]) for m in pcts},
+                {m: list(masks[m]) for m in masks},
+                {m: list(values[m]) for m in values})
+
+    monkeypatch.setattr(distribution, "load_one", fake_load)
+    out = tmp / "dist_m05"
+    rc = distribution.main(["--distribution-only", "--codes", "000001,000002",
+                            "--out", str(out), "--workers", "1"])
+    assert rc == 0, rc
+    manifest = json.loads((out / "number_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["date"] == "2026-12-10"
+    assert manifest["failures"] == []
+    assert manifest["target_unconfirmed"] == ["cn"]
+    assert manifest["target_confirmed"] is False
+    bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
+    assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
+    for label in ("PE", "PB", "PS"):
+        lines = (out / f"distribution_{label}.csv").read_text(encoding="utf-8-sig").splitlines()
+        assert lines[-1].split(",")[0] == "2026-12-10", (label, lines[-1])
+    md = (out / "report.md").read_text(encoding="utf-8")
+    assert "A股 2026-12-10" in md
+    assert "A股 2026-12-16" not in md
+    assert "目标日未确认最新" in md
+    html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
+    assert "A股（2） 2026-12-10" in html
+    assert "A股（2） 2026-12-16" not in html
+    assert "目标日未确认最新" in html
+
+
+def test_low15_old_version_etf_cache_orphan_does_not_block_reuse(monkeypatch, tmp):
+    import atlas, snapshot, etf_data
+    monkeypatch.setattr(atlas, "BASE", tmp)
+    (tmp / "VERSION").write_text("395", encoding="utf-8")
+    today = dt.date.today()
+    iso = today.isoformat()
+    dname = f"{today:%Y%m%d}"
+    cur = tmp / "cache" / "etf_metrics" / etf_data.CACHE.name
+    old = tmp / "cache" / "etf_metrics" / "v356"
+    cur.mkdir(parents=True, exist_ok=True)
+    old.mkdir(parents=True, exist_ok=True)
+    (cur / f"510300_postclose_{iso}.json").write_text(json.dumps({
+        "saved": dt.datetime.now().isoformat(), "data": {"tier": "L4"}}), encoding="utf-8")
+    old_file = old / f"510300_postclose_{iso}.json"
+    old_file.write_text(json.dumps({
+        "saved": (dt.datetime.now() - dt.timedelta(hours=13)).isoformat(),
+        "data": {"tier": "L1"}}), encoding="utf-8")
+    scr = tmp / "reports_screen" / dname
+    dist = tmp / "reports_distribution" / dname
+    _write_screen_run(scr, "bid-low15", iso)
+    _write_dist_run(dist, "bid-low15", iso)
+    out = tmp / "out_low15"
+    out.mkdir(parents=True, exist_ok=True)
+    fp = atlas._cache_fingerprint()
+    (out / ".atlas_meta.json").write_text(json.dumps({
+        "version": "395", "build_id": "bid-low15", "trigger": "选指",
+        "fingerprint": fp, "data_end_by_area": {"cn": iso}}), encoding="utf-8")
+    monkeypatch.setattr(atlas.build_id, "compute", lambda *a, **k: "bid-low15")
+
+    def _low15_detect(*a, **k):
+        snapshot.LAST_PROBE_UNCONFIRMED.clear()
+        return {"cn": today}
+
+    monkeypatch.setattr(snapshot, "detect_targets", _low15_detect)
+    monkeypatch.setattr(snapshot, "warm_daily",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("旧版本孤儿不应阻止复用")))
+    assert atlas._etf_metrics_expired({"cn": today}) is False
+    # 旧版本目录不进入指纹：任意改写旧孤儿都不改变当前指纹/复用。
+    old_file.write_text(json.dumps({"saved": dt.datetime.now().isoformat(),
+                                    "data": {"tier": "L2"}}), encoding="utf-8")
+    assert atlas._cache_fingerprint() == fp
+    assert atlas.main(["选指", "--out", str(out)]) == 0
+
+
+# ===================================================== v396 复验 (H4 主入口 / N1 日历 / N3 传播)
+
+
+def test_h4_snapshot_lagging_success_to_atlas_chain_never_fresh_l4(monkeypatch, tmp):
+    """真实 snapshot.detect_targets（非 mock）滞后成功响应 → atlas 主链不得 L4/pass。"""
+    import atlas, snapshot, screen, etf_data
+    import index_universe as iu
+    today = dt.date.today()
+    cal = _weekdays(today - dt.timedelta(days=40), today)
+    _pin_trading_days(monkeypatch, {"cn": cal})
+    clock = dt.datetime.combine(today, dt.time(16, 30))
+    monkeypatch.setattr(etf_data, "_clock", lambda: clock)
+    target = etf_data.resolve_target_date(
+        "cn", None, today=today, now=clock, dates=cal)
+    cached = max(d for d in cal if d < target)
+    info = iu.IndexInfo(area="cn", code="000300", name="沪深300")
+    monkeypatch.setattr(snapshot.index_universe, "get_universe",
+                        lambda: SimpleNamespace(items=[info]))
+    monkeypatch.setattr(snapshot, "last_data_date", lambda area, code: cached)
+    calls = []
+    monkeypatch.setattr(snapshot, "_probe_date",
+                        lambda i, end: (calls.append((i.code, end)) or cached, True))
+    # 1) 主入口目标探测：非降级但只到昨日的成功响应不能把目标降回 cached。
+    got = snapshot.detect_targets()
+    assert got["cn"] == target, (got, target, cached)
+    assert "cn" in snapshot.LAST_PROBE_UNCONFIRMED
+    assert calls and calls[0][1] == today
+    # 2) atlas 主链：真实 detect_targets → 子任务 env 自动目标/未确认标记。
+    monkeypatch.setattr(atlas, "BASE", tmp)
+    (tmp / "VERSION").write_text("396", encoding="utf-8")
+    monkeypatch.setattr(atlas.build_id, "compute", lambda *a, **k: "bid-h4")
+    monkeypatch.setattr(snapshot, "warm_daily", lambda *a, **k: {})
+    _scr = tmp / "reports_screen" / f"{today:%Y%m%d}"
+    _dist = tmp / "reports_distribution" / f"{today:%Y%m%d}"
+    out = tmp / "out_h4"
+    seen = {}
+
+    def fake_parallel(*a, **k):
+        seen["env_target"] = os.environ.get("IIA_DATA_END_CN")
+        seen["auto_flag"] = os.environ.get("IIA_TARGETS_FROM_AUTO")
+        seen["env_unconfirmed"] = os.environ.get("IIA_TARGETS_UNCONFIRMED")
+        bid = os.environ["IIA_BUILD_ID"]
+        # 子任务应沿 env 目标得到 12-17 期望；旧 12-16 数据必须判旧，不是 L4/pass。
+        screen.AREA_TARGETS.clear()
+        old_run = screen.RUN_END
+        screen.RUN_END = None
+        try:
+            child_target = screen._cached_end(info)
+            old_out = {"trade_date": cached.isoformat(),
+                       "nav_date": cached.isoformat(),
+                       "premium_date": cached.isoformat(),
+                       "size_date": cached.isoformat(),
+                       "volume": 100.0, "size_yi": 3.0,
+                       "fee_complete": True, "premium_pct": 0.0,
+                       "premium_basis": "same_day_nav"}
+            fresh = etf_data._apply_freshness(
+                dict(old_out), child_target, area="cn", code="510300")
+            dec = screen._decide_etf([{
+                "code": "510300", "size": 3.0, "tier": fresh["tier"],
+                "data_fresh": fresh["data_fresh"],
+                "fresh_reason": fresh.get("fresh_reason", ""),
+                "size_date": fresh["size_date"]}])
+            seen.update({"child_target": child_target, "fresh": fresh, "dec": dec})
+        finally:
+            screen.RUN_END = old_run
+            screen.AREA_TARGETS.clear()
+        # 写本次有效子产物（报告文件名按运行日期，数据末日为 target）。
+        _scr.mkdir(parents=True, exist_ok=True)
+        _dist.mkdir(parents=True, exist_ok=True)
+        day_iso = today.isoformat()
+        ( _scr / "results.json").write_text(json.dumps({
+            "params": {}, "params_hash": "h", "build_id": bid,
+            "counts": {"total": 1, "selected": 0, "rejected": 0, "unjudged": 1,
+                       "size_unknown": 0, "judged": 0,
+                       "data_cutoff": target.isoformat(),
+                       "data_end_by_area": {"cn": target.isoformat()},
+                       "counts_by_area": {"cn": 1}},
+            "rows": [{"area": "cn", "code": "000300", "name": "沪深300",
+                      "status": "unjudged", "data_end": cached.isoformat()}]},
+            ensure_ascii=False), encoding="utf-8")
+        (_scr / "build_info.json").write_text(json.dumps({"build_id": bid}),
+                                               encoding="utf-8")
+        (_scr / f"选指报告_{day_iso}.html").write_text("<html>选指</html>",
+                                                      encoding="utf-8")
+        (_dist / "build_info.json").write_text(json.dumps({"build_id": bid}),
+                                               encoding="utf-8")
+        (_dist / f"估值分布_{day_iso}.html").write_text("<html>估值分布</html>",
+                                                      encoding="utf-8")
+        return (3, 0)
+
+    monkeypatch.setattr(atlas, "_run_parallel", fake_parallel)
+    rc = atlas.main(["选指", "--out", str(out)])
+    assert rc == 3, rc
+    assert seen["auto_flag"] == "1"
+    assert seen["env_target"] == target.isoformat()
+    assert "cn" in (seen["env_unconfirmed"] or "")
+    assert seen["child_target"] == target
+    assert seen["fresh"]["data_fresh"] is False
+    assert seen["fresh"]["tier"] != "L4"
+    assert seen["fresh"]["expected_trade_date"] == target.isoformat()
+    assert seen["dec"]["status"] != "pass" and seen["dec"]["status"] != "reject"
+    # N3：未确认状态真正进入 meta/build_info/合并页，不复用时不静默。
+    meta = json.loads((out / ".atlas_meta.json").read_text(encoding="utf-8"))
+    bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
+    assert meta["target_unconfirmed"] == ["cn"] and meta["target_confirmed"] is False
+    assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
+    html_out = next(out.glob("估值分布与选指报告_*.html")).read_text(encoding="utf-8")
+    assert "目标日未确认最新" in html_out and "target_unconfirmed" in html_out
+    assert os.environ.get("IIA_TARGETS_UNCONFIRMED") is None
+
+
+def test_n1_authoritative_market_holidays_hk_us_2027_2028_and_scope(tmp, monkeypatch):
+    import etf_data
+    assert etf_data._market_holiday_through("cn") == dt.date(2027, 12, 31)
+    assert etf_data._market_holiday_through("hk") == dt.date(2035, 12, 31)
+    assert etf_data._market_holiday_through("us") == dt.date(2035, 12, 31)
+    assert etf_data._is_known_holiday("hk", dt.date(2026, 12, 25))
+    assert etf_data._is_known_holiday("us", dt.date(2027, 1, 1))
+    assert etf_data._is_known_holiday("hk", dt.date(2028, 1, 26))
+    assert etf_data._is_known_holiday("us", dt.date(2028, 1, 17))
+    assert etf_data._is_known_holiday("cn", dt.date(2026, 1, 1))
+    # 官方 2027 节假日安排（国办发明电〔2026〕10号）已补齐 A 股 2027 工作日休市：
+    assert etf_data._is_known_holiday("cn", dt.date(2027, 1, 1))
+    assert etf_data._is_known_holiday("cn", dt.date(2027, 2, 5))
+    assert etf_data._is_known_holiday("cn", dt.date(2027, 10, 7))
+    assert not etf_data._is_known_holiday("cn", dt.date(2027, 2, 15))
+
+    hk_cal = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 12, 24))
+    # 权威 HK 圣诞休市：默认盘后/周六、显式 12-25 与 expected 同口径回退 12-24。
+    assert etf_data.resolve_target_date(
+        "hk", None, today=dt.date(2026, 12, 25), dates=hk_cal,
+        now=dt.datetime(2026, 12, 25, 9, 0, tzinfo=dt.timezone.utc),
+        probe=lambda a, c: None) == dt.date(2026, 12, 24)
+    assert etf_data.resolve_target_date(
+        "hk", None, today=dt.date(2026, 12, 26), dates=hk_cal,
+        now=dt.datetime(2026, 12, 26, 9, 0, tzinfo=dt.timezone.utc),
+        probe=lambda a, c: None) == dt.date(2026, 12, 24)
+    assert etf_data.resolve_target_date(
+        "hk", dt.date(2026, 12, 25), today=dt.date(2026, 12, 25),
+        dates=hk_cal) == dt.date(2026, 12, 24)
+    assert etf_data.resolve_target_date(
+        "hk", dt.date(2026, 12, 26), today=dt.date(2026, 12, 26),
+        dates=hk_cal) == dt.date(2026, 12, 24)
+    assert etf_data.expected_trade_date(
+        "hk", dt.date(2026, 12, 25), dates=hk_cal) == dt.date(2026, 12, 24)
+    # US 2027 元旦（超出 2026 内置表，由 JSON 权威日历覆盖）。
+    us_cal = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 12, 31))
+    assert etf_data.resolve_target_date(
+        "us", None, today=dt.date(2027, 1, 1), dates=us_cal,
+        now=dt.datetime(2027, 1, 1, 22, 0, tzinfo=dt.timezone.utc),
+        probe=lambda a, c: None) == dt.date(2026, 12, 31)
+    assert etf_data.resolve_target_date(
+        "us", dt.date(2027, 1, 1), today=dt.date(2027, 1, 1),
+        dates=us_cal) == dt.date(2026, 12, 31)
+    assert etf_data.resolve_target_date(
+        "us", dt.date(2027, 1, 2), today=dt.date(2027, 1, 2),
+        dates=us_cal) == dt.date(2026, 12, 31)
+    assert etf_data.expected_trade_date(
+        "us", dt.date(2027, 1, 1), dates=us_cal) == dt.date(2026, 12, 31)
+    # 2028 各市场假日（JSON 覆盖至 2035）。
+    hk28 = _weekdays(dt.date(2027, 11, 1), dt.date(2028, 1, 25))
+    assert etf_data.resolve_target_date(
+        "hk", None, today=dt.date(2028, 1, 26), dates=hk28,
+        now=dt.datetime(2028, 1, 26, 9, 0, tzinfo=dt.timezone.utc),
+        probe=lambda a, c: None) == dt.date(2028, 1, 25)
+    us28 = _weekdays(dt.date(2027, 11, 1), dt.date(2028, 1, 14))
+    assert etf_data.resolve_target_date(
+        "us", None, today=dt.date(2028, 1, 17), dates=us28,
+        now=dt.datetime(2028, 1, 17, 22, 0, tzinfo=dt.timezone.utc),
+        probe=lambda a, c: None) == dt.date(2028, 1, 14)
+    # 已补齐 CN 2027：2027-01-01 元旦休市 → 目标回退到 2026-12-31 最后交易日。
+    cn27 = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 12, 31))
+    got27 = etf_data.resolve_target_date(
+        "cn", None, today=dt.date(2027, 1, 1), dates=cn27,
+        now=dt.datetime(2027, 1, 1, 9, 0, tzinfo=dt.timezone.utc),
+        probe=lambda a, c: None)
+    assert got27 == dt.date(2026, 12, 31)
+    assert etf_data.expected_trade_date(
+        "cn", got27, dates=cn27) == dt.date(2026, 12, 31)
+    # 超范围 CN 2028：无权威日历 → 保持候选（旧数据 R-06 判旧），不能乱回退为错 L4。
+    cn28 = _weekdays(dt.date(2027, 11, 2), dt.date(2027, 12, 31))
+    got28 = etf_data.resolve_target_date(
+        "cn", None, today=dt.date(2028, 1, 3), dates=cn28,
+        now=dt.datetime(2028, 1, 3, 9, 0, tzinfo=dt.timezone.utc),
+        probe=lambda a, c: None)
+    assert got28 == dt.date(2028, 1, 3)
+    assert etf_data.expected_trade_date("cn", got28, dates=cn28) == dt.date(2028, 1, 3)
+    old = {"trade_date": "2027-12-31", "nav_date": "2027-12-31",
+           "premium_date": "2027-12-31", "size_date": "2027-12-31",
+           "volume": 1.0, "size_yi": 3.0, "fee_complete": True,
+           "premium_pct": 0.0, "premium_basis": "same_day_nav"}
+    monkeypatch.setattr(etf_data, "market_trading_dates", lambda *a, **k: list(cn28))
+    fresh28 = etf_data._apply_freshness(old, got28, area="cn", code="510300")
+    assert fresh28["data_fresh"] is False and fresh28["tier"] != "L4"
+    # JSON 缺失/损坏：安全回退内置表（CN 2026 国庆仍生效；HK 未知保持 fail-closed）。
+    monkeypatch.setattr(etf_data, "_HOLIDAY_FILE", tmp / "missing.json")
+    etf_data._load_holiday_catalog.cache_clear()
+    assert etf_data._is_known_holiday("cn", dt.date(2026, 10, 1))
+    assert etf_data._market_holiday_through("cn") == dt.date(2026, 12, 31)
+    assert not etf_data._is_known_holiday("cn", dt.date(2027, 1, 1))
+    assert not etf_data._is_known_holiday("hk", dt.date(2026, 12, 25))
+
+
+def test_n2_n3_unconfirmed_propagates_to_screen_outputs(monkeypatch, tmp):
+    import screen
+    monkeypatch.setenv("IIA_TARGETS_UNCONFIRMED", "cn,hk")
+    rows = [screen.Row(area="cn", code="000300", name="沪深300",
+                       status="unjudged", fail_reason="stub",
+                       data_end="2026-12-16")]
+    out = tmp / "out_warn"
+    counts = screen.write_outputs(rows, out)
+    assert "target_unconfirmed" not in counts  # 保持既有 counts 公共键集合不变
+    res = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    assert res["target_unconfirmed"] == ["cn", "hk"]
+    assert res["target_confirmed"] is False
+    bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
+    assert bi["target_unconfirmed"] == ["cn", "hk"] and bi["target_confirmed"] is False
+    md = (out / "report.md").read_text(encoding="utf-8")
+    assert "目标日未确认最新" in md
+    html_file = next(out.glob("选指报告_*.html"))
+    assert "目标日未确认最新" in html_file.read_text(encoding="utf-8")
+
+
+# ===================================================== v396 最终传播缺口 N4/R1
+
+
+def test_n4_direct_screen_probe_unconfirmed_and_lag_propagate(monkeypatch, tmp, capsys):
+    import screen, etf_data, data_source
+    import index_universe as iu
+    today = dt.date.today()
+    cal_all = _weekdays(today - dt.timedelta(days=40), today)
+    clock = dt.datetime.combine(today, dt.time(16, 30))
+    monkeypatch.setattr(etf_data, "_clock", lambda: clock)
+    target = etf_data.resolve_target_date("cn", None, today=today, now=clock, dates=cal_all)
+    cached = max(d for d in cal_all if d < target)
+    _pin_trading_days(monkeypatch, {"cn": [d for d in cal_all if d <= cached]})
+    monkeypatch.setattr(etf_data, "CACHE", tmp / "etf_metrics")
+    (tmp / "etf_metrics").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(screen, "CACHE_DIR", tmp / "screen_cache")
+    monkeypatch.setattr(screen, "ETF_CACHE_DIR", tmp / "etf_cache")
+    monkeypatch.setattr(data_source, "_cache_path",
+                        lambda kind, area, code: tmp / "ds_cache" / kind / area / f"{code}.json")
+    monkeypatch.setattr(data_source, "DataSource", lambda *a, **k: SimpleNamespace())
+    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: iu.Universe(
+        [iu.IndexInfo(area="cn", code="000300", name="沪深300")], "cache",
+        area_status={"cn": "cache", "hk": "cache", "us": "cache"}))
+    monkeypatch.setattr(screen, "RUN_END", None)
+    for _k in ("IIA_DATA_END", "IIA_DATA_END_CN", "IIA_TARGETS_UNCONFIRMED"):
+        monkeypatch.delenv(_k, raising=False)
+
+    seen_target = {}
+
+    def fake_one(info, ds):
+        seen_target["target"] = screen._cached_end(info)
+        return screen.Row(area="cn", code="000300", name="沪深300",
+                          status="unjudged", fail_reason="旧数据未达目标日",
+                          data_end=cached.isoformat())
+
+    monkeypatch.setattr(screen, "screen_one", fake_one)
+    for mode, probe_return in (("none", None), ("lag", cached)):
+        monkeypatch.setattr(etf_data, "probe_market_last_trading_day",
+                            lambda area, cand, ds=None, r=probe_return: r)
+        out = tmp / f"out_direct_{mode}"
+        capsys.readouterr()
+        rc = screen.main(["--screen-only", "--codes", "000300", "--out", str(out)])
+        assert rc == 4, mode
+        assert seen_target["target"] == target
+        res = json.loads((out / "results.json").read_text(encoding="utf-8"))
+        assert res["target_unconfirmed"] == ["cn"], (mode, res.get("target_unconfirmed"))
+        assert res["target_confirmed"] is False
+        bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
+        assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
+        md = (out / "report.md").read_text(encoding="utf-8")
+        assert "目标日未确认最新" in md
+        html = next(out.glob("选指报告_*.html")).read_text(encoding="utf-8")
+        assert "目标日未确认最新" in html
+        assert "目标日未确认最新" in capsys.readouterr().out
+    # 显式历史目标不算未确认；也不因 probe 未确认污染。
+    monkeypatch.setenv("IIA_DATA_END_CN", cached.isoformat())
+    monkeypatch.setattr(etf_data, "probe_market_last_trading_day",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("显式历史目标不应调用 probe")))
+    monkeypatch.setattr(screen, "screen_one", lambda info, ds: screen.Row(
+        area="cn", code="000300", name="沪深300", status="rejected",
+        fail_reason="stub", data_end=cached.isoformat()))
+    out_exp = tmp / "out_direct_explicit"
+    rc_exp = screen.main(["--screen-only", "--codes", "000300", "--out", str(out_exp)])
+    assert rc_exp == 0, rc_exp
+    res_exp = json.loads((out_exp / "results.json").read_text(encoding="utf-8"))
+    assert res_exp["target_unconfirmed"] == [] and res_exp["target_confirmed"] is True
+    assert "目标日未确认最新" not in (out_exp / "report.md").read_text(encoding="utf-8")
+
+
+def test_n4_direct_distribution_probe_unconfirmed_propagates(monkeypatch, tmp, capsys):
+    import distribution, etf_data
+    import index_universe as iu
+    from stats import distribution_cache
+    today = dt.date.today()
+    cal_all = _weekdays(today - dt.timedelta(days=40), today)
+    clock = dt.datetime.combine(today, dt.time(16, 30))
+    monkeypatch.setattr(etf_data, "_clock", lambda: clock)
+    target = etf_data.resolve_target_date("cn", None, today=today, now=clock, dates=cal_all)
+    cached = max(d for d in cal_all if d < target)
+    _pin_trading_days(monkeypatch, {"cn": [d for d in cal_all if d <= cached]})
+    monkeypatch.setattr(distribution_cache, "load", lambda *a, **k: None)
+    monkeypatch.setattr(distribution_cache, "save", lambda *a, **k: None)
+    for _k in ("IIA_DATA_END", "IIA_DATA_END_CN", "IIA_TARGETS_UNCONFIRMED"):
+        monkeypatch.delenv(_k, raising=False)
+    monkeypatch.setenv("IIA_ATLAS_CHILD", "1")
+    items = [iu.IndexInfo(area="cn", code="000001", name="上证指数",
+                          launch_date="2010-01-01")]
+    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: iu.Universe(
+        items, "cache", area_status={"cn": "cache", "hk": "cache", "us": "cache"}))
+    monkeypatch.setattr(etf_data, "probe_market_last_trading_day",
+                        lambda area, cand, ds=None: None)
+    dates = _weekdays(today - dt.timedelta(days=60), target)
+    n = len(dates)
+    pcts = {m: [0.5] * n for m in ("PE", "PB", "PS")}
+    masks = {m: [True] * n for m in ("PE", "PB", "PS")}
+    values = {m: [10.0 + i * 0.01 for i in range(n)] for m in ("PE", "PB", "PS")}
+
+    def fake_load(info, ds, raw_ds):
+        return (list(dates), {m: list(pcts[m]) for m in pcts},
+                {m: list(masks[m]) for m in masks},
+                {m: list(values[m]) for m in values})
+
+    monkeypatch.setattr(distribution, "load_one", fake_load)
+    out = tmp / "dist_direct_unconfirmed"
+    capsys.readouterr()
+    rc = distribution.main(["--distribution-only", "--codes", "000001",
+                            "--out", str(out), "--workers", "1"])
+    assert rc == 0, rc
+    manifest = json.loads((out / "number_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["target_unconfirmed"] == ["cn"]
+    assert manifest["target_confirmed"] is False
+    bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
+    assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
+    md = (out / "report.md").read_text(encoding="utf-8")
+    assert "目标日未确认最新" in md
+    html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
+    assert "目标日未确认最新" in html
+    assert "目标日未确认最新" in capsys.readouterr().out
+
+
+def test_r1_atlas_does_not_reuse_old_reports_when_target_unconfirmed(monkeypatch, tmp):
+    import atlas, snapshot, screen
+    today = dt.date.today()
+    iso = today.isoformat()
+    dname = f"{today:%Y%m%d}"
+    monkeypatch.setattr(atlas, "BASE", tmp)
+    (tmp / "VERSION").write_text("396", encoding="utf-8")
+    monkeypatch.setattr(atlas.build_id, "compute", lambda *a, **k: "bid-r1")
+    monkeypatch.setattr(atlas, "_cache_fingerprint", lambda: "fp-r1")
+    scr = tmp / "reports_screen" / dname
+    dist = tmp / "reports_distribution" / dname
+    out = tmp / "out_r1"
+    out.mkdir(parents=True, exist_ok=True)
+    _write_screen_run(scr, "bid-r1", iso)
+    _write_dist_run(dist, "bid-r1", iso)
+    (scr / "build_info.json").write_text(json.dumps({
+        "build_id": "bid-r1", "target_unconfirmed": [],
+        "target_confirmed": True}), encoding="utf-8")
+    (dist / "build_info.json").write_text(json.dumps({
+        "build_id": "bid-r1", "target_unconfirmed": [],
+        "target_confirmed": True}), encoding="utf-8")
+    (out / ".atlas_meta.json").write_text(json.dumps({
+        "version": "396", "build_id": "bid-r1", "trigger": "选指",
+        "fingerprint": "fp-r1", "data_end_by_area": {"cn": iso},
+        "target_unconfirmed": [], "target_confirmed": True}), encoding="utf-8")
+
+    def fake_detect(*a, **k):
+        snapshot.LAST_PROBE_UNCONFIRMED.clear()
+        snapshot.LAST_PROBE_UNCONFIRMED.add("cn")
+        return {"cn": today}
+
+    monkeypatch.setattr(snapshot, "detect_targets", fake_detect)
+    calls = {"warm": 0, "parallel": 0}
+    monkeypatch.setattr(snapshot, "warm_daily",
+                        lambda *a, **k: (calls.__setitem__("warm", calls["warm"] + 1) or {}))
+
+    def fake_parallel(*a, **k):
+        calls["parallel"] += 1
+        assert os.environ.get("IIA_TARGETS_UNCONFIRMED") == "cn"
+        bid = os.environ["IIA_BUILD_ID"]
+        # 用真实 screen.write_outputs 生成带告警的子报告/build_info。
+        screen.DIRECT_TARGET_UNCONFIRMED.clear()
+        screen.AREA_TARGETS.clear()
+        old_run = screen.RUN_END
+        screen.RUN_END = None
+        try:
+            screen.write_outputs([screen.Row(
+                area="cn", code="000300", name="沪深300", status="rejected",
+                fail_reason="stub", data_end=iso)], scr)
+        finally:
+            screen.RUN_END = old_run
+        _write_dist_run(dist, bid, iso)
+        (dist / "build_info.json").write_text(json.dumps({
+            "build_id": bid, "target_unconfirmed": ["cn"],
+            "target_confirmed": False}), encoding="utf-8")
+        return (0, 0)
+
+    monkeypatch.setattr(atlas, "_run_parallel", fake_parallel)
+    rc = atlas.main(["选指", "--out", str(out)])
+    assert rc == 0, rc
+    # 未确认时禁用复用：必须重新预热/生成子报告，不能拿旧 confirmed 子产物返回。
+    assert calls["warm"] == 1 and calls["parallel"] == 1
+    assert os.environ.get("IIA_TARGETS_UNCONFIRMED") is None
+    meta = json.loads((out / ".atlas_meta.json").read_text(encoding="utf-8"))
+    assert meta["target_unconfirmed"] == ["cn"] and meta["target_confirmed"] is False
+    bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
+    assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
+    scr_bi = json.loads((scr / "build_info.json").read_text(encoding="utf-8"))
+    assert scr_bi["target_unconfirmed"] == ["cn"] and scr_bi["target_confirmed"] is False
+    assert "目标日未确认最新" in next(scr.glob("选指报告_*.html")).read_text(encoding="utf-8")
+    dist_bi = json.loads((dist / "build_info.json").read_text(encoding="utf-8"))
+    assert dist_bi["target_unconfirmed"] == ["cn"] and dist_bi["target_confirmed"] is False
+    combined = next(out.glob("估值分布与选指报告_*.html")).read_text(encoding="utf-8")
+    assert "目标日未确认最新" in combined

@@ -1,0 +1,6 @@
+#!/bin/sh
+# 推送前强制校验：与 pre-commit 同源，防止 --no-verify 绕过。
+cd "$(git rev-parse --show-toplevel)" || exit 1
+PY=$(command -v python3 || command -v python3.11)
+"$PY" precommit_check.py
+exit $?

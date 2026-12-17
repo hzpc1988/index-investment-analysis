@@ -1,0 +1,788 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""iia_cleanup.py —— 指数投资分析的本地残留清理（v384 起随仓库发布；v385 起覆盖全部用户入口）。
+
+只清 Gitee main 上本来就没有、且已经过期或无效的本地运行产物：
+  1. cache/       调用仓库官方 cache_gc.py：默认只读；本脚本 --apply 时传 --apply。
+                  官方默认阈值：.tmp>1h、派生缓存 TTL 7 天、目标 390MB；
+                  主缓存是数据真源，官方规定永不自动删。
+  2. reports_*    调用仓库官方 hygiene.py --check --json 分组：
+                  只保留最新完整组；旧完整组删除；非今天的不完整组删除。
+  3. *.log        仓库根目录日志（一次性调试/运行日志）。
+  4. __pycache__  字节码缓存（可再生）。
+  5. 临时目录     .pytest_tmp/.test_tmp/_test_tmp/.pytest_cache/pytest-cache-files-*/pytest-of-*。
+  6. _sync_conflicts  默认不删：sync_resolve 的 local/ 可能是本地改动被覆盖前的唯一回滚副本；
+                  只有用户明确同意后才用 --purge-conflicts 手工清除。
+
+永不删除：.iia_sync.json（官方入口自更新标记）、holdings.json（用户持仓）、
+凭据/密钥类文件、cache 主缓存与官方审计清单、最新完整报告组、当日进行中的报告。
+
+审计记录写在仓库内被忽略的 cache/.gc/cleanup_audit.jsonl（官方缓存审计区；可用 IIA_CLEANUP_AUDIT 覆盖），
+只记触发入口/路径/大小/结果，不读用户内容，不会被 Gitee 跟踪或同步。
+任何官方工具失败、警告、输出异常都以非零退出，不再把部分失败报成“清理完成”。
+
+入口：
+  · atlas.py / analyze.py / run.py / screen.py / distribution.py / precompute.py 的命令行入口
+    在开始前与结束（正常或异常）后各执行一次（trigger=<入口>:pre / <入口>:post）
+  · python -m iia <verb> 统一入口同样在开始前/结束后统一收尾（vendor 内部不再重入）
+  · session_start.py 会话开场（trigger=session_start）
+  · 手工：python iia_cleanup.py [--apply] [--purge-conflicts]
+  · 环境变量 IIA_NO_AUTO_CLEANUP=1 可显式关闭入口自动清理；手工命令不受影响。
+  · 自动清理失败只告警到 stderr 并写入审计，绝不改变主分析的返回码、报告、数据与 stdout；
+    手工 --apply 仍以非零退出如实报告失败。
+
+用法：
+  python iia_cleanup.py            # 只读：列出将清理什么
+  python iia_cleanup.py --apply    # 真正清理
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import contextlib
+import datetime as dt
+import fnmatch
+import io
+import json
+import os
+import pathlib
+import re
+import shutil
+import stat
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:  # noqa: BLE001
+    pass
+
+HERE = pathlib.Path(__file__).resolve().parent
+DEFAULT_REPO = HERE
+REPORT_DIRS = ("reports_atlas", "reports_screen", "reports_distribution")
+DATE_RE = re.compile(r"^\d{8}$")
+
+
+def audit_log_path(repo: str | os.PathLike | None = None) -> pathlib.Path:
+    """审计日志：默认放仓库内被 .gitignore 忽略的 cache/.gc/（官方缓存审计区）。
+
+    不放用户家目录：DSH 等沙箱只允许写工作区，写家目录会让自动清理误报失败。
+    """
+    override = os.environ.get("IIA_CLEANUP_AUDIT", "").strip()
+    if override:
+        return pathlib.Path(override).expanduser()
+    base = pathlib.Path(repo).resolve() if repo is not None else DEFAULT_REPO.resolve()
+    return base / "cache" / ".gc" / "cleanup_audit.jsonl"
+
+#: 官方 v383 报告文件集（只有“最新完整组/当日进行中”的预期文件才算有效报告）
+REPORT_FILES = {
+    "reports_atlas": {".atlas_meta.json", "build_info.json", "README.txt"},
+    "reports_screen": {"birth_certificates.json", "build_info.json", "display_manifest.json",
+                       "number_manifest.json", "rejected.csv", "report.md", "results.json",
+                       "selected.csv", "size_unknown.csv", "unjudged.csv"},
+    "reports_distribution": {"birth_certificates.json", "build_info.json", "display_manifest.json",
+                             "distribution_PB.csv", "distribution_PE.csv", "distribution_PS.csv",
+                             "failures.json", "history_manifest.json", "number_manifest.json",
+                             "report.md"},
+}
+REPORT_HTML = {
+    "reports_atlas": "估值分布与选指报告_{iso}.html",
+    "reports_screen": "选指报告_{iso}.html",
+    "reports_distribution": "估值分布_{iso}.html",
+}
+
+#: 官方缓存目录结构（v383）。只用于“识别并报告”，不做逐文件哈希认证。
+CACHE_AREAS = {"cn", "hk", "us"}
+CACHE_PLAIN = {"etf", "fund_enrich", "universe"}
+CACHE_BY_AREA = {"fs", "fundamental", "index", "raw_fundamental", "scheme", "screen", "tracking"}
+CACHE_DERIVED_KINDS = {"criteria", "daily", "distribution", "pcts"}
+
+#: 根目录下属于临时/冲突残留的目录名或前缀
+TEMP_EXACT = {".pytest_tmp", ".test_tmp", "_test_tmp", ".pytest_cache"}
+TEMP_PREFIX = ("pytest-cache-files-", "pytest-of-")
+CONFLICT_DIR = "_sync_conflicts"
+
+#: 用户/凭据/官方本地状态：即使不在 .iia_sync.json 里也永不自动删
+PROTECTED_EXACT = {
+    ".iia_sync.json", "holdings.json", ".gitee_credential", "gitee_credential.txt",
+    "lixinger_token.txt", "cache", "reports_atlas", "reports_screen",
+    "reports_distribution",
+}
+PROTECTED_GLOBS = ("*_token.txt", "*_credential.txt", ".secrets", "_secrets")
+
+
+def _is_link(p: pathlib.Path) -> bool:
+    """symlink 或 Windows junction 都视为链接，不跟随、不删除指向物。"""
+    try:
+        if p.is_symlink():
+            return True
+        isjunction = getattr(os.path, "isjunction", None)
+        if isjunction is not None and isjunction(p):
+            return True
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode):
+            return True
+        attrs = getattr(st, "st_file_attributes", 0)
+        reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        return bool(attrs & reparse)
+    except OSError:
+        return False
+
+
+def _cache_kind(inner: tuple[str, ...]) -> str | None:
+    """inner 为 cache/ 之后的路径分段；能识别为官方结构才返回类别。"""
+    if not inner:
+        return None
+    top = inner[0]
+    n = len(inner)
+    if top == "derived" and n >= 3 and inner[1] in CACHE_DERIVED_KINDS:
+        return "derived"
+    if top == ".gc" and n == 2 and inner[1] == "cleanup_audit.jsonl":
+        return "audit"
+    if top == ".gc" and n == 2 and inner[1] == "cleanup.lock":
+        return "audit"
+    if top == ".gc" and n == 2 and inner[1].startswith("manifest-") and inner[1].endswith(".json"):
+        return "audit"
+    if top == ".prefetch" and n >= 2:
+        return "prefetch"
+    if top in CACHE_PLAIN and n == 2 and inner[1].endswith(".json"):
+        return top
+    if top == "etf_metrics":
+        if n == 2 and inner[1].endswith(".json"):
+            return top
+        if n == 3 and re.fullmatch(r"v\d+[A-Za-z0-9_]*", inner[1]) and inner[2].endswith(".json"):
+            return top
+    if top == "constituents" and n == 3 and inner[1] in CACHE_AREAS and inner[2].endswith(".json"):
+        return top
+    if top in CACHE_BY_AREA and n == 3 and inner[1] in CACHE_AREAS and inner[2].endswith(".json"):
+        return top
+    return None
+
+
+def _expected_report(top: str, day: str, name: str) -> bool:
+    if name in REPORT_FILES[top]:
+        return True
+    iso = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+    return name == REPORT_HTML[top].format(iso=iso)
+
+
+def _size(path: pathlib.Path) -> tuple[int, int]:
+    """(文件数, 字节数)；不跟随符号链接。"""
+    if _is_link(path):
+        return (0, 0)
+    if path.is_file():
+        try:
+            return (1, path.stat().st_size)
+        except OSError:
+            return (1, 0)
+    files = total = 0
+    if path.is_dir():
+        for dp, dns, fns in os.walk(path, followlinks=False):
+            dns[:] = [d for d in dns if not _is_link(pathlib.Path(dp) / d)]
+            for fn in fns:
+                try:
+                    st = os.lstat(os.path.join(dp, fn))
+                    if stat.S_ISREG(st.st_mode):
+                        files += 1
+                        total += st.st_size
+                except OSError:
+                    pass
+    return (files, total)
+
+
+def _onerror(func, p, excinfo):  # pragma: no cover - Windows 只读文件兜底
+    try:
+        os.chmod(p, stat.S_IWRITE)
+        func(p)
+    except OSError:
+        raise excinfo[1]
+
+
+def _inside(repo: pathlib.Path, p: pathlib.Path) -> bool:
+    try:
+        p.resolve().relative_to(repo.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _gc_unsafe_reason(repo: pathlib.Path) -> str | None:
+    """M-07：cache / cache/.gc 及其中间路径不得为链接/重解析点，也不能是普通文件。"""
+    try:
+        repo = pathlib.Path(repo).resolve()
+    except OSError:
+        return "仓库路径无法解析"
+    cache_dir = repo / "cache"
+    if _is_link(cache_dir):
+        return "cache 目录是链接/重解析点"
+    if os.path.lexists(cache_dir):
+        try:
+            if not cache_dir.is_dir():
+                return "cache 不是目录"
+        except OSError:
+            return "cache 不可访问"
+    gc_dir = cache_dir / ".gc"
+    if _is_link(gc_dir):
+        return "cache/.gc 是链接/重解析点"
+    if os.path.lexists(gc_dir):
+        try:
+            if not gc_dir.is_dir():
+                return "cache/.gc 不是目录"
+        except OSError:
+            return "cache/.gc 不可访问"
+        if not _inside(repo, gc_dir):
+            return "cache/.gc 位于仓库之外"
+    return None
+
+
+def _fixed_file_unsafe_reason(path: pathlib.Path) -> str | None:
+    """M-11：固定审计/锁文件必须是单链接普通文件，拒绝 symlink/hardlink/重解析点。"""
+    if not os.path.lexists(path):
+        return None
+    if _is_link(path):
+        return "是链接/重解析点"
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return "无法读取元数据"
+    if not stat.S_ISREG(st.st_mode):
+        return "不是普通文件"
+    if getattr(st, "st_nlink", 1) != 1:
+        return "存在多个硬链接（nlink != 1）"
+    attrs = getattr(st, "st_file_attributes", 0)
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    if attrs & reparse:
+        return "是重解析点"
+    return None
+
+
+def _gc_fixed_files_unsafe_reason(repo: pathlib.Path) -> str | None:
+    lock_path = pathlib.Path(repo) / "cache" / ".gc" / "cleanup.lock"
+    audit_path = audit_log_path(repo)
+    for path in (lock_path, audit_path):
+        reason = _fixed_file_unsafe_reason(path)
+        if reason is not None:
+            return f"{path.name} {reason}"
+    return None
+
+
+def _open_fixed_regular(path: pathlib.Path, *, append: bool = False):
+    """以不跟随链接方式打开固定文件，打开前后校验 regular/nlink==1/同 inode。"""
+    reason = _fixed_file_unsafe_reason(path)
+    if reason is not None:
+        raise OSError(f"拒绝打开不安全的固定文件 {path}：{reason}")
+    flags = os.O_RDWR | os.O_CREAT
+    if append:
+        flags |= os.O_APPEND
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+    fd = os.open(str(path), flags, 0o600)
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise OSError("固定文件不是普通文件")
+        if getattr(fst, "st_nlink", 1) != 1:
+            raise OSError("固定文件存在多个硬链接")
+        reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        if getattr(fst, "st_file_attributes", 0) & reparse:
+            raise OSError("固定文件是重解析点")
+        if _is_link(path):
+            raise OSError("固定文件打开时变成链接/重解析点")
+        try:
+            pst = os.lstat(path)
+            if (getattr(pst, "st_ino", 0) and getattr(fst, "st_ino", 0)
+                    and (pst.st_dev, pst.st_ino) != (fst.st_dev, fst.st_ino)):
+                raise OSError("固定文件路径与打开句柄身份不一致")
+        except FileNotFoundError:
+            raise OSError("固定文件路径在打开后消失")
+        if append:
+            return os.fdopen(fd, "a", encoding="utf-8", newline="\n")
+        return os.fdopen(fd, "r+b")
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
+def _run_official(repo: pathlib.Path, args: list[str]) -> tuple[int, str]:
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        r = subprocess.run([sys.executable, *args], cwd=str(repo), env=env,
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=600)
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    except Exception as e:  # noqa: BLE001
+        return 1, f"{type(e).__name__}: {e}"
+
+
+def _hygiene(repo: pathlib.Path) -> tuple[dict | None, str]:
+    rc, out = _run_official(repo, ["hygiene.py", "--check", "--json"])
+    data = None
+    for line in reversed(out.splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                data = json.loads(line)
+                break
+            except ValueError:
+                pass
+    if rc != 0:
+        detail = ("；".join(data.get("errors", [])) if isinstance(data, dict) else "") or out.strip()[-300:]
+        return None, f"hygiene 退出码 {rc}：{detail}"
+    if data is None:
+        return None, f"hygiene 输出无法解析（rc={rc}）：{out.strip()[-300:]}"
+    schema = {"latest_group": str, "complete_groups": list, "old_groups": list,
+              "warnings": list, "errors": list}
+    if any(k not in data or not isinstance(data[k], typ) for k, typ in schema.items()):
+        return None, "hygiene JSON 缺少约定字段或类型不符（拒绝按不完整结果删报告）"
+    if data.get("errors"):
+        return None, "hygiene 报错：" + "; ".join(data["errors"])
+    return data, ""
+
+
+def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_conflicts: bool):
+    """返回 (actions, failures, cache_rc, cache_out, keep_days)。actions=[(类别, 相对路径, 文件数, 字节数)]。"""
+    actions: list[tuple[str, str, int, int]] = []
+    failures: list[str] = []
+
+    def act(kind: str, target: pathlib.Path) -> None:
+        try:
+            if _is_link(target):
+                failures.append(f"{kind}: 拒绝 symlink/junction {target}")
+                return
+            if not target.exists():
+                return
+            if not _inside(repo, target):
+                failures.append(f"{kind}: 越界 {target}")
+                return
+            n, sz = _size(target)
+            if apply:
+                if target.is_dir():
+                    shutil.rmtree(target, onerror=_onerror)
+                else:
+                    os.chmod(target, stat.S_IWRITE) if not os.access(target, os.W_OK) else None
+                    target.unlink()
+            actions.append((kind, str(target.relative_to(repo)).replace("\\", "/"), n, sz))
+        except Exception as e:  # noqa: BLE001
+            failures.append(f"{kind}: {target.relative_to(repo)} → {type(e).__name__}: {e}")
+
+    # 1) 官方缓存治理
+    cache_rc, cache_out = _run_official(repo, ["cache_gc.py"] + (["--apply"] if apply else []))
+
+    # 2) 报告：官方 hygiene 认定
+    today = dt.date.today().strftime("%Y%m%d")
+    drop_days: dict[str, str] = {}
+    keep_days: set[str] = set()
+    if hygiene:
+        latest = hygiene.get("latest_group") or ""
+        if latest:
+            keep_days.add(latest)
+        for day in hygiene.get("old_groups", []):
+            if DATE_RE.match(day):
+                if day != latest:
+                    drop_days[day] = "旧报告组"
+            elif day.lower().endswith(".html"):
+                act("旧报告(单文件)", repo / "reports" / day)
+        for w in hygiene.get("warnings", []):
+            if w.startswith("报告组不完整："):
+                day = w.split("：", 1)[1].strip()
+                if DATE_RE.match(day) and day < today and day != latest:
+                    drop_days[day] = "不完整旧报告组"
+                elif DATE_RE.match(day) and day == today:
+                    keep_days.add(day)
+        # 当日不完整组保留；最新完整组保留
+        for day, kind in sorted(drop_days.items()):
+            for d in REPORT_DIRS:
+                act(kind, repo / d / day)
+
+    # 3) 根目录日志
+    for f in sorted(repo.glob("*.log")):
+        if f.is_file():
+            act("日志", f)
+
+    # 4) __pycache__ / *.pyc
+    pycache_dirs: list[pathlib.Path] = []
+    pyc_files: list[pathlib.Path] = []
+    for dp, dns, fns in os.walk(repo, topdown=True, followlinks=False):
+        dns[:] = [d for d in dns if not _is_link(pathlib.Path(dp) / d)]
+        if "__pycache__" in dns:
+            pycache_dirs.append(pathlib.Path(dp) / "__pycache__")
+            dns.remove("__pycache__")
+        for fn in fns:
+            if fn.endswith(".pyc"):
+                pyc_files.append(pathlib.Path(dp) / fn)
+    for d in sorted(pycache_dirs):
+        act("字节码缓存", d)
+    for f in sorted(pyc_files):
+        act("字节码缓存", f)
+
+    # 5) pytest 等临时目录（根目录）
+    for child in sorted(repo.iterdir()):
+        name = child.name
+        if not child.is_dir():
+            continue
+        if name in TEMP_EXACT or name.startswith(TEMP_PREFIX):
+            act("测试临时目录", child)
+
+    # 6) 同步冲突备份：可能是本地改动被远端覆盖前的唯一回滚副本 → 默认永不自动删，
+    #    只有用户明确要求时才带 --purge-conflicts 处置。
+    if purge_conflicts:
+        act("同步冲突备份", repo / CONFLICT_DIR)
+
+    return actions, failures, cache_rc, cache_out, keep_days
+
+
+def _extras_scan(repo: pathlib.Path, keep_days: set[str]):
+    """用官方 .iia_sync.json 的远端文件表核对本地；返回 (保留的额外文件统计, 未识别列表)。"""
+    state_file = repo / ".iia_sync.json"
+    try:
+        state = json.loads(state_file.read_text(encoding="utf-8-sig"))
+        remote = set((state.get("files") or {}).keys())
+    except Exception:  # noqa: BLE001
+        return None, []
+    if not remote:
+        return None, []
+    known = collections.defaultdict(lambda: [0, 0])
+    unknown: list[str] = []
+    for dp, dns, fns in os.walk(repo, followlinks=False):
+        dns[:] = [d for d in dns if not _is_link(pathlib.Path(dp) / d)]
+        for fn in fns:
+            p = pathlib.Path(dp) / fn
+            rel = str(p.relative_to(repo)).replace("\\", "/")
+            if rel in remote:
+                continue
+            try:
+                sz = p.stat().st_size
+            except OSError:
+                sz = 0
+            parts = rel.split("/")
+            top = parts[0]
+            ok = False
+            if top == "cache":
+                ck = _cache_kind(tuple(parts[1:]))
+                if ck:
+                    ok = True
+                    key = f"cache（官方结构可识别：{ck}；未逐文件哈希认证）"
+            elif top in REPORT_DIRS and len(parts) == 3 and DATE_RE.match(parts[1]):
+                # 只认证：清理后仍在 keep_days（最新完整组/当日进行中）内的官方预期文件名
+                if parts[1] in keep_days and _expected_report(top, parts[1], parts[2]):
+                    ok = True
+                    key = f"{top}（最新完整组/当日进行中；官方预期文件名）"
+            elif top == CONFLICT_DIR and len(parts) >= 2:
+                ok = True
+                key = "_sync_conflicts（可能是唯一回滚副本：不自动删，待人工确认）"
+            elif top in (".secrets", "_secrets"):
+                ok = True
+                key = "受保护的用户/凭据文件"
+            elif len(parts) == 1 and (top in PROTECTED_EXACT or any(fnmatch.fnmatch(top, g) for g in PROTECTED_GLOBS)):
+                ok = True
+                if top == ".iia_sync.json":
+                    key = ".iia_sync.json（官方同步标记）"
+                elif top == "holdings.json":
+                    key = "holdings.json（用户持仓，敏感，仅保留不读取）"
+                else:
+                    key = "受保护的用户/凭据文件"
+            if ok:
+                known[key][0] += 1
+                known[key][1] += sz
+            else:
+                unknown.append(rel)
+    return known, unknown
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="指数投资分析：本地过期/无效残留清理")
+    ap.add_argument("--apply", action="store_true", help="真正删除（默认只读预览）")
+    ap.add_argument("--purge-conflicts", action="store_true",
+                    help="同时删除 _sync_conflicts/ 恢复备份（危险：仅在用户明确确认后使用）")
+    ap.add_argument("--trigger", default="manual", help=argparse.SUPPRESS)
+    ap.add_argument("--repo", default=str(DEFAULT_REPO), help=argparse.SUPPRESS)
+    a = ap.parse_args(argv)
+    repo = pathlib.Path(a.repo).resolve()
+    if not (repo / "VERSION").is_file() or not (repo / "cache_gc.py").is_file():
+        print(f"✗ 不是有效的 index-investment-analysis 目录：{repo}")
+        return 2
+    mode = "执行清理" if a.apply else "只读预览（加 --apply 才删除）"
+    version = (repo / "VERSION").read_text(encoding="utf-8").strip()
+    print(f"iia_cleanup · v{version} · {mode}")
+    print(f"仓库：{repo}")
+
+    # M-07：cache / cache/.gc 为链接时入口级整次拒绝——不清理任何残留（包括
+    # 仓库内其它合法旧日志/字节码），不建锁、不写审计（与 auto_cleanup 一致）。
+    gc_reason = _gc_unsafe_reason(repo)
+    if gc_reason is not None:
+        print(f"✗ 拒绝清理：{gc_reason}（cache/.gc 不安全）；未做任何清理、未建锁、未写审计")
+        print("\n结果：有 1 项失败（不能视为清理完成）")
+        return 1
+    fixed_reason = _gc_fixed_files_unsafe_reason(repo)
+    if fixed_reason is not None:
+        print(f"✗ 拒绝清理：固定审计/锁文件不安全（{fixed_reason}）；未做任何清理、未建锁、未写审计")
+        print("\n结果：有 1 项失败（不能视为清理完成）")
+        return 1
+
+    hygiene, herr = _hygiene(repo)
+    if herr:
+        print(f"⚠ {herr}（本次跳过旧报告清理）")
+
+    actions, failures, cache_rc, cache_out, keep_days = _collect(repo, hygiene, a.apply, a.purge_conflicts)
+    if herr:
+        failures.insert(0, f"hygiene 失败（已跳过旧报告清理）：{herr}")
+    print("\n[1] 官方 cache_gc.py " + ("--apply" if a.apply else "只读巡检"))
+    for line in cache_out.splitlines():
+        s = line.strip()
+        if s and any(tok in s for tok in ("当前大小", "[tmp]", "[mirror]", "[derived]", "预计清扫后",
+                                          "清扫完成", "删除 ", "审计清单", "只读巡检", "已低于", "主缓存",
+                                          "镜像（", "派生缓存（", "写入残留", "[!]")):
+            print("   " + s)
+    if cache_rc not in (0,):
+        failures.append(f"cache_gc.py 退出码 {cache_rc}")
+    cache_warnings = [ln.strip() for ln in cache_out.splitlines()
+                      if "[!]" in ln or "回收失败" in ln or "审计清单写入失败" in ln]
+    for w in cache_warnings:
+        failures.append("cache_gc 警告：" + w)
+    if a.apply and "清扫完成" not in cache_out:
+        failures.append("cache_gc.py 未报告“清扫完成”")
+    if (not a.apply) and "只读巡检" not in cache_out:
+        failures.append("cache_gc.py 只读巡检输出异常")
+
+    print("\n[2] 其它过期/无效残留")
+    g = collections.defaultdict(list)
+    for kind, rel, n, sz in actions:
+        g[kind].append((rel, n, sz))
+    if not actions:
+        print("   （没有需要清理的项）")
+    if (repo / CONFLICT_DIR).exists() and not a.purge_conflicts:
+        print("   [人工确认] _sync_conflicts/ 存在：可能是唯一回滚副本，默认不自动删；"
+              "确需清除请由用户明确同意后加 --purge-conflicts")
+    verb = "已删除" if a.apply else "将删除"
+    for kind in ("旧报告组", "不完整旧报告组", "旧报告(单文件)", "日志", "字节码缓存", "测试临时目录", "同步冲突备份"):
+        if kind not in g:
+            continue
+        items = g[kind]
+        nb = sum(x[2] for x in items)
+        nf = sum(x[1] for x in items)
+        print(f"   {verb} {kind}: {len(items)} 项 / {nf} 个文件 / {nb / 1048576:.2f} MB")
+        for rel, n, sz in items[:12]:
+            print(f"      - {rel}")
+        if len(items) > 12:
+            print(f"      … 其余 {len(items) - 12} 项")
+
+    known, unknown = _extras_scan(repo, keep_days)
+    if known is not None:
+        print("\n[3] 对照 .iia_sync.json 上次同步清单：Gitee main 没有、本地保留的文件")
+        for k in sorted(known):
+            n, sz = known[k]
+            print(f"   {sz / 1048576:8.2f} MB  {n:5d} 个  {k}")
+        if unknown:
+            print(f"\n⚠ 未识别/未认证的本地额外文件 {len(unknown)} 个（不自动删，需人工确认）：")
+            for rel in unknown[:30]:
+                print("   ? " + rel)
+            if len(unknown) > 30:
+                print(f"   … 其余 {len(unknown) - 30} 个")
+        else:
+            print("   未识别/未认证的额外文件：0 个")
+    else:
+        print("\n[3] 无法读取 .iia_sync.json 上次同步清单，跳过额外文件核对（清单不是 Gitee 实时真值）")
+
+    if a.apply and repo == DEFAULT_REPO.resolve():
+        record = {
+            "schema": 1,
+            "ts": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "trigger": a.trigger,
+            "pid": os.getpid(),
+            "version": version,
+            "cache_rc": cache_rc,
+            "actions": [{"kind": k, "path": rel, "files": n, "bytes": sz} for k, rel, n, sz in actions],
+            "failures": failures,
+            "unknown": unknown,
+        }
+        try:
+            gc_reason = _gc_unsafe_reason(repo)
+            if gc_reason is not None:
+                raise OSError(f"拒绝写审计：{gc_reason}")
+            log_path = audit_log_path(repo)
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with _open_fixed_regular(log_path, append=True) as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            print(f"\n审计记录：{log_path}（追加 1 条）")
+        except OSError as e:
+            failures.append(f"审计记录写入失败：{type(e).__name__}: {e}")
+
+    print("\n结果：" + ("有 %d 项失败（不能视为清理完成）" % len(failures) if failures else ("清理完成" if a.apply else "预览完成，未改动任何文件")))
+    for f in failures:
+        print("   ✗ " + f)
+    return 1 if failures else 0
+
+
+def _auto_disabled_reason() -> str:
+    if os.environ.get("IIA_NO_AUTO_CLEANUP", "").strip().lower() not in ("", "0", "false", "no", "off"):
+        return "IIA_NO_AUTO_CLEANUP"
+    if os.environ.get("IIA_IN_SELFCHECK") == "1":
+        return "selfcheck 回归环境：避免测试清真实仓库"
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return "pytest 环境：避免测试清真实仓库"
+    return ""
+
+
+def auto_cleanup(trigger: str = "auto", *, repo: str | os.PathLike | None = None,
+                 force: bool = False) -> dict:
+    """代码级入口收尾用：执行一次真正的清理，返回结构化结果，绝不向外抛异常。
+
+    force=True 仅用于隔离测试；正常入口不要传。返回 ok=False 时调用方必须让命令非零退出。
+    """
+    if not force:
+        why = _auto_disabled_reason()
+        if why:
+            return {"ok": True, "skipped": True, "reason": why, "rc": 0, "trigger": trigger,
+                    "summary": [], "output": ""}
+    target = str(pathlib.Path(repo).resolve()) if repo is not None else str(DEFAULT_REPO.resolve())
+    target_path = pathlib.Path(target)
+    gc_reason = _gc_unsafe_reason(target_path)
+    if gc_reason is not None:
+        msg = f"拒绝清理/不建锁不写审计：{gc_reason}"
+        return {"ok": False, "skipped": False, "rc": 1, "trigger": trigger,
+                "audit_written": False, "summary": ["✗ " + msg],
+                "output": "✗ " + msg + "\n"}
+    fixed_reason = _gc_fixed_files_unsafe_reason(target_path)
+    if fixed_reason is not None:
+        msg = f"拒绝清理/不建锁不写审计：固定文件不安全（{fixed_reason}）"
+        return {"ok": False, "skipped": False, "rc": 1, "trigger": trigger,
+                "audit_written": False, "summary": ["✗ " + msg],
+                "output": "✗ " + msg + "\n"}
+    lock = _acquire_lock(target_path)
+    if lock is None:
+        return {"ok": True, "skipped": True, "reason": "另一个清理进程正在运行", "rc": 0,
+                "trigger": trigger, "summary": [], "output": ""}
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rc = main(["--apply", "--repo", target, "--trigger", str(trigger)])
+    except BaseException as e:  # noqa: BLE001 - 清理失败不能掩盖也不能炸掉主流程
+        rc = 1
+        buf.write(f"\n✗ 自动清理异常：{type(e).__name__}: {e}\n")
+    finally:
+        _release_lock(lock)
+    out = buf.getvalue()
+    summary = []
+    for line in out.splitlines():
+        s = line.strip()
+        if s.startswith(("清扫完成", "已删除 ", "审计记录：", "结果：", "⚠", "✗", "[人工确认]", "?")):
+            summary.append(s)
+    return {"ok": rc == 0, "skipped": False, "rc": rc, "trigger": trigger,
+            "summary": summary, "output": out}
+
+
+def report_auto(result: dict, print_fn=print) -> None:
+    """把一次 auto_cleanup 的结果打到官方入口终端：只报摘要与失败，不刷整张核对表。"""
+    if result.get("skipped"):
+        return
+    head = "本地清理（%s）" % result.get("trigger", "auto")
+    if result.get("ok"):
+        notes = [s for s in result.get("summary", []) if s.startswith(("⚠", "?", "[人工确认]"))]
+        print_fn(f"  ✓ {head}：清理完成" + ("（有需人工确认的提示）" if notes else ""))
+        for s in result.get("summary", []):
+            if s.startswith(("已删除 ", "清扫完成", "审计记录：", "⚠", "?", "[人工确认]")):
+                print_fn("    " + s)
+    else:
+        tail = ("本次未执行清理、未写审计，请处理下列项"
+                if result.get("audit_written") is False
+                else "失败已写审计，请处理下列项")
+        print_fn(f"  ⚠ {head}：未完成（退出码 {result.get('rc', 1)}），主流程结果不受影响；{tail}")
+        for s in result.get("summary", []):
+            if s.startswith(("✗", "⚠", "结果：")):
+                print_fn("    " + s)
+
+
+def _acquire_lock(repo: pathlib.Path):
+    """跨进程非阻塞排他锁：并发入口只有一个真正清理，其余跳过并等下一个事件。"""
+    try:
+        gc_reason = _gc_unsafe_reason(repo)
+        if gc_reason is not None:
+            return None
+        gc = repo / "cache" / ".gc"
+        gc.mkdir(parents=True, exist_ok=True)
+        if _is_link(gc) or not _inside(repo, gc):
+            return None
+        lock_path = gc / "cleanup.lock"
+        fh = _open_fixed_regular(lock_path, append=False)
+        if fh.tell() == 0:
+            fh.write(b"\0")
+            fh.flush()
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fh
+    except Exception:  # noqa: BLE001 - 已被占用或无法锁：本次不清理
+        try:
+            fh.close()  # type: ignore[possibly-undefined]
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
+def _release_lock(fh) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        fh.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _stderr(msg: str) -> None:
+    try:
+        print(msg, file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def run_guarded_cli(trigger: str, main_fn, *, cleanup_before: bool = True) -> int:
+    """所有官方用户入口的统一收尾壳（v385）。
+
+    纪律：
+      · 主分析开始前和结束后（含异常/SystemExit）都尽力清理；异常原样传播，不改返回值。
+      · 清理问题只写 stderr + 审计，绝不改主流程退出码、报告、数据、stdout 输出。
+      · 环境变量关闭/测试自检/拿不到锁时自动跳过，不报错、不阻塞。
+    """
+    if cleanup_before:
+        try:
+            report_auto(auto_cleanup(trigger + ":pre"), _stderr)
+        except BaseException as e:  # noqa: BLE001
+            _stderr(f"  ⚠ 本地清理（{trigger}:pre）异常（不影响主流程）：{type(e).__name__}: {e}")
+    try:
+        return main_fn()
+    finally:
+        try:
+            report_auto(auto_cleanup(trigger + ":post"), _stderr)
+        except BaseException as e:  # noqa: BLE001
+            _stderr(f"  ⚠ 本地清理（{trigger}:post）异常（不影响主流程）：{type(e).__name__}: {e}")
+
+
+if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
+    raise SystemExit(main())

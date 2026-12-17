@@ -1,0 +1,18 @@
+# v84：pre-commit 钩子（本地安装：pip install pre-commit && pre-commit install）
+# 与 ci_check.py / 平台 CI 跑的是同一条闸门；v395（M-18）起 `--quick` 也校验
+# version_lock，改受控文件却不更新锁会被拒绝。
+repos:
+  - repo: local
+    hooks:
+      - id: iia-ci-quick
+        name: iia ci_check --quick（语法 + 版本/文档指纹 + 版本锁 + 生成文档 + 凭据扫描）
+        entry: python ci_check.py --quick
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.6.9
+    hooks:
+      - id: ruff
+        args: [--fix]
+        files: '\.py$'

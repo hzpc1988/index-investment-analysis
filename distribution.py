@@ -1,0 +1,1335 @@
+# -*- coding: utf-8 -*-
+"""功能一：全指数估值分布。
+
+输入：
+  触发词 → 自动转 atlas，一次输出功能一+功能二；
+  单功能调试：python distribution.py --distribution-only
+
+输出：
+  reports_distribution/<YYYYMMDD>/
+    估值分布_<日期>.html / report.md
+    distribution_PE.csv / distribution_PB.csv / distribution_PS.csv
+
+口径：
+  - 全市场所有指数；每只指数等权；
+  - 日期轴 = 上证指数 000001 的交易日；不补自然日、不补非交易日；
+  - 单指数只在“有该指标分位 + 满 100 个交易日 + 已进入估值分区”时计入；
+  - PE/PB/PS 三套独立分母；
+  - 五分区与功能三一致：[0,20] 低估，(20,35] 次低，(35,65] 中，
+    (65,80] 次高，(80,100] 高估；端点归左档。
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import bisect
+import csv
+import datetime as dt
+import hashlib
+import html
+import json
+import pathlib
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from collections import defaultdict
+from typing import Any
+
+import config
+import contracts
+import data_source
+import etf_data
+import index_universe
+from stats import percentile
+
+BASE = pathlib.Path(__file__).resolve().parent
+
+from triggers import ALL as ALL_TRIGGERS, FEATURE1 as TRIGGERS
+METRICS = (("PE", "pe"), ("PB", "pb"), ("PS", "ps"))
+ZONES = ("低估", "次低", "中", "次高", "高估")
+DEFAULT_OUT = BASE / "reports_distribution"
+
+
+def _focus_of(argv: list[str]) -> str:
+    if not argv:
+        return "all"
+    first = argv[0]
+    if "低估高估" in first or "高估低估" in first:
+        return "both"
+    if "低估" in first:
+        return "low"
+    if "高估" in first:
+        return "high"
+    return "all"
+
+
+def _fetch_start(info: index_universe.IndexInfo) -> dt.date:
+    raw = str(getattr(info, "launch_date", "") or "")[:10]
+    try:
+        d = dt.date.fromisoformat(raw)
+    except ValueError:
+        return dt.date(2000, 1, 1)
+    return max(d, dt.date(2000, 1, 1))
+
+
+AREA_TARGETS: dict[str, dt.date] = {}
+DIRECT_TARGET_UNCONFIRMED: set[str] = set()
+
+
+def _unconfirmed_areas() -> list[str]:
+    raw = os.environ.get("IIA_TARGETS_UNCONFIRMED") or ""
+    vals = {x.strip() for x in raw.split(",")
+            if x.strip() in ("cn", "hk", "us")}
+    vals |= set(DIRECT_TARGET_UNCONFIRMED)
+    return sorted(vals)
+
+
+def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
+    """数据请求终点：按对应市场实际交易日历解析最近已完成交易日（M-02）。"""
+    requested = None
+    raw = os.environ.get(f"IIA_DATA_END_{info.area.upper()}") or os.environ.get("IIA_DATA_END") or ""
+    if raw:
+        try:
+            requested = dt.date.fromisoformat(raw[:10])
+        except ValueError:
+            pass
+    if requested is not None:
+        return etf_data.resolve_target_date(info.area, requested)
+    if info.area in AREA_TARGETS:
+        return AREA_TARGETS[info.area]
+    return etf_data.resolve_target_date(info.area, requested)
+
+def _expanding_pcts(values: list[float]) -> list[float | None]:
+    """单指数分位；排序键集中在 stats.percentile.valuation_key。"""
+    s = [float(v) for v in values]
+    for k, v in enumerate(s):
+        if v != v:
+            raise ValueError(f"序列第 {k} 个值是 NaN")
+    return percentile.expanding_percentiles(s)
+
+
+def _pcts(daily: list, key: str | None = None
+          ) -> tuple[dict[str, list[float | None]], dict[str, list[bool]]]:
+    from stats import market_data
+    return market_data.cached(daily, key)
+
+
+def _metric_values(daily: list) -> dict[str, list[float | None]]:
+    return {label: [getattr(p, key, None) for p in daily] for label, key in METRICS}
+
+
+def _launch_date(info: index_universe.IndexInfo) -> dt.date | None:
+    raw = str(getattr(info, "launch_date", "") or "")[:10]
+    try:
+        return dt.date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def load_one(info: index_universe.IndexInfo,
+             ds: data_source.DataSource,
+             raw_ds: data_source.DataSource | None = None) -> tuple[list[dt.date],
+                                                                   dict[str, list[float | None]],
+                                                                   dict[str, list[bool]],
+                                                                   dict[str, list[float | None]]]:
+    launch = _launch_date(info)
+    from stats import distribution_cache
+    _sig = distribution_cache.signature(
+        info.area, info.code, launch.isoformat() if launch else None,
+        [label for label, _ in METRICS], str(_cached_end(info) or ""))
+    _hit = distribution_cache.load(info.area, info.code, _sig)
+    if _hit is not None:
+        _end_hit = _cached_end(info) or dt.date.today()
+        _dates_hit = _hit[0] if _hit else []
+        if _dates_hit and _dates_hit[-1] == _end_hit:
+            return _hit
+        # 旧主基准/旧缓存只到更早日期：不得当本次成功结果，忽略缓存重新取数。
+
+    def _ret(value):
+        distribution_cache.save(info.area, info.code, _sig, value)
+        return value
+
+    # 功能一要求从最早发布日算起；2000 年前上市的 14 只指数，本地缓存从 2000 开始，
+    # 必须绕过缓存补真实早期数据；独立 raw 缓存会按最近工作日补尾部，不改功能三/二缓存。
+    if raw_ds is not None and launch is not None and launch < dt.date(2000, 1, 1):
+        try:
+            cached = data_source._read_cache("raw_fundamental", info.area,
+                                             info.code, ttl=float("inf"))
+            rows = (cached or {}).get("data") or []
+            raw_end = _cached_end(info) or dt.date.today()
+            if rows:
+                last = max((str(r.get("date", ""))[:10] for r in rows
+                            if r.get("date")), default="")
+                if last and last < raw_end.isoformat():
+                    r2 = raw_ds.fetch_fundamental(
+                        info.code, dt.date.fromisoformat(last) + dt.timedelta(days=1),
+                        raw_end, area=info.area, need_data=True)
+                    if getattr(r2, "degraded", False):
+                        raise RuntimeError(
+                            f"降级缓存（早期补数）：{getattr(r2, 'reason', '') or '数据未更新'}")
+                    if r2.ok and r2.data:
+                        rows = data_source._merge_daily_rows(rows, r2.data)
+                        data_source._write_cache(
+                            "raw_fundamental", info.area, info.code,
+                            {"saved": dt.datetime.now().isoformat(), "data": rows})
+                daily = contracts.normalize_daily(rows, code=info.code)
+                dates = [p.date for p in daily]
+                if not dates or dates[-1] != raw_end:
+                    raise RuntimeError(
+                        f"数据未达目标日：末个交易日 {dates[-1] if dates else '缺失'}，"
+                        f"目标 {raw_end}")
+                pcts, masks = _pcts(daily, f"{info.area}_{info.code}")
+                return _ret((dates, pcts, masks, _metric_values(daily)))
+            r = raw_ds.fetch_fundamental(info.code, launch, raw_end,
+                                         area=info.area, need_data=True)
+            if getattr(r, "degraded", False):
+                raise RuntimeError(
+                    f"降级缓存（早期补数）：{getattr(r, 'reason', '') or '数据未更新'}")
+            if r.ok and r.daily:
+                dates = [p.date for p in r.daily]
+                if not dates or dates[-1] != raw_end:
+                    raise RuntimeError(
+                        f"数据未达目标日：末个交易日 {dates[-1] if dates else '缺失'}，"
+                        f"目标 {raw_end}")
+                data_source._write_cache("raw_fundamental", info.area, info.code,
+                                         {"saved": dt.datetime.now().isoformat(),
+                                          "data": r.data})
+                pcts, masks = _pcts(r.daily, f"{info.area}_{info.code}")
+                return _ret((dates, pcts, masks, _metric_values(r.daily)))
+        except RuntimeError:
+            raise
+        except Exception:  # noqa: BLE001
+            pass
+    end = _cached_end(info) or dt.date.today()
+    r = ds.fetch_fundamental(info.code, _fetch_start(info), end, area=info.area)
+    if not r.ok or not r.daily:
+        raise RuntimeError(r.reason or "无日频数据")
+    # H-04：degraded/落后于目标日的旧日频不得计入 loaded 成功。
+    if getattr(r, "degraded", False):
+        raise RuntimeError(
+            f"降级缓存：{getattr(r, 'reason', '') or '数据源返回降级缓存'}")
+    dates = [p.date for p in r.daily]
+    if not dates or dates[-1] != end:
+        raise RuntimeError(
+            f"数据未达目标日：末个交易日 {dates[-1] if dates else '缺失'}，目标 {end}")
+    pcts, masks = _pcts(r.daily, f"{info.area}_{info.code}")
+    return _ret((dates, pcts, masks, _metric_values(r.daily)))
+
+
+def add_counts(counts: dict[str, dict[dt.date, list[int]]],
+               dates: list[dt.date],
+               pcts: dict[str, list[float | None]],
+               masks: dict[str, list[bool]]) -> None:
+    """按真实当日分位计入五区；不沿用停牌值、不补值。"""
+    for label, _ in METRICS:
+        seq, gate = pcts[label], masks[label]
+        bucket = counts.setdefault(label, defaultdict(lambda: [0, 0, 0, 0, 0]))
+        for d, p, ok in zip(dates, seq, gate):
+            if p is None or not ok:
+                continue
+            x = float(p) * 100.0
+            zone = 1 if x <= 20 else 2 if x <= 35 else 3 if x <= 65 else 4 if x <= 80 else 5
+            bucket[d][zone - 1] += 1
+
+
+def add_medians(medians: dict[str, dict[dt.date, list[float]]],
+                 dates: list[dt.date],
+                 values: dict[str, list[float | None]],
+                 pcts: dict[str, list[float | None]],
+                 masks: dict[str, list[bool]]) -> None:
+    """收集中位数样本：与五分区完全相同的计入集合。"""
+    for label, _ in METRICS:
+        seq, gate, vals = pcts[label], masks[label], values[label]
+        bucket = medians.setdefault(label, defaultdict(list))
+        for d, p, ok, v in zip(dates, seq, gate, vals):
+            if p is None or not ok or v is None:
+                continue
+            bucket[d].append(float(v))
+
+
+def median_value(vals: list[float]) -> float | None:
+    """非负段在前、负值段在后，同号内升序；偶数取中间偏低。"""
+    return percentile.valuation_median(vals)
+
+
+def build_rows(counts: dict[dt.date, list[int]],
+               medians: dict[dt.date, list[float]] | None = None,
+               allowed_dates: set[dt.date] | None = None) -> list[dict[str, Any]]:
+    rows = []
+    for d in sorted(counts):
+        if allowed_dates is not None and d not in allowed_dates:
+            continue
+        arr = counts[d]
+        denom = sum(arr)
+        if denom <= 0:
+            continue
+        rows.append({
+            "日期": d.isoformat(),
+            "低估": arr[0] / denom,
+            "次低": arr[1] / denom,
+            "中": arr[2] / denom,
+            "次高": arr[3] / denom,
+            "高估": arr[4] / denom,
+            "计入指数数": denom,
+            "中位数": median_value((medians or {}).get(d, [])),
+        })
+    if medians is not None:
+        seq = [r.get("中位数") for r in rows]
+        pcts = percentile.expanding_percentiles_missing(seq)
+        for r, p in zip(rows, pcts):
+            r["中位分位"] = p
+    return rows
+
+
+def trim_incomplete_tail(rows: list[dict[str, Any]], *, lookback: int = 5,
+                         threshold: float = 0.95) -> tuple[list[dict[str, Any]],
+                                                            list[str]]:
+    """去掉尾部“只有少数指数更新”的未完成交易日。
+
+    数据源在当天收盘后逐只更新；最新日分母若明显低于前几日，不是市场变化，
+    而是数据未齐。只裁尾部，不影响历史真实缺口。
+    """
+    removed: list[str] = []
+    while len(rows) > lookback + 1:
+        prev = [r["计入指数数"] for r in rows[-lookback - 1:-1]]
+        if prev and rows[-1]["计入指数数"] < max(prev) * threshold:
+            removed.append(rows[-1]["日期"])
+            rows = rows[:-1]
+        else:
+            break
+    return rows, removed
+
+
+def _report_path(out_dir: pathlib.Path, date: str | None = None) -> pathlib.Path:
+    d = date or dt.date.today().isoformat()
+    return out_dir / f"估值分布_{d}.html"
+
+
+def _pct(v: float) -> str:
+    return f"{v * 100:.2f}%"
+
+
+def _pct_row(values: list[float]) -> list[str]:
+    """把五分区占比四舍五入到两位小数，并保证显示值严格加总 100.00%。"""
+    bps = [v * 10000 for v in values]
+    rounded = [int(round(x)) for x in bps]
+    diff = 10000 - sum(rounded)
+    if diff:
+        # 最大余数法：差几 bp 就补/扣在余数最大的那一项
+        order = sorted(range(5), key=lambda i: (bps[i] - int(bps[i])), reverse=diff > 0)
+        for i in order[:abs(diff)]:
+            rounded[i] += 1 if diff > 0 else -1
+    return [f"{x / 100:.2f}%" for x in rounded]
+
+
+def _fmt_row(r: dict[str, Any]) -> dict[str, Any]:
+    out = {"日期": r["日期"], "计入指数数": r["计入指数数"],
+           "中位数": "" if r.get("中位数") is None else f"{r['中位数']:.4f}"}
+    for z, pct in zip(ZONES, _pct_row([r[z] for z in ZONES])):
+        out[f"{z}占比"] = pct
+    return out
+
+
+def write_csv(path: pathlib.Path, rows: list[dict[str, Any]]) -> None:
+    cols = ["日期"] + [f"{z}占比" for z in ZONES] + ["计入指数数", "中位数"]
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fieldnames=cols)
+        w.writeheader()
+        w.writerows(_fmt_row(r) for r in rows)
+
+
+def _chart_data(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "dates": [r["日期"] for r in rows],
+        "denom": [r["计入指数数"] for r in rows],
+        "bands": [
+            [round(r[z] * 100, 4) for r in rows] for z in ZONES
+        ],
+        "median": [None if r.get("中位数") is None else round(r["中位数"], 6) for r in rows],
+        "median_pct": [None if r.get("中位分位") is None else round(r["中位分位"], 8) for r in rows],
+    }
+
+
+_CSS = r'''
+:root{
+  --bg:#f5f2e9; --paper:#fffdf7; --ink:#1c2a21; --muted:#718076;
+  --line:#e4dece; --soft:#f1ede1; --accent:#2f5d8a; --deep:#16271c;
+  --z1:#2E7D4F; --z2:#A7CDB0; --z3:#E6C46C; --z4:#E8A79E; --z5:#C6534C;
+}
+*{box-sizing:border-box}
+body{margin:0;background:
+  radial-gradient(1200px 650px at 12% -12%,#eaf2df 0%,transparent 58%),
+  radial-gradient(900px 550px at 100% 0%,#f6e8d8 0%,transparent 52%),var(--bg);
+  color:var(--ink);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased}
+.wrap{max-width:1440px;margin:0 auto;padding:42px 30px 86px}
+.hero{display:flex;justify-content:space-between;gap:36px;align-items:flex-end;margin:0 0 30px}
+.hero-main{position:relative;max-width:1000px}
+.hero h1{font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif;font-size:54px;line-height:1.08;
+  letter-spacing:-1.8px;margin:6px 0 14px;font-weight:600;color:#17291e}
+.hero-date{display:inline-block;vertical-align:middle;margin-left:14px;font-family:-apple-system,
+  "Segoe UI","Microsoft YaHei",sans-serif;font-size:13px;font-weight:700;letter-spacing:.04em;
+  color:#fffdf7;background:#20352a;border-radius:999px;padding:5px 13px;letter-spacing:.02em}
+.hero p{color:var(--muted);font-size:14px;margin:0;max-width:850px}
+.eyebrow{font-size:10.5px;letter-spacing:.22em;text-transform:uppercase;color:var(--accent);font-weight:800}
+.meta{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:26px 0 38px}
+.meta .card{background:rgba(255,253,247,.80);border:1px solid var(--line);border-radius:14px;
+  padding:15px 17px;box-shadow:0 1px 0 rgba(0,0,0,.025)}
+.meta b{display:block;font-size:10.5px;letter-spacing:.1em;color:var(--muted);margin-bottom:5px;font-weight:700}
+.meta span{font-size:22px;font-variant-numeric:tabular-nums;letter-spacing:-.3px}
+section.panel{margin:0 0 54px}
+.panel-head{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;
+  border-top:1px solid var(--line);padding-top:30px;margin-top:8px}
+.panel-head h2{font-family:Georgia,"Songti SC",serif;font-size:30px;margin:0;font-weight:600;letter-spacing:-.5px}
+.panel-head .desc{color:var(--muted);font-size:12.5px;margin-top:5px;max-width:900px}
+.pill{font-size:11.5px;color:#47513f;background:#eef1e5;border:1px solid #dce3d1;
+  border-radius:999px;padding:5px 12px;white-space:nowrap}
+.kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:0;background:var(--paper);
+  border:1px solid var(--line);border-radius:14px;margin:18px 0 14px;overflow:hidden}
+.kpi{padding:12px 15px;border-right:1px solid var(--line);min-width:0}
+.kpi:last-child{border-right:0}
+.kpi b{display:block;font-size:10.5px;color:var(--muted);font-weight:650;letter-spacing:.03em;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi span{font-size:19px;font-variant-numeric:tabular-nums;letter-spacing:-.2px}
+.kpi .sw{display:inline-block;width:8px;height:8px;border-radius:3px;margin-right:5px;vertical-align:1px}
+.chart-card{background:linear-gradient(180deg,#fffdf8 0%,#fcf9f0 100%);border:1px solid var(--line);
+  border-radius:20px;padding:20px 22px 16px;box-shadow:0 4px 14px rgba(59,48,22,.045);margin:14px 0 0}
+.chart-top{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;margin:0 0 12px}
+.chart-title{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.metric-tag{font-size:10.5px;font-weight:800;letter-spacing:.12em;color:#fff;background:#20352a;
+  border-radius:6px;padding:2px 7px;align-self:center}
+.chart-top h3{font-size:15px;margin:0;font-weight:700;letter-spacing:.01em}
+.chart-top .sub{font-size:12px;color:var(--muted);margin-top:3px}
+.range{display:flex;gap:5px;background:#f4f0e6;border:1px solid var(--line);border-radius:999px;padding:3px}
+.range button{border:0;background:transparent;color:#6b756a;border-radius:999px;padding:4px 11px;
+  font-size:11px;cursor:pointer}
+.range button:hover{color:#273b2d}
+.range button.on{background:#233328;color:#fff;box-shadow:0 2px 8px rgba(20,35,24,.18)}
+.chart-stack{position:relative}
+.canvas-box{position:relative;margin-top:2px;contain:layout paint}
+.canvas-box canvas{display:block;width:100%}
+.hover-line{position:absolute;top:14px;bottom:24px;width:1px;background:rgba(28,45,32,.45);
+  pointer-events:none;display:none;z-index:5}
+.denom-live{color:#2A5472;font-variant-numeric:tabular-nums}
+.chart-main{min-height:420px}
+.chart-foot{display:flex;justify-content:space-between;gap:12px;color:#8a9184;font-size:10.5px;
+  margin-top:-2px;padding:0 2px}
+.denom-head{display:flex;justify-content:space-between;gap:12px;color:#6e786d;font-size:10.5px;
+  border-top:1px solid var(--line);margin-top:10px;padding-top:9px}
+.denom-head b{color:#29382d;font-weight:700}
+.chart-denom{min-height:112px}
+.tip{position:absolute;pointer-events:none;display:none;
+  /* v389：真正更通透的墨色毛玻璃——覆盖 alpha 再降到 .44/.34/.30（整框 opacity .96），
+     通透后靠 backdrop-filter 的 brightness(.80) 压暗并柔化背后色带（不靠加厚底色），
+     再用近白文字+更深的双层柔影+更大字号留白守住可读性。 */
+  background:linear-gradient(145deg,rgba(2,12,8,.44) 0%,rgba(0,8,5,.34) 55%,rgba(0,4,2,.30) 100%);
+  color:#fff;
+  -webkit-backdrop-filter:blur(26px) saturate(1.45) brightness(.80);
+  backdrop-filter:blur(26px) saturate(1.45) brightness(.80);
+  border:1px solid rgba(255,255,255,.40);border-radius:12px;padding:9px 11px;font-size:11px;
+  line-height:1.50;width:188px;z-index:8;letter-spacing:.01em;
+  box-shadow:0 18px 42px rgba(4,16,10,.16),inset 0 1px 0 rgba(255,255,255,.34),inset 0 0 0 1px rgba(255,255,255,.04);
+  opacity:.96;transition:opacity .1s ease;
+  text-shadow:0 1px 2px rgba(0,0,0,.78),0 0 10px rgba(0,0,0,.42);
+  -webkit-font-smoothing:antialiased}
+.tip .tip-date{display:flex;align-items:baseline;justify-content:space-between;gap:8px;
+  font-size:10px;color:#f3f8f4;letter-spacing:.02em;margin-bottom:5px;
+  padding-bottom:5px;border-bottom:1px solid rgba(255,255,255,.30)}
+.tip .tip-date b{font-size:11px;color:#fff;font-weight:700}
+.tip .tip-grid{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px}
+.tip .tip-item{display:flex;align-items:center;justify-content:space-between;gap:3px;min-width:0}
+.tip .tip-item span{display:inline-flex;align-items:center;gap:4px;color:#eef6f1;white-space:nowrap;font-weight:600}
+.tip .tip-item b{color:#fff;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tip i{display:inline-block;width:7px;height:7px;border-radius:2px;flex:0 0 auto;box-shadow:0 0 0 1px rgba(255,255,255,.30),0 1px 2px rgba(0,0,0,.20)}
+.tip .tip-med{grid-column:1/-1;border-top:1px solid rgba(255,255,255,.28);padding-top:4px;margin-top:3px}
+/* 不支持 backdrop-filter 的老浏览器自动退回较实的底色，保证白字仍可读（现代浏览器不会命中） */
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  .tip{background:linear-gradient(135deg,rgba(12,32,21,.86),rgba(4,16,10,.80))}
+}
+
+details{border-top:1px solid var(--line);margin-top:16px;padding-top:10px;color:var(--muted);font-size:11.5px}
+summary{cursor:pointer;color:#6c7568}
+.note{font-size:11.5px;color:var(--muted);line-height:1.8;margin:8px 0 0}
+@media(max-width:1050px){.wrap{padding:26px 16px 60px}.hero{display:block}.stamp{text-align:left;margin-top:12px}
+  .meta{grid-template-columns:repeat(2,1fr)}.kpis{grid-template-columns:repeat(3,1fr)}
+  .panel-head{display:block}.pill{display:inline-block;margin-top:8px}.chart-top{display:block}
+  .range{margin-top:10px;width:max-content}.chart-main{min-height:340px}}
+/* compact layout */
+.wrap{max-width:1440px;padding:22px 22px 48px}
+.hero{gap:22px;align-items:flex-end;margin:0 0 16px}
+.hero h1{font-size:40px;line-height:1.05}
+.hero p{font-size:12.5px;line-height:1.5}
+.hero-date{margin-left:10px}
+.meta{gap:8px;margin:14px 0 20px}
+.meta .card{padding:8px 10px;border-radius:10px}
+.meta b{font-size:9.5px;margin-bottom:2px}
+.meta span{font-size:17px}
+.kpis{margin-top:10px}
+.kpi{padding:9px 10px}
+.kpi b{font-size:9px;margin-bottom:1px}
+.kpi span{font-size:17px}
+.chart-card{padding:12px 14px 8px;border-radius:12px;margin:8px 0 0}
+.chart-top{gap:10px;margin:0 0 5px}
+.chart-title{gap:7px}
+.chart-top h3{font-size:14px}
+.chart-top .sub{font-size:10px;margin-top:1px;line-height:1.35}
+.range{gap:2px;padding:2px}
+.range button{padding:2px 7px;font-size:9.5px}
+.chart-main{min-height:370px}
+.chart-foot{font-size:9.5px;margin-top:0;padding:0 1px}
+.denom-head{font-size:9.5px;margin-top:5px;padding-top:5px}
+.chart-denom{min-height:90px}
+details{margin-top:9px;padding-top:6px;font-size:10px;line-height:1.5}
+.note{font-size:10px;line-height:1.55;margin:5px 0 0}
+
+/* single-line meta and kpis */
+.meta{align-items:stretch}
+.meta .card{display:flex;align-items:baseline;justify-content:flex-start;gap:8px;
+  padding:7px 10px}
+.meta b{display:inline!important;font-size:9px!important;margin:0!important;
+  white-space:nowrap}
+.meta span{font-size:16px!important;line-height:1.1}
+.kpis{grid-template-columns:repeat(6,minmax(0,1fr))}
+.kpi{display:flex;align-items:baseline;justify-content:space-between;gap:5px;
+  padding:6px 9px}
+.kpi b{display:inline!important;font-size:8.5px!important;margin:0!important;
+  flex:0 1 auto}
+.kpi span{font-size:14px!important;line-height:1.1;white-space:nowrap}
+.kpi .sw{width:6px;height:6px;margin-right:3px}
+
+/* v229: force one line for 4 meta and 6 KPI, smaller fonts */
+.meta{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;
+  gap:6px!important;margin:10px 0 14px!important}
+.meta .card{display:flex!important;flex-wrap:nowrap!important;align-items:baseline!important;
+  justify-content:flex-start!important;gap:5px!important;min-width:0!important;
+  padding:5px 8px!important;white-space:nowrap!important}
+.meta b{display:inline!important;font-size:8px!important;margin:0!important;
+  white-space:nowrap!important;flex:0 0 auto!important;letter-spacing:.02em!important}
+.meta span{font-size:13px!important;line-height:1.1!important;white-space:nowrap!important}
+.kpis{display:grid!important;grid-template-columns:repeat(6,minmax(0,1fr))!important;
+  margin:9px 0 8px!important}
+.kpi{display:flex!important;align-items:baseline!important;justify-content:space-between!important;
+  gap:4px!important;padding:4px 6px!important;min-width:0!important;overflow:visible!important}
+.kpi b{display:inline!important;font-size:7.5px!important;margin:0!important;
+  overflow:visible!important;text-overflow:clip!important;white-space:nowrap!important;
+  flex:0 1 auto!important;letter-spacing:0!important}
+.kpi span{font-size:12px!important;line-height:1.1!important;white-space:nowrap!important;
+  flex:0 0 auto!important}
+.kpi .sw{width:5px;height:5px;margin-right:2px}
+@media(max-width:1050px){
+  .meta{grid-template-columns:repeat(4,minmax(0,1fr))!important}
+  .kpis{grid-template-columns:repeat(6,minmax(0,1fr))!important}
+}
+
+'''
+
+_POLISH = r"""
+/* v380: 对比度/聚焦/悬停，仅颜色，不改布局 */
+:root{--muted:#5f6e64}
+::selection{background:#dfe9d8;color:#17291e}
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid #2f5d8a;outline-offset:2px}
+table tbody tr:hover{background:#f6f9f2}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+"""
+
+_JS = r'''
+const DATA = JSON.parse(document.getElementById("chart-data").textContent);
+const COLORS = ["#2E7D4F","#A7CDB0","#E6C46C","#E8A79E","#C6534C"];
+const LABELS = ["低区","次低区","中区","次高区","高区"];
+const state = {};
+const hover = {};
+function parseDate(s){return new Date(s+"T00:00:00").getTime();}
+const _filteredCache = new Map();
+function filtered(metric, years){
+  const key=metric+"|"+years;
+  if(_filteredCache.has(key)) return _filteredCache.get(key);
+  const d=DATA[metric];
+  if(!years){_filteredCache.set(key,d);return d;}
+  const end=parseDate(d.dates[d.dates.length-1]);
+  const cut=end - years*365.25*86400000;
+  let i=d.dates.findIndex(s=>parseDate(s)>=cut);
+  if(i<0) i=0;
+  const out={dates:d.dates.slice(i),denom:d.denom.slice(i),bands:d.bands.map(b=>b.slice(i)),
+             median:(d.median||[]).slice(i),median_pct:(d.median_pct||[]).slice(i)};
+  _filteredCache.set(key,out);
+  return out;
+}
+function rgba(hex,a){
+  const h=hex.replace("#","");
+  return `rgba(${parseInt(h.slice(0,2),16)},${parseInt(h.slice(2,4),16)},${parseInt(h.slice(4,6),16)},${a})`;
+}
+function fit(cv,h){
+  const r=cv.getBoundingClientRect();
+  const dpr=Math.min(window.devicePixelRatio||1,2);
+  const w=Math.max(1,Math.round(r.width*dpr));
+  const hh=Math.max(1,Math.round(h*dpr));
+  if(cv.width!==w||cv.height!==hh){cv.width=w;cv.height=hh;}
+  cv.style.height=h+"px";
+  const ctx=cv.getContext("2d");
+  // 只在尺寸变化时重设位图，再用实际缩放，避免每次 hover 触发整图重采样。
+  ctx.setTransform(w/Math.max(1,r.width),0,0,hh/Math.max(1,h),0,0);
+  return {ctx,w:r.width,h};
+}
+function axes(ctx,x0,y0,pw,ph,dates,opts){
+  ctx.save();
+  // 五分区边界刻度：0/20/35/50/65/80/100，而不是等距 0/25/50/75/100。
+  const yTicks=[0,20,35,50,65,80,100];
+  const boundary=new Set([20,35,65,80]);
+  for(let i=0;i<yTicks.length;i++){
+    const v=yTicks[i], y=y0+ph-ph*v/100;
+    // 只保留刻度文字，不画横网格。
+    ctx.fillStyle=(v===0||v===100)?"#4E6156":"#5B6A5E";
+    ctx.font="10px -apple-system,Microsoft YaHei,sans-serif";
+    ctx.textAlign="right";ctx.textBaseline="middle";
+    ctx.fillText(v+"%",x0-10,y);
+  }
+  ctx.fillStyle="#9aa397";ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
+  ctx.textAlign="left";ctx.textBaseline="bottom";
+  ctx.fillText("占比（%）",x0,y0-3);
+  const ticks=7;
+  ctx.fillStyle="#8d9689";ctx.font="10px -apple-system,Microsoft YaHei,sans-serif";
+  ctx.textAlign="center";ctx.textBaseline="top";
+  let last="";
+  for(let i=0;i<=ticks;i++){
+    const idx=Math.min(dates.length-1,Math.round((dates.length-1)*i/ticks));
+    const year=dates[idx]?dates[idx].slice(0,4):"";
+    if(year===last) continue;
+    last=year;
+    ctx.fillText(year,x0+pw*i/ticks,y0+ph+9);
+  }
+  ctx.restore();
+}
+// v386：悬浮框相对竖线的镜像定位。
+// px = 竖线在画布里的横坐标；mid = 当前横轴时间范围的中点（左半轴/右半轴分界）。
+// 竖线在左半轴（px<=mid）→ 悬浮框放竖线右边；竖线在右半轴（px>mid）→ 悬浮框放竖线左边。
+// 两侧留白用真实渲染宽度测量，不再写死 184；只有窄屏物理上放不下首选侧时才回退到能完整容纳的一侧。
+function tipPlacement(px, mid, boxW, tipW, gap){
+  const margin=8;
+  const right=px+gap, left=px-gap-tipW;
+  const fits=s=>s>=margin&&s+tipW<=boxW-margin;
+  let side=px<=mid?"right":"left";
+  let x=side==="right"?right:left;
+  if(!fits(x)){
+    const otherX=side==="right"?left:right;
+    if(fits(otherX)){
+      side=side==="right"?"left":"right";
+      x=otherX;
+    }else{
+      const maxLeft=Math.max(margin,boxW-margin-tipW);
+      x=Math.min(Math.max(x,margin),maxLeft);
+    }
+  }
+  return {left:x,side:side};
+}
+function showTip(metric, years, i, px){
+  const d=filtered(metric,years);
+  if(!d.dates.length) return;
+  const box=document.getElementById("area-"+metric).parentElement;
+  const tip=box.querySelector(".tip");
+  if(!tip) return;
+  const vals=d.bands.map(b=>b[i].toFixed(2)+"%");
+  const mv=(d.median||[])[i];
+  const mtext=(mv===null||mv===undefined||!Number.isFinite(mv))?"—":mv.toFixed(2)+" 倍";
+  const mp=(d.median_pct||[])[i];
+  const mptext=(mp===null||mp===undefined||!Number.isFinite(mp))?"—":(mp*100).toFixed(1)+"%";
+  tip.innerHTML="<div class='tip-date'><b>"+d.dates[i]+"</b><span>"+d.denom[i]+" 只</span></div>"+
+    "<div class='tip-grid'>"+LABELS.map((l,j)=>`<div class='tip-item'><span><i style='background:${COLORS[j]}'></i>${l}</span><b>${vals[j]}</b></div>`).join("")+
+    `<div class='tip-item tip-med'><span><i style='background:#2A5472'></i>中位${metric}</span><b>${mtext}</b></div>`+
+    `<div class='tip-item tip-med'><span>中位${metric}历史分位</span><b>${mptext}</b></div>`+
+    "</div>";
+  tip.style.display="block";
+  const boxW=box.getBoundingClientRect().width;
+  const tipW=tip.offsetWidth||212;
+  const x0=58,padR=58,pw=Math.max(0,boxW-x0-padR),mid=x0+pw/2;
+  const place=tipPlacement(px,mid,boxW,tipW,12);
+  tip.style.left=place.left+"px";
+  tip.style.top="20px";
+  tip.dataset.side=place.side;
+}
+// v388：竖线只能落在当前 X 轴绘图区内（含左右端点）。鼠标进入左右留白时，竖线钳到 x0 或 x0+pw。
+function axisLineX(px, x0, pw){
+  return Math.max(x0, Math.min(x0+pw, px));
+}
+function drawArea(metric, years, hoverIndex){
+  const cv=document.getElementById("area-"+metric);
+  const box=cv.parentElement;
+  const {ctx,w,h}=fit(cv,370);
+  const d=filtered(metric,years);
+  const x0=58,y0=14,padR=58,pw=w-x0-padR,ph=h-52;
+  ctx.clearRect(0,0,w,h);
+  if(!d.dates.length) return;
+  const n=d.dates.length;
+  const xs=i=>x0+(n===1?pw/2:pw*i/(n-1));
+  const ys=v=>y0+ph-ph*v/100;
+  const med=(d.median||[]);
+  const mvals=med.filter(v=>v!==null&&Number.isFinite(v));
+  let rmin=0,rmax=1;
+  if(mvals.length){
+    const lo=Math.min(...mvals),hi=Math.max(...mvals);
+    // 右轴只贴合当前时间窗的中位线，不强行从 0 起，避免曲线被压扁。
+    rmin=lo;rmax=hi;
+    let span=rmax-rmin;
+    if(span<=1e-9)span=Math.max(1,Math.abs(rmax)||1);
+    rmin-=span*.08;rmax+=span*.08;
+  }
+  const ry=v=>y0+ph-ph*(v-rmin)/(rmax-rmin||1);
+  const cumulative=new Array(n).fill(0);
+  for(let k=0;k<5;k++){
+    const band=d.bands[k];
+    ctx.beginPath();
+    for(let i=0;i<n;i++){const top=cumulative[i]+band[i]; if(i===0)ctx.moveTo(xs(i),ys(top));else ctx.lineTo(xs(i),ys(top));}
+    for(let i=n-1;i>=0;i--) ctx.lineTo(xs(i),ys(cumulative[i]));
+    ctx.closePath();
+    ctx.fillStyle=rgba(COLORS[k],.90);ctx.fill();
+    ctx.beginPath();
+    for(let i=0;i<n;i++){const top=cumulative[i]+band[i]; if(i===0)ctx.moveTo(xs(i),ys(top));else ctx.lineTo(xs(i),ys(top));}
+    ctx.strokeStyle="rgba(255,252,244,.32)";ctx.lineWidth=.8;ctx.stroke();
+    for(let i=0;i<n;i++) cumulative[i]+=band[i];
+  }
+  // 网格/轴字最后叠到面积上，保证可见
+  axes(ctx,x0,y0,pw,ph,d.dates);
+  // 右轴：中位估值倍数
+  if(mvals.length){
+    ctx.save();
+    ctx.strokeStyle="#d9d2c2";ctx.lineWidth=.8;ctx.setLineDash([2,3]);
+    for(let i=0;i<=4;i++){
+      const v=rmin+(rmax-rmin)*i/4, y=ry(v);
+      ctx.beginPath();ctx.moveTo(x0+pw,y);ctx.lineTo(x0+pw+4,y);ctx.stroke();
+      ctx.fillStyle="#3f5d73";ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
+      ctx.textAlign="left";ctx.textBaseline="middle";
+      ctx.fillText(v.toFixed(1),x0+pw+7,y);
+    }
+    ctx.setLineDash([]);
+    ctx.fillStyle="#264f74";ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
+    ctx.textAlign="right";ctx.textBaseline="bottom";
+    ctx.fillText("中位"+metric+"（右轴）",x0+pw,y0-3);
+    ctx.restore();
+    ctx.save();
+    ctx.beginPath();let started=false;
+    for(let i=0;i<n;i++){
+      const v=med[i];
+      if(v===null||v===undefined||!Number.isFinite(v)){started=false;continue;}
+      const x=xs(i),y=ry(v);
+      if(!started){ctx.moveTo(x,y);started=true;}else ctx.lineTo(x,y);
+    }
+    ctx.strokeStyle="#2A5472";ctx.lineWidth=2;ctx.lineJoin="round";ctx.stroke();
+    // 最新中位点
+    const last=n-1, lv=med[last];
+    if(lv!==null&&lv!==undefined&&Number.isFinite(lv)){
+      ctx.beginPath();ctx.arc(xs(last),ry(lv),3.8,0,Math.PI*2);
+      ctx.fillStyle="#fffdf8";ctx.fill();ctx.strokeStyle="#2A5472";ctx.lineWidth=1.6;ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // 最新日标记
+  const lx=xs(n-1);
+  ctx.save();
+  ctx.setLineDash([4,4]);ctx.strokeStyle="rgba(33,54,38,.15)";ctx.lineWidth=1;
+  ctx.beginPath();ctx.moveTo(lx,y0);ctx.lineTo(lx,y0+ph);ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle="rgba(47,85,61,.72)";
+  ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
+  ctx.textAlign="right";ctx.textBaseline="top";
+  ctx.fillText("最新",lx-4,y0+2);
+  // 悬停十字线
+  if(hoverIndex!==undefined && hoverIndex!==null && n>1){
+    const hx=xs(hoverIndex);
+    ctx.save();ctx.strokeStyle="rgba(28,45,32,.55)";ctx.lineWidth=1;
+    ctx.beginPath();ctx.moveTo(hx,y0);ctx.lineTo(hx,y0+ph);ctx.stroke();
+    let cum=0;
+    for(let k=0;k<5;k++){
+      cum+=d.bands[k][hoverIndex];
+      ctx.beginPath();ctx.arc(hx,ys(cum),3.2,0,Math.PI*2);
+      ctx.fillStyle="#fffdf7";ctx.fill();ctx.strokeStyle=COLORS[k];ctx.lineWidth=1.8;ctx.stroke();
+    }
+    const mv=med[hoverIndex];
+    if(mv!==null&&mv!==undefined&&Number.isFinite(mv)){
+      ctx.beginPath();ctx.arc(hx,ry(mv),3.4,0,Math.PI*2);
+      ctx.fillStyle="#fffdf7";ctx.fill();ctx.strokeStyle="#2A5472";ctx.lineWidth=1.6;ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // 提示
+  cv.onmousemove=(ev)=>{
+    if(cv._raf) cancelAnimationFrame(cv._raf);
+    cv._raf=requestAnimationFrame(()=>{
+      const rect=cv.getBoundingClientRect();
+      const px=ev.clientX-rect.left;
+      const lineX=axisLineX(px,x0,pw);
+      let i=n===1?0:Math.round((lineX-x0)/pw*(n-1));
+      i=Math.max(0,Math.min(n-1,i));
+      hover[metric]=i;
+      showTip(metric,years,i,lineX);
+      const stack=box.closest(".chart-stack");
+      const line=stack?stack.querySelector(".hover-line"):null;
+      if(line){
+        const sr=stack.getBoundingClientRect();
+        line.style.left=(rect.left-sr.left+lineX)+"px";
+        line.style.display="block";
+      }
+      const live=document.getElementById("den-live-"+metric);
+      if(live) live.innerHTML=d.dates[i]+"：<b>"+d.denom[i]+" 只</b>";
+    });
+  };
+  cv.onmouseleave=()=>{
+    if(cv._raf){cancelAnimationFrame(cv._raf);cv._raf=null;}
+    const tip=box.querySelector(".tip"); if(tip) tip.style.display="none";
+    const stack=box.closest(".chart-stack");
+    const line=stack?stack.querySelector(".hover-line"):null; if(line) line.style.display="none";
+    const live=document.getElementById("den-live-"+metric);
+    if(live) live.innerHTML="最新 <b>"+(d.denom[n-1])+"</b> / 最高 "+Math.max(...d.denom);
+    hover[metric]=null;
+  };
+}
+function drawDenom(metric, years, hoverIndex){
+  const cv=document.getElementById("den-"+metric);
+  const {ctx,w,h}=fit(cv,90);
+  const d=filtered(metric,years);
+  const x0=58,y0=4,padR=58,pw=w-x0-padR,ph=h-24;
+  ctx.clearRect(0,0,w,h);
+  if(!d.dates.length) return;
+  const max=Math.max(1,...d.denom);
+  const step=Math.max(10,Math.ceil(max/3/10)*10);
+  const top=step*3;
+  for(let i=0;i<=3;i++){
+    const y=y0+ph-ph*i/3;
+    ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x0+pw,y);
+    ctx.strokeStyle=i===0?"#d8d2c2":"#f0ebdf";ctx.lineWidth=1;ctx.stroke();
+    ctx.fillStyle="#8f978b";ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
+    ctx.textAlign="right";ctx.textBaseline="middle";ctx.fillText(Math.round(top*i/3),x0-9,y);
+  }
+  const n=d.dates.length;
+  const bw=Math.max(.7,pw/n*.78);
+  const g=ctx.createLinearGradient(0,y0,0,y0+ph);
+  g.addColorStop(0,"#c8d8ca");g.addColorStop(1,"#dbe5d9");
+  ctx.fillStyle=g;
+  for(let i=0;i<n;i++){
+    const x=x0+(n===1?pw/2:pw*i/(n-1));
+    const bh=ph*d.denom[i]/top;
+    ctx.fillRect(x-bw/2,y0+ph-bh,bw,bh);
+  }
+  if(hoverIndex!==undefined && hoverIndex!==null && n>1){
+    const hx=x0+pw*hoverIndex/(n-1);
+    ctx.save();ctx.strokeStyle="rgba(33,54,38,.42)";ctx.lineWidth=1;
+    ctx.beginPath();ctx.moveTo(hx,y0);ctx.lineTo(hx,y0+ph);ctx.stroke();
+    ctx.restore();
+  }
+  const lx=x0+pw;
+  ctx.save();ctx.setLineDash([4,4]);ctx.strokeStyle="rgba(33,54,38,.28)";ctx.lineWidth=1;
+  ctx.beginPath();ctx.moveTo(lx,y0);ctx.lineTo(lx,y0+ph);ctx.stroke();ctx.restore();
+  // 分母图也联动同一竖线与动态数字
+  cv.onmousemove=(ev)=>{
+    if(cv._raf) cancelAnimationFrame(cv._raf);
+    cv._raf=requestAnimationFrame(()=>{
+      const rect=cv.getBoundingClientRect();
+      const px=ev.clientX-rect.left;
+      const lineX=axisLineX(px,x0,pw);
+      let i=n===1?0:Math.round((lineX-x0)/pw*(n-1));
+      i=Math.max(0,Math.min(n-1,i));
+      const area=document.getElementById("area-"+metric);
+      const ar=area?area.getBoundingClientRect():rect;
+      showTip(metric,years,i,lineX+(rect.left-ar.left));
+      const stack=cv.closest(".chart-stack");
+      const line=stack?stack.querySelector(".hover-line"):null;
+      if(line){const sr=stack.getBoundingClientRect();line.style.left=(rect.left-sr.left+lineX)+"px";line.style.display="block";}
+      const live=document.getElementById("den-live-"+metric);
+      if(live) live.innerHTML=d.dates[i]+"：<b>"+d.denom[i]+" 只</b>";
+    });
+  };
+  cv.onmouseleave=()=>{
+    if(cv._raf){cancelAnimationFrame(cv._raf);cv._raf=null;}
+    const area=document.getElementById("area-"+metric);
+    if(area) area.parentElement.querySelector(".tip").style.display="none";
+    const stack=cv.closest(".chart-stack");
+    const line=stack?stack.querySelector(".hover-line"):null; if(line) line.style.display="none";
+    const live=document.getElementById("den-live-"+metric);
+    if(live) live.innerHTML="最新 <b>"+d.denom[n-1]+"</b> / 最高 "+Math.max(...d.denom);
+  };
+}
+function render(metric){
+  const years=state[metric]||0;
+  const _line=document.querySelector("#area-"+metric)?.closest(".chart-stack")?.querySelector(".hover-line");
+  if(_line)_line.style.display="none";
+  drawArea(metric,years,hover[metric]); drawDenom(metric,years);
+  document.querySelectorAll(`[data-range="${metric}"] button`).forEach(b=>{
+    b.classList.toggle("on", Number(b.dataset.years)===years);
+  });
+}
+function initMetric(metric){
+  state[metric]=20;hover[metric]=null;
+  document.querySelectorAll(`[data-range="${metric}"] button`).forEach(b=>{
+    b.addEventListener("click",()=>{state[metric]=Number(b.dataset.years);hover[metric]=null;render(metric);});
+  });
+}
+let _resizeTimer=null;
+window.addEventListener("resize",()=>{
+  clearTimeout(_resizeTimer);
+  _resizeTimer=setTimeout(()=>{Object.keys(DATA).forEach(render);},150);
+});
+Object.keys(DATA).forEach(initMetric);
+render("PE");
+requestAnimationFrame(()=>{
+  const idle=window.requestIdleCallback||((fn)=>setTimeout(fn,40));
+  ["PB","PS"].forEach((m,i)=>idle(()=>render(m),{timeout:800}));
+});
+'''
+
+
+def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str, Any]]],
+                 meta: dict[str, Any], focus: str) -> None:
+    labels = {"all": "全部", "low": "低估", "high": "高估", "both": "低估与高估"}
+    report_date = dt.date.today().isoformat()
+    data = {label: _chart_data(rows) for label, rows in rows_by_metric.items()}
+
+    cards = []
+    sections = []
+    for label, _ in METRICS:
+        rows = rows_by_metric.get(label) or []
+        latest = rows[-1] if rows else None
+        if latest:
+            cards.append(
+                f'<div class="card"><b>{label}-TTM 最新低估</b>'
+                f'<span>{latest["低估"]*100:.1f}%</span></div>')
+        if not rows:
+            sections.append(f'<section class="panel"><div class="panel-head"><h2>{label}-TTM</h2></div>'
+                            f'<p class="note">（无数据）</p></section>')
+            continue
+        l = latest
+        kpis = []
+        for z, color in zip(ZONES, ("#2E7D4F","#A7CDB0","#E6C46C","#E8A79E","#C6534C")):
+            kpis.append(f'<div class="kpi"><b><i class="sw" style="background:{color}"></i>{z}</b>'
+                        f'<span>{l[z]*100:.2f}%</span></div>')
+        kpis.append(f'<div class="kpi"><b>计入指数</b><span>{l["计入指数数"]}</span></div>')
+        sections.append(f'''
+<section class="panel" id="{label.lower()}">
+  <div class="panel-head">
+    <div>
+      <h2>{label}-TTM 五分区占比</h2>
+    </div>
+  </div>
+  <div class="kpis">{"".join(kpis)}</div>
+  <div class="chart-card">
+    <div class="chart-top">
+      <div class="range" data-range="{label}">
+        <button data-years="0">全部</button>
+        <button data-years="20" class="on">近 20 年</button>
+        <button data-years="15">近 15 年</button>
+        <button data-years="10">近 10 年</button>
+        <button data-years="5">近 5 年</button>
+      </div>
+    </div>
+    <div class="chart-stack">
+    <div class="canvas-box chart-main"><canvas id="area-{label}"></canvas><div class="tip"></div></div>
+    <div class="denom-head"><span>当日计入指数（分母）</span><span class="denom-live" id="den-live-{label}">最新 <b>{l["计入指数数"]}</b> / 最高 {max(r["计入指数数"] for r in rows)}</span></div>
+    <div class="canvas-box chart-denom"><canvas id="den-{label}"></canvas></div>
+    <div class="hover-line"></div>
+    </div>
+  </div>
+</section>''')
+
+    css = _CSS + _POLISH
+    data_json = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    js = _JS
+    _labels = {"cn": "A股", "hk": "港股", "us": "美股"}
+    _eb = meta.get("data_end_by_area") or {}
+    _ac = meta.get("counts_by_area") or {}
+    _hero_date = " · ".join(f"{_labels.get(a, a)}（{_ac[a]}） {_eb.get(a, '—')}"
+                            for a in ("cn", "hk", "us") if a in _ac)
+    _report_date = dt.date.today().isoformat()
+    _unconf = meta.get("target_unconfirmed") or []
+    _unc_html = ""
+    if _unconf:
+        _unc_html = (
+            "<div style='margin:10px 0;padding:9px 12px;border:1px solid #d9a441;"
+            "background:#fff8e5;color:#6b4d14;border-radius:9px;font-size:12px;"
+            "font-weight:700'>⚠️ 目标日未确认最新："
+            + html.escape("、".join(_labels.get(a, a) for a in _unconf))
+            + "。探测未确认最新交易日，本报告不能视为已确认最新。</div>")
+    h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>估值分布 {_report_date}</title><style>{css}</style></head><body>
+<div class="wrap">
+  <div class="hero">
+    <div class="hero-main">
+      <h1>估值分布</h1>
+      <p>数据日期：{_hero_date or ("数据截止 " + str(meta.get("end","—")))}。</p>
+    </div>
+  </div>
+  {_unc_html}
+  <div class="meta">
+    <div class="card"><b>指数总数</b><span>{meta["total"]}</span></div>
+    <div class="card"><b>成功取数</b><span>{meta["loaded"]}</span></div>
+    <div class="card"><b>数据起点</b><span>{meta.get("start","—")}</span></div>
+    <div class="card"><b>取数失败</b><span>{len(meta["failures"])}</span></div>
+  </div>
+  {"".join(sections)}
+</div>
+<script type="application/json" id="chart-data">{data_json}</script>
+<script>{js}</script>
+</body></html>'''
+    _report_file = _report_path(out_dir)
+    _tmp = _report_file.with_name(_report_file.name + ".tmp")
+    _tmp.write_text(h, encoding="utf-8")
+    _tmp.replace(_report_file)
+    try:
+        import number_display
+        number_display.write_manifest(_report_file, "功能一")
+        import birth_certificate
+        birth_certificate.write(out_dir, "功能一")
+    except Exception:  # noqa: BLE001
+        pass
+
+    _unconf_md = meta.get("target_unconfirmed") or []
+    lines = [f"# 估值分布 {dt.date.today().isoformat()}", ""]
+    if _unconf_md:
+        lines += ["⚠️ **目标日未确认最新**：" + "、".join(
+            _labels.get(a, a) for a in _unconf_md) +
+            " 的探测未确认最新交易日（可能回退缓存/保持候选日），"
+            "本报告不能视为已确认最新。", ""]
+    lines += [
+             f"- 重点：{labels.get(focus, '全部')}",
+             f"- 指数总数 {meta['total']}；成功取数 {meta['loaded']}；取数失败 {len(meta['failures'])}",
+             f"- 日期范围 {meta.get('start', '—')} 至 {meta.get('end', '—')}",
+             (f"- 分区最新数据：{'；'.join(f'{_labels.get(a,a)} {_eb[a]}' for a in ('cn','hk','us') if a in _eb)}"
+              if _eb else ""),
+             (f"- 已剔除尾部未完全更新日期：{'、'.join(meta['partial_dates'])}"
+              if meta.get("partial_dates") else ""),
+             f"- 参数：{meta['params']}", ""]
+    for label, _ in METRICS:
+        rows = rows_by_metric.get(label) or []
+        lines += [f"## {label}-TTM", ""]
+        if not rows:
+            lines += ["（无数据）", ""]
+            continue
+        latest = rows[-1]
+        _med = latest.get("中位数")
+        _med_txt = "—" if _med is None else f"{_med:.2f}"
+        lines += [f"最新有效交易日：{latest['日期']}；计入指数 {latest['计入指数数']}；"
+                  f"中位 {label} {_med_txt}；"
+                  f"低估 {_pct(latest['低估'])}；高估 {_pct(latest['高估'])}。", "",
+                  "| 日期 | 低估 | 次低 | 中 | 次高 | 高估 | 计入指数数 | 中位数 |",
+                  "|---|---:|---:|---:|---:|---:|---:|---:|"]
+        for r in rows[-120:]:
+            _mv = r.get("中位数")
+            _mvt = "—" if _mv is None else f"{_mv:.2f}"
+            lines.append(f"| {r['日期']} | {_pct(r['低估'])} | {_pct(r['次低'])} | "
+                         f"{_pct(r['中'])} | {_pct(r['次高'])} | {_pct(r['高估'])} | "
+                         f"{r['计入指数数']} | {_mvt} |")
+        lines += ["", "> 完整每日数据见 CSV；交互图见 HTML 报告。", ""]
+    _md = out_dir / "report.md"
+    _mtmp = _md.with_name("report.md.tmp")
+    _mtmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _mtmp.replace(_md)
+
+
+
+
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    if argv and argv[0] in TRIGGERS:
+        argv = argv[1:]
+    p = argparse.ArgumentParser(description="功能一：全指数估值分布")
+    p.add_argument("--codes", default="", help="调试用：逗号分隔代码；默认全量")
+    p.add_argument("--limit", type=int, default=0, help="调试用：只跑前 N 只")
+    p.add_argument("--out", default="", help="输出目录；默认 reports_distribution/<YYYYMMDD>")
+    p.add_argument("--focus", choices=("all", "low", "high", "both"), default="",
+                   help="合并入口传入的分布重点")
+    p.add_argument("--workers", type=int, default=1,
+                   help="并行取数线程数（默认 1；全量建议 8~16）")
+    p.add_argument("--distribution-only", action="store_true", help=argparse.SUPPRESS)
+    return p.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] in ALL_TRIGGERS:
+        return __import__("atlas").main(raw)
+    # v245：旧技能直接调用 distribution.py 时同样转到 atlas，保证功能一+功能二都输出。
+    if (os.environ.get("IIA_ATLAS_CHILD") != "1"
+            and not any(a in ("-h", "--help", "--distribution-only") for a in raw)):
+        return __import__("atlas").main(["估值分布"])
+    args = _parse_args(raw)
+    AREA_TARGETS.clear()
+    DIRECT_TARGET_UNCONFIRMED.clear()
+    focus = args.focus or _focus_of(raw)
+    try:
+        u = index_universe.get_universe()
+    except Exception as e:  # noqa: BLE001
+        print(f"❌ 指数清单加载失败：{e}", file=sys.stderr)
+        return 1
+    # R-08：全市场估值分布必须校验指数池来源/三市场/合理覆盖，
+    # 不完整时不生成“全市场成功”报告（仅 --codes / --limit 允许退回清单）。
+    _targeted = bool(args.codes or args.limit)
+    if not _targeted:
+        _u_problems = index_universe.validate_full_universe(u)
+        if _u_problems:
+            print("❌ 指数池不完整，拒绝生成“全市场”估值分布报告：" +
+                  "；".join(_u_problems), file=sys.stderr)
+            return 1
+    elif u.source in ("partial", "stale", "fallback"):
+        print(f"⚠️ 指数池不完整（{u.source}），本次为指定代码/调试查询；"
+              "结论不代表全市场。", file=sys.stderr)
+    items = list(u.items)
+    if args.codes:
+        codes = {x.strip() for x in args.codes.split(",") if x.strip()}
+        items = [it for it in items if it.code in codes or f"{it.area}:{it.code}" in codes]
+        if not items:
+            print("❌ --codes 没有匹配到任何指数", file=sys.stderr)
+            return 2
+    if args.limit:
+        items = items[:args.limit]
+
+    out_dir = pathlib.Path(args.out or (DEFAULT_OUT / f"{dt.date.today():%Y%m%d}"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ds = data_source.DataSource(use_cache=True, allow_degraded=True)
+    raw_ds = data_source.DataSource(use_cache=False, allow_degraded=True)
+    # S1：无显式目标时逐市场做一次有限 live probe 确认实际最后交易日；
+    # 假期源端返回节前日则用节前日，新交易日返回新日期则主动推进。
+    for _area in sorted({it.area for it in items}):
+        if (os.environ.get(f"IIA_DATA_END_{_area.upper()}")
+                or os.environ.get("IIA_DATA_END")):
+            continue
+        _st: dict = {}
+        try:
+            AREA_TARGETS[_area] = etf_data.resolve_target_date(
+                _area, None,
+                probe=lambda a, c: etf_data.probe_market_last_trading_day(
+                    a, c, ds=ds), status=_st)
+            if not _st.get("confirmed", True):
+                DIRECT_TARGET_UNCONFIRMED.add(_area)
+        except Exception:  # noqa: BLE001
+            DIRECT_TARGET_UNCONFIRMED.add(_area)
+    if DIRECT_TARGET_UNCONFIRMED:
+        print("⚠️ 目标日未确认最新：" + "、".join(sorted(DIRECT_TARGET_UNCONFIRMED)) +
+              "（probe 失败/滞后，保持候选日或回退；相关数据可能被判旧/未判定）", flush=True)
+    datasets: list[tuple[Any, list[dt.date], dict[str, list[float | None]],
+                         dict[str, list[bool]], dict[str, list[float | None]]]] = []
+    cn_dates: set[dt.date] = set()
+    primary_cn_dates: set[dt.date] = set()
+    all_dates: set[dt.date] = set()
+    failures: list[dict[str, str]] = []
+    t0 = time.time()
+
+    def _load(info: index_universe.IndexInfo):
+        try:
+            return info, load_one(info, ds, raw_ds), None
+        except Exception as e:  # noqa: BLE001
+            return info, None, f"{type(e).__name__}: {e}"
+
+    with ThreadPoolExecutor(max_workers=max(1, args.workers)) as ex:
+        results = ex.map(_load, items)
+        for i, (info, loaded, err) in enumerate(results, 1):
+            if err is not None:
+                failures.append({"area": info.area, "code": info.code,
+                                 "name": info.name, "reason": err})
+                print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  跳过：{err}",
+                      file=sys.stderr)
+                continue
+            dates, pcts, masks, values = loaded
+            # H-04：即使 load_one 被替换/缓存命中，也要再次核对数据集末日达到目标日，
+            # 旧主基准/旧缓存不得进入成功数据集并主导日期轴。
+            _end_info = _cached_end(info) or dt.date.today()
+            if not dates or dates[-1] < _end_info:
+                err = (f"数据未达目标日：末个交易日 "
+                       f"{dates[-1] if dates else '缺失'}，目标 {_end_info}")
+                failures.append({"area": info.area, "code": info.code,
+                                 "name": info.name, "reason": err})
+                print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  跳过：{err}",
+                      file=sys.stderr)
+                continue
+            if info.area == "cn":
+                cn_dates.update(dates)
+                if info.code == "000001":
+                    primary_cn_dates.update(dates)
+            all_dates.update(dates)
+            datasets.append((info, dates, pcts, masks, values))
+            print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}")
+
+    # 港股相关必须全量进入估值分布；此处只校验，不做筛选。
+    hk_related = [it for it in items if index_universe.is_hk_related(it)]
+    hk_missing = [it for it in hk_related
+                  if not any(x.code == it.code and x.area == it.area for x, *_ in datasets)]
+    if hk_missing:
+        print(f"⚠️ 港股相关指数缺失 {len(hk_missing)} 只：" +
+              "、".join(f"{x.area}:{x.code}" for x in hk_missing[:8]), file=sys.stderr)
+    else:
+        print(f"港股相关覆盖：{len(hk_related)}/{len(hk_related)}")
+    # 日期轴只取 A 股交易日；港股/美股单独开市的日期不画，避免节假日尖刺。
+    counts: dict[str, dict[dt.date, list[int]]] = {}
+    medians: dict[str, dict[dt.date, list[float]]] = {}
+    for info, dates, pcts, masks, values in datasets:
+        add_counts(counts, dates, pcts, masks)
+        add_medians(medians, dates, values, pcts, masks)
+    # H-04：主基准 000001 只有本次新鲜加载成功时才可作为日期轴；否则采用
+    # 实际 A 股交易日并集（或全部市场并集），不得用旧主基准截断其它指数新日期。
+    primary_loaded = any(info.area == "cn" and info.code == "000001"
+                         for info, *_rest in datasets)
+    if primary_cn_dates and primary_loaded:
+        date_axis = primary_cn_dates
+        axis_source = "000001"
+    elif cn_dates:
+        date_axis = cn_dates
+        axis_source = "cn_union"
+    else:
+        date_axis = all_dates
+        axis_source = "all_union"
+    rows_by_metric = {
+        label: build_rows(counts.get(label, {}), medians.get(label), allowed_dates=date_axis)
+        for label, _ in METRICS
+    }
+    partial_dates: list[str] = []
+    for label, _ in METRICS:
+        rows_by_metric[label], removed = trim_incomplete_tail(rows_by_metric[label])
+        partial_dates.extend(removed)
+    if not any(rows_by_metric.values()):
+        print("❌ 没有任何有效数据，未输出报告。", file=sys.stderr)
+        AREA_TARGETS.clear()
+        DIRECT_TARGET_UNCONFIRMED.clear()
+        return 1
+    # 报告头 / CSV / number_manifest 统一到同一最终有效日期（各指标尾部对齐）。
+    _metric_ends = [rows[-1]["日期"] for rows in rows_by_metric.values() if rows]
+    final_end = min(_metric_ends) if _metric_ends else ""
+    if final_end:
+        for label, _ in METRICS:
+            rows_by_metric[label] = [r for r in rows_by_metric[label]
+                                     if r["日期"] <= final_end]
+
+    all_dates = [r["日期"] for rows in rows_by_metric.values() for r in rows]
+    raw_area_end: dict[str, str] = {}
+    area_count: dict[str, int] = {}
+    for info in items:
+        area_count[info.area] = area_count.get(info.area, 0) + 1
+    for info, dates, _pcts_, _masks_, _values_ in datasets:
+        if dates:
+            raw_area_end[info.area] = max(raw_area_end.get(info.area, ""), str(dates[-1]))
+    # R3/M-05：报告头逐市场日期必须落在最终保留的统计日期轴/三指标共同有效范围内；
+    # 原始 datasets 末日另存 raw_data_end_by_area，不外显为“数据日期”。
+    _kept_dates = {dt.date.fromisoformat(r["日期"])
+                   for _rows in rows_by_metric.values() for r in _rows
+                   if r.get("日期")}
+    area_end: dict[str, str] = {}
+    for info, dates, _pcts_, _masks_, _values_ in datasets:
+        if not dates:
+            continue
+        _kept_market = [d for d in dates
+                        if d in _kept_dates
+                        and (not final_end or d.isoformat() <= final_end)]
+        if _kept_market:
+            area_end[info.area] = max(area_end.get(info.area, ""),
+                                      max(_kept_market).isoformat())
+    _unconf = _unconfirmed_areas()
+    meta = {
+        "total": len(items), "loaded": len(items) - len(failures),
+        "failures": failures, "start": min(all_dates) if all_dates else "",
+        "end": max(all_dates) if all_dates else "",
+        "date_axis_source": axis_source,
+        "primary_baseline_ok": bool(primary_cn_dates and primary_loaded),
+        "params": {"window": percentile.WINDOW,
+                   "bins": [0, 20, 35, 65, 80, 100],
+                   "equal_weight": True},
+        "version": (BASE / "VERSION").read_text(encoding="utf-8").strip()
+                   if (BASE / "VERSION").is_file() else "—",
+        "partial_dates": sorted(set(partial_dates)),
+        "data_end_by_area": area_end,
+        "raw_data_end_by_area": raw_area_end,
+        "counts_by_area": area_count,
+        "target_unconfirmed": _unconf,
+        "target_confirmed": not _unconf,
+    }
+    # 数字血缘清单：记录最新日每只指数的分位与落区，供独立审计核对分母/五区。
+    # 报告 CSV 的每个占比都可以回到这里的 index 级原始数字。
+    end_date = meta.get("end", "")
+    manifest_indices = []
+    for info, dates, pcts, masks, values in datasets:
+        item = {"area": info.area, "code": info.code, "name": info.name,
+                "metrics": {}}
+        for label, _ in METRICS:
+            seq, gate = pcts.get(label) or [], masks.get(label) or []
+            for d, p, ok in zip(dates, seq, gate):
+                if d.isoformat() == end_date and p is not None and ok:
+                    x = float(p) * 100.0
+                    zone = 1 if x <= 20 else 2 if x <= 35 else 3 if x <= 65 else 4 if x <= 80 else 5
+                    item["metrics"][label] = {"date": d.isoformat(),
+                                              "pct": round(x, 6), "zone": zone}
+        manifest_indices.append(item)
+    manifest = {
+        "feature": "功能一",
+        "build_id": os.environ.get("IIA_BUILD_ID", ""),
+        "generated_at": f"{end_date}T00:00:00",
+        "generated_at_note": "deterministic data-date timestamp; actual build time in build_info.json",
+        "date": end_date,
+        "target_unconfirmed": _unconf,
+        "target_confirmed": not _unconf,
+        "total": meta["total"], "loaded": meta["loaded"],
+        "failures": meta["failures"],
+        "metrics": {
+            label: {
+                "denom": (rows_by_metric[label][-1]["计入指数数"]
+                          if rows_by_metric[label] else 0),
+                "zones": [round(rows_by_metric[label][-1][z], 6)
+                          for z in ZONES] if rows_by_metric[label] else [],
+                "median": rows_by_metric[label][-1].get("中位数") if rows_by_metric[label] else None,
+                "median_pct": rows_by_metric[label][-1].get("中位分位") if rows_by_metric[label] else None,
+            }
+            for label, _ in METRICS
+        },
+        "indices": manifest_indices,
+    }
+    manifest_path = out_dir / "number_manifest.json"
+    manifest_text = json.dumps(manifest, ensure_ascii=False, indent=1)
+    manifest_path.write_text(manifest_text, encoding="utf-8", newline="\n")
+    build_info = {
+        "build_id": os.environ.get("IIA_BUILD_ID", ""),
+        "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "number_manifest_sha256": hashlib.sha256(manifest_text.encode("utf-8")).hexdigest(),
+        "target_unconfirmed": _unconf,
+        "target_confirmed": not _unconf,
+    }
+    (out_dir / "build_info.json").write_text(
+        json.dumps(build_info, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
+
+    # 全历史逐日计数清单：CSV 每一行都能回链到生成时的 5 区原始计数，
+    # 而不只是校验“占比合计 100%”。
+    history = {}
+    for label, _ in METRICS:
+        hist = []
+        for row in rows_by_metric[label]:
+            d = dt.date.fromisoformat(row["日期"])
+            arr = (counts.get(label) or {}).get(d) or [0, 0, 0, 0, 0]
+            hist.append({"date": row["日期"], "denom": sum(arr), "zones": list(arr),
+                         "median": row.get("中位数"), "median_pct": row.get("中位分位")})
+        history[label] = hist
+    (out_dir / "history_manifest.json").write_text(
+        json.dumps({"feature": "功能一", "date": end_date, "history": history},
+                   ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8", newline="\n")
+
+    for label, _ in METRICS:
+        write_csv(out_dir / f"distribution_{label}.csv", rows_by_metric[label])
+    write_report(out_dir, rows_by_metric, meta, focus)
+    (out_dir / "failures.json").write_text(
+        __import__("json").dumps(failures, ensure_ascii=False, indent=1), encoding="utf-8")
+    elapsed = time.time() - t0
+    print(f"\n完成：{len(items)} 只，成功 {meta['loaded']}，失败 {len(failures)}；"
+          f"用时 {elapsed:.0f}s")
+    print(f"报告：{_report_path(out_dir)}（另见 report.md / distribution_PE/PB/PS.csv）")
+    AREA_TARGETS.clear()
+    DIRECT_TARGET_UNCONFIRMED.clear()
+    return 0
+
+
+def _cli() -> int:
+    """命令行入口壳（v385）：开始前与结束（成功或异常）后各清理一次；atlas 内部子进程由 atlas 统一清理。"""
+    import iia_cleanup
+    return iia_cleanup.run_guarded_cli("distribution", main)
+
+
+if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
+    raise SystemExit(_cli())

@@ -1,0 +1,210 @@
+# -*- coding: utf-8 -*-
+"""报告仓库卫生检查（只读）。
+
+阶段 1：只检查，不删除、不移动、不写 manifest 文件。
+默认命令：
+    python hygiene.py --check
+事件入口：
+    atlas 成功收尾后调用 check()
+    session_start 启动时调用 check()
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import pathlib
+import re
+import sys
+from dataclasses import dataclass, field
+
+BASE = pathlib.Path(__file__).resolve().parent
+
+
+@dataclass
+class CheckResult:
+    root: str = ""
+    latest_group: str = ""
+    complete_groups: list[str] = field(default_factory=list)
+    old_groups: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    cache_mb: float = 0.0
+    temp_dirs: list[str] = field(default_factory=list)
+    sensitive: list[str] = field(default_factory=list)
+
+    @property
+    def exit_code(self) -> int:
+        return 2 if self.errors else 0
+
+
+_DATE = re.compile(r"^(20\d{6})$")
+_SAFE_NAME = re.compile(r"^[^\\/:*?\"<>|]+$")
+
+
+def _iso(dirname: str) -> str:
+    return f"{dirname[:4]}-{dirname[4:6]}-{dirname[6:]}"
+
+
+def _inside(root: pathlib.Path, p: pathlib.Path) -> bool:
+    try:
+        p.resolve().relative_to(root.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _safe_dir(root: pathlib.Path, p: pathlib.Path, errors: list[str]) -> bool:
+    if not _inside(root, p):
+        errors.append(f"路径越界：{p}")
+        return False
+    if p.is_symlink():
+        errors.append(f"拒绝 symlink：{p}")
+        return False
+    return True
+
+
+def _report_file(dir_path: pathlib.Path, prefix: str, iso: str) -> pathlib.Path:
+    dated = dir_path / f"{prefix}_{iso}.html"
+    if dated.is_file():
+        return dated
+    legacy = dir_path / "report.html"
+    return legacy
+
+
+def _valid_report(p: pathlib.Path) -> bool:
+    try:
+        return p.is_file() and p.stat().st_size > 100
+    except OSError:
+        return False
+
+
+def _date_dirs(root: pathlib.Path, name: str) -> list[pathlib.Path]:
+    d = root / name
+    if not d.is_dir():
+        return []
+    out = []
+    for child in d.iterdir():
+        if child.is_dir() and _DATE.match(child.name):
+            out.append(child)
+    return sorted(out, key=lambda p: p.name)
+
+
+def _check_feature3(root: pathlib.Path, result: CheckResult) -> None:
+    d = root / "reports"
+    if not d.is_dir():
+        return
+    now = dt.date.today()
+    for f in d.iterdir():
+        if not f.is_file() or f.suffix.lower() != ".html":
+            continue
+        m = re.search(r"_分析报告_(\d{8})\.html$", f.name)
+        if not m:
+            continue
+        try:
+            day = dt.date(int(m.group(1)[:4]), int(m.group(1)[4:6]), int(m.group(1)[6:]))
+        except ValueError:
+            result.warnings.append(f"无法解析日期：{f.name}")
+            continue
+        if (now - day).days > 7:
+            result.old_groups.append(f.name)
+
+
+def _cache_mb(root: pathlib.Path) -> float:
+    total = 0
+    cache = root / "cache"
+    if not cache.is_dir():
+        return 0.0
+    for base, dirs, files in os.walk(cache, followlinks=False):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in files:
+            try:
+                total += (pathlib.Path(base) / name).stat().st_size
+            except OSError:
+                pass
+    return round(total / 1024 / 1024, 1)
+
+
+def check(root: pathlib.Path | None = None, *, quiet: bool = False) -> CheckResult:
+    root = (root or BASE).resolve()
+    r = CheckResult(root=str(root))
+    if not _safe_dir(root, root / "reports_screen", r.errors):
+        return r
+    screen = {p.name: p for p in _date_dirs(root, "reports_screen")}
+    dist = {p.name: p for p in _date_dirs(root, "reports_distribution")}
+    atlas = {p.name: p for p in _date_dirs(root, "reports_atlas")}
+    all_dates = sorted(set(screen) | set(dist) | set(atlas))
+    for day in all_dates:
+        iso = _iso(day)
+        s = _report_file(screen[day], "选指报告", iso) if day in screen else None
+        d = _report_file(dist[day], "估值分布", iso) if day in dist else None
+        a = _report_file(atlas[day], "估值分布与选指报告", iso) if day in atlas else None
+        complete = bool(s and d and a and _valid_report(s) and _valid_report(d) and _valid_report(a))
+        if complete:
+            r.complete_groups.append(day)
+        else:
+            r.warnings.append(f"报告组不完整：{day}")
+    if r.complete_groups:
+        r.latest_group = r.complete_groups[-1]
+        r.old_groups = [d for d in r.complete_groups[:-1] if d != r.latest_group]
+    else:
+        r.warnings.append("没有完整的三份报告组")
+    _check_feature3(root, r)
+    # 只看 cache 体积，不读取内容、不删除。
+    r.cache_mb = _cache_mb(root)
+    for name in (".test_tmp", "pytest-cache-files-0ot1o4wr", "pytest-cache-files-ncfglwmb"):
+        p = root / name
+        if p.exists():
+            r.temp_dirs.append(name)
+    for name in ("holdings.json", ".gitee_credential", "gitee_credential.txt"):
+        p = root / name
+        if p.exists():
+            r.sensitive.append(name)
+    # 报告目录出现 symlink 是安全问题；只检查，不跟随。
+    for name in ("reports_screen", "reports_distribution", "reports_atlas"):
+        d = root / name
+        if d.is_symlink():
+            r.errors.append(f"报告目录是 symlink：{name}")
+    if not quiet:
+        print(f"仓库：{root}")
+        print(f"最新完整组：{r.latest_group or '（无）'}")
+        print(f"完整组：{len(r.complete_groups)}；旧完整组：{len(r.old_groups)}")
+        print(f"cache：{r.cache_mb} MB；临时目录：{len(r.temp_dirs)}")
+        if r.sensitive:
+            print("敏感文件存在（不读取、不删除）：" + "、".join(r.sensitive))
+        for w in r.warnings:
+            print(f"WARN {w}")
+        for e in r.errors:
+            print(f"ERROR {e}")
+    return r
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="报告仓库只读卫生检查")
+    ap.add_argument("--check", action="store_true", help="只读检查（默认）")
+    ap.add_argument("--json", action="store_true", help="输出 JSON")
+    ap.add_argument("--quiet", action="store_true", help="只输出错误")
+    ap.add_argument("--root", default="", help=argparse.SUPPRESS)
+    a = ap.parse_args(argv)
+    r = check(pathlib.Path(a.root) if a.root else None, quiet=a.quiet)
+    if a.json:
+        print(json.dumps({
+            "root": r.root, "latest_group": r.latest_group,
+            "complete_groups": r.complete_groups, "old_groups": r.old_groups,
+            "warnings": r.warnings, "errors": r.errors,
+            "cache_mb": r.cache_mb, "temp_dirs": r.temp_dirs,
+            "sensitive": r.sensitive, "exit_code": r.exit_code,
+        }, ensure_ascii=False))
+    return r.exit_code
+
+
+if __name__ == "__main__":
+    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
+    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
+    raise SystemExit(main())
