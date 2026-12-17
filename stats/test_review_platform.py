@@ -1588,6 +1588,9 @@ def test_h06_real_git_identity_failure_rolls_back_without_staging(tmp, monkeypat
     (root / "probe_identity_fail.txt").write_text("new change\n", encoding="utf-8")
     _git(root, "config", "--unset", "user.name")
     _git(root, "config", "--unset", "user.email")
+    # Git 在 macOS 等平台可能从系统用户名/主机名自动推导身份；useConfigOnly
+    # 关闭自动推导，确保“缺身份”测试在 Linux/macOS/Windows 一致地提交失败。
+    _git(root, "config", "user.useConfigOnly", "true")
     empty_cfg = tmp / "empty_gitconfig"
     empty_cfg.write_text("", encoding="utf-8")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty_cfg))

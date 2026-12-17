@@ -1,3 +1,23 @@
+## v398 · 2026-12-17
+
+真实 GitHub Actions 六矩阵第二轮修正：m02 使用北京时间 aware now、R08 测试显式提供假 token 不依赖本机凭据、git 身份失败测试设 user.useConfigOnly 使 Linux/macOS/Windows 一致失败；CI/Parquet/官方 CN 2027 日历保持。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `stats/test_review_platform.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v397 · 2026-12-17
 
 真实边界实测修正：GitHub Actions 六矩阵首跑暴露的时区敏感测试、Python 3.11 Windows junction 重解析点识别、离线财务表类型测试依赖本机缓存；真实 Parquet 后端下 cache_gc 支持 .parquet 镜像回收与内容校验；按国办发明电〔2026〕10号补 CN 2027 休市日（through 2027-12-31），2028+ 无公开日历保持 fail-closed。
