@@ -1,3 +1,21 @@
+## v401 · 2026-12-17
+
+修复 test_etf_data 新用例同样依赖 pytest tmp_path 的问题：自带独立临时目录 fixture，适配 ci_check -p no:tmpdir；ETF 口径不变。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `stats/test_etf_data.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v400 · 2026-12-17
 
 修复新增 etf_shares 单测依赖 pytest tmp_path 在 ci_check -p no:tmpdir 下 setup 报错：改用独立临时目录并清理；其余 v399 ETF 口径不变。
