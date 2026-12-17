@@ -65,7 +65,7 @@ AREA_LABEL = {"cn": "A股", "hk": "港股", "us": "美股"}
 def _screen_source_hash() -> str:
     from logic_hash import logic_hash_file
     h = hashlib.sha256(logic_hash_file(pathlib.Path(__file__)).encode("utf-8"))
-    for rel in ("contracts.py", "config.py", "data_source.py", "stats/percentile.py",
+    for rel in ("contracts.py", "config.py", "data_source.py", "etf_shares.py", "stats/percentile.py",
                 "stats/market_data.py", "stats/criteria.py", "stats/stats_hold.py"):
         fp = BASE / rel
         if fp.is_file():
@@ -398,81 +398,6 @@ def _write_etf_cache(code: str, rec: dict[str, Any]) -> None:
         pass
 
 
-def _latest_etf_size(code: str) -> dict[str, Any] | None:
-    """最新交易日 ETF 总市值（份额×收盘价），返回 {size,date}。
-
-    腾讯行情字段 44/45 = 总市值/流通市值（亿元），字段 30 = 最新行情时间；
-    比基金页的季报净资产更及时。腾讯接口不可用时返回 None，保留基金页规模。
-    """
-    if not (len(code) == 6 and code.isdigit()):
-        return None
-    prefix = "sh" if code[0] in "56" else "sz"
-    u = f"https://qt.gtimg.cn/q={prefix}{code}"
-    try:
-        import urllib.request
-        req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=6) as r:
-            text = r.read().decode("gbk", "replace")
-    except Exception:  # noqa: BLE001
-        return None
-    try:
-        payload = text.split('="', 1)[1].rsplit('";', 1)[0]
-        fields = payload.split("~")
-    except (IndexError, ValueError):
-        return None
-    size = None
-    for idx in (44, 45):
-        try:
-            v = float(fields[idx])
-        except (IndexError, TypeError, ValueError):
-            continue
-        if v > 0:
-            size = v
-            break
-    if size is None:
-        return None
-    date = None
-    ts = fields[30] if len(fields) > 30 else ""
-    if len(ts) >= 8 and ts[:8].isdigit():
-        date = f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}"
-    return {"size": round(size, 4), "date": date}
-
-
-def _latest_etf_sizes(codes: list[str]) -> dict[str, dict[str, Any]]:
-    """批量取腾讯行情总市值（亿元）+ 行情日期；失败返回空，不猜。"""
-    valid = [c for c in dict.fromkeys(codes) if len(c) == 6 and c.isdigit()]
-    out: dict[str, dict[str, Any]] = {}
-    import re
-    import urllib.request
-    for i in range(0, len(valid), 50):
-        part = valid[i:i + 50]
-        query = ",".join(("sh" if c[0] in "56" else "sz") + c for c in part)
-        try:
-            req = urllib.request.Request("https://qt.gtimg.cn/q=" + query,
-                                         headers={"User-Agent": "Mozilla/5.0"})
-            text = urllib.request.urlopen(req, timeout=8).read().decode("gbk", "replace")
-        except Exception:  # noqa: BLE001
-            continue
-        for m in re.finditer(r'v_([a-z]{2})(\d{6})="([^"]*)"', text):
-            code, payload = m.group(2), m.group(3)
-            fields = payload.split("~")
-            size = None
-            for idx in (44, 45):
-                try:
-                    v = float(fields[idx])
-                except (IndexError, TypeError, ValueError):
-                    continue
-                if v > 0:
-                    size = v
-                    break
-            if size is None:
-                continue
-            ts = fields[30] if len(fields) > 30 else ""
-            date = f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}" if len(ts) >= 8 and ts[:8].isdigit() else ""
-            out[code] = {"size": round(size, 4), "date": date}
-    return out
-
-
 def _previous_weekday(d: dt.date) -> dt.date:
     d -= dt.timedelta(days=1)
     while d.weekday() >= 5:
@@ -513,216 +438,19 @@ def _asof_ok(value: Any, as_of: str | None) -> bool:
         return False
 
 
-def _refresh_etf_sizes(rows: list["Row"]) -> None:
-    """在写报告前统一刷新一次；报告渲染阶段仍不联网。
-
-    R-05/R1：行情日期必须落在 [上一交易日, 目标截止日(RUN_END/数据截止)]。
-    批量行情为空、缺该 ETF 代码、行情早于上一交易日或晚于目标截止日
-    一律 fail-closed 记未判定，不把旧规模/未来规模静默当新鲜。
-    仅显式历史截止日（RUN_END/IIA_DATA_END < today）跳过当前腾讯实时快照刷新；
-    自动目标（今日最近已完成交易日）仍必须做收尾规模校验，不能当历史跳过。
-    """
-    if not rows:
-        return
-
-    today = dt.date.today()
-
-    def _request_meta(r: "Row") -> tuple[dt.date | None, str]:
-        if RUN_END is not None:
-            return RUN_END, "explicit"
-        raw = (os.environ.get(f"IIA_DATA_END_{str(r.area).upper()}")
-               or os.environ.get("IIA_DATA_END") or "")
-        if raw:
-            try:
-                _d = dt.date.fromisoformat(str(raw)[:10])
-                _is_auto = _targets_from_auto()
-                # 与 screen 自动 probe 缓存同值的目标也按自动处理（旧测试/P2 同时注入
-                # env 与 AREA_TARGETS 的等价形状）；真实用户显式 env 时该缓存为空。
-                if r.area in AREA_TARGETS and AREA_TARGETS.get(r.area) == _d:
-                    _is_auto = True
-                return _d, ("auto" if _is_auto else "explicit")
-            except ValueError:
-                pass
-        return None, "auto"
-
-    def _target_end(r: "Row") -> dt.date:
-        req, src = _request_meta(r)
-        if req is not None:
-            if src == "auto" or req >= today:
-                # 自动目标直接采用 atlas/snapshot 确认值；显式现时目标保持自然日上界。
-                return req
-            if r.area in AREA_TARGETS:
-                return AREA_TARGETS[r.area]
-            return etf_data.resolve_target_date(r.area, req)
-        if r.area in AREA_TARGETS:
-            return AREA_TARGETS[r.area]
-        return etf_data.resolve_target_date(r.area, None)
-
-    live_rows: list[tuple["Row", dt.date, dt.date | None]] = []
-    for r in rows:
-        etf = dict(r.etf or {})
-        req, target_src = _request_meta(r)
-        base = _target_end(r)
-        # H-03/R1：价格/净值/折溢价/规模不新鲜的候选不得在收尾阶段仍保持 selected。
-        _stale_price = (etf.get("data_fresh") is False
-                        or bool(str(etf.get("fresh_reason") or "").strip()))
-        if (not _stale_price
-                and any(etf.get(k) for k in
-                        ("trade_date", "nav_date", "premium_date", "size_date"))):
-            # 兼容未带 data_fresh 标记的旧/手写记录：按目标交易日重算一次新鲜度。
-            try:
-                _exp = etf.get("expected_trade_date")
-                if not _exp:
-                    _exp = etf_data.expected_trade_date(r.area, base).isoformat()
-                if _exp:
-                    _bad_price = [k for k in ("trade_date", "nav_date", "premium_date",
-                                              "size_date")
-                                  if not etf.get(k) or str(etf.get(k))[:10] < str(_exp)[:10]]
-                    if _bad_price:
-                        _stale_price = True
-                        etf["fresh_reason"] = (
-                            f"ETF行情/净值/折溢价/规模未达最近交易日 {_exp}（"
-                            + "、".join(f"{k}={etf.get(k) or '缺失'}" for k in _bad_price) + "）")
-            except Exception:  # noqa: BLE001
-                pass
-        if _stale_price:
-            etf["data_fresh"] = False
-            try:
-                etf["tier"] = etf_data.tier(etf)
-            except Exception:  # noqa: BLE001
-                pass
-            r.etf = etf
-            r.status = "unjudged"
-            r.fail_reason = "ETF行情/净值/折溢价/规模未达最近交易日"
-            r.note = etf.get("fresh_reason") or "ETF行情/净值/折溢价/规模未达最近交易日"
-            r.a_speed = 0.0
-            continue
-        # H-01：仅真正用户显式历史截止日跳过实时刷新；atlas 自动探测目标即使
-        # 是前日也不得伪装为历史（IIA_TARGETS_FROM_AUTO=1）。
-        historical = (target_src == "explicit" and req is not None and req < today)
-        if historical:
-            # 历史/固定截止日快照：跳过当前实时规模刷新，不用未来实时值覆盖/降级已按 as_of 验证的结果。
-            etf["size_refresh"] = "skipped-historical-asof"
-            etf["size_refresh_base"] = base.isoformat()
-            r.etf = etf
-            continue
-        if target_src == "auto":
-            # 自动目标：上界用自然日 today，下界用已确认/解析出的最近交易日 base。
-            live_rows.append((r, today, base))
-        else:
-            live_rows.append((r, req, None))
-    if not live_rows:
-        _persist_refreshed_rows(rows)
-        return
-    codes = [str((r.etf or {}).get("code") or "") for r, _base, _auto in live_rows]
-    quotes = _latest_etf_sizes(codes) or {}
-    checked = dt.datetime.now().isoformat(timespec="seconds")
-    _cal_cache: dict[tuple[str, str, str], dt.date] = {}
-
-    for r, base, auto_target in live_rows:
-        etf = dict(r.etf or {})
-        code = str(etf.get("code") or "")
-        if auto_target is not None:
-            expected_prev = auto_target
-        else:
-            _ck = (str(r.area), str(r.code), base.isoformat())
-            if _ck not in _cal_cache:
-                _cal_cache[_ck] = _previous_trading_day(
-                    base, _market_trading_dates(r.area, r.code, base))
-            expected_prev = _cal_cache[_ck]
-        q = quotes.get(code) if (len(code) == 6 and code.isdigit()) else None
-        if not q:
-            etf["size"] = None
-            etf["size_yi"] = None
-            etf["date"] = ""
-            etf["size_date"] = ""
-            etf["size_stale"] = True
-            etf["size_source"] = "quote-unavailable"
-            etf["data_fresh"] = False
-            etf["fresh_reason"] = "ETF实时规模未取到（行情不可用，不能沿用旧规模）"
-            try:
-                etf["tier"] = etf_data.tier(etf)
-            except Exception:  # noqa: BLE001
-                pass
-            r.etf = etf
-            r.status = "unjudged"
-            r.fail_reason = "ETF实时规模未取到"
-            r.note = ("实时行情不可用；不使用旧规模" if not quotes
-                      else "批量行情中缺少该 ETF 代码；不使用旧规模")
-            r.a_speed = 0.0
-            continue
-        etf["size_source"] = "eastmoney-quote"
-        etf["size_checked_at"] = checked
-        try:
-            qdate = dt.date.fromisoformat(str(q.get("date") or "")[:10])
-        except ValueError:
-            qdate = None
-        valid = bool(qdate and expected_prev <= qdate <= base)
-        if not valid:
-            # 不采用过期/未来行情，也不保留旧规模冒充刷新后的规模。
-            etf["size"] = None
-            etf["size_yi"] = None
-            etf["date"] = ""
-            etf["size_date"] = ""
-            etf["size_stale"] = True
-            etf["data_fresh"] = False
-            r.etf = etf
-            r.status = "unjudged"
-            r.a_speed = 0.0
-            if qdate is not None and qdate > base:
-                etf["size_source"] = "quote-future"
-                r.fail_reason = f"ETF规模行情晚于截止日（{qdate.isoformat()} > {base.isoformat()}）"
-                r.note = f"行情日期 {qdate.isoformat()} 晚于目标截止日 {base.isoformat()}；疑似未来数据，拒绝采用"
-            elif qdate is None:
-                etf["size_source"] = "quote-date-missing"
-                r.fail_reason = "ETF规模行情缺少日期"
-                r.note = "行情缺少可验证日期；不使用无法确认新鲜度的规模"
-            else:
-                r.fail_reason = "ETF规模行情早于上一交易日"
-                r.note = f"行情日期 {qdate.isoformat()}；不使用旧规模"
-            etf["fresh_reason"] = r.note
-            try:
-                etf["tier"] = etf_data.tier(etf)
-            except Exception:  # noqa: BLE001
-                pass
-            continue
-        etf["size"] = q["size"]
-        etf["size_yi"] = float(q["size"])
-        etf["date"] = qdate.isoformat()
-        etf["size_date"] = qdate.isoformat()
-        etf["size_stale"] = False
-        try:
-            etf["tier"] = etf_data.tier(etf)
-        except Exception:  # noqa: BLE001
-            pass
-        r.etf = etf
-        # 条件2 的硬门槛用刷新后的规模重新确认，避免“报告显示新规模、状态还是旧判定”。
-        if etf.get("size") is not None and float(etf["size"]) <= PARAMS["etf_size_min_yi"]:
-            r.status = "rejected"
-            r.fail_reason = "etf_size_below"
-            r.note = f"刷新后规模 {etf['size']} 亿 <= {PARAMS['etf_size_min_yi']} 亿"
-            r.a_speed = 0.0
-    _persist_refreshed_rows(rows)
-
-
 def _fetch_fund_info(code: str, as_of: str | None = None, *,
                      area: str | None = None) -> dict[str, Any]:
-    """ETF 规模/费率多源抓取；7 天内命中磁盘缓存，不重复抓公开页。
+    """v399：只抓取 ETF 实际费率分项，不取规模、不取实时价。
 
-    R-05：传入 as_of 时，实时规模/页面规模只有日期 <= as_of 才可用于覆盖；
-    历史 as_of 不得被今天的实时规模或页面快照覆盖。
-    历史 as_of 下东财页面/本地 ETF 信息缓存中的费率没有生效日期，不能当作
-    历史已知：不读取当前缓存、不抓当前页面，历史费用只认 etf_data.fetch
-    的 as_of 截断结果。
+    历史 as_of 下当前页面没有生效日，不能把当前费率当历史已知；历史费用只认
+    etf_data.fetch 的 as_of 截断结果。当前/自动目标才允许读页面费率缓存。
     """
     try:
         _asof_day = dt.date.fromisoformat(str(as_of)[:10]) if as_of else None
     except ValueError:
         _asof_day = None
-    # M-02：按所属市场当前有效目标判断历史，不能用 CN 最近完成日代替 US/HK。
     _market_area = area
     if not _market_area:
-        # 兼容旧直接调用：6 位数字默认 A 股基金；其它代码尽量按市场标识推断。
         if len(str(code)) == 6 and str(code).isdigit():
             _market_area = "cn"
         elif "." in str(code) or (str(code).isalpha() and str(code).isupper()):
@@ -730,39 +458,22 @@ def _fetch_fund_info(code: str, as_of: str | None = None, *,
         else:
             _market_area = etf_data._area_of_code(str(code))
     if _asof_day is not None:
-        # R1/H-01/M-02：只有早于该市场当前有效目标的 as_of 才是真正历史回测；
-        # 自动目标（含 atlas 自动探测传入）即使早于 today 也不是历史。
-        _latest_completed = _current_market_target(_market_area)
-        if _latest_completed is None:
-            _latest_completed = dt.date.today()
+        _latest_completed = _current_market_target(_market_area) or dt.date.today()
         _is_historical = _asof_day < _latest_completed
         if _is_historical and area is None:
-            # 旧无 area 参数直调：若另一个市场当前自动目标正是 as_of，则按该当前快照处理。
-            # 正式调用方（_etf_judge）始终显式传指数所属 area。
-            if any(a != _market_area and d == _asof_day
-                   for a, d in AREA_TARGETS.items()):
+            if any(a != _market_area and d == _asof_day for a, d in AREA_TARGETS.items()):
                 _is_historical = False
         if _is_historical:
-            return {"source": "historical-unavailable", "size": None, "date": "",
-                    "size_source": "historical-no-undated-info",
-                    "fee": None, "fee_parts": None, "manage_fee": None,
-                    "custody_fee": None, "fee_source": "", "fee_complete": False}
+            return {"source": "historical-unavailable", "fee": None, "fee_parts": None,
+                    "manage_fee": None, "custody_fee": None, "fee_source": "",
+                    "fee_complete": False}
     cached = _read_etf_cache(code)
+    fee_keys = ("source", "fee", "fee_parts", "fee_source", "fee_complete", "fee_date",
+                "fee_checked_at", "manage_fee", "custody_fee", "sales_fee", "fee_note",
+                "fee_missing_components", "tracking_error")
     if cached is not None:
-        rec = dict(cached)
-        q = _latest_etf_size(code)
-        if q and _asof_ok(q.get("date"), as_of):
-            rec["size"] = q["size"]
-            rec["date"] = q.get("date") or rec.get("date")
-            rec["size_source"] = "eastmoney-quote"
-        else:
-            # 实时行情不可用：不拿基金页/旧缓存的规模冒充当前规模。
-            rec["size"] = None
-            rec["date"] = ""
-            rec["size_source"] = "quote-unavailable"
-        return rec
+        return {k: cached.get(k) for k in fee_keys if k in cached}
     rec: dict[str, Any] = {"source": "eastmoney"}
-    # 先读 jbgk 页：同一页同时有实际规模与分项费率
     try:
         jb_text = _retry(
             lambda: _http_text(f"https://fundf10.eastmoney.com/jbgk_{code}.html"),
@@ -770,61 +481,40 @@ def _fetch_fund_info(code: str, as_of: str | None = None, *,
     except Exception:  # noqa: BLE001
         jb_text = ""
     if jb_text:
-        size, date = _parse_size_text(jb_text)
-        if size is not None:
-            rec["size"] = size
-            if date:
-                rec["date"] = date
         fees = _parse_fee_components(jb_text)
         if fees and "管理费率" in fees and "托管费率" in fees:
             rec["fee_parts"] = fees
             rec["fee"] = round(sum(fees.values()), 4)
             rec["fee_source"] = "基金概况页实际分项"
             rec["fee_complete"] = True
-    if not (rec.get("size") is not None and rec.get("fee_complete")):
+    if not rec.get("fee_complete"):
         try:
             got = fund_enrich.fetch_fund(code)
-            for k, v in got.items():
-                if v is not None and k not in rec:
-                    rec[k] = v
+            for k in fee_keys:
+                if k == "source":
+                    continue
+                if got.get(k) is not None and k not in rec:
+                    rec[k] = got[k]
         except Exception:  # noqa: BLE001
             pass
-
     sources = (
         f"https://fund.eastmoney.com/{code}.html",
         f"https://fund.eastmoney.com/f10/jbgk_{code}.html",
         f"https://fundf10.eastmoney.com/jjfl_{code}.html",
-        f"https://fundf10.eastmoney.com/gmbd_{code}.html",
     )
     for url in sources:
+        if rec.get("fee_complete"):
+            break
         try:
             text = _retry(lambda u=url: _http_text(u), attempts=2, base_delay=0.5)
         except Exception:  # noqa: BLE001
             continue
-        size, date = _parse_size_text(text)
-        if size is not None:
-            rec["size"] = size
-            if date:
-                rec["date"] = date
-            rec["source"] = "eastmoney-page"
         fees = _parse_fee_components(text)
         if fees and "管理费率" in fees and "托管费率" in fees:
             rec["fee_parts"] = fees
             rec["fee"] = round(sum(fees.values()), 4)
             rec["fee_complete"] = True
             rec["fee_source"] = "基金页面实际分项"
-        if rec.get("size") is not None and rec.get("fee_complete"):
-            break
-    q = _latest_etf_size(code)
-    if q and _asof_ok(q.get("date"), as_of):
-        rec["size"] = q["size"]
-        rec["date"] = q.get("date") or rec.get("date")
-        rec["size_source"] = "eastmoney-quote"
-    elif as_of:
-        # 实时行情不属于该 as_of（缺失/未来日期）：不采用，也不写回缓存污染实时运行。
-        rec["size"] = None
-        rec["date"] = ""
-        rec["size_source"] = "quote-unavailable"
     try:
         _is_live = not as_of or dt.date.fromisoformat(str(as_of)[:10]) >= dt.date.today()
     except ValueError:
@@ -855,15 +545,13 @@ def _call_fetch_fund_info(code: str, as_of: str,
 
 
 def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> dict[str, Any]:
-    """条件 2：返回 {status: pass/reject/size_unknown, reason, etf, etfs, note}。"""
+    """条件2：每指数只看按（官方日度份额×最新官方单位净值）估算规模最大的 ETF。"""
     r = _retry(lambda: ds.fetch_tracking_funds(info.code, area=info.area))
     if getattr(r, "degraded", False):
         return {"status": "unjudged", "reason": "tracking_degraded",
                 "etf": None, "etfs": [],
                 "note": f"跟踪基金关系来自降级缓存：{getattr(r, 'reason', '') or '数据未更新'}"}
     if not r.ok:
-        # 接口明确“暂无跟踪基金数据”是事实：该指数没有可交易 ETF，属否决；
-        # 超时/429/结构异常才是“没查成”，记未判定。
         if "暂无跟踪基金数据" in (r.reason or ""):
             return {"status": "reject", "reason": "no_etf_listed",
                     "etf": None, "etfs": [], "note": "接口明确返回空"}
@@ -879,255 +567,115 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                 "etf": None, "etfs": [], "note": "基金列表全部为场外（jj）"}
 
     out_etfs: list[dict[str, Any]] = []
-    unknown: list[dict[str, Any]] = []
-    stale: list[dict[str, Any]] = []
     as_of_str = str(_cached_end(info))
     for x in etfs:
         code = str(x.get("stockCode") or "").strip()
         rec = {"code": code,
                "name": str(x.get("shortName") or x.get("name") or ""),
                "full_name": str(x.get("name") or x.get("shortName") or ""),
-               "exchange": str(x.get("exchange") or "").lower(), "size": None, "date": None}
+               "exchange": str(x.get("exchange") or "").lower(),
+               "size": None, "size_yi": None}
         if len(code) == 6 and code.isdigit():
-            # 理杏仁基金接口：规模/管托费/成交额/净值优先。
             try:
-                m = etf_data.fetch(code, mode=os.environ.get("IIA_ETF_MODE", "postclose"),
-                                   as_of=as_of_str)
-                rec["size_yi"] = m.get("size_yi")
-                rec["size_date"] = m.get("size_date")
-                rec["trade_date"] = m.get("trade_date")
-                rec["volume"] = m.get("volume")
-                rec["amount"] = m.get("amount")
-                rec["close"] = m.get("close")
-                rec["nav"] = m.get("nav")
-                rec["nav_date"] = m.get("nav_date")
-                rec["premium_pct"] = m.get("premium_pct")
-                rec["premium_basis"] = m.get("premium_basis")
-                rec["premium_date"] = m.get("premium_date")
-                rec["premium_reason"] = m.get("premium_reason")
-                rec["manage_fee"] = m.get("manage_fee")
-                rec["custody_fee"] = m.get("custody_fee")
-                rec["sales_fee"] = m.get("sales_fee")
-                rec["fee_date"] = m.get("fee_date")
-                rec["fee_complete"] = bool(m.get("fee_complete"))
-                rec["data_fresh"] = m.get("data_fresh")
-                rec["fresh_reason"] = m.get("fresh_reason")
-                rec["expected_trade_date"] = m.get("expected_trade_date")
-                rec["tier"] = m.get("tier")
-                if rec["size_yi"] is not None:
-                    rec["size"] = rec["size_yi"]
-                    rec["date"] = rec.get("size_date") or ""
-                    rec["size_source"] = "lixinger-fund"
-            except Exception:
-                pass
+                m = etf_data.fetch(code, as_of=as_of_str)
+                for k in ("shares", "shares_date", "shares_source", "shares_raw_unit", "shares_raw_value",
+                          "trade_date", "close", "volume", "amount", "nav", "nav_date", "nav_source",
+                          "premium_pct", "premium_basis", "premium_reason", "nav_date_relation",
+                          "nav_lag_days", "nav_is_target_day", "manage_fee", "custody_fee", "sales_fee",
+                          "fee_date", "fee_complete", "size_yi", "size_source", "size_label",
+                          "data_fresh", "fresh_reason", "expected_trade_date", "tier"):
+                    if k in m:
+                        rec[k] = m[k]
+                rec["size"] = m.get("size_yi")
+            except Exception as e:  # noqa: BLE001
+                rec["note"] = f"ETF数据取数失败：{type(e).__name__}: {e}"
             try:
                 got = _retry(lambda c=code: _call_fetch_fund_info(c, as_of_str, info.area),
                              attempts=3, base_delay=0.6)
-                _got_size_date = str(got.get("date") or got.get("size_date") or "")[:10]
-                _rec_size_date = str(rec.get("size_date") or "")[:10]
-                if (got.get("size") is not None
-                        and _asof_ok(_got_size_date, as_of_str)
-                        and (not _rec_size_date or _got_size_date >= _rec_size_date)):
-                    rec["size"] = float(got["size"])
-                    rec["date"] = _got_size_date or rec.get("date")
-                    if _got_size_date:
-                        rec["size_date"] = _got_size_date
-                # M-05：按字段合并；东财不完整的结果不得把理杏仁已完整的 fee_complete 覆盖为 False。
-                _got_complete = bool(got.get("fee_complete"))
-                if _got_complete:
+                if got.get("fee_complete"):
                     rec["fee_complete"] = True
-                    # 两边都完整时，优先采用分项最全的东财 fee_parts 求和（含销售服务费/
-                    # 其他费用/税费）或完整 fee；只有分项/汇总都取不到时才回落理杏仁管托。
-                    _parts = got.get("fee_parts")
-                    _used_parts = False
-                    if isinstance(_parts, dict) and "管理费率" in _parts and "托管费率" in _parts:
+                    parts = got.get("fee_parts")
+                    used_parts = False
+                    if isinstance(parts, dict) and "管理费率" in parts and "托管费率" in parts:
                         try:
-                            _sum = sum(float(v) for v in _parts.values() if v is not None)
+                            _sum = sum(float(v) for v in parts.values() if v is not None)
                         except (TypeError, ValueError):
                             _sum = None
                         if _sum is not None:
-                            # 汇总 fee 若比已解析分项更高（页面还有未分项费用），取较高者避免低估成本。
                             try:
-                                _alt = (float(got["fee"])
-                                        if got.get("fee") is not None else None)
+                                _alt = float(got["fee"]) if got.get("fee") is not None else None
                             except (TypeError, ValueError):
                                 _alt = None
                             if _alt is not None and _alt > _sum:
                                 _sum = _alt
-                            rec["fee_parts"] = dict(_parts)
+                            rec["fee_parts"] = dict(parts)
                             rec["fee"] = round(_sum, 4)
                             rec["fee_source"] = got.get("fee_source") or "基金页面实际分项"
-                            _used_parts = True
-                    if not _used_parts and got.get("fee") is not None:
+                            used_parts = True
+                    if not used_parts and got.get("fee") is not None:
                         try:
                             rec["fee"] = round(float(got["fee"]), 4)
                             rec["fee_source"] = got.get("fee_source") or "基金接口汇总"
-                            _used_parts = True
+                            used_parts = True
                         except (TypeError, ValueError):
                             pass
-                    if _used_parts:
-                        # 保留费率来源与日期（东财页面无单独生效日时用本次 as_of 标注）。
+                    if used_parts:
                         rec["fee_date"] = got.get("fee_date") or got.get("date") or as_of_str
                         rec["fee_checked_at"] = dt.datetime.now().isoformat(timespec="seconds")
-                    elif rec.get("fee_parts") is None and isinstance(_parts, dict):
-                        rec["fee_parts"] = dict(_parts)
                 else:
                     if rec.get("fee_complete") is None:
                         rec["fee_complete"] = False
-                    # 已有完整的理杏仁管托费时，不采用“分项未解析”的汇总费率覆盖兜底路径。
                     if (rec.get("fee") is None and not rec.get("fee_complete")
                             and got.get("fee") is not None):
                         rec["fee"] = got.get("fee")
                         rec["fee_source"] = "基金接口汇总（分项未解析）"
-                    if rec.get("fee_parts") is None and got.get("fee_parts") is not None:
-                        rec["fee_parts"] = got.get("fee_parts")
-                rec["tracking_error"] = got.get("tracking_error") or rec.get("tracking_error")
+                if got.get("tracking_error"):
+                    rec["tracking_error"] = got.get("tracking_error")
+                rec.pop("note", None)
             except Exception as e:  # noqa: BLE001
-                rec["note"] = f"规模取数失败：{type(e).__name__}"
-            if not rec.get("trade_date"):
-                try:
-                    m = etf_data.fetch(code, force=True,
-                                       mode=os.environ.get("IIA_ETF_MODE", "postclose"),
-                                       as_of=as_of_str)
-                    for k in ("trade_date", "close", "volume", "amount", "nav", "nav_date",
-                              "premium_pct", "premium_basis", "premium_reason",
-                              "premium_date", "size_yi", "size_date",
-                              "data_fresh", "fresh_reason", "expected_trade_date"):
-                        if m.get(k) is not None:
-                            rec[k] = m[k]
-                    if m.get("size_yi") is not None:
-                        rec["size"] = m["size_yi"]
-                    rec["tier"] = m.get("tier") or rec.get("tier")
-                except Exception:
-                    pass
-            if rec.get("size") is not None:
-                # 东财报价规模是当前实时规模（亿元），覆盖更旧的 f_as。
-                rec["size_yi"] = float(rec["size"])
-                rec["size_source"] = rec.get("size_source") or "eastmoney-size"
-            # R1：规模日期与价格/净值/折溢价一起判新鲜度；东财新鲜规模可修复 f_as 旧规模。
-            _exp_fresh = str(rec.get("expected_trade_date") or "")
-            if _exp_fresh:
-                _fkeys = ("trade_date", "nav_date", "premium_date", "size_date")
-                _bad_f = [k for k in _fkeys
-                          if not rec.get(k) or str(rec.get(k))[:10] < _exp_fresh[:10]]
-                rec["data_fresh"] = not _bad_f
-                if _bad_f:
-                    rec["fresh_reason"] = (
-                        f"ETF行情/净值/折溢价/规模未达最近交易日 {_exp_fresh}（"
-                        + "、".join(f"{k}={rec.get(k) or '缺失'}" for k in _bad_f) + "）")
-                else:
-                    rec.pop("fresh_reason", None)
-            try:
-                rec["tier"] = etf_data.tier(rec)
-            except Exception:
-                pass
-        if rec["size"] is None:
-            d = _date(rec.get("date"))
-            if d is not None and (dt.date.today() - d).days > 365:
-                rec["_stale"] = True
-                stale.append(rec)
-            else:
-                unknown.append(rec)
+                rec["note"] = f"费率取数失败：{type(e).__name__}: {e}"
+            rec["tier"] = etf_data.tier(rec)
         out_etfs.append(rec)
-
     return _decide_etf(out_etfs)
 
 
 def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
-    """条件 2 的纯决策（不取数，便于单测）。
-
-    etfs 每项含 size（亿或 None）/ date / tier；现行口径（v365）：
-    **显式只放行 tier == "L4"**（同日官方净值折溢价、规模≥2 亿、管托费完整），
-    L4-ref/L4-proxy/L4-unverified 及未知/缺失 tier 不得落入“规模>2亿”的兜底 pass。
-    """
+    """v399：每指数只判定按官方日度份额×最新官方净值估算规模最大的那只 ETF。"""
     known = [x for x in etfs if x.get("size") is not None]
-    unknown = [x for x in etfs if x.get("size") is None and not x.get("_stale")]
     min_size = PARAMS["etf_size_min_yi"]
-
-    def _best_known():
-        return max(known, key=lambda x: x["size"]) if known else None
-
-    def _is_fresh(x):
-        # H-02：只有明确新鲜且带 size_date 的候选才能进入规模/折溢价/停牌定性。
-        # 缺失 data_fresh、fresh_reason、缺 size_date 或旧数据一律 unresolved。
-        return (not x.get("_stale")
-                and x.get("data_fresh") is True
-                and not str(x.get("fresh_reason") or "").strip()
-                and bool(str(x.get("size_date") or "").strip()))
-
-    # R-04/H-03：显式白名单 + 新鲜度；仅新鲜 L4 且规模 >2 亿可放行。
-    l4 = [x for x in known
-          if _is_fresh(x) and x.get("tier") == "L4"
-          and float(x["size"]) > min_size]
-    if l4:
-        best = max(l4, key=lambda x: x["size"])
-        return {"status": "pass", "reason": "", "etf": best, "etfs": etfs,
-                "note": "同日折溢价合格、规模≥2亿、管托费完整（L4）"}
-    # M-01：逐只候选分类。只有“确定失败”的候选才能进入否决；
-    # 只要还有可能达标的未完成候选（非 L4/规模未知/新鲜度不足），必须 unjudged。
-    unresolved: list[dict[str, Any]] = []
-    definite: list[tuple[str, dict[str, Any]]] = []
-    for x in etfs:
-        if x.get("_stale"):
-            continue
-        if not _is_fresh(x):
-            unresolved.append(x)
-            continue
-        tier = x.get("tier")
-        if x.get("size") is None:
-            unresolved.append(x)
-            continue
-        sz = float(x["size"])
-        if sz <= min_size:
-            definite.append(("size_below_2yi", x))
-            continue
-        if tier == "L2":
-            definite.append(("etf_premium_over_5", x))
-        elif tier == "L3":
-            definite.append(("size_below_2yi", x))
-        elif tier == "L1":
-            definite.append(("etf_not_tradable", x))
-        elif tier == "L4":
-            # 理论上上面已放行；保留为未判定兜底，绝不按规模兜底 pass。
-            unresolved.append(x)
-        else:
-            unresolved.append(x)
-    if unresolved:
-        known_unres = [x for x in unresolved if x.get("size") is not None]
-        cand_pool = known_unres or unresolved
-        best = max(cand_pool, key=lambda x: (x.get("size") is not None,
-                                             x.get("size") or 0,
-                                             str(x.get("code") or "")))
-        if all(not _is_fresh(x) for x in unresolved):
-            return {"status": "unjudged", "reason": "etf_price_stale",
-                    "etf": best, "etfs": etfs,
-                    "note": best.get("fresh_reason")
-                    or "ETF行情/净值/折溢价未达最近交易日"}
-        if not known_unres:
-            return {"status": "unjudged", "reason": "size_fetch_failed",
-                    "etf": best, "etfs": etfs,
-                    "note": f"有 ETF 但 {len(unresolved)} 只规模多源重试仍取不到"}
-        tiers = sorted({str(x.get("tier") or "缺失") for x in unresolved})
-        return {"status": "unjudged", "reason": "etf_data_incomplete",
+    if not known:
+        return {"status": "unjudged", "reason": "size_fetch_failed",
+                "etf": (etfs[0] if etfs else None), "etfs": etfs,
+                "note": "候选 ETF 均未取得可核实的官方份额×最新官方净值规模"}
+    best = sorted(known, key=lambda x: (-float(x.get("size") or 0.0),
+                                        str(x.get("code") or "")))[0]
+    if (best.get("data_fresh") is not True
+            or str(best.get("fresh_reason") or "").strip()
+            or not str(best.get("trade_date") or "").strip()
+            or not str(best.get("nav_date") or "").strip()
+            or not str(best.get("shares_date") or "").strip()):
+        return {"status": "unjudged", "reason": "etf_price_stale",
                 "etf": best, "etfs": etfs,
-                "note": ("仅 L4 可放行；仍有候选未完成核验（tier="
-                         + "、".join(tiers or ["缺失"]) + "），不能整组否决")}
-    if definite:
-        reason, best = sorted(
-            definite, key=lambda it: (-float(it[1].get("size") or 0),
-                                      str(it[1].get("code") or "")))[0]
-        notes = {"etf_premium_over_5": "折溢价绝对值超过 5%",
-                 "size_below_2yi": "规模不足 2 亿元",
-                 "etf_not_tradable": "停牌/无成交"}
-        return {"status": "reject", "reason": reason, "etf": best,
-                "etfs": etfs, "note": notes.get(reason, reason)}
-    if etfs and all(x.get("_stale") for x in etfs):
-        return {"status": "reject", "reason": "etf_delisted", "etf": None,
-                "etfs": etfs, "note": "全部 ETF 规模/净值超过 1 年未更新"}
-    # 无任何可放行/可失败候选（防御性）：按数据不完整未判定，不使用规模兜底 pass。
-    return {"status": "unjudged", "reason": "etf_data_incomplete",
-            "etf": _best_known(), "etfs": etfs,
-            "note": "仅 L4 可放行；当前 ETF 数据不完整待补齐"}
+                "note": best.get("fresh_reason") or "最大规模ETF的日期未核实；不得用旧价格按规模否决"}
+    sz = float(best["size"])
+    if sz <= min_size:
+        return {"status": "reject", "reason": "size_below_2yi", "etf": best, "etfs": etfs,
+                "note": "规模最大ETF的基金净资产规模（估算）≤2亿元"}
+    tier = best.get("tier")
+    if tier == "L2":
+        return {"status": "reject", "reason": "etf_premium_over_5", "etf": best, "etfs": etfs,
+                "note": "规模最大ETF的官方净值折溢价绝对值超过 5%"}
+    if tier == "L1":
+        return {"status": "reject", "reason": "etf_not_tradable", "etf": best, "etfs": etfs,
+                "note": "规模最大ETF停牌/无成交"}
+    if tier == "L3":
+        return {"status": "reject", "reason": "size_below_2yi", "etf": best, "etfs": etfs,
+                "note": "规模最大ETF的基金净资产规模（估算）不足 2 亿元"}
+    if tier == "L4":
+        return {"status": "pass", "reason": "", "etf": best, "etfs": etfs,
+                "note": "规模最大ETF：基金净资产规模（估算）>2亿、管托费完整、官方净值折溢价合格"}
+    return {"status": "unjudged", "reason": "etf_data_incomplete", "etf": best, "etfs": etfs,
+            "note": f"规模最大ETF仍有未完成核验项（tier={tier or '缺失'}），不得改用较小候选"}
 
 
 def _date(s: Any) -> dt.date | None:
@@ -1669,7 +1217,7 @@ def _cache_dependency_sig(info: index_universe.IndexInfo, row: dict[str, Any]) -
 
 def _row_cache_fresh(info: index_universe.IndexInfo, row: dict[str, Any],
                      target: dt.date) -> bool:
-    """R4：缓存行必须仍达到当前目标日，selected 行还需 ETF 四类日期全部新鲜。"""
+    """R4：缓存行须达到目标日；selected 行的价格/正式份额/最新官方净值必须仍有效。"""
     if not isinstance(row, dict):
         return False
     status = row.get("status")
@@ -1683,7 +1231,7 @@ def _row_cache_fresh(info: index_universe.IndexInfo, row: dict[str, Any],
         etf = row.get("etf")
         if not isinstance(etf, dict):
             return False
-        if etf.get("data_fresh") is False or str(etf.get("fresh_reason") or "").strip():
+        if etf.get("data_fresh") is not True or str(etf.get("fresh_reason") or "").strip():
             return False
         exp = str(etf.get("expected_trade_date") or "")
         if not exp:
@@ -1691,10 +1239,14 @@ def _row_cache_fresh(info: index_universe.IndexInfo, row: dict[str, Any],
                 exp = etf_data.expected_trade_date(info.area, target).isoformat()
             except Exception:  # noqa: BLE001
                 return False
-        for k in ("trade_date", "nav_date", "premium_date", "size_date"):
-            v = str(etf.get(k) or "")[:10]
-            if not v or v < exp:
-                return False
+        if str(etf.get("trade_date") or "")[:10] != exp:
+            return False
+        shares_date = str(etf.get("shares_date") or "")[:10]
+        if not shares_date or shares_date > exp:
+            return False
+        nav_date = str(etf.get("nav_date") or "")[:10]
+        if not nav_date or nav_date > exp:
+            return False
     return True
 
 
@@ -1733,25 +1285,6 @@ def _write_cache(info: index_universe.IndexInfo, row: Row) -> None:
                               "row": rd},
                               ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(p)
-
-
-def _persist_refreshed_rows(rows: list[Row]) -> None:
-    """M-04：收尾实时规模/新鲜度刷新后的 Row 同步回已有 resume 缓存。
-
-    只覆盖本次实际存在行缓存文件的标的（不凭空为直接单测新建缓存）；
-    `_write_cache` 会重算 cache_sig，下一轮 --resume 读到 rejected/unjudged
-    或更新后规模，不会复活刷新前的 selected。
-    """
-    for r in rows:
-        try:
-            if not getattr(r, "code", ""):
-                continue
-            info = index_universe.IndexInfo(area=r.area, code=r.code, name=r.name)
-            if not _cache_path(info).is_file():
-                continue
-            _write_cache(info, r)
-        except Exception:  # noqa: BLE001
-            continue
 
 
 # ---------------------------------------------------------------- 输出
@@ -2004,6 +1537,9 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
             "区域": r.area,
             "指数/ETF/规模": (f"{r.name} {r.code}\n{etf_code} {etf_name}\n"
                               f"{_fmt_size(etf.get('size'))}"),
+            "最新正式份额日期": str(etf.get("shares_date") or ""),
+            "最新官方净值日期": str(etf.get("nav_date") or ""),
+            "最新收盘价日期": str(etf.get("trade_date") or ""),
             "持有": (holdings.get(r.code, {}) or {}).get("etf", "已持有") if r.code in holdings else "",
             "A 综合/季": _pct2(r.a_speed or _a_speed(r)),
             "当下估值/分位": _valuation_text(r),
@@ -2113,7 +1649,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
         tmp.replace(out_dir / name)
 
     _csv("selected.csv", _selected_rows(selected),
-         ["区域", "指数/ETF/规模", "持有", "A 综合/季", "当下估值/分位",
+         ["区域", "指数/ETF/规模", "最新正式份额日期", "最新官方净值日期", "最新收盘价日期",
+          "持有", "A 综合/季", "当下估值/分位",
           "历史当下估值买入统计", "历史低估区买入统计", "业绩增长"])
     _csv("rejected.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
                            "否决原因": r.fail_reason, "说明": r.note} for r in rejected],
@@ -2158,15 +1695,15 @@ def _write_md(out_dir, rows, counts):
         lines += ["**数据截止落后/不一致行（不计入已判定）**：" + "、".join(
             f"{x.get('area')}:{x.get('code')}（{x.get('data_end') or '缺失'} vs 目标 {x.get('target')}）"
             for x in _lag[:50]) + "。", ""]
-    lines += ["第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。ETF规模=份额×收盘价。PC估值排序：非负值在前、负值在后，负值按更高估值处理。", ""]
+    lines += ["第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。基金净资产规模（估算）=最新正式披露总份额×最新已公布官方单位净值，并标注最新正式份额日期与最新官方净值日期；最新官方净值可早于目标日，但按实际日期展示。每个指数只判定规模最大的ETF。PC估值排序：非负值在前、负值在后，负值按更高估值处理。", ""]
     lines += [f"- 本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、"
               f"未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。",
               f"- 参数：{json.dumps(PARAMS, ensure_ascii=False)}", ""]
     sel = _selected_rows([r for r in rows if r.status == "selected"])
     lines += ["## 入选清单", ""]
     if sel:
-        lines.append("| 指数/ETF/规模 | A 综合/季 | 当下估值/分位 | 历史当下估值买入统计 | 历史低估区买入统计 | 业绩增长 |")
-        lines.append("|---|---:|---|---|---|---|")
+        lines.append("| 指数/ETF/规模 | 最新正式份额日期 | 最新官方净值日期 | 最新收盘价日期 | A 综合/季 | 当下估值/分位 | 历史当下估值买入统计 | 历史低估区买入统计 | 业绩增长 |")
+        lines.append("|---|---|---|---|---:|---|---|---|---|")
         for x in sel:
             first = str(x["指数/ETF/规模"]).replace("\n", "<br>")
             a = str(x.get("A 综合/季", "")).replace("\n", "<br>")
@@ -2174,7 +1711,7 @@ def _write_md(out_dir, rows, counts):
             c4 = str(x["历史当下估值买入统计"]).replace("\n", "<br>")
             c5 = str(x["历史低估区买入统计"]).replace("\n", "<br>")
             c6 = str(x.get("业绩增长", "")).replace("\n", "<br>")
-            lines.append(f"| {first} | {a} | {val} | {c4} | {c5} | {c6} |")
+            lines.append(f"| {first} | {x.get('最新正式份额日期', '')} | {x.get('最新官方净值日期', '')} | {x.get('最新收盘价日期', '')} | {a} | {val} | {c4} | {c5} | {c6} |")
     else:
         lines.append("（本次无入选）")
     for title, st in (("否决清单", "rejected"), ("未判定清单", "unjudged")):
@@ -2507,6 +2044,10 @@ def _write_html(out_dir, rows, counts):
             f"<div class='idx-etfcode'>{esc(ecode)}</div>"
             f"<div class='idx-etfname'>{esc(ename)}</div>"
             f"<div class='idx-size'>{esc(size_txt)}</div>"
+            f"<div style='font-size:10px;color:#4c5d51;margin-top:3px;line-height:1.4'>"
+            f"最新正式份额日期：{esc(str(x.get('最新正式份额日期') or '—'))}<br>"
+            f"最新官方净值日期：{esc(str(x.get('最新官方净值日期') or '—'))}<br>"
+            f"最新收盘价日期：{esc(str(x.get('最新收盘价日期') or '—'))}</div>"
             f"</td>"
         )
         c6parts = (r.c6 or {}).get("parts", {})
@@ -3117,7 +2658,7 @@ def _write_html(out_dir, rows, counts):
         "</div>"
         + hold_strip
         + f"<div class='section'><h2><button type='button' class='list-toggle' onclick='toggleRank(this)'>入选清单 <span class='count'>{counts['selected']}</span></button></h2>"
-        "<p class='sub'>第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。ETF规模=份额×收盘价。</p>"
+        "<p class='sub'>第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。基金净资产规模（估算）=最新正式披露总份额×最新已公布官方单位净值，并标注最新正式份额日期与最新官方净值日期；最新官方净值可早于目标日，但按实际日期展示。每个指数只判定规模最大的ETF。</p>"
         + rank_panel
         + _sel_tools()
         + "<div class='table-wrap'><table class='selected'><thead>"
@@ -3171,7 +2712,10 @@ def _write_html(out_dir, rows, counts):
             "selected": [
                 {"name": r.name, "code": r.code, "area": r.area,
                  "current_pcts": r.current_pcts, "current_values": r.current_values,
-                 "etf": (r.etf or {}).get("code"), "etf_size": (r.etf or {}).get("size")}
+                 "etf": (r.etf or {}).get("code"), "etf_size": (r.etf or {}).get("size"),
+                 "shares_date": (r.etf or {}).get("shares_date"),
+                 "nav_date": (r.etf or {}).get("nav_date"),
+                 "trade_date": (r.etf or {}).get("trade_date")}
                 for r in sorted(rows, key=lambda x: (x.name or x.code))
                 if r.status == "selected"],
         }, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
@@ -3341,7 +2885,6 @@ def main(argv: list[str] | None = None) -> int:
             r.status = "unjudged"
             r.fail_reason = "reason_missing"
             r.note = "否决理由缺失，不能作为否决"
-    _refresh_etf_sizes([r for r in rows if r.status == "selected"])
     counts = write_outputs(rows, out_dir)
     print(f"\n完成：{counts['total']} 只，判定 {counts['judged']}，未判定 {counts['unjudged']}，"
           f"规模未核实 {counts['size_unknown']}；用时 {time.time() - t0:.0f}s")

@@ -1378,11 +1378,12 @@ def test_screen_condition3_requires_two_low_metrics():
 
 
 def test_screen_decides_etf_without_network():
-    """条件 2：只有显式 L4 通过；非 L4 大规模不得走规模兜底。"""
+    """条件 2（v399）：只判定规模最大的候选；非 L4 大规模不得走规模兜底。"""
     import screen
 
-    # H-02 新契约：候选必须有明确 data_fresh=True + size_date 才能做规模/折溢价定性。
-    fresh = {"data_fresh": True, "size_date": "2026-12-15"}
+    # 新契约：候选必须有明确 data_fresh=True 且 trade/shares/nav 日期齐全才做定性。
+    fresh = {"data_fresh": True, "trade_date": "2026-12-16",
+             "shares_date": "2026-12-16", "nav_date": "2026-12-16"}
     pass_case = [{"code": "1", "size": 2.16, "tier": "L4", **fresh},
                  {"code": "2", "size": 1.18, "tier": "L4", **fresh}]
     r = screen._decide_etf(pass_case)
@@ -1391,13 +1392,14 @@ def test_screen_decides_etf_without_network():
     # R-04：没有 tier / 非 L4 的一律不得按“规模>2亿”兜底 pass。
     legacy = [{"code": "1", "size": 2.16}, {"code": "2", "size": 1.18}]
     assert screen._decide_etf(legacy)["status"] == "unjudged"
+    assert screen._decide_etf(legacy)["reason"] == "etf_price_stale"
     non_l4 = [{"code": "1", "size": 10.0, "tier": "L4-unverified", **fresh}]
     assert screen._decide_etf(non_l4)["status"] == "unjudged"
     assert screen._decide_etf(non_l4)["reason"] == "etf_data_incomplete"
 
     unknown = [{"code": "1", "size": 2.16, "tier": "L4", **fresh},
                {"code": "2", "size": None}]
-    # 已知已经 >2 亿，仍可通过（未知不会推翻已知规模）
+    # 最大已知候选新鲜 L4 且 >2 亿即可通过；较小的未知候选不参与判定。
     assert screen._decide_etf(unknown)["status"] == "pass"
 
     only_unknown = [{"code": "1", "size": None, **fresh}]
@@ -1408,8 +1410,13 @@ def test_screen_decides_etf_without_network():
     assert screen._decide_etf(small)["status"] == "reject"
     assert screen._decide_etf(small)["reason"] == "size_below_2yi"
 
-    stale = [{"code": "1", "size": None, "_stale": True}]
-    assert screen._decide_etf(stale)["reason"] == "etf_delisted"
+    # 最大候选价格旧 → unjudged（绝不按规模否决），即使它规模很小/自称 L4。
+    stale = [{"code": "1", "size": 1.5, "tier": "L4",
+              **{**fresh, "data_fresh": False, "trade_date": "2026-12-10"}}]
+    assert screen._decide_etf(stale)["status"] == "unjudged"
+    assert screen._decide_etf(stale)["reason"] == "etf_price_stale"
+    no_size = [{"code": "1", "size": None, "_stale": True}]
+    assert screen._decide_etf(no_size)["reason"] == "size_fetch_failed"
 
 
 def test_screen_fast_pct_matches_feature_one():
@@ -1470,7 +1477,13 @@ def test_screen_trigger_parser_and_outputs(monkeypatch):
                    c5={"PB": {"best_pair": [4, 5], "clips": 45, "years": 7, "flags": [],
                               "quarters": [{"quarter": 4, "n": 784, "win_rate": 0.810, "plr": 3.16, "loss_n": 100},
                                            {"quarter": 5, "n": 735, "win_rate": 0.852, "plr": 2.60, "loss_n": 90}]}},
-                   etf={"code": "159025", "name": "家电ETF", "size": 2.16, "date": "2026-09-07"}),
+                   etf={"code": "159025", "name": "家电ETF", "size": 2.16, "size_yi": 2.16,
+                        "shares": 1.2e8, "shares_date": "2026-12-15",
+                        "nav_date": "2026-12-15", "trade_date": "2026-12-16",
+                        "expected_trade_date": "2026-12-16", "data_fresh": True,
+                        "tier": "L4", "fee_complete": True,
+                        "premium_basis": "official_nav_lagged",
+                        "premium_reason": "official_nav"}),
         screen.Row(area="cn", code="000300", name="沪深300", status="rejected",
                    fail_reason="c3_not_low", note="三指标均不在低区"),
         screen.Row(area="cn", code="000001", name="上证指数", status="unjudged",
@@ -1479,9 +1492,17 @@ def test_screen_trigger_parser_and_outputs(monkeypatch):
                    fail_reason="size_unknown", note="规模未取到"),
     ]
     d = BASE / ".test_screen_out"
+
     def _no_network(code):
         raise AssertionError(f"报告渲染不得联网: {code}")
-    monkeypatch.setattr(screen, "_latest_etf_size", _no_network)
+
+    # v399：报告渲染只读冻结结果；旧实时规模函数已删除，fetch/_post 也不得被调用。
+    assert not hasattr(screen, "_latest_etf_size")
+    assert not hasattr(screen, "_latest_etf_sizes")
+    assert not hasattr(screen, "_refresh_etf_sizes")
+    monkeypatch.setattr(screen.etf_data, "fetch", _no_network)
+    monkeypatch.setattr(screen.etf_data, "_post",
+                        lambda path, payload: _no_network(path))
     counts = screen.write_outputs(rows, d)
     assert {k: v for k, v in counts.items()
             if k not in ("data_cutoff", "data_end_by_area", "counts_by_area",
@@ -1494,7 +1515,10 @@ def test_screen_trigger_parser_and_outputs(monkeypatch):
     data = json.loads((d / "results.json").read_text(encoding="utf-8"))
     selected = [r for r in data["rows"] if r["status"] == "selected"]
     assert selected and "a_speed" in selected[0]
-    assert "A 综合/季" in (d / "selected.csv").read_text(encoding="utf-8-sig").splitlines()[0]
+    csv_header = (d / "selected.csv").read_text(encoding="utf-8-sig").splitlines()[0]
+    assert "A 综合/季" in csv_header
+    for label in ("最新正式份额日期", "最新官方净值日期", "最新收盘价日期"):
+        assert label in csv_header
     assert "A 综合/季" in (d / "report.md").read_text(encoding="utf-8")
     for name in ("report.md", "selected.csv", "rejected.csv",
                  "unjudged.csv", "size_unknown.csv", "results.json"):

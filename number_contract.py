@@ -88,8 +88,9 @@ SPECS: tuple[NumberSpec, ...] = (
                "mean(win)/|mean(loss)|", "screen/criteria", 0, None, "{value:.2f}"),
     NumberSpec("f2.cond.plr_median", "功能二", "盈亏比（中位）", "倍", "盈利中位/|亏损中位|", "持有 N 季",
                "median(win)/|median(loss)|", "screen/criteria", 0, None, "{value:.2f}"),
-    NumberSpec("f2.etf.size", "功能二", "ETF规模", "亿元", "最新交易日总市值（份额×收盘价）", "最新交易日",
-               "shares*close/1e8", "Tencent quote", 0, None, "{value:.2f} 亿"),
+    NumberSpec("f2.etf.size", "功能二", "基金净资产规模（估算）", "亿元",
+               "最新正式披露总份额×最新官方单位净值（估算；份额日期与净值日期分别标注）", "最新正式份额日/最新官方净值日",
+               "shares*nav/1e8", "沪深交易所日度总份额、官方单位净值", 0, None, "{value:.2f} 亿"),
     # ---- 功能三
     NumberSpec("f3.zone.share", "功能三", "五分区占比", "%", "全市场等权指数占比", "当日",
                "count(zone)/count(all)", "distribution", 0, 100, "{value:.2f}%"),
