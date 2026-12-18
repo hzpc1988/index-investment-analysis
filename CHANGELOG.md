@@ -1,3 +1,48 @@
+## v410 · 2026-12-18
+
+workbuddy_gate.py根CLI入口补config.ensure_utf8_stdio，满足所有根入口UTF-8 stdio硬检查；总开关测试保持通过。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `install.py`
+- `manifest.json`
+- `stats/test_platform.py`
+- `stats/test_workbuddy_gate.py`
+- `version_lock.json`
+- `workbuddy_gate.py`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v409 · 2026-12-18
+
+WorkBuddy固定总开关workbuddy_gate.py：按序执行remote_sync更新→install→release_verify→可选token_restore→preflight（0全绿/2仅提示通过）→可选--hk探测；任何失败立即停止返回非零并输出原始错误；WORKBUDDY.md及安装薄SKILL改为每次必须运行总开关且返回0才继续；新增回归测试覆盖顺序、preflight提示、失败即停、token/hk顺序。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `install.py`
+- `manifest.json`
+- `stats/test_platform.py`
+- `stats/test_workbuddy_gate.py`
+- `version_lock.json`
+- `workbuddy_gate.py`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v408 · 2026-12-18
 
 WorkBuddy执行契约自适应：docs_current从VERSION/triggers.py/现行入口生成统一路由与开工/汇报说明（触发词统一atlas、单指数analyze、安全更新、校验、功能三未触发N/A）；install.py薄SKILL改为指向仓库最新WORKBUDDY.md/SKILL.md并覆盖两类路由、去旧凭据/输出/单指数旧文案；新增生成文档与注册技能回归测试并纳入CI。

@@ -614,7 +614,7 @@ def test_workbuddy_contract_is_generated_from_single_sources_and_has_unified_rou
     t = (BASE / "WORKBUDDY.md").read_text(encoding="utf-8")
     assert f"版本：**v{docs_current._version()}**" in t
     for kw in ("python analyze.py <原词>", "python atlas.py <原词>",
-               "remote_sync.py pull", "release_verify.py", "preflight.py",
+               "python workbuddy_gate.py", "--token-file", "返回0才可继续",
                "token_probe.py --area hk", "功能三未触发"):
         assert kw in t, f"WORKBUDDY.md 缺少 {kw}"
     for old in ("screen.py --screen-only", "distribution.py --distribution-only"):
@@ -633,7 +633,7 @@ def test_install_registered_thin_skill_covers_both_routes_and_points_to_current_
     ver = (BASE / "VERSION").read_text(encoding="utf-8").strip()
     assert f"version: {ver}" in body
     for kw in ("python atlas.py", "python analyze.py", "WORKBUDDY.md",
-               "release_verify.py", "preflight.py", "token_probe.py --area hk",
+               "workbuddy_gate.py", "--token-file", "只有返回0才能继续",
                "不要单独调用 screen.py", "不要反问"):
         assert kw in body, f"注册副本缺少 {kw}"
     assert "功能一 → python distribution.py" not in body
