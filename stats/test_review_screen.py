@@ -121,6 +121,12 @@ def test_v399_decide_only_max_size_candidate_determines():
                  fresh_reason="旧价格", trade_date="2026-12-10"),
     ])
     assert big_pass["status"] == "pass" and big_pass["etf"]["code"] == "510300"
+    # 任一候选规模未知：无法证明它是较小候选，不能拿已知较小者替代最大 ETF。
+    unknown = screen._decide_etf([
+        _etf_dec(code="510300", size=10.0, tier="L4"),
+        {"code": "999999", "size": None, "tier": "L0"}])
+    assert unknown["status"] == "unjudged" and unknown["reason"] == "size_fetch_failed"
+    assert unknown["etf"]["code"] == "999999"
     # 最大者 L3（规模足够但被归 L3）→ 按最大者否决，不得改选较小 L4。
     big_l3 = screen._decide_etf([
         _etf_dec(code="510300", size=10.0, tier="L3"),
@@ -3642,3 +3648,18 @@ def test_r1_atlas_does_not_reuse_old_reports_when_target_unconfirmed(monkeypatch
     assert dist_bi["target_unconfirmed"] == ["cn"] and dist_bi["target_confirmed"] is False
     combined = next(out.glob("估值分布与选指报告_*.html")).read_text(encoding="utf-8")
     assert "目标日未确认最新" in combined
+
+
+def test_v411_c_gap_known_decline_has_priority_over_field_missing():
+    import screen
+    def pt(p, vis, v):
+        return SimpleNamespace(period=p, visible_from=vis, np_ttm=v, equity=None, revenue_ttm=None)
+    gap = {"2026-03-31": {"state": "C"}}
+    down = [pt(dt.date(2025, 12, 31), dt.date(2026, 4, 25), 100.0),
+            pt(dt.date(2026, 6, 30), dt.date(2026, 8, 25), 80.0)]
+    got = screen.c5_financial_growth(down, ["PE"], as_of=dt.date(2026, 12, 17), gap_results=gap)
+    assert got["status"] == "rejected" and got["reason"] == "c5_financial_decline"
+    up = [pt(dt.date(2025, 12, 31), dt.date(2026, 4, 25), 100.0),
+          pt(dt.date(2026, 6, 30), dt.date(2026, 8, 25), 120.0)]
+    got2 = screen.c5_financial_growth(up, ["PE"], as_of=dt.date(2026, 12, 17), gap_results=gap)
+    assert got2["status"] == "unjudged" and "字段缺失" in got2["reason"]

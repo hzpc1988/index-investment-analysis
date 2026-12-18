@@ -16,6 +16,7 @@ def test_gate_runs_full_sequence_and_accepts_preflight_warning():
         "update", "install", "release_verify", "preflight"]
     assert [c[0] for c in calls] == [
         "remote_sync.py", "install.py", "release_verify.py", "preflight.py"]
+    assert calls[1] == ["install.py", "--register-only"]
 
 
 def test_gate_stops_immediately_on_failure_and_returns_nonzero_state():
@@ -46,3 +47,17 @@ def test_gate_hk_failure_stops_after_gate_passes():
     res = G.run_gate(hk=True, runner=runner, quiet=True)
     assert res["ok"] is False
     assert calls[-1] == "token_probe.py"
+
+
+def test_gate_json_mode_preserves_failure_diagnostics_and_warnings():
+    def fail(args):
+        return 1, "raw-out", "raw-err"
+    res = G.run_gate(runner=fail, quiet=True)
+    assert res["ok"] is False
+    assert res["steps"][0]["stdout"] == "raw-out"
+    assert res["steps"][0]["stderr"] == "raw-err"
+    def warn(args):
+        return (2, "only-warning", "") if args[0] == "preflight.py" else (0, "", "")
+    res2 = G.run_gate(runner=warn, quiet=True)
+    assert res2["ok"] is True
+    assert "only-warning" in res2["steps"][-1]["warnings"]

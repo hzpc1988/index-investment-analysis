@@ -35,7 +35,7 @@ def build_steps(*, skip_update=False, skip_install=False,
         steps.append({"name": "update", "args": ["remote_sync.py", "pull", "--ref", "main"],
                       "allowed": (0,)})
     if not skip_install:
-        steps.append({"name": "install", "args": ["install.py"], "allowed": (0,)})
+        steps.append({"name": "install", "args": ["install.py", "--register-only"], "allowed": (0,)})
     if not skip_release_verify:
         steps.append({"name": "release_verify", "args": ["release_verify.py"], "allowed": (0,)})
     if token_file:
@@ -56,6 +56,8 @@ def run_gate(*, skip_update=False, skip_install=False, skip_release_verify=False
              runner=None, quiet: bool = False) -> dict:
     """顺序执行门禁；返回 {"ok": bool, "steps": [...]}。绝不继续执行失败步骤后的项目。"""
     runner = runner or _default_runner
+    if token_file:
+        token_file = str(pathlib.Path(token_file).expanduser().resolve())
     steps = build_steps(skip_update=skip_update, skip_install=skip_install,
                         skip_release_verify=skip_release_verify,
                         skip_preflight=skip_preflight, token_file=token_file, hk=hk)
@@ -70,10 +72,20 @@ def run_gate(*, skip_update=False, skip_install=False, skip_release_verify=False
                "ok": passed}
         records.append(rec)
         if passed:
-            if not quiet:
+            if rc != 0:
+                rec["warnings"] = (out[-4000:] + "\n" + err[-4000:]).strip()
+                if not quiet:
+                    print(f"⚠ {step['name']} (rc={rc}，仅提示可继续)", flush=True)
+                    if out.strip():
+                        print(out.rstrip(), flush=True)
+                    if err.strip():
+                        print(err.rstrip(), file=sys.stderr, flush=True)
+            elif not quiet:
                 print(f"✓ {step['name']} (rc={rc})", flush=True)
         else:
             ok = False
+            rec["stdout"] = out[-4000:]
+            rec["stderr"] = err[-4000:]
             if not quiet:
                 print(f"✗ {step['name']} 失败 (rc={rc}，允许 {step['allowed']})；已停止", flush=True)
                 if out.strip():
@@ -101,8 +113,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--skip-release-verify", action="store_true", help="仅维护/测试使用")
     ap.add_argument("--skip-preflight", action="store_true", help="仅维护/测试使用")
     args = ap.parse_args(argv)
-    if args.token_file and not pathlib.Path(args.token_file).is_file():
-        print(f"✗ token 文件不存在：{args.token_file}（不得输出其内容）", file=sys.stderr)
+    token_path = str(pathlib.Path(args.token_file).expanduser().resolve()) if args.token_file else ""
+    if token_path and not pathlib.Path(token_path).is_file():
+        print(f"✗ token 文件不存在：{token_path}（不得输出其内容）", file=sys.stderr)
         return 1
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -111,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     result = run_gate(skip_update=args.skip_update, skip_install=args.skip_install,
                       skip_release_verify=args.skip_release_verify,
                       skip_preflight=args.skip_preflight,
-                      token_file=args.token_file or None, hk=args.hk,
+                      token_file=token_path or None, hk=args.hk,
                       quiet=args.json)
     if args.json:
         print(json.dumps(result, ensure_ascii=False))

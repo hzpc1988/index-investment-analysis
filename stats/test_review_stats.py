@@ -1319,6 +1319,26 @@ def test_v403_unverified_missing_quarter_report_qoq_is_na_not_marked():
     assert F.summarize(q2)[1].latest_qoq_marker == ""
 
 
+def test_v411_anomaly_periods_excluded_from_values_and_percentiles():
+    from contracts import FinPoint
+    pts = [
+        FinPoint(period=dt.date(2025, 12, 31), visible_from=dt.date(2026, 4, 25),
+                 np_ttm=100.0, equity=100.0, revenue_ttm=100.0),
+        FinPoint(period=dt.date(2026, 3, 31), visible_from=dt.date(2026, 4, 30),
+                 np_ttm=20.0, equity=20.0, revenue_ttm=20.0),
+        FinPoint(period=dt.date(2026, 6, 30), visible_from=dt.date(2026, 8, 25),
+                 np_ttm=30.0, equity=30.0, revenue_ttm=30.0),
+    ]
+    q = F.build(pts, anomaly_periods={dt.date(2026, 3, 31), dt.date(2026, 6, 30)})
+    flagged = [p for p in q if p.period >= dt.date(2026, 3, 31) and not p.placeholder]
+    assert flagged and all(all(v is None for v in p.values.values()) for p in flagged)
+    assert all(p.qoq_status == "data_quality_anomaly" for p in flagged)
+    assert F.pct_distribution(q, "np_ttm")["n"] == 0
+    s = next(x for x in F.summarize(q) if x.field == "np_ttm")
+    assert s.latest == 100.0 and s.last_period == dt.date(2025, 12, 31)
+    assert "数据异常待核" in s.note and "实际最新报告期 2026-06-30" in s.note
+
+
 if __name__ == "__main__":
     p, f = run_all()
     sys.exit(0 if not f else 1)

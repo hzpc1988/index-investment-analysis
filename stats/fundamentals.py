@@ -145,6 +145,11 @@ def quarterly_series(records: Sequence[FinPoint], *,
     verified_missing = set(verified_missing or ())
     gap_results = gap_results or {}
     anomaly_periods = set(anomaly_periods or ())
+    # G 类异常值不得继续驱动最新值、分位分布/暖机：整期数值退出统计，保留日期作审计。
+    for qp in out:
+        if not qp.placeholder and qp.period in anomaly_periods:
+            for fld, _ in FIN_FIELDS:
+                qp.values[fld] = None
     previous_actual = None
     for cur in out:
         if cur.placeholder:
@@ -335,6 +340,10 @@ def summarize(points: Sequence[QuarterPoint]) -> list[FinSummary]:
             s.note = (f"该字段全程无有效观测（可能超出接口可回溯范围），"
                       f"不足 {WARMUP_QUARTERS + 1} 季暖机门槛，"
                       f"**无法给出最新财务分位**（§3.8）——不得用短样本硬算")
+            anom = [p for p in pts if not p.placeholder and p.qoq_status == "data_quality_anomaly"]
+            if anom:
+                s.note += (f"；实际最新报告期 {max(p.period for p in anom)} 数据异常待核/口径断点，"
+                           "异常期数值已退出统计")
             out.append(s)
             continue
         vals = [pts[k] for k in valid_idx]
@@ -412,6 +421,11 @@ def summarize(points: Sequence[QuarterPoint]) -> list[FinSummary]:
         elif s.latest_qoq_status == "record_field_missing":
             s.note = ((s.note + "；") if s.note else "") + (
                 "理杏仁有记录但所需财务字段缺失/不可用（非未披露），不计算跨期")
+        anom = [p for p in pts if not p.placeholder and p.qoq_status == "data_quality_anomaly"]
+        if anom:
+            s.note = ((s.note + "；") if s.note else "") + (
+                f"实际最新报告期 {max(p.period for p in anom)} 数据异常待核/口径断点；"
+                f"异常期数值已退出统计，本摘要仅截至最后有效报告期 {s.last_period}")
         out.append(s)
     return out
 

@@ -241,6 +241,7 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
     base_out = {"metrics": list(low_metrics), "periods": periods,
                 "interval_quarters": gap, "missing_quarters": missing, "marker": ""}
     verification = None
+    gap_c = False
     if missing:
         if gap > 4:
             return {"passed": False, "status": "unjudged", "reason": "跨报告期超过12个月",
@@ -253,17 +254,19 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
                 return {"passed": False, "status": "unjudged", "reason": "核心定期报告期不可得",
                         "detail": "半年报/年报等核心报告期缺失（理杏仁数据源层），不得跨期替代：" + ",".join(missing),
                         "gap_states": states, **base_out}
-            if any(s == "C" for s in states):
-                return {"passed": False, "status": "unjudged", "reason": "理杏仁季度记录字段缺失/不可用",
-                        "detail": "理杏仁有报告期记录但所需财务字段缺失/不可用（非未披露），不计算跨期：" + ",".join(missing),
-                        "gap_states": states, **base_out}
-            if not all(s == "E" for s in states):
+            if any(s not in ("C", "E") for s in states):
                 return {"passed": False, "status": "unjudged", "reason": "季度数据缺失未核实",
                         "detail": f"缺季度 {','.join(missing)} 定向核查未确认；不得标未披露或跨期计算",
                         "gap_states": states, **base_out}
-            verified = set(missing)
-            # 取得核查证据；不重发网络请求
-            verification = {"verified": sorted(verified), "results": resmap}
+            if any(s == "C" for s in states):
+                # C：记录存在但字段缺失，不能冒充未披露/跨期；但可见端点已确认下降时优先否决。
+                gap_c = True
+                base_out["gap_states"] = states
+                verification = {"verified": [], "results": resmap}
+            else:
+                verified = set(missing)
+                # 取得核查证据；不重发网络请求
+                verification = {"verified": sorted(verified), "results": resmap}
         else:
             if gap > 4:
                 return {"passed": False, "status": "unjudged", "reason": "跨报告期超过12个月",
@@ -317,6 +320,10 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
     if bad:
         return {"passed": False, "status": "rejected", "reason": "c5_financial_decline",
                 "detail": detail, "parts": parts, "streaks": streaks, **base_out}
+    if gap_c:
+        return {"passed": False, "status": "unjudged", "reason": "理杏仁季度记录字段缺失/不可用",
+                "detail": "理杏仁有报告期记录但所需财务字段缺失/不可用（非未披露），不计算跨期：" + ",".join(missing),
+                "parts": parts, "streaks": streaks, **base_out}
     if missing_fields:
         return {"passed": False, "status": "unjudged", "reason": "财务字段缺失",
                 "detail": detail, "parts": parts, "streaks": streaks, **base_out}
@@ -633,6 +640,8 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
         if len(code) == 6 and code.isdigit():
             try:
                 m = etf_data.fetch(code, as_of=as_of_str)
+                if not m.get("trade_date"):
+                    m = etf_data.fetch(code, force=True, as_of=as_of_str)
                 for k in ("shares", "shares_date", "shares_source", "shares_raw_unit", "shares_raw_value",
                           "trade_date", "close", "volume", "amount", "nav", "nav_date", "nav_source",
                           "premium_pct", "premium_basis", "premium_reason", "nav_date_relation",
@@ -690,18 +699,26 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
             except Exception as e:  # noqa: BLE001
                 rec["note"] = f"费率取数失败：{type(e).__name__}: {e}"
             rec["tier"] = etf_data.tier(rec)
+            try:
+                _live = (not as_of_str
+                         or dt.date.fromisoformat(str(as_of_str)[:10]) >= dt.date.today())
+            except ValueError:
+                _live = False
+            if _live:
+                _write_etf_cache(code, rec)
         out_etfs.append(rec)
     return _decide_etf(out_etfs)
 
 
 def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
     """v399：每指数只判定按官方日度份额×最新官方净值估算规模最大的那只 ETF。"""
-    known = [x for x in etfs if x.get("size") is not None]
     min_size = PARAMS["etf_size_min_yi"]
-    if not known:
+    unknown = [x for x in etfs if x.get("size") is None]
+    if not etfs or unknown:
         return {"status": "unjudged", "reason": "size_fetch_failed",
-                "etf": (etfs[0] if etfs else None), "etfs": etfs,
-                "note": "候选 ETF 均未取得可核实的官方份额×最新官方净值规模"}
+                "etf": (unknown[0] if unknown else (etfs[0] if etfs else None)), "etfs": etfs,
+                "note": "存在未取得可核实官方份额×最新官方净值规模的候选 ETF，无法确认谁是最大 ETF；不得改用已知较小候选"}
+    known = list(etfs)
     best = sorted(known, key=lambda x: (-float(x.get("size") or 0.0),
                                         str(x.get("code") or "")))[0]
     if (best.get("data_fresh") is not True
@@ -1138,6 +1155,16 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         return row
     row.etf = ej.get("etf")
     row.etfs = ej.get("etfs") or []
+    _best_check = row.etf or {}
+    try:
+        _best_sz = float(_best_check.get("size") or 0.0)
+    except (TypeError, ValueError):
+        _best_sz = 0.0
+    if (_best_sz > PARAMS["etf_size_min_yi"]
+            and not _best_check.get("fee_complete")):
+        raise FeeUnavailable(
+            f"{info.area}/{info.code} {info.name} 的最大规模 ETF "
+            f"{_best_check.get('code', '')} 管理费/托管费不完整；整批中止")
     st = ej.get("status")
     if st == "reject":
         row.status, row.fail_reason = "rejected", ej.get("reason") or "no_etf_listed"

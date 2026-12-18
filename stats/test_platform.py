@@ -1433,8 +1433,9 @@ def test_screen_decides_etf_without_network():
 
     unknown = [{"code": "1", "size": 2.16, "tier": "L4", **fresh},
                {"code": "2", "size": None}]
-    # 最大已知候选新鲜 L4 且 >2 亿即可通过；较小的未知候选不参与判定。
-    assert screen._decide_etf(unknown)["status"] == "pass"
+    # v411：任一候选规模未知就无法证明它是较小者，不得拿已知候选代替最大 ETF。
+    assert screen._decide_etf(unknown)["status"] == "unjudged"
+    assert screen._decide_etf(unknown)["reason"] == "size_fetch_failed"
 
     only_unknown = [{"code": "1", "size": None, **fresh}]
     assert screen._decide_etf(only_unknown)["status"] == "unjudged"
