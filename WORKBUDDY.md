@@ -1,7 +1,7 @@
-<!-- 本文件由 docs_current.py 生成；版本：404 -->
+<!-- 本文件由 docs_current.py 生成；版本：405 -->
 # WorkBuddy 工作指令
 
-当前版本：**v404**
+当前版本：**v405**
 
 ```text
 触发词 → python atlas.py <触发词>
