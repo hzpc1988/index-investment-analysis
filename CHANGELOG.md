@@ -1,3 +1,23 @@
+## v408 · 2026-12-18
+
+WorkBuddy执行契约自适应：docs_current从VERSION/triggers.py/现行入口生成统一路由与开工/汇报说明（触发词统一atlas、单指数analyze、安全更新、校验、功能三未触发N/A）；install.py薄SKILL改为指向仓库最新WORKBUDDY.md/SKILL.md并覆盖两类路由、去旧凭据/输出/单指数旧文案；新增生成文档与注册技能回归测试并纳入CI。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `install.py`
+- `manifest.json`
+- `stats/test_platform.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v407 · 2026-12-18
 
 退出码门槛调整：选基完成但有未判定时，return 3 的容忍比例由≤5%收紧为≤0.5%（严格大于0.5%→4）；screen与atlas复用路径一致，文档/测试同步；退出码0/1/2/3/4语义明示为约定状态非严重度排名。
