@@ -197,7 +197,8 @@ def _fin_visible_by_period(fin, as_of: dt.date | None = None):
 
 
 def c5_financial_growth(fin, low_metrics: list[str], daily=None,
-                        as_of: dt.date | None = None, *, verify_missing=None) -> dict[str, Any]:
+                        as_of: dt.date | None = None, *, verify_missing=None,
+                        gap_results=None) -> dict[str, Any]:
     """条件5：最新实际报告期值必须严格高于上一实际报告期值。
 
     正常相邻季度直接比较，不加标记。最新实际报告期与上一实际报告期之间缺季度时，
@@ -227,6 +228,13 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
                 "detail": "财务数据不足（按可见日截断）", "metrics": list(low_metrics),
                 "parts": {}, "streaks": {}}
     latest, prev = eligible[-1], eligible[-2]
+    anomalies = fs_gaps.detect_financial_anomalies(eligible)
+    if latest.period in anomalies or prev.period in anomalies:
+        return {"passed": False, "status": "unjudged", "reason": "财务数据异常待核",
+                "detail": f"{fs_gaps.DATA_ANOMALY_LABEL}：{anomalies.get(latest.period) or anomalies.get(prev.period)}；"
+                          f"相关报告期 {prev.period}→{latest.period} 不计算下降结论，先向理杏仁/指数公司核实",
+                "metrics": list(low_metrics), "parts": {}, "streaks": {},
+                "periods": [str(prev.period), str(latest.period)], "marker": ""}
     periods = [str(prev.period), str(latest.period)]
     gap = _quarter_idx(latest.period) - _quarter_idx(prev.period)
     missing = [d.isoformat() for d in fs_gaps.missing_quarter_ends(prev.period, latest.period)]
@@ -238,24 +246,47 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
             return {"passed": False, "status": "unjudged", "reason": "跨报告期超过12个月",
                     "detail": (f"最新实际报告期 {latest.period} 与上一实际报告期 {prev.period} "
                                f"间隔 {gap} 个季度，超过12个月不可比"), **base_out}
-        if verify_missing is None:
-            return {"passed": False, "status": "unjudged", "reason": "季度缺口待核查",
-                    "detail": (f"最新实际报告期 {latest.period} 与上一实际报告期 {prev.period} "
-                               f"之间缺季度 {','.join(missing)}；未完成理杏仁定向核查"), **base_out}
-        try:
-            got = verify_missing(missing)
-            verified = set(got.get("verified") or []) if isinstance(got, dict) else set(got)
-            verification = got if isinstance(got, dict) else None
-        except Exception as e:  # noqa: BLE001
-            verified = set()
-            verification = {"unverified": [{"period": p, "reason": f"{type(e).__name__}:{e}"}
-                                          for p in missing]}
-        if not all(p in verified for p in missing):
-            bad_verify = (verification or {}).get("unverified") or []
-            return {"passed": False, "status": "unjudged", "reason": "季度数据缺失未核实",
-                    "detail": (f"最新实际报告期 {latest.period} 与上一实际报告期 {prev.period} "
-                               f"之间缺季度 {','.join(missing)}；理杏仁定向核查未确认未披露"),
-                    "verification": bad_verify, **base_out}
+        if gap_results is not None:
+            resmap = gap_results
+            states = [str((resmap.get(p) or {}).get("state") or "D") for p in missing]
+            if any(s == "H" for s in states):
+                return {"passed": False, "status": "unjudged", "reason": "核心定期报告期不可得",
+                        "detail": "半年报/年报等核心报告期缺失（理杏仁数据源层），不得跨期替代：" + ",".join(missing),
+                        "gap_states": states, **base_out}
+            if any(s == "C" for s in states):
+                return {"passed": False, "status": "unjudged", "reason": "理杏仁季度记录字段缺失/不可用",
+                        "detail": "理杏仁有报告期记录但所需财务字段缺失/不可用（非未披露），不计算跨期：" + ",".join(missing),
+                        "gap_states": states, **base_out}
+            if not all(s == "E" for s in states):
+                return {"passed": False, "status": "unjudged", "reason": "季度数据缺失未核实",
+                        "detail": f"缺季度 {','.join(missing)} 定向核查未确认；不得标未披露或跨期计算",
+                        "gap_states": states, **base_out}
+            verified = set(missing)
+            # 取得核查证据；不重发网络请求
+            verification = {"verified": sorted(verified), "results": resmap}
+        else:
+            if gap > 4:
+                return {"passed": False, "status": "unjudged", "reason": "跨报告期超过12个月",
+                        "detail": (f"最新实际报告期 {latest.period} 与上一实际报告期 {prev.period} "
+                                   f"间隔 {gap} 个季度，超过12个月不可比"), **base_out}
+            if verify_missing is None:
+                return {"passed": False, "status": "unjudged", "reason": "季度缺口待核查",
+                        "detail": (f"最新实际报告期 {latest.period} 与上一实际报告期 {prev.period} "
+                                   f"之间缺季度 {','.join(missing)}；未完成理杏仁定向核查"), **base_out}
+            try:
+                got = verify_missing(missing)
+                verified = set(got.get("verified") or []) if isinstance(got, dict) else set(got)
+                verification = got if isinstance(got, dict) else None
+            except Exception as e:  # noqa: BLE001
+                verified = set()
+                verification = {"unverified": [{"period": p, "reason": f"{type(e).__name__}:{e}"}
+                                              for p in missing]}
+            if not all(p in verified for p in missing):
+                bad_verify = (verification or {}).get("unverified") or []
+                return {"passed": False, "status": "unjudged", "reason": "季度数据缺失未核实",
+                        "detail": (f"最新实际报告期 {latest.period} 与上一实际报告期 {prev.period} "
+                                   f"之间缺季度 {','.join(missing)}；理杏仁定向核查未确认未披露"),
+                        "verification": bad_verify, **base_out}
         base_out["marker"] = fs_gaps.GAP_MARKER
         base_out["verification"] = verification or {"verified": sorted(verified)}
     parts, streaks, bad, missing_fields = {}, {}, [], []
@@ -1186,11 +1217,16 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         _as_of = dt.date.fromisoformat(str(row.data_end)[:10]) if row.data_end else None
     except ValueError:
         _as_of = None
-    c5f = c5_financial_growth(
-        fin_points, low_metrics, daily, as_of=_as_of,
-        verify_missing=lambda periods: fs_gaps.verify_missing_quarters(
-            ds, info.code, info.area, periods,
-            fs_table_type=getattr(info, "fs_table_type", None), metrics=fin_metrics))
+    gap_results = {}
+    try:
+        fin_points, gap_results = fs_gaps.resolve_financial_gaps(
+            ds, info.code, info.area, fin_points,
+            fs_table_type=getattr(fr, "fs_table_type", None) or getattr(info, "fs_table_type", None),
+            metrics=fin_metrics, as_of=_as_of)
+    except Exception:  # noqa: BLE001 - 核查失败留待 c5 按未核实处理
+        gap_results = {}
+    c5f = c5_financial_growth(fin_points, low_metrics, daily, as_of=_as_of,
+                              gap_results=gap_results)
     row.c6 = c5f
     if c5f["status"] == "unjudged":
         row.status, row.fail_reason = "unjudged", "c5财务字段缺失：" + c5f["reason"]

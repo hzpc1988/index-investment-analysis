@@ -89,7 +89,9 @@ class QuarterPoint:
 
 
 def quarterly_series(records: Sequence[FinPoint], *,
-                     verified_missing: set[dt.date] | None = None) -> list[QuarterPoint]:
+                     verified_missing: set[dt.date] | None = None,
+                     gap_results: dict | None = None,
+                     anomaly_periods: set[dt.date] | None = None) -> list[QuarterPoint]:
     """把财务记录整理成按自然季度铺齐的季度序列。
 
     **去重规则**：同一报告期可能因披露更正出现多条（不同 `reportDate`）。
@@ -141,6 +143,8 @@ def quarterly_series(records: Sequence[FinPoint], *,
     # 且间隔≤4个季度时，按上一实际报告期比较并显示统一标记；未核实一律 N/A，绝不冒充。
     from fs_gaps import GAP_MARKER
     verified_missing = set(verified_missing or ())
+    gap_results = gap_results or {}
+    anomaly_periods = set(anomaly_periods or ())
     previous_actual = None
     for cur in out:
         if cur.placeholder:
@@ -155,11 +159,22 @@ def quarterly_series(records: Sequence[FinPoint], *,
         cur.prev_period = prev.period
         cur.gap_quarters = missing
         cur.span_quarters = dq
-        if dq == 1:
+        states = [str((gap_results.get(m.isoformat()) or {}).get("state") or "")
+                  for m in missing]
+        if cur.period in anomaly_periods:
+            cur.qoq_status = "data_quality_anomaly"
+            allowed = False
+        elif dq == 1:
             cur.qoq_status = "normal_qoq"
             allowed = True
         elif dq > 4:
             cur.qoq_status = "span_over_12m"
+            allowed = False
+        elif any(s == "H" for s in states):
+            cur.qoq_status = "core_report_unavailable"
+            allowed = False
+        elif any(s == "C" for s in states):
+            cur.qoq_status = "record_field_missing"
             allowed = False
         elif missing and all(p in verified_missing for p in missing):
             cur.qoq_status = "verified_missing_quarter"
@@ -242,9 +257,12 @@ def quarterly_percentiles(points: Sequence[QuarterPoint]) -> None:
 
 
 def build(records: Sequence[FinPoint], *,
-          verified_missing: set[dt.date] | None = None) -> list[QuarterPoint]:
+          verified_missing: set[dt.date] | None = None,
+          gap_results: dict | None = None,
+          anomaly_periods: set[dt.date] | None = None) -> list[QuarterPoint]:
     """一步到位：季度序列 + 环比 + 分位。"""
-    pts = quarterly_series(records, verified_missing=verified_missing)
+    pts = quarterly_series(records, verified_missing=verified_missing,
+                           gap_results=gap_results, anomaly_periods=anomaly_periods)
     quarterly_percentiles(pts)
     return pts
 
@@ -385,6 +403,15 @@ def summarize(points: Sequence[QuarterPoint]) -> list[FinSummary]:
                 f"{s.latest_prev_period}）")
         elif s.latest_qoq_status == "span_over_12m":
             s.note = ((s.note + "；") if s.note else "") + "跨报告期超过12个月，不可比，不计算"
+        elif s.latest_qoq_status == "data_quality_anomaly":
+            s.note = ((s.note + "；") if s.note else "") + (
+                "数据异常待核/口径断点：相邻实际期营收TTM、净资产、净利润TTM同时大幅下滑，疑似样本/口径/单位断点，不计算环比、不据此定业绩下降")
+        elif s.latest_qoq_status == "core_report_unavailable":
+            s.note = ((s.note + "；") if s.note else "") + (
+                "核心定期报告期不可得（半年报/年报期缺失，理杏仁数据源层），不跨期替代")
+        elif s.latest_qoq_status == "record_field_missing":
+            s.note = ((s.note + "；") if s.note else "") + (
+                "理杏仁有记录但所需财务字段缺失/不可用（非未披露），不计算跨期")
         out.append(s)
     return out
 
