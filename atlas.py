@@ -139,7 +139,7 @@ def _reuse_screen_rc(scr_dir: pathlib.Path) -> int | None:
                            - int(counts.get("size_unknown") or 0))
         if isinstance(rows, list) and rows and total != len(rows):
             return None
-        if unjudged / total > 0.05:
+        if unjudged / total > 0.005:
             return 4
         return 3 if unjudged else 0
     except Exception:  # noqa: BLE001
@@ -518,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"❌ 复用合并报告失败：{e}", file=sys.stderr)
                 return 1
             print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}（数据快照未变，复用）")
-            # M-03：复用也传播 screen 的未判定状态（>5% → 4，有未判定 → 3）。
+            # M-03：复用也传播 screen 的未判定状态（>0.5% → 4，有未判定且≤0.5% → 3）。
             return _reuse_rc
         print("⚠️ 缓存 results 校验失败，重新生成。", flush=True)
     print(f"=== 单快照预取（{date}）===", flush=True)
@@ -611,7 +611,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"❌ 选指失败，退出码 {rc1}", file=sys.stderr)
             _restore_env()
             return rc1
-        # R-07：rc=4 可能是“未判定>5%但已写完整报告”，也可能是 FeeUnavailable 中止
+        # R-07：rc=4 可能是“未判定>0.5%但已写完整报告”，也可能是 FeeUnavailable 中止
         # （未写报告）。先校验本次选指产物，缺失则不跑 distribution、不写合并页。
         _scr_problems = _screen_run_problems(scr_dir, _bid, started_ns)
         if _scr_problems:

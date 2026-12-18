@@ -1,3 +1,23 @@
+## v407 · 2026-12-18
+
+退出码门槛调整：选基完成但有未判定时，return 3 的容忍比例由≤5%收紧为≤0.5%（严格大于0.5%→4）；screen与atlas复用路径一致，文档/测试同步；退出码0/1/2/3/4语义明示为约定状态非严重度排名。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `manifest.json`
+- `screen.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v406 · 2026-12-18
 
 第二次复核A/B/C/D/E/G/H状态机落地：fs_gaps证据台账/报告类型与reportDate校验/最早原版/可用记录B回填合并重查；C记录字段空不可用、D未核实、E仅非核心Q1或Q3缺失、H核心半年报年报期缺失、G量级/口径异常待核；新增detect_financial_anomalies（931454→未判定，不再当真实业绩下降）；选基c5与单指数fundamentals/report/run同口径、gap_results/anomaly_periods贯通；文档同步；测试增补。

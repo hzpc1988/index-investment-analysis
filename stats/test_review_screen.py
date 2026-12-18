@@ -1884,7 +1884,8 @@ def _setup_reuse_case(monkeypatch, tmp, *, total, unjudged, bid="bid-reuse"):
     return atlas, out
 
 
-@pytest.mark.parametrize("total,unjudged,expected_rc", [(100, 10, 4), (100, 1, 3), (100, 0, 0)])
+@pytest.mark.parametrize("total,unjudged,expected_rc", [
+    (100, 10, 4), (100, 1, 4), (1000, 5, 3), (1000, 6, 4), (100, 0, 0)])
 def test_m03_cache_reuse_propagates_screen_rc(monkeypatch, tmp, total, unjudged, expected_rc):
     atlas, out = _setup_reuse_case(monkeypatch, tmp, total=total, unjudged=unjudged)
     rc = atlas.main(["选指", "--out", str(out)])  # 不带 --refresh：走复用分支
