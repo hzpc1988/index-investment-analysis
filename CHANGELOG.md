@@ -1,3 +1,25 @@
+## v406 · 2026-12-18
+
+第二次复核A/B/C/D/E/G/H状态机落地：fs_gaps证据台账/报告类型与reportDate校验/最早原版/可用记录B回填合并重查；C记录字段空不可用、D未核实、E仅非核心Q1或Q3缺失、H核心半年报年报期缺失、G量级/口径异常待核；新增detect_financial_anomalies（931454→未判定，不再当真实业绩下降）；选基c5与单指数fundamentals/report/run同口径、gap_results/anomaly_periods贯通；文档同步；测试增补。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `fs_gaps.py`
+- `manifest.json`
+- `run.py`
+- `screen.py`
+- `stats/fundamentals.py`
+- `stats/test_fs_gaps.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v405 · 2026-12-18
 
 单指数H30533 PB修复：run.py取财务按与选基一致的metricsList（含q.bs.toe.t）并传area、明确回退总权益；H30533净资产从1期恢复25期，PB/净资产跨报告期标记正常显示；选基c5 PB标签改中性“净资产”，不把总权益/反推值冒充归母净资产。

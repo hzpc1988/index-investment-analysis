@@ -44,3 +44,71 @@ def test_verify_missing_quarter_found_or_error_never_claims_undisclosed():
     err = fs_gaps.verify_missing_quarters(_FakeDS("error"), "T00003", "cn",
                                           ["2026-03-31"], fs_table_type="hybrid")
     assert err["verified"] == [] and err["unverified"] and err["all_verified"] is False
+
+
+def _valid_row(period="2026-03-31", report_type="first_quarter_report"):
+    return {"stockCode": "T1", "date": period + "T00:00:00+08:00",
+            "standardDate": period + "T00:00:00+08:00",
+            "reportDate": "2026-04-30T00:00:00+08:00", "reportType": report_type,
+            "q": {"ps": {"npatshaoehopc": {"ttm": 110.0}, "toi": {"ttm": 330.0}},
+                  "bs": {"tetshaoehopc": {"t": 210.0}}}}
+
+
+def test_b_valid_record_is_backfilled_and_recomputed():
+    import contracts
+    class DS2:
+        def __init__(self): self.calls = []
+        def _call(self, url, body_of):
+            b = body_of("fake")
+            self.calls.append(b["endDate"])
+            if b["endDate"] == "2026-03-31":
+                return {"data": [_valid_row()]}
+            raise data_source._NoData("empty")
+    fin = [
+        contracts.FinPoint(period=dt.date(2025, 12, 31), visible_from=dt.date(2026, 4, 25),
+                           np_ttm=100.0, equity=200.0, revenue_ttm=300.0,
+                           report_type="annual_report"),
+        contracts.FinPoint(period=dt.date(2026, 6, 30), visible_from=dt.date(2026, 8, 25),
+                           np_ttm=120.0, equity=220.0, revenue_ttm=330.0,
+                           report_type="interim_report"),
+    ]
+    ds = DS2()
+    merged, results = fs_gaps.resolve_financial_gaps(
+        ds, "T1", "cn", fin, fs_table_type="hybrid",
+        metrics=["q.ps.npatshaoehopc.ttm", "q.bs.tetshaoehopc.t", "q.ps.toi.ttm"],
+        as_of=dt.date(2026, 12, 17))
+    assert [p.period for p in merged] == [dt.date(2025, 12, 31), dt.date(2026, 3, 31),
+                                         dt.date(2026, 6, 30)]
+    assert results["2026-03-31"]["state"] == "B"
+    assert results["2026-03-31"]["usable_rows"][0]["standardDate"].startswith("2026-03-31")
+
+
+def test_c_empty_record_and_h_core_gap_and_g_anomaly():
+    import contracts
+    class DS3:
+        def __init__(self, mode): self.mode = mode
+        def _call(self, url, body_of):
+            if self.mode == "core":
+                raise data_source._NoData("empty")
+            return {"data": [{"standardDate": "2026-03-31T00:00:00+08:00",
+                              "date": "2026-03-31T00:00:00+08:00",
+                              "reportDate": "2026-04-30T00:00:00+08:00",
+                              "reportType": "first_quarter_report", "q": {}}]}
+    c = fs_gaps.verify_missing_quarters(DS3("empty"), "T2", "cn", ["2026-03-31"],
+                                        fs_table_type="hybrid", as_of=dt.date(2026, 12, 17))
+    assert c["results"]["2026-03-31"]["state"] == "C"
+    assert c["verified"] == [] and c["all_verified"] is False
+    h = fs_gaps.verify_missing_quarters(DS3("core"), "T3", "cn", ["2026-06-30"],
+                                        fs_table_type="hybrid", as_of=dt.date(2026, 12, 17))
+    assert h["results"]["2026-06-30"]["state"] == "H"
+    assert h["verified"] == [] and h["all_verified"] is False
+    fin = [
+        contracts.FinPoint(period=dt.date(2025, 6, 30), visible_from=dt.date(2025, 8, 1),
+                           np_ttm=800.0, equity=400.0, revenue_ttm=700.0),
+        contracts.FinPoint(period=dt.date(2025, 12, 31), visible_from=dt.date(2026, 6, 1),
+                           np_ttm=220.0, equity=130.0, revenue_ttm=240.0),
+        contracts.FinPoint(period=dt.date(2026, 6, 30), visible_from=dt.date(2026, 11, 1),
+                           np_ttm=-20.0, equity=131.0, revenue_ttm=43.0),
+    ]
+    anomalies = fs_gaps.detect_financial_anomalies(fin)
+    assert set(anomalies) == {dt.date(2025, 12, 31), dt.date(2026, 6, 30)}

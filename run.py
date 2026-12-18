@@ -720,24 +720,29 @@ def run(
     fin_warn = ""
     with _guard(degraded, "财务分位与环比"):
         verified_missing: set[dt.date] = set()
-        gap_verification = None
+        gap_results: dict = {}
+        anomaly_periods: set[dt.date] = set()
+        import fs_gaps
         if fin and not synthetic and not offline:
-            import fs_gaps
-            periods = sorted({p.period for p in fin})
-            gaps: list[dt.date] = []
-            for prev_p, cur_p in zip(periods, periods[1:]):
-                gaps.extend(fs_gaps.missing_quarter_ends(prev_p, cur_p))
-            if gaps:
-                gap_verification = fs_gaps.verify_missing_quarters(
-                    ds, code, area, sorted(set(gaps)), fs_table_type=fs_table_type)
-                verified_missing = {dt.date.fromisoformat(x)
-                                    for x in gap_verification.get("verified", [])}
-                if gap_verification.get("unverified") or gap_verification.get("found"):
-                    print("  ⚠️ 季度缺口定向核查未全部确认未披露；未核实期不计算跨期环比",
+            try:
+                fin, gap_results = fs_gaps.resolve_financial_gaps(
+                    ds, code, area, fin, fs_table_type=fs_table_type,
+                    metrics=list(config.FIN_METRICS) + ["q.bs.toe.t"], as_of=cutoff)
+                verified_missing = {dt.date.fromisoformat(iso)
+                                    for iso, r in gap_results.items() if r.get("state") == "E"}
+                if any(r.get("state") != "E" for r in gap_results.values()):
+                    print("  ⚠️ 季度缺口定向核查存在未确认/字段不可用/核心期缺口；不计算跨期或记数据异常待核",
                           file=sys.stderr)
-        pts = fund_mod.build(fin, verified_missing=verified_missing) if fin else []
-        if gap_verification is not None:
-            fin_stats = {**(fin_stats or {}), "gap_verification": gap_verification}
+            except Exception as e:  # noqa: BLE001
+                print(f"  ⚠️ 季度缺口定向核查失败（未核实）：{type(e).__name__}: {e}", file=sys.stderr)
+        anomalies = fs_gaps.detect_financial_anomalies(fin) if fin else {}
+        anomaly_periods = set(anomalies)
+        if anomalies:
+            degraded.append(("财务数据质量", fs_gaps.DATA_ANOMALY_LABEL + "：" + next(iter(anomalies.values()))))
+        pts = fund_mod.build(fin, verified_missing=verified_missing, gap_results=gap_results,
+                             anomaly_periods=anomaly_periods) if fin else []
+        if gap_results:
+            fin_stats = {**(fin_stats or {}), "gap_verification": gap_results}
         fin_summary = fund_mod.summarize(pts) if pts else []
         fin_points = pts or []
         for fld, _ in fund_mod.FIN_FIELDS:
