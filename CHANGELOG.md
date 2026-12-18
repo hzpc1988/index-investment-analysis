@@ -1,3 +1,23 @@
+## v405 · 2026-12-18
+
+单指数H30533 PB修复：run.py取财务按与选基一致的metricsList（含q.bs.toe.t）并传area、明确回退总权益；H30533净资产从1期恢复25期，PB/净资产跨报告期标记正常显示；选基c5 PB标签改中性“净资产”，不把总权益/反推值冒充归母净资产。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `run.py`
+- `screen.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v404 · 2026-12-18
 
 最终TTM/净资产环比规则补充：新增fs_gaps定向核查测试与c5/报告回归（已核实缺季标记、未核实不标、>12月不可比、已确认下降优先）；run财务取数传area修复H30533单指数报告无财务数据；单指数真实报告H30533验证缺季标记与跨报告期；测试对本机缓存回填增长改为条件只读交叉核对。

@@ -206,7 +206,7 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
     """
     import fs_gaps
     fields = {"PE": ("np_ttm", "归母净利润TTM"),
-              "PB": ("equity", "归母净资产"),
+              "PB": ("equity", "净资产"),
               "PS": ("revenue_ttm", "营业总收入TTM")}
 
     def equity_of(point):

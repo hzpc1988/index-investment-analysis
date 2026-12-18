@@ -481,6 +481,7 @@ def run(
         #   按市场硬编码 hybrid 是错的 —— 931152 CS创新药 是 non_financial，
         #   走 hybrid 返回空数组，报告就会谎称「接口没数据」。v38 实测修正。
         r2 = ds.fetch_fs(code, dt.date(2000, 1, 1), e, area=area,
+                         metrics=list(config.FIN_METRICS) + ["q.bs.toe.t"],
                          fs_table_type=uinfo.fs_table_type or None)
         if r2.ok:
             fin, fin_stats = r2.fin, r2.fin_stats

@@ -1259,7 +1259,7 @@ def test_c5_verified_missing_quarter_uses_marked_actual_period_comparison():
     assert got["detail"].startswith(GAP_MARKER)
     assert "2025-12-31" in got["detail"] and "2026-06-30" in got["detail"]
     assert "+20.00%" in got["detail"] and "归母净利润TTM" in got["detail"]
-    assert "归母净资产：+10.00%" in got["detail"]
+    assert "净资产：+10.00%" in got["detail"]
     assert "归母净资产TTM" not in got["detail"]
     assert "连涨" not in got["detail"]
 
