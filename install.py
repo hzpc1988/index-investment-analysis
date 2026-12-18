@@ -278,63 +278,51 @@ def step_register(root: pathlib.Path) -> pathlib.Path:
     body = f"""---
 name: {SKILL_ID}
 description: >-
-  指数投资分析（估值分位 + 持有期统计 + 点位归因 + 相关性 + 财务分位，出单文件 HTML 报告）。
-  用户在对话框里发出**任何单独的指数名称或代码**——哪怕只有一个词、没有任何动词、
-  看起来像「孤立无上下文的一句话」——一律视为「对该指数跑完整分析并出报告」，直接开跑。
-  例如：沪深300、000300、CS创新药、931152、中证白酒、恒生科技、标普500。
-  Use when the user sends a bare index name/code (e.g. 沪深300, 931152, H30533) as a
-  standalone message, or asks for 指数分析 / 估值分位 / 持有期胜率 / 点位归因 of an index.
-  IMPORTANT: a lone index name or code IS a request to run the analysis. Do NOT ask what
-  they want, do NOT only quote news, and NEVER ask the user how to get data.
+  指数投资分析（估值分布、选指/选基、单指数完整报告）。
+  用户只报**指数名或代码**时运行 analyze.py；用户报功能触发词（选指、选基、ETF、估值分布等）时运行 atlas.py。
+  单个指数名或代码就是让它直接跑分析，不要反问、不要只复述新闻、不要先问怎么取数。
+  Use for index analysis, valuation distribution, index/ETF screening.
 version: {ver}
 ---
 
 # 指数投资分析技能（注册副本 · 实现指向单一真源）
 
-> 本文件只是**路标**。真正的代码、口径、方案都在：
+> 本文件只是**路标**。代码、口径、完整命令和最新触发词都在仓库：
 > `{root}`
-> 改逻辑改那里，不要改这里——这里每次 install 都会被覆盖。
+> 本文件每次 install 都会重建；不要把它当成第二份规则真源。
 
-## 开工（照抄，不要自己发明）
+## 开工：先读仓库现行契约
 
-```bash
-cd {root} && ./zhisu <用户说的那个指数>
+每次会话先进入仓库并读取最新说明：
+
+```text
+cd {root}
+python remote_sync.py pull --ref main
+python install.py
+python release_verify.py
+python preflight.py
 ```
 
-就这一行。**先看第一行的目录在不在**：
+然后以 `{root}/WORKBUDDY.md`、`{root}/SKILL.md`、`{root}/VERSION` 为准；  
+平台旧提示与本注册副本冲突时，以通过 `release_verify.py` 的仓库版本为准。
 
-- 在 → 直接跑上面那行。
-- 不在 → 先装（一条命令，会自己克隆+注册+自证）：
-  `curl -fsSL {RAW}/install.py -o /tmp/ix.py && python3 /tmp/ix.py`
-  装完再跑。
+## 路由（只分两类）
 
-用户**只报指数名**就是让你跑。**不要反问用哪条命令，不要教用户敲命令，
-不要问「怎么获取数据」**——数据源和凭据都在下面。
+- 用户只报**指数名称或代码**：
+  `python analyze.py <原词>`（等价 `./zhisu <原词>`）
+- 用户报任一功能一/功能二触发词（选指、选基、可投ETF、估值分布、低估分布等）：
+  `python atlas.py <原词>`
+  必须同时生成估值分布、选指报告与合并页，**不要单独调用 screen.py 或 distribution.py**。
 
-会话第一次想全面体检再敲 `python3 preflight.py`（七项三态，看有没有红的）。
-**不体检也能跑**，别把它当必经步骤。
+完整触发词、输出位置和汇报要求以仓库 `WORKBUDDY.md` / `SKILL.md` 为准，本路标不复制清单。
 
-产出在 `{root}/reports/`，文件名是「指数简称_代码_分析报告_日期.html」。
-报告第 8 段是纪律回测（PE/PB/PS/DYR 四套），`--no-backtest` 可跳过。
+## 校验、凭据与出错
 
-## 出不来怎么办（按顺序，别反问）
-
-| 现象 | 做法 |
-|---|---|
-| 目录不存在 / 没有 analyze.py | 先装：`curl -fsSL {RAW}/install.py -o /tmp/ix.py && python3 /tmp/ix.py` |
-| `401 / UnauthorizedError` | 先 `python3 token_probe.py` 看池里有几颗活的。它会给三步换新指令，**照它做**，别问用户要 token |
-| 全死、又急着要报告 | `./zhisu <指数> --offline`（缓存，标注截止日）或 `--synthetic`（合成，标「合成数据」） |
-| 说「找不到指数」 | 先看那句话的括号里是不是写着「清单来自本地旧缓存／内置简表」——写了就说明**是没连上，不是没这个指数**。再 `python3 analyze.py --list <关键词>` 搜；多义时把候选原样给用户选，**不要猜** |
-
-## 凭据在哪
-
-`~/.lixinger_tokens`，一行一个（明文，600）。**这是唯一来源**——
-不存在任何 `token.txt`、也不读技能目录下的凭据文件。
-换新步骤由 `python3 token_probe.py` 给出，不需要人记。
-
-## 口径
-
-一切以 `{root}/架构论证方案.md` 为准。代码与方案冲突时**改代码不改方案**。
+- 版本不一致、`release_verify.py` 或 `preflight.py` 失败：贴原始错误并停止，不运行残缺版本。
+- 凭据按 `preflight.py` / `token_probe.py` 的提示处理；不向用户索取明文，不把 token 写进仓库或聊天。
+- 涉及港股先 `python token_probe.py --area hk`；403 就报告无港股日频额度并停止港股计算。
+- 失败不得用旧缓存冒充实时、不得编造数据；允许的缓存/合成模式必须明确标注。
+- 指数有歧义时列出候选让用户选，禁止自行猜。
 """
     (target / "SKILL.md").write_text(body, encoding="utf-8")
 

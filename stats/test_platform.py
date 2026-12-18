@@ -607,6 +607,40 @@ def test_auto_md_documents_platform_limits():
         assert kw in t, f"AUTO.md 缺少 {kw}"
 
 
+def test_workbuddy_contract_is_generated_from_single_sources_and_has_unified_routing():
+    """WorkBuddy 说明必须随版本/触发词生成，两类入口不得互相打架。"""
+    import docs_current
+    import triggers
+    t = (BASE / "WORKBUDDY.md").read_text(encoding="utf-8")
+    assert f"版本：**v{docs_current._version()}**" in t
+    for kw in ("python analyze.py <原词>", "python atlas.py <原词>",
+               "remote_sync.py pull", "release_verify.py", "preflight.py",
+               "token_probe.py --area hk", "功能三未触发"):
+        assert kw in t, f"WORKBUDDY.md 缺少 {kw}"
+    for old in ("screen.py --screen-only", "distribution.py --distribution-only"):
+        assert old not in t, f"WORKBUDDY.md 仍含旧的分叉入口：{old}"
+    for word in triggers.FEATURE1_ORDER + triggers.FEATURE2_ORDER:
+        assert word in t, f"WORKBUDDY.md 未从 triggers.py 生成触发词：{word}"
+    assert "git reset --hard" in t and "不要用" in t
+
+
+def test_install_registered_thin_skill_covers_both_routes_and_points_to_current_contract(
+        tmp, monkeypatch):
+    import install
+    monkeypatch.setattr(install, "SKILLS_HOME", tmp / "skills")
+    target = install.step_register(BASE)
+    body = (target / "SKILL.md").read_text(encoding="utf-8")
+    ver = (BASE / "VERSION").read_text(encoding="utf-8").strip()
+    assert f"version: {ver}" in body
+    for kw in ("python atlas.py", "python analyze.py", "WORKBUDDY.md",
+               "release_verify.py", "preflight.py", "token_probe.py --area hk",
+               "不要单独调用 screen.py", "不要反问"):
+        assert kw in body, f"注册副本缺少 {kw}"
+    assert "功能一 → python distribution.py" not in body
+    assert "curl -fsSL" not in body
+    assert "这是唯一来源" not in body
+
+
 # ---------------------------------------------------------------- 16. v84：工程化收尾
 
 def test_no_emoji_output_is_ascii_only():
