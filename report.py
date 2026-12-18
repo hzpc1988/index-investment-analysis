@@ -2132,6 +2132,8 @@ def render_fundamentals(d: ReportData) -> str:
         pct_cell = "—" if s.latest_pct is None else f"{s.latest_pct * 100:.0f}%"
         qoq_cell = (pct(s.latest_qoq, 1, signed=True, already=True)
                     if s.latest_qoq is not None else "<span class='na'>N/A</span>")
+        if s.latest_qoq is not None and s.latest_qoq_marker:
+            qoq_cell += " <span class='sub'>※跨报告期</span>"
         g = d.fin_qoq.get(s.field) or {}
         pos = g.get("正基数") or {}
         neg = g.get("负基数") or {}
@@ -2146,6 +2148,8 @@ def render_fundamentals(d: ReportData) -> str:
         med_cell = ("<span class='na'>—</span>" if not pos.get("count")
                     else pct(pos.get("median"), 2, signed=True, already=True))
         desc = s.note or ""
+        if s.latest_qoq_marker and s.latest_qoq_marker not in desc:
+            desc = (desc + "；" if desc else "") + s.latest_qoq_marker
         if neg.get("count"):
             desc = (desc + "；" if desc else "") + (
                 f"负基数 {neg['count']} 季：均值 "
@@ -2217,8 +2221,11 @@ def render_fin_distribution(d: ReportData) -> str:
         if qdist["n"]:
             q_head = "".join(f"<th>{esc(b['label'])}</th>" for b in qdist["bins"])
             q_cell = "".join(f"<td>{b['share'] * 100:.1f}%</td>" for b in qdist["bins"])
+            cross_n = sum(1 for p in d.fin_points
+                          if p.qoq.get(fld) is not None and p.qoq_marker)
+            q_title = f"{label} · 环比增速" + ("（含跨报告期比较，非QoQ）" if cross_n else "（QoQ）")
             qoq_tbl = (
-                f'<table><tr><th colspan="2">表{tno + 1}　{esc(label)} · 季度环比增速（QoQ）</th></tr>'
+                f'<table><tr><th colspan="2">表{tno + 1}　{esc(q_title)}</th></tr>'
                 f'<tr><td>环比期数</td><td>本指数 {qdist["n"]} 期</td></tr>'
                 f'<tr><td>上涨占比</td><td>{qdist["up_share"] * 100:.1f}%</td></tr>'
                 f'<tr><td>中位 / 均值</td><td>{qdist["median"]:+.2f}% / {qdist["mean"]:+.2f}%</td></tr>'
@@ -2230,6 +2237,10 @@ def render_fin_distribution(d: ReportData) -> str:
             if qdist["n"] < 20:
                 qoq_tbl += (f'<p class="sub" style="color:#b45309">⚠️ 样本仅 {qdist["n"]} 期，'
                             f'六段占比不可作结论。</p>')
+            if cross_n:
+                from fs_gaps import GAP_MARKER
+                qoq_tbl += (f'<p class="sub">其中 {cross_n} 期为跨报告期比较（非QoQ）：'
+                            f'{esc(GAP_MARKER)}；已在逐期数据注明两期报告期/间隔/缺失季度。</p>')
             if qdist["note"]:
                 qoq_tbl += f'<p class="sub">{esc(qdist["note"])}</p>'
         else:

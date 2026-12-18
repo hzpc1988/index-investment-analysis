@@ -1,3 +1,54 @@
+## v404 · 2026-12-18
+
+最终TTM/净资产环比规则补充：新增fs_gaps定向核查测试与c5/报告回归（已核实缺季标记、未核实不标、>12月不可比、已确认下降优先）；run财务取数传area修复H30533单指数报告无财务数据；单指数真实报告H30533验证缺季标记与跨报告期；测试对本机缓存回填增长改为条件只读交叉核对。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `fs_gaps.py`
+- `manifest.json`
+- `report.py`
+- `run.py`
+- `screen.py`
+- `stats/fundamentals.py`
+- `stats/test_fs_gaps.py`
+- `stats/test_review_screen.py`
+- `stats/test_review_stats.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v403 · 2026-12-18
+
+TTM/净资产环比最终规则v403：撤回v402按指数整体semiannual分类与上年同期同比。正常相邻季度利润/营收TTM环比、归母净资产相邻期末值环比均无标记；发现某指数缺季度只定向核查该指数理杏仁季度数据，核实未披露且间隔≤12个月才按最新实际报告期对上一实际报告期计算，统一标记“核查理杏仁季度数据未披露。系最新报告期日期较上一期报告期日期环比”，列两期/间隔/缺失季度，>12个月或未核实→未判定；选基c5与单指数报告(fundamentals/report/run)同步，止损已知下降优先于缺字段；新增fs_gaps、回归测试；修复run财务取数未传area导致H30533无数据。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `fs_gaps.py`
+- `manifest.json`
+- `report.py`
+- `run.py`
+- `screen.py`
+- `stats/fundamentals.py`
+- `stats/test_fs_gaps.py`
+- `stats/test_review_screen.py`
+- `stats/test_review_stats.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v402 · 2026-12-18
 
 条件5半年报口径：contracts.FinPoint保留reportType；仅对历史报告期全部为6/12月末且类型为annual/interim、同时有半年报年报的指数认定“财务指标每半年更新”，按上年同期同口径同比（TTM/时点）比较并显著标记；季报指数仍严格相邻季度QoQ，缺季度不冒充半年报。真实复核5只：930931入选，930604/930796/931454/H30533因同比财务下降明确否决，5只全部判定、0未判定。
