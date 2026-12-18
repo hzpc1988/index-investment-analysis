@@ -181,6 +181,7 @@ class FinPoint:
     equity: float | None = None        # 归母净资产（时点）
     revenue_ttm: float | None = None   # 营业总收入 TTM
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    report_type: str | None = None     # 原始披露报告类型（annual_report/interim_report 等）
 
     def value(self, key: str) -> float | None:
         return getattr(self, key, None)
@@ -264,6 +265,7 @@ def normalize_fin(
         out[k] = FinPoint(
             period=period, visible_from=visible,
             np_ttm=np_ttm, equity=equity, revenue_ttm=revenue,
+            report_type=str(row.get("reportType") or row.get("report_type") or "") or None,
             raw={"has_us_fallback": equity is not None and fin("q.bs.tetshaoehopc.t") is None},
         )
 

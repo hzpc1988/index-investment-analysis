@@ -195,12 +195,32 @@ def _fin_visible_by_period(fin, as_of: dt.date | None = None):
     return [by_period[k] for k in sorted(by_period)]
 
 
+def _financial_frequency(eligible) -> str:
+    """从可见历史判定披露频率：全部只有 6/12 月期末且报告类型为年/中报→semiannual；否则 quarterly。
+
+    只对“事实上确实每半年更新”的指数启用同口径同比；若历史中存在任何季度期末，
+    仍按季度环比规则（缺相邻季→未判定），不把数据缺口伪装成半年报。
+    """
+    pts = [p for p in eligible if getattr(p, "period", None) is not None]
+    if len(pts) < 4:
+        return "quarterly"
+    months = {p.period.month for p in pts}
+    if not months <= {6, 12} or months != {6, 12}:
+        return "quarterly"
+    types = [str(getattr(p, "report_type", "") or "").lower() for p in pts]
+    if any(types) and any(t not in ("annual_report", "interim_report") for t in types if t):
+        return "quarterly"
+    return "semiannual"
+
+
 def c5_financial_growth(fin, low_metrics: list[str], daily=None,
                         as_of: dt.date | None = None) -> dict[str, Any]:
-    """条件5：每个当前低区指标，对应财务指标最新报告期必须 > 上一报告期。
+    """条件5：每个当前低区指标，对应财务指标最新报告期必须 > 可比上期。
 
-    优先归母净资产 q.bs.tetshaoehopc.t；缺失时用总权益 q.bs.toe.t；
-    再无时才按同一时点的指数口径 mc/pb 反推，避免缺字段直接判未判定。
+    季报指数：最新报告期必须与上一期恰好相邻（QoQ），缺季度→未判定。
+    经历史披露核验为半年度/年度披露的指数：标记“财务指标每半年更新”，
+    按同口径同比（最新半年报 vs 上年同期半年报；最新年报 vs 上年同期年报）比较
+    TTM 归母净利润/营业总收入（PB 用归母净资产时点值）；不得拿年报与半年报互比。
     """
     fields = {"PE": ("np_ttm", "归母净利润TTM"),
               "PB": ("equity", "归母净资产"),
@@ -224,16 +244,40 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
     if len(eligible) < 2:
         return {"passed": False, "status": "unjudged", "reason": "财务报告不足两期",
                 "detail": "财务数据不足（按可见日截断）", "metrics": list(low_metrics),
-                "parts": {}, "streaks": {}}
-    prev, latest = eligible[-2], eligible[-1]
-    # 条件 5 要求“最新报告期较上一报告期严格上升”，两期必须恰好相邻；
-    # 缺季（如 2025-09-30 → 2026-03-31）没有可比上期，归未判定而不是通过/否决。
-    if _quarter_idx(latest.period) - _quarter_idx(prev.period) != 1:
-        return {"passed": False, "status": "unjudged", "reason": "财务报告期不相邻",
-                "detail": (f"最近两期报告期不相邻（{str(prev.period)} → {str(latest.period)}），"
-                           f"缺少可比上一报告期"),
-                "metrics": list(low_metrics), "parts": {}, "streaks": {},
-                "periods": [str(prev.period), str(latest.period)]}
+                "parts": {}, "streaks": {}, "frequency": "unknown", "basis": "unknown"}
+    latest = eligible[-1]
+    frequency = _financial_frequency(eligible)
+    if frequency == "semiannual":
+        basis = "semiannual_yoy"
+        freq_label = "财务指标每半年更新"
+        try:
+            target_prev = latest.period.replace(year=latest.period.year - 1)
+        except ValueError:
+            target_prev = None
+        prev = next((p for p in eligible if p.period == target_prev), None) if target_prev else None
+        if prev is None:
+            return {"passed": False, "status": "unjudged", "reason": "半年报同期报告缺失",
+                    "detail": (f"{freq_label}；同口径同比缺少上年同期报告"
+                               f"（最新 {latest.period}，应有 {target_prev}）"),
+                    "metrics": list(low_metrics), "parts": {}, "streaks": {},
+                    "periods": [str(latest.period)], "frequency": "semiannual", "basis": basis,
+                    "frequency_label": freq_label}
+        periods = [str(prev.period), str(latest.period)]
+        detail_prefix = (f"{freq_label}；同口径同比（{latest.period} 对 {prev.period}）：")
+    else:
+        basis = "quarterly_qoq"
+        freq_label = "财务指标每季度更新"
+        prev = eligible[-2]
+        periods = [str(prev.period), str(latest.period)]
+        # 条件5 要求“最新报告期较上一报告期严格上升”，两期必须恰好相邻；
+        # 缺季（如 2025-09-30 → 2026-03-31）没有可比上期，归未判定而不是通过/否决。
+        if _quarter_idx(latest.period) - _quarter_idx(prev.period) != 1:
+            return {"passed": False, "status": "unjudged", "reason": "财务报告期不相邻",
+                    "detail": (f"最近两期报告期不相邻（{periods[0]} → {periods[1]}），"
+                               f"缺少可比上一报告期"), "metrics": list(low_metrics), "parts": {}, "streaks": {},
+                    "periods": periods, "frequency": "quarterly", "basis": basis,
+                    "frequency_label": freq_label}
+        detail_prefix = ""
     parts, streaks, bad, missing = {}, {}, [], []
     for m in low_metrics:
         fld, label = fields[m]
@@ -247,7 +291,10 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
             parts[m] = f"{label}：缺数据"
             streaks[m] = 0
             continue
-        streaks[m] = _fin_streak(eligible, fld, daily)
+        if frequency == "quarterly":
+            streaks[m] = _fin_streak(eligible, fld, daily)
+        else:
+            streaks[m] = 0
         chg = (b / a - 1) * 100 if a else None
         if chg is None or b <= a:
             bad.append(m)
@@ -255,18 +302,20 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
                         else f"{label}：未上升")
         else:
             parts[m] = f"{label}：{chg:+.2f}%"
-    detail = "；".join(f"{parts[m]}（连涨{streaks.get(m, 0)}季）" for m in parts)
+    if frequency == "semiannual":
+        detail = detail_prefix + "；".join(parts[m] for m in parts)
+    else:
+        detail = "；".join(f"{parts[m]}（连涨{streaks.get(m, 0)}季）" for m in parts)
+    base_out = {"metrics": list(low_metrics), "parts": parts, "streaks": streaks,
+                "periods": periods, "frequency": frequency, "basis": basis,
+                "frequency_label": freq_label}
     if missing:
         return {"passed": False, "status": "unjudged", "reason": "财务字段缺失",
-                "detail": detail, "metrics": list(low_metrics), "parts": parts, "streaks": streaks,
-                "periods": [str(prev.period), str(latest.period)]}
+                "detail": detail, **base_out}
     if bad:
         return {"passed": False, "status": "rejected", "reason": "c5_financial_decline",
-                "detail": detail, "metrics": bad, "parts": parts, "streaks": streaks,
-                "periods": [str(prev.period), str(latest.period)]}
-    return {"passed": True, "status": "pass", "reason": "",
-            "detail": detail, "metrics": list(low_metrics), "parts": parts, "streaks": streaks,
-            "periods": [str(prev.period), str(latest.period)]}
+                "detail": detail, **base_out}
+    return {"passed": True, "status": "pass", "reason": "", "detail": detail, **base_out}
 
 
 def _gate_info(seq: list[float | None]) -> dict[str, Any]:

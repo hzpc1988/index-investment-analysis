@@ -1,3 +1,23 @@
+## v402 · 2026-12-18
+
+条件5半年报口径：contracts.FinPoint保留reportType；仅对历史报告期全部为6/12月末且类型为annual/interim、同时有半年报年报的指数认定“财务指标每半年更新”，按上年同期同口径同比（TTM/时点）比较并显著标记；季报指数仍严格相邻季度QoQ，缺季度不冒充半年报。真实复核5只：930931入选，930604/930796/931454/H30533因同比财务下降明确否决，5只全部判定、0未判定。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `contracts.py`
+- `manifest.json`
+- `screen.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v401 · 2026-12-17
 
 修复 test_etf_data 新用例同样依赖 pytest tmp_path 的问题：自带独立临时目录 fixture，适配 ci_check -p no:tmpdir；ETF 口径不变。
