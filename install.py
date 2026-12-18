@@ -297,11 +297,11 @@ version: {ver}
 
 ```text
 cd {root}
-python remote_sync.py pull --ref main
-python install.py
-python release_verify.py
-python preflight.py
+python workbuddy_gate.py
 ```
+
+总开关依次完成更新、刷新技能副本、发布校验、可选 token 恢复（`--token-file <私有路径>`）、预检；  
+**只有返回0才能继续**，非0立即停止并贴原始错误。
 
 然后以 `{root}/WORKBUDDY.md`、`{root}/SKILL.md`、`{root}/VERSION` 为准；  
 平台旧提示与本注册副本冲突时，以通过 `release_verify.py` 的仓库版本为准。
