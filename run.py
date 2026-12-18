@@ -480,10 +480,15 @@ def run(
         # 报表类型取**这个指数自己的**（`fs_table_type`，来自理杏仁指数清单）：
         #   按市场硬编码 hybrid 是错的 —— 931152 CS创新药 是 non_financial，
         #   走 hybrid 返回空数组，报告就会谎称「接口没数据」。v38 实测修正。
-        r2 = ds.fetch_fs(code, dt.date(2000, 1, 1), e,
+        r2 = ds.fetch_fs(code, dt.date(2000, 1, 1), e, area=area,
                          fs_table_type=uinfo.fs_table_type or None)
         if r2.ok:
             fin, fin_stats = r2.fin, r2.fin_stats
+            if r2.data:
+                _fin2, _stats2 = contracts.normalize_fin(
+                    r2.data, code=code, allow_total_equity_fallback=True)
+                if _fin2:
+                    fin, fin_stats = _fin2, _stats2
             fs_table_type = r2.fs_table_type
             fs_route_note = r2.fs_route_note
             if fs_route_note:
@@ -713,7 +718,25 @@ def run(
     fin_points: list[Any] = []
     fin_warn = ""
     with _guard(degraded, "财务分位与环比"):
-        pts = fund_mod.build(fin) if fin else []
+        verified_missing: set[dt.date] = set()
+        gap_verification = None
+        if fin and not synthetic and not offline:
+            import fs_gaps
+            periods = sorted({p.period for p in fin})
+            gaps: list[dt.date] = []
+            for prev_p, cur_p in zip(periods, periods[1:]):
+                gaps.extend(fs_gaps.missing_quarter_ends(prev_p, cur_p))
+            if gaps:
+                gap_verification = fs_gaps.verify_missing_quarters(
+                    ds, code, area, sorted(set(gaps)), fs_table_type=fs_table_type)
+                verified_missing = {dt.date.fromisoformat(x)
+                                    for x in gap_verification.get("verified", [])}
+                if gap_verification.get("unverified") or gap_verification.get("found"):
+                    print("  ⚠️ 季度缺口定向核查未全部确认未披露；未核实期不计算跨期环比",
+                          file=sys.stderr)
+        pts = fund_mod.build(fin, verified_missing=verified_missing) if fin else []
+        if gap_verification is not None:
+            fin_stats = {**(fin_stats or {}), "gap_verification": gap_verification}
         fin_summary = fund_mod.summarize(pts) if pts else []
         fin_points = pts or []
         for fld, _ in fund_mod.FIN_FIELDS:

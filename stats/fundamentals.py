@@ -80,9 +80,16 @@ class QuarterPoint:
     #: True = 仅为对齐自然季度骨架补的占位季，**不是**实际有披露的报告期。
     #: 占位季 values 全 None、不参与 N/A 文字统计（数值分位/QoQ 本就不受影响）。
     placeholder: bool = False
+    #: v403：上一实际报告期、两期之间缺失的自然季度、间隔季度数、比较状态/统一标记。
+    prev_period: dt.date | None = None
+    gap_quarters: list[dt.date] = field(default_factory=list)
+    span_quarters: int = 1
+    qoq_status: str = ""
+    qoq_marker: str = ""
 
 
-def quarterly_series(records: Sequence[FinPoint]) -> list[QuarterPoint]:
+def quarterly_series(records: Sequence[FinPoint], *,
+                     verified_missing: set[dt.date] | None = None) -> list[QuarterPoint]:
     """把财务记录整理成按自然季度铺齐的季度序列。
 
     **去重规则**：同一报告期可能因披露更正出现多条（不同 `reportDate`）。
@@ -130,13 +137,39 @@ def quarterly_series(records: Sequence[FinPoint]) -> list[QuarterPoint]:
                 qp.values[fld] = r.value(fld)
         out.append(qp)
 
-    # 环比（§3.6 / Q10 / Q11）：只有**相邻自然季度**才能互为上期。
-    # 缺失季的占位 values=None 会让跨断档的下一期自然得到 (None, 0)；
-    # 这里再显式校验季度相邻，防止任何未铺齐的输入把旧季度当“上期”。
-    for prev, cur in zip(out, out[1:]):
-        adjacent = _quarter_index(cur.period) - _quarter_index(prev.period) == 1
+    # 环比（v403）：相邻实际报告期正常算；缺季度只在已核实“理杏仁季度数据未披露”
+    # 且间隔≤4个季度时，按上一实际报告期比较并显示统一标记；未核实一律 N/A，绝不冒充。
+    from fs_gaps import GAP_MARKER
+    verified_missing = set(verified_missing or ())
+    previous_actual = None
+    for cur in out:
+        if cur.placeholder:
+            continue
+        if previous_actual is None:
+            previous_actual = cur
+            continue
+        prev = previous_actual
+        dq = _quarter_index(cur.period) - _quarter_index(prev.period)
+        missing = [_quarter_end(q) for q in range(_quarter_index(prev.period) + 1,
+                                                  _quarter_index(cur.period))]
+        cur.prev_period = prev.period
+        cur.gap_quarters = missing
+        cur.span_quarters = dq
+        if dq == 1:
+            cur.qoq_status = "normal_qoq"
+            allowed = True
+        elif dq > 4:
+            cur.qoq_status = "span_over_12m"
+            allowed = False
+        elif missing and all(p in verified_missing for p in missing):
+            cur.qoq_status = "verified_missing_quarter"
+            cur.qoq_marker = GAP_MARKER
+            allowed = True
+        else:
+            cur.qoq_status = "missing_quarter_unverified"
+            allowed = False
         for fld, _ in FIN_FIELDS:
-            if not adjacent:
+            if not allowed:
                 cur.qoq[fld] = None
                 cur.base_sign[fld] = 0
                 continue
@@ -144,6 +177,7 @@ def quarterly_series(records: Sequence[FinPoint]) -> list[QuarterPoint]:
             g, sign = qoq_change(a, b)
             cur.qoq[fld] = g
             cur.base_sign[fld] = sign
+        previous_actual = cur
 
     return out
 
@@ -207,9 +241,10 @@ def quarterly_percentiles(points: Sequence[QuarterPoint]) -> None:
                 qp.first_pct_index[fld] = qpos
 
 
-def build(records: Sequence[FinPoint]) -> list[QuarterPoint]:
+def build(records: Sequence[FinPoint], *,
+          verified_missing: set[dt.date] | None = None) -> list[QuarterPoint]:
     """一步到位：季度序列 + 环比 + 分位。"""
-    pts = quarterly_series(records)
+    pts = quarterly_series(records, verified_missing=verified_missing)
     quarterly_percentiles(pts)
     return pts
 
@@ -232,6 +267,12 @@ class FinSummary:
     #: 最新环比（%）
     latest_qoq: float | None = None
     latest_base_sign: int = 0
+    #: v403：最新一期的比较状态/跨报告期标记/上一实际报告期/缺失季度/间隔
+    latest_qoq_status: str = ""
+    latest_qoq_marker: str = ""
+    latest_prev_period: dt.date | None = None
+    latest_gap_quarters: list[dt.date] = field(default_factory=list)
+    latest_span_quarters: int | None = None
     #: v56：该字段**真实**出第一个分位的季度序号（1 基）。
     #: None 表示无分位。与 `WARMUP_QUARTERS+1`（=21）的差即早期空洞造成的推迟。
     first_pct_quarter: int | None = None
@@ -250,6 +291,10 @@ class FinSummary:
             "最新值": self.latest,
             "分位": self.latest_pct,
             "环比%": self.latest_qoq,
+            "环比标记": self.latest_qoq_marker,
+            "上一实际报告期": self.latest_prev_period.isoformat() if self.latest_prev_period else "",
+            "间隔季度": self.latest_span_quarters,
+            "缺失季度": ",".join(d.isoformat() for d in self.latest_gap_quarters),
             "可用": "是" if self.enough_for_percentile else "财务数据不足",
             "说明": self.note,
         }
@@ -284,6 +329,11 @@ def summarize(points: Sequence[QuarterPoint]) -> list[FinSummary]:
         s.latest_pct = last.percentile.get(fld)
         s.latest_qoq = last.qoq.get(fld)
         s.latest_base_sign = last.base_sign.get(fld, 0)
+        s.latest_qoq_status = last.qoq_status
+        s.latest_qoq_marker = last.qoq_marker if s.latest_qoq is not None else ""
+        s.latest_prev_period = last.prev_period
+        s.latest_gap_quarters = list(last.gap_quarters)
+        s.latest_span_quarters = last.span_quarters
         s.enough_for_percentile = s.latest_pct is not None
 
         # 记录该字段**真实**的首个分位季位（1 基，便于直接写进报告）。
@@ -324,6 +374,17 @@ def summarize(points: Sequence[QuarterPoint]) -> list[FinSummary]:
             s.note = "上期为负：环比为**变化倍数**非收益率，不与正基数样本混合求均值（Q29）"
         elif s.latest_base_sign == 0:
             s.note = "上期为 0 或缺失：环比 N/A"
+        if s.latest_qoq_marker:
+            s.note = ((s.note + "；") if s.note else "") + (
+                f"{s.latest_qoq_marker}（最新 {s.last_period} 对上一实际报告期 "
+                f"{s.latest_prev_period}；间隔 {s.latest_span_quarters} 个季度；"
+                f"缺失季度：{'、'.join(d.isoformat() for d in s.latest_gap_quarters)}）")
+        elif s.latest_qoq_status == "missing_quarter_unverified":
+            s.note = ((s.note + "；") if s.note else "") + (
+                f"缺季度待理杏仁定向核查/核实，跨期值不计算（{s.last_period} 对 "
+                f"{s.latest_prev_period}）")
+        elif s.latest_qoq_status == "span_over_12m":
+            s.note = ((s.note + "；") if s.note else "") + "跨报告期超过12个月，不可比，不计算"
         out.append(s)
     return out
 

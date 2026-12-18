@@ -47,6 +47,7 @@ import config
 import contracts
 import data_source
 import etf_data
+import fs_gaps
 import fund_enrich
 import index_universe
 from stats import criteria, percentile
@@ -195,33 +196,15 @@ def _fin_visible_by_period(fin, as_of: dt.date | None = None):
     return [by_period[k] for k in sorted(by_period)]
 
 
-def _financial_frequency(eligible) -> str:
-    """从可见历史判定披露频率：全部只有 6/12 月期末且报告类型为年/中报→semiannual；否则 quarterly。
-
-    只对“事实上确实每半年更新”的指数启用同口径同比；若历史中存在任何季度期末，
-    仍按季度环比规则（缺相邻季→未判定），不把数据缺口伪装成半年报。
-    """
-    pts = [p for p in eligible if getattr(p, "period", None) is not None]
-    if len(pts) < 4:
-        return "quarterly"
-    months = {p.period.month for p in pts}
-    if not months <= {6, 12} or months != {6, 12}:
-        return "quarterly"
-    types = [str(getattr(p, "report_type", "") or "").lower() for p in pts]
-    if any(types) and any(t not in ("annual_report", "interim_report") for t in types if t):
-        return "quarterly"
-    return "semiannual"
-
-
 def c5_financial_growth(fin, low_metrics: list[str], daily=None,
-                        as_of: dt.date | None = None) -> dict[str, Any]:
-    """条件5：每个当前低区指标，对应财务指标最新报告期必须 > 可比上期。
+                        as_of: dt.date | None = None, *, verify_missing=None) -> dict[str, Any]:
+    """条件5：最新实际报告期值必须严格高于上一实际报告期值。
 
-    季报指数：最新报告期必须与上一期恰好相邻（QoQ），缺季度→未判定。
-    经历史披露核验为半年度/年度披露的指数：标记“财务指标每半年更新”，
-    按同口径同比（最新半年报 vs 上年同期半年报；最新年报 vs 上年同期年报）比较
-    TTM 归母净利润/营业总收入（PB 用归母净资产时点值）；不得拿年报与半年报互比。
+    正常相邻季度直接比较，不加标记。最新实际报告期与上一实际报告期之间缺季度时，
+    只对该指数缺失季度做定向理杏仁核查：未核实/取数缺失→未判定；确认理杏仁季度
+    数据未披露且间隔≤12个月，才按两期实际报告值比较并显示统一标记。
     """
+    import fs_gaps
     fields = {"PE": ("np_ttm", "归母净利润TTM"),
               "PB": ("equity", "归母净资产"),
               "PS": ("revenue_ttm", "营业总收入TTM")}
@@ -238,47 +221,44 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
         return None
     if as_of is None and daily:
         as_of = daily[-1].date
-    # M-04：只用数据截止日前已经披露的报告；visible_from 缺失视为不可用。
-    # 同一报告期只取最早可见版本（不被后续重述覆盖），并按报告期而不是披露日排序。
     eligible = _fin_visible_by_period(fin, as_of)
     if len(eligible) < 2:
         return {"passed": False, "status": "unjudged", "reason": "财务报告不足两期",
                 "detail": "财务数据不足（按可见日截断）", "metrics": list(low_metrics),
-                "parts": {}, "streaks": {}, "frequency": "unknown", "basis": "unknown"}
-    latest = eligible[-1]
-    frequency = _financial_frequency(eligible)
-    if frequency == "semiannual":
-        basis = "semiannual_yoy"
-        freq_label = "财务指标每半年更新"
+                "parts": {}, "streaks": {}}
+    latest, prev = eligible[-1], eligible[-2]
+    periods = [str(prev.period), str(latest.period)]
+    gap = _quarter_idx(latest.period) - _quarter_idx(prev.period)
+    missing = [d.isoformat() for d in fs_gaps.missing_quarter_ends(prev.period, latest.period)]
+    base_out = {"metrics": list(low_metrics), "periods": periods,
+                "interval_quarters": gap, "missing_quarters": missing, "marker": ""}
+    verification = None
+    if missing:
+        if gap > 4:
+            return {"passed": False, "status": "unjudged", "reason": "跨报告期超过12个月",
+                    "detail": (f"最新实际报告期 {latest.period} 与上一实际报告期 {prev.period} "
+                               f"间隔 {gap} 个季度，超过12个月不可比"), **base_out}
+        if verify_missing is None:
+            return {"passed": False, "status": "unjudged", "reason": "季度缺口待核查",
+                    "detail": (f"最新实际报告期 {latest.period} 与上一实际报告期 {prev.period} "
+                               f"之间缺季度 {','.join(missing)}；未完成理杏仁定向核查"), **base_out}
         try:
-            target_prev = latest.period.replace(year=latest.period.year - 1)
-        except ValueError:
-            target_prev = None
-        prev = next((p for p in eligible if p.period == target_prev), None) if target_prev else None
-        if prev is None:
-            return {"passed": False, "status": "unjudged", "reason": "半年报同期报告缺失",
-                    "detail": (f"{freq_label}；同口径同比缺少上年同期报告"
-                               f"（最新 {latest.period}，应有 {target_prev}）"),
-                    "metrics": list(low_metrics), "parts": {}, "streaks": {},
-                    "periods": [str(latest.period)], "frequency": "semiannual", "basis": basis,
-                    "frequency_label": freq_label}
-        periods = [str(prev.period), str(latest.period)]
-        detail_prefix = (f"{freq_label}；同口径同比（{latest.period} 对 {prev.period}）：")
-    else:
-        basis = "quarterly_qoq"
-        freq_label = "财务指标每季度更新"
-        prev = eligible[-2]
-        periods = [str(prev.period), str(latest.period)]
-        # 条件5 要求“最新报告期较上一报告期严格上升”，两期必须恰好相邻；
-        # 缺季（如 2025-09-30 → 2026-03-31）没有可比上期，归未判定而不是通过/否决。
-        if _quarter_idx(latest.period) - _quarter_idx(prev.period) != 1:
-            return {"passed": False, "status": "unjudged", "reason": "财务报告期不相邻",
-                    "detail": (f"最近两期报告期不相邻（{periods[0]} → {periods[1]}），"
-                               f"缺少可比上一报告期"), "metrics": list(low_metrics), "parts": {}, "streaks": {},
-                    "periods": periods, "frequency": "quarterly", "basis": basis,
-                    "frequency_label": freq_label}
-        detail_prefix = ""
-    parts, streaks, bad, missing = {}, {}, [], []
+            got = verify_missing(missing)
+            verified = set(got.get("verified") or []) if isinstance(got, dict) else set(got)
+            verification = got if isinstance(got, dict) else None
+        except Exception as e:  # noqa: BLE001
+            verified = set()
+            verification = {"unverified": [{"period": p, "reason": f"{type(e).__name__}:{e}"}
+                                          for p in missing]}
+        if not all(p in verified for p in missing):
+            bad_verify = (verification or {}).get("unverified") or []
+            return {"passed": False, "status": "unjudged", "reason": "季度数据缺失未核实",
+                    "detail": (f"最新实际报告期 {latest.period} 与上一实际报告期 {prev.period} "
+                               f"之间缺季度 {','.join(missing)}；理杏仁定向核查未确认未披露"),
+                    "verification": bad_verify, **base_out}
+        base_out["marker"] = fs_gaps.GAP_MARKER
+        base_out["verification"] = verification or {"verified": sorted(verified)}
+    parts, streaks, bad, missing_fields = {}, {}, [], []
     for m in low_metrics:
         fld, label = fields[m]
         if fld == "equity":
@@ -287,35 +267,30 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
         else:
             a, b = getattr(prev, fld, None), getattr(latest, fld, None)
         if a is None or b is None:
-            missing.append(m)
+            missing_fields.append(m)
             parts[m] = f"{label}：缺数据"
             streaks[m] = 0
             continue
-        if frequency == "quarterly":
-            streaks[m] = _fin_streak(eligible, fld, daily)
-        else:
-            streaks[m] = 0
-        chg = (b / a - 1) * 100 if a else None
-        if chg is None or b <= a:
+        streaks[m] = _fin_streak(eligible, fld, daily) if not missing else 0
+        chg = (b - a) / abs(a) * 100.0 if a != 0 else None
+        if b <= a:
             bad.append(m)
-            parts[m] = (f"{label}：{chg:+.2f}%" if chg is not None
-                        else f"{label}：未上升")
+            parts[m] = (f"{label}：{chg:+.2f}%" if chg is not None else f"{label}：未上升")
         else:
-            parts[m] = f"{label}：{chg:+.2f}%"
-    if frequency == "semiannual":
-        detail = detail_prefix + "；".join(parts[m] for m in parts)
+            parts[m] = f"{label}：{chg:+.2f}%" if chg is not None else f"{label}：上升（上期为0，%不适用）"
+    if base_out["marker"]:
+        detail = (f"{base_out['marker']}（最新报告期 {latest.period}；上一实际报告期 {prev.period}；"
+                  f"间隔 {gap} 个季度；缺失季度：{'、'.join(missing)}）：" + "；".join(parts[m] for m in parts))
     else:
         detail = "；".join(f"{parts[m]}（连涨{streaks.get(m, 0)}季）" for m in parts)
-    base_out = {"metrics": list(low_metrics), "parts": parts, "streaks": streaks,
-                "periods": periods, "frequency": frequency, "basis": basis,
-                "frequency_label": freq_label}
-    if missing:
-        return {"passed": False, "status": "unjudged", "reason": "财务字段缺失",
-                "detail": detail, **base_out}
     if bad:
         return {"passed": False, "status": "rejected", "reason": "c5_financial_decline",
-                "detail": detail, **base_out}
-    return {"passed": True, "status": "pass", "reason": "", "detail": detail, **base_out}
+                "detail": detail, "parts": parts, "streaks": streaks, **base_out}
+    if missing_fields:
+        return {"passed": False, "status": "unjudged", "reason": "财务字段缺失",
+                "detail": detail, "parts": parts, "streaks": streaks, **base_out}
+    return {"passed": True, "status": "pass", "reason": "", "detail": detail,
+            "parts": parts, "streaks": streaks, **base_out}
 
 
 def _gate_info(seq: list[float | None]) -> dict[str, Any]:
@@ -1211,7 +1186,11 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         _as_of = dt.date.fromisoformat(str(row.data_end)[:10]) if row.data_end else None
     except ValueError:
         _as_of = None
-    c5f = c5_financial_growth(fin_points, low_metrics, daily, as_of=_as_of)
+    c5f = c5_financial_growth(
+        fin_points, low_metrics, daily, as_of=_as_of,
+        verify_missing=lambda periods: fs_gaps.verify_missing_quarters(
+            ds, info.code, info.area, periods,
+            fs_table_type=getattr(info, "fs_table_type", None), metrics=fin_metrics))
     row.c6 = c5f
     if c5f["status"] == "unjudged":
         row.status, row.fail_reason = "unjudged", "c5财务字段缺失：" + c5f["reason"]

@@ -1214,8 +1214,8 @@ def test_m04_missing_quarter_is_unjudged_not_passed():
     ]
     got = screen.c5_financial_growth(fin, ["PE"], as_of=dt.date(2026, 6, 30))
     assert got["status"] == "unjudged" and got["passed"] is False
-    assert got["reason"] == "财务报告期不相邻"
-    assert "不相邻" in got["detail"]
+    assert got["reason"] == "季度缺口待核查"
+    assert "缺季度" in got["detail"]
     assert got["periods"] == ["2025-09-30", "2026-03-31"]
 
 
@@ -1233,53 +1233,73 @@ def test_m04_streak_uses_cleaned_period_sequence():
     assert "连涨2季" in got["detail"]
 
 
-def test_c5_semiannual_history_uses_labeled_like_for_like_yoy():
-    """事实上只有半年报/年报的指数：标记每半年更新，按上年同期同口径同比，而非和年报互比。"""
+def test_c5_verified_missing_quarter_uses_marked_actual_period_comparison():
+    """缺季度只有经该指数定向理杏仁核查确认未披露，才按上一实际报告期比较并按规定标记。"""
     import screen
-    periods = [
-        (dt.date(2024, 6, 30), dt.date(2024, 8, 25), 80.0),
-        (dt.date(2024, 12, 31), dt.date(2025, 4, 25), 85.0),
-        (dt.date(2025, 6, 30), dt.date(2025, 8, 25), 100.0),
-        (dt.date(2025, 12, 31), dt.date(2026, 4, 25), 105.0),
-        (dt.date(2026, 6, 30), dt.date(2026, 8, 25), 120.0),
+    from fs_gaps import GAP_MARKER
+    fin = [
+        SimpleNamespace(period=dt.date(2025, 12, 31), visible_from=dt.date(2026, 4, 25),
+                        np_ttm=100.0, equity=200.0, revenue_ttm=300.0,
+                        report_type="annual_report"),
+        SimpleNamespace(period=dt.date(2026, 6, 30), visible_from=dt.date(2026, 8, 25),
+                        np_ttm=120.0, equity=220.0, revenue_ttm=330.0,
+                        report_type="interim_report"),
     ]
-    fin = [SimpleNamespace(period=p, visible_from=v, np_ttm=x, equity=x,
-                           revenue_ttm=x, report_type=("interim_report" if p.month == 6
-                                                       else "annual_report"))
-           for p, v, x in periods]
-    got = screen.c5_financial_growth(fin, ["PE", "PB", "PS"], as_of=dt.date(2026, 12, 17))
+    seen = []
+    def verify(periods):
+        seen.append(list(periods))
+        return {"verified": ["2026-03-31"], "unverified": [], "found": []}
+    got = screen.c5_financial_growth(fin, ["PE", "PB", "PS"], as_of=dt.date(2026, 12, 17),
+                                     verify_missing=verify)
     assert got["passed"] is True and got["status"] == "pass"
-    assert got["frequency"] == "semiannual" and got["basis"] == "semiannual_yoy"
-    assert got["frequency_label"] == "财务指标每半年更新"
-    assert got["periods"] == ["2025-06-30", "2026-06-30"]
-    assert "财务指标每半年更新" in got["detail"] and "+20.00%" in got["detail"]
+    assert seen == [["2026-03-31"]]
+    assert got["periods"] == ["2025-12-31", "2026-06-30"]
+    assert got["interval_quarters"] == 2 and got["missing_quarters"] == ["2026-03-31"]
+    assert got["marker"] == GAP_MARKER
+    assert got["detail"].startswith(GAP_MARKER)
+    assert "2025-12-31" in got["detail"] and "2026-06-30" in got["detail"]
+    assert "+20.00%" in got["detail"] and "归母净利润TTM" in got["detail"]
+    assert "归母净资产：+10.00%" in got["detail"]
+    assert "归母净资产TTM" not in got["detail"]
     assert "连涨" not in got["detail"]
 
-    fin_down = [SimpleNamespace(**{**vars(p), "period": (dt.date(2026, 6, 30)
-                                                         if p.period == dt.date(2026, 6, 30)
-                                                         else p.period),
-                                     "np_ttm": (90.0 if p.period == dt.date(2026, 6, 30)
-                                                else p.np_ttm),
-                                     "equity": (90.0 if p.period == dt.date(2026, 6, 30)
-                                                else p.equity),
-                                     "revenue_ttm": (90.0 if p.period == dt.date(2026, 6, 30)
-                                                     else p.revenue_ttm)})
-                for p in fin]
-    bad = screen.c5_financial_growth(fin_down, ["PE"], as_of=dt.date(2026, 12, 17))
-    assert bad["status"] == "rejected" and bad["passed"] is False
-    assert bad["reason"] == "c5_financial_decline"
-    assert "财务指标每半年更新" in bad["detail"]
 
-    # 只有年报+最新半年报、缺上年同期：不得拿年报当上一期互比，只能未判定。
-    missing_prior = [p for p in fin if p.period != dt.date(2025, 6, 30)]
-    miss = screen.c5_financial_growth(missing_prior, ["PE"], as_of=dt.date(2026, 12, 17))
-    assert miss["status"] == "unjudged" and miss["passed"] is False
-    assert miss["reason"] == "半年报同期报告缺失"
-    assert "财务指标每半年更新" in miss["detail"]
+def test_c5_unverified_or_fetched_missing_quarter_is_unjudged_not_marked():
+    import screen
+    fin = [
+        SimpleNamespace(period=dt.date(2025, 12, 31), visible_from=dt.date(2026, 4, 25),
+                        np_ttm=100.0, equity=200.0, revenue_ttm=300.0),
+        SimpleNamespace(period=dt.date(2026, 6, 30), visible_from=dt.date(2026, 8, 25),
+                        np_ttm=120.0, equity=220.0, revenue_ttm=330.0),
+    ]
+    # 没有核查/核查不通过：不能算跨期环比、不能标“未披露”。
+    got = screen.c5_financial_growth(fin, ["PE"], as_of=dt.date(2026, 12, 17),
+                                     verify_missing=lambda ps: {"verified": [], "unverified": [{"period": p} for p in ps]})
+    assert got["status"] == "unjudged" and got["passed"] is False
+    assert got["reason"] == "季度数据缺失未核实"
+    assert got["marker"] == ""
+    # 定向查到了记录（说明是取数缺口而非未披露）也不得冒充未披露。
+    found = screen.c5_financial_growth(fin, ["PE"], as_of=dt.date(2026, 12, 17),
+                                       verify_missing=lambda ps: {"verified": [], "found": [{"period": "2026-03-31"}]})
+    assert found["status"] == "unjudged" and found["reason"] == "季度数据缺失未核实"
 
 
-def test_c5_quarterly_history_with_semiannual_gap_stays_unjudged():
-    """历史里有季度报告但目标前缺整季：仍是数据缺口，不能误判为半年报口径。"""
+def test_c5_verified_gap_over_12_months_is_not_comparable():
+    import screen
+    fin = [
+        SimpleNamespace(period=dt.date(2024, 6, 30), visible_from=dt.date(2024, 8, 25),
+                        np_ttm=100.0, equity=200.0, revenue_ttm=300.0),
+        SimpleNamespace(period=dt.date(2026, 6, 30), visible_from=dt.date(2026, 8, 25),
+                        np_ttm=120.0, equity=220.0, revenue_ttm=330.0),
+    ]
+    called = []
+    got = screen.c5_financial_growth(fin, ["PE"], as_of=dt.date(2026, 12, 17),
+                                     verify_missing=lambda ps: called.append(ps) or {"verified": [d.isoformat() for d in ps]})
+    assert got["status"] == "unjudged" and got["reason"] == "跨报告期超过12个月"
+    assert called == []
+
+
+def test_c5_unverified_gap_is_unjudged_not_quarterly_qoq():
     import screen
     fin = [
         _fin_pt(dt.date(2025, 3, 31), dt.date(2025, 4, 25), 100.0),
@@ -1288,8 +1308,21 @@ def test_c5_quarterly_history_with_semiannual_gap_stays_unjudged():
         _fin_pt(dt.date(2026, 6, 30), dt.date(2026, 8, 25), 130.0),
     ]
     got = screen.c5_financial_growth(fin, ["PE"], as_of=dt.date(2026, 12, 17))
-    assert got["frequency"] == "quarterly"
-    assert got["status"] == "unjudged" and got["reason"] == "财务报告期不相邻"
+    assert got["status"] == "unjudged"
+    assert got["reason"] == "季度缺口待核查"
+    assert got["marker"] == ""
+
+
+def test_c5_known_decline_beats_other_missing_field():
+    import screen
+    fin = [
+        SimpleNamespace(period=dt.date(2025, 12, 31), visible_from=dt.date(2026, 4, 25),
+                        np_ttm=100.0, equity=None, revenue_ttm=300.0),
+        SimpleNamespace(period=dt.date(2026, 3, 31), visible_from=dt.date(2026, 4, 30),
+                        np_ttm=90.0, equity=None, revenue_ttm=330.0),
+    ]
+    got = screen.c5_financial_growth(fin, ["PE", "PB"], as_of=dt.date(2026, 12, 17))
+    assert got["status"] == "rejected" and got["reason"] == "c5_financial_decline"
 
 
 # ====================================================================== M-05
