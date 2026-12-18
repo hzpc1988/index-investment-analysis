@@ -1233,6 +1233,65 @@ def test_m04_streak_uses_cleaned_period_sequence():
     assert "连涨2季" in got["detail"]
 
 
+def test_c5_semiannual_history_uses_labeled_like_for_like_yoy():
+    """事实上只有半年报/年报的指数：标记每半年更新，按上年同期同口径同比，而非和年报互比。"""
+    import screen
+    periods = [
+        (dt.date(2024, 6, 30), dt.date(2024, 8, 25), 80.0),
+        (dt.date(2024, 12, 31), dt.date(2025, 4, 25), 85.0),
+        (dt.date(2025, 6, 30), dt.date(2025, 8, 25), 100.0),
+        (dt.date(2025, 12, 31), dt.date(2026, 4, 25), 105.0),
+        (dt.date(2026, 6, 30), dt.date(2026, 8, 25), 120.0),
+    ]
+    fin = [SimpleNamespace(period=p, visible_from=v, np_ttm=x, equity=x,
+                           revenue_ttm=x, report_type=("interim_report" if p.month == 6
+                                                       else "annual_report"))
+           for p, v, x in periods]
+    got = screen.c5_financial_growth(fin, ["PE", "PB", "PS"], as_of=dt.date(2026, 12, 17))
+    assert got["passed"] is True and got["status"] == "pass"
+    assert got["frequency"] == "semiannual" and got["basis"] == "semiannual_yoy"
+    assert got["frequency_label"] == "财务指标每半年更新"
+    assert got["periods"] == ["2025-06-30", "2026-06-30"]
+    assert "财务指标每半年更新" in got["detail"] and "+20.00%" in got["detail"]
+    assert "连涨" not in got["detail"]
+
+    fin_down = [SimpleNamespace(**{**vars(p), "period": (dt.date(2026, 6, 30)
+                                                         if p.period == dt.date(2026, 6, 30)
+                                                         else p.period),
+                                     "np_ttm": (90.0 if p.period == dt.date(2026, 6, 30)
+                                                else p.np_ttm),
+                                     "equity": (90.0 if p.period == dt.date(2026, 6, 30)
+                                                else p.equity),
+                                     "revenue_ttm": (90.0 if p.period == dt.date(2026, 6, 30)
+                                                     else p.revenue_ttm)})
+                for p in fin]
+    bad = screen.c5_financial_growth(fin_down, ["PE"], as_of=dt.date(2026, 12, 17))
+    assert bad["status"] == "rejected" and bad["passed"] is False
+    assert bad["reason"] == "c5_financial_decline"
+    assert "财务指标每半年更新" in bad["detail"]
+
+    # 只有年报+最新半年报、缺上年同期：不得拿年报当上一期互比，只能未判定。
+    missing_prior = [p for p in fin if p.period != dt.date(2025, 6, 30)]
+    miss = screen.c5_financial_growth(missing_prior, ["PE"], as_of=dt.date(2026, 12, 17))
+    assert miss["status"] == "unjudged" and miss["passed"] is False
+    assert miss["reason"] == "半年报同期报告缺失"
+    assert "财务指标每半年更新" in miss["detail"]
+
+
+def test_c5_quarterly_history_with_semiannual_gap_stays_unjudged():
+    """历史里有季度报告但目标前缺整季：仍是数据缺口，不能误判为半年报口径。"""
+    import screen
+    fin = [
+        _fin_pt(dt.date(2025, 3, 31), dt.date(2025, 4, 25), 100.0),
+        _fin_pt(dt.date(2025, 6, 30), dt.date(2025, 8, 25), 110.0),
+        _fin_pt(dt.date(2025, 12, 31), dt.date(2026, 4, 25), 120.0),
+        _fin_pt(dt.date(2026, 6, 30), dt.date(2026, 8, 25), 130.0),
+    ]
+    got = screen.c5_financial_growth(fin, ["PE"], as_of=dt.date(2026, 12, 17))
+    assert got["frequency"] == "quarterly"
+    assert got["status"] == "unjudged" and got["reason"] == "财务报告期不相邻"
+
+
 # ====================================================================== M-05
 
 
