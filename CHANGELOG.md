@@ -1,3 +1,100 @@
+## v413 · 2026-12-18
+
+修复test_platform未知规模候选断言的缩进，恢复测试收集；v411功能逻辑不变。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `etf_data.py`
+- `etf_shares.py`
+- `fs_gaps.py`
+- `install.py`
+- `manifest.json`
+- `report.py`
+- `run.py`
+- `screen.py`
+- `stats/fundamentals.py`
+- `stats/test_fs_gaps.py`
+- `stats/test_platform.py`
+- `stats/test_review_screen.py`
+- `stats/test_review_stats.py`
+- `stats/test_workbuddy_gate.py`
+- `version_lock.json`
+- `workbuddy_gate.py`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v412 · 2026-12-18
+
+PR#2审阅收尾：更新平台测试对v411“任一未知规模候选→未判定”的旧断言；安装薄SKILL中私有解释器路径双反斜线转义，消除SyntaxWarning。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `etf_data.py`
+- `etf_shares.py`
+- `fs_gaps.py`
+- `install.py`
+- `manifest.json`
+- `report.py`
+- `run.py`
+- `screen.py`
+- `stats/fundamentals.py`
+- `stats/test_fs_gaps.py`
+- `stats/test_platform.py`
+- `stats/test_review_screen.py`
+- `stats/test_review_stats.py`
+- `stats/test_workbuddy_gate.py`
+- `version_lock.json`
+- `workbuddy_gate.py`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v411 · 2026-12-18
+
+PR#2审阅问题全面修复：fs_gaps真实季度reportType拼写、C类已知下降优先否决、G检测按最早可见版本且异常期退出统计/分位；单指数报告增加逐期核验表、fin_stats不再塞嵌套dict、审计计数去重；ETF未知规模候选不再被过滤、官方份额按日补齐/失败不缓存/force生效/历史深交所回退/分页不一致整批拒绝、缺费率整批中止、缺失价重试、费率缓存落盘；WorkBuddy gate注册模式防嵌套与覆盖、解析解释器fallback、json错误/警告保留、token绝对路径、薄SKILL恢复指引；回归测试同步。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `etf_data.py`
+- `etf_shares.py`
+- `fs_gaps.py`
+- `install.py`
+- `manifest.json`
+- `report.py`
+- `run.py`
+- `screen.py`
+- `stats/fundamentals.py`
+- `stats/test_fs_gaps.py`
+- `stats/test_review_screen.py`
+- `stats/test_review_stats.py`
+- `stats/test_workbuddy_gate.py`
+- `version_lock.json`
+- `workbuddy_gate.py`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v410 · 2026-12-18
 
 workbuddy_gate.py根CLI入口补config.ensure_utf8_stdio，满足所有根入口UTF-8 stdio硬检查；总开关测试保持通过。

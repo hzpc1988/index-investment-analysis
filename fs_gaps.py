@@ -66,9 +66,9 @@ def _usable_point(row, period: dt.date, as_of: dt.date | None, code: str):
         return None, "报告期不匹配"
     rt = str(row.get("reportType") or "")
     month = period.month
-    allowed_types = {3: {"first_quarter_report", "quarterly_report"},
+    allowed_types = {3: {"first_quarterly_report", "first_quarter_report", "quarterly_report"},
                      6: {"interim_report", "semiannual_report", "quarterly_report"},
-                     9: {"third_quarter_report", "quarterly_report"},
+                     9: {"third_quarterly_report", "third_quarter_report", "quarterly_report"},
                      12: {"annual_report", "quarterly_report"}}.get(month, set())
     if allowed_types and rt not in allowed_types:
         return None, f"报告类型不匹配:{rt or '缺失'}"
@@ -154,8 +154,6 @@ def verify_missing_quarters(ds, code: str, area: str, missing_periods,
                         verified.append(iso)
                 res["raw_sha256"] = raw_hash; res["raw_rows"] = len(rows)
                 res["url"] = url; res["fs_table_type"] = subtype
-                if res["state"] in ("C", "H"):
-                    found.append({"period": iso, "detail": res["detail"], "state": res["state"]})
             except _NoData:
                 res["state"] = "H" if core else "E"
                 res["detail"] = "核心定期报告期不可得（理杏仁无数据）" if core else "理杏仁该季度查询无数据"
@@ -164,7 +162,6 @@ def verify_missing_quarters(ds, code: str, area: str, missing_periods,
                 res["url"] = url; res["fs_table_type"] = subtype
             except Exception as e:  # noqa: BLE001 - 失败绝不冒充未披露
                 res["state"] = "D"; res["detail"] = f"{type(e).__name__}:{str(e)[:160]}"
-                unverified.append({"period": iso, "reason": res["detail"]})
             res["evidence_id"] = hashlib.sha256(f"{key}|{res['state']}|{res.get('raw_sha256','')}".encode()).hexdigest()[:16]
             _append_ledger({"ts": dt.datetime.now().isoformat(timespec="seconds"),
                             "code": code, "area": area, "subtype": subtype, "period": iso,
@@ -224,10 +221,14 @@ def resolve_financial_gaps(ds, code: str, area: str, fin_points,
 def detect_financial_anomalies(fin_points) -> dict[dt.date, str]:
     """识别疑似样本/口径/单位断点：相邻实际期间营收TTM、净资产、净利润TTM同时>50%下滑；
     从首次异常期起向后的报告期全部打标，防未来回归。仅作质量待核，不据此定业绩下降。"""
-    pts = sorted([p for p in fin_points if p.period is not None], key=lambda p: p.period)
-    by = {}
+    pts = [p for p in fin_points if p.period is not None]
+    by: dict[dt.date, object] = {}
     for p in pts:
-        by[p.period] = p
+        old = by.get(p.period)
+        vf = getattr(p, "visible_from", None)
+        old_vf = getattr(old, "visible_from", None) if old is not None else None
+        if old is None or (vf is not None and (old_vf is None or vf < old_vf)):
+            by[p.period] = p
     actual = [p for _, p in sorted(by.items())]
     flagged: dict[dt.date, str] = {}
     reason = "相邻实际报告期营收TTM、净资产、归母净利润TTM同时下滑>50%，疑似样本/口径/单位断点"

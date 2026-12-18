@@ -742,7 +742,10 @@ def run(
         pts = fund_mod.build(fin, verified_missing=verified_missing, gap_results=gap_results,
                              anomaly_periods=anomaly_periods) if fin else []
         if gap_results:
-            fin_stats = {**(fin_stats or {}), "gap_verification": gap_results}
+            fin_stats = {**(fin_stats or {}),
+                         "gap_checks": len(gap_results),
+                         "gap_unresolved": sum(1 for r in gap_results.values()
+                                               if r.get("state") not in ("E", "B"))}
         fin_summary = fund_mod.summarize(pts) if pts else []
         fin_points = pts or []
         for fld, _ in fund_mod.FIN_FIELDS:

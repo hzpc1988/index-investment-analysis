@@ -2164,7 +2164,47 @@ def render_fundamentals(d: ReportData) -> str:
                  f"<td style='text-align:left'>" + (esc(desc) if ok else '<span class="tag warn">财务数据不足</span> ' + esc(desc)) + "</td></tr>")
 
     return (f'<div class="scroll"><table>{head}{body}</table></div>'
-            f'{render_fin_distribution(d)}')
+            f'{_render_fin_periods(d)}{render_fin_distribution(d)}')
+
+
+def _render_fin_periods(d: ReportData) -> str:
+    """逐期财务核验表：把两期报告期、间隔、缺失季度和跨期/异常原因真正展示出来。"""
+    status_text = {
+        "normal_qoq": "正常相邻季度", "verified_missing_quarter": "跨报告期（非QoQ）",
+        "data_quality_anomaly": "数据异常待核/口径断点",
+        "core_report_unavailable": "核心定期报告期不可得",
+        "record_field_missing": "理杏仁有记录但所需财务字段缺失/不可用",
+        "missing_quarter_unverified": "缺季度未核实", "span_over_12m": "跨报告期超过12个月不可比",
+    }
+    labels = {"np_ttm": "净利润TTM", "equity": "净资产", "revenue_ttm": "营业总收入TTM"}
+    rows_html = ""
+    for fld, label in labels.items():
+        for p in d.fin_points:
+            if getattr(p, "placeholder", False):
+                continue
+            q = p.qoq.get(fld)
+            q_cell = pct(q, 1, signed=True, already=True) if q is not None else "<span class='na'>N/A</span>"
+            if p.qoq_marker and q is not None:
+                q_cell += " <span class='sub'>※跨报告期</span>"
+            st = status_text.get(getattr(p, "qoq_status", ""), "")
+            if getattr(p, "qoq_status", "") == "verified_missing_quarter":
+                st += "：" + getattr(p, "qoq_marker", "")
+            if getattr(p, "qoq_marker", "") and getattr(p, "qoq_status", "") == "data_quality_anomaly":
+                st += "：" + getattr(p, "qoq_marker", "")
+            prev = getattr(p, "prev_period", None)
+            gap = "、".join(x.isoformat() for x in getattr(p, "gap_quarters", []))
+            rows_html += (f"<tr><td>{esc(label)}</td><td>{p.period.isoformat()}</td>"
+                          f"<td>{_big_money(p.values.get(fld))}</td><td>{q_cell}</td>"
+                          f"<td>{prev.isoformat() if prev else '—'}</td>"
+                          f"<td>{getattr(p, 'span_quarters', 1) if prev else '—'}</td>"
+                          f"<td>{esc(gap) if gap else '—'}</td>"
+                          f"<td style='text-align:left'>{esc(st) if st else '首期无上期'}</td></tr>")
+    if not rows_html:
+        return ""
+    return ('<h4>逐期财务与环比核验（报告期 / 上一实际期 / 间隔 / 缺失季度）</h4>'
+            '<div class="scroll"><table><tr><th>指标</th><th>报告期</th><th>值</th><th>环比</th>'
+            '<th>上一实际报告期</th><th>间隔季度</th><th>缺失季度</th><th>核验状态/原因</th></tr>'
+            f'{rows_html}</table></div>')
 
 
 def render_fin_distribution(d: ReportData) -> str:

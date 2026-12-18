@@ -46,7 +46,7 @@ def test_verify_missing_quarter_found_or_error_never_claims_undisclosed():
     assert err["verified"] == [] and err["unverified"] and err["all_verified"] is False
 
 
-def _valid_row(period="2026-03-31", report_type="first_quarter_report"):
+def _valid_row(period="2026-03-31", report_type="first_quarterly_report"):
     return {"stockCode": "T1", "date": period + "T00:00:00+08:00",
             "standardDate": period + "T00:00:00+08:00",
             "reportDate": "2026-04-30T00:00:00+08:00", "reportType": report_type,
@@ -93,7 +93,7 @@ def test_c_empty_record_and_h_core_gap_and_g_anomaly():
             return {"data": [{"standardDate": "2026-03-31T00:00:00+08:00",
                               "date": "2026-03-31T00:00:00+08:00",
                               "reportDate": "2026-04-30T00:00:00+08:00",
-                              "reportType": "first_quarter_report", "q": {}}]}
+                              "reportType": "first_quarterly_report", "q": {}}]}
     c = fs_gaps.verify_missing_quarters(DS3("empty"), "T2", "cn", ["2026-03-31"],
                                         fs_table_type="hybrid", as_of=dt.date(2026, 12, 17))
     assert c["results"]["2026-03-31"]["state"] == "C"
@@ -112,3 +112,18 @@ def test_c_empty_record_and_h_core_gap_and_g_anomaly():
     ]
     anomalies = fs_gaps.detect_financial_anomalies(fin)
     assert set(anomalies) == {dt.date(2025, 12, 31), dt.date(2026, 6, 30)}
+
+
+def test_g_detector_uses_earliest_visible_version_for_duplicate_periods():
+    import contracts
+    def pt(period, vis, v):
+        return contracts.FinPoint(period=period, visible_from=vis,
+                                  np_ttm=v, equity=v, revenue_ttm=v)
+    fin = [
+        pt(dt.date(2025, 9, 30), dt.date(2025, 11, 1), 110.0),
+        pt(dt.date(2025, 12, 31), dt.date(2026, 3, 1), 20.0),   # earliest
+        pt(dt.date(2025, 12, 31), dt.date(2026, 6, 1), 120.0),  # later restatement
+        pt(dt.date(2026, 3, 31), dt.date(2026, 5, 1), 130.0),
+    ]
+    flagged = fs_gaps.detect_financial_anomalies(fin)
+    assert dt.date(2025, 12, 31) in flagged and dt.date(2026, 3, 31) in flagged

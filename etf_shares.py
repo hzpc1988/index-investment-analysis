@@ -427,10 +427,9 @@ def fetch_szse_list_shares(target) -> dict[str, dict]:
             if pagecount == 0:
                 return {}
         elif list_date != target_iso:
-            LOGGER.warning("深交所ETF份额列表第%d页日期 %s != 目标日 %s，丢弃该页",
-                           page, list_date, target_iso)
-            page += 1
-            continue
+            raise SharesFetchError(
+                f"深交所ETF份额列表第{page}页日期 {list_date} != 目标日 {target_iso}；"
+                "分页快照不一致，整批拒绝")
         rows = block.get("data")
         if not isinstance(rows, list):
             raise SharesFetchError(f"深交所ETF份额列表第{page}页缺少 data 数组")

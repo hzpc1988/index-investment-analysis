@@ -28,30 +28,41 @@ _SHARES_MAP_CACHE: dict[str, dict] = {}
 _SHARES_MAP_LOCK = threading.Lock()
 
 
-def _official_shares_map(target_iso: str) -> dict:
-    """一次性取得 ≤target 的最新交易所正式日度份额（全市场映射）；目标日未发布时回退最近已披露日并保留真实日期。"""
+def _official_shares_map(target_iso: str, *, force: bool = False) -> dict:
+    """取得 ≤target 的官方日度份额（全市场映射）。
+
+    目标日可能只公布了上交所或深交所之一；必须逐日向前补齐缺失代码，不能因
+    “目标日有非空映射”就跳过另一交易所。失败/空结果不进入进程缓存。
+    """
     with _SHARES_MAP_LOCK:
-        if target_iso in _SHARES_MAP_CACHE:
+        if not force and target_iso in _SHARES_MAP_CACHE:
             return _SHARES_MAP_CACHE[target_iso]
         import etf_shares
         rows: dict = {}
         try:
-            rows = etf_shares.load_official_shares(target_iso) or {}
+            rows = etf_shares.load_official_shares(target_iso, force=force) or {}
         except Exception:
             rows = {}
-        if not rows:
-            d0 = dt.date.fromisoformat(target_iso)
-            for back in range(1, 11):
-                dp = d0 - dt.timedelta(days=back)
-                if dp.weekday() >= 5:
-                    continue
-                try:
-                    rows = etf_shares.load_official_shares(dp.isoformat()) or {}
-                except Exception:
-                    rows = {}
-                if rows:
-                    break
-        _SHARES_MAP_CACHE[target_iso] = rows
+        d0 = dt.date.fromisoformat(target_iso)
+        # 先合并目标日（优先），再用之前已披露日补齐目标日尚未公布/分页缺失的代码；
+        # 日期保留每条记录自己的 shares_date，不把旧日份额标成目标日。
+        for back in range(1, 11):
+            dp = d0 - dt.timedelta(days=back)
+            if dp.weekday() >= 5:
+                continue
+            try:
+                prev = etf_shares.load_official_shares(dp.isoformat()) or {}
+            except Exception:
+                prev = {}
+            added = 0
+            for code, rec in prev.items():
+                if code not in rows:
+                    rows[code] = rec
+                    added += 1
+            if rows and added == 0:
+                break
+        if rows:
+            _SHARES_MAP_CACHE[target_iso] = rows
         return rows
 try:
     CACHE.mkdir(parents=True, exist_ok=True)
@@ -636,7 +647,16 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
     start = end_date - dt.timedelta(days=370)
     # 1) 正式份额：沪深交易所官方日度总份额（含自己的基准日）；失败不拿其它来源冒充。
     try:
-        sh = _official_shares_map(end_iso).get(code)
+        try:
+            shmap = _official_shares_map(end_iso, force=True) if force else _official_shares_map(end_iso)
+        except TypeError:
+            # 兼容测试/旧调用注入的单参数映射器。
+            shmap = _official_shares_map(end_iso)
+        sh = shmap.get(code)
+        if not sh and code[:1] in "013":
+            # 深交所历史目标日：最新列表不含该日，按同一目标日走逐基金历史回退。
+            import etf_shares
+            sh = etf_shares.get_shares(code, end_iso) or None
         if sh:
             out["shares"] = float(sh["shares"])
             out["shares_date"] = str(sh["shares_date"])[:10]

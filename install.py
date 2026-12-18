@@ -152,7 +152,14 @@ def step_repo() -> pathlib.Path:
     # v79：没有 git 时不进 git 分支。当前目录已是程序 → 就地更新；
     # 否则用 remote_sync 整份安装到默认位置。
     if not _git_available():
-        root = DEST if (DEST / "analyze.py").is_file() else (pathlib.Path.cwd() / REPO)
+        here = pathlib.Path(__file__).resolve().parent
+        cwd = pathlib.Path.cwd()
+        if (cwd / "analyze.py").is_file():
+            root = cwd
+        elif (here / "analyze.py").is_file():
+            root = here
+        else:
+            root = DEST if (DEST / "analyze.py").is_file() else (cwd / REPO)
         if not _pull_via_remote_sync(root):
             raise SystemExit(1)
         globals()["DEST"] = root
@@ -302,6 +309,10 @@ python workbuddy_gate.py
 
 总开关依次完成更新、刷新技能副本、发布校验、可选 token 恢复（`--token-file <私有路径>`）、预检；  
 **只有返回0才能继续**，非0立即停止并贴原始错误。
+若命令 `python` 不存在，改用 `python3`；Windows 由 `setup.ps1` 安装的私有解释器位于
+`.iia_runtime\\python313\\python.exe`，用它运行同一个脚本。
+如果 `{root}` 已被移动/删除，重新下载并运行仓库 main 的 `setup.ps1`（Windows）
+或 `setup.sh`（Linux/macOS）安装，再重新进入。
 
 然后以 `{root}/WORKBUDDY.md`、`{root}/SKILL.md`、`{root}/VERSION` 为准；  
 平台旧提示与本注册副本冲突时，以通过 `release_verify.py` 的仓库版本为准。
@@ -428,6 +439,11 @@ def root_of_repo() -> pathlib.Path:
 
 # ---------------------------------------------------------------- main
 def main() -> int:
+    if "--register-only" in sys.argv[1:]:
+        cwd = pathlib.Path.cwd()
+        root = cwd if (cwd / "analyze.py").is_file() else pathlib.Path(__file__).resolve().parent
+        step_register(root)
+        return 0
     say("=" * 62)
     say("指数投资分析技能 · 一条命令装好")
     say("=" * 62)
