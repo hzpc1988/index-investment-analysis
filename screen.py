@@ -14,7 +14,7 @@ rejected.csv / unjudged.csv / size_unknown.csv / results.json
 所有块的均值等权平均为 M，所有块的真实中位等权平均为 T，A=(M+T)/2。
 不含净期望中位、历史全低区 H、胜率、规模、费率。
 报告“入选清单”处提供折叠按钮，展开只展示排名结果表，不展示公式。
-退出码：0 全部判定；3 有未判定（≤5%）；4 中止（未判定 >5%）。
+退出码：0 全部判定；3 有未判定（≤0.5%）；4 中止（未判定 >0.5%）；1/2 为入口或参数错误。
 """
 from __future__ import annotations
 
@@ -2955,7 +2955,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"报告：{_report_path(out_dir)}（另见 report.md / selected.csv / rejected.csv）")
     AREA_TARGETS.clear()
     DIRECT_TARGET_UNCONFIRMED.clear()
-    if counts["total"] and counts["unjudged"] / counts["total"] > 0.05:
+    if counts["total"] and counts["unjudged"] / counts["total"] > 0.005:
         return 4
     return 3 if counts["unjudged"] else 0
 
