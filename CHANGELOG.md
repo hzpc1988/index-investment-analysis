@@ -1,3 +1,21 @@
+## v430 · 2026-12-19
+
+v430 新增独立只读report_audit.py：仅标准库重算seal报告/内嵌子文档/24附件哈希、results计数分区、CSV引号内换行正确计行、key_values哈希对账，写audit_report.json；真实v429报告审计passed=true。明确仍缺C5/分位/XIRR oracle、外部锚和数据源P1。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v429 · 2026-12-19
 
 v429 单文件封存兼容性：有效seal复用不再重建子HTML；legacy三HTML夹具保留兼容合并；更新旧测试对子HTML存在性的断言；新增report_seal/ETF边界测试在v428/v429。

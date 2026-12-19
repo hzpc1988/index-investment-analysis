@@ -1,0 +1,99 @@
+"""独立只读交付审计（v430）。
+
+不 import 生产计算/渲染模块；只用标准库从磁盘字节重算哈希、解析合并页内嵌的
+两份子报告、核对计数/CSV 行数，并写出 audit_report.json。它不是外部签名锚，
+只把“生产器自检”变成可由独立进程复核的证据。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import pathlib
+import re
+import sys
+import csv
+
+
+def h(p: pathlib.Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def audit(root: pathlib.Path, out: pathlib.Path) -> dict:
+    root, out = root.resolve(), out.resolve()
+    day = out.name
+    checks: list[dict] = []
+    seal_path = out / "seal.json"
+    seal = json.loads(seal_path.read_text(encoding="utf-8")) if seal_path.is_file() else {}
+    checks.append({"id": "seal.schema", "ok": seal.get("schema") == "iia-report-seal/2"
+                   and seal.get("status") == "complete"})
+    rp = out / str((seal.get("report") or {}).get("path", "")).split("/")[-1]
+    raw = rp.read_bytes() if rp.is_file() else b""
+    checks.append({"id": "report.hash", "ok": bool(raw) and hashlib.sha256(raw).hexdigest()
+                   == (seal.get("report") or {}).get("sha256")})
+    emb = {}
+    text = raw.decode("utf-8", errors="replace")
+    for role, sid in (("screen", "doc-scr"), ("distribution", "doc-dist")):
+        m = re.search(r'<script[^>]*id=["\']' + sid + r'["\'][^>]*>(.*?)</script>', text, re.S)
+        if m:
+            try:
+                emb[role] = hashlib.sha256(json.loads(m.group(1)).encode("utf-8")).hexdigest()
+            except Exception:  # noqa: BLE001
+                emb[role] = None
+    checks.append({"id": "embedded.hash", "ok": bool(emb) and emb == seal.get("embedded")})
+    bad = []
+    for a in seal.get("artifacts") or []:
+        p = (root / a.get("path", "")).resolve()
+        try:
+            p.relative_to(root)
+        except ValueError:
+            bad.append(a.get("path")); continue
+        if not p.is_file() or p.stat().st_size != a.get("bytes") or h(p) != a.get("sha256"):
+            bad.append(a.get("path"))
+    checks.append({"id": "artifacts.hash", "ok": not bad, "bad": bad[:10]})
+    res_path = root / "reports_screen" / day / "results.json"
+    counts = json.loads(res_path.read_text(encoding="utf-8")).get("counts", {}) if res_path.is_file() else {}
+    total = sum(int(counts.get(k, 0)) for k in ("selected", "rejected", "unjudged"))
+    checks.append({"id": "counts.partition", "ok": bool(counts) and total == int(counts.get("total", -1))
+                   and counts == seal.get("counts")})
+    # CSV 行数（不含表头）与结果状态数核对；缺文件视为不通过。
+    csv_dir = root / "reports_screen" / day
+    bad_csv = []
+    for name, key in (("selected.csv", "selected"), ("rejected.csv", "rejected"), ("unjudged.csv", "unjudged")):
+        p = csv_dir / name
+        if not p.is_file():
+            bad_csv.append(name + ":missing"); continue
+        with p.open(encoding="utf-8", errors="replace", newline="") as _f:
+            n = max(0, sum(1 for _ in csv.reader(_f)) - 1)
+        if n != int(counts.get(key, 0)):
+            bad_csv.append(f"{name}:{n}!={counts.get(key, 0)}")
+    checks.append({"id": "csv.counts", "ok": not bad_csv, "bad": bad_csv})
+    kv_path = out / "key_values.json"
+    kv_ok = False
+    if kv_path.is_file():
+        kv = json.loads(kv_path.read_text(encoding="utf-8"))
+        kv_ok = (kv.get("counts") == counts and seal.get("key_values_sha256") == h(kv_path))
+    checks.append({"id": "key_values", "ok": kv_ok})
+    passed = all(c.get("ok") for c in checks)
+    report = {
+        "schema": "iia-audit-report/1", "auditor": "report_audit/v430-independent-readonly",
+        "checker_sha256": h(pathlib.Path(__file__).resolve()), "generated_at": __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds"),
+        "seal_sha256": h(seal_path) if seal_path.is_file() else "",
+        "counts": counts, "checks": checks, "passed": passed,
+        "anchor_state": "local_ledger_only_unanchored",
+        "limitation": "独立哈希/计数复核；尚未覆盖原始数据独立重算、C5/分位/XIRR oracle 与外部可信锚。",
+    }
+    (out / "audit_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    root = pathlib.Path(argv[0]) if len(argv) > 0 else pathlib.Path(__file__).resolve().parent
+    out = pathlib.Path(argv[1]) if len(argv) > 1 else root / "reports_atlas" / __import__("datetime").date.today().strftime("%Y%m%d")
+    rep = audit(root, out)
+    print(json.dumps({"passed": rep["passed"], "checks": [c["id"] for c in rep["checks"] if not c.get("ok")]}, ensure_ascii=False))
+    return 0 if rep["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
