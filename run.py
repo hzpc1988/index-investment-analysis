@@ -480,10 +480,16 @@ def run(
         # 报表类型取**这个指数自己的**（`fs_table_type`，来自理杏仁指数清单）：
         #   按市场硬编码 hybrid 是错的 —— 931152 CS创新药 是 non_financial，
         #   走 hybrid 返回空数组，报告就会谎称「接口没数据」。v38 实测修正。
-        r2 = ds.fetch_fs(code, dt.date(2000, 1, 1), e,
+        r2 = ds.fetch_fs(code, dt.date(2000, 1, 1), e, area=area,
+                         metrics=list(config.FIN_METRICS) + ["q.bs.toe.t"],
                          fs_table_type=uinfo.fs_table_type or None)
         if r2.ok:
             fin, fin_stats = r2.fin, r2.fin_stats
+            if r2.data:
+                _fin2, _stats2 = contracts.normalize_fin(
+                    r2.data, code=code, allow_total_equity_fallback=True)
+                if _fin2:
+                    fin, fin_stats = _fin2, _stats2
             fs_table_type = r2.fs_table_type
             fs_route_note = r2.fs_route_note
             if fs_route_note:
@@ -713,7 +719,33 @@ def run(
     fin_points: list[Any] = []
     fin_warn = ""
     with _guard(degraded, "财务分位与环比"):
-        pts = fund_mod.build(fin) if fin else []
+        verified_missing: set[dt.date] = set()
+        gap_results: dict = {}
+        anomaly_periods: set[dt.date] = set()
+        import fs_gaps
+        if fin and not synthetic and not offline:
+            try:
+                fin, gap_results = fs_gaps.resolve_financial_gaps(
+                    ds, code, area, fin, fs_table_type=fs_table_type,
+                    metrics=list(config.FIN_METRICS) + ["q.bs.toe.t"], as_of=cutoff)
+                verified_missing = {dt.date.fromisoformat(iso)
+                                    for iso, r in gap_results.items() if r.get("state") == "E"}
+                if any(r.get("state") != "E" for r in gap_results.values()):
+                    print("  ⚠️ 季度缺口定向核查存在未确认/字段不可用/核心期缺口；不计算跨期或记数据异常待核",
+                          file=sys.stderr)
+            except Exception as e:  # noqa: BLE001
+                print(f"  ⚠️ 季度缺口定向核查失败（未核实）：{type(e).__name__}: {e}", file=sys.stderr)
+        anomalies = fs_gaps.detect_financial_anomalies(fin) if fin else {}
+        anomaly_periods = set(anomalies)
+        if anomalies:
+            degraded.append(("财务数据质量", fs_gaps.DATA_ANOMALY_LABEL + "：" + next(iter(anomalies.values()))))
+        pts = fund_mod.build(fin, verified_missing=verified_missing, gap_results=gap_results,
+                             anomaly_periods=anomaly_periods) if fin else []
+        if gap_results:
+            fin_stats = {**(fin_stats or {}),
+                         "gap_checks": len(gap_results),
+                         "gap_unresolved": sum(1 for r in gap_results.values()
+                                               if r.get("state") not in ("E", "B"))}
         fin_summary = fund_mod.summarize(pts) if pts else []
         fin_points = pts or []
         for fld, _ in fund_mod.FIN_FIELDS:

@@ -1,3 +1,427 @@
+## v416 · 2026-12-19
+
+第五轮复审收尾：install非破坏性pull去掉--quiet避免异常被吞成rc0误报成功并补失败测试；D审计精确条数断言；异常期→render_fundamentals集成测试改用detect_financial_anomalies实际结果验证逐期表接线。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `install.py`
+- `manifest.json`
+- `stats/test_fs_gaps.py`
+- `stats/test_platform.py`
+- `stats/test_review_stats.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v415 · 2026-12-19
+
+第四轮复审收尾：修复install.py现有仓库直接运行跳过更新回归，改非破坏性remote_sync.pull；补Q3真实reportType、C审计条数、报告逐期表/异常集成、已有仓库安装安全对齐回归测试。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `install.py`
+- `manifest.json`
+- `stats/test_fs_gaps.py`
+- `stats/test_platform.py`
+- `stats/test_review_stats.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v414 · 2026-12-19
+
+第三轮复审残项修复：C类缺口不再写未披露标记、H补回found审计；ETF份额回退节假日不提前break且补齐双所、深交所历史复用已加载map避免N倍重复请求；缺费率中止仅在etf_data_incomplete时触发、首次fetch异常也force重试、盘前自动目标日可写费率缓存；WorkBuddy install现有仓库标记校验防误选无关项目、旧gate升级不再覆盖下载、Windows私有Python路径改父目录 ..\.iia_runtime；补C marker/H found/ETF节假日回退回归测试。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `etf_data.py`
+- `etf_shares.py`
+- `fs_gaps.py`
+- `install.py`
+- `manifest.json`
+- `screen.py`
+- `stats/test_etf_data.py`
+- `stats/test_fs_gaps.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v413 · 2026-12-18
+
+修复test_platform未知规模候选断言的缩进，恢复测试收集；v411功能逻辑不变。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `etf_data.py`
+- `etf_shares.py`
+- `fs_gaps.py`
+- `install.py`
+- `manifest.json`
+- `report.py`
+- `run.py`
+- `screen.py`
+- `stats/fundamentals.py`
+- `stats/test_fs_gaps.py`
+- `stats/test_platform.py`
+- `stats/test_review_screen.py`
+- `stats/test_review_stats.py`
+- `stats/test_workbuddy_gate.py`
+- `version_lock.json`
+- `workbuddy_gate.py`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v412 · 2026-12-18
+
+PR#2审阅收尾：更新平台测试对v411“任一未知规模候选→未判定”的旧断言；安装薄SKILL中私有解释器路径双反斜线转义，消除SyntaxWarning。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `etf_data.py`
+- `etf_shares.py`
+- `fs_gaps.py`
+- `install.py`
+- `manifest.json`
+- `report.py`
+- `run.py`
+- `screen.py`
+- `stats/fundamentals.py`
+- `stats/test_fs_gaps.py`
+- `stats/test_platform.py`
+- `stats/test_review_screen.py`
+- `stats/test_review_stats.py`
+- `stats/test_workbuddy_gate.py`
+- `version_lock.json`
+- `workbuddy_gate.py`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v411 · 2026-12-18
+
+PR#2审阅问题全面修复：fs_gaps真实季度reportType拼写、C类已知下降优先否决、G检测按最早可见版本且异常期退出统计/分位；单指数报告增加逐期核验表、fin_stats不再塞嵌套dict、审计计数去重；ETF未知规模候选不再被过滤、官方份额按日补齐/失败不缓存/force生效/历史深交所回退/分页不一致整批拒绝、缺费率整批中止、缺失价重试、费率缓存落盘；WorkBuddy gate注册模式防嵌套与覆盖、解析解释器fallback、json错误/警告保留、token绝对路径、薄SKILL恢复指引；回归测试同步。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `etf_data.py`
+- `etf_shares.py`
+- `fs_gaps.py`
+- `install.py`
+- `manifest.json`
+- `report.py`
+- `run.py`
+- `screen.py`
+- `stats/fundamentals.py`
+- `stats/test_fs_gaps.py`
+- `stats/test_review_screen.py`
+- `stats/test_review_stats.py`
+- `stats/test_workbuddy_gate.py`
+- `version_lock.json`
+- `workbuddy_gate.py`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v410 · 2026-12-18
+
+workbuddy_gate.py根CLI入口补config.ensure_utf8_stdio，满足所有根入口UTF-8 stdio硬检查；总开关测试保持通过。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `install.py`
+- `manifest.json`
+- `stats/test_platform.py`
+- `stats/test_workbuddy_gate.py`
+- `version_lock.json`
+- `workbuddy_gate.py`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v409 · 2026-12-18
+
+WorkBuddy固定总开关workbuddy_gate.py：按序执行remote_sync更新→install→release_verify→可选token_restore→preflight（0全绿/2仅提示通过）→可选--hk探测；任何失败立即停止返回非零并输出原始错误；WORKBUDDY.md及安装薄SKILL改为每次必须运行总开关且返回0才继续；新增回归测试覆盖顺序、preflight提示、失败即停、token/hk顺序。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `install.py`
+- `manifest.json`
+- `stats/test_platform.py`
+- `stats/test_workbuddy_gate.py`
+- `version_lock.json`
+- `workbuddy_gate.py`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v408 · 2026-12-18
+
+WorkBuddy执行契约自适应：docs_current从VERSION/triggers.py/现行入口生成统一路由与开工/汇报说明（触发词统一atlas、单指数analyze、安全更新、校验、功能三未触发N/A）；install.py薄SKILL改为指向仓库最新WORKBUDDY.md/SKILL.md并覆盖两类路由、去旧凭据/输出/单指数旧文案；新增生成文档与注册技能回归测试并纳入CI。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `install.py`
+- `manifest.json`
+- `stats/test_platform.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v407 · 2026-12-18
+
+退出码门槛调整：选基完成但有未判定时，return 3 的容忍比例由≤5%收紧为≤0.5%（严格大于0.5%→4）；screen与atlas复用路径一致，文档/测试同步；退出码0/1/2/3/4语义明示为约定状态非严重度排名。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `manifest.json`
+- `screen.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v406 · 2026-12-18
+
+第二次复核A/B/C/D/E/G/H状态机落地：fs_gaps证据台账/报告类型与reportDate校验/最早原版/可用记录B回填合并重查；C记录字段空不可用、D未核实、E仅非核心Q1或Q3缺失、H核心半年报年报期缺失、G量级/口径异常待核；新增detect_financial_anomalies（931454→未判定，不再当真实业绩下降）；选基c5与单指数fundamentals/report/run同口径、gap_results/anomaly_periods贯通；文档同步；测试增补。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `fs_gaps.py`
+- `manifest.json`
+- `run.py`
+- `screen.py`
+- `stats/fundamentals.py`
+- `stats/test_fs_gaps.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v405 · 2026-12-18
+
+单指数H30533 PB修复：run.py取财务按与选基一致的metricsList（含q.bs.toe.t）并传area、明确回退总权益；H30533净资产从1期恢复25期，PB/净资产跨报告期标记正常显示；选基c5 PB标签改中性“净资产”，不把总权益/反推值冒充归母净资产。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `run.py`
+- `screen.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v404 · 2026-12-18
+
+最终TTM/净资产环比规则补充：新增fs_gaps定向核查测试与c5/报告回归（已核实缺季标记、未核实不标、>12月不可比、已确认下降优先）；run财务取数传area修复H30533单指数报告无财务数据；单指数真实报告H30533验证缺季标记与跨报告期；测试对本机缓存回填增长改为条件只读交叉核对。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `fs_gaps.py`
+- `manifest.json`
+- `report.py`
+- `run.py`
+- `screen.py`
+- `stats/fundamentals.py`
+- `stats/test_fs_gaps.py`
+- `stats/test_review_screen.py`
+- `stats/test_review_stats.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v403 · 2026-12-18
+
+TTM/净资产环比最终规则v403：撤回v402按指数整体semiannual分类与上年同期同比。正常相邻季度利润/营收TTM环比、归母净资产相邻期末值环比均无标记；发现某指数缺季度只定向核查该指数理杏仁季度数据，核实未披露且间隔≤12个月才按最新实际报告期对上一实际报告期计算，统一标记“核查理杏仁季度数据未披露。系最新报告期日期较上一期报告期日期环比”，列两期/间隔/缺失季度，>12个月或未核实→未判定；选基c5与单指数报告(fundamentals/report/run)同步，止损已知下降优先于缺字段；新增fs_gaps、回归测试；修复run财务取数未传area导致H30533无数据。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `fs_gaps.py`
+- `manifest.json`
+- `report.py`
+- `run.py`
+- `screen.py`
+- `stats/fundamentals.py`
+- `stats/test_fs_gaps.py`
+- `stats/test_review_screen.py`
+- `stats/test_review_stats.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v402 · 2026-12-18
+
+条件5半年报口径：contracts.FinPoint保留reportType；仅对历史报告期全部为6/12月末且类型为annual/interim、同时有半年报年报的指数认定“财务指标每半年更新”，按上年同期同口径同比（TTM/时点）比较并显著标记；季报指数仍严格相邻季度QoQ，缺季度不冒充半年报。真实复核5只：930931入选，930604/930796/931454/H30533因同比财务下降明确否决，5只全部判定、0未判定。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `contracts.py`
+- `manifest.json`
+- `screen.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v401 · 2026-12-17
+
+修复 test_etf_data 新用例同样依赖 pytest tmp_path 的问题：自带独立临时目录 fixture，适配 ci_check -p no:tmpdir；ETF 口径不变。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `stats/test_etf_data.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v400 · 2026-12-17
+
+修复新增 etf_shares 单测依赖 pytest tmp_path 在 ci_check -p no:tmpdir 下 setup 报错：改用独立临时目录并清理；其余 v399 ETF 口径不变。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `stats/test_etf_shares.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v399 · 2026-12-17
+
+选基 ETF 口径 v399：基金净资产规模（估算）=沪深交易所正式日度总份额×最新已公布官方单位净值，明确标注最新正式份额日期/最新官方净值日期；允许已发生已公布的滞后官方净值并标注；每个指数只判定规模最大 ETF；删除盘中估算/实时价/腾讯快照份额/场内总市值口径与收尾刷新未来日期缺陷；新增沪深官方份额模块及回归测试。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `etf_data.py`
+- `etf_shares.py`
+- `manifest.json`
+- `number_contract.py`
+- `screen.py`
+- `stats/test_etf_data.py`
+- `stats/test_etf_shares.py`
+- `stats/test_platform.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v398 · 2026-12-17
 
 真实 GitHub Actions 六矩阵第二轮修正：m02 使用北京时间 aware now、R08 测试显式提供假 token 不依赖本机凭据、git 身份失败测试设 user.useConfigOnly 使 Linux/macOS/Windows 一致失败；CI/Parquet/官方 CN 2027 日历保持。
