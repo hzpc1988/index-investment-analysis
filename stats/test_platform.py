@@ -659,6 +659,23 @@ def test_pull_via_remote_sync_does_not_report_failure_as_success(monkeypatch):
     assert install._pull_via_remote_sync(BASE) is False
 
 
+def test_remote_sync_redirect_allows_only_gitee_raw_cdn():
+    import email.message
+    import urllib.error
+    import urllib.request
+    import remote_sync as rs
+    h = rs._SameOriginHTTPSRedirectHandler()
+    headers = email.message.Message()
+    req = urllib.request.Request("https://gitee.com/rising-of-the-dragon/index-investment-analysis/raw/main/AGENTS.md")
+    target = "https://raw.giteeusercontent.com/rising-of-the-dragon/index-investment-analysis/raw/main/AGENTS.md?signature=x"
+    ok = h.redirect_request(req, None, 302, "Found", headers, target)
+    assert ok.full_url == target
+    for bad in ("https://attacker.example/x", "http://raw.giteeusercontent.com/x",
+                "https://raw.giteeusercontent.com:8443/x"):
+        with pytest.raises(urllib.error.HTTPError):
+            h.redirect_request(req, None, 302, "Found", headers, bad)
+
+
 # ---------------------------------------------------------------- 16. v84：工程化收尾
 
 def test_no_emoji_output_is_ascii_only():

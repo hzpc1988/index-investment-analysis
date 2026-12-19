@@ -1,3 +1,22 @@
+## v417 · 2026-12-19
+
+修复WorkBuddy更新302：Gitee raw 现在302到签名CDN raw.giteeusercontent.com，remote_sync安全重定向仅放行gitee.com→raw.giteeusercontent.com的HTTPS/无凭据/443跳转；新增允许与拒绝回归测试；实际_get(raw)下载验证通过。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `remote_sync.py`
+- `stats/test_platform.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v416 · 2026-12-19
 
 第五轮复审收尾：install非破坏性pull去掉--quiet避免异常被吞成rc0误报成功并补失败测试；D审计精确条数断言；异常期→render_fundamentals集成测试改用detect_financial_anomalies实际结果验证逐期表接线。

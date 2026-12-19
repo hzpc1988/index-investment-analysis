@@ -347,7 +347,17 @@ class _SameOriginHTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
             reject("拒绝无法解析的重定向地址")
         if old.scheme.lower() != "https" or new.scheme.lower() != "https":
             reject("拒绝重定向到非 https 地址")
-        if self._origin(old) != self._origin(new) or new.username or new.password:
+        same_origin = self._origin(old) == self._origin(new)
+        # Gitee 自 2026-12 起把 /raw/ 文件 302 到其签名 CDN；只允许这一条固定
+        # 目标域的跨源跳转（HTTPS、无凭据、端口 443），其它跨源仍拒绝。
+        gitee_cdn = (
+            old.hostname in ("gitee.com", "www.gitee.com")
+            and new.hostname == "raw.giteeusercontent.com"
+            and new.scheme.lower() == "https"
+            and not new.username and not new.password
+            and self._origin(new)[2] == 443
+        )
+        if (not same_origin and not gitee_cdn) or new.username or new.password:
             reject("拒绝跨源重定向（仅允许同源 https）")
         return super().redirect_request(req, fp, code, msg, headers, target)
 
