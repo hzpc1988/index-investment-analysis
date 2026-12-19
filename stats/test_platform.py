@@ -2416,6 +2416,8 @@ def test_atlas_main_snapshot_reuse_and_parallel_wiring(tmp, monkeypatch):
     import report_seal
     monkeypatch.setattr(report_seal, "build_key_values", lambda *a, **k: None)
     monkeypatch.setattr(report_seal, "write_seal", lambda *a, **k: None)
+    import report_audit
+    monkeypatch.setattr(report_audit, "audit", lambda *a, **k: {"passed": True, "checks": []})
     # 本测试只验证编排接线；R-07 的产物校验由 test_review_screen.py 单独覆盖。
     monkeypatch.setattr(atlas, "_screen_run_problems", lambda *a, **k: [])
     monkeypatch.setattr(atlas, "_distribution_run_problems", lambda *a, **k: [])

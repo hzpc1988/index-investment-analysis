@@ -1,3 +1,22 @@
+## v434 · 2026-12-19
+
+v434 atlas生成后强制调用独立只读report_audit：失败即非零不宣布交付；audit_report落盘；保持seal/key_values/单文件；更新编排测试桩。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `manifest.json`
+- `stats/test_platform.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v433 · 2026-12-19
 
 v433 完整行级账本v2：key_values.json覆盖全部557行（row_key/status/a_speed/current_pcts/current_values/C5 passed/ETF规模份额NAV/verification/tier）；report_audit校验行数=counts、状态分区、row_key唯一，并保留selected ETF Decimal复算。

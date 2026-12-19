@@ -695,6 +695,13 @@ def main(argv: list[str] | None = None) -> int:
         import report_seal
         report_seal.build_key_values(BASE, out, day=date, scr_dir=scr_dir)
         report_seal.write_seal(BASE, out)
+        import report_audit
+        _audit = report_audit.audit(BASE, out)
+        if not _audit.get("passed"):
+            print("❌ 独立只读交付审计失败：" + "；".join(
+                c.get("id", "?") for c in _audit.get("checks", []) if not c.get("ok")),
+                file=sys.stderr)
+            return 1
     except Exception as _seal_exc:  # noqa: BLE001
         print(f"❌ 最终报告封存失败：{type(_seal_exc).__name__}: {_seal_exc}", file=sys.stderr)
         return 1
