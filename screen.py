@@ -2339,6 +2339,23 @@ def _write_html(out_dir, rows, counts):
     .kpi strong{font-size:19px;font-weight:750;color:#23382a;line-height:1.1}
     .kpi.good{border-left:2px solid var(--good)}.kpi.good strong{color:var(--good)}
     .kpi.warn{border-left:2px solid var(--warn)}.kpi.warn strong{color:var(--warn)}
+    .kpi.gap{border-left:2px solid #c58a27;background:linear-gradient(135deg,#fffaf0,#fffdf7);cursor:help;position:relative}
+    .kpi.gap strong{color:#9a5b13}
+    .kpi.gap .gap-info{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;margin-left:3px;border:1px solid #d9a441;border-radius:50%;font-size:10px;color:#9a5b13;vertical-align:1px}
+    .kpi.gap .gap-more{margin-left:auto;color:#9a5b13;font-size:10px;font-weight:750;text-decoration:none;white-space:nowrap;border-bottom:1px dashed #d9a441}
+    .kpi.gap .gap-more:hover{color:#6b4d14}
+    .kpi.gap .gap-tip{display:none;position:absolute;left:0;top:calc(100% + 9px);width:360px;max-width:min(86vw,420px);padding:13px 15px;background:#fffdf8;border:1px solid #e4d3ae;border-radius:13px;box-shadow:0 16px 38px rgba(73,50,17,.18);z-index:120;text-align:left;font-size:12px;line-height:1.6;color:#314234}
+    .kpi.gap:hover .gap-tip,.kpi.gap:focus-within .gap-tip,.kpi.gap.open .gap-tip{display:block}
+    .kpi.gap .gap-tip:before{content:"";position:absolute;left:26px;top:-6px;width:10px;height:10px;background:#fffdf8;border-left:1px solid #e4d3ae;border-top:1px solid #e4d3ae;transform:rotate(45deg)}
+    .gap-tip .tip-title{font-weight:800;color:#6b4d14;font-size:12.5px;margin-bottom:8px}
+    .gap-tip ul{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+    .gap-tip li{display:flex;align-items:flex-start;gap:7px;margin:0;padding:0;background:none;border:0;box-shadow:none}
+    .gap-tip li .tip-dot{flex:0 0 6px;width:6px;height:6px;margin-top:7px;border-radius:50%;background:#c58a27}
+    .gap-tip li b{display:block;color:#23382a;font-size:12px;line-height:1.45;white-space:normal}
+    .gap-tip li .tip-why{display:block;color:#7a5a22;font-size:11.5px;line-height:1.5;margin-top:1px;white-space:normal}
+    .gap-tip .tip-foot{margin-top:9px;padding-top:8px;border-top:1px dashed #eadcbe;color:#858f84;font-size:10.5px}
+    @media(max-width:900px){.kpi.gap .gap-more{display:none}.kpi.gap .gap-tip{width:min(88vw,360px)}}
+    @media print{.kpi.gap .gap-tip{display:none!important}}
     .table-wrap{background:var(--panel);border:1px solid var(--line);border-radius:16px;
       box-shadow:0 12px 32px rgba(60,50,25,.06);margin-top:14px;overflow:auto}
     table.selected{font-size:11.5px;background:var(--panel)}
@@ -2450,7 +2467,7 @@ def _write_html(out_dir, rows, counts):
     if rej:
         tail.append(fold("否决清单", len(rej), table(rej, ["名称/代码", "否决原因", "说明"])))
     if unj:
-        tail.append(fold("资料不全清单", len(unj), table(unj, ["名称/代码", "原因"])))
+        tail.append("<div id='gap-list'>" + fold("资料不全清单", len(unj), table(unj, ["名称/代码", "原因"])) + "</div>")
     if unk:
         tail.append(fold("规模未核实清单", len(unk), table(unk, ["名称/代码", "已确认ETF", "说明"])))
     empty_n = []
@@ -2830,6 +2847,36 @@ def _write_html(out_dir, rows, counts):
     @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
     """
 
+    gap_rows = [r for r in rows if r.status == "unjudged"]
+
+    def _gap_short_reason(r):
+        raw = str(r.note or r.fail_reason or "资料不全").strip()
+        if "首因：" in raw:
+            raw = raw.split("首因：", 1)[1]
+        raw = raw.replace("资料不全：", "")
+        if raw.startswith("c5财务字段缺失："):
+            raw = raw.split("：", 1)[1]
+        if raw.startswith("没有资料完整且全部达标的 ETF"):
+            raw = str(r.fail_reason or raw)
+        return raw[:120]
+
+    gap_items = "".join(
+        f"<li><span class='tip-dot'></span><div><b>{esc(r.code)} {esc(r.name)}</b>"
+        f"<span class='tip-why'>{esc(_gap_short_reason(r))}</span></div></li>"
+        for r in gap_rows[:12])
+    if len(gap_rows) > 12:
+        gap_items += f"<li><span class='tip-dot'></span><div><b>另有 {len(gap_rows)-12} 只，见下方资料不全清单</b></div></li>"
+    gap_foot = (f"其中规模未核实 {counts['size_unknown']} 只" if counts.get("size_unknown")
+                else "均为其他资料缺口或信息未核实")
+    if gap_rows:
+        gap_tip = (f"<div class='gap-tip' id='gap-tip' role='tooltip'>"
+                   f"<div class='tip-title'>资料不全（{counts['unjudged']} 只）</div>"
+                   f"<ul>{gap_items}</ul><div class='tip-foot'>{esc(gap_foot)}</div></div>")
+        gap_card = (f"<div class='kpi gap' tabindex='0' role='group' aria-label='资料不全 {counts['unjudged']} 只，详情请见悬浮说明' aria-describedby='gap-tip'>"
+                    f"<b>资料不全 <span class='gap-info' aria-hidden='true'>i</span></b><strong>{counts['unjudged']} 只</strong>"
+                    f"<a class='gap-more' href='#gap-list'>查看明细 ↓</a>{gap_tip}</div>")
+    else:
+        gap_card = "<div class='kpi'><b>资料不全</b><strong>0 只</strong></div>"
     h = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -2845,7 +2892,7 @@ def _write_html(out_dir, rows, counts):
         f"<div class='kpi'><b>扫描指数</b><strong>{counts['total']}</strong></div>"
         f"<div class='kpi good'><b>入选</b><strong>{counts['selected']}</strong></div>"
         f"<div class='kpi warn'><b>否决</b><strong>{counts['rejected']}</strong></div>"
-        f"<div class='kpi'><b>资料不全<br><span class='sub'>其中规模未核实</span></b><strong>{counts['unjudged']} / {counts['size_unknown']}</strong></div>"
+        + gap_card + "\n"
         "</div>"
         + hold_strip
         + f"<div class='section'><h2><button type='button' class='list-toggle' onclick='toggleRank(this)'>入选清单 <span class='count'>{counts['selected']}</span></button></h2>"
@@ -2863,6 +2910,7 @@ def _write_html(out_dir, rows, counts):
         + watch_section
         + tail_sections
         + "<script>function toggleRank(b){var p=document.getElementById('rankcalc');p.classList.toggle('on');b.classList.toggle('open');}</script>"
+        + "<script>(function(){document.querySelectorAll('.kpi-gap').forEach(function(c){c.addEventListener('click',function(e){if(e.target.closest('a'))return;c.classList.toggle('open');c.setAttribute('aria-expanded',c.classList.contains('open')?'true':'false');});c.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();c.classList.toggle('open');}});});document.addEventListener('click',function(e){if(!e.target.closest('.kpi-gap'))document.querySelectorAll('.kpi-gap.open').forEach(function(c){c.classList.remove('open');});});})();</script>"
         f"<script>(function(){{const held=new Set({held_json});let watch=new Set({watch_json});"
         "try{const raw=localStorage.getItem('iia_watch_v1');if(raw){for(const c of JSON.parse(raw))watch.add(c)}}catch(e){}"
         "function save(){try{localStorage.setItem('iia_watch_v1',JSON.stringify([...watch]))}catch(e){}}"
