@@ -1,7 +1,7 @@
-<!-- 本文件由 docs_current.py 生成；版本：426 -->
+<!-- 本文件由 docs_current.py 生成；版本：427 -->
 # 指数投资分析
 
-当前版本：**v426**
+当前版本：**v427**
 
 唯一入口：
 
@@ -12,8 +12,6 @@ python atlas.py 选指
 ## 产物
 
 ```text
-reports_screen/<日期>/选指报告_<日期>.html
-reports_distribution/<日期>/估值分布_<日期>.html
 reports_atlas/<日期>/估值分布与选指报告_<日期>.html
 ```
 

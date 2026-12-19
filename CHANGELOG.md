@@ -1,3 +1,22 @@
+## v427 · 2026-12-19
+
+选指报告对外单文件化：atlas合并成功后删除本次两个子报告HTML，只保留并打印唯一《估值分布与选指报告》；README/AGENTS输出契约同步唯一合并页。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `docs_current.py`
+- `manifest.json`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v426 · 2026-12-19
 
 选指报告文字精简：数据完整度后删“不完整：”前缀；底部空计数条删“规模未核实 0”，仅保留必要空项。

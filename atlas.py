@@ -678,9 +678,14 @@ def main(argv: list[str] | None = None) -> int:
             print("⚠️ hygiene 检查发现安全风险：" + "；".join(_h.errors[:3]))
     except Exception:
         pass
+    # 对用户只交付唯一合并报告；两份子报告只作为本次合并的临时中间产物，
+    # 合并完成后移除 HTML（其结果 JSON/CSV 等数据证据仍可保留在缓存/目录）。
+    for _child in (_dated_report(scr_dir, "选指报告"), _dated_report(dist_dir, "估值分布")):
+        try:
+            _child.unlink()
+        except OSError:
+            pass
     print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}")
-    print(f"选指报告：{_dated_report(scr_dir, '选指报告')}")
-    print(f"估值分布：{_dated_report(dist_dir, '估值分布')}")
     # R-07：有完整报告但 screen 返回 3/4（未判定/中止状态）时必须向调用方传播，不得返回 0。
     return rc1 if rc1 in (3, 4) else 0
 

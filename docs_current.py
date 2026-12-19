@@ -30,8 +30,6 @@ python atlas.py 选指
 ## 产物
 
 ```text
-{screen_dir}/<日期>/选指报告_<日期>.html
-{dist_dir}/<日期>/估值分布_<日期>.html
 {atlas_dir}/<日期>/估值分布与选指报告_<日期>.html
 ```
 
@@ -78,8 +76,6 @@ python atlas.py 选指
 一次生成：
 
 ```text
-{screen_dir}/<日期>/选指报告_<日期>.html
-{dist_dir}/<日期>/估值分布_<日期>.html
 {atlas_dir}/<日期>/估值分布与选指报告_<日期>.html
 ```
 
