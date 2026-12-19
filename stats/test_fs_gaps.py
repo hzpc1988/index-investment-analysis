@@ -44,6 +44,7 @@ def test_verify_missing_quarter_found_or_error_never_claims_undisclosed():
     err = fs_gaps.verify_missing_quarters(_FakeDS("error"), "T00003", "cn",
                                           ["2026-03-31"], fs_table_type="hybrid")
     assert err["verified"] == [] and err["unverified"] and err["all_verified"] is False
+    assert len(err["unverified"]) == 1
 
 
 def _valid_row(period="2026-03-31", report_type="first_quarterly_report"):

@@ -83,7 +83,9 @@ def _pull_via_remote_sync(dest: pathlib.Path) -> bool:
             old_base = rs.BASE
             rs.BASE = dest
             try:
-                rc = rs.main(["pull", "--ref", "main", "--quiet"])
+                # 不能传 --quiet：remote_sync 的 quiet 分支会把异常吞成 rc=0，
+                # 导致更新失败被误报为成功；这里必须让失败冒泡到外层 except。
+                rc = rs.main(["pull", "--ref", "main"])
             finally:
                 rs.BASE = old_base
             if rc != 0:

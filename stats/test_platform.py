@@ -652,6 +652,13 @@ def test_install_existing_repo_aligns_via_non_destructive_pull(monkeypatch):
     assert root == BASE and seen == [BASE]
 
 
+def test_pull_via_remote_sync_does_not_report_failure_as_success(monkeypatch):
+    import install
+    import remote_sync as rs
+    monkeypatch.setattr(rs, "cmd_pull", lambda args: (_ for _ in ()).throw(RuntimeError("BOOM")))
+    assert install._pull_via_remote_sync(BASE) is False
+
+
 # ---------------------------------------------------------------- 16. v84：工程化收尾
 
 def test_no_emoji_output_is_ascii_only():

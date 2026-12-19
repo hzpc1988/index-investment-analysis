@@ -1,3 +1,24 @@
+## v416 · 2026-12-19
+
+第五轮复审收尾：install非破坏性pull去掉--quiet避免异常被吞成rc0误报成功并补失败测试；D审计精确条数断言；异常期→render_fundamentals集成测试改用detect_financial_anomalies实际结果验证逐期表接线。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `install.py`
+- `manifest.json`
+- `stats/test_fs_gaps.py`
+- `stats/test_platform.py`
+- `stats/test_review_stats.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v415 · 2026-12-19
 
 第四轮复审收尾：修复install.py现有仓库直接运行跳过更新回归，改非破坏性remote_sync.pull；补Q3真实reportType、C审计条数、报告逐期表/异常集成、已有仓库安装安全对齐回归测试。
