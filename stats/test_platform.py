@@ -1468,13 +1468,15 @@ def test_screen_decides_etf_without_network():
 
     unknown = [{"code": "1", "size": 2.16, "tier": "L4", **fresh},
                {"code": "2", "size": None}]
-    # v411：任一候选规模未知就无法证明它是较小者，不得拿已知候选代替最大 ETF。
-    assert screen._decide_etf(unknown)["status"] == "unjudged"
-    assert screen._decide_etf(unknown)["reason"] == "size_fetch_failed"
+    # v420：未知候选不阻断已核实合格候选；入选但标记未证实为最大。
+    dec_unknown = screen._decide_etf(unknown)
+    assert dec_unknown["status"] == "pass"
+    assert dec_unknown["size_max_proven"] is False
+    assert "未证实" in dec_unknown["size_max_label"]
 
     only_unknown = [{"code": "1", "size": None, **fresh}]
     assert screen._decide_etf(only_unknown)["status"] == "unjudged"
-    assert screen._decide_etf(only_unknown)["reason"] == "size_fetch_failed"
+    assert screen._decide_etf(only_unknown)["reason"] == "etf_data_incomplete"
 
     small = [{"code": "1", "size": 1.99, **fresh}, {"code": "2", "size": 0.2, **fresh}]
     assert screen._decide_etf(small)["status"] == "reject"
@@ -2806,7 +2808,7 @@ def test_v395_docs_readme_states_and_arch_sync_with_implementation():
     readme = (BASE / "README.md").read_text(encoding="utf-8")
     assert "{states}" not in readme
     for label in ("可投候选：全部硬条件通过", "否决：有明确失败原因",
-                  "未判定：数据不足，不构成否决"):
+                  "资料不全（未判定）：资料没取全，不构成否决"):
         assert label in readme, label
     plan = (BASE / "架构论证方案.md").read_text(encoding="utf-8")
     for stale in ("块与块不重叠", "正好把重叠切干净", "三套并列表",

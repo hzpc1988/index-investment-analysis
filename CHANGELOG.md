@@ -1,3 +1,46 @@
+## v421 · 2026-12-19
+
+更新test_platform旧v411断言：有已核实合格候选时未知候选不阻断，pass并标记未证实最大。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `manifest.json`
+- `screen.py`
+- `stats/test_platform.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v420 · 2026-12-19
+
+选基ETF规则最终版：在资料完整且全部硬条件通过的候选中选规模最大者；更大但明确不合格不阻断；资料不全候选不阻断已能选出的合格ETF，无法证明绝对最大时仍入选并标记“未证实为该指数规模最大的合格 ETF”，未知候选列出；没有合格候选且存在资料不全→未判定/对外资料不全；全部明确不合格才否决。报告/CSV输出规模最大核验，文档README/架构更新并替换旧“只判最大/任一未知未判定”表述；旧测试更新。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `manifest.json`
+- `screen.py`
+- `stats/test_platform.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v419 · 2026-12-19
 
 修复WorkBuddy总开关update与git状态脱节：新增workbuddy_update.py，git仓库优先git fetch origin main + merge --ff-only将HEAD/索引/工作树一起对齐；非git才remote_sync。解决remote_sync改工作树不动HEAD导致preflight A1落后origin/HEAD失败、gate反复卡住。测试预期更新。

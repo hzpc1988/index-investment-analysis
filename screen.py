@@ -747,44 +747,100 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
     return _decide_etf(out_etfs)
 
 
-def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
-    """v399：每指数只判定按官方日度份额×最新官方净值估算规模最大的那只 ETF。"""
-    min_size = PARAMS["etf_size_min_yi"]
-    unknown = [x for x in etfs if x.get("size") is None]
-    if not etfs or unknown:
-        return {"status": "unjudged", "reason": "size_fetch_failed",
-                "etf": (unknown[0] if unknown else (etfs[0] if etfs else None)), "etfs": etfs,
-                "note": "存在未取得可核实官方份额×最新官方净值规模的候选 ETF，无法确认谁是最大 ETF；不得改用已知较小候选"}
-    known = list(etfs)
-    best = sorted(known, key=lambda x: (-float(x.get("size") or 0.0),
-                                        str(x.get("code") or "")))[0]
-    if (best.get("data_fresh") is not True
-            or str(best.get("fresh_reason") or "").strip()
-            or not str(best.get("trade_date") or "").strip()
-            or not str(best.get("nav_date") or "").strip()
-            or not str(best.get("shares_date") or "").strip()):
-        return {"status": "unjudged", "reason": "etf_price_stale",
-                "etf": best, "etfs": etfs,
-                "note": best.get("fresh_reason") or "最大规模ETF的日期未核实；不得用旧价格按规模否决"}
-    sz = float(best["size"])
-    if sz <= min_size:
-        return {"status": "reject", "reason": "size_below_2yi", "etf": best, "etfs": etfs,
-                "note": "规模最大ETF的基金净资产规模（估算）≤2亿元"}
-    tier = best.get("tier")
+SIZE_MAX_UNPROVEN_LABEL = "未证实为该指数规模最大的合格 ETF"
+
+
+def _etf_verification(x: dict[str, Any], min_size: float) -> tuple[str, str]:
+    """返回(qualified/disqualified/unknown, 原因)；unknown=资料不全，不能当不合格。"""
+    fresh = (x.get("data_fresh") is True
+             and not str(x.get("fresh_reason") or "").strip()
+             and str(x.get("trade_date") or "").strip()
+             and str(x.get("nav_date") or "").strip()
+             and str(x.get("shares_date") or "").strip())
+    if not fresh:
+        return "unknown", "日期或交易数据未核实"
+    size = x.get("size")
+    if size is None:
+        return "unknown", "规模未取到"
+    try:
+        sz = float(size)
+    except (TypeError, ValueError):
+        return "unknown", "规模不是有效数值"
+    tier = str(x.get("tier") or "")
+    if sz <= min_size or tier == "L3":
+        return "disqualified", "规模≤2亿元"
     if tier == "L2":
-        return {"status": "reject", "reason": "etf_premium_over_5", "etf": best, "etfs": etfs,
-                "note": "规模最大ETF的官方净值折溢价绝对值超过 5%"}
+        return "disqualified", "官方净值折溢价绝对值超过5%"
     if tier == "L1":
-        return {"status": "reject", "reason": "etf_not_tradable", "etf": best, "etfs": etfs,
-                "note": "规模最大ETF停牌/无成交"}
-    if tier == "L3":
-        return {"status": "reject", "reason": "size_below_2yi", "etf": best, "etfs": etfs,
-                "note": "规模最大ETF的基金净资产规模（估算）不足 2 亿元"}
+        return "disqualified", "停牌/无成交"
     if tier == "L4":
+        return "qualified", ""
+    return "unknown", f"仍有未完成核验项（tier={tier or '缺失'}）"
+
+
+def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
+    """选 ETF：在资料完整且全部硬条件通过的候选中选规模最大者。
+
+    不能证明它是全部合格 ETF 中规模最大时仍入选，但必须标记；不因资料不全候选阻断
+    已能选出的合格 ETF。没有任何合格候选时，资料不全记未判定（对外可显示资料不全），
+    全部明确不合格才否决。
+    """
+    min_size = PARAMS["etf_size_min_yi"]
+    if not etfs:
+        return {"status": "unjudged", "reason": "size_fetch_failed", "etf": None, "etfs": [],
+                "note": "没有有效场内 ETF 候选"}
+    qualified: list[dict] = []
+    disqualified: list[dict] = []
+    unknown: list[dict] = []
+    for x in etfs:
+        state, why = _etf_verification(x, min_size)
+        x["verification_state"] = state
+        x["verification_reason"] = why
+        {"qualified": qualified, "disqualified": disqualified, "unknown": unknown}[state].append(x)
+    if qualified:
+        best = sorted(qualified, key=lambda x: (-float(x.get("size") or 0.0),
+                                                str(x.get("code") or "")))[0]
+        best_sz = float(best.get("size") or 0.0)
+        threats = [x for x in unknown
+                   if x.get("size") is None or float(x.get("size") or 0.0) > best_sz]
+        proven = not threats
+        note = ""
+        if not proven:
+            note = (f"{SIZE_MAX_UNPROVEN_LABEL}：本次为已核实合格候选中规模最大；"
+                    f"另有 {len(threats)} 只候选资料不全，未参与规模比较，不保证是全部合格 ETF 中绝对最大")
         return {"status": "pass", "reason": "", "etf": best, "etfs": etfs,
-                "note": "规模最大ETF：基金净资产规模（估算）>2亿、管托费完整、官方净值折溢价合格"}
-    return {"status": "unjudged", "reason": "etf_data_incomplete", "etf": best, "etfs": etfs,
-            "note": f"规模最大ETF仍有未完成核验项（tier={tier or '缺失'}），不得改用较小候选"}
+                "qualified_candidates": [x.get("code") for x in qualified],
+                "unknown_candidates": [x.get("code") for x in unknown],
+                "size_max_proven": proven,
+                "size_max_label": "" if proven else SIZE_MAX_UNPROVEN_LABEL,
+                "note": note or "已核实合格候选中规模最大；全部有效候选口径下为最大"}
+    if unknown:
+        stale_only = all((("日期" in str(x.get("verification_reason") or ""))
+                          or ("未核实" in str(x.get("verification_reason") or "")))
+                         for x in unknown)
+        first_why = str(unknown[0].get("fresh_reason") or unknown[0].get("verification_reason") or "").strip()
+        return {"status": "unjudged", "reason": "etf_data_incomplete",
+                **({"reason": "etf_price_stale"} if stale_only else {}),
+                "etf": unknown[0], "etfs": etfs,
+                "qualified_candidates": [], "unknown_candidates": [x.get("code") for x in unknown],
+                "size_max_proven": False, "size_max_label": "",
+                "note": (f"资料不全：没有资料完整且全部达标的 ETF；"
+                         f"{len(unknown)} 只候选资料不全，暂时不能判定"
+                         + (f"；首因：{first_why}" if first_why else ""))}
+    # 全部明确不合格：以规模最大的已核实不合格候选给出主因
+    best = sorted(disqualified, key=lambda x: (-float(x.get("size") or 0.0),
+                                              str(x.get("code") or "")))[0]
+    tier = str(best.get("tier") or "")
+    if tier == "L2":
+        reason, why = "etf_premium_over_5", "官方净值折溢价绝对值超过5%"
+    elif tier == "L1":
+        reason, why = "etf_not_tradable", "停牌/无成交"
+    else:
+        reason, why = "size_below_2yi", "规模最大ETF的基金净资产规模（估算）≤2亿元"
+    return {"status": "reject", "reason": reason, "etf": best, "etfs": etfs,
+            "qualified_candidates": [], "unknown_candidates": [],
+            "size_max_proven": False, "size_max_label": "",
+            "note": "资料完整，但所有候选均不满足硬条件：" + why}
 
 
 def _date(s: Any) -> dt.date | None:
@@ -1212,6 +1268,8 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         row.status, row.fail_reason = "unjudged", ej.get("reason") or "ETF 未判定"
         row.note = ej.get("note") or ""
         return row
+    if ej.get("size_max_label"):
+        row.note = ej.get("note") or str(ej.get("size_max_label"))
     etf = row.etf or {}
     tier = str(etf.get("tier") or "")
     if tier == "L1":
@@ -1675,6 +1733,7 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
             "历史当下估值买入统计": _condition_details(r.c4, r.c4_metrics),
             "历史低估区买入统计": _condition_details(r.c5, ["PE", "PB", "PS"]),
             "业绩增长": (r.c6 or {}).get("detail", ""),
+            "规模最大核验": r.note or "",
         })
     return out
 
@@ -2177,6 +2236,9 @@ def _write_html(out_dir, rows, counts):
             f"最新正式份额日期：{esc(str(x.get('最新正式份额日期') or '—'))}<br>"
             f"最新官方净值日期：{esc(str(x.get('最新官方净值日期') or '—'))}<br>"
             f"最新收盘价日期：{esc(str(x.get('最新收盘价日期') or '—'))}</div>"
+            + (f"<div style='font-size:10px;color:#9a5b13;margin-top:3px;line-height:1.4'>⚠ {esc(r.note)}</div>"
+               if r.note else "")
+            +
             f"</td>"
         )
         c6parts = (r.c6 or {}).get("parts", {})
@@ -2787,7 +2849,7 @@ def _write_html(out_dir, rows, counts):
         "</div>"
         + hold_strip
         + f"<div class='section'><h2><button type='button' class='list-toggle' onclick='toggleRank(this)'>入选清单 <span class='count'>{counts['selected']}</span></button></h2>"
-        "<p class='sub'>第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。基金净资产规模（估算）=最新正式披露总份额×最新已公布官方单位净值，并标注最新正式份额日期与最新官方净值日期；最新官方净值可早于目标日，但按实际日期展示。每个指数只判定规模最大的ETF。</p>"
+        "<p class='sub'>第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。基金净资产规模（估算）=最新正式披露总份额×最新已公布官方单位净值，并标注最新正式份额日期与最新官方净值日期；最新官方净值可早于目标日，但按实际日期展示。每个指数在资料完整且全部条件达标的 ETF 中选规模最大者；若有资料不全候选无法排除规模更大，仍入选但标记“未证实为该指数规模最大的合格 ETF”。</p>"
         + rank_panel
         + _sel_tools()
         + "<div class='table-wrap'><table class='selected'><thead>"
