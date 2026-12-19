@@ -1339,6 +1339,27 @@ def test_v411_anomaly_periods_excluded_from_values_and_percentiles():
     assert "数据异常待核" in s.note and "实际最新报告期 2026-06-30" in s.note
 
 
+def test_report_period_table_renders_gap_and_anomaly_metadata():
+    from types import SimpleNamespace
+    import report
+    from contracts import FinPoint
+    pts = [
+        FinPoint(period=dt.date(2025, 12, 31), visible_from=dt.date(2026, 4, 25),
+                 np_ttm=100.0, equity=100.0, revenue_ttm=100.0),
+        FinPoint(period=dt.date(2026, 6, 30), visible_from=dt.date(2026, 8, 25),
+                 np_ttm=120.0, equity=120.0, revenue_ttm=120.0),
+        FinPoint(period=dt.date(2026, 9, 30), visible_from=dt.date(2026, 10, 30),
+                 np_ttm=20.0, equity=20.0, revenue_ttm=20.0),
+    ]
+    q = F.build(pts, verified_missing={dt.date(2026, 3, 31)},
+                anomaly_periods={dt.date(2026, 9, 30)})
+    html = report._render_fin_periods(SimpleNamespace(fin_points=q))
+    assert "逐期财务与环比核验" in html
+    assert "2026-06-30" in html and "2026-03-31" in html
+    assert "跨报告期（非QoQ）" in html
+    assert "数据异常待核/口径断点" in html
+
+
 if __name__ == "__main__":
     p, f = run_all()
     sys.exit(0 if not f else 1)

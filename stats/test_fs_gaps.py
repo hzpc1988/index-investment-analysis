@@ -98,6 +98,7 @@ def test_c_empty_record_and_h_core_gap_and_g_anomaly():
                                         fs_table_type="hybrid", as_of=dt.date(2026, 12, 17))
     assert c["results"]["2026-03-31"]["state"] == "C"
     assert c["verified"] == [] and c["all_verified"] is False
+    assert len(c["found"]) == 1 and len(c["unverified"]) == 0
     h = fs_gaps.verify_missing_quarters(DS3("core"), "T3", "cn", ["2026-06-30"],
                                         fs_table_type="hybrid", as_of=dt.date(2026, 12, 17))
     assert h["results"]["2026-06-30"]["state"] == "H"
@@ -113,6 +114,15 @@ def test_c_empty_record_and_h_core_gap_and_g_anomaly():
     ]
     anomalies = fs_gaps.detect_financial_anomalies(fin)
     assert set(anomalies) == {dt.date(2025, 12, 31), dt.date(2026, 6, 30)}
+
+
+def test_third_quarterly_report_real_spelling_is_usable():
+    from contracts import FinPoint
+    row = _valid_row("2026-09-30", "third_quarterly_report")
+    row["reportDate"] = "2026-10-30T00:00:00+08:00"
+    pt, why = fs_gaps._usable_point(row, dt.date(2026, 9, 30),
+                                    dt.date(2026, 12, 17), "T1")
+    assert isinstance(pt, FinPoint) and why == ""
 
 
 def test_g_detector_uses_earliest_visible_version_for_duplicate_periods():
