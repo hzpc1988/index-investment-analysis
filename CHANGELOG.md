@@ -1,3 +1,22 @@
+## v439 · 2026-12-19
+
+v439 关键值账本记录所有ETF候选的规模/份额/NAV/verification_state；report_audit独立按(-size,code)重算selected是否最大合格候选、未知候选等规模代码威胁与size_max_proven并断言；真实报告重建审计。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `report_seal.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v438 · 2026-12-19
 
 v438 report_audit新增version.match：seal.version必须等于仓库VERSION；重建真实报告使seal/version对齐并审计通过。

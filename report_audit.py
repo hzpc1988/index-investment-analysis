@@ -104,6 +104,29 @@ def audit(root: pathlib.Path, out: pathlib.Path) -> dict:
                 kv_bad.append(f"{key}: missing current_pcts")
             if any((v or {}).get("passed") is not True for v in (row.get("c5") or {}).values()):
                 kv_bad.append(f"{key}: selected C5 not all passed")
+            cand = row.get("etfs") or []
+            if cand:
+                try:
+                    def _sz(x):
+                        if x.get("size_yuan") is not None:
+                            return Decimal(str(x["size_yuan"])) / Decimal("100000000")
+                        if x.get("size_exact_yi") is not None:
+                            return Decimal(str(x["size_exact_yi"]))
+                        return Decimal(str(x["size"])) if x.get("size") is not None else None
+                    q = [x for x in cand if x.get("verification_state") == "qualified"]
+                    u = [x for x in cand if x.get("verification_state") == "unknown"]
+                    if q:
+                        best = sorted(q, key=lambda x: (-(_sz(x) or Decimal("-1")), str(x.get("code") or "")))[0]
+                        if str(best.get("code")) != str(row.get("etf_code")):
+                            kv_bad.append(f"{key}: selected not max qualified")
+                        bsz = _sz(best)
+                        threats = [x for x in u if _sz(x) is None or _sz(x) > bsz
+                                   or (_sz(x) == bsz and str(x.get("code") or "") < str(best.get("code") or ""))]
+                        expected = not threats
+                        if bool(row.get("size_max_proven")) != expected:
+                            kv_bad.append(f"{key}: size_max_proven mismatch")
+                except (InvalidOperation, TypeError, ValueError):
+                    kv_bad.append(f"{key}: candidate size invalid")
         kv_ok = kv_ok and not kv_bad
     checks.append({"id": "key_values.selected_recompute", "ok": kv_ok, "bad": kv_bad[:10]})
     # 本机 append-only 审计账本：只证明防误回滚，不等于外部可信锚。

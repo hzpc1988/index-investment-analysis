@@ -135,6 +135,10 @@ def build_key_values(root: pathlib.Path, out_dir: pathlib.Path, *, day: str | No
                    for m, v in (r.get("c5") or {}).items()} if isinstance(r.get("c5"), dict) else {},
             "size_max_proven": bool(r.get("size_max_proven", True)),
             "size_max_label": r.get("size_max_label") or "",
+            "etfs": [{k: x.get(k) for k in (
+                "code", "size", "size_exact_yi", "size_yuan", "shares_raw_value", "nav",
+                "data_fresh", "fresh_reason", "trade_date", "nav_date", "shares_date",
+                "tier", "verification_state", "verification_reason")} for x in (r.get("etfs") or [])],
             "note": r.get("note") or "",
         })
     ledger_rows = []
