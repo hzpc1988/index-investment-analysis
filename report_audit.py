@@ -134,6 +134,11 @@ def audit(root: pathlib.Path, out: pathlib.Path) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        import config
+        config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
     argv = list(sys.argv[1:] if argv is None else argv)
     root = pathlib.Path(argv[0]) if len(argv) > 0 else pathlib.Path(__file__).resolve().parent
     out = pathlib.Path(argv[1]) if len(argv) > 1 else root / "reports_atlas" / __import__("datetime").date.today().strftime("%Y%m%d")

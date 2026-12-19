@@ -1,3 +1,41 @@
+## v437 · 2026-12-19
+
+v437 report_audit根CLI main入口启用config.ensure_utf8_stdio，满足根入口UTF-8测试；v436后全量原为1 failed(此UTF-8)其余708通过。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `stats/conftest.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v436 · 2026-12-19
+
+v436 修复atlas强制独立审计与旧mock测试冲突：stats/conftest.py为mock编排测试提供report_audit.audit桩，真实atlas运行仍强制真实审计。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `stats/conftest.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v435 · 2026-12-19
 
 v435 report_audit新增本机append-only锚账本校验：atlas/day当前issued记录的seal_sha256必须等于本次seal文件哈希；真实报告audit passed=true。
