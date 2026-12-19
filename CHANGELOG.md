@@ -1,3 +1,21 @@
+## v422 · 2026-12-19
+
+更新test_platform旧无size候选reason断言为etf_price_stale，匹配新资料不全分类。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `stats/test_platform.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v421 · 2026-12-19
 
 更新test_platform旧v411断言：有已核实合格候选时未知候选不阻断，pass并标记未证实最大。

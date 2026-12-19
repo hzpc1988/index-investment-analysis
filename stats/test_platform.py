@@ -1488,7 +1488,7 @@ def test_screen_decides_etf_without_network():
     assert screen._decide_etf(stale)["status"] == "unjudged"
     assert screen._decide_etf(stale)["reason"] == "etf_price_stale"
     no_size = [{"code": "1", "size": None, "_stale": True}]
-    assert screen._decide_etf(no_size)["reason"] == "size_fetch_failed"
+    assert screen._decide_etf(no_size)["reason"] == "etf_price_stale"
 
 
 def test_screen_fast_pct_matches_feature_one():
