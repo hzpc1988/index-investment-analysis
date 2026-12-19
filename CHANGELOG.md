@@ -1,3 +1,21 @@
+## v438 · 2026-12-19
+
+v438 report_audit新增version.match：seal.version必须等于仓库VERSION；重建真实报告使seal/version对齐并审计通过。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v437 · 2026-12-19
 
 v437 report_audit根CLI main入口启用config.ensure_utf8_stdio，满足根入口UTF-8测试；v436后全量原为1 failed(此UTF-8)其余708通过。

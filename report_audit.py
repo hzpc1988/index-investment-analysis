@@ -27,6 +27,9 @@ def audit(root: pathlib.Path, out: pathlib.Path) -> dict:
     seal = json.loads(seal_path.read_text(encoding="utf-8")) if seal_path.is_file() else {}
     checks.append({"id": "seal.schema", "ok": seal.get("schema") == "iia-report-seal/2"
                    and seal.get("status") == "complete"})
+    ver_path = root / "VERSION"
+    ver_ok = (not ver_path.is_file()) or (seal.get("version") == ver_path.read_text(encoding="utf-8").strip())
+    checks.append({"id": "version.match", "ok": ver_ok})
     rp = out / str((seal.get("report") or {}).get("path", "")).split("/")[-1]
     raw = rp.read_bytes() if rp.is_file() else b""
     checks.append({"id": "report.hash", "ok": bool(raw) and hashlib.sha256(raw).hexdigest()
