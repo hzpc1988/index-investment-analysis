@@ -74,6 +74,14 @@ def audit(root: pathlib.Path, out: pathlib.Path) -> dict:
     if kv_path.is_file():
         kv = json.loads(kv_path.read_text(encoding="utf-8"))
         kv_ok = (kv.get("counts") == counts and seal.get("key_values_sha256") == h(kv_path))
+        rows = kv.get("rows") or []
+        if len(rows) != int(counts.get("total", -1)):
+            kv_ok = False; kv_bad.append("rows total mismatch")
+        if len({x.get("row_key") for x in rows}) != len(rows):
+            kv_ok = False; kv_bad.append("duplicate row_key")
+        for st in ("selected", "rejected", "unjudged"):
+            if sum(1 for x in rows if x.get("status") == st) != int(counts.get(st, 0)):
+                kv_ok = False; kv_bad.append(f"rows status {st} mismatch")
         sel = kv.get("selected") or []
         if len(sel) != int(counts.get("selected", 0)):
             kv_ok = False; kv_bad.append("selected ledger count mismatch")

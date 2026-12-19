@@ -137,13 +137,37 @@ def build_key_values(root: pathlib.Path, out_dir: pathlib.Path, *, day: str | No
             "size_max_label": r.get("size_max_label") or "",
             "note": r.get("note") or "",
         })
+    ledger_rows = []
+    for r in rows:
+        etf = r.get("etf") or {}
+        ledger_rows.append({
+            "row_key": f"{r.get('area', '')}:{r.get('code', '')}",
+            "area": r.get("area"), "index_code": r.get("code"), "index_name": r.get("name"),
+            "status": r.get("status"), "fail_reason": r.get("fail_reason") or "",
+            "data_end": r.get("data_end"),
+            "a_speed": r.get("a_speed"),
+            "current_pcts": r.get("current_pcts"), "current_values": r.get("current_values"),
+            "low_metrics": r.get("low_metrics"), "c4_metrics": r.get("c4_metrics"),
+            "c5_metrics": r.get("c5_metrics"),
+            "c5": {m: {"passed": (v or {}).get("passed"), "reason": (v or {}).get("reason")}
+                   for m, v in (r.get("c5") or {}).items()} if isinstance(r.get("c5"), dict) else {},
+            "etf": {k: etf.get(k) for k in (
+                "code", "name", "size_yi", "size_exact_yi", "size_yuan",
+                "shares_raw_value", "shares", "nav", "shares_date", "nav_date", "trade_date",
+                "fee_complete", "tier", "verification_state", "verification_reason",
+                "size_max_proven", "size_max_label") if k in etf},
+            "size_max_proven": bool(r.get("size_max_proven", True)),
+            "size_max_label": r.get("size_max_label") or "",
+            "note": r.get("note") or "",
+        })
     kv = {
-        "schema": "iia-key-values/1",
+        "schema": "iia-key-values/2",
         "build_id": json.loads((out_dir / "build_info.json").read_text(encoding="utf-8")).get("build_id"),
         "report_date": day,
         "counts": obj.get("counts") or {},
         "selected": selected,
-        "note": "P0 摘要账本；完整公式血缘和值级明细将在 P1 扩展。",
+        "rows": ledger_rows,
+        "note": "P0 行级决策摘要账本；值级公式血缘/独立 oracle 继续扩展。",
     }
     dst = out_dir / KEY_VALUES_NAME
     dst.write_text(json.dumps(kv, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")

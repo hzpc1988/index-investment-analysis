@@ -1,3 +1,22 @@
+## v433 · 2026-12-19
+
+v433 完整行级账本v2：key_values.json覆盖全部557行（row_key/status/a_speed/current_pcts/current_values/C5 passed/ETF规模份额NAV/verification/tier）；report_audit校验行数=counts、状态分区、row_key唯一，并保留selected ETF Decimal复算。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `report_seal.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v432 · 2026-12-19
 
 v432 修复旧ETF缓存无size_yuan/size_exact：screen._etf_judge从shares_raw_value万份×10000×nav现场补算精确规模；使v431 enriched key_values审计可复算。
