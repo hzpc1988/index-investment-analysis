@@ -103,6 +103,23 @@ def audit(root: pathlib.Path, out: pathlib.Path) -> dict:
                 kv_bad.append(f"{key}: selected C5 not all passed")
         kv_ok = kv_ok and not kv_bad
     checks.append({"id": "key_values.selected_recompute", "ok": kv_ok, "bad": kv_bad[:10]})
+    # 本机 append-only 审计账本：只证明防误回滚，不等于外部可信锚。
+    ledger_rec = None
+    ledger = root / "cache" / "report_anchor" / "ledger.jsonl"
+    if ledger.is_file():
+        try:
+            for line in ledger.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                if rec.get("report_key") == f"atlas/{day}":
+                    ledger_rec = rec
+        except Exception:  # noqa: BLE001
+            ledger_rec = None
+    checks.append({"id": "anchor.local_ledger", "ok": bool(
+        ledger_rec and seal_path.is_file() and ledger_rec.get("seal_sha256") == h(seal_path)
+        and ledger_rec.get("state") == "issued"),
+        "anchor_level": "local_ledger"})
     passed = all(c.get("ok") for c in checks)
     report = {
         "schema": "iia-audit-report/1", "auditor": "report_audit/v430-independent-readonly",

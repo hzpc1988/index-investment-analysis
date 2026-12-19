@@ -1,3 +1,21 @@
+## v435 · 2026-12-19
+
+v435 report_audit新增本机append-only锚账本校验：atlas/day当前issued记录的seal_sha256必须等于本次seal文件哈希；真实报告audit passed=true。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v434 · 2026-12-19
 
 v434 atlas生成后强制调用独立只读report_audit：失败即非零不宣布交付；audit_report落盘；保持seal/key_values/单文件；更新编排测试桩。
