@@ -1351,9 +1351,14 @@ def test_report_period_table_renders_gap_and_anomaly_metadata():
         FinPoint(period=dt.date(2026, 9, 30), visible_from=dt.date(2026, 10, 30),
                  np_ttm=20.0, equity=20.0, revenue_ttm=20.0),
     ]
+    import fs_gaps
+    anomalies = fs_gaps.detect_financial_anomalies(pts)
     q = F.build(pts, verified_missing={dt.date(2026, 3, 31)},
-                anomaly_periods={dt.date(2026, 9, 30)})
-    html = report._render_fin_periods(SimpleNamespace(fin_points=q))
+                anomaly_periods=set(anomalies))
+    d = SimpleNamespace(fin_points=q, fin_summary=F.summarize(q),
+                        fin_qoq={f[0]: F.qoq_distribution(q, f[0]) for f in F.FIN_FIELDS},
+                        fin_warn="")
+    html = report.render_fundamentals(d)
     assert "逐期财务与环比核验" in html
     assert "2026-06-30" in html and "2026-03-31" in html
     assert "跨报告期（非QoQ）" in html
