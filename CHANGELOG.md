@@ -1,3 +1,24 @@
+## v415 · 2026-12-19
+
+第四轮复审收尾：修复install.py现有仓库直接运行跳过更新回归，改非破坏性remote_sync.pull；补Q3真实reportType、C审计条数、报告逐期表/异常集成、已有仓库安装安全对齐回归测试。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `install.py`
+- `manifest.json`
+- `stats/test_fs_gaps.py`
+- `stats/test_platform.py`
+- `stats/test_review_stats.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v414 · 2026-12-19
 
 第三轮复审残项修复：C类缺口不再写未披露标记、H补回found审计；ETF份额回退节假日不提前break且补齐双所、深交所历史复用已加载map避免N倍重复请求；缺费率中止仅在etf_data_incomplete时触发、首次fetch异常也force重试、盘前自动目标日可写费率缓存；WorkBuddy install现有仓库标记校验防误选无关项目、旧gate升级不再覆盖下载、Windows私有Python路径改父目录 ..\.iia_runtime；补C marker/H found/ETF节假日回退回归测试。

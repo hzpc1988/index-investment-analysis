@@ -641,6 +641,17 @@ def test_install_registered_thin_skill_covers_both_routes_and_points_to_current_
     assert "这是唯一来源" not in body
 
 
+def test_install_existing_repo_aligns_via_non_destructive_pull(monkeypatch):
+    """完整 install.py 在已有仓库上仍必须对齐，但走保留本地改动的 pull，不得跳过更新。"""
+    import install
+    seen = []
+    monkeypatch.setattr(install, "_git_available", lambda: False)
+    monkeypatch.setattr(install, "_pull_via_remote_sync", lambda root: seen.append(root) or True)
+    monkeypatch.chdir(BASE)
+    root = install.step_repo()
+    assert root == BASE and seen == [BASE]
+
+
 # ---------------------------------------------------------------- 16. v84：工程化收尾
 
 def test_no_emoji_output_is_ascii_only():

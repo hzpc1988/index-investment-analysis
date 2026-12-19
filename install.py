@@ -79,6 +79,18 @@ def _pull_via_remote_sync(dest: pathlib.Path) -> bool:
     say("  未检测到 git —— 改用 remote_sync（HTTPS + sha 校验，不依赖 git）")
     try:
         import remote_sync as rs
+        if (dest / "VERSION").is_file():
+            old_base = rs.BASE
+            rs.BASE = dest
+            try:
+                rc = rs.main(["pull", "--ref", "main", "--quiet"])
+            finally:
+                rs.BASE = old_base
+            if rc != 0:
+                say(f"  ⚠️ remote_sync 非破坏性更新失败：rc={rc}")
+                return False
+            say(f"  ✓ remote_sync：已非破坏性对齐现有仓库（保留本地改动）")
+            return True
         n, total, sha = rs.download_to(dest, "main")
         say(f"  ✓ remote_sync：更新 {n}/{total} 个文件，远端 {sha[:10]}")
         return True
@@ -154,9 +166,12 @@ def step_repo() -> pathlib.Path:
     marker = ("workbuddy_gate.py", "VERSION", "analyze.py")
     for cand in (here, cwd0):
         if all((cand / m).is_file() for m in marker):
-            # 已在本仓库内：更新由 workbuddy_gate 的非破坏性 pull 负责，不在安装步骤重复覆盖。
-            say(f"① 仓库  {cand}（现有仓库，不重复下载/覆盖）")
+            say(f"① 仓库  {cand}（现有仓库，安全对齐）")
             globals()["DEST"] = cand
+            if _git_available():
+                pull_to_latest(cand)
+            elif not _pull_via_remote_sync(cand):
+                raise SystemExit(1)
             return cand
     # v79：没有 git 时不进 git 分支。当前目录已是程序 → 就地更新；
     # 否则用 remote_sync 整份安装到默认位置。
@@ -172,11 +187,6 @@ def step_repo() -> pathlib.Path:
             root = DEST
         else:
             root = cwd / REPO
-        if all((root / m).is_file() for m in marker):
-            # 仓库已存在：更新已由 workbuddy_gate 的非破坏性 pull 完成，这里绝不再覆盖下载。
-            say(f"① 仓库  {root}（现有仓库，不重复下载/覆盖）")
-            globals()["DEST"] = root
-            return root
         if not _pull_via_remote_sync(root):
             raise SystemExit(1)
         globals()["DEST"] = root
