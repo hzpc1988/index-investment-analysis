@@ -172,8 +172,8 @@ def verify_missing_quarters(ds, code: str, area: str, missing_periods,
             with _LOCK:
                 _CACHE[key] = res
         results[iso] = res
-        if res["state"] == "C":
-            found.append({"period": iso, "detail": res["detail"], "state": "C"})
+        if res["state"] in ("C", "H"):
+            found.append({"period": iso, "detail": res["detail"], "state": res["state"]})
         elif res["state"] == "D":
             unverified.append({"period": iso, "reason": res["detail"]})
         # verified list was filled on fresh E only; rebuild from results for cache hits

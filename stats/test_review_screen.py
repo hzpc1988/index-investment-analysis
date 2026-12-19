@@ -3659,7 +3659,9 @@ def test_v411_c_gap_known_decline_has_priority_over_field_missing():
             pt(dt.date(2026, 6, 30), dt.date(2026, 8, 25), 80.0)]
     got = screen.c5_financial_growth(down, ["PE"], as_of=dt.date(2026, 12, 17), gap_results=gap)
     assert got["status"] == "rejected" and got["reason"] == "c5_financial_decline"
+    assert got["marker"] == "" and "核查理杏仁季度数据未披露" not in got["detail"]
     up = [pt(dt.date(2025, 12, 31), dt.date(2026, 4, 25), 100.0),
           pt(dt.date(2026, 6, 30), dt.date(2026, 8, 25), 120.0)]
     got2 = screen.c5_financial_growth(up, ["PE"], as_of=dt.date(2026, 12, 17), gap_results=gap)
     assert got2["status"] == "unjudged" and "字段缺失" in got2["reason"]
+    assert got2["marker"] == "" and "核查理杏仁季度数据未披露" not in got2["detail"]
