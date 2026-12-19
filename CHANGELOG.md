@@ -1,3 +1,21 @@
+## v426 · 2026-12-19
+
+选指报告文字精简：数据完整度后删“不完整：”前缀；底部空计数条删“规模未核实 0”，仅保留必要空项。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v425 · 2026-12-19
 
 删除资料不全悬浮框中的兜底句“均为其他资料缺口或信息未核实”；仅当规模未核实>0时显示子项footer，0时不显示footer。

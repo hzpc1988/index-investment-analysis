@@ -2473,8 +2473,6 @@ def _write_html(out_dir, rows, counts):
     empty_n = []
     if not unj:
         empty_n.append("资料不全 <b>0</b>")
-    if not unk:
-        empty_n.append("规模未核实 <b>0</b>")
     if empty_n:
         tail.append(f"<div class='empty-line'>{' · '.join(empty_n)}</div>")
     tail_sections = "".join(tail)
@@ -2791,7 +2789,7 @@ def _write_html(out_dir, rows, counts):
                   for a in ("cn", "hk", "us") if a in _area_counts]
     _date_text = " · ".join(_date_bits) or f"数据截止 {counts.get('data_cutoff', '')}"
     _complete = ("完整" if counts.get("unjudged", 0) == 0
-                 else f"不完整：{counts['unjudged']} 只资料不全")
+                 else f"{counts['unjudged']} 只资料不全")
     _unconf = _unconfirmed_areas()
     _warn_html = ""
     if _unconf:
