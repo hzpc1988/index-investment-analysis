@@ -1871,7 +1871,7 @@ def _write_md(out_dir, rows, counts):
     _area_names = {"cn": "A股", "hk": "港股", "us": "美股"}
     _ends = counts.get("data_end_by_area") or {}
     _date_text = " · ".join(f"{_area_names.get(a, a)} {_ends[a]}" for a in ("cn", "hk", "us") if a in _ends)
-    lines += ["**五条同时满足才入选；没有 ETF 一律否决；取不到数据记“未判定”，不算否决。**",
+    lines += ["**五条同时满足才入选；没有 ETF 一律否决；取不到数据记“资料不全”，不算否决。**",
               f"**数据截止：{_date_text or counts.get('data_cutoff', '')}。**", ""]
     _unconf = _unconfirmed_areas()
     if _unconf:
@@ -1885,7 +1885,7 @@ def _write_md(out_dir, rows, counts):
             for x in _lag[:50]) + "。", ""]
     lines += ["第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。基金净资产规模（估算）=最新正式披露总份额×最新已公布官方单位净值，并标注最新正式份额日期与最新官方净值日期；最新官方净值可早于目标日，但按实际日期展示。每个指数只判定规模最大的ETF。PC估值排序：非负值在前、负值在后，负值按更高估值处理。", ""]
     lines += [f"- 本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、"
-              f"未判定 {counts['unjudged']}、规模未核实 {counts['size_unknown']}。",
+              f"资料不全 {counts['unjudged']}（其中规模未核实 {counts['size_unknown']}）。",
               f"- 参数：{json.dumps(PARAMS, ensure_ascii=False)}", ""]
     sel = _selected_rows([r for r in rows if r.status == "selected"])
     lines += ["## 入选清单", ""]
@@ -1902,7 +1902,7 @@ def _write_md(out_dir, rows, counts):
             lines.append(f"| {first} | {x.get('最新正式份额日期', '')} | {x.get('最新官方净值日期', '')} | {x.get('最新收盘价日期', '')} | {a} | {val} | {c4} | {c5} | {c6} |")
     else:
         lines.append("（本次无入选）")
-    for title, st in (("否决清单", "rejected"), ("未判定清单", "unjudged")):
+    for title, st in (("否决清单", "rejected"), ("资料不全清单", "unjudged")):
         lines += ["", f"## {title}", ""]
         items = [r for r in rows if r.status == st]
         if items:
@@ -2450,12 +2450,12 @@ def _write_html(out_dir, rows, counts):
     if rej:
         tail.append(fold("否决清单", len(rej), table(rej, ["名称/代码", "否决原因", "说明"])))
     if unj:
-        tail.append(fold("未判定清单", len(unj), table(unj, ["名称/代码", "原因"])))
+        tail.append(fold("资料不全清单", len(unj), table(unj, ["名称/代码", "原因"])))
     if unk:
         tail.append(fold("规模未核实清单", len(unk), table(unk, ["名称/代码", "已确认ETF", "说明"])))
     empty_n = []
     if not unj:
-        empty_n.append("未判定 <b>0</b>")
+        empty_n.append("资料不全 <b>0</b>")
     if not unk:
         empty_n.append("规模未核实 <b>0</b>")
     if empty_n:
@@ -2774,7 +2774,7 @@ def _write_html(out_dir, rows, counts):
                   for a in ("cn", "hk", "us") if a in _area_counts]
     _date_text = " · ".join(_date_bits) or f"数据截止 {counts.get('data_cutoff', '')}"
     _complete = ("完整" if counts.get("unjudged", 0) == 0
-                 else f"不完整：{counts['unjudged']} 只未判定")
+                 else f"不完整：{counts['unjudged']} 只资料不全")
     _unconf = _unconfirmed_areas()
     _warn_html = ""
     if _unconf:
@@ -2845,7 +2845,7 @@ def _write_html(out_dir, rows, counts):
         f"<div class='kpi'><b>扫描指数</b><strong>{counts['total']}</strong></div>"
         f"<div class='kpi good'><b>入选</b><strong>{counts['selected']}</strong></div>"
         f"<div class='kpi warn'><b>否决</b><strong>{counts['rejected']}</strong></div>"
-        f"<div class='kpi'><b>未判定 / 规模未核实</b><strong>{counts['unjudged']} / {counts['size_unknown']}</strong></div>"
+        f"<div class='kpi'><b>资料不全<br><span class='sub'>其中规模未核实</span></b><strong>{counts['unjudged']} / {counts['size_unknown']}</strong></div>"
         "</div>"
         + hold_strip
         + f"<div class='section'><h2><button type='button' class='list-toggle' onclick='toggleRank(this)'>入选清单 <span class='count'>{counts['selected']}</span></button></h2>"

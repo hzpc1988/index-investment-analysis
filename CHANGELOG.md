@@ -1,3 +1,23 @@
+## v423 · 2026-12-19
+
+选指报告用户可见标签统一：未判定改资料不全，未判定清单/计数/KPI/报告说明/CSV字段改名；规模未核实作为资料不全子项；AGENTS硬约束同步为不把资料不全塞进否决；旧未判定内部状态码/文件名暂保留兼容。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `manifest.json`
+- `screen.py`
+- `stats/test_stats.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v422 · 2026-12-19
 
 更新test_platform旧无size候选reason断言为etf_price_stale，匹配新资料不全分类。
