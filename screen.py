@@ -2866,12 +2866,14 @@ def _write_html(out_dir, rows, counts):
         for r in gap_rows[:12])
     if len(gap_rows) > 12:
         gap_items += f"<li><span class='tip-dot'></span><div><b>另有 {len(gap_rows)-12} 只，见下方资料不全清单</b></div></li>"
-    gap_foot = (f"其中规模未核实 {counts['size_unknown']} 只" if counts.get("size_unknown")
-                else "均为其他资料缺口或信息未核实")
+    gap_foot = (f"其中规模未核实 {counts['size_unknown']} 只"
+                if counts.get("size_unknown") else "")
     if gap_rows:
         gap_tip = (f"<div class='gap-tip' id='gap-tip' role='tooltip'>"
                    f"<div class='tip-title'>资料不全（{counts['unjudged']} 只）</div>"
-                   f"<ul>{gap_items}</ul><div class='tip-foot'>{esc(gap_foot)}</div></div>")
+                   f"<ul>{gap_items}</ul>"
+                   + (f"<div class='tip-foot'>{esc(gap_foot)}</div>" if gap_foot else "")
+                   + "</div>")
         gap_card = (f"<div class='kpi gap' tabindex='0' role='group' aria-label='资料不全 {counts['unjudged']} 只，详情请见悬浮说明' aria-describedby='gap-tip'>"
                     f"<b>资料不全 <span class='gap-info' aria-hidden='true'>i</span></b><strong>{counts['unjudged']} 只</strong>"
                     f"<a class='gap-more' href='#gap-list'>查看明细 ↓</a>{gap_tip}</div>")
