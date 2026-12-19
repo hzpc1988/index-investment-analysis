@@ -655,6 +655,17 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                     if k in m:
                         rec[k] = m[k]
                 rec["size"] = m.get("size_yi")
+                # 兼容旧 ETF 缓存：缺少精确值时从原始万份与 NAV 现场补算。
+                if rec.get("size_yuan") is None and rec.get("shares_raw_value") and rec.get("nav"):
+                    try:
+                        from decimal import Decimal
+                        _sy = (Decimal(str(rec["shares_raw_value"])) * Decimal("10000")
+                               * Decimal(str(rec["nav"])))
+                        if _sy.is_finite() and _sy > 0:
+                            rec["size_yuan"] = str(_sy)
+                            rec["size_exact_yi"] = str(_sy / Decimal("100000000"))
+                    except Exception:  # noqa: BLE001
+                        pass
             except Exception as e:  # noqa: BLE001
                 rec["note"] = f"ETF数据取数失败：{type(e).__name__}: {e}"
             try:

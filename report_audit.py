@@ -12,6 +12,7 @@ import pathlib
 import re
 import sys
 import csv
+from decimal import Decimal, InvalidOperation
 
 
 def h(p: pathlib.Path) -> str:
@@ -69,10 +70,31 @@ def audit(root: pathlib.Path, out: pathlib.Path) -> dict:
     checks.append({"id": "csv.counts", "ok": not bad_csv, "bad": bad_csv})
     kv_path = out / "key_values.json"
     kv_ok = False
+    kv_bad: list[str] = []
     if kv_path.is_file():
         kv = json.loads(kv_path.read_text(encoding="utf-8"))
         kv_ok = (kv.get("counts") == counts and seal.get("key_values_sha256") == h(kv_path))
-    checks.append({"id": "key_values", "ok": kv_ok})
+        sel = kv.get("selected") or []
+        if len(sel) != int(counts.get("selected", 0)):
+            kv_ok = False; kv_bad.append("selected ledger count mismatch")
+        for row in sel:
+            key = row.get("index_code")
+            try:
+                sy = Decimal(str(row.get("shares_raw_value"))) * Decimal("10000") * Decimal(str(row.get("nav")))
+                if row.get("size_yuan") is None or Decimal(str(row["size_yuan"])) != sy:
+                    kv_bad.append(f"{key}: size formula mismatch")
+                if not sy > Decimal("200000000"):
+                    kv_bad.append(f"{key}: selected but size <= 2亿")
+            except (InvalidOperation, TypeError, ValueError):
+                kv_bad.append(f"{key}: invalid size inputs")
+            if row.get("a_speed") is None:
+                kv_bad.append(f"{key}: missing a_speed")
+            if not row.get("current_pcts") or any(row["current_pcts"].get(m) is None for m in ("PE", "PB", "PS")):
+                kv_bad.append(f"{key}: missing current_pcts")
+            if any((v or {}).get("passed") is not True for v in (row.get("c5") or {}).values()):
+                kv_bad.append(f"{key}: selected C5 not all passed")
+        kv_ok = kv_ok and not kv_bad
+    checks.append({"id": "key_values.selected_recompute", "ok": kv_ok, "bad": kv_bad[:10]})
     passed = all(c.get("ok") for c in checks)
     report = {
         "schema": "iia-audit-report/1", "auditor": "report_audit/v430-independent-readonly",

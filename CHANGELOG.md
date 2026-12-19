@@ -1,3 +1,43 @@
+## v432 · 2026-12-19
+
+v432 修复旧ETF缓存无size_yuan/size_exact：screen._etf_judge从shares_raw_value万份×10000×nav现场补算精确规模；使v431 enriched key_values审计可复算。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `report_seal.py`
+- `screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v431 · 2026-12-19
+
+v431 扩展P0关键值摘要：key_values记录入选a_speed/current_pcts/current_values/C5 passed/ETF shares,nav,size_exact等；report_audit独立用Decimal从raw万份×10000×nav复算selected规模、>2亿门槛、C5全通过、当前分位非空、a_speed非空并核对账本哈希。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `report_seal.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v430 · 2026-12-19
 
 v430 新增独立只读report_audit.py：仅标准库重算seal报告/内嵌子文档/24附件哈希、results计数分区、CSV引号内换行正确计行、key_values哈希对账，写audit_report.json；真实v429报告审计passed=true。明确仍缺C5/分位/XIRR oracle、外部锚和数据源P1。
