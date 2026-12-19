@@ -1,3 +1,23 @@
+## v419 · 2026-12-19
+
+修复WorkBuddy总开关update与git状态脱节：新增workbuddy_update.py，git仓库优先git fetch origin main + merge --ff-only将HEAD/索引/工作树一起对齐；非git才remote_sync。解决remote_sync改工作树不动HEAD导致preflight A1落后origin/HEAD失败、gate反复卡住。测试预期更新。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `stats/test_workbuddy_gate.py`
+- `version_lock.json`
+- `workbuddy_gate.py`
+- `workbuddy_update.py`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v418 · 2026-12-19
 
 ETF候选无缓存全量补取：首轮任何size=None的6位ETF候选自动再进行最多3轮force=True定向重取（刷新官方份额/净值、绕过单只缓存、轮间退避），成功则清失败note，仍失败保留原因与round；避免新容器少量瞬断被放大为大量规模未判定。
