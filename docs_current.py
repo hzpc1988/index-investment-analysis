@@ -233,7 +233,7 @@ CHANGELOG.md
 ## 每次开工（自动跟随仓库最新版）
 
 1. 只认本项目仓库；不存在时用 `setup.ps1`（Windows）或 `setup.sh`（Linux/macOS）/`remote_sync.py install` 安装。
-2. 每次先运行固定总开关：`python workbuddy_gate.py`；若已从项目网盘下载私有 token 临时文件，则用 `python workbuddy_gate.py --token-file <路径>`。若 `python` 不存在改用 `python3`；Windows 由 `setup.ps1` 安装的私有解释器用 `.iia_runtime\\python313\\python.exe workbuddy_gate.py`。它顺序执行更新、刷新技能副本、发布校验、可选token恢复、预检；**返回0才可继续，非0立即停止并报告原始错误**。不要绕过总开关只跑其中一步；不要用 `git reset --hard`，不要在 Windows 上要求 `curl | bash`。
+2. 每次先运行固定总开关：`python workbuddy_gate.py`；若已从项目网盘下载私有 token 临时文件，则用 `python workbuddy_gate.py --token-file <路径>`。若 `python` 不存在改用 `python3`；Windows 由 `setup.ps1` 安装的私有解释器在仓库父目录，用 `..\\.iia_runtime\\python313\\python.exe workbuddy_gate.py`。它顺序执行更新、刷新技能副本、发布校验、可选token恢复、预检；**返回0才可继续，非0立即停止并报告原始错误**。不要绕过总开关只跑其中一步；不要用 `git reset --hard`，不要在 Windows 上要求 `curl | bash`。
 3. 读取本文件、`SKILL.md`、`VERSION`、`架构论证方案.md`；版本号由仓库自动维护，不写死旧门槛。
 4. 只做当前触发的功能；功能三未触发时，“最新分位与有效N”写“不适用（本次未运行功能三）”，不得编造。
 5. 运行 `atlas.py` 或分析港股前，再运行 `python token_probe.py --area hk`（或总开关 `--hk`）；403 就明确报“当前 token 无港股日频额度”并停止港股计算，不用旧缓存冒充实时。

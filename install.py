@@ -149,17 +149,34 @@ def _find_local_copy() -> pathlib.Path | None:
 
 
 def step_repo() -> pathlib.Path:
+    here = pathlib.Path(__file__).resolve().parent
+    cwd0 = pathlib.Path.cwd()
+    marker = ("workbuddy_gate.py", "VERSION", "analyze.py")
+    for cand in (here, cwd0):
+        if all((cand / m).is_file() for m in marker):
+            # 已在本仓库内：更新由 workbuddy_gate 的非破坏性 pull 负责，不在安装步骤重复覆盖。
+            say(f"① 仓库  {cand}（现有仓库，不重复下载/覆盖）")
+            globals()["DEST"] = cand
+            return cand
     # v79：没有 git 时不进 git 分支。当前目录已是程序 → 就地更新；
     # 否则用 remote_sync 整份安装到默认位置。
     if not _git_available():
         here = pathlib.Path(__file__).resolve().parent
         cwd = pathlib.Path.cwd()
-        if (cwd / "analyze.py").is_file():
-            root = cwd
-        elif (here / "analyze.py").is_file():
+        marker = ("workbuddy_gate.py", "VERSION", "analyze.py")
+        if all((here / m).is_file() for m in marker):
             root = here
+        elif all((cwd / m).is_file() for m in marker):
+            root = cwd
+        elif all((DEST / m).is_file() for m in marker):
+            root = DEST
         else:
-            root = DEST if (DEST / "analyze.py").is_file() else (cwd / REPO)
+            root = cwd / REPO
+        if all((root / m).is_file() for m in marker):
+            # 仓库已存在：更新已由 workbuddy_gate 的非破坏性 pull 完成，这里绝不再覆盖下载。
+            say(f"① 仓库  {root}（现有仓库，不重复下载/覆盖）")
+            globals()["DEST"] = root
+            return root
         if not _pull_via_remote_sync(root):
             raise SystemExit(1)
         globals()["DEST"] = root
@@ -310,7 +327,7 @@ python workbuddy_gate.py
 总开关依次完成更新、刷新技能副本、发布校验、可选 token 恢复（`--token-file <私有路径>`）、预检；  
 **只有返回0才能继续**，非0立即停止并贴原始错误。
 若命令 `python` 不存在，改用 `python3`；Windows 由 `setup.ps1` 安装的私有解释器位于
-`.iia_runtime\\python313\\python.exe`，用它运行同一个脚本。
+`..\\.iia_runtime\\python313\\python.exe`（仓库父目录下），用它运行同一个脚本。
 如果 `{root}` 已被移动/删除，重新下载并运行仓库 main 的 `setup.ps1`（Windows）
 或 `setup.sh`（Linux/macOS）安装，再重新进入。
 
@@ -440,8 +457,7 @@ def root_of_repo() -> pathlib.Path:
 # ---------------------------------------------------------------- main
 def main() -> int:
     if "--register-only" in sys.argv[1:]:
-        cwd = pathlib.Path.cwd()
-        root = cwd if (cwd / "analyze.py").is_file() else pathlib.Path(__file__).resolve().parent
+        root = pathlib.Path(__file__).resolve().parent
         step_register(root)
         return 0
     say("=" * 62)

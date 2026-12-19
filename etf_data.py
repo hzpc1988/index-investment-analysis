@@ -59,7 +59,8 @@ def _official_shares_map(target_iso: str, *, force: bool = False) -> dict:
                 if code not in rows:
                     rows[code] = rec
                     added += 1
-            if rows and added == 0:
+            sources = {str(r.get("shares_source") or "") for r in rows.values() if isinstance(r, dict)}
+            if rows and added == 0 and {"SSE", "SZSE"}.issubset(sources):
                 break
         if rows:
             _SHARES_MAP_CACHE[target_iso] = rows
@@ -656,7 +657,7 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
         if not sh and code[:1] in "013":
             # 深交所历史目标日：最新列表不含该日，按同一目标日走逐基金历史回退。
             import etf_shares
-            sh = etf_shares.get_shares(code, end_iso) or None
+            sh = etf_shares.get_shares(code, end_iso, official_rows=shmap) or None
         if sh:
             out["shares"] = float(sh["shares"])
             out["shares_date"] = str(sh["shares_date"])[:10]

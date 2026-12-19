@@ -44,6 +44,7 @@ def _tier_rec(**kw):
 
 def test_tiers():
     import etf_data
+    import etf_shares
     assert etf_data.tier({}) == "L0"
     assert etf_data.tier(_tier_rec(premium_pct=6)) == "L2"
     assert etf_data.tier(_tier_rec(premium_pct=-6)) == "L2"
@@ -402,3 +403,23 @@ def test_apply_freshness_lag_and_future_guard():
         assert got["data_fresh"] is False, key
         assert f"{key}=缺失" in got["fresh_reason"], key
         assert got["tier"] != "L4", key
+def test_official_shares_map_does_not_stop_on_one_empty_backday(monkeypatch):
+    import etf_data
+    import etf_shares
+    etf_data._SHARES_MAP_CACHE.clear()
+    rows_by_day = {
+        "2026-12-18": {"510300": {"shares": 1, "shares_date": "2026-12-18", "shares_source": "SSE"}},
+        "2026-12-17": {},
+        "2026-12-16": {"159915": {"shares": 2, "shares_date": "2026-12-16", "shares_source": "SZSE"}},
+    }
+    seen = []
+    def fake_load(target, **kw):
+        seen.append((target, kw))
+        return rows_by_day.get(target, {})
+    monkeypatch.setattr(etf_shares, "load_official_shares", fake_load)
+    try:
+        got = etf_data._official_shares_map("2026-12-18")
+        assert set(got) == {"510300", "159915"}
+        assert any(x[0] == "2026-12-16" for x in seen)
+    finally:
+        etf_data._SHARES_MAP_CACHE.clear()

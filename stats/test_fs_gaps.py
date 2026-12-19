@@ -102,6 +102,7 @@ def test_c_empty_record_and_h_core_gap_and_g_anomaly():
                                         fs_table_type="hybrid", as_of=dt.date(2026, 12, 17))
     assert h["results"]["2026-06-30"]["state"] == "H"
     assert h["verified"] == [] and h["all_verified"] is False
+    assert any(x["period"] == "2026-06-30" and x["state"] == "H" for x in h["found"])
     fin = [
         contracts.FinPoint(period=dt.date(2025, 6, 30), visible_from=dt.date(2025, 8, 1),
                            np_ttm=800.0, equity=400.0, revenue_ttm=700.0),

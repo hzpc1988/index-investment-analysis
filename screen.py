@@ -290,7 +290,8 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
                         "detail": (f"最新实际报告期 {latest.period} 与上一实际报告期 {prev.period} "
                                    f"之间缺季度 {','.join(missing)}；理杏仁定向核查未确认未披露"),
                         "verification": bad_verify, **base_out}
-        base_out["marker"] = fs_gaps.GAP_MARKER
+        if not gap_c:
+            base_out["marker"] = fs_gaps.GAP_MARKER
         base_out["verification"] = verification or {"verified": sorted(verified)}
     parts, streaks, bad, missing_fields = {}, {}, [], []
     for m in low_metrics:
@@ -639,7 +640,10 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                "size": None, "size_yi": None}
         if len(code) == 6 and code.isdigit():
             try:
-                m = etf_data.fetch(code, as_of=as_of_str)
+                try:
+                    m = etf_data.fetch(code, as_of=as_of_str)
+                except Exception:  # noqa: BLE001 - 首次取数异常也强制重试一次
+                    m = etf_data.fetch(code, force=True, as_of=as_of_str)
                 if not m.get("trade_date"):
                     m = etf_data.fetch(code, force=True, as_of=as_of_str)
                 for k in ("shares", "shares_date", "shares_source", "shares_raw_unit", "shares_raw_value",
@@ -700,8 +704,9 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                 rec["note"] = f"费率取数失败：{type(e).__name__}: {e}"
             rec["tier"] = etf_data.tier(rec)
             try:
-                _live = (not as_of_str
-                         or dt.date.fromisoformat(str(as_of_str)[:10]) >= dt.date.today())
+                _d = dt.date.fromisoformat(str(as_of_str)[:10]) if as_of_str else None
+                _live = (not as_of_str or _d >= dt.date.today()
+                         or _d == _current_market_target(info.area))
             except ValueError:
                 _live = False
             if _live:
@@ -1155,22 +1160,23 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         return row
     row.etf = ej.get("etf")
     row.etfs = ej.get("etfs") or []
-    _best_check = row.etf or {}
-    try:
-        _best_sz = float(_best_check.get("size") or 0.0)
-    except (TypeError, ValueError):
-        _best_sz = 0.0
-    if (_best_sz > PARAMS["etf_size_min_yi"]
-            and not _best_check.get("fee_complete")):
-        raise FeeUnavailable(
-            f"{info.area}/{info.code} {info.name} 的最大规模 ETF "
-            f"{_best_check.get('code', '')} 管理费/托管费不完整；整批中止")
     st = ej.get("status")
     if st == "reject":
         row.status, row.fail_reason = "rejected", ej.get("reason") or "no_etf_listed"
         row.note = ej.get("note") or ""
         return row
     if st != "pass":
+        _best_check = row.etf or {}
+        try:
+            _best_sz = float(_best_check.get("size") or 0.0)
+        except (TypeError, ValueError):
+            _best_sz = 0.0
+        if (st == "unjudged" and ej.get("reason") == "etf_data_incomplete"
+                and _best_sz > PARAMS["etf_size_min_yi"]
+                and not _best_check.get("fee_complete")):
+            raise FeeUnavailable(
+                f"{info.area}/{info.code} {info.name} 的最大规模 ETF "
+                f"{_best_check.get('code', '')} 管理费/托管费不完整；整批中止")
         row.status, row.fail_reason = "unjudged", ej.get("reason") or "ETF 未判定"
         row.note = ej.get("note") or ""
         return row

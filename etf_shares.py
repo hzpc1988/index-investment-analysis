@@ -693,7 +693,8 @@ def load_official_shares(target, *, force: bool = False,
         return _copy_mapping(combined)
 
 
-def get_shares(code: str, target, *, allow_history: bool = True) -> dict | None:
+def get_shares(code: str, target, *, allow_history: bool = True,
+               official_rows: dict | None = None) -> dict | None:
     """返回单只 ETF 目标日正式披露的日度总份额记录；没有则 None。
 
     深交所代码在最新列表无当日记录时，默认用逐基金历史接口按同一目标日回退；
@@ -708,7 +709,7 @@ def get_shares(code: str, target, *, allow_history: bool = True) -> dict | None:
     if source is None:
         return None
     with _LOCK:
-        rows = load_official_shares(target_iso)
+        rows = official_rows if official_rows is not None else load_official_shares(target_iso)
         rec = rows.get(code_norm)
         if rec is not None and _record_valid(code_norm, rec, target_iso, source):
             return dict(rec)

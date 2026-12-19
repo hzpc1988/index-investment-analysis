@@ -1,3 +1,29 @@
+## v414 · 2026-12-19
+
+第三轮复审残项修复：C类缺口不再写未披露标记、H补回found审计；ETF份额回退节假日不提前break且补齐双所、深交所历史复用已加载map避免N倍重复请求；缺费率中止仅在etf_data_incomplete时触发、首次fetch异常也force重试、盘前自动目标日可写费率缓存；WorkBuddy install现有仓库标记校验防误选无关项目、旧gate升级不再覆盖下载、Windows私有Python路径改父目录 ..\.iia_runtime；补C marker/H found/ETF节假日回退回归测试。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `etf_data.py`
+- `etf_shares.py`
+- `fs_gaps.py`
+- `install.py`
+- `manifest.json`
+- `screen.py`
+- `stats/test_etf_data.py`
+- `stats/test_fs_gaps.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v413 · 2026-12-18
 
 修复test_platform未知规模候选断言的缩进，恢复测试收集；v411功能逻辑不变。
