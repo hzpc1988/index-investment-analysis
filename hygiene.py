@@ -140,7 +140,16 @@ def check(root: pathlib.Path | None = None, *, quiet: bool = False) -> CheckResu
         s = _report_file(screen[day], "选指报告", iso) if day in screen else None
         d = _report_file(dist[day], "估值分布", iso) if day in dist else None
         a = _report_file(atlas[day], "估值分布与选指报告", iso) if day in atlas else None
-        complete = bool(s and d and a and _valid_report(s) and _valid_report(d) and _valid_report(a))
+        sealed_complete = False
+        if a and _valid_report(a):
+            try:
+                import report_seal
+                sealed_complete, _ = report_seal.verify_seal(root, atlas[day])
+            except Exception:  # noqa: BLE001
+                sealed_complete = False
+        # v427 单文件交付：有效 seal 单独即可证明报告组完整；旧三 HTML 组保留兼容。
+        complete = bool(sealed_complete or
+                        (s and d and a and _valid_report(s) and _valid_report(d) and _valid_report(a)))
         if complete:
             r.complete_groups.append(day)
         else:

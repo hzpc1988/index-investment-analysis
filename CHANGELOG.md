@@ -1,3 +1,55 @@
+## v429 · 2026-12-19
+
+v429 单文件封存兼容性：有效seal复用不再重建子HTML；legacy三HTML夹具保留兼容合并；更新旧测试对子HTML存在性的断言；新增report_seal/ETF边界测试在v428/v429。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `etf_data.py`
+- `hygiene.py`
+- `iia_cleanup.py`
+- `manifest.json`
+- `report_seal.py`
+- `screen.py`
+- `stats/test_platform.py`
+- `stats/test_report_seal.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v428 · 2026-12-19
+
+v428 P0部分落地：新增report_seal（最终HTML/内嵌子报告/附件哈希校验、seal.json、key_values.json、本机审计账本）；atlas单文件交付封存、seal复用/校验、README唯一报告；hygiene认seal；cleanup不再按不完整警告自动删旧组并允许seal/key_values；ETF精确Decimal规模、>2亿门槛统一、等规模未知威胁修复；补v428测试。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `etf_data.py`
+- `hygiene.py`
+- `iia_cleanup.py`
+- `manifest.json`
+- `report_seal.py`
+- `screen.py`
+- `stats/test_platform.py`
+- `stats/test_report_seal.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v427 · 2026-12-19
 
 选指报告对外单文件化：atlas合并成功后删除本次两个子报告HTML，只保留并打印唯一《估值分布与选指报告》；README/AGENTS输出契约同步唯一合并页。

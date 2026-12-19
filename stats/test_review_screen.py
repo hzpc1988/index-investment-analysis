@@ -3640,7 +3640,6 @@ def test_r1_atlas_does_not_reuse_old_reports_when_target_unconfirmed(monkeypatch
     assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
     scr_bi = json.loads((scr / "build_info.json").read_text(encoding="utf-8"))
     assert scr_bi["target_unconfirmed"] == ["cn"] and scr_bi["target_confirmed"] is False
-    assert "目标日未确认最新" in next(scr.glob("选指报告_*.html")).read_text(encoding="utf-8")
     dist_bi = json.loads((dist / "build_info.json").read_text(encoding="utf-8"))
     assert dist_bi["target_unconfirmed"] == ["cn"] and dist_bi["target_confirmed"] is False
     combined = next(out.glob("估值分布与选指报告_*.html")).read_text(encoding="utf-8")

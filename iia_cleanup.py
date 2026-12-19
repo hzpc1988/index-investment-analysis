@@ -78,7 +78,7 @@ def audit_log_path(repo: str | os.PathLike | None = None) -> pathlib.Path:
 
 #: 官方 v383 报告文件集（只有“最新完整组/当日进行中”的预期文件才算有效报告）
 REPORT_FILES = {
-    "reports_atlas": {".atlas_meta.json", "build_info.json", "README.txt"},
+    "reports_atlas": {".atlas_meta.json", "build_info.json", "README.txt", "seal.json", "key_values.json"},
     "reports_screen": {"birth_certificates.json", "build_info.json", "display_manifest.json",
                        "number_manifest.json", "rejected.csv", "report.md", "results.json",
                        "selected.csv", "size_unknown.csv", "unjudged.csv"},
@@ -390,13 +390,8 @@ def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_confli
                     drop_days[day] = "旧报告组"
             elif day.lower().endswith(".html"):
                 act("旧报告(单文件)", repo / "reports" / day)
-        for w in hygiene.get("warnings", []):
-            if w.startswith("报告组不完整："):
-                day = w.split("：", 1)[1].strip()
-                if DATE_RE.match(day) and day < today and day != latest:
-                    drop_days[day] = "不完整旧报告组"
-                elif DATE_RE.match(day) and day == today:
-                    keep_days.add(day)
+        # v428：未封存/不完整的旧目录可能仍包含唯一有效报告或证据；
+        # 不再仅凭“不完整”警告自动删除，只对 hygiene 确认的旧完整组清理。
         # 当日不完整组保留；最新完整组保留
         for day, kind in sorted(drop_days.items()):
             for d in REPORT_DIRS:

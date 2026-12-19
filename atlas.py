@@ -180,9 +180,16 @@ def _cache_can_reuse(out: pathlib.Path, scr_dir: pathlib.Path,
             return False
         if _etf_metrics_expired(targets):
             return False
-        return ((scr_dir / "results.json").exists()
-                and _dated_report(dist_dir, "估值分布").exists()
-                and _dated_report(scr_dir, "选指报告").exists())
+        if not (scr_dir / "results.json").exists():
+            return False
+        legacy_complete = (_dated_report(dist_dir, "估值分布").exists()
+                           and _dated_report(scr_dir, "选指报告").exists())
+        try:
+            import report_seal
+            ok, _errs = report_seal.verify_seal(BASE, out)
+            return bool(ok or legacy_complete)
+        except Exception:  # noqa: BLE001
+            return bool(legacy_complete)
     except Exception:  # noqa: BLE001
         return False
 
@@ -378,7 +385,7 @@ window.addEventListener('beforeprint',()=>{{loadTab('dist');loadTab('scr');}});
     _tmp.write_text(h, encoding="utf-8")
     _tmp.replace(report_file)
     (out / "README.txt").write_text(
-        "选指报告: " + str(scr_report) + "\n估值分布: " + str(dist_report) + "\n",
+        "估值分布与选指报告（唯一报告）: " + str(report_file) + "\n",
         encoding="utf-8")
 
 
@@ -510,13 +517,20 @@ def main(argv: list[str] | None = None) -> int:
             and _targets_ok(out, targets)):
         _reuse_rc = _reuse_screen_rc(scr_dir)
         if _reuse_rc is not None:
+            # 有效 seal 的最终单文件可直接复用；旧三 HTML 夹具走兼容合并路径。
             try:
-                _mark_unconfirmed_outputs(out, _unconfirmed)
-                _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid,
-                                target_unconfirmed=_unconfirmed)
-            except Exception as e:  # noqa: BLE001
-                print(f"❌ 复用合并报告失败：{e}", file=sys.stderr)
-                return 1
+                import report_seal
+                _sealed_ok, _ = report_seal.verify_seal(BASE, out)
+            except Exception:  # noqa: BLE001
+                _sealed_ok = False
+            if not _sealed_ok:
+                try:
+                    _mark_unconfirmed_outputs(out, _unconfirmed)
+                    _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid,
+                                    target_unconfirmed=_unconfirmed)
+                except Exception as e:  # noqa: BLE001
+                    print(f"❌ 复用合并报告失败：{e}", file=sys.stderr)
+                    return 1
             print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}（数据快照未变，复用）")
             # M-03：复用也传播 screen 的未判定状态（>0.5% → 4，有未判定且≤0.5% → 3）。
             return _reuse_rc
@@ -670,7 +684,21 @@ def main(argv: list[str] | None = None) -> int:
         }, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
     except Exception:
         pass
-    # 事件触发：只读检查，不删除任何东西；失败不影响本次报告。
+    # 对用户只交付唯一合并报告；两份子报告只作为本次合并的临时中间产物。
+    for _child in (_dated_report(scr_dir, "选指报告"), _dated_report(dist_dir, "估值分布")):
+        try:
+            _child.unlink()
+        except OSError:
+            pass
+    # P0b：工件定稿后生成关键值摘要与 seal，校验失败不得宣布成功交付。
+    try:
+        import report_seal
+        report_seal.build_key_values(BASE, out, day=date, scr_dir=scr_dir)
+        report_seal.write_seal(BASE, out)
+    except Exception as _seal_exc:  # noqa: BLE001
+        print(f"❌ 最终报告封存失败：{type(_seal_exc).__name__}: {_seal_exc}", file=sys.stderr)
+        return 1
+    # 事件触发：只读检查；失败不影响本次报告，但 seal 校验失败已在上面硬阻断。
     try:
         import hygiene
         _h = hygiene.check(quiet=True)
@@ -678,13 +706,6 @@ def main(argv: list[str] | None = None) -> int:
             print("⚠️ hygiene 检查发现安全风险：" + "；".join(_h.errors[:3]))
     except Exception:
         pass
-    # 对用户只交付唯一合并报告；两份子报告只作为本次合并的临时中间产物，
-    # 合并完成后移除 HTML（其结果 JSON/CSV 等数据证据仍可保留在缓存/目录）。
-    for _child in (_dated_report(scr_dir, "选指报告"), _dated_report(dist_dir, "估值分布")):
-        try:
-            _child.unlink()
-        except OSError:
-            pass
     print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}")
     # R-07：有完整报告但 screen 返回 3/4（未判定/中止状态）时必须向调用方传播，不得返回 0。
     return rc1 if rc1 in (3, 4) else 0

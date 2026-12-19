@@ -2413,6 +2413,9 @@ def test_atlas_main_snapshot_reuse_and_parallel_wiring(tmp, monkeypatch):
     (tmp / "VERSION").write_text("298", encoding="utf-8")
     monkeypatch.setattr(atlas, "_write_combined", lambda *a, **k: None)
     monkeypatch.setattr(atlas, "_write_meta", lambda *a, **k: None)
+    import report_seal
+    monkeypatch.setattr(report_seal, "build_key_values", lambda *a, **k: None)
+    monkeypatch.setattr(report_seal, "write_seal", lambda *a, **k: None)
     # 本测试只验证编排接线；R-07 的产物校验由 test_review_screen.py 单独覆盖。
     monkeypatch.setattr(atlas, "_screen_run_problems", lambda *a, **k: [])
     monkeypatch.setattr(atlas, "_distribution_run_problems", lambda *a, **k: [])
@@ -2560,10 +2563,11 @@ def test_v384_auto_cleanup_force_apply_and_protects_user_data(tmp, monkeypatch, 
     assert res["ok"] is True and res["trigger"] == "atlas"
     assert any("已删除 旧报告组" in s for s in res["summary"])
     assert "本地清理（atlas）：清理完成" in capsys.readouterr().out
-    for gone in ("reports_atlas/20260101", "reports_screen/20260101", "reports_atlas/20260102",
+    for gone in ("reports_atlas/20260101", "reports_screen/20260101",
                  "old.log", "__pycache__", ".pytest_tmp", "pytest-cache-files-abc"):
         assert not (repo / gone).exists(), gone
     for kept in ("reports_atlas/20261214", "reports_screen/20261214", "reports_distribution/20261214",
+                 "reports_atlas/20260102",
                  "cache/fundamental/cn/000001.json", "cache/derived/criteria/ok.pkl",
                  ".iia_sync.json", "holdings.json", "_secrets/api_key.txt",
                  "_sync_conflicts/20260101_000000/local/precious.txt"):

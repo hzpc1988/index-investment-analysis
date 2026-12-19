@@ -650,7 +650,7 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                           "trade_date", "close", "volume", "amount", "nav", "nav_date", "nav_source",
                           "premium_pct", "premium_basis", "premium_reason", "nav_date_relation",
                           "nav_lag_days", "nav_is_target_day", "manage_fee", "custody_fee", "sales_fee",
-                          "fee_date", "fee_complete", "size_yi", "size_source", "size_label",
+                          "fee_date", "fee_complete", "size_yi", "size_exact_yi", "size_yuan", "size_source", "size_label",
                           "data_fresh", "fresh_reason", "expected_trade_date", "tier"):
                     if k in m:
                         rec[k] = m[k]
@@ -732,7 +732,7 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                           "nav", "nav_date", "nav_source", "premium_pct", "premium_basis",
                           "premium_reason", "nav_date_relation", "nav_lag_days",
                           "nav_is_target_day", "manage_fee", "custody_fee", "sales_fee",
-                          "fee_date", "fee_complete", "size_yi", "size_source", "size_label",
+                          "fee_date", "fee_complete", "size_yi", "size_exact_yi", "size_yuan", "size_source", "size_label",
                           "data_fresh", "fresh_reason", "expected_trade_date", "tier"):
                     if k in m:
                         rec[k] = m[k]
@@ -750,6 +750,21 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
 SIZE_MAX_UNPROVEN_LABEL = "未证实为该指数规模最大的合格 ETF"
 
 
+def _etf_size_dec(x: dict[str, Any]):
+    """未舍入规模（亿元）的 Decimal；用于门槛/排序/并列判断。"""
+    try:
+        from decimal import Decimal
+        if x.get("size_yuan") is not None:
+            return Decimal(str(x["size_yuan"])) / Decimal("100000000")
+        if x.get("size_exact_yi") is not None:
+            return Decimal(str(x["size_exact_yi"]))
+        if x.get("size") is not None:
+            return Decimal(str(x["size"]))
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 def _etf_verification(x: dict[str, Any], min_size: float) -> tuple[str, str]:
     """返回(qualified/disqualified/unknown, 原因)；unknown=资料不全，不能当不合格。"""
     fresh = (x.get("data_fresh") is True
@@ -760,14 +775,14 @@ def _etf_verification(x: dict[str, Any], min_size: float) -> tuple[str, str]:
     if not fresh:
         return "unknown", "日期或交易数据未核实"
     size = x.get("size")
-    if size is None:
+    if size is None and x.get("size_exact_yi") is None and x.get("size_yuan") is None:
         return "unknown", "规模未取到"
-    try:
-        sz = float(size)
-    except (TypeError, ValueError):
+    sz = _etf_size_dec(x)
+    if sz is None:
         return "unknown", "规模不是有效数值"
     tier = str(x.get("tier") or "")
-    if sz <= min_size or tier == "L3":
+    from decimal import Decimal
+    if sz <= Decimal(str(min_size)) or tier == "L3":
         return "disqualified", "规模≤2亿元"
     if tier == "L2":
         return "disqualified", "官方净值折溢价绝对值超过5%"
@@ -798,11 +813,14 @@ def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
         x["verification_reason"] = why
         {"qualified": qualified, "disqualified": disqualified, "unknown": unknown}[state].append(x)
     if qualified:
-        best = sorted(qualified, key=lambda x: (-float(x.get("size") or 0.0),
+        best = sorted(qualified, key=lambda x: (-(_etf_size_dec(x) or 0),
                                                 str(x.get("code") or "")))[0]
-        best_sz = float(best.get("size") or 0.0)
-        threats = [x for x in unknown
-                   if x.get("size") is None or float(x.get("size") or 0.0) > best_sz]
+        best_sz = _etf_size_dec(best) or 0
+        threats = []
+        for x in unknown:
+            usz = _etf_size_dec(x)
+            if usz is None or usz > best_sz or (usz == best_sz and str(x.get("code") or "") < str(best.get("code") or "")):
+                threats.append(x)
         proven = not threats
         note = ""
         if not proven:
@@ -828,7 +846,7 @@ def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
                          f"{len(unknown)} 只候选资料不全，暂时不能判定"
                          + (f"；首因：{first_why}" if first_why else ""))}
     # 全部明确不合格：以规模最大的已核实不合格候选给出主因
-    best = sorted(disqualified, key=lambda x: (-float(x.get("size") or 0.0),
+    best = sorted(disqualified, key=lambda x: (-(_etf_size_dec(x) or 0),
                                               str(x.get("code") or "")))[0]
     tier = str(best.get("tier") or "")
     if tier == "L2":

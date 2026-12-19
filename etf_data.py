@@ -740,6 +740,7 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
     except Exception as e:  # noqa: BLE001
         out["source_warnings"].append(f"eastmoney nav:{type(e).__name__}")
     # 5) 数值归一和派生指标。规模=官方份额(份)×最新官方单位净值(元/份)的估算基金净资产。
+    raw_shares_value, raw_nav_value = out.get("shares"), out.get("nav")
     for k in ("shares", "manage_fee", "custody_fee", "close", "volume", "amount", "nav"):
         if out.get(k) is not None:
             try:
@@ -749,9 +750,23 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
     out["size_label"] = "基金净资产规模（估算）"
     shares, nav = out.get("shares"), out.get("nav")
     sd, nd = str(out.get("shares_date") or "")[:10], str(out.get("nav_date") or "")[:10]
+    out["size_exact_yi"] = None
+    out["size_yuan"] = None
     if shares and nav and shares > 0 and sd and nd and sd <= end_iso and nd <= end_iso:
         out["size_yi"] = round(shares * nav / 1e8, 6)
         out["size_source"] = "沪深交易所正式日度份额×最新官方单位净值（估算）"
+        # v428：门槛决策用未舍入 Decimal；原 float size_yi 只保留兼容展示。
+        try:
+            from decimal import Decimal
+            sh_d = Decimal(str(raw_shares_value))
+            nav_d = Decimal(str(raw_nav_value))
+            if sh_d.is_finite() and nav_d.is_finite() and sh_d > 0 and nav_d > 0:
+                sy = sh_d * nav_d
+                out["size_yuan"] = str(sy)
+                out["size_exact_yi"] = str(sy / Decimal("100000000"))
+        except Exception:  # noqa: BLE001
+            out["size_exact_yi"] = None
+            out["size_yuan"] = None
     else:
         out["size_yi"] = None
         out.pop("size_source", None)
@@ -793,9 +808,19 @@ def tier(r: dict) -> str:
     p = r.get("premium_pct")
     if p is not None and abs(p) > 5:
         return "L2"
-    if r.get("size_yi") is None:
+    if r.get("size_yi") is None and r.get("size_exact_yi") is None:
         return "L0"
-    if r.get("size_yi") < 2:
+    try:
+        from decimal import Decimal
+        if r.get("size_yuan") is not None:
+            size_ok = Decimal(str(r["size_yuan"])) > Decimal("200000000")
+        elif r.get("size_exact_yi") is not None:
+            size_ok = Decimal(str(r["size_exact_yi"])) > Decimal("2")
+        else:
+            size_ok = float(r.get("size_yi") or 0) > 2.0
+    except Exception:  # noqa: BLE001
+        return "L0"
+    if not size_ok:
         return "L3"
     if not r.get("fee_complete"):
         return "L3.5"
