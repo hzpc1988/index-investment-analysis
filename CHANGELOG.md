@@ -1,3 +1,21 @@
+## v418 · 2026-12-19
+
+ETF候选无缓存全量补取：首轮任何size=None的6位ETF候选自动再进行最多3轮force=True定向重取（刷新官方份额/净值、绕过单只缓存、轮间退避），成功则清失败note，仍失败保留原因与round；避免新容器少量瞬断被放大为大量规模未判定。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v417 · 2026-12-19
 
 修复WorkBuddy更新302：Gitee raw 现在302到签名CDN raw.giteeusercontent.com，remote_sync安全重定向仅放行gitee.com→raw.giteeusercontent.com的HTTPS/无凭据/443跳转；新增允许与拒绝回归测试；实际_get(raw)下载验证通过。

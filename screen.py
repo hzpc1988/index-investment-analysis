@@ -712,6 +712,38 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
             if _live:
                 _write_etf_cache(code, rec)
         out_etfs.append(rec)
+    # 没有缓存不是“跳过”的理由：所有首轮 size=None 的候选必须多轮定向重取，
+    # 刷新官方份额/净值并强制绕过单只缓存，直到全部取到或确实重试耗尽。
+    for _round in range(3):
+        missing = [r for r in out_etfs
+                   if r.get("size") is None and len(str(r.get("code") or "")) == 6
+                   and str(r.get("code") or "").isdigit()]
+        if not missing:
+            break
+        if _round:
+            import time as _time
+            _time.sleep(0.5 * _round)
+        for rec in missing:
+            code = str(rec["code"])
+            try:
+                m = etf_data.fetch(code, force=True, as_of=as_of_str)
+                for k in ("shares", "shares_date", "shares_source", "shares_raw_unit",
+                          "shares_raw_value", "trade_date", "close", "volume", "amount",
+                          "nav", "nav_date", "nav_source", "premium_pct", "premium_basis",
+                          "premium_reason", "nav_date_relation", "nav_lag_days",
+                          "nav_is_target_day", "manage_fee", "custody_fee", "sales_fee",
+                          "fee_date", "fee_complete", "size_yi", "size_source", "size_label",
+                          "data_fresh", "fresh_reason", "expected_trade_date", "tier"):
+                    if k in m:
+                        rec[k] = m[k]
+                rec["size"] = m.get("size_yi")
+                rec["tier"] = etf_data.tier(rec)
+                if rec.get("size") is not None:
+                    rec.pop("note", None)
+                rec["size_retry_rounds"] = _round + 1
+            except Exception as e:  # noqa: BLE001
+                rec["note"] = f"ETF规模补取第{_round + 1}轮失败：{type(e).__name__}: {e}"
+                rec["size_retry_rounds"] = _round + 1
     return _decide_etf(out_etfs)
 
 
