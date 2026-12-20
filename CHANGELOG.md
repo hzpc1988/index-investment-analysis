@@ -1,3 +1,41 @@
+## v454 · 2026-12-20
+
+v454 CI 兼容：ci_check/selfcheck 以 pytest -p no:tmpdir 运行，stats/conftest.py 增加等价的自清理 tmp_path fixture，修复新增及 v440 以来依赖内置 tmp_path 的测试在受管 CI 下setup error。所有测试在 no:tmpdir 模式下通过。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `stats/conftest.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v453 · 2026-12-20
+
+v453 数据源配额降级证据诚实化：ETF 新格式 v2 缓存仍直接复用；v445 旧格式同 TTL 缓存不再冒充已双源对账的新快照，只作为理杏仁主源失败（如 HTTP 403 配额耗尽）时的 legacy_cache 主源兜底，仍实时请求腾讯日线/东财净值并做严格量化对账，输出 evidence_grade=snapshot_with_legacy_primary 与 legacy_fallback_fields；写入 canonical v2 缓存记录新证据等级。新增离线回归测试。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `etf_data.py`
+- `manifest.json`
+- `screen.py`
+- `stats/test_p1b_authority.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v452 · 2026-12-20
 
 v452 修复真实交付链两处问题：atlas 收尾把 screen 生成的 claims.json 同字节复制到合并包根（满足清单 atlas/claims.json 必需角色）；GenerationGuard.abort 恢复旧封存包的全部备份文件（此前缩进错误只恢复最后一个附件，失败后旧 seal/报告不完整）。新增回滚回归测试。

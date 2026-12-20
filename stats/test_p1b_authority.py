@@ -100,7 +100,7 @@ def test_v450_official_calendar_complete_open_dates_and_provenance(monkeypatch):
 
 def test_v450_freshness_and_nav_conflict_strict_quantize(monkeypatch, tmp_path):
     _env_fetch(monkeypatch, tmp_path, lsjz="2.0001")  # lixinger 2.0 vs eastmoney 2.0001 -> 4位量化不等
-    out = etf_data.fetch("510300", force=True, as_of="2026-12-18")
+    out = etf_data.fetch("510300", as_of="2026-12-18")
     assert out["nav_conflict"] is True
     assert out["nav_source_status"] == "conflict"
     assert out["nav"] is None and out["data_fresh"] is False
@@ -202,3 +202,49 @@ def test_v450_candidate_b_gate_union_unmapped_pit(monkeypatch, tmp_path):
     assert candidate_b.candidates("cn", "000905", as_of="2020-01-01")["rows"]
     assert candidate_b.candidates("cn", "000905", as_of="2010-01-01")["rows"] == []
     assert candidate_b.provenance("cn")["unmapped_count"] == 2
+
+
+def test_v453_legacy_primary_cache_falls_back_only_as_primary_and_still_dual_checks(
+        monkeypatch, tmp_path):
+    """Lixinger 配额 403 时：旧同 TTL 缓存只作主源兜底，仍实时拉腾讯/东财并严格对账。"""
+    cache_dir = tmp_path / "etf_metrics"
+    cache_dir.mkdir(parents=True)
+    old = {"saved": dt.datetime.now().isoformat(),
+           "data": {"code": "510300", "trade_date": "2026-12-18", "close": 2.0,
+                    "volume": 10000.0, "amount": 20000.0,
+                    "trade_source": "lixinger-candlestick",
+                    "nav_date": "2026-12-18", "nav": 2.0, "nav_source": "lixinger-net-value",
+                    "manage_fee": 0.005, "custody_fee": 0.001, "fee_date": "2026-12-18",
+                    "data_fresh": True}}
+    (cache_dir / "510300_2026-12-18.json").write_text(json.dumps(old), encoding="utf-8")
+    monkeypatch.setattr(etf_data, "CACHE", cache_dir)
+    monkeypatch.setattr(etf_data, "_official_shares_map", lambda target, force=False: {
+        "510300": {"shares": 3e8, "shares_date": target, "shares_source": "SSE",
+                   "raw_value": 30000.0, "raw_text": "30000.00", "raw_unit": "万份"}})
+
+    def denied(*a, **k):
+        raise RuntimeError("ForbiddenError: Exceed maximum access time")
+
+    monkeypatch.setattr(etf_data, "_post", denied)
+    monkeypatch.setattr(etf_data, "_tencent_daily", lambda *a, **k: {
+        "trade_date": "2026-12-18", "close": 2.0, "volume": 10000.0,
+        "trade_source": "tencent-day"})
+    monkeypatch.setattr(etf_data.urllib.request, "urlopen", lambda req, timeout=None: _Resp(
+        {"Data": {"LSJZList": [{"FSRQ": "2026-12-18", "DWJZ": "2.0"}]}}))
+    etf_data.clear_market_calendar_cache()
+    out = etf_data.fetch("510300", as_of="2026-12-18")
+    assert out["legacy_cache_fallback"] is True
+    assert out["legacy_fallback_fields"] == ["nav", "price"]
+    assert out["price_check_status"] == "ok" and out["price_conflict"] is False
+    assert out["nav_source_status"] == "ok" and out["nav_conflict"] is False
+    assert out["price_authority_ok"] is True
+    assert out["data_fresh"] is True
+    assert out["evidence_grade"] == "snapshot_with_legacy_primary"
+    saved = json.loads((cache_dir / "510300_2026-12-18.json").read_text(encoding="utf-8"))
+    assert saved["canonicalization_version"] == "iia-etf-metrics/2"
+    assert saved["canonical_payload_sha256"] == etf_data._canonical_hash(saved["data"])
+    assert saved["data"]["evidence_grade"] == "snapshot_with_legacy_primary"
+    # 第二次读新格式缓存：直接复用且保留证据等级
+    cached = etf_data.fetch("510300", as_of="2026-12-18")
+    assert cached["cache_receipt"]["evidence_grade"] == "snapshot_with_legacy_primary"
+    assert cached["data_fresh"] is True

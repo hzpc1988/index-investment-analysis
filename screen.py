@@ -736,6 +736,7 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                           "price_check_status", "volume_check_status", "nav_source_status", "nav_sources",
                           "price_sources", "price_observations", "nav_observations", "price_source_error",
                           "nav_source_error", "shares_freshness", "nav_freshness",
+                          "evidence_grade", "legacy_cache_fallback", "legacy_fallback_fields",
                           "data_fresh", "fresh_reason", "expected_trade_date", "tier"):
                     if k in m:
                         rec[k] = m[k]
@@ -845,6 +846,7 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                           "price_check_status", "volume_check_status", "nav_source_status", "nav_sources",
                           "price_sources", "price_observations", "nav_observations", "price_source_error",
                           "nav_source_error", "shares_freshness", "nav_freshness",
+                          "evidence_grade", "legacy_cache_fallback", "legacy_fallback_fields",
                           "data_fresh", "fresh_reason", "expected_trade_date", "tier"):
                     if k in m:
                         rec[k] = m[k]

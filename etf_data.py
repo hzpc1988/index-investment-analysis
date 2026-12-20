@@ -779,6 +779,7 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
         end_date = today
     end_iso = end_date.isoformat()
     area = area or _area_of_code(code)
+    legacy_data: dict = {}
     try:
         if not force:
             raw = json.loads(p.read_text(encoding="utf-8"))
@@ -792,24 +793,32 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
                 if cached:
                     _canon = _canonical_hash(cached)
                     _stored_canon = raw.get("canonical_payload_sha256")
-                    if _stored_canon is not None and _stored_canon != _canon:
+                    _is_v2 = (raw.get("canonicalization_version") == "iia-etf-metrics/2"
+                              and _stored_canon is not None)
+                    if _is_v2 and _stored_canon != _canon:
                         raise ValueError("etf metrics canonical hash mismatch")
                     if cached.get("shares_raw_text") is None and cached.get("shares_raw_value") is not None:
                         cached["shares_raw_text"] = str(cached.get("shares_raw_value"))
                     if cached.get("nav_raw_value") is None and cached.get("nav") is not None:
                         cached["nav_raw_value"] = str(cached.get("nav"))
-                    cached["cache_receipt"] = {
-                        "saved_at": saved.isoformat(),
-                        "ttl_hours": ttl_hours,
-                        "canonical_payload_sha256": _canon,
-                        "raw_response_sha256": raw.get("raw_response_sha256"),
-                        "canonicalization_version": raw.get("canonicalization_version"),
-                        "evidence_grade": ("normalized_snapshot" if raw.get("raw_response_sha256")
-                                           else "legacy_cache"),
-                    }
-                    _apply_freshness(cached, end_date, area=area, code=code, is_qdii=is_qdii)
-                    if cached.get("data_fresh") is not False:
-                        return cached
+                    if _is_v2:
+                        cached["cache_receipt"] = {
+                            "saved_at": saved.isoformat(),
+                            "ttl_hours": ttl_hours,
+                            "canonical_payload_sha256": _canon,
+                            "raw_response_sha256": raw.get("raw_response_sha256"),
+                            "canonicalization_version": raw.get("canonicalization_version"),
+                            "evidence_grade": (cached.get("evidence_grade")
+                                               or ("normalized_snapshot" if raw.get("raw_response_sha256")
+                                                   else "legacy_cache")),
+                        }
+                        _apply_freshness(cached, end_date, area=area, code=code, is_qdii=is_qdii)
+                        if cached.get("data_fresh") is not False:
+                            return cached
+                    else:
+                        # v445 及更早旧格式缓存：仅作为主源失败时的同 TTL 兜底证据，
+                        # 不直接冒充已双源对账的新快照；继续尝试实时双源对账。
+                        legacy_data = cached
     except Exception as _cache_exc:  # noqa: BLE001
         if os.environ.get("IIA_DEBUG_CACHE"):
             import sys as _sys
@@ -856,11 +865,26 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
         out["fee_source"] = "lixinger-fees" if fee_hist else ""
         out["fee_snapshot_only"] = False
     except Exception as e:  # noqa: BLE001
-        out["source_warnings"].append(f"ly fees:{type(e).__name__}")
+        if (legacy_data.get("manage_fee") is not None
+                and legacy_data.get("custody_fee") is not None):
+            out["manage_fee"] = legacy_data.get("manage_fee")
+            out["custody_fee"] = legacy_data.get("custody_fee")
+            out["fee_date"] = str(legacy_data.get("fee_date") or "")
+            out["fee_effective_date"] = out["fee_date"]
+            out["fee_history"] = [{"date": out["fee_date"],
+                                   "manage": out["manage_fee"],
+                                   "custody": out["custody_fee"]}] if out["fee_date"] else []
+            out["fee_source"] = "lixinger-fees:legacy_cache"
+            out["fee_snapshot_only"] = False
+            out["legacy_cache_fallback"] = True
+            out["source_warnings"].append(f"ly fees:{type(e).__name__}:legacy_cache_fallback")
+        else:
+            out["source_warnings"].append(f"ly fees:{type(e).__name__}")
     # 3) 价格双源始终并发检查：理杏仁运营主源 + 腾讯历史日线兜底/对账。
     import source_rules as _sr
     ly_price: dict = {}
     ly_error = False
+    ly_from_legacy = False
     try:
         rows = _post("/cn/fund/candlestick", {"stockCode": code,
                                               "startDate": (end_date - dt.timedelta(days=15)).isoformat(),
@@ -872,8 +896,19 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
                         "close": latest.get("close"), "volume": latest.get("volume"),
                         "amount": latest.get("amount")}
     except Exception as e:  # noqa: BLE001
-        ly_error = True
-        out["source_warnings"].append(f"ly bars:{type(e).__name__}")
+        if (legacy_data.get("trade_source") == "lixinger-candlestick"
+                and legacy_data.get("trade_date") and legacy_data.get("close") is not None):
+            ly_price = {"date": str(legacy_data.get("trade_date"))[:10],
+                        "close": legacy_data.get("close"),
+                        "volume": legacy_data.get("volume"),
+                        "amount": legacy_data.get("amount")}
+            ly_from_legacy = True
+            out["legacy_cache_fallback"] = True
+            out["legacy_fallback_fields"] = sorted(set(out.get("legacy_fallback_fields") or []) | {"price"})
+            out["source_warnings"].append(f"ly bars:{type(e).__name__}:legacy_cache_fallback")
+        else:
+            ly_error = True
+            out["source_warnings"].append(f"ly bars:{type(e).__name__}")
     tx_price: dict = {}
     tx_error = False
     try:
@@ -887,7 +922,8 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
     tx_ok = bool(tx_price.get("date") and tx_price.get("close") is not None)
     out["price_observations"] = {
         "lixinger_price": {"date": ly_price.get("date"), "close": ly_price.get("close"),
-                           "state": "ok" if ly_ok else ("error" if ly_error else "missing")},
+                           "state": "ok" if ly_ok else ("error" if ly_error else "missing"),
+                           "origin": "legacy_cache" if ly_from_legacy else "live"},
         "tencent_price": {"date": tx_price.get("date") if tx_ok else None,
                           "close": tx_price.get("close") if tx_ok else None,
                           "state": "ok" if tx_ok else ("error" if tx_error else "missing")},
@@ -944,6 +980,7 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
     # 4) 最新官方单位净值双源始终检查：理杏仁 net-value + 东财 lsjz。
     ly_nav: dict = {}
     ly_nav_error = False
+    ly_nav_from_legacy = False
     try:
         rows = _post("/cn/fund/net-value", {"stockCode": code,
                                               "startDate": (end_date - dt.timedelta(days=15)).isoformat(),
@@ -954,8 +991,17 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
             ly_nav = {"date": str(latest.get("date") or "")[:10],
                       "value": latest.get("netValue")}
     except Exception as e:  # noqa: BLE001
-        ly_nav_error = True
-        out["source_warnings"].append(f"ly nav:{type(e).__name__}")
+        if (legacy_data.get("nav_source") == "lixinger-net-value"
+                and legacy_data.get("nav_date") and legacy_data.get("nav") is not None):
+            ly_nav = {"date": str(legacy_data.get("nav_date"))[:10],
+                      "value": legacy_data.get("nav_raw_value") or legacy_data.get("nav")}
+            ly_nav_from_legacy = True
+            out["legacy_cache_fallback"] = True
+            out["legacy_fallback_fields"] = sorted(set(out.get("legacy_fallback_fields") or []) | {"nav"})
+            out["source_warnings"].append(f"ly nav:{type(e).__name__}:legacy_cache_fallback")
+        else:
+            ly_nav_error = True
+            out["source_warnings"].append(f"ly nav:{type(e).__name__}")
     em_nav: dict = {}
     em_nav_error = False
     try:
@@ -984,7 +1030,8 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
     em_nav_ok = bool(em_nav.get("date") and em_nav.get("value") not in (None, ""))
     out["nav_observations"] = {
         "lixinger_net_value": {"date": ly_nav.get("date"), "value": ly_nav.get("value"),
-                               "state": "ok" if ly_nav_ok else ("error" if ly_nav_error else "missing")},
+                               "state": "ok" if ly_nav_ok else ("error" if ly_nav_error else "missing"),
+                               "origin": "legacy_cache" if ly_nav_from_legacy else "live"},
         "eastmoney_lsjz": {"date": em_nav.get("date"),
                            "value": em_nav.get("value") if em_nav_ok else None,
                            "state": "ok" if em_nav_ok else ("error" if em_nav_error else "missing")},
@@ -1085,6 +1132,8 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
         out["premium_reason"] = "nav_missing"
         out["premium_basis"] = None
     _apply_freshness(out, end_date, area=area, code=code, is_qdii=is_qdii)
+    out["evidence_grade"] = ("snapshot_with_legacy_primary"
+                             if out.get("legacy_cache_fallback") else "normalized_snapshot")
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         _now = dt.datetime.now().astimezone()
@@ -1098,7 +1147,8 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
             "canonical_payload_sha256": _canon,
             "raw_response_sha256": _raw_hash,
             "raw_response_hashes": _raw_hashes,
-            "evidence_grade": ("normalized_snapshot" if _raw_hash else "legacy_cache"),
+            "evidence_grade": (out.get("evidence_grade")
+                               or ("normalized_snapshot" if _raw_hash else "legacy_cache")),
             "data": out,
         }
         p.write_text(json.dumps(_payload,
