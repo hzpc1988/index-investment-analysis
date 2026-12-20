@@ -1,6 +1,6 @@
 {
- "version": 453,
- "docs_sha256": "184332594fdb728cc9129c1fdd8456fb0d012febb320204e1207c0b43a0cd2b9",
- "code_sha256": "c07cf401f66d286c15c75b7b29bff0b61c14b1adbef1f9bd90496ea162f18cc7",
+ "version": 454,
+ "docs_sha256": "69fe508798f29a141b6d30859e6dc6e5fd4725a16d00bb982fd3d813148c266e",
+ "code_sha256": "175cbccb7d0b76dce3901a7cfedeff9b216365fc54fc99f20e96328c41944d72",
  "note": "回退时必须整体恢复 VERSION/manifest/文档/代码/lock，--check 才通过"
 }

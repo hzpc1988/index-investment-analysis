@@ -10,6 +10,23 @@ from __future__ import annotations
 import pytest
 
 
+@pytest.fixture
+def tmp_path():
+    """ci_check 以 ``-p no:tmpdir`` 运行，不能依赖 pytest 内置临时目录插件。
+
+    为 stats/ 下所有使用 ``tmp_path`` 的测试提供等价的自清理目录；模块内自带
+    同名 fixture 的测试仍优先使用模块实现。
+    """
+    import pathlib
+    import shutil
+    import tempfile
+    d = pathlib.Path(tempfile.mkdtemp(prefix="iia-test-"))
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 @pytest.fixture(autouse=True)
 def _stub_delivery_audit_for_mocked_atlas(monkeypatch):
     import report_delivery
