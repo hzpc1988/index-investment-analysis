@@ -58,32 +58,56 @@ def anchor_generation(root: pathlib.Path, out: pathlib.Path, *, guard: Any = Non
         external_anchor = None
         cfg = None
     if cfg and external_anchor is not None:
-        try:
-            res = external_anchor.anchor_via_github(root, out, seal, cfg)
-            state = {
-                "schema": C.SCHEMA_DELIVERY_STATE,
-                "report_key": report_key, "generation_id": generation_id,
-                "seal_sha256": seal_sha, "anchor_seq": res.get("anchor_seq"),
-                "release_id": res.get("release_id"),
-                "anchor_level": "ci_signed", "anchor_state": "anchored",
-                "anchored": True, "external_trusted": True,
-                "delivery_state": "sealed_anchored", "ci": res.get("ci"),
-                "recorded_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-            }
-            _write_json_atomic(_delivery_state_path(out), state)
-            return {"ok": True, **state}
-        except Exception as exc:  # noqa: BLE001 - 外部锚失败只能 sealed_unanchored
-            state = {
-                "schema": C.SCHEMA_DELIVERY_STATE,
-                "report_key": report_key, "generation_id": generation_id,
-                "seal_sha256": seal_sha, "anchor_level": "ci_signed",
-                "anchor_state": "unavailable", "anchored": False,
-                "external_trusted": True, "delivery_state": "sealed_unanchored",
-                "error": f"{type(exc).__name__}: {exc}",
-                "recorded_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-            }
-            _write_json_atomic(_delivery_state_path(out), state)
-            return {"ok": False, **state}
+        _ci_err = None
+        if cfg.get("ci_enabled", True):
+            try:
+                res = external_anchor.anchor_via_github(root, out, seal, cfg)
+                state = {
+                    "schema": C.SCHEMA_DELIVERY_STATE,
+                    "report_key": report_key, "generation_id": generation_id,
+                    "seal_sha256": seal_sha, "anchor_seq": res.get("anchor_seq"),
+                    "release_id": res.get("release_id"),
+                    "anchor_level": "ci_signed", "anchor_state": "anchored",
+                    "anchored": True, "external_trusted": True,
+                    "delivery_state": "sealed_anchored", "ci": res.get("ci"),
+                    "recorded_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                }
+                _write_json_atomic(_delivery_state_path(out), state)
+                return {"ok": True, **state}
+            except Exception as exc:  # noqa: BLE001
+                _ci_err = f"{type(exc).__name__}: {exc}"
+        # 受管 CI 被账单/网络等阻断时，只允许仓外独立密钥的可信签名回执兜底；
+        # 仍写同一已签名账本，anchor_level=signed_external_key（不得冒充 CI）。
+        if cfg.get("fallback_signing_key") or os.environ.get("IIA_ANCHOR_SIGNING_KEY_PATH"):
+            try:
+                res = external_anchor.anchor_via_local_key(root, out, seal, cfg)
+                state = {
+                    "schema": C.SCHEMA_DELIVERY_STATE,
+                    "report_key": report_key, "generation_id": generation_id,
+                    "seal_sha256": seal_sha, "anchor_seq": res.get("anchor_seq"),
+                    "release_id": res.get("release_id"),
+                    "anchor_level": "signed_external_key", "anchor_state": "anchored",
+                    "anchored": True, "external_trusted": True,
+                    "delivery_state": "sealed_anchored", "anchor_type": "signed_receipt",
+                    "limitation": res.get("limitation"),
+                    "ci_error": _ci_err,
+                    "recorded_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                }
+                _write_json_atomic(_delivery_state_path(out), state)
+                return {"ok": True, **state}
+            except Exception as exc:  # noqa: BLE001
+                _ci_err = (_ci_err + "；" if _ci_err else "") + f"signed_receipt: {type(exc).__name__}: {exc}"
+        state = {
+            "schema": C.SCHEMA_DELIVERY_STATE,
+            "report_key": report_key, "generation_id": generation_id,
+            "seal_sha256": seal_sha, "anchor_level": "ci_signed",
+            "anchor_state": "unavailable", "anchored": False,
+            "external_trusted": True, "delivery_state": "sealed_unanchored",
+            "error": _ci_err or "外部锚不可用",
+            "recorded_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        }
+        _write_json_atomic(_delivery_state_path(out), state)
+        return {"ok": False, **state}
     try:
         import report_anchor
         ledger = ledger_path(root)

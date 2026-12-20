@@ -186,3 +186,25 @@ def test_v447_workflow_contains_external_secret_and_artifact_upload():
     assert "run-name: iia-anchor" in wf
     ci = (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "workflow_dispatch:" in ci
+
+
+def test_v456_signed_receipt_fallback_with_external_key_file(tmp_path, monkeypatch):
+    """CI 不可用时：仓外独立 Ed25519 私钥签 signed_receipt，公钥信任根验签并回放账本。"""
+    key, allowed = _make_key(tmp_path)
+    monkeypatch.setenv("IIA_ANCHOR_ALLOWED_SIGNERS", str(allowed))
+    monkeypatch.setenv("IIA_ANCHOR_SIGNED_LEDGER", str(tmp_path / "signed.jsonl"))
+    fx = delivery_fixture.build_repo(tmp_path / "repo", anchor=False)
+    root, out = fx["root"], fx["out"]
+    seal = json.loads((out / "seal.json").read_text(encoding="utf-8"))
+    res = ea.anchor_via_local_key(root, out, seal, {"fallback_signing_key": str(key)})
+    assert res["ok"] and res["anchored"] and res["anchor_level"] == "signed_external_key"
+    raw = json.loads((out / "anchor_receipt.json").read_text(encoding="utf-8"))
+    assert raw["anchor_type"] == "signed_receipt" and raw["record"]["anchor_seq"] == 1
+    import report_verify
+    d = report_verify.verify_detail(root, out)
+    assert d["ok"] is True and d["delivery_state"] == "sealed_anchored", d
+    assert d["anchor_state"] == "anchored" and d["anchored"] is True
+    # 篡改签名/回执后拒绝
+    raw["record"]["seal_sha256"] = "0" * 64
+    got = ea.verify_receipt(root, out, seal, raw)
+    assert got["ok"] is False
