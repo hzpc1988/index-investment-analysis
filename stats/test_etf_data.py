@@ -166,6 +166,8 @@ def _setup_fetch_env(monkeypatch, tmp_path, *, shares_map, fees, bars, navs,
         return {k: dict(v) for k, v in shares_map.items()}
 
     monkeypatch.setattr(etf_data, "_official_shares_map", fake_share_map)
+    # v457：旧用例只测理杏仁/腾讯路径，显式关闭新增交易所官方 EOD 实时请求。
+    monkeypatch.setattr(etf_data, "_exchange_eod_daily", lambda *a, **k: {})
     # v450 P1b：价格双源始终并发对账；这里腾讯返回空（缺失）→ 理杏仁单源权限允许。
     monkeypatch.setattr(etf_data, "_tencent_daily", lambda *a, **k: {})
     rows = lsjz if lsjz is not None else []

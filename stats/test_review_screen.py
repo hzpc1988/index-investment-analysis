@@ -216,6 +216,8 @@ def _setup_etf_env(monkeypatch, tmp, today, *, post_rows, shares=None, lsjz_rows
 
     monkeypatch.setattr(etf_data, "_post", fake_post)
     share_map = shares or {}
+    # v457：旧用例只测理杏仁/腾讯路径，显式关闭新增交易所官方 EOD 实时请求。
+    monkeypatch.setattr(etf_data, "_exchange_eod_daily", lambda *a, **k: {})
     monkeypatch.setattr(
         etf_data, "_official_shares_map",
         lambda target: {k: dict(v) for k, v in share_map.items()})
