@@ -1,0 +1,150 @@
+name: anchor
+
+run-name: iia-anchor ${{ inputs.report_key }} ${{ inputs.generation_id }} ${{ inputs.seal_sha256 }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      report_key:
+        description: Report key (atlas/YYYYMMDD)
+        required: true
+        type: string
+      generation_id:
+        description: Generation id from seal
+        required: true
+        type: string
+      seal_sha256:
+        description: SHA-256 of seal.json bytes
+        required: true
+        type: string
+      anchor_seq:
+        description: Monotonic anchor sequence
+        required: true
+        type: string
+      release_id:
+        description: Release id
+        required: true
+        type: string
+      replaces_seal_sha256:
+        description: Replaced current seal hash (empty for first)
+        required: false
+        default: ""
+        type: string
+      reason:
+        description: Reason
+        required: false
+        default: "atlas final report issued (auditor-sealed)"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Prepare CI-held signing key
+        env:
+          SIGNING_KEY: ${{ secrets.IIA_ANCHOR_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SIGNING_KEY:-}" ]; then
+            echo "IIA_ANCHOR_SIGNING_KEY secret is not configured" >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$SIGNING_KEY" > "$RUNNER_TEMP/iia_anchor_key"
+          chmod 600 "$RUNNER_TEMP/iia_anchor_key"
+          ssh-keygen -y -f "$RUNNER_TEMP/iia_anchor_key" > /dev/null
+
+      - name: Build canonical anchor record
+        env:
+          REPORT_KEY: ${{ inputs.report_key }}
+          GENERATION_ID: ${{ inputs.generation_id }}
+          SEAL_SHA256: ${{ inputs.seal_sha256 }}
+          ANCHOR_SEQ: ${{ inputs.anchor_seq }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          REPLACES: ${{ inputs.replaces_seal_sha256 }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime, hashlib, json, os, pathlib
+          replaces = (os.environ.get("REPLACES") or "").strip() or None
+          record = {
+              "schema": "iia-anchor-record/1",
+              "anchor_seq": int(os.environ["ANCHOR_SEQ"]),
+              "release_id": os.environ["RELEASE_ID"],
+              "report_key": os.environ["REPORT_KEY"],
+              "generation_id": os.environ["GENERATION_ID"],
+              "seal_sha256": os.environ["SEAL_SHA256"],
+              "state": "issued",
+              "replaces_seal_sha256": replaces,
+              "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+              "reason": os.environ.get("REASON") or "atlas final report issued (auditor-sealed)",
+              "anchor_level": "ci_signed",
+          }
+          payload = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+          pathlib.Path("record.canonical.json").write_text(payload, encoding="utf-8")
+          print("canonical_record_sha256", hashlib.sha256(payload.encode("utf-8")).hexdigest())
+          PY
+          ssh-keygen -Y sign -f "$RUNNER_TEMP/iia_anchor_key" -n iia-anchor -O hashalg=sha256 record.canonical.json
+
+      - name: Assemble signed CI receipt
+        env:
+          GENERATION_ID: ${{ inputs.generation_id }}
+          REPORT_KEY: ${{ inputs.report_key }}
+          SEAL_SHA256: ${{ inputs.seal_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          payload = pathlib.Path("record.canonical.json").read_bytes()
+          record = json.loads(payload.decode("utf-8"))
+          sig = pathlib.Path("record.canonical.json.sig").read_text(encoding="utf-8")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+          run_id = os.environ["GITHUB_RUN_ID"]
+          receipt = {
+              "schema": "iia-anchor-receipt/1",
+              "anchor_type": "github_ci_signed",
+              "record": record,
+              "signature": {
+                  "alg": "ssh-ed25519",
+                  "namespace": "iia-anchor",
+                  "signer": "iia-release@github-actions",
+                  "signature": sig,
+                  "signed_payload_sha256": hashlib.sha256(payload).hexdigest(),
+              },
+              "ci": {
+                  "provider": "github_actions",
+                  "repo": repo,
+                  "run_id": int(run_id),
+                  "run_attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")),
+                  "workflow": "anchor.yml",
+                  "head_sha": os.environ["GITHUB_SHA"],
+                  "ref": os.environ.get("GITHUB_REF", ""),
+                  "run_url": f"{server}/{repo}/actions/runs/{run_id}",
+                  "artifact_name": f"iia-anchor-{os.environ['GENERATION_ID']}",
+                  "generation_id": os.environ["GENERATION_ID"],
+                  "report_key": os.environ["REPORT_KEY"],
+                  "seal_sha256": os.environ["SEAL_SHA256"],
+                  "run_at": record.get("at"),
+              },
+          }
+          pathlib.Path("anchor_receipt.json").write_text(
+              json.dumps(receipt, ensure_ascii=False, sort_keys=True, indent=1) + "\n",
+              encoding="utf-8")
+          print("anchor_receipt_ready", receipt["ci"]["run_url"])
+          PY
+
+      - name: Upload signed anchor receipt (external append-only CI artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: iia-anchor-${{ inputs.generation_id }}
+          path: |
+            anchor_receipt.json
+            record.canonical.json
+            record.canonical.json.sig
+          if-no-files-found: error
+          retention-days: 90
