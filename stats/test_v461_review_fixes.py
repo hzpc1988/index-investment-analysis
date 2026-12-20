@@ -286,3 +286,12 @@ def test_v461_receipt_audit_rejects_self_declared_required_fields(tmp_path, monk
     assert rep["passed"] is False
     bad = [c for c in rep["checks"] if c["id"] == "p1a.normalized_receipts"]
     assert bad and bad[0]["ok"] is False
+
+
+def test_v461_version_bump_replay_is_drift_only_not_tamper(tmp_path, monkeypatch):
+    f = _good_fixture(tmp_path, monkeypatch, issue=True, anchor=True)
+    root, out = f["root"], f["out"]
+    (root / "VERSION").write_text("447\n", encoding="utf-8")
+    d = report_verify.verify_detail(root, out)
+    assert d["version_drift_only"] is True and d["content_integrity_ok"] is True, d
+    assert any("重放仅版本不一致" in e or "VERSION" in e for e in d["errors"])

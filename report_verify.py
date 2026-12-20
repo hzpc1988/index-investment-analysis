@@ -205,7 +205,11 @@ def verify_detail(root: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
             replay_checks, _ctx = report_audit.run_checks(root, out)
             failed_replay = [c.get("id") for c in replay_checks if not c.get("ok")]
             if failed_replay:
-                errors.append("独立审计重放失败：" + ",".join(str(x) for x in failed_replay[:8]))
+                if set(failed_replay) <= {"version.match"}:
+                    # 仅发布版本号前进、内容与 checker/plan 均一致：按版本漂移而非篡改处理。
+                    errors.append("seal version 重放仅版本不一致")
+                else:
+                    errors.append("独立审计重放失败：" + ",".join(str(x) for x in failed_replay[:8]))
         except Exception as exc:  # noqa: BLE001
             errors.append(f"audit_report 校验异常：{type(exc).__name__}: {exc}")
     # 版本/构建/计数基本对账
@@ -230,7 +234,7 @@ def verify_detail(root: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
     else:
         errors.append("results.json 缺失")
     integrity_ok = not errors
-    _version_prefixes = ("checker_sha256", "plan_sha256")
+    _version_prefixes = ("checker_sha256", "plan_sha256", "seal version")
     _version_drift_only = bool(errors) and all(
         str(e).startswith(_version_prefixes) for e in errors)
     anchor: dict[str, Any] = {"anchor_state": "unavailable", "anchored": False}

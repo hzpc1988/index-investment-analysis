@@ -1,3 +1,43 @@
+## v463 · 2026-12-20
+
+v463 版本升级分类收尾：旧报告因版本号前进导致重放仅 version.match 失败时归为版本漂移（内容完整性仍校验），不再永久触发全局清理阻塞；新增回归测试。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_verify.py`
+- `screen.py`
+- `stats/test_v461_review_fixes.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v462 · 2026-12-20
+
+v462 收尾审查 findings：港股相关指数无 B 候选时保持 hk_etf_out_of_scope、有 B 候选时保留证据；版本漂移分类纳入 seal version，避免升级后旧版本组永久阻断全局清理。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_verify.py`
+- `screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v461 · 2026-12-20
 
 v461 PR#3 审查全量修复：锚失败回滚旧 current；外部锚强制在线当前 run 校验+连续签名账本+签名 record anchor_level 防外层升级；legacy 不自动清理；delivery_state unavailable 不再被当 unanchored；checker 版本漂移与篡改分离并允许有更新有效组时清理旧漂移组；候选 B gate 运行时校验+TTL、refresh 原子写 gate、交易所目录完整性校验、显式负证据、真实 PIT 仅认上市日且历史不声称完整、中证/交易所 indexCode 冲突不重复挂桶；P1a 回执降格为 normalized-scope 并强制冻结 required_fields/真实 coverage/哈希格式，B 不可用不阻断签发；审计子进程从冻结快照运行且 source_receipts 纳入 CHECKER_FILES；HK 范围先查 B；日历逐日完整性校验；EOD 异常不再伪装 missing；空报告 P0 检查合法；跨市场回执按行 data_end 匹配。

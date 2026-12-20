@@ -1450,10 +1450,13 @@ def _tracking_has_etf(info: index_universe.IndexInfo,
     if cb.get("available"):
         if cb.get("rows"):
             return True
+        # 港股相关指数若无任何 B 候选（已查 cn B 仍无行），仍按产品范围 out_of_scope；
+        # 但有 B 行时上面的 True 已保留境内 ETF 证据。
+        if a_confirmed_empty and index_universe.is_hk_related(info):
+            return False
         if a_confirmed_empty and cb.get("confirmed_empty"):
             return False
         return "candidate_unverified"  # type: ignore[return-value]
-    # v461：先查 B；只有 B 也无证据时才用产品范围规则，不能丢弃境内上市 ETF 证据。
     if a_confirmed_empty and index_universe.is_hk_related(info):
         return False
     return "candidate_unverified"  # type: ignore[return-value]
