@@ -32,18 +32,27 @@ def _load_json(name: str):
     return json.loads((REAL / name).read_text(encoding="utf-8"))
 
 
+def _require_real_artifacts() -> None:
+    # reports_* 是本地运行产物，不在公开 clone 的 git 树中。
+    if not (REAL / "results.json").is_file() or not (REAL / "oracle_inputs.json.gz").is_file():
+        pytest.skip("real frozen v464 artifacts not present in this checkout")
+
+
 @pytest.fixture(scope="module")
 def real_results():
+    _require_real_artifacts()
     return _load_json("results.json")
 
 
 @pytest.fixture(scope="module")
 def real_claims():
+    _require_real_artifacts()
     return _load_json("claims.json")
 
 
 @pytest.fixture(scope="module")
 def real_inputs():
+    _require_real_artifacts()
     with gzip.open(REAL / "oracle_inputs.json.gz", "rt", encoding="utf-8") as f:
         return json.load(f)
 
