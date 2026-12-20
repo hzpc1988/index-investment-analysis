@@ -1,3 +1,22 @@
+## v441 · 2026-12-20
+
+v441 接入report_anchor协议：report_seal生成唯一generation_id（含签秒）并在cache/report_anchor/v3_ledger.jsonl签发本机锚记录；report_audit新增anchor.v3_protocol校验当前记录/哈希/状态，仍明确local_ledger非外部可信锚。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `report_seal.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v440 · 2026-12-19
 
 v440 四个实施模块并入：calc_oracle.py（ETF精确/最大合格/等规模未知 + C5真值表独立纯函数oracle）、source_rules.py（NAV/价格量化严格相等、量容差、single_source权限、空值、候选并集/PIT、官方日历覆盖、lag）、claims.py（唯一状态映射+claims/HTML/CSV/MD对账）、report_anchor.py（本机append-only签发/替代/撤销/回滚检测，明确非外部锚）；新增87 tests passed。

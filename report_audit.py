@@ -146,6 +146,15 @@ def audit(root: pathlib.Path, out: pathlib.Path) -> dict:
         ledger_rec and seal_path.is_file() and ledger_rec.get("seal_sha256") == h(seal_path)
         and ledger_rec.get("state") == "issued"),
         "anchor_level": "local_ledger"})
+    try:
+        import report_anchor
+        _v3_path = root / "cache" / "report_anchor" / "v3_ledger.jsonl"
+        _rec = report_anchor.current(f"atlas/{day}", _v3_path)
+        _vr = report_anchor.verify_record(_rec, seal_path, _v3_path) if _rec else {"ok": False}
+        checks.append({"id": "anchor.v3_protocol", "ok": bool(_vr.get("ok")),
+                       "anchor_state": _vr.get("anchor_state"), "anchor_level": "local_ledger"})
+    except Exception as exc:  # noqa: BLE001
+        checks.append({"id": "anchor.v3_protocol", "ok": False, "error": type(exc).__name__})
     passed = all(c.get("ok") for c in checks)
     report = {
         "schema": "iia-audit-report/1", "auditor": "report_audit/v430-independent-readonly",

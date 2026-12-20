@@ -219,7 +219,7 @@ def write_seal(root: pathlib.Path, out_dir: pathlib.Path) -> pathlib.Path:
         "version": (root / "VERSION").read_text(encoding="utf-8").strip(),
         "report_date": day,
         "data_cutoff": counts.get("data_cutoff"),
-        "generation_id": f"{day}-{build_info.get('build_id', '')}",
+        "generation_id": f"{day}-{build_info.get('build_id', '')}-{__import__('datetime').datetime.now().strftime('%H%M%S')}",
         "bundle_root": ".",
         "report": {"path": _relpath(report, root), "bytes": len(report_bytes),
                    "sha256": hashlib.sha256(report_bytes).hexdigest()},
@@ -247,6 +247,14 @@ def write_seal(root: pathlib.Path, out_dir: pathlib.Path) -> pathlib.Path:
                "state": "issued", "at": seal["issued_at"], "anchor_level": "local_ledger"}
         with ledger.open("a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import report_anchor
+        v3_ledger = root / "cache" / "report_anchor" / "v3_ledger.jsonl"
+        report_anchor.record_issue(
+            v3_ledger, f"atlas/{day}", seal["generation_id"],
+            seal_path=out_dir / SEAL_NAME, reason="atlas final report issued")
     except Exception:  # noqa: BLE001
         pass
     ok, errors = verify_seal(root, out_dir)
