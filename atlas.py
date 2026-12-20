@@ -740,6 +740,14 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 file=sys.stderr)
             _guard.abort()
             return 1
+        if _fin.get("rolled_back"):
+            # v461：锚定未成功，新代已移出 live；恢复旧 current 并保留其锚回执。
+            try:
+                _guard.abort()
+            finally:
+                _LAST_GUARD = None
+            print("❌ 外部锚定失败：已回滚到旧 current，新代未交付（旧报告/回执保留）。", file=sys.stderr)
+            return 1
         _guard.commit()
         _LAST_GUARD = None
         if _fin.get("delivery_state") != "sealed_anchored":

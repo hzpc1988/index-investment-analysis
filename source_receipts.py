@@ -63,15 +63,33 @@ def _etf_receipt(code: str, target: str, cache_dir: pathlib.Path) -> dict[str, A
     sources = [str(x) for x in (d.get("price_sources") or [])]
     if d.get("nav_source"):
         sources.append(str(d["nav_source"]))
-    endpoints = [str(d.get("price_source_url"))] if d.get("price_source_url") else []
-    if any(isinstance(v, dict) and v.get("state") == "ok" for v in price_obs.values()):
-        endpoints += ["lixinger:/cn/fund/candlestick", "tencent:web.ifzq.gtimg.cn/appstock/app/kline/kline",
-                      "szse:/api/market/ssjjhq/getHistoryData", "sse:yunhq.sse.com.cn:32041/v1/sh1/dayk"]
-    endpoints += ["eastmoney:api.fund.eastmoney.com/f10/lsjz"]
+    endpoints: list[str] = []
+    _po = price_obs if isinstance(price_obs, dict) else {}
+    _states = {k: str((v or {}).get("state") or "") for k, v in _po.items() if isinstance(v, dict)}
+    if _states.get("lixinger_price") in ("ok", "error"):
+        endpoints.append("lixinger:/cn/fund/candlestick")
+    if _states.get("tencent_price") in ("ok", "error"):
+        endpoints.append("tencent:web.ifzq.gtimg.cn/appstock/app/kline/kline")
+    if _states.get("exchange_eod") in ("ok", "error"):
+        endpoints.append(str((_po.get("exchange_eod") or {}).get("source_url") or "exchange:eod"))
+    _warn = " ".join(str(x) for x in (d.get("source_warnings") or []))
+    if "ly fees:" in _warn:
+        endpoints.append("lixinger:/cn/fund/fees")
+    if "ly nav:" in _warn or _states.get("lixinger_net_value") in ("ok", "error"):
+        endpoints.append("lixinger:/cn/fund/net-value")
+    if "eastmoney nav:" in _warn or any(str((v or {}).get("state")) in ("ok", "error")
+                                         for k, v in (nav_obs if isinstance(nav_obs, dict) else {}).items()
+                                         if isinstance(v, dict) and "eastmoney" in str(k)):
+        endpoints.append("eastmoney:api.fund.eastmoney.com/f10/lsjz")
+    if d.get("shares_source"):
+        endpoints.append(f"exchange-shares:{d.get('shares_source')}")
+    if d.get("fee_source"):
+        endpoints.append(f"fee-source:{d.get('fee_source')}")
     endpoints = sorted(set(endpoints))
     raw_hashes = list(o.get("raw_response_hashes") or [])
-    if not raw_hashes and o.get("raw_response_sha256"):
-        raw_hashes = [str(o["raw_response_sha256"])]
+    if not raw_hashes:
+        return None
+    primary_raw = raw_hashes[0]
     req_fp = _sha(_canon({"domain": "etf_data", "code": code, "as_of": target,
                           "price_sources": sorted(price_obs), "nav_sources": sorted(nav_obs)}))
     receipt = {
@@ -97,13 +115,14 @@ def _etf_receipt(code: str, target: str, cache_dir: pathlib.Path) -> dict[str, A
                                  if isinstance(v, dict)},
             "warnings": list(d.get("source_warnings") or [])[:20],
         },
-        "retries": "bounded_adapter_retries; exact_count_not_persisted_in_v2_normalized_cache",
+        "retries": "exact_count_not_persisted_in_v2_normalized_cache (bounded adapter retries)",
         "rate_limit": "lixinger global 36/2s limiter; exchange/tencent/eastmoney adapter policy",
         "pagination_complete": "not_applicable_etf_single_code_normalized_cache",
         "parser_version": str(o.get("canonicalization_version") or "unknown"),
         "unit_currency": "CNY; price volume=share; shares=share; nav=CNY/share",
-        "raw_response_sha256": str(o.get("raw_response_sha256") or _sha(b"".join(h.encode() for h in raw_hashes))),
+        "raw_response_sha256": primary_raw,
         "raw_response_hashes": raw_hashes,
+        "raw_response_aggregate_sha256": o.get("raw_response_sha256"),
         "canonical_payload_sha256": str(o.get("canonical_payload_sha256") or ""),
         "canonicalization_version": str(o.get("canonicalization_version") or ""),
         "ttl_hours": o.get("ttl_hours"),
@@ -149,9 +168,8 @@ def _candidate_receipt() -> dict[str, Any]:
 
 
 def _calendar_receipt() -> dict[str, Any]:
-    p = config.BASE / "market_calendar.json" if hasattr(config, "BASE") else pathlib.Path(__file__).resolve().parent / "market_calendar.json"
-    if not p.is_file():
-        p = pathlib.Path(__file__).resolve().parent / "market_calendar.json"
+    import official_calendar
+    p = official_calendar.calendar_path()
     raw = p.read_bytes() if p.is_file() else b""
     try:
         obj = json.loads(raw.decode("utf-8")) if raw else {}
@@ -163,11 +181,11 @@ def _calendar_receipt() -> dict[str, Any]:
         "source": "official_exchange_calendar:cn",
         "endpoints": [obj.get("source_url")] if obj.get("source_url") else ["market_calendar.json"],
         "request_fingerprint": _sha(_canon({"domain": "official_calendar", "file": "market_calendar.json"})),
-        "as_of": obj.get("as_of") or obj.get("updated") or "",
-        "data_date": obj.get("as_of") or obj.get("updated") or "",
-        "fetched_at": obj.get("fetched_at") or "",
-        "completed_at": obj.get("fetched_at") or "",
-        "http_business_status": {"present": bool(obj)},
+        "as_of": f"{((obj.get('markets') or {}).get('cn') or {}).get('coverage_start')}..{((obj.get('markets') or {}).get('cn') or {}).get('coverage_end')}",
+        "data_date": ((obj.get('markets') or {}).get('cn') or {}).get('coverage_end') or "",
+        "fetched_at": obj.get("generated_at") or "",
+        "completed_at": obj.get("generated_at") or "",
+        "http_business_status": {"present": bool(obj), "valid": official_calendar.load("cn") is not None},
         "retries": "not_applicable_static_official_calendar",
         "rate_limit": "not_applicable",
         "pagination_complete": "not_applicable_static_official_calendar",
@@ -177,7 +195,7 @@ def _calendar_receipt() -> dict[str, Any]:
         "canonical_payload_sha256": _sha(raw),
         "canonicalization_version": "official-calendar-file/1",
         "evidence_grade": "normalized_snapshot",
-        "receipt_complete": bool(obj),
+        "receipt_complete": bool(obj) and official_calendar.load("cn") is not None,
     }
 
 
@@ -185,15 +203,27 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str) -> dict[str, Any]
     root, out_dir = pathlib.Path(root).resolve(), pathlib.Path(out_dir).resolve()
     results_path = root / "reports_screen" / day / "results.json"
     results = json.loads(results_path.read_text(encoding="utf-8")) if results_path.is_file() else {}
-    target = str((results.get("counts") or {}).get("data_cutoff") or day)
+    _counts = results.get("counts") or {}
+    target = str(_counts.get("data_cutoff") or day)
+    _area_end = _counts.get("data_end_by_area") or {}
     cache_dir = config.CACHE_DIR / "etf_metrics" / "v399"
-    required = sorted(_etf_codes_from_results(results))
+    # v461：按每行 data_end/area 实际缓存目标日匹配，不能拿全局 data_cutoff 匹配所有市场。
+    expected: dict[str, str] = {}
+    for row in results.get("rows") or []:
+        _t = str(row.get("data_end") or _area_end.get(row.get("area")) or target)
+        e = row.get("etf")
+        if isinstance(e, dict) and e.get("code"):
+            expected[str(e["code"])] = _t
+        for x in row.get("etfs") or []:
+            if isinstance(x, dict) and x.get("code"):
+                expected[str(x["code"])] = _t
+    required = sorted(expected)
     receipts: list[dict[str, Any]] = []
     missing: list[str] = []
     for code in required:
-        r = _etf_receipt(code, target, cache_dir)
+        r = _etf_receipt(code, expected[code], cache_dir)
         if r is None:
-            missing.append(code)
+            missing.append(f"{code}@{expected[code]}")
         else:
             receipts.append(r)
     b = _candidate_receipt()
@@ -204,9 +234,10 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str) -> dict[str, Any]
     covered_fields = sum(1 for r in receipts if all(k in r for k in REQUIRED_FIELDS))
     body = {
         "schema": SCHEMA,
-        "receipt_kind": "normalized-input-receipt-ledger (P1a)",
+        "receipt_kind": "normalized-snapshot-input-receipt-ledger (not raw HTTP transaction trace)",
         "generated_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "as_of": target,
+        "etf_target_by_code": expected,
         "required_fields": list(REQUIRED_FIELDS),
         "coverage": {
             "etf_required": len(required), "etf_receipts": len(receipts) - int(bool(b.get("receipt_complete"))) - int(bool(c.get("receipt_complete"))),
@@ -215,6 +246,9 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str) -> dict[str, Any]
             "receipts_total": len(receipts),
             "receipts_with_all_required_fields": covered_fields,
             "all_required_fields": covered_fields == len(receipts),
+            "scope": "etf_data + candidate_b + official_calendar normalized receipts",
+            "all_report_inputs_covered": False,
+            "note": "本账本不冒充全来源 P1a 原始 HTTP 回执：指数估值/财务/distribution 输入回执未在此账本；retry/rate_limit 为策略记录，逐次 HTTP trace 未保存",
         },
         "receipts": receipts,
     }

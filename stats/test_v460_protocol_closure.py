@@ -40,6 +40,7 @@ def test_v460_finalize_audits_readonly_snapshot_then_atomic_publishes(tmp_path, 
         return real_audit(r, o)
 
     monkeypatch.setattr(report_audit, "audit", spy_audit)
+    monkeypatch.setenv("IIA_AUDIT_INPROCESS", "1")
     guard = report_delivery.begin_build(root, out)
     # conftest 会为旧编排测试桩掉 finalize_generation；这里直接调用 v460 快照正式路径。
     res = report_delivery.finalize_generation_snapshot(root, out, day=fx.DAY, guard=guard)
@@ -116,7 +117,7 @@ def test_v460_audit_failure_on_tampered_history_or_receipts_rejects(tmp_path, mo
     report_delivery.build_manifest(out2.parent.parent, out2, day=fx.DAY)
     rep2 = report_audit.audit(root2, out2)
     assert rep2["passed"] is False
-    assert any(c["id"] == "p1a.source_receipts" and not c["ok"] for c in rep2["checks"])
+    assert any(c["id"] == "p1a.normalized_receipts" and not c["ok"] for c in rep2["checks"])
 
 
 def test_v460_hygiene_blocks_cleanup_on_anchor_unavailable_and_building(tmp_path, monkeypatch):
@@ -180,5 +181,7 @@ def test_v460_p1b0_gate_present_with_two_independent_b_sources():
     assert gate["coverage"]["unmapped_count"] >= 0
     pit = gate["pit"]
     assert pit["rows_dated"] + pit["rows_missing"] == gate["coverage"]["merged_rows_total"]
-    assert pit["historical_pit_complete"] is (pit["rows_missing"] == 0)
+    assert pit["listing_date_coverage_complete"] is (pit["rows_missing"] == 0)
+    assert pit["historical_pit_complete"] is False
+    assert pit["delist_tracking_history_available"] is False
     assert "pit_unverified" in pit["policy"]

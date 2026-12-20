@@ -420,6 +420,11 @@ def freeze_generation(root: pathlib.Path, out_dir: pathlib.Path,
                 dst = base / name
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
+        # v461：独立审计在子进程中从快照运行，需冻结全部根模块（不止 checker 常量）。
+        for src in root.glob("*.py"):
+            dst = base / src.name
+            if not dst.exists():
+                shutil.copy2(src, dst)
         # 清单中的所有工件必须在快照中逐字节一致（冻结不是仅 hash 复核）。
         for a in manifest.get("artifacts") or []:
             rel = str(a.get("path") or "")
@@ -479,6 +484,18 @@ def publish_snapshot(root: pathlib.Path, out_dir: pathlib.Path,
         raise
 
 
+def _quarantine_new_live(root: pathlib.Path, snapshot_root: pathlib.Path,
+                         day: str) -> None:
+    """锚失败且存在旧代时：把刚发布的新 live 移出，由 guard.abort 恢复旧文件集。"""
+    target = snapshot_root / "_rolled_back"
+    for sub in SNAPSHOT_DIRS:
+        live = root / sub / day
+        if live.exists():
+            dst = target / sub
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(live, dst)
+
+
 def finalize_generation_snapshot(root: pathlib.Path, out_dir: pathlib.Path, *,
                                  day: str | None = None,
                                  guard: GenerationGuard | None = None) -> dict[str, Any]:
@@ -490,8 +507,34 @@ def finalize_generation_snapshot(root: pathlib.Path, out_dir: pathlib.Path, *,
     try:
         snap_root = freeze_generation(root, out_dir, manifest)
         snap_out = snap_root / out_dir.relative_to(root)
-        import report_audit
-        audit = report_audit.audit(snap_root, snap_out)
+        if os.environ.get("IIA_AUDIT_INPROCESS", "").strip() == "1":
+            import report_audit
+            audit = report_audit.audit(snap_root, snap_out)
+        else:
+            import subprocess
+            import sys
+            env = dict(os.environ)
+            env["PYTHONUTF8"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
+            proc = subprocess.run(
+                [sys.executable, "-B", str(snap_root / "report_audit.py"),
+                 str(snap_root), str(snap_out), "--issue"],
+                cwd=str(snap_root), env=env, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=600)
+            audit = {}
+            for fname in ("audit_report.json", "audit_failure.json"):
+                ap = snap_out / fname
+                if ap.is_file():
+                    try:
+                        audit = json.loads(ap.read_text(encoding="utf-8"))
+                    except Exception:  # noqa: BLE001
+                        audit = {}
+                    break
+            if not isinstance(audit, dict) or "passed" not in audit:
+                audit = {"passed": False, "checks": [],
+                         "error": f"independent auditor subprocess failed rc={proc.returncode}: "
+                                  f"{(proc.stderr or proc.stdout)[-500:]}"}
+            audit["seal_issued"] = bool((snap_out / C.SEAL_NAME).is_file())
         result: dict[str, Any] = {"passed": bool(audit.get("passed")), "audit": audit,
                                   "manifest": manifest, "delivery_state": "invalid",
                                   "snapshot": {"mode": "readonly-generation-copy",
@@ -500,14 +543,26 @@ def finalize_generation_snapshot(root: pathlib.Path, out_dir: pathlib.Path, *,
         if not result["passed"]:
             return result
         result["publication"] = publish_snapshot(root, out_dir, snap_root)
+        anchor_ok = False
         try:
             import anchor_manager
             anch = anchor_manager.anchor_generation(root, out_dir, guard=guard)
             result["anchor"] = anch
             result["delivery_state"] = anch.get("delivery_state", "sealed_unanchored")
+            anchor_ok = bool(isinstance(anch, dict) and anch.get("ok") is True
+                             and anch.get("anchored") is True)
         except Exception as exc:  # noqa: BLE001
             result["anchor"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             result["delivery_state"] = "sealed_unanchored"
+        if not anchor_ok and guard is not None and getattr(guard, "backup_dir", None) is not None:
+            # v461：新锚未成功前旧 current 保持 current；撤销本次 live 发布，
+            # 由调用方 guard.abort() 从完整备份恢复旧 seal/附件。
+            _quarantine_new_live(root, snap_root, out_dir.name)
+            result["rolled_back"] = True
+            result["delivery_state"] = "rolled_back_old_current"
+            if guard is not None:
+                guard.building = True
+            return result
         bp = out_dir / C.BUILDING_NAME
         if bp.exists():
             C.set_readonly(bp, False)

@@ -806,8 +806,8 @@ def _exchange_eod_daily(code: str, as_of: str | None = None) -> dict:
                             "exchange": "sse", "volume_unit": "share",
                             "source_url": "https://yunhq.sse.com.cn:32041/v1/sh1/dayk/"}
             return best or {}
-        except Exception:  # noqa: BLE001
-            return {}
+        except Exception:  # noqa: BLE001 - 交给 fetch 统一记 error，不能伪装 missing
+            raise
     if code[:2] in ("15", "16"):
         u = (f"https://www.szse.cn/api/market/ssjjhq/getHistoryData?"
              f"cycleType=32&marketId=1&code={code}")
@@ -831,8 +831,8 @@ def _exchange_eod_daily(code: str, as_of: str | None = None) -> dict:
                             "exchange": "szse", "volume_unit": "share",
                             "source_url": "https://www.szse.cn/api/market/ssjjhq/getHistoryData"}
             return best or {}
-        except Exception:  # noqa: BLE001
-            return {}
+        except Exception:  # noqa: BLE001 - 交给 fetch 统一记 error，不能伪装 missing
+            raise
     return {}
 
 

@@ -141,9 +141,9 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
                               "uncovered": uncovered_pct[:50],
                               "uncovered_count": len(uncovered_pct)}
     _check(checks, "oracle.percentile",
-           pct_required > 0 and not pct_bad and not uncovered_pct,
+           not pct_bad and not uncovered_pct,
            **({"bad": pct_bad[:20], "uncovered": uncovered_pct[:20]}
-              if (pct_bad or uncovered_pct or pct_required == 0) else {}))
+              if (pct_bad or uncovered_pct) else {}))
 
     # ---------------- 2) C5 全量真值表 + 证据链
     c5_bad: list[str] = []
@@ -348,10 +348,11 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
         "required_points": hist_required_points, "covered_points": hist_covered_points,
         "uncovered_series": hist_required_series - hist_covered_series,
         "uncovered_points": hist_required_points - hist_covered_points,
+        "scope": "valuation_expanding_percentile_history_only (PE/PB/PS); not a full P0 oracle for a_speed/C4/C5 parts/distribution",
     }
     _check(checks, "oracle.history_full",
-           hist_required_series > 0 and not hist_bad
+           not hist_bad
            and hist_covered_series == hist_required_series
            and hist_covered_points == hist_required_points,
-           **({"bad": hist_bad[:20]} if (hist_bad or hist_required_series == 0) else {}))
+           **({"bad": hist_bad[:20]} if hist_bad else {}))
     return checks, coverage

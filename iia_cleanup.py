@@ -392,12 +392,16 @@ def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_confli
         latest = hygiene.get("latest_group") or ""
         if latest:
             keep_days.add(latest)
-        for day in hygiene.get("old_groups", []):
-            if DATE_RE.match(day):
-                if day != latest:
-                    drop_days[day] = "旧报告组"
-            elif day.lower().endswith(".html"):
-                act("旧报告(单文件)", repo / "reports" / day)
+        _drop_sources = [("旧报告组", hygiene.get("old_groups", []))]
+        if hygiene.get("latest_group") and hygiene.get("complete_groups"):
+            _drop_sources.append(("旧版本漂移报告组", hygiene.get("obsolete_groups", [])))
+        for _reason, _days in _drop_sources:
+            for day in _days:
+                if DATE_RE.match(day):
+                    if day != latest:
+                        drop_days[day] = _reason
+                elif day.lower().endswith(".html") and _reason == "旧报告组":
+                    act("旧报告(单文件)", repo / "reports" / day)
         # v428：未封存/不完整的旧目录可能仍包含唯一有效报告或证据；
         # 不再仅凭“不完整”警告自动删除，只对 hygiene 确认的旧完整组清理。
         # 当日不完整组保留；最新完整组保留

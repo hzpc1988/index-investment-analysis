@@ -14,6 +14,12 @@ import report_contract as C
 from stats import delivery_fixture
 
 
+@pytest.fixture(autouse=True)
+def _v461_default_offline_for_unit_fixtures(monkeypatch):
+    # 单元测试夹具无 GitHub 网络；在线路径由专门用例显式覆盖。
+    monkeypatch.setenv("IIA_ANCHOR_OFFLINE_OK", "1")
+
+
 def _make_key(tmp_path):
     if not shutil.which("ssh-keygen"):
         pytest.skip("ssh-keygen 不可用")
@@ -44,7 +50,8 @@ def _receipt(key, record, *, ci=True):
     if ci:
         meta = {"provider": "github_actions", "repo": "owner/repo", "run_id": 123,
                 "head_sha": "a" * 40, "run_url": "https://github.com/owner/repo/actions/runs/123",
-                "workflow": "anchor.yml", "generation_id": record["generation_id"]}
+                "workflow": "anchor.yml", "generation_id": record["generation_id"],
+                "report_key": record["report_key"], "seal_sha256": record["seal_sha256"]}
     return ea.build_receipt(record, sig, ci=meta)
 
 
@@ -152,8 +159,9 @@ def test_v447_ci_anchor_orchestration_offline_mock(tmp_path, monkeypatch):
             state["receipt"] = {"schema": "iia-anchor-receipt/1", "anchor_type": "github_ci_signed",
                                 "record": rec, "signature": sig,
                                 "ci": {"provider": "github_actions", "repo": "o/r", "run_id": 987,
-                                       "head_sha": "a" * 40, "run_url": "https://github.com/o/r/actions/runs/987",
-                                       "workflow": "anchor.yml", "generation_id": fields["generation_id"]}}
+                                           "head_sha": "a" * 40, "run_url": "https://github.com/o/r/actions/runs/987",
+                                           "workflow": "anchor.yml", "generation_id": fields["generation_id"],
+                                           "report_key": fields["report_key"], "seal_sha256": fields["seal_sha256"]}}
             return p
         if args[:2] == ["run", "download"]:
             # gh run download <id> --repo ... --name ... --dir <dir>
@@ -208,3 +216,59 @@ def test_v456_signed_receipt_fallback_with_external_key_file(tmp_path, monkeypat
     raw["record"]["seal_sha256"] = "0" * 64
     got = ea.verify_receipt(root, out, seal, raw)
     assert got["ok"] is False
+
+
+def test_v461_external_current_run_blocks_ledger_truncation_and_envelope_escalation(tmp_path, monkeypatch):
+    key, allowed = _make_key(tmp_path)
+    monkeypatch.setenv("IIA_ANCHOR_ALLOWED_SIGNERS", str(allowed))
+    monkeypatch.setenv("IIA_ANCHOR_SIGNED_LEDGER", str(tmp_path / "signed.jsonl"))
+    monkeypatch.delenv("IIA_ANCHOR_OFFLINE_OK", raising=False)
+    fx = delivery_fixture.build_repo(tmp_path / "repo", anchor=False)
+    root, out = fx["root"], fx["out"]
+    seal = json.loads((out / "seal.json").read_text(encoding="utf-8"))
+    seal_sha = C.sha256_file(out / "seal.json")
+    rec = _record(seal, 1, seal_sha=seal_sha)
+    rc = _receipt(key, rec)
+    ea.append_signed_ledger(root, rc, trusted=allowed)
+    (out / "anchor_receipt.json").write_text(json.dumps(rc, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(ea, "_verify_github_run", lambda ci: (True, "ok"))
+    class P:
+        returncode = 0
+        stderr = ""
+        stdout = "[]"
+    def fake_gh(args, *, timeout=60):
+        p = P()
+        if args[:2] == ["run", "list"]:
+            title = f"iia-anchor {seal['report_key']} g-new {seal_sha[:12]}"
+            p.stdout = json.dumps([{"databaseId": 99, "status": "completed",
+                                    "conclusion": "success", "displayTitle": title}])
+            return p
+        raise AssertionError(args)
+    monkeypatch.setattr(ea, "_gh", fake_gh)
+    got = ea.verify_receipt(root, out, seal, rc)
+    assert got["ok"] is False and got["anchor_state"] == "rollback_suspected"
+    # 外部最新 run 正是本回执代 → 在线通过
+    def fake_gh_match(args, *, timeout=60):
+        p = P()
+        title = f"iia-anchor {seal['report_key']} {seal['generation_id']} {seal_sha[:12]}"
+        p.stdout = json.dumps([{"databaseId": 100, "status": "completed",
+                                "conclusion": "success", "displayTitle": title}])
+        return p
+    monkeypatch.setattr(ea, "_gh", fake_gh_match)
+    ok = ea.verify_receipt(root, out, seal, rc)
+    assert ok["ok"] is True and ok["anchor_state"] == "anchored"
+    assert ok["verification"] == "github_run_online_verified+external_current_checked"
+    # 降级签名回执外层未签名 anchor_type/ci 不能升级为 CI 签名
+    fx2 = delivery_fixture.build_repo(tmp_path / "repo2", anchor=False)
+    root2, out2 = fx2["root"], fx2["out"]
+    seal2 = json.loads((out2 / "seal.json").read_text(encoding="utf-8"))
+    res = ea.anchor_via_local_key(root2, out2, seal2, {"fallback_signing_key": str(key)})
+    assert res["anchor_type"] == "signed_receipt"
+    raw_local = json.loads((out2 / "anchor_receipt.json").read_text(encoding="utf-8"))
+    raw_local["anchor_type"] = "github_ci_signed"
+    raw_local["ci"] = {"provider": "github_actions", "repo": "o/r", "run_id": 1,
+                       "head_sha": "a" * 40, "run_url": "https://github.com/o/r/actions/runs/1",
+                       "workflow": "anchor.yml", "generation_id": seal2["generation_id"],
+                       "report_key": seal2["report_key"], "seal_sha256": C.sha256_file(out2 / "seal.json")}
+    esc = ea.verify_receipt(root2, out2, seal2, raw_local)
+    assert esc["ok"] is False and esc["anchor_state"] == "invalid"

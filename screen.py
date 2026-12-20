@@ -668,6 +668,32 @@ def _call_fetch_fund_info(code: str, as_of: str,
     return _fetch_fund_info(code)
 
 
+def _candidate_b_lookup(info: index_universe.IndexInfo, as_of: Any = None) -> dict[str, Any]:
+    """v461：交易所目录 B 按可交易市场存放；港股相关指数还要查 A 股场内 B(cn)。"""
+    try:
+        import candidate_b
+    except Exception:  # noqa: BLE001
+        return {"available": False, "rows": [], "confirmed_empty": False}
+    areas = [info.area]
+    try:
+        if info.area != "cn" and index_universe.is_hk_related(info):
+            areas.append("cn")
+    except Exception:  # noqa: BLE001
+        pass
+    out: dict[str, Any] = {"available": False, "rows": [], "confirmed_empty": False}
+    for area in areas:
+        try:
+            cb = candidate_b.candidates(area, info.code, as_of=as_of)
+        except Exception:  # noqa: BLE001
+            continue
+        if cb.get("available"):
+            cb = {**cb, "source_area": area}
+            if cb.get("rows") or cb.get("confirmed_empty"):
+                return cb
+            out = cb
+    return out
+
+
 def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> dict[str, Any]:
     """条件2：每指数只看按（官方日度份额×最新官方单位净值）估算规模最大的 ETF。"""
     r = _retry(lambda: ds.fetch_tracking_funds(info.code, area=info.area))
@@ -689,7 +715,7 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
     # v450 P1b：候选 B 独立源并集；B 不可用时 A 空不能判“无 ETF”。
     try:
         import candidate_b
-        cb = candidate_b.candidates(info.area, info.code, as_of=_cached_end(info).isoformat())
+        cb = _candidate_b_lookup(info, _cached_end(info).isoformat())
     except Exception:  # noqa: BLE001
         cb = {"available": False, "rows": [], "confirmed_empty": False}
     if cb.get("available"):
@@ -1160,6 +1186,7 @@ class Row:
     size_max_label: str = ""
     candidate_source_status: str = ""
     candidate_unverified: bool = False
+    candidate_historical_pit_complete: bool = True
     a_speed: float = 0.0                 # 入选清单排序用；不展示计算过程
     # v446/v449：仅用于冻结的独立 oracle 输入快照（写入独立 .json.gz，不进 results.json）。
     oracle_inputs: dict[str, Any] | None = None
@@ -1410,10 +1437,6 @@ def _tracking_has_etf(info: index_universe.IndexInfo,
         if any(_is_listed_etf(x) for x in rows):
             return True
         a_confirmed_empty = not any(_is_listed_etf(x) for x in rows)
-    # 产品范围规则（非候选全集声明）：港股相关指数仅境外账户 ETF 或接口未覆盖时
-    # 保持 hk_etf_out_of_scope 否决，不参与沪深场内 ETF 选取，也不冒充“确认无 ETF”。
-    if a_confirmed_empty and index_universe.is_hk_related(info):
-        return False
     # v450 P1b：候选 A 单源空结果不得判 no_etf_listed；需独立 B 源共同确认。
     try:
         import candidate_b
@@ -1421,7 +1444,7 @@ def _tracking_has_etf(info: index_universe.IndexInfo,
                      or os.environ.get(f"IIA_DATA_END_{info.area.upper()}")
                      or os.environ.get("IIA_DATA_END"))
         _as_of = _cached_end(info).isoformat() if _hist else None
-        cb = candidate_b.candidates(info.area, info.code, as_of=_as_of)
+        cb = _candidate_b_lookup(info, _as_of)
     except Exception:  # noqa: BLE001
         cb = {"available": False, "rows": [], "confirmed_empty": False}
     if cb.get("available"):
@@ -1430,6 +1453,9 @@ def _tracking_has_etf(info: index_universe.IndexInfo,
         if a_confirmed_empty and cb.get("confirmed_empty"):
             return False
         return "candidate_unverified"  # type: ignore[return-value]
+    # v461：先查 B；只有 B 也无证据时才用产品范围规则，不能丢弃境内上市 ETF 证据。
+    if a_confirmed_empty and index_universe.is_hk_related(info):
+        return False
     return "candidate_unverified"  # type: ignore[return-value]
 
 
@@ -1514,9 +1540,14 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         return row
     try:
         import candidate_b
-        _bp = candidate_b.provenance(info.area)
-        row.candidate_source_status = "A+B" if _bp.get("available") else "A_single_source_nonempty"
-        row.candidate_unverified = not bool(_bp.get("available"))
+        _cb_now = _candidate_b_lookup(info, _cached_end(info).isoformat())
+        _has_b_rows = bool(_cb_now.get("available") and _cb_now.get("rows"))
+        _hist_ok = bool(_cb_now.get("historical_complete", True))
+        row.candidate_historical_pit_complete = _hist_ok
+        row.candidate_source_status = ("A+B" if _has_b_rows else "A_single_source_nonempty")
+        if not _hist_ok:
+            row.candidate_source_status = "A+B_historical_pit_partial"
+        row.candidate_unverified = (not _has_b_rows) or (not _hist_ok)
     except Exception:  # noqa: BLE001
         row.candidate_source_status = "A_single_source_nonempty"
         row.candidate_unverified = True

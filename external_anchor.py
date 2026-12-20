@@ -156,8 +156,8 @@ def read_signed_ledger(root: pathlib.Path, *, verify_all: bool = True,
         if not isinstance(rec, dict) or rec.get("state") not in ("issued", "revoked", "superseded"):
             raise ExternalAnchorError(f"签名账本第 {i} 行 record 非法")
         seq = rec.get("anchor_seq")
-        if not isinstance(seq, int) or isinstance(seq, bool) or seq <= last_seq:
-            raise ExternalAnchorError(f"签名账本第 {i} 行 anchor_seq 非单调")
+        if not isinstance(seq, int) or isinstance(seq, bool) or seq != last_seq + 1:
+            raise ExternalAnchorError(f"签名账本第 {i} 行 anchor_seq 不连续（期望 {last_seq + 1}）")
         if verify_all:
             ok, why = verify_record_signature(rec, receipt.get("signature"), trusted)
             if not ok:
@@ -243,6 +243,34 @@ def _verify_github_run(ci: dict[str, Any]) -> tuple[bool, str]:
     return True, "ok"
 
 
+def _latest_github_anchor_run(ci: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """v461：在线取该 report_key 的最新成功 anchor run，用于外部当前代防回滚。"""
+    repo = str(ci.get("repo") or "")
+    workflow = str(ci.get("workflow") or "anchor.yml")
+    report_key = str(ci.get("report_key") or "")
+    if not repo or not report_key:
+        return None, "ci.repo/report_key 缺失"
+    try:
+        proc = _gh(["run", "list", "--repo", repo, "--workflow", workflow, "--limit", "100",
+                    "--json", "databaseId,status,conclusion,displayTitle,createdAt,headSha,url"], timeout=30)
+    except Exception as exc:  # noqa: BLE001
+        return None, f"查询外部当前锚异常：{type(exc).__name__}"
+    if proc.returncode != 0:
+        return None, "查询外部当前锚失败"
+    try:
+        runs = json.loads(proc.stdout or "[]")
+    except Exception:  # noqa: BLE001
+        return None, "外部当前锚响应不可解析"
+    prefix = f"{NAMESPACE} {report_key} "
+    hits = [r for r in runs if isinstance(r, dict)
+            and str(r.get("displayTitle") or "").startswith(prefix)
+            and r.get("conclusion") == "success"
+            and r.get("status", "completed") == "completed"]
+    if not hits:
+        return None, "外部无该 report_key 的成功 anchor run"
+    return max(hits, key=lambda r: int(r.get("databaseId") or 0)), "ok"
+
+
 def verify_receipt(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any],
                    raw: dict[str, Any]) -> dict[str, Any]:
     root, out = pathlib.Path(root).resolve(), pathlib.Path(out).resolve()
@@ -256,6 +284,11 @@ def verify_receipt(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any],
     ok, why = verify_record_signature(rec, raw.get("signature"), signers_path(root))
     if not ok:
         return {**fail, "errors": [f"外部签名校验失败：{why}"]}
+    # v461：类型/级别必须与签名 record 内的 anchor_level 一致，防外层未签名字段升级。
+    _expected_level = "ci_signed" if raw.get("anchor_type") == "github_ci_signed" else "signed_external_key"
+    if rec.get("anchor_level") != _expected_level:
+        return {**fail, "anchor_state": "invalid",
+                "errors": [f"回执 anchor_type={raw.get('anchor_type')} 与签名 anchor_level={rec.get('anchor_level')} 不一致"]}
     seal_path = out / C.SEAL_NAME
     try:
         seal_sha = C.sha256_file(seal_path)
@@ -298,13 +331,26 @@ def verify_receipt(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any],
                 return {**fail, "errors": [f"CI 回执缺少 ci.{k}"]}
         if ci.get("provider") != "github_actions":
             return {**fail, "errors": ["不支持的 CI provider"]}
-        want_online = os.environ.get("IIA_ANCHOR_VERIFY_ONLINE", "").strip() == "1" \
-            or bool((ci_config(root) or {}).get("online_verify"))
-        if want_online:
+        if ci.get("report_key") != rec.get("report_key") or ci.get("generation_id") != rec.get("generation_id") \
+                or ci.get("seal_sha256") != rec.get("seal_sha256"):
+            return {**fail, "errors": ["ci 元数据与签名 record 不一致"]}
+        offline_ok = os.environ.get("IIA_ANCHOR_OFFLINE_OK", "").strip() == "1"
+        if not offline_ok:
             ok2, why2 = _verify_github_run(ci)
             if not ok2:
                 return {**fail, "anchor_state": "unavailable", "errors": [f"CI 在线复核失败：{why2}"]}
-            online_note = "github_run_online_verified"
+            latest, why3 = _latest_github_anchor_run(ci)
+            if latest is None:
+                return {**fail, "anchor_state": "unavailable", "errors": [f"外部当前锚不可用：{why3}"]}
+            title = str(latest.get("displayTitle") or "")
+            if rec.get("generation_id") not in title or str(rec.get("seal_sha256") or "")[:12] not in title:
+                return {**fail, "anchor_state": "rollback_suspected",
+                        "errors": ["外部最新 anchor run 不是本回执代（疑似整包回滚/账本截断）"]}
+            online_note = "github_run_online_verified+external_current_checked"
+        else:
+            online_note = "offline_signature_and_ledger_ok_explicit_override"
+    elif raw.get("ci"):
+        return {**fail, "anchor_state": "invalid", "errors": ["signed_receipt 不得携带 ci 元数据"]}
     return {"ok": True, "anchor_state": "anchored", "anchored": True,
             "anchor_level": "ci_signed" if raw.get("anchor_type") == "github_ci_signed" else "signed_external_key",
             "external_trusted": True, "local_only": False,

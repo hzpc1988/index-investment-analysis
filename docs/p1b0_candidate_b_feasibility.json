@@ -1,91 +1,31 @@
 {
- "schema": "iia-p1b0-candidate-b-feasibility/1",
- "market": "cn",
- "status": "approved",
  "as_of": "2026-12-18",
- "snapshot_fetched_at": "2026-12-20T17:32:00+08:00",
- "source_components": {
-  "csindex_product_table": {
-   "errors": 0,
-   "etf_codes": 1145,
-   "etf_rows": 1145,
-   "independence": "指数公司官方相关产品表，独立于理杏仁与交易所目录",
-   "ok": 520,
-   "publisher": "中证指数有限公司",
-   "queried_indices": 520
-  },
-  "exchange_etf_catalog": {
-   "independence": "交易所官方 ETF 上市目录，独立于理杏仁",
-   "listing_date_source": "SSE listingDate + SZSE 1000_lf ssrq",
-   "listing_pages": 40,
-   "publisher": "上海证券交易所/深圳证券交易所",
-   "rows": {
-    "sse": 970,
-    "szse": 784
-   }
-  }
- },
- "independent_of_lixinger": true,
- "sources": {
-  "exchange_etf_catalog": {
-   "publisher": "上海证券交易所、深圳证券交易所",
-   "endpoints": [
-    "https://query.sse.com.cn/commonSoaQuery.do",
-    "https://www.szse.cn/api/report/ShowReport/data"
-   ],
-   "mapping": "SSE FUND_LIST INDEX_CODE/INDEX_NAME/listingDate；SZSE fund_etf 拟合指数 nhzs + SZSE 1000_lf(selectJjlb=ETF) ssrq 上市日期",
-   "update_frequency": "交易所目录按交易日更新；1000_lf 与 fund_etf 同目标日",
-   "coverage": {
-    "sse_rows": 970,
-    "szse_rows": 784,
-    "szse_listing_rows": 784,
-    "szse_listing_pages": 40,
-    "szse_listing_dated": 784,
-    "fund_count": 1754
-   },
-   "terms": "交易所官网公开查询页面；仅作独立核验/候选全集映射，不替代基金合同",
-   "maintenance_cost": "低：SSE 1 次请求 + SZSE fund_etf 79 页 + SZSE 1000_lf 40 页；含重试/分页完整性检查与单测"
-  },
-  "csindex_fund_product_table": {
-   "publisher": "中证指数有限公司",
-   "endpoints": [
-    "https://www.csindex.com.cn/csindex-home/index-list/queryByIndexCode/{index_code}"
-   ],
-   "mapping": "indexCode → 相关产品；仅 fundType/fundTypeEn=ETF；productCode/inceptionDate/交易所/管理人",
-   "update_frequency": "指数公司产品表随基金成立/上市更新；每次刷新重抓",
-   "coverage": {
-    "queried_indices": 520,
-    "ok": 520,
-    "errors": 0,
-    "indices_with_etf": 285,
-    "etf_rows": 1145,
-    "etf_codes": 1145
-   },
-   "terms": "中证指数官网公开相关产品查询；仅作独立候选/跟踪关系/成立日 PIT 证据，不替代基金合同",
-   "maintenance_cost": "中：520 个指数逐指数查询（6 并发、重试）；仅刷新快照时运行，屏幕读取本地快照"
-  }
- },
+ "canonical_payload_sha256": "f4aa9223813a71a63161157f651563b1e817804ef474d38dc33af64117ba649b",
  "coverage": {
   "exchange_fund_count": 1754,
+  "index_company_non_exchange_rows": 8,
   "merged_index_count": 497,
-  "merged_rows_total": 1717,
-  "unmapped_count": 53,
-  "unmapped_policy": "交易所 ETF 无法映射到任何指数字段的代码全部保留在 unmapped（53 只）；不丢弃、不冒充已映射",
-  "index_company_non_exchange_rows": 8
+  "merged_rows_total": 1701,
+  "queried_indices_count": 520,
+  "unmapped_count": 53
  },
+ "independent_of_lixinger": true,
+ "market": "cn",
  "pit": {
-  "rows_dated": 1717,
-  "rows_missing": 0,
-  "historical_pit_complete": true,
   "basis_counts": {
-   "listingDate": 933,
-   "szse_ssrq": 784
+   "listingDate": 929,
+   "szse_ssrq": 772
   },
+  "delist_tracking_history_available": false,
+  "historical_pit_complete": false,
+  "listing_date_coverage_complete": true,
+  "policy": "上市日来自交易所官方目录；当前快照不含退市日/跟踪关系历史，历史 as_of 不得声称候选全集完整，缺存续证据时 confirmed_empty=false 并标 pit_unverified；仅当 as_of 等于快照日时可视为当前存续目录完整",
+  "rows_dated": 1701,
+  "rows_missing": 0,
   "schema_basis_counts": {
-   "listingDate": 933,
-   "szse_ssrq": 784
-  },
-  "policy": "每行 listing_date 均来自交易所官方目录：上交所 FUND_LIST listingDate 933 行、深交所 1000_lf ssrq 784 行；中证产品表仅作独立跟踪关系/产品交叉核验，8 只已成立但未在交易所目录的 ETF 保留为独立线索、不进入可交易候选；PIT 1717/1717 行有交易所上市日期，as_of 过滤与缺日期 pit_unverified 语义已测试，snapshot 日期即目标日时全部有效"
+   "listingDate": 929,
+   "szse_ssrq": 772
+  }
  },
  "raw_sha256": {
   "csindex_query_by_index_code": {
@@ -735,11 +675,67 @@
    "322d504f1d3e169a9a4e9ffda45fc7b139db9ebee3451fd863d00232e8a73f97"
   ]
  },
- "canonical_payload_sha256": "a9978c86324bd90ed7f9989346fca067733e6ff78d6d743f262f3b18b280bae5",
+ "schema": "iia-p1b0-candidate-b-feasibility/1",
+ "snapshot_fetched_at": "2026-12-20T19:33:06+08:00",
+ "source_components": {
+  "csindex_product_table": {
+   "errors": 0,
+   "etf_codes": 1145,
+   "etf_rows": 1145,
+   "independence": "指数公司官方相关产品表，独立于理杏仁与交易所目录",
+   "ok": 520,
+   "publisher": "中证指数有限公司",
+   "queried_indices": 520
+  },
+  "exchange_etf_catalog": {
+   "independence": "交易所官方 ETF 上市目录，独立于理杏仁",
+   "listing_date_source": "SSE listingDate + SZSE 1000_lf ssrq",
+   "listing_pages": 40,
+   "publisher": "上海证券交易所/深圳证券交易所",
+   "rows": {
+    "sse": 970,
+    "szse": 784
+   }
+  }
+ },
  "source_urls": [
   "https://query.sse.com.cn/commonSoaQuery.do",
   "https://www.szse.cn/api/report/ShowReport/data",
   "https://www.csindex.com.cn/csindex-home/index-list/queryByIndexCode/{index_code}"
  ],
- "verdict": "交易所目录（SSE FUND_LIST + SZSE fund_etf + SZSE 1000_lf）官方上市全集 + 中证指数官网独立产品表，满足 B 两类来源；53 只 unmapped 显式保留；PIT 1725/1725 行有日期、historical_pit_complete=true"
+ "sources": {
+  "csindex_fund_product_table": {
+   "coverage": {
+    "errors": 0,
+    "etf_rows": 1145,
+    "indices_with_etf": 285,
+    "negative_indices": 235,
+    "ok": 520,
+    "queried_indices": 520
+   },
+   "endpoints": [
+    "https://www.csindex.com.cn/csindex-home/index-list/queryByIndexCode/{index_code}"
+   ],
+   "mapping": "indexCode → 相关产品；仅 fundType/fundTypeEn=ETF；productCode/交易所/管理人",
+   "publisher": "中证指数有限公司",
+   "terms": "中证指数官网公开相关产品查询；独立候选/跟踪关系交叉核验，不替代基金合同"
+  },
+  "exchange_etf_catalog": {
+   "coverage": {
+    "sse_rows": 970,
+    "szse_listing_pages": 40,
+    "szse_listing_rows": 784,
+    "szse_rows": 784
+   },
+   "endpoints": [
+    "https://query.sse.com.cn/commonSoaQuery.do",
+    "https://www.szse.cn/api/report/ShowReport/data"
+   ],
+   "mapping": "SSE FUND_LIST INDEX_CODE/listingDate；SZSE fund_etf 拟合指数 nhzs；SZSE 1000_lf(selectJjlb=ETF) ssrq 上市日期",
+   "publisher": "上海证券交易所、深圳证券交易所",
+   "terms": "交易所官网公开 ETF 目录；独立核验/候选全集映射，不替代基金合同"
+  }
+ },
+ "status": "approved",
+ "verdict": "交易所官方目录 + 中证指数独立产品表两类来源；unmapped 显式保留；current-day 可用，历史 PIT 仅上市日覆盖、存续完整未声称"
 }

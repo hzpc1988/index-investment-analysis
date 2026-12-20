@@ -57,6 +57,27 @@ def load(area: str = "cn") -> source_rules.OfficialCalendar | None:
                  for s in sessions if isinstance(s, dict) and s.get("is_open") is True]
         start = dt.date.fromisoformat(str(spec.get("coverage_start"))[:10])
         end = dt.date.fromisoformat(str(spec.get("coverage_end"))[:10])
+        # v461：必须逐日覆盖且无重复/缺口；坏文件不能被当“缺一天=休市”。
+        if start > end or not isinstance(sessions, list) or not sessions:
+            return None
+        expected_days = (end - start).days + 1
+        seen: set[dt.date] = set()
+        prev: dt.date | None = None
+        for s in sessions:
+            if not isinstance(s, dict):
+                return None
+            d = dt.date.fromisoformat(str(s.get("date"))[:10])
+            if d < start or d > end or d in seen:
+                return None
+            if prev is not None and (d - prev).days != 1:
+                return None
+            seen.add(d)
+            prev = d
+            if s.get("is_open") is True and str(s.get("session_type") or "") not in ("full", "half", "half_day"):
+                # 允许官方文件写 full/half；其它 open session_type 仍可作为开市证据但不强拒。
+                pass
+        if len(seen) != expected_days or prev != end:
+            return None
         return source_rules.OfficialCalendar(
             open_dates=frozenset(opens), coverage_start=start, coverage_end=end,
             market=area, source=str(spec.get("source") or "official"))
@@ -110,7 +131,9 @@ def sha256() -> str:
 def provenance(area: str) -> dict[str, Any]:
     obj = _load_file(calendar_path())
     spec = ((obj.get("markets") or {}).get(area) if obj else {}) or {}
+    _cal = load(area)
     return {"source": spec.get("source"), "source_urls": spec.get("source_urls") or [],
             "official_verified_years": spec.get("official_verified_years") or [],
             "coverage_start": spec.get("coverage_start"), "coverage_end": spec.get("coverage_end"),
-            "file_sha256": sha256(), "complete_open_dates": True}
+            "file_sha256": sha256(), "complete_open_dates": _cal is not None,
+            "validation": "sessions_contiguous_unique_daily_full_coverage" if _cal is not None else "invalid_calendar"}

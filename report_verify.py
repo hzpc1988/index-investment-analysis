@@ -230,6 +230,9 @@ def verify_detail(root: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
     else:
         errors.append("results.json 缺失")
     integrity_ok = not errors
+    _version_prefixes = ("checker_sha256", "plan_sha256")
+    _version_drift_only = bool(errors) and all(
+        str(e).startswith(_version_prefixes) for e in errors)
     anchor: dict[str, Any] = {"anchor_state": "unavailable", "anchored": False}
     try:
         import anchor_manager
@@ -263,6 +266,9 @@ def verify_detail(root: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
         "anchor_state": anchor_state, "anchored": bool(anchor.get("anchored")),
         "anchor": anchor, "legacy": False, "errors": errors,
         "checks": (replay_checks if "replay_checks" in locals() else []),
+        "version_drift_only": bool(_version_drift_only),
+        "content_integrity_ok": not any(
+            not str(e).startswith(_version_prefixes) for e in errors if e != "锚状态校验异常"),
         "seal_sha256": C.sha256_bytes(seal_bytes),
     })
     return base

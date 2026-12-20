@@ -28,6 +28,8 @@ class CheckResult:
     latest_group: str = ""
     complete_groups: list[str] = field(default_factory=list)
     old_groups: list[str] = field(default_factory=list)
+    legacy_groups: list[str] = field(default_factory=list)
+    obsolete_groups: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     cache_mb: float = 0.0
@@ -138,6 +140,7 @@ def check(root: pathlib.Path | None = None, *, quiet: bool = False) -> CheckResu
     atlas = {p.name: p for p in _date_dirs(root, "reports_atlas")}
     all_dates = sorted(set(screen) | set(dist) | set(atlas))
     _bad_anchor = {"unavailable", "mismatch", "rollback_suspected", "revoked", "superseded"}
+    _drift_days: list[str] = []
     for day in all_dates:
         iso = _iso(day)
         s = _report_file(screen[day], "选指报告", iso) if day in screen else None
@@ -158,14 +161,19 @@ def check(root: pathlib.Path | None = None, *, quiet: bool = False) -> CheckResu
                 import report_verify
                 _vd = report_verify.verify_detail(root, atlas[day])
                 _astate = str(_vd.get("anchor_state") or "unavailable")
+                _drift_only = (bool(_vd.get("version_drift_only"))
+                               and bool(_vd.get("content_integrity_ok")))
                 if _seal_exists and _astate in _bad_anchor:
                     r.cleanup_allowed = False
                     r.cleanup_blockers.append(f"{day}:anchor_{_astate}")
                     r.warnings.append(f"锚状态 {_astate}，禁止报告清理：{day}")
-                if _seal_exists and not _vd.get("integrity_ok"):
+                if _seal_exists and not _vd.get("integrity_ok") and not _drift_only:
                     r.cleanup_allowed = False
                     r.cleanup_blockers.append(f"{day}:integrity_error")
                     r.warnings.append(f"封存包完整性错误，禁止报告清理：{day}")
+                if _drift_only:
+                    _drift_days.append(day)
+                    r.warnings.append(f"旧 checker/规划版本漂移（内容完整，非篡改）：{day}")
                 sealed_complete = (bool(_vd.get("ok")) and bool(_vd.get("integrity_ok"))
                                    and not (_out / ".building").exists()
                                    and _astate in ("anchored", "unanchored")
@@ -176,9 +184,12 @@ def check(root: pathlib.Path | None = None, *, quiet: bool = False) -> CheckResu
                 if _seal_exists:
                     r.cleanup_allowed = False
                     r.cleanup_blockers.append(f"{day}:verify_exception")
-        # v427 单文件交付：有效 seal 单独即可证明报告组完整；旧三 HTML 组保留兼容。
-        complete = bool(sealed_complete or
-                        (s and d and a and _valid_report(s) and _valid_report(d) and _valid_report(a)))
+        # v461：legacy 三 HTML 仅可读保留，不作清理候选；仅完整 verify 的 sealed 组为 complete。
+        legacy_complete = bool(s and d and a and _valid_report(s) and _valid_report(d) and _valid_report(a))
+        if legacy_complete and not sealed_complete:
+            r.legacy_groups.append(day)
+            r.warnings.append(f"legacy 未封存报告组（只读保留，不自动清理）：{day}")
+        complete = bool(sealed_complete)
         if complete:
             r.complete_groups.append(day)
         else:
@@ -186,6 +197,9 @@ def check(root: pathlib.Path | None = None, *, quiet: bool = False) -> CheckResu
     if r.complete_groups:
         r.latest_group = r.complete_groups[-1]
         r.old_groups = [d for d in r.complete_groups[:-1] if d != r.latest_group]
+        # 仅 checker/规划版本漂移且内容完整的旧组，在存在更新有效 sealed 组时才可清理。
+        r.obsolete_groups = [d for d in _drift_days
+                             if d < r.latest_group and d not in r.complete_groups]
     else:
         r.warnings.append("没有完整的三份报告组")
     _check_feature3(root, r)
@@ -230,6 +244,7 @@ def main(argv=None) -> int:
         print(json.dumps({
             "root": r.root, "latest_group": r.latest_group,
             "complete_groups": r.complete_groups, "old_groups": r.old_groups,
+            "legacy_groups": r.legacy_groups, "obsolete_groups": r.obsolete_groups,
             "warnings": r.warnings, "errors": r.errors,
             "cache_mb": r.cache_mb, "temp_dirs": r.temp_dirs,
             "sensitive": r.sensitive, "exit_code": r.exit_code,

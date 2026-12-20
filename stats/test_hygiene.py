@@ -42,8 +42,10 @@ def test_hygiene_check_only_and_grouping(tmp):
     r = hygiene.check(root, quiet=True)
     after = sorted((str(p), p.stat().st_size) for p in root.rglob("*") if p.is_file())
     assert before == after
-    assert r.latest_group == "20261203"
-    assert r.old_groups == ["20261202"]
+    # v461：legacy 三 HTML 只读保留，不进入 complete/old 清理候选。
+    assert r.latest_group == ""
+    assert r.old_groups == []
+    assert r.legacy_groups == ["20261202", "20261203"]
     assert r.exit_code == 0
 
 

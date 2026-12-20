@@ -10,6 +10,7 @@ P1b-0 可行性闸门未达标（没有可核验的独立 B 源）时，本模�
 from __future__ import annotations
 
 import datetime as dt
+import collections
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import gzip
 import hashlib
@@ -34,6 +35,73 @@ SSE_REFERER = "https://www.sse.com.cn/assortment/fund/etf/list/"
 SZSE_REFERER = "https://fund.szse.cn/marketdata/etf/"
 CSINDEX_BASE = "https://www.csindex.com.cn/csindex-home"
 CSINDEX_REFERER = "https://www.csindex.com.cn/zh-CN/indices/index-detail/"
+GATE_PATH = pathlib.Path(__file__).resolve().parent / "docs" / "p1b0_candidate_b_feasibility.json"
+GATE_SCHEMA = "iia-p1b0-candidate-b-feasibility/1"
+CANDIDATE_B_TTL_HOURS = 24
+
+
+def _atomic_json(path: pathlib.Path, obj: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def build_feasibility_gate(obj: dict[str, Any]) -> dict[str, Any]:
+    """v461：由真实快照生成 P1b-0 可行性闸门（与快照同源、不可手工漂移）。"""
+    cov = ((obj.get("coverage") or {}).get("cn") or {})
+    basis = collections.Counter(r.get("pit_basis") for v in (obj.get("by_index") or {}).values() for r in v)
+    dated = collections.Counter(r.get("pit_basis") for v in (obj.get("by_index") or {}).values()
+                               for r in v if r.get("listing_date"))
+    return {
+        "schema": GATE_SCHEMA, "market": "cn", "status": "approved",
+        "as_of": cov.get("as_of"), "snapshot_fetched_at": obj.get("fetched_at"),
+        "source_components": obj.get("components"), "independent_of_lixinger": True,
+        "sources": {
+            "exchange_etf_catalog": {
+                "publisher": "上海证券交易所、深圳证券交易所",
+                "endpoints": [SSE_URL, SZSE_URL],
+                "mapping": "SSE FUND_LIST INDEX_CODE/listingDate；SZSE fund_etf 拟合指数 nhzs；SZSE 1000_lf(selectJjlb=ETF) ssrq 上市日期",
+                "coverage": {"sse_rows": cov.get("sse_rows"), "szse_rows": cov.get("szse_rows"),
+                             "szse_listing_rows": cov.get("szse_listing_rows"),
+                             "szse_listing_pages": cov.get("szse_listing_page_count")},
+                "terms": "交易所官网公开 ETF 目录；独立核验/候选全集映射，不替代基金合同",
+            },
+            "csindex_fund_product_table": {
+                "publisher": "中证指数有限公司",
+                "endpoints": [CSINDEX_BASE + "/index-list/queryByIndexCode/{index_code}"],
+                "mapping": "indexCode → 相关产品；仅 fundType/fundTypeEn=ETF；productCode/交易所/管理人",
+                "coverage": {"queried_indices": cov.get("index_company_queried"),
+                             "ok": cov.get("index_company_ok"), "errors": cov.get("index_company_error_count"),
+                             "indices_with_etf": cov.get("index_company_index_count"),
+                             "etf_rows": cov.get("index_company_etf_rows"),
+                             "negative_indices": cov.get("index_company_negative_indices")},
+                "terms": "中证指数官网公开相关产品查询；独立候选/跟踪关系交叉核验，不替代基金合同",
+            },
+        },
+        "coverage": {"exchange_fund_count": cov.get("exchange_fund_count"),
+                     "merged_index_count": cov.get("index_count"),
+                     "merged_rows_total": cov.get("pit_rows_total"),
+                     "unmapped_count": cov.get("unmapped_count"),
+                     "index_company_non_exchange_rows": cov.get("index_company_non_exchange_rows"),
+                     "queried_indices_count": len(obj.get("queried_indices") or [])},
+        "pit": {"rows_dated": cov.get("pit_rows_dated"), "rows_missing": cov.get("pit_rows_missing"),
+                "listing_date_coverage_complete": cov.get("pit_rows_missing") == 0,
+                "delist_tracking_history_available": False,
+                "historical_pit_complete": False,
+                "basis_counts": dict(dated), "schema_basis_counts": dict(basis),
+                "policy": "上市日来自交易所官方目录；当前快照不含退市日/跟踪关系历史，历史 as_of 不得声称候选全集完整，缺存续证据时 confirmed_empty=false 并标 pit_unverified；仅当 as_of 等于快照日时可视为当前存续目录完整"},
+        "raw_sha256": obj.get("raw_sha256"),
+        "canonical_payload_sha256": obj.get("canonical_payload_sha256"),
+        "source_urls": obj.get("source_urls"),
+        "verdict": "交易所官方目录 + 中证指数独立产品表两类来源；unmapped 显式保留；current-day 可用，历史 PIT 仅上市日覆盖、存续完整未声称",
+    }
+
+
+def write_feasibility_gate(obj: dict[str, Any]) -> pathlib.Path:
+    gate = build_feasibility_gate(obj)
+    _atomic_json(GATE_PATH, gate)
+    return GATE_PATH
 
 
 def _canonical_hash(payload: dict[str, Any]) -> str:
@@ -90,6 +158,11 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
     sse_raw = _fetch_bytes(sse_url, {"Referer": SSE_REFERER}, timeout=timeout)
     sse_obj = json.loads(sse_raw.decode("utf-8"))
     sse_rows = sse_obj.get("result") or []
+    if not isinstance(sse_rows, list) or not sse_rows:
+        raise RuntimeError("SSE FUND_LIST 返回空结果/非法，拒绝生成候选 B 快照")
+    _sse_total = (sse_obj.get("pageHelp") or {}).get("total")
+    if _sse_total is not None and len(sse_rows) != int(_sse_total):
+        raise RuntimeError(f"SSE FUND_LIST 不完整：rows={len(sse_rows)} total={_sse_total}")
     by_index: dict[str, list[dict[str, Any]]] = {}
     master: set[str] = set()
     unmapped: set[str] = set()
@@ -153,6 +226,10 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
             else:
                 unmapped.add(code)
         page += 1
+    if not szse_pages or not pages or len(szse_pages) != pages:
+        raise RuntimeError("SZSE fund_etf 分页不完整")
+    if szse_rows_total <= 0 or szse_rows_total != int(meta.get("recordcount") or -1):
+        raise RuntimeError(f"SZSE fund_etf 记录不完整：rows={szse_rows_total} recordcount={meta.get('recordcount')}")
     # v460：深交所基金列表（1000_lf，selectJjlb=ETF）含 ssrq 上市日期；
     # 用于补齐 fund_etf 目录缺失的 listing_date，使 PIT 覆盖完整。
     szse_listing_map: dict[str, str] = {}
@@ -185,6 +262,10 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
                 szse_listing_map[m.group(1)] = ssrq
                 szse_listing_total += 1
         lf_page += 1
+    if not szse_listing_pages or not lf_pages or len(szse_listing_pages) != lf_pages:
+        raise RuntimeError("SZSE 1000_lf 分页不完整")
+    if szse_listing_total <= 0:
+        raise RuntimeError("SZSE 1000_lf 无有效上市日期")
     for _rows in by_index.values():
         for _r in _rows:
             if (_r.get("exchange") == "sz" and not _r.get("listing_date")
@@ -196,6 +277,8 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
                                                "listing_date": r.get("listing_date") or "",
                                                "pit_basis": r.get("pit_basis") or "missing"}
                         for rows in exchange_by_index.values() for r in rows}
+    exchange_index_by_code = {str(r["stockCode"]): k
+                              for k, rows in exchange_by_index.items() for r in rows}
     csindex_by_index: dict[str, list[dict[str, Any]]] = {}
     csindex_hashes: dict[str, str] = {}
     csindex_raw_text: dict[str, str] = {}
@@ -203,12 +286,9 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
     csindex_queried = 0
     if csindex:
         if index_codes is None:
-            try:
-                import index_universe
-                index_codes = [x.code for x in index_universe.get_universe().items
-                               if getattr(x, "area", "") == "cn"]
-            except Exception:  # noqa: BLE001
-                index_codes = []
+            import index_universe
+            index_codes = [x.code for x in index_universe.get_universe().items
+                           if getattr(x, "area", "") == "cn"]
         codes = [str(c).strip() for c in (index_codes or []) if str(c).strip()]
         csindex_queried = len(codes)
         def _one(code: str) -> tuple[str, bytes]:
@@ -252,10 +332,16 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
                         })
                 except Exception as exc:  # noqa: BLE001
                     csindex_errors.append(f"{code}:{type(exc).__name__}:{str(exc)[:80]}")
+        if csindex_queried and (csindex_errors or len(csindex_hashes) != csindex_queried):
+            raise RuntimeError(f"中证产品表查询不完整：ok={len(csindex_hashes)}/{csindex_queried} errors={csindex_errors[:3]}")
+    queried_indices = sorted(csindex_hashes)
+    cs_etf_indices = set(csindex_by_index)
+    cs_negative_indices = sorted(set(queried_indices) - cs_etf_indices)
     # 合并：交易所目录是上市全集；指数公司产品表补足跟踪关系/成立日并作为独立第二类 B 源。
     merged: dict[str, dict[str, dict[str, Any]]] = {
         k: {str(x["stockCode"]): dict(x) for x in v} for k, v in by_index.items()}
     non_exchange_cs_rows: list[dict[str, Any]] = []
+    cs_alias_conflicts: list[dict[str, Any]] = []
     for idx, rows in csindex_by_index.items():
         bucket = merged.setdefault(idx, {})
         for r in rows:
@@ -264,6 +350,12 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
                 # 指数公司产品表可能含已成立但尚未在交易所上市的 ETF：
                 # 不作为交易所可交易候选，仅保留为独立产品表线索。
                 non_exchange_cs_rows.append({**r, "index_code": idx})
+                continue
+            _ex_idx = exchange_index_by_code.get(code)
+            if _ex_idx is not None and _ex_idx != idx:
+                # 交易所拟合指数与中证产品表 indexCode 冲突/别名：不默认重复挂两个桶。
+                cs_alias_conflicts.append({"stockCode": code, "exchange_index": _ex_idx,
+                                           "csindex_index": idx})
                 continue
             if code in bucket:
                 ex = bucket[code]
@@ -290,6 +382,8 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
         r.setdefault("pit_basis", "listingDate" if r.get("listing_date") else "missing")
     pit_dated = sum(1 for r in all_rows if r.get("listing_date"))
     pit_missing = len(all_rows) - pit_dated
+    mapped_codes = {str(r["stockCode"]) for r in all_rows}
+    unmapped = {str(c) for c in master if str(c) not in mapped_codes}
     cs_codes = sorted({str(r["stockCode"]) for v in csindex_by_index.values() for r in v})
     for idx in list(by_index):
         by_index[idx].sort(key=lambda x: x["stockCode"])
@@ -314,10 +408,14 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
             "index_company_etf_rows": sum(len(v) for v in csindex_by_index.values()),
             "index_company_etf_count": len(cs_codes),
             "index_company_non_exchange_rows": len(non_exchange_cs_rows),
+            "index_company_negative_indices": len(cs_negative_indices),
+            "csindex_alias_conflict_count": len(cs_alias_conflicts),
             "pit_rows_total": len(all_rows), "pit_rows_dated": pit_dated,
             "pit_rows_missing": pit_missing,
-            "historical_pit_complete": pit_missing == 0,
-            "pit_missing_basis": "inceptionDate 仅作为上限近似；缺日期行保留但标 pit_unverified",
+            "listing_date_coverage_complete": pit_missing == 0,
+            "delist_tracking_history_available": False,
+            "historical_pit_complete": False,
+            "pit_missing_basis": "仅验证交易所上市日覆盖；当前目录不含退市日/跟踪关系历史，历史 as_of 不声称候选全集完整",
         }},
         "terms": "交易所官网公开 ETF 目录 + 中证指数官网公开相关产品表快照；仅作独立候选全集/跟踪指数映射/成立日 PIT 近似，不替代基金合同",
         "source_urls": [SSE_URL, SZSE_URL, CSINDEX_BASE + "/index-list/queryByIndexCode/{index_code}"],
@@ -334,6 +432,8 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
                                       "etf_codes": len(cs_codes)},
         },
         "by_index": by_index,
+        "queried_indices": queried_indices,
+        "csindex_alias_conflicts": cs_alias_conflicts,
         "exchange_by_index": exchange_by_index,
         "csindex_by_index": csindex_by_index,
         "exchange_master": sorted(master),
@@ -358,6 +458,7 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
     tmp = dst.with_name(dst.name + ".tmp")
     tmp.write_text(json.dumps(core, ensure_ascii=False, sort_keys=True, indent=1) + "\n", encoding="utf-8")
     tmp.replace(dst)
+    write_feasibility_gate(core)
     return provenance("cn") | {"fetched_at": core["fetched_at"],
                               "canonical_payload_sha256": core["canonical_payload_sha256"]}
 
@@ -383,11 +484,35 @@ def load(area: str) -> dict[str, Any] | None:
             return None
     if not isinstance(obj.get("by_index"), dict):
         return None
+    if (not isinstance(obj.get("queried_indices"), list)
+            or not isinstance(obj.get("exchange_master"), list)
+            or not isinstance(obj.get("unmapped"), list)):
+        return None
     stored = obj.get("canonical_payload_sha256")
-    if stored:
-        body = {k: v for k, v in obj.items() if k != "canonical_payload_sha256"}
-        if _canonical_hash(body) != stored:
+    if not stored:
+        return None
+    body = {k: v for k, v in obj.items() if k != "canonical_payload_sha256"}
+    if _canonical_hash(body) != stored:
+        return None
+    # v461：TTL + P1b-0 闸门运行时强校验（gate 必须与快照 hash/fetched_at 对齐）。
+    try:
+        fetched = dt.datetime.fromisoformat(str(obj.get("fetched_at")))
+        if fetched.tzinfo is None:
+            fetched = fetched.replace(tzinfo=dt.timezone.utc)
+        age_h = (dt.datetime.now(dt.timezone.utc) - fetched.astimezone(dt.timezone.utc)).total_seconds() / 3600.0
+        if age_h > CANDIDATE_B_TTL_HOURS or age_h < -0.25:
             return None
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        gate = json.loads(GATE_PATH.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    if (not isinstance(gate, dict) or gate.get("schema") != GATE_SCHEMA
+            or gate.get("market") != "cn" or gate.get("status") != "approved"
+            or gate.get("canonical_payload_sha256") != stored
+            or gate.get("snapshot_fetched_at") != obj.get("fetched_at")):
+        return None
     return obj
 
 
@@ -420,15 +545,30 @@ def candidates(area: str, index_code: str, *, as_of: Any = None) -> dict[str, An
     brows = rows_for(area, index_code)
     if obj is None or brows is None:
         return {"available": False, "rows": [], "union": None, "confirmed_empty": False}
-    cutoff = as_of if as_of not in (None, "") else None
+    cutoff = str(as_of)[:10] if as_of not in (None, "") else None
+    snap_as_of = str((((obj.get("coverage") or {}).get("cn") or {}).get("as_of")) or "")[:10]
+    queried = {str(x).upper() for x in (obj.get("queried_indices") or [])}
+    historical_complete = cutoff is None or (bool(snap_as_of) and cutoff == snap_as_of)
     b_codes = [{"code": r.get("stockCode"), **{k: r.get(k) for k in
                 ("listing_date", "delist_date", "tracking_valid_from", "tracking_valid_to")}}
                for r in brows if r.get("stockCode")]
-    u = source_rules.candidate_union([], b_codes, as_of=cutoff)
-    keep = set(u.codes)
-    rows = [r for r in brows if str(r.get("stockCode")) in keep]
+    if historical_complete:
+        # 当前快照日：当前存续目录可代表该日；缺键仅在该指数有显式成功负证据时可确认空。
+        u = source_rules.candidate_union([], b_codes, as_of=None)
+        rows = [r for r in brows
+                if not cutoff or not r.get("listing_date") or str(r.get("listing_date"))[:10] <= cutoff]
+        confirmed_empty = (not brows and str(index_code).upper() in queried)
+        pit_unverified: tuple[str, ...] = ()
+    else:
+        # 历史日：缺退市日/跟踪有效期历史，不声称全集完整；PIT 排除全部也不得确认空。
+        u = source_rules.candidate_union([], b_codes, as_of=cutoff)
+        keep = set(u.codes)
+        rows = [r for r in brows if str(r.get("stockCode")) in keep]
+        confirmed_empty = False
+        pit_unverified = tuple(u.pit_unverified_codes)
     return {"available": True, "rows": rows, "union": u,
-            "confirmed_empty": (not brows) or (not rows and bool(cutoff))}
+            "confirmed_empty": confirmed_empty, "historical_complete": historical_complete,
+            "snapshot_as_of": snap_as_of, "pit_unverified_codes": pit_unverified}
 
 
 def exchange_master(area: str) -> list[str]:

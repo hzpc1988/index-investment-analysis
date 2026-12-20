@@ -1,3 +1,43 @@
+## v461 · 2026-12-20
+
+v461 PR#3 审查全量修复：锚失败回滚旧 current；外部锚强制在线当前 run 校验+连续签名账本+签名 record anchor_level 防外层升级；legacy 不自动清理；delivery_state unavailable 不再被当 unanchored；checker 版本漂移与篡改分离并允许有更新有效组时清理旧漂移组；候选 B gate 运行时校验+TTL、refresh 原子写 gate、交易所目录完整性校验、显式负证据、真实 PIT 仅认上市日且历史不声称完整、中证/交易所 indexCode 冲突不重复挂桶；P1a 回执降格为 normalized-scope 并强制冻结 required_fields/真实 coverage/哈希格式，B 不可用不阻断签发；审计子进程从冻结快照运行且 source_receipts 纳入 CHECKER_FILES；HK 范围先查 B；日历逐日完整性校验；EOD 异常不再伪装 missing；空报告 P0 检查合法；跨市场回执按行 data_end 匹配。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `anchor_manager.py`
+- `atlas.py`
+- `candidate_b.py`
+- `docs/p1b0_candidate_b_feasibility.json`
+- `etf_data.py`
+- `etf_shares.py`
+- `external_anchor.py`
+- `hygiene.py`
+- `iia_cleanup.py`
+- `manifest.json`
+- `official_calendar.py`
+- `report_audit.py`
+- `report_contract.py`
+- `report_delivery.py`
+- `report_oracle_checks.py`
+- `report_verify.py`
+- `screen.py`
+- `source_receipts.py`
+- `stats/delivery_fixture.py`
+- `stats/test_external_anchor.py`
+- `stats/test_hygiene.py`
+- `stats/test_p1b_authority.py`
+- `stats/test_v460_protocol_closure.py`
+- `stats/test_v461_review_fixes.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v460 · 2026-12-20
 
 v460 协议缺口补齐：① report_delivery/report_audit 增加只读 generation 快照冻结与原子目录换入，审计只在独立 .iia_generations 只读副本上运行、签发后原子发布 live；② hygiene/iia_cleanup 对锚 unavailable/mismatch/rollback_suspected/revoked/superseded、.building、integrity error 禁止报告清理；③ candidate_b 增加中证指数官网 queryByIndexCode 指数公司产品表（真实 520 指数、1145 ETF 行）与 docs/p1b0_candidate_b_feasibility.json，B 并集/成立日 PIT 覆盖率显式记录；④ source_receipts.py 生成全量输入回执账本 source_receipts.json，audit_oracle/report_oracle_checks 对冻结 oracle 序列全部历史分位逐点独立复算（oracle.history_full）；新增 test_v460_protocol_closure.py。

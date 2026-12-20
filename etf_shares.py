@@ -666,7 +666,7 @@ def _read_cache(target: str) -> dict[str, dict] | None:
         invalid(f"行数与 sources 声明不一致：{actual} != {declared}")
         return None
     _canon = _canonical_hash(validated, sources)
-    if obj.get("canonical_payload_sha256") is not None and obj.get("canonical_payload_sha256") != _canon:
+    if obj.get("canonical_payload_sha256") != _canon:
         invalid("canonical hash 不符")
         return None
     return validated

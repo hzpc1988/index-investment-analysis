@@ -184,6 +184,7 @@ def test_v450_shares_cache_dual_hash_ttl_and_raw_text(monkeypatch, tmp_path):
 
 def test_v450_candidate_b_gate_union_unmapped_pit(monkeypatch, tmp_path):
     monkeypatch.setattr(candidate_b, "CACHE_DIR", tmp_path / "candidate_b")
+    monkeypatch.setattr(candidate_b, "GATE_PATH", tmp_path / "gate.json")
     # B 不可用：A 明确空也只能 candidate_unverified，不能 no_etf_listed
     class DS:
         def fetch_tracking_funds(self, code, area=None):
@@ -193,12 +194,18 @@ def test_v450_candidate_b_gate_union_unmapped_pit(monkeypatch, tmp_path):
     assert screen._tracking_has_etf(info, DS()) == "candidate_unverified"
     # B 可用且明确空 → 两源共同确认才可 no_etf
     (tmp_path / "candidate_b").mkdir(parents=True)
+    _now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
     bobj = {"schema": candidate_b.SCHEMA, "source": "independent_fund_table",
-            "fetched_at": "2026-12-20T09:00:00+08:00", "coverage": {"cn": "full"},
+            "fetched_at": _now, "coverage": {"cn": {"as_of": "2026-12-18",
+                                                    "sse_rows": 3, "szse_rows": 1}},
             "by_index": {"000905": [{"stockCode": "510500", "name": "中证500ETF",
                                       "exchange": "sh", "listing_date": "2013-02-06"}]},
+            "queried_indices": ["000300", "000905"], "unmapped": ["159999", "510300"],
             "exchange_master": ["510300", "510500", "159999"]}
+    bobj["canonical_payload_sha256"] = candidate_b._canonical_hash(bobj)
+    monkeypatch.setattr(candidate_b, "GATE_PATH", tmp_path / "gate.json")
     (tmp_path / "candidate_b" / "cn.json").write_text(json.dumps(bobj, ensure_ascii=False), encoding="utf-8")
+    candidate_b.write_feasibility_gate(bobj)
     assert screen._tracking_has_etf(info, DS()) is False
     assert candidate_b.unmapped("cn") == ("159999", "510300")
     assert candidate_b.candidates("cn", "000905", as_of="2020-01-01")["rows"]
@@ -303,6 +310,7 @@ def test_v457_exchange_eod_parsers_sse_and_szse(monkeypatch):
 
 def test_v457_candidate_b_official_catalog_refresh(monkeypatch, tmp_path):
     monkeypatch.setattr(candidate_b, "CACHE_DIR", tmp_path / "candidate_b")
+    monkeypatch.setattr(candidate_b, "GATE_PATH", tmp_path / "gate.json")
     sse = {"result": [
         {"fundCode": "510300", "fundAbbr": "沪深300ETF", "INDEX_CODE": "000300",
          "INDEX_NAME": "沪深300", "listingDate": "20120528"},
@@ -314,7 +322,7 @@ def test_v457_candidate_b_official_catalog_refresh(monkeypatch, tmp_path):
              "data": [
                  {"sys_key": "<a>159915</a>", "kzjcurl": "<a><u>创业板ETF易方达</u></a>",
                   "nhzs": "399006 创业板指"},
-                 {"sys_key": "<a>159999</a>", "kzjcurl": "<a><u>无指数ETF</u></a>", "nhzs": ""},
+                 {"sys_key": "<a>159999</a>", "kzjcurl": "<a><u>无指数ETF</u></a>", "ssrq": "2015-01-01", "nhzs": ""},
              ]}]
     def fake_fetch(url, headers, *, timeout=30):
         if "commonSoaQuery" in url:
@@ -340,6 +348,7 @@ def test_v457_candidate_b_official_catalog_refresh(monkeypatch, tmp_path):
 
 def test_v460_candidate_b_csindex_product_table_and_pit(monkeypatch, tmp_path):
     monkeypatch.setattr(candidate_b, "CACHE_DIR", tmp_path / "candidate_b")
+    monkeypatch.setattr(candidate_b, "GATE_PATH", tmp_path / "gate.json")
     sse = {"result": [
         {"fundCode": "510300", "fundAbbr": "沪深300ETF", "INDEX_CODE": "000300",
          "INDEX_NAME": "沪深300", "listingDate": "20120528"},
@@ -349,8 +358,8 @@ def test_v460_candidate_b_csindex_product_table_and_pit(monkeypatch, tmp_path):
     szse = [{"metadata": {"subname": "2026-12-18", "pagecount": 1, "recordcount": 3},
              "data": [
                  {"sys_key": "<a>159605</a>", "kzjcurl": "<a><u>中概互联ETF</u></a>", "nhzs": "930604 中概互联"},
-                 {"sys_key": "<a>159999</a>", "kzjcurl": "<a><u>无指数ETF</u></a>", "nhzs": ""},
-                 {"sys_key": "<a>159998</a>", "kzjcurl": "<a><u>深市无成立日ETF</u></a>", "nhzs": "399001 深证成指"}]}]
+                 {"sys_key": "<a>159999</a>", "kzjcurl": "<a><u>无指数ETF</u></a>", "ssrq": "2015-01-01", "nhzs": ""},
+                 {"sys_key": "<a>159998</a>", "kzjcurl": "<a><u>深市无成立日ETF</u></a>", "ssrq": "2015-01-01", "nhzs": "399001 深证成指"}]}]
     cs = {
         "000300": {"data": [
             {"productCode": "027729", "fundName": "指数增强基金", "fundTypeEn": "Enhanced Index Fund", "fundType": "指数增强", "indexCode": "000300", "exchange": "-"},
@@ -383,7 +392,9 @@ def test_v460_candidate_b_csindex_product_table_and_pit(monkeypatch, tmp_path):
     # PIT：930604 的 ETF 在 2020-01-01 尚未成立 → 排除；目标日有效。
     old = candidate_b.candidates("cn", "930604", as_of="2020-01-01")
     # B 有历史记录但全部在 as_of 之后成立 → 该历史时点 B 确认空（保留 PIT 排除证据）。
-    assert old["rows"] == [] and bool(old["confirmed_empty"]) is True
+    assert old["rows"] == [] and bool(old["confirmed_empty"]) is False
+    assert old.get("historical_complete") is False
     now = candidate_b.candidates("cn", "930604", as_of="2026-12-18")
     assert [r["stockCode"] for r in now["rows"]] == ["159605"]
-    assert cov["pit_rows_missing"] >= 1 and cov["historical_pit_complete"] is False
+    assert cov["pit_rows_missing"] == 0 and cov["listing_date_coverage_complete"] is True
+    assert cov["historical_pit_complete"] is False and cov["delist_tracking_history_available"] is False

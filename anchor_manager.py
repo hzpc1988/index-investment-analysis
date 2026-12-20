@@ -157,6 +157,27 @@ def verify_current(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any]) 
                 "delivery_state": "invalid", "errors": ["seal 不可读"]}
     receipt = out / C.ANCHOR_RECEIPT_NAME
     if not receipt.is_file():
+        # v461：锚失败时可能只写了 delivery_state(unavailable) 而没有 receipt；
+        # 不能把这种失败当作“未配置锚的普通 unanchored”。清理/交付闸门必须看到 unavailable。
+        ds_path = _delivery_state_path(out)
+        if ds_path.is_file():
+            try:
+                ds = json.loads(ds_path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                ds = {}
+            if isinstance(ds, dict) and ds:
+                bound = (ds.get("seal_sha256") == seal_sha
+                         and str(ds.get("report_key") or "") == str(seal.get("report_key") or "")
+                         and str(ds.get("generation_id") or "") == str(seal.get("generation_id") or ""))
+                if not bound:
+                    return {"ok": False, "anchor_state": "unavailable", "anchored": False,
+                            "delivery_state": "invalid",
+                            "errors": ["delivery_state 与当前 seal 不匹配（锚状态不可用）"]}
+                if ds.get("anchor_state") in ("unavailable", "mismatch", "rollback_suspected",
+                                              "revoked", "superseded") or not ds.get("anchored"):
+                    return {"ok": False, "anchor_state": str(ds.get("anchor_state") or "unavailable"),
+                            "anchored": False, "delivery_state": "sealed_unanchored",
+                            "errors": [str(ds.get("error") or "锚不可用：delivery_state 记录未锚定")]}
         return {"ok": True, "anchor_state": "unanchored", "anchored": False,
                 "anchor_level": "none", "delivery_state": "sealed_unanchored",
                 "external_trusted": False,

@@ -18,11 +18,14 @@ BID = "bid-test-446"
 
 def _copy_checker_files(root: pathlib.Path) -> None:
     root.mkdir(parents=True, exist_ok=True)
-    for name in ("report_audit.py", "report_contract.py", "calc_oracle.py", "claims.py",
-                 "source_rules.py", "audit_oracle.py", "report_oracle_checks.py"):
+    import report_contract as _rc
+    for name in _rc.CHECKER_FILES:
         src = REPO / name
         if src.is_file():
             shutil.copy2(src, root / name)
+    for src in REPO.glob("*.py"):
+        if not (root / src.name).exists():
+            shutil.copy2(src, root / src.name)
     plan = REPO / "docs" / "unified_plan_v3.0.md"
     if plan.is_file():
         (root / "docs").mkdir(parents=True, exist_ok=True)
@@ -149,18 +152,30 @@ def build_repo(root: pathlib.Path, *, issue: bool = True, anchor: bool = True) -
     # v460 P1a 全量输入回执账本（夹具覆盖唯一 ETF + B/日历）。
     import hashlib as _hashlib
     import source_receipts as _sr
-    _rec = {k: ("x" if k not in ("raw_response_sha256", "canonical_payload_sha256") else "a" * 64)
-            for k in _sr.REQUIRED_FIELDS}
-    _rec.update({"receipt_id": "etf_data:510300:2026-12-18", "domain": "etf_data",
-                 "evidence_grade": "normalized_snapshot"})
+    def _receipt_obj(rid, domain, as_of, seq):
+        rec = {k: ("x" if k not in ("raw_response_sha256", "canonical_payload_sha256") else chr(97 + seq) * 64)
+               for k in _sr.REQUIRED_FIELDS}
+        rec.update({"receipt_id": rid, "domain": domain, "as_of": as_of,
+                    "raw_response_sha256": chr(97 + seq) * 64,
+                    "raw_response_hashes": [chr(97 + seq) * 64],
+                    "canonical_payload_sha256": chr(98 + seq) * 64,
+                    "evidence_grade": "normalized_snapshot"})
+        return rec
+    _recs = [
+        _receipt_obj("etf_data:510300:2026-12-18", "etf_data", "2026-12-18", 0),
+        _receipt_obj("candidate_b:cn:snapshot", "candidate_b", "2026-12-18", 1),
+        _receipt_obj("official_calendar:cn:snapshot", "official_calendar", "2026-12-18", 2),
+    ]
     _sr_body = {
-        "schema": _sr.SCHEMA, "receipt_kind": "normalized-input-receipt-ledger (P1a)",
+        "schema": _sr.SCHEMA, "receipt_kind": "normalized-snapshot-input-receipt-ledger (not raw HTTP transaction trace)",
         "generated_at": "2026-12-19T09:00:00", "as_of": "2026-12-18",
         "required_fields": list(_sr.REQUIRED_FIELDS),
         "coverage": {"etf_required": 1, "etf_receipts": 1, "etf_missing": [],
-                     "candidate_b_ok": True, "calendar_ok": True, "receipts_total": 1,
-                     "receipts_with_all_required_fields": 1, "all_required_fields": True},
-        "receipts": [_rec],
+                     "candidate_b_ok": True, "calendar_ok": True, "receipts_total": 3,
+                     "receipts_with_all_required_fields": 3, "all_required_fields": True,
+                     "scope": "etf_data+candidate_b+official_calendar normalized receipts (fixture)",
+                     "all_report_inputs_covered": False},
+        "receipts": _recs,
     }
     _sr_body["canonical_payload_sha256"] = _hashlib.sha256(json.dumps(
         _sr_body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
