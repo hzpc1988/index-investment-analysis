@@ -1,3 +1,23 @@
+## v452 · 2026-12-20
+
+v452 修复真实交付链两处问题：atlas 收尾把 screen 生成的 claims.json 同字节复制到合并包根（满足清单 atlas/claims.json 必需角色）；GenerationGuard.abort 恢复旧封存包的全部备份文件（此前缩进错误只恢复最后一个附件，失败后旧 seal/报告不完整）。新增回滚回归测试。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `manifest.json`
+- `report_delivery.py`
+- `stats/test_delivery_fault_matrix.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v451 · 2026-12-20
 
 v446–v451 v3.0 剩余六类：①独立审计器成为 seal 唯一签发者（generation_manifest 冻结清单→规范 audit_report→原子 seal；失败只写 audit_failure；.building 暂存/失败回滚；本机账本仅 unanchored）；②受管 CI 外部锚（GitHub Actions 仅用仓库 Secret 的 Ed25519 签 anchor_receipt；ssh-keygen 公钥验签、签名账本回放替代/回滚/撤销、可选在线复核）；③calc_oracle 接管 ETF/C5 生产终态，claims.json 生成并核对 HTML/CSV/MD；④独立 oracle 审计最新分位 rank、C5 全量证据链、全部 ETF 候选/阈值/threat，单指数报告 XIRR/同起始 BH/最新分位独立复算；⑤P1b：沪深2026–2027完整开市日历、NAV/价格双源量化严格对账与冲突降级、single_source 权限、份额/NAV lag、费率生效日台账、候选B闸门/并集/unmapped/PIT、缓存 raw/canonical 双hash/TTL；⑥19项故障注入矩阵+TOCTOU 签发前复核。

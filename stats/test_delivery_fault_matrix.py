@@ -49,3 +49,27 @@ def test_v451_post_seal_write_breaks_verify(tmp_path):
     fx["html"].write_text(fx["html"].read_text(encoding="utf-8") + "post", encoding="utf-8")
     d = report_verify.verify_detail(root, out)
     assert d["ok"] is False and d["integrity_ok"] is False
+
+
+def test_v452_generation_guard_abort_restores_every_backed_file(tmp_path, monkeypatch):
+    """失败的下一代必须恢复旧 seal/报告/全部附件（回归：曾只恢复最后一个文件）。"""
+    fx = FX.build_repo(tmp_path / "repo")
+    root, out = fx["root"], fx["out"]
+    seal_before = (out / "seal.json").read_bytes()
+    html_before = fx["html"].read_bytes()
+    kv_before = (out / "key_values.json").read_bytes()
+    assert report_verify.verify_detail(root, out)["ok"] is True
+    guard = report_delivery.begin_build(root, out)
+    assert not (out / "seal.json").exists() and (out / ".building").exists()
+    C.set_readonly(fx["html"], False)
+    fx["html"].write_text("new bad generation", encoding="utf-8")
+    C.set_readonly(out / "key_values.json", False)
+    (out / "key_values.json").write_text("{}", encoding="utf-8")
+    (out / "seal.json").write_text("{}", encoding="utf-8")
+    guard.abort()
+    assert (out / "seal.json").read_bytes() == seal_before
+    assert fx["html"].read_bytes() == html_before
+    assert (out / "key_values.json").read_bytes() == kv_before
+    assert not (out / ".building").exists()
+    d = report_verify.verify_detail(root, out)
+    assert d["ok"] is True and d["integrity_ok"] is True, d

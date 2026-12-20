@@ -721,6 +721,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
     # P0b（v446）：生产器只冻结清单/关键值；独立审计器签发 seal，发布器锚定。
     try:
         import report_seal
+        # v452：claims 快照随 screen 生成在 reports_screen/<day>/，交付清单要求
+        # 合并包根（reports_atlas/<day>/claims.json）持有同一份字节。
+        _src_claims = scr_dir / "claims.json"
+        if _src_claims.is_file():
+            (out / "claims.json").write_bytes(_src_claims.read_bytes())
         report_seal.build_key_values(BASE, out, day=date, scr_dir=scr_dir)
         _fin = report_delivery.finalize_generation(BASE, out, day=date, guard=_guard)
         if not _fin.get("passed"):

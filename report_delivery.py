@@ -267,15 +267,10 @@ class GenerationGuard:
     def abort(self) -> None:
         """新代失败：恢复旧封存包/旧 seal，去掉本次新 seal 与 .building。"""
         if self.backup_dir is not None:
-            # 先移除本次新产物（不在旧备份中的受管文件），避免新旧混合。
+            # 恢复旧封存包全部字节（seal/audit/报告/附件/claims），再清理旧包没有的新产物。
             if self.backed:
-                for rel in list(self.backed):
-                    p = self.root / pathlib.Path(*pathlib.PurePosixPath(rel).parts)
-                    if not p.is_file():
-                        continue
-                    # 新生成但旧包没有列出的文件按已知名称清理（由 finalize 生成）。
-                    for rel, data in self.backed.items():
-                        dst = self.root / pathlib.Path(*pathlib.PurePosixPath(rel).parts)
+                for rel, data in self.backed.items():
+                    dst = self.root / pathlib.Path(*pathlib.PurePosixPath(rel).parts)
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     C.set_readonly(dst, False)
                     dst.write_bytes(data)
