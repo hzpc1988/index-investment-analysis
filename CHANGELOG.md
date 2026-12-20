@@ -1,3 +1,24 @@
+## v456 · 2026-12-20
+
+v456 外部锚降级：当受管 GitHub Actions 因账号账单/额度阻断时，anchor_manager 可在配置 fallback_signing_key 后改用仓外独立 Ed25519 私钥签发 signed_receipt（仍写同一已签名 append-only 账本并回放替代/回滚/撤销，anchor_level=signed_external_key，明确 limitation 不等同受管 CI/可信时间），CI 可用时仍优先 CI；公钥信任根追加到 docs/anchor_allowed_signers（私钥只在仓外 .iia_anchor/）。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `anchor_manager.py`
+- `docs/anchor_allowed_signers`
+- `external_anchor.py`
+- `manifest.json`
+- `stats/test_external_anchor.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v455 · 2026-12-20
 
 v455 Windows Python 3.11 兼容：report_contract.is_link_like 在无 Path.is_junction 时通过 lstat 的 FILE_ATTRIBUTE_REPARSE_POINT 识别 junction，修复 GitHub Actions windows-latest/3.11 故障矩阵 negative.symlink_junction_escape 断言失败。

@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import pathlib
@@ -309,7 +310,10 @@ def verify_receipt(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any],
             "external_trusted": True, "local_only": False,
             "delivery_state": "sealed_anchored", "anchor_type": raw.get("anchor_type"),
             "anchor_seq": rec.get("anchor_seq"), "release_id": rec.get("release_id"),
-            "verification": online_note, "errors": []}
+            "verification": online_note, "errors": [],
+            "limitation": ("" if raw.get("anchor_type") == "github_ci_signed" else
+                           "signed_receipt 由发布工作站仓外独立密钥签名并固定公钥信任根；"
+                           "不等同受管 CI/可信时间，不能抵御同机同权窃取私钥或整体重放。")}
 
 
 def _gh(args: list[str], *, timeout: int = 60) -> subprocess.CompletedProcess[str]:
@@ -431,3 +435,58 @@ def anchor_via_github(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any
             "delivery_state": "sealed_anchored", "anchor_type": receipt.get("anchor_type"),
             "anchor_seq": seq, "release_id": release_id,
             "ci": {k: ci.get(k) for k in ("provider", "repo", "run_id", "head_sha", "run_url", "workflow")}}
+
+
+def anchor_via_local_key(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any],
+                         cfg: dict[str, Any]) -> dict[str, Any]:
+    """受管 CI 不可用时的可信签名回执：私钥在仓外独立文件，公钥固定在 allowed_signers。
+
+    仍写同一已签名 append-only 账本（与 CI 回执同状态机），回执 `anchor_type=
+    signed_receipt`，级别 `signed_external_key`；不得冒充 CI/可信时间锚。
+    """
+    root, out = pathlib.Path(root).resolve(), pathlib.Path(out).resolve()
+    key_str = str(cfg.get("fallback_signing_key") or os.environ.get("IIA_ANCHOR_SIGNING_KEY_PATH") or "")
+    key = pathlib.Path(key_str).expanduser().resolve()
+    if not key_str or not key.is_file():
+        raise ExternalAnchorError("缺少仓外签名私钥 fallback_signing_key")
+    trusted = signers_path(root)
+    if not trusted.is_file():
+        raise ExternalAnchorError(f"缺少 trust allowed_signers：{trusted}")
+    existing = read_signed_ledger(root, verify_all=True, trusted=trusted)
+    last_seq = int((existing[-1].get("record") or {}).get("anchor_seq", 0)) if existing else 0
+    seq = last_seq + 1
+    key_name = str(seal.get("report_key") or "")
+    try:
+        cur = replay_current(existing, key_name)
+    except ExternalAnchorError:
+        cur = None
+    replaces = str(cur.get("seal_sha256")) if isinstance(cur, dict) else None
+    release_id = f"release-{seq:08d}-{uuid.uuid4().hex[:12]}"
+    rec = {
+        "schema": "iia-anchor-record/1",
+        "anchor_seq": seq,
+        "release_id": release_id,
+        "report_key": key_name,
+        "generation_id": str(seal.get("generation_id") or ""),
+        "seal_sha256": C.sha256_file(out / C.SEAL_NAME),
+        "state": "issued",
+        "replaces_seal_sha256": replaces,
+        "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "reason": "atlas final report issued (auditor-sealed; signed receipt fallback)",
+        "anchor_level": "signed_external_key",
+    }
+    sig = sign_record(key, rec)
+    receipt = build_receipt(rec, sig, anchor_type="signed_receipt", ci={})
+    append_signed_ledger(root, receipt, trusted=trusted)
+    receipt_path = out / C.ANCHOR_RECEIPT_NAME
+    if receipt_path.exists():
+        C.set_readonly(receipt_path, False)
+    receipt_path.write_text(json.dumps(receipt, ensure_ascii=False, sort_keys=True, indent=1) + "\n",
+                            encoding="utf-8", newline="\n")
+    C.set_readonly(receipt_path, True)
+    return {"ok": True, "anchor_state": "anchored", "anchored": True,
+            "anchor_level": "signed_external_key", "external_trusted": True,
+            "delivery_state": "sealed_anchored", "anchor_type": "signed_receipt",
+            "anchor_seq": seq, "release_id": release_id,
+            "limitation": ("signed_receipt 由发布工作站仓外独立密钥签名并固定公钥信任根；"
+                           "不等同受管 CI/可信时间，不能抵御同机同权窃取私钥或整体重放。")}
