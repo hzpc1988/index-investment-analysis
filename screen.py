@@ -2902,7 +2902,7 @@ def _write_html(out_dir, rows, counts):
                    + (f"<div class='tip-foot'>{esc(gap_foot)}</div>" if gap_foot else "")
                    + "</div>")
         gap_card = (f"<div class='kpi gap' tabindex='0' role='group' aria-label='资料不全 {counts['unjudged']} 只，详情请见悬浮说明' aria-describedby='gap-tip'>"
-                    f"<b>资料不全 <span class='gap-info' aria-hidden='true'>i</span></b><strong>{counts['unjudged']} 只</strong>"
+                    f"<b>资料不全 <span class='gap-info' aria-hidden='true'>i</span></b><strong><span data-claim='counts.unjudged' data-claim-value='{counts['unjudged']}'>{counts['unjudged']}</span> 只</strong>"
                     f"<a class='gap-more' href='#gap-list'>查看明细 ↓</a>{gap_tip}</div>")
     else:
         gap_card = "<div class='kpi'><b>资料不全</b><strong>0 只</strong></div>"
@@ -2918,9 +2918,9 @@ def _write_html(out_dir, rows, counts):
         + _warn_html
         +
         "<div class='kpis'>"
-        f"<div class='kpi'><b>扫描指数</b><strong>{counts['total']}</strong></div>"
-        f"<div class='kpi good'><b>入选</b><strong>{counts['selected']}</strong></div>"
-        f"<div class='kpi warn'><b>否决</b><strong>{counts['rejected']}</strong></div>"
+        f"<div class='kpi'><b>扫描指数</b><strong><span data-claim='counts.total' data-claim-value='{counts['total']}'>{counts['total']}</span></strong></div>"
+        f"<div class='kpi good'><b>入选</b><strong><span data-claim='counts.selected' data-claim-value='{counts['selected']}'>{counts['selected']}</span></strong></div>"
+        f"<div class='kpi warn'><b>否决</b><strong><span data-claim='counts.rejected' data-claim-value='{counts['rejected']}'>{counts['rejected']}</span></strong></div>"
         + gap_card + "\n"
         "</div>"
         + hold_strip
