@@ -344,6 +344,8 @@ def _hygiene(repo: pathlib.Path) -> tuple[dict | None, str]:
         return None, "hygiene JSON 缺少约定字段或类型不符（拒绝按不完整结果删报告）"
     if data.get("errors"):
         return None, "hygiene 报错：" + "; ".join(data["errors"])
+    if "cleanup_allowed" in data and not isinstance(data.get("cleanup_allowed"), bool):
+        return None, "hygiene JSON cleanup_allowed 类型非法（拒绝删报告）"
     return data, ""
 
 
@@ -381,6 +383,12 @@ def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_confli
     drop_days: dict[str, str] = {}
     keep_days: set[str] = set()
     if hygiene:
+        if hygiene.get("cleanup_allowed") is False:
+            # v460：锚 unavailable/mismatch/rollback/revoked/superseded、
+            # .building 或封存完整性错误 → 禁止任何旧报告清理。
+            reasons = "; ".join(str(x) for x in (hygiene.get("cleanup_blockers") or []))[:300]
+            failures.append("清理已阻止（锚/完整性/构建状态不安全）：" + (reasons or "cleanup_allowed=false"))
+            hygiene = {**hygiene, "old_groups": []}
         latest = hygiene.get("latest_group") or ""
         if latest:
             keep_days.add(latest)

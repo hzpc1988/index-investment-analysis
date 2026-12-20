@@ -10,6 +10,8 @@ P1b-0 可行性闸门未达标（没有可核验的独立 B 源）时，本模�
 from __future__ import annotations
 
 import datetime as dt
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import gzip
 import hashlib
 import html
 import json
@@ -30,6 +32,8 @@ SSE_URL = "https://query.sse.com.cn/commonSoaQuery.do"
 SZSE_URL = "https://www.szse.cn/api/report/ShowReport/data"
 SSE_REFERER = "https://www.sse.com.cn/assortment/fund/etf/list/"
 SZSE_REFERER = "https://fund.szse.cn/marketdata/etf/"
+CSINDEX_BASE = "https://www.csindex.com.cn/csindex-home"
+CSINDEX_REFERER = "https://www.csindex.com.cn/zh-CN/indices/index-detail/"
 
 
 def _canonical_hash(payload: dict[str, Any]) -> str:
@@ -69,11 +73,14 @@ def _iso_listing(value: Any) -> str:
     return ""
 
 
-def refresh_cn(*, timeout: int = 30) -> dict[str, Any]:
-    """v457：从交易所官方 ETF 目录刷新独立候选 B 快照（SSE + SZSE）。
+def refresh_cn(*, timeout: int = 30, csindex: bool = True,
+               index_codes: list[str] | tuple[str, ...] | None = None) -> dict[str, Any]:
+    """v457/v460：刷新独立候选 B 快照（交易所 ETF 目录 + 指数公司产品表）。
 
     SSE: commonSoaQuery FUND_LIST 给出 fundCode/INDEX_CODE/INDEX_NAME/listingDate；
     SZSE: ShowReport fund_etf 列表给出 ETF 代码与拟合指数（nhzs=指数代码 指数简称）。
+    中证指数官网 queryByIndexCode/<code> 给出该指数的全部相关产品（含 fundType=ETF、
+    productCode、inceptionDate、fundManager），作为独立的指数公司产品表 B 源。
     来源与理杏仁跟踪基金 A 独立；下载原始响应并保存 raw/canonical 双 hash。
     """
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -100,6 +107,8 @@ def refresh_cn(*, timeout: int = 30) -> dict[str, Any]:
                 "stockCode": code, "name": name, "shortName": name,
                 "exchange": "sh", "listing_date": _iso_listing(r.get("listingDate")),
                 "index_code": idx, "index_name": _strip_tags(r.get("INDEX_NAME")),
+                "sources": ["exchange_catalog"],
+                "pit_basis": "listingDate" if _iso_listing(r.get("listingDate")) else "missing",
             })
         else:
             unmapped.add(code)
@@ -139,35 +148,212 @@ def refresh_cn(*, timeout: int = 30) -> dict[str, Any]:
                     "stockCode": code, "name": name, "shortName": name,
                     "exchange": "sz", "listing_date": "",
                     "index_code": idx, "index_name": str(r.get("nhzs") or "").strip(),
+                    "sources": ["exchange_catalog"], "pit_basis": "missing",
                 })
             else:
                 unmapped.add(code)
         page += 1
+    # v460：深交所基金列表（1000_lf，selectJjlb=ETF）含 ssrq 上市日期；
+    # 用于补齐 fund_etf 目录缺失的 listing_date，使 PIT 覆盖完整。
+    szse_listing_map: dict[str, str] = {}
+    szse_listing_pages: list[str] = []
+    szse_listing_hashes: list[str] = []
+    szse_listing_total = 0
+    lf_page = 1
+    lf_pages: int | None = None
+    while lf_pages is None or lf_page <= lf_pages:
+        u = SZSE_URL + "?" + urllib.parse.urlencode(
+            {"SHOWTYPE": "JSON", "CATALOGID": "1000_lf", "TABKEY": "tab1",
+             "PAGENO": str(lf_page), "selectJjlb": "ETF"})
+        raw = _fetch_bytes(u, {"Referer": SZSE_REFERER}, timeout=timeout)
+        szse_listing_hashes.append(hashlib.sha256(raw).hexdigest())
+        text = raw.decode("utf-8")
+        szse_listing_pages.append(text)
+        obj = json.loads(text)
+        rec = obj[0] if isinstance(obj, list) and obj else {}
+        md = rec.get("metadata") or {}
+        if lf_pages is None:
+            lf_pages = int(md.get("pagecount") or 0)
+        for r in rec.get("data") or []:
+            if not isinstance(r, dict):
+                continue
+            m = re.search(r"\b(\d{6})\b", str(r.get("sys_key") or ""))
+            if not m:
+                continue
+            ssrq = str(r.get("ssrq") or "").strip()[:10]
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", ssrq):
+                szse_listing_map[m.group(1)] = ssrq
+                szse_listing_total += 1
+        lf_page += 1
+    for _rows in by_index.values():
+        for _r in _rows:
+            if (_r.get("exchange") == "sz" and not _r.get("listing_date")
+                    and str(_r.get("stockCode")) in szse_listing_map):
+                _r["listing_date"] = szse_listing_map[str(_r["stockCode"])]
+                _r["pit_basis"] = "szse_ssrq"
+    exchange_by_index = {k: [dict(x) for x in v] for k, v in by_index.items()}
+    exchange_by_code = {str(r["stockCode"]): {"exchange": r.get("exchange"),
+                                               "listing_date": r.get("listing_date") or "",
+                                               "pit_basis": r.get("pit_basis") or "missing"}
+                        for rows in exchange_by_index.values() for r in rows}
+    csindex_by_index: dict[str, list[dict[str, Any]]] = {}
+    csindex_hashes: dict[str, str] = {}
+    csindex_raw_text: dict[str, str] = {}
+    csindex_errors: list[str] = []
+    csindex_queried = 0
+    if csindex:
+        if index_codes is None:
+            try:
+                import index_universe
+                index_codes = [x.code for x in index_universe.get_universe().items
+                               if getattr(x, "area", "") == "cn"]
+            except Exception:  # noqa: BLE001
+                index_codes = []
+        codes = [str(c).strip() for c in (index_codes or []) if str(c).strip()]
+        csindex_queried = len(codes)
+        def _one(code: str) -> tuple[str, bytes]:
+            u = f"{CSINDEX_BASE}/index-list/queryByIndexCode/{urllib.parse.quote(code)}"
+            return code, _fetch_bytes(u, {"Referer": CSINDEX_REFERER + code,
+                                          "Accept": "application/json"}, timeout=timeout)
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            futs = {ex.submit(_one, c): c for c in codes}
+            for fut in as_completed(futs):
+                code = futs[fut]
+                try:
+                    _, raw = fut.result()
+                    csindex_hashes[code] = hashlib.sha256(raw).hexdigest()
+                    text = raw.decode("utf-8")
+                    csindex_raw_text[code] = text
+                    obj = json.loads(text)
+                    if str(obj.get("code")) != "200":
+                        raise ValueError(f"code={obj.get('code')}")
+                    for r in obj.get("data") or []:
+                        if not isinstance(r, dict):
+                            continue
+                        ftype = f"{r.get('fundTypeEn') or ''} {r.get('fundType') or ''}"
+                        if "ETF" not in ftype.upper():
+                            continue
+                        pc = str(r.get("productCode") or "").strip()
+                        if len(pc) != 6 or not pc.isdigit():
+                            continue
+                        idx = _index_token(r.get("indexCode")) or code.upper()
+                        exchange = "sh" if "上海" in str(r.get("exchange") or "") or "Shanghai" in str(r.get("exchangeEn") or "") else (
+                            "sz" if "深圳" in str(r.get("exchange") or "") or "Shenzhen" in str(r.get("exchangeEn") or "") else "")
+                        csindex_by_index.setdefault(idx, []).append({
+                            "stockCode": pc, "name": str(r.get("fundName") or pc),
+                            "shortName": str(r.get("fundName") or pc),
+                            "exchange": exchange,
+                            "listing_date": str(r.get("inceptionDate") or "")[:10],
+                            "index_code": idx,
+                            "index_name": str(r.get("indexNameCn") or r.get("indexName") or ""),
+                            "fund_manager": str(r.get("fundManager") or ""),
+                            "sources": ["csindex_product_table"],
+                            "pit_basis": "inceptionDate" if r.get("inceptionDate") else "missing",
+                        })
+                except Exception as exc:  # noqa: BLE001
+                    csindex_errors.append(f"{code}:{type(exc).__name__}:{str(exc)[:80]}")
+    # 合并：交易所目录是上市全集；指数公司产品表补足跟踪关系/成立日并作为独立第二类 B 源。
+    merged: dict[str, dict[str, dict[str, Any]]] = {
+        k: {str(x["stockCode"]): dict(x) for x in v} for k, v in by_index.items()}
+    non_exchange_cs_rows: list[dict[str, Any]] = []
+    for idx, rows in csindex_by_index.items():
+        bucket = merged.setdefault(idx, {})
+        for r in rows:
+            code = str(r["stockCode"])
+            if code not in master:
+                # 指数公司产品表可能含已成立但尚未在交易所上市的 ETF：
+                # 不作为交易所可交易候选，仅保留为独立产品表线索。
+                non_exchange_cs_rows.append({**r, "index_code": idx})
+                continue
+            if code in bucket:
+                ex = bucket[code]
+                srcs = list(dict.fromkeys([*(ex.get("sources") or ["exchange_catalog"]),
+                                           *(r.get("sources") or ["csindex_product_table"])]))
+                ex["sources"] = srcs
+                ex["index_company_name"] = r.get("name")
+                ex["fund_manager"] = r.get("fund_manager") or ex.get("fund_manager") or ""
+                if not ex.get("listing_date") and r.get("listing_date"):
+                    ex["listing_date"] = r["listing_date"]
+                    ex["pit_basis"] = "csindex_inceptionDate"
+            else:
+                exinfo = exchange_by_code.get(code) or {}
+                newr = dict(r)
+                if exinfo.get("listing_date"):
+                    newr["listing_date"] = exinfo["listing_date"]
+                    newr["pit_basis"] = exinfo.get("pit_basis") or "exchange_listing_date"
+                newr["exchange"] = exinfo.get("exchange") or r.get("exchange") or ""
+                bucket[code] = newr
+    by_index = {k: sorted(v.values(), key=lambda x: str(x["stockCode"])) for k, v in merged.items()}
+    all_rows = [r for v in by_index.values() for r in v]
+    for r in all_rows:
+        r.setdefault("sources", ["exchange_catalog"])
+        r.setdefault("pit_basis", "listingDate" if r.get("listing_date") else "missing")
+    pit_dated = sum(1 for r in all_rows if r.get("listing_date"))
+    pit_missing = len(all_rows) - pit_dated
+    cs_codes = sorted({str(r["stockCode"]) for v in csindex_by_index.values() for r in v})
     for idx in list(by_index):
         by_index[idx].sort(key=lambda x: x["stockCode"])
     core = {
         "schema": SCHEMA,
-        "source": "official_exchange_etf_catalog:SSE_FUND_LIST+SZSE_fund_etf",
+        "source": "official_exchange_etf_catalog:SSE_FUND_LIST+SZSE_fund_etf+SZSE_fund_list_1000_lf+csindex:queryByIndexCode",
         "fetched_at": now.isoformat(timespec="seconds"),
         "coverage": {"cn": {
             "sse_rows": len(sse_rows), "szse_rows": szse_rows_total,
             "page_count": len(szse_pages), "as_of": meta.get("subname") or now.date().isoformat(),
+            "szse_listing_page_count": len(szse_listing_pages),
+            "szse_listing_rows": szse_listing_total,
+            "szse_listing_dated": len(szse_listing_map),
             "index_count": len(by_index), "fund_count": len(master),
             "unmapped_count": len(unmapped),
+            "exchange_fund_count": len(master),
+            "index_company_queried": csindex_queried,
+            "index_company_ok": len(csindex_hashes),
+            "index_company_errors": csindex_errors[:10],
+            "index_company_error_count": len(csindex_errors),
+            "index_company_index_count": len(csindex_by_index),
+            "index_company_etf_rows": sum(len(v) for v in csindex_by_index.values()),
+            "index_company_etf_count": len(cs_codes),
+            "index_company_non_exchange_rows": len(non_exchange_cs_rows),
+            "pit_rows_total": len(all_rows), "pit_rows_dated": pit_dated,
+            "pit_rows_missing": pit_missing,
+            "historical_pit_complete": pit_missing == 0,
+            "pit_missing_basis": "inceptionDate 仅作为上限近似；缺日期行保留但标 pit_unverified",
         }},
-        "terms": "交易所官网公开 ETF 目录快照；仅作独立候选全集/跟踪指数映射，不替代基金合同",
-        "source_urls": [SSE_URL, SZSE_URL],
+        "terms": "交易所官网公开 ETF 目录 + 中证指数官网公开相关产品表快照；仅作独立候选全集/跟踪指数映射/成立日 PIT 近似，不替代基金合同",
+        "source_urls": [SSE_URL, SZSE_URL, CSINDEX_BASE + "/index-list/queryByIndexCode/{index_code}"],
+        "components": {
+            "exchange_etf_catalog": {"publisher": "上海证券交易所/深圳证券交易所",
+                                     "independence": "交易所官方 ETF 上市目录，独立于理杏仁",
+                                     "rows": {"sse": len(sse_rows), "szse": szse_rows_total},
+                                     "listing_date_source": "SSE listingDate + SZSE 1000_lf ssrq",
+                                     "listing_pages": len(szse_listing_pages)},
+            "csindex_product_table": {"publisher": "中证指数有限公司",
+                                      "independence": "指数公司官方相关产品表，独立于理杏仁与交易所目录",
+                                      "queried_indices": csindex_queried, "ok": len(csindex_hashes),
+                                      "errors": len(csindex_errors), "etf_rows": sum(len(v) for v in csindex_by_index.values()),
+                                      "etf_codes": len(cs_codes)},
+        },
         "by_index": by_index,
+        "exchange_by_index": exchange_by_index,
+        "csindex_by_index": csindex_by_index,
         "exchange_master": sorted(master),
+        "index_company_master": cs_codes,
+        "index_company_non_exchange": non_exchange_cs_rows,
         "unmapped": sorted(unmapped),
         "raw_sha256": {"sse_fund_list": hashlib.sha256(sse_raw).hexdigest(),
-                       "szse_fund_etf_pages": szse_hashes},
+                       "szse_fund_etf_pages": szse_hashes,
+                       "szse_fund_list_pages": szse_listing_hashes,
+                       "csindex_query_by_index_code": csindex_hashes},
     }
     core["canonical_payload_sha256"] = _canonical_hash(core)
     # 原始响应留档，供独立复核 raw hash（不进入报告交付包）。
     (CACHE_DIR / "raw_cn_sse_fund_list.json").write_bytes(sse_raw)
     (CACHE_DIR / "raw_cn_szse_fund_etf_pages.json").write_text(
         json.dumps(szse_pages, ensure_ascii=False), encoding="utf-8")
+    (CACHE_DIR / "raw_cn_szse_fund_list_pages.json").write_text(
+        json.dumps(szse_listing_pages, ensure_ascii=False), encoding="utf-8")
+    with gzip.open(CACHE_DIR / "raw_cn_csindex_products.json.gz", "wt", encoding="utf-8") as f:
+        json.dump(csindex_raw_text, f, ensure_ascii=False)
     dst = _path("cn")
     tmp = dst.with_name(dst.name + ".tmp")
     tmp.write_text(json.dumps(core, ensure_ascii=False, sort_keys=True, indent=1) + "\n", encoding="utf-8")

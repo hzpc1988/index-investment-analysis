@@ -321,7 +321,7 @@ def test_v457_candidate_b_official_catalog_refresh(monkeypatch, tmp_path):
             return json.dumps(sse, ensure_ascii=False).encode()
         return json.dumps(szse, ensure_ascii=False).encode()
     monkeypatch.setattr(candidate_b, "_fetch_bytes", fake_fetch)
-    info = candidate_b.refresh_cn()
+    info = candidate_b.refresh_cn(index_codes=[])
     assert info["available"] and info["source"].startswith("official_exchange_etf_catalog")
     assert info["coverage"]["cn"]["index_count"] == 3
     obj = candidate_b.load("cn")
@@ -336,3 +336,54 @@ def test_v457_candidate_b_official_catalog_refresh(monkeypatch, tmp_path):
     obj["by_index"]["000300"][0]["stockCode"] = "510999"
     (tmp_path / "candidate_b" / "cn.json").write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
     assert candidate_b.load("cn") is None
+
+
+def test_v460_candidate_b_csindex_product_table_and_pit(monkeypatch, tmp_path):
+    monkeypatch.setattr(candidate_b, "CACHE_DIR", tmp_path / "candidate_b")
+    sse = {"result": [
+        {"fundCode": "510300", "fundAbbr": "沪深300ETF", "INDEX_CODE": "000300",
+         "INDEX_NAME": "沪深300", "listingDate": "20120528"},
+        {"fundCode": "510301", "fundAbbr": "沪深300ETF二号", "INDEX_CODE": "000300",
+         "INDEX_NAME": "沪深300", "listingDate": "20130528"},
+    ]}
+    szse = [{"metadata": {"subname": "2026-12-18", "pagecount": 1, "recordcount": 3},
+             "data": [
+                 {"sys_key": "<a>159605</a>", "kzjcurl": "<a><u>中概互联ETF</u></a>", "nhzs": "930604 中概互联"},
+                 {"sys_key": "<a>159999</a>", "kzjcurl": "<a><u>无指数ETF</u></a>", "nhzs": ""},
+                 {"sys_key": "<a>159998</a>", "kzjcurl": "<a><u>深市无成立日ETF</u></a>", "nhzs": "399001 深证成指"}]}]
+    cs = {
+        "000300": {"data": [
+            {"productCode": "027729", "fundName": "指数增强基金", "fundTypeEn": "Enhanced Index Fund", "fundType": "指数增强", "indexCode": "000300", "exchange": "-"},
+            {"productCode": "510301", "fundName": "沪深300ETF二号", "fundTypeEn": "ETF", "fundType": "ETF", "indexCode": "000300", "indexNameCn": "沪深300", "inceptionDate": "2013-05-28", "exchange": "上海证券交易所", "fundManager": "测试基金"},
+            {"productCode": "510300", "fundName": "沪深300ETF", "fundTypeEn": "ETF", "fundType": "ETF", "indexCode": "000300", "inceptionDate": "2012-05-28", "exchange": "上海证券交易所", "fundManager": "测试基金"}]},
+        "930604": {"data": [{"productCode": "159605", "fundName": "中概互联ETF", "fundTypeEn": "ETF", "fundType": "ETF", "indexCode": "930604", "indexNameCn": "中概互联", "inceptionDate": "2021-11-24", "exchange": "深圳证券交易所", "fundManager": "测试基金"}]},
+    }
+    def fake_fetch(url, headers, *, timeout=30):
+        if "commonSoaQuery" in url:
+            return json.dumps(sse, ensure_ascii=False).encode()
+        if "ShowReport" in url:
+            return json.dumps(szse, ensure_ascii=False).encode()
+        code = url.rsplit("/", 1)[-1]
+        return json.dumps({"code": "200", "msg": "Success", "data": cs.get(code, {}).get("data", [])}, ensure_ascii=False).encode()
+    monkeypatch.setattr(candidate_b, "_fetch_bytes", fake_fetch)
+    info = candidate_b.refresh_cn(index_codes=["000300", "930604"])
+    obj = candidate_b.load("cn")
+    assert obj is not None and info["available"]
+    cov = obj["coverage"]["cn"]
+    assert cov["index_company_ok"] == 2 and cov["index_company_error_count"] == 0
+    assert cov["index_company_etf_rows"] == 3 and cov["index_company_etf_count"] == 3
+    assert obj["components"]["csindex_product_table"]["publisher"] == "中证指数有限公司"
+    assert obj["components"]["exchange_etf_catalog"]["publisher"] == "上海证券交易所/深圳证券交易所"
+    names = [r["stockCode"] for r in obj["by_index"]["000300"]]
+    assert names == ["510300", "510301"]
+    row300 = next(r for r in obj["by_index"]["000300"] if r["stockCode"] == "510300")
+    assert row300["sources"] == ["exchange_catalog", "csindex_product_table"] or "csindex_product_table" in row300["sources"]
+    row604 = obj["by_index"]["930604"][0]
+    assert row604["listing_date"] == "2021-11-24" and row604["pit_basis"] == "csindex_inceptionDate"
+    # PIT：930604 的 ETF 在 2020-01-01 尚未成立 → 排除；目标日有效。
+    old = candidate_b.candidates("cn", "930604", as_of="2020-01-01")
+    # B 有历史记录但全部在 as_of 之后成立 → 该历史时点 B 确认空（保留 PIT 排除证据）。
+    assert old["rows"] == [] and bool(old["confirmed_empty"]) is True
+    now = candidate_b.candidates("cn", "930604", as_of="2026-12-18")
+    assert [r["stockCode"] for r in now["rows"]] == ["159605"]
+    assert cov["pit_rows_missing"] >= 1 and cov["historical_pit_complete"] is False

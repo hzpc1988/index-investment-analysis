@@ -174,6 +174,38 @@ def latest_available_valuation_percentile_missing(
     return result
 
 
+def full_valuation_percentiles_missing(values: Sequence[float | None]) -> list[float | None]:
+    """v460 P1a：独立复算整条扩张窗口分位历史（逐日，不是只取末值）。
+
+    与 ``full_valuation_percentiles_missing`` 同口径（生产实现为
+    ``stats.percentile.expanding_percentiles_missing``）：按交易日位置暖机 100 日，
+    缺失日输出 None 且不进入排序，不填充未来值；并列取平均秩。
+    返回与输入等长的 list；任何 NaN/非法值直接抛 ValueError。
+    """
+    if values is None:
+        raise ValueError("values 不能为 None")
+    out: list[float | None] = []
+    ordered: list[tuple[bool, float]] = []
+    for day, value in enumerate(values):
+        if value is None:
+            out.append(None)
+            continue
+        x = float(value)
+        if math.isnan(x):
+            raise ValueError(f"values[{day}] 是 NaN")
+        key = (x < 0.0, x)
+        bisect.insort_left(ordered, key)
+        n = len(ordered)
+        if day + 1 < VALUATION_WINDOW or n < 2:
+            out.append(None)
+            continue
+        lo = bisect.bisect_left(ordered, key)
+        hi = bisect.bisect_right(ordered, key)
+        rank = (lo + 1 + hi) / 2.0
+        out.append((rank - 1.0) / (n - 1.0))
+    return out
+
+
 def xirr(flows: Iterable[tuple[dt.date, float]]) -> float | None:
     """按日期顺序的资金流求年化内部收益率（与 ``stats/backtest.py::_xirr`` 同语义）。
 
