@@ -1,3 +1,21 @@
+## v455 · 2026-12-20
+
+v455 Windows Python 3.11 兼容：report_contract.is_link_like 在无 Path.is_junction 时通过 lstat 的 FILE_ATTRIBUTE_REPARSE_POINT 识别 junction，修复 GitHub Actions windows-latest/3.11 故障矩阵 negative.symlink_junction_escape 断言失败。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_contract.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v454 · 2026-12-20
 
 v454 CI 兼容：ci_check/selfcheck 以 pytest -p no:tmpdir 运行，stats/conftest.py 增加等价的自清理 tmp_path fixture，修复新增及 v440 以来依赖内置 tmp_path 的测试在受管 CI 下setup error。所有测试在 no:tmpdir 模式下通过。

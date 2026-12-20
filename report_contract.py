@@ -119,9 +119,16 @@ def is_link_like(path: pathlib.Path) -> bool:
         if path.is_symlink():
             return True
         is_junction = getattr(path, "is_junction", None)
-        return bool(is_junction()) if callable(is_junction) else False
+        if callable(is_junction):
+            return bool(is_junction())
+        # Python 3.11 无 Path.is_junction：Windows 用 reparse point 属性识别 junction。
+        if os.name == "nt":
+            st = os.lstat(path)
+            attrs = getattr(st, "st_file_attributes", 0)
+            return bool(attrs & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+        return False
     except OSError:
-        return True
+        return False
 
 
 def safe_relpath(root: pathlib.Path, rel: Any) -> pathlib.Path | None:
