@@ -355,4 +355,114 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
            and hist_covered_series == hist_required_series
            and hist_covered_points == hist_required_points,
            **({"bad": hist_bad[:20]} if hist_bad else {}))
+
+    # v464：把 P0 其余可独立复算字段纳入（ETF 全候选/全字段、C6 parts 派生自洽、
+    # a_speed 独立公式、C4/C5 明细恒等式与 gate/信号日上界）。仍不把派生输入
+    # 自洽冒充原始财务/原始收益 oracle；unsupported 如实公开。
+    try:
+        import audit_oracle_ext as AOX
+        _claims = {}
+        try:
+            _cp = out / "claims.json"
+            if _cp.is_file():
+                _claims = json.loads(_cp.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            _claims = {}
+        ext = AOX.evaluate_ext_oracles(results, _claims, oracle_inputs=pct_ev)
+        for c in (ext.get("checks") or []):
+            _check(checks, str(c.get("id") or "oracle.ext.unknown"), bool(c.get("ok")),
+                   **({"bad": (c.get("bad") or [])[:20], "detail": c.get("detail")}
+                      if not c.get("ok") else {}))
+        coverage.update(ext.get("coverage") or {})
+        coverage["ext_unsupported"] = ext.get("unsupported") or []
+        coverage["ext_all_ok"] = bool(ext.get("ok"))
+        # 历史全量 scope 只承诺 PE/PB/PS；其它 P0 由 ext 检查分别披露深度。
+        coverage["history_percentile"]["scope"] = (
+            "valuation_expanding_percentile_history_only (PE/PB/PS); "
+            "other P0 fields covered by oracle.etf_full/oracle.c6_parts_derived/oracle.a_speed/oracle.c4_c5_details "
+            "to the extent disclosed in coverage.ext_unsupported")
+    except Exception as exc:  # noqa: BLE001
+        _check(checks, "oracle.ext_available", False, error=f"{type(exc).__name__}: {exc}")
+
+    # v464：分布全历史独立 oracle（冻结原始 PE/PB/PS 序列 → 独立复算五区/中位/中位分位）。
+    try:
+        _ver = int((root / "VERSION").read_text(encoding="utf-8").strip())
+    except Exception:  # noqa: BLE001
+        _ver = 0
+    if _ver >= 464:
+        try:
+            import distribution_oracle as DO
+            _oi_role = next((a for a in (manifest.get("artifacts") or [])
+                             if a.get("role") == "distribution/distribution_oracle_inputs.json.gz"), None)
+            _hm_role = next((a for a in (manifest.get("artifacts") or [])
+                             if a.get("role") == "distribution/history_manifest.json"), None)
+            _nm_role = next((a for a in (manifest.get("artifacts") or [])
+                             if a.get("role") == "distribution/number_manifest.json"), None)
+            def _blob(ent):
+                if not ent:
+                    return None
+                rel = str(ent.get("path") or "")
+                b = blobs.get(rel)
+                if b is None and rel and (root / rel).is_file():
+                    b = (root / rel).read_bytes()
+                return b
+            _oi_raw = _blob(_oi_role)
+            _hm_raw = _blob(_hm_role)
+            _nm_raw = _blob(_nm_role)
+            if _oi_raw is None or _hm_raw is None:
+                _check(checks, "oracle.distribution.available", False,
+                       error="distribution oracle inputs/history manifest missing")
+            else:
+                _oi = json.loads(gzip.decompress(_oi_raw).decode("utf-8"))
+                _hm = json.loads(_hm_raw.decode("utf-8"))
+                _nm = json.loads(_nm_raw.decode("utf-8")) if _nm_raw else None
+                dres = DO.verify_distribution(_oi, _hm, _nm)
+                for c in (dres.get("checks") or []):
+                    _check(checks, "oracle." + str(c.get("id") or "distribution"),
+                           bool(c.get("ok")),
+                           **({k: v for k, v in c.items() if k not in ("id", "ok")}
+                              if not c.get("ok") else {}))
+                coverage["distribution_oracle"] = {
+                    "ok": bool(dres.get("ok")),
+                    "coverage": dres.get("coverage"),
+                    "max_abs_diff": dres.get("max_abs_diff"),
+                    "bad_count": dres.get("bad_count"),
+                    "scope": "full-history distribution (1992+ all 557 indices, raw pre-percentile PE/PB/PS frozen)",
+                }
+        except Exception as exc:  # noqa: BLE001
+            _check(checks, "oracle.distribution.available", False, error=f"{type(exc).__name__}: {exc}")
+        # v464：C4/C5 收益与 C6 财务独立 oracle（冻结原始行情/费率/财务/缺口观测）。
+        try:
+            import audit_oracle_returns as AOR
+            def _rblob(role_name: str):
+                ent = next((a for a in (manifest.get("artifacts") or [])
+                            if a.get("role") == role_name), None)
+                if not ent:
+                    return None
+                rel = str(ent.get("path") or "")
+                b = blobs.get(rel)
+                if b is None and rel and (root / rel).is_file():
+                    b = (root / rel).read_bytes()
+                return json.loads(gzip.decompress(b).decode("utf-8")) if b else None
+            _ret = _rblob("screen/return_oracle_inputs.json.gz")
+            _c6i = _rblob("screen/c6_oracle_inputs.json.gz")
+            if _ret is None or _c6i is None:
+                _check(checks, "oracle.returns_fin.available", False,
+                       error="return/c6 oracle inputs missing")
+            else:
+                _rin = {"return_oracle_inputs": _ret, "c6_oracle_inputs": _c6i}
+                _rres = AOR.evaluate_returns_fin_oracles(results, _rin)
+                for c in (_rres.get("checks") or []):
+                    _check(checks, "oracle." + str(c.get("id") or "returns_fin"),
+                           bool(c.get("ok")),
+                           **({k: v for k, v in c.items() if k not in ("id", "ok")}
+                              if not c.get("ok") else {}))
+                coverage["returns_fin_oracle"] = {
+                    "ok": all(bool(c.get("ok")) for c in (_rres.get("checks") or [])) if _rres.get("checks") else False,
+                    "coverage": _rres.get("coverage"),
+                    "unsupported": _rres.get("unsupported"),
+                    "scope": "independent C4/C5 returns, a_speed, and C6 financial oracle from frozen raw inputs",
+                }
+        except Exception as exc:  # noqa: BLE001
+            _check(checks, "oracle.returns_fin.available", False, error=f"{type(exc).__name__}: {exc}")
     return checks, coverage

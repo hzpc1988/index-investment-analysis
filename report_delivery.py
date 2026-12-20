@@ -69,6 +69,7 @@ def artifact_paths(root: pathlib.Path, out_dir: pathlib.Path, day: str) -> list[
         out_dir / C.KEY_VALUES_NAME,
         out_dir / C.CLAIMS_NAME,
         out_dir / "source_receipts.json",
+        out_dir / "p1a_raw_receipts.json",
     ]
     for sub in ("reports_screen", "reports_distribution"):
         d = root / sub / day

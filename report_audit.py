@@ -496,6 +496,45 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
         }
     except Exception as exc:  # noqa: BLE001
         _check(checks, "p1a.normalized_receipts", False, error=f"{type(exc).__name__}: {exc}")
+
+    # v464 P1a-raw：真实逐请求 HTTP 原始回执（wire bytes 归档 + 逐域覆盖）。
+    try:
+        _ver = int((root / "VERSION").read_text(encoding="utf-8").strip())
+    except Exception:  # noqa: BLE001
+        _ver = 0
+    if _ver >= 464:
+        try:
+            import p1a_raw_receipts as PR
+            pr_rel = next((str(a.get("path")) for a in (manifest.get("artifacts") or [])
+                           if a.get("role") == "atlas/p1a_raw_receipts.json"), "")
+            pr_raw = blobs.get(pr_rel) if pr_rel else None
+            if pr_raw is None and pr_rel:
+                _prp = root / pr_rel
+                pr_raw = _prp.read_bytes() if _prp.is_file() else None
+            pr = json.loads((pr_raw or b"{}").decode("utf-8"))
+            _sr_obj = None
+            _sr_rel = next((str(a.get("path")) for a in (manifest.get("artifacts") or [])
+                            if a.get("role") == "atlas/source_receipts.json"), "")
+            if _sr_rel:
+                _srb = blobs.get(_sr_rel)
+                if _srb is None and (root / _sr_rel).is_file():
+                    _srb = (root / _sr_rel).read_bytes()
+                if _srb:
+                    _sr_obj = json.loads(_srb.decode("utf-8"))
+            pr_bad = PR.verify_ledger(root, pr, _sr_obj)
+            _check(checks, "p1a.raw_receipts", not pr_bad,
+                   **({"bad": pr_bad[:20]} if pr_bad else {}))
+            _pc = pr.get("coverage") if isinstance(pr.get("coverage"), dict) else {}
+            ctx.setdefault("coverage", {})["raw_receipts"] = {
+                "complete": bool(_pc.get("p1a_complete")),
+                "transactions": pr.get("transaction_count"),
+                "success_receipts": pr.get("success_receipts"),
+                "failed_attempts": pr.get("failed_attempts"),
+                "domains": {k: {"required": (v or {}).get("required"), "covered": (v or {}).get("covered")}
+                            for k, v in (pr.get("domains") or {}).items() if isinstance(v, dict)},
+            }
+        except Exception as exc:  # noqa: BLE001
+            _check(checks, "p1a.raw_receipts", False, error=f"{type(exc).__name__}: {exc}")
     # 落盘签发前最后再核对磁盘实际字节仍等于受审快照（审计期间 TOCTOU / 审计后写入）。
     changed_final: list[str] = []
     try:

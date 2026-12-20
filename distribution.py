@@ -1304,6 +1304,19 @@ def main(argv: list[str] | None = None) -> int:
                    ensure_ascii=False, separators=(",", ":")),
         encoding="utf-8", newline="\n")
 
+    # v464：冻结分布 oracle 所需的全指数原始估值序列（分位计算前，含1992起/缺失 null）。
+    try:
+        import distribution_oracle as _DO
+        if out_dir.resolve() == (BASE / "reports_distribution" / out_dir.name).resolve():
+            _oi = _DO.build_inputs(
+                datasets, axis_source=axis_source, date_axis=date_axis,
+                universe=items, failures=failures, final_end=final_end,
+                partial_dates=sorted(set(partial_dates)),
+                meta={"params": meta.get("params") or {}})
+            _DO.write_inputs(out_dir / _DO.INPUTS_FILENAME, _oi)
+    except Exception as _do_exc:  # noqa: BLE001
+        print(f"⚠️ 分布 oracle 输入冻结失败：{type(_do_exc).__name__}: {_do_exc}", file=sys.stderr)
+
     for label, _ in METRICS:
         write_csv(out_dir / f"distribution_{label}.csv", rows_by_metric[label])
     write_report(out_dir, rows_by_metric, meta, focus)

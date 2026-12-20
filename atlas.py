@@ -518,6 +518,13 @@ def _main_impl(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     import snapshot
     targets = None
+    # v464 P1a-raw：环境已指定 trace 目录时安装逐请求 HTTP 事务记录器。
+    # 子进程（screen/distribution）继承环境变量并在导入 config 时自动安装。
+    try:
+        import p1a_trace
+        p1a_trace.install_from_env()
+    except Exception:  # noqa: BLE001
+        pass
     try:
         targets = snapshot.detect_targets()
     except Exception as e:  # noqa: BLE001
@@ -731,6 +738,17 @@ def _main_impl(argv: list[str] | None = None) -> int:
             source_receipts.build_and_write(BASE, out, date)
         except Exception as _sr_exc:  # noqa: BLE001
             print(f"⚠️ P1a 源回执账本生成失败：{type(_sr_exc).__name__}: {_sr_exc}", file=sys.stderr)
+        try:
+            _td = os.environ.get("IIA_P1A_TRACE_DIR", "").strip()
+            if _td:
+                import p1a_trace
+                import p1a_raw_receipts
+                p1a_trace.finalize_trace(pathlib.Path(_td))
+                _p1a_raw = p1a_raw_receipts.build(BASE, out, date, pathlib.Path(_td))
+                print(f"P1a-raw：{_p1a_raw.get('success_receipts')} 成功回执 / {_p1a_raw.get('failed_attempts')} 失败尝试；"
+                      f"p1a_complete={(_p1a_raw.get('coverage') or {}).get('p1a_complete')}", flush=True)
+        except Exception as _p1a_exc:  # noqa: BLE001
+            print(f"⚠️ P1a-raw 原始回执账本生成失败：{type(_p1a_exc).__name__}: {_p1a_exc}", file=sys.stderr)
         report_seal.build_key_values(BASE, out, day=date, scr_dir=scr_dir)
         _fin = report_delivery.finalize_generation(BASE, out, day=date, guard=_guard)
         if not _fin.get("passed"):

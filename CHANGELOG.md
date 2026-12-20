@@ -1,3 +1,39 @@
+## v464 · 2026-12-20
+
+v464 P1a-raw 与全量 P0 oracle：新增逐请求 HTTP 事务记录器（原始 wire bytes 归档、脱敏、真实重试/限流头/状态/时间）及 P1a 原始回执账本/独立审计门禁（全被消费输入覆盖：ETF/指数 fundamental/财务/跟踪/指数池/候选B/官方日历静态文件）；分布全历史独立 oracle 冻结全部557指数分位前原始估值并逐日独立复算；C4/C5收益、a_speed、C6财务及ETF全字段独立 oracle 接入；ETL/审计冻结新增输入与测试；保留 normalized receipts 账本分层。
+
+改动文件：
+- `.gitignore`
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `audit_oracle_ext.py`
+- `audit_oracle_returns.py`
+- `config.py`
+- `distribution.py`
+- `distribution_oracle.py`
+- `docs/p1b0_candidate_b_feasibility.json`
+- `manifest.json`
+- `p1a_raw_receipts.py`
+- `p1a_trace.py`
+- `report_audit.py`
+- `report_contract.py`
+- `report_delivery.py`
+- `report_oracle_checks.py`
+- `screen.py`
+- `stats/test_v464_distribution_oracle.py`
+- `stats/test_v464_oracle_ext.py`
+- `stats/test_v464_p1a_trace.py`
+- `stats/test_v464_returns_oracle.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v463 · 2026-12-20
 
 v463 版本升级分类收尾：旧报告因版本号前进导致重放仅 version.match 失败时归为版本漂移（内容完整性仍校验），不再永久触发全局清理阻塞；新增回归测试。

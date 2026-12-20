@@ -44,6 +44,11 @@ CHECKER_FILES: tuple[str, ...] = (
     "audit_oracle.py",
     "report_oracle_checks.py",
     "source_receipts.py",
+    "p1a_raw_receipts.py",
+    "p1a_trace.py",
+    "audit_oracle_ext.py",
+    "distribution_oracle.py",
+    "audit_oracle_returns.py",
 )
 PLAN_RELPATH = "docs/unified_plan_v3.0.md"
 

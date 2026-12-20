@@ -1632,6 +1632,8 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         "status": ej.get("status"), "reason": ej.get("reason"),
         "qualified_candidates": list(ej.get("qualified_candidates") or []),
         "unknown_candidates": list(ej.get("unknown_candidates") or []),
+        "qualified_count": len(ej.get("qualified_candidates") or []),
+        "unknown_count": len(ej.get("unknown_candidates") or []),
         "size_max_proven": bool(ej.get("size_max_proven")),
         "selected_code": (ej.get("etf") or {}).get("code") if ej.get("status") == "pass" else None,
         "oracle": ej.get("oracle"),
@@ -2237,6 +2239,26 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
         _evtmp.replace(out_dir / "oracle_inputs.json.gz")
     except Exception:  # noqa: BLE001
         pass
+    # v464：冻结独立收益/财务 oracle 所需的原始输入（行情/费率/财务可见点/缺口原始观测）。
+    try:
+        import gzip as _gzip
+        import audit_oracle_returns as _AOR
+        # 仅在正式产出目录冻结（测试用临时 --out 不为每个用例复制全市场原始输入）。
+        _or = None
+        if out_dir.resolve() == (BASE / "reports_screen" / out_dir.name).resolve():
+            _or = _AOR.build_oracle_inputs_from_cache(BASE, params=results_obj.get("params"))
+        for _fname, _key in (("return_oracle_inputs.json.gz", "return_oracle_inputs"),
+                             ("c6_oracle_inputs.json.gz", "c6_oracle_inputs")):
+            if _or is None:
+                break
+            _blob = json.dumps(_or[_key], ensure_ascii=False, sort_keys=True,
+                               separators=(",", ":")).encode("utf-8")
+            _tmp = out_dir / (_fname + ".tmp")
+            with _gzip.open(_tmp, "wb", compresslevel=6) as _hf:
+                _hf.write(_blob)
+            _tmp.replace(out_dir / _fname)
+    except Exception as _or_exc:  # noqa: BLE001
+        print(f"⚠️ 收益/财务 oracle 输入冻结失败：{type(_or_exc).__name__}: {_or_exc}", file=sys.stderr)
     # v460 P1a：冻结全部 oracle 序列的逐日扩张分位历史（生产侧），供独立审计逐点复算。
     try:
         import gzip as _gzip

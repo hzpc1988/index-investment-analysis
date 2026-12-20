@@ -2655,7 +2655,7 @@ def _copy_for_gate(tmp):
     dst = tmp / "gate_copy"
     ignore = shutil.ignore_patterns(
         ".git", "cache", "reports", "reports_*", "__pycache__", ".pytest_tmp",
-        ".test_tmp", ".pytest_cache", "_snapshots", "_sync_conflicts", "*.pyc", "*.log")
+        ".test_tmp", ".pytest_cache", "_snapshots", "_sync_conflicts", ".iia_traces", "*.pyc", "*.log")
     shutil.copytree(BASE, dst, ignore=ignore)
     return dst
 

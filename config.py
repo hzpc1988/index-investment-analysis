@@ -543,3 +543,11 @@ class RunConfig:
 
     def cache_root(self) -> Path:
         return CACHE_DIR
+
+
+# v464 P1a-raw：任何导入 config 的进程按环境变量启用真实 HTTP 事务记录器（未设置时不生效）。
+try:  # noqa: SIM105
+    import p1a_trace as _p1a_trace
+    _p1a_trace.install_from_env()
+except Exception:  # noqa: BLE001
+    pass
