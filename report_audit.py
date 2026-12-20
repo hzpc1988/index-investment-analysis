@@ -35,12 +35,14 @@ def audit(root: pathlib.Path, out: pathlib.Path) -> dict:
     checks.append({"id": "report.hash", "ok": bool(raw) and hashlib.sha256(raw).hexdigest()
                    == (seal.get("report") or {}).get("sha256")})
     emb = {}
+    sub_texts = {}
     text = raw.decode("utf-8", errors="replace")
     for role, sid in (("screen", "doc-scr"), ("distribution", "doc-dist")):
         m = re.search(r'<script[^>]*id=["\']' + sid + r'["\'][^>]*>(.*?)</script>', text, re.S)
         if m:
             try:
-                emb[role] = hashlib.sha256(json.loads(m.group(1)).encode("utf-8")).hexdigest()
+                sub_texts[role] = json.loads(m.group(1))
+                emb[role] = hashlib.sha256(sub_texts[role].encode("utf-8")).hexdigest()
             except Exception:  # noqa: BLE001
                 emb[role] = None
     checks.append({"id": "embedded.hash", "ok": bool(emb) and emb == seal.get("embedded")})
@@ -59,6 +61,14 @@ def audit(root: pathlib.Path, out: pathlib.Path) -> dict:
     total = sum(int(counts.get(k, 0)) for k in ("selected", "rejected", "unjudged"))
     checks.append({"id": "counts.partition", "ok": bool(counts) and total == int(counts.get("total", -1))
                    and counts == seal.get("counts")})
+    try:
+        import claims
+        got_claims = claims.extract_html_claims(sub_texts.get("screen", ""))
+        claim_ok = all(str(got_claims.get(f"counts.{k}")) == str(counts.get(k))
+                       for k in ("total", "selected", "rejected", "unjudged"))
+        checks.append({"id": "claims.html", "ok": claim_ok})
+    except Exception as exc:  # noqa: BLE001
+        checks.append({"id": "claims.html", "ok": False, "error": type(exc).__name__})
     # CSV 行数（不含表头）与结果状态数核对；缺文件视为不通过。
     csv_dir = root / "reports_screen" / day
     bad_csv = []

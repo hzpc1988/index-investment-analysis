@@ -1,3 +1,21 @@
+## v443 · 2026-12-20
+
+v443 report_audit新增claims.html：从合并页内嵌screen HTML解码后提取data-claim计数(total/selected/rejected/unjudged)与results counts独立核对，真实报告passed=true。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v442 · 2026-12-20
 
 v442 将claims.py状态/计数接入真实screen报告：KPI total/selected/rejected/unjudged绑定data-claim/data-claim-value；保留seal/独立审计/本机锚；重建真实报告并将运行claims对账。
