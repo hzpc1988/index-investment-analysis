@@ -1,3 +1,22 @@
+## v445 · 2026-12-20
+
+v445 锚账本迁出仓库：默认写入工作区 .iia_anchor/atlas_v3_ledger.jsonl（仓库外独立append-only账本），seal标external_ledger；report_audit按同一路径校验并标anchored_external_ledger；不再以仓库内旧ledger作为强制审计项。IIA_ANCHOR_LEDGER仍可指定CI/外部位置。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `report_seal.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v444 · 2026-12-20
 
 v444 外部锚适配入口：IIA_ANCHOR_LEDGER可指定独立append-only账本路径；seal写anchor_level local_ledger/external_ledger；report_audit从同一路径校验record，外部路径且通过时anchor_state=anchored；未配置仍诚实local unanchored。

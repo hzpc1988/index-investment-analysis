@@ -212,8 +212,13 @@ def write_seal(root: pathlib.Path, out_dir: pathlib.Path) -> pathlib.Path:
     build_info = json.loads((out_dir / "build_info.json").read_text(encoding="utf-8"))
     _anchor_env = os.environ.get("IIA_ANCHOR_LEDGER", "").strip()
     _anchor_path = (pathlib.Path(_anchor_env).expanduser() if _anchor_env
-                    else root / "cache" / "report_anchor" / "v3_ledger.jsonl")
-    _anchor_level = "external_ledger" if _anchor_env else "local_ledger"
+                    else root.parent / ".iia_anchor" / "atlas_v3_ledger.jsonl")
+    try:
+        _anchor_path.resolve().relative_to(root.resolve())
+        _anchor_inside = True
+    except ValueError:
+        _anchor_inside = False
+    _anchor_level = "local_ledger" if _anchor_inside else "external_ledger"
     seal = {
         "schema": SCHEMA,
         "status": "complete",

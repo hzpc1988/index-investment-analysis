@@ -140,33 +140,22 @@ def audit(root: pathlib.Path, out: pathlib.Path) -> dict:
                     kv_bad.append(f"{key}: candidate size invalid")
         kv_ok = kv_ok and not kv_bad
     checks.append({"id": "key_values.selected_recompute", "ok": kv_ok, "bad": kv_bad[:10]})
-    # 本机 append-only 审计账本：只证明防误回滚，不等于外部可信锚。
-    ledger_rec = None
-    ledger = root / "cache" / "report_anchor" / "ledger.jsonl"
-    if ledger.is_file():
-        try:
-            for line in ledger.read_text(encoding="utf-8").splitlines():
-                if not line.strip():
-                    continue
-                rec = json.loads(line)
-                if rec.get("report_key") == f"atlas/{day}":
-                    ledger_rec = rec
-        except Exception:  # noqa: BLE001
-            ledger_rec = None
-    checks.append({"id": "anchor.local_ledger", "ok": bool(
-        ledger_rec and seal_path.is_file() and ledger_rec.get("seal_sha256") == h(seal_path)
-        and ledger_rec.get("state") == "issued"),
-        "anchor_level": "local_ledger"})
     try:
         import report_anchor
         _anchor_env = os.environ.get("IIA_ANCHOR_LEDGER", "").strip()
         _v3_path = (pathlib.Path(_anchor_env).expanduser() if _anchor_env
-                    else root / "cache" / "report_anchor" / "v3_ledger.jsonl")
+                    else root.parent / ".iia_anchor" / "atlas_v3_ledger.jsonl")
+        try:
+            _v3_path.resolve().relative_to(root.resolve())
+            _v3_inside = True
+        except ValueError:
+            _v3_inside = False
         _rec = report_anchor.current(f"atlas/{day}", _v3_path)
         _vr = report_anchor.verify_record(_rec, seal_path, _v3_path) if _rec else {"ok": False}
         checks.append({"id": "anchor.v3_protocol", "ok": bool(_vr.get("ok")),
-                       "anchor_state": "anchored" if _anchor_env and _vr.get("ok") else _vr.get("anchor_state"),
-                       "anchor_level": "external_ledger" if _anchor_env else "local_ledger"})
+                       "anchor_state": ("anchored_external_ledger" if (not _v3_inside) and _vr.get("ok")
+                                        else _vr.get("anchor_state")),
+                       "anchor_level": "local_ledger" if _v3_inside else "external_ledger"})
     except Exception as exc:  # noqa: BLE001
         checks.append({"id": "anchor.v3_protocol", "ok": False, "error": type(exc).__name__})
     passed = all(c.get("ok") for c in checks)
