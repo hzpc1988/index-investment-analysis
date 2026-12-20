@@ -1,3 +1,50 @@
+## v458 · 2026-12-20
+
+v458 外部 CI 锚恢复 + 产品范围回补：新建公共签名专用仓库 hzpc1988/iia-release-anchor（只含 anchor.yml 签名工作流，无私密源码/报告），公钥加入 docs/anchor_allowed_signers；公共仓库 Actions 免费额度不受私有仓库账单阻断，可用于最终报告 CI 签名回执。screen._tracking_has_etf 对港股相关指数 A 空结果保持 hk_etf_out_of_scope 产品范围否决（不冒充确认无 ETF，也不变成 candidate_unverified）。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `candidate_b.py`
+- `docs/anchor_allowed_signers`
+- `etf_data.py`
+- `manifest.json`
+- `screen.py`
+- `stats/test_etf_data.py`
+- `stats/test_p1b_authority.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v457 · 2026-12-20
+
+v457 修复真实数据源限制：①etf_data 新增交易所官方日行情 EOD（上交所 yunhq dayk / 深交所基金历史行情）作为价格/成交量最高权威单源，可独立支撑入选/否决，同时仍与理杏仁/腾讯同日做价格量化与成交量对账（腾讯按手取整校准 1 手，深圳成交量手×100 统一份额）；理杏仁 403 时不再让全部候选停在资料不全。②candidate_b 新增官方 ETF 目录刷新：上交所 FUND_LIST（fundCode/INDEX_CODE/listingDate）+ 深交所 fund_etf（代码/拟合指数 nhzs），生成仓外快照 cache/candidate_b/cn.json（496 指数/1754 基金/53 unmapped；raw/canonical 双 hash），真实替代缺失候选 B 源并保留 A∪B/PIT/unmapped 闸门。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `candidate_b.py`
+- `etf_data.py`
+- `manifest.json`
+- `stats/test_etf_data.py`
+- `stats/test_p1b_authority.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v456 · 2026-12-20
 
 v456 外部锚降级：当受管 GitHub Actions 因账号账单/额度阻断时，anchor_manager 可在配置 fallback_signing_key 后改用仓外独立 Ed25519 私钥签发 signed_receipt（仍写同一已签名 append-only 账本并回放替代/回滚/撤销，anchor_level=signed_external_key，明确 limitation 不等同受管 CI/可信时间），CI 可用时仍优先 CI；公钥信任根追加到 docs/anchor_allowed_signers（私钥只在仓外 .iia_anchor/）。

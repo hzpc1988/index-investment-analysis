@@ -766,6 +766,76 @@ def _tencent_daily(code: str, as_of: str | None = None) -> dict:
     return {}
 
 
+def _exchange_eod_daily(code: str, as_of: str | None = None) -> dict:
+    """v457：交易所官方日行情（SSE/SZSE），价格/成交量权威单源。
+
+    沪市：上交所行情服务 dayk（date,open,high,low,close,volume，volume=份）；
+    深市：深交所基金历史行情（date,open,close,low,high,change,pct,volume,amount，
+    volume 单位为手，统一 ×100 为份）。官方源可单独支撑 hard decision。
+    """
+    today = dt.date.today()
+    end = today
+    if as_of:
+        try:
+            end = min(today, dt.date.fromisoformat(str(as_of)[:10]))
+        except ValueError:
+            end = today
+    end_iso = end.isoformat()
+    headers = {"User-Agent": "Mozilla/5.0"}
+    if code[:1] in ("5", "6"):
+        u = (f"http://yunhq.sse.com.cn:32041/v1/sh1/dayk/{code}"
+             "?begin=0&end=100000&select=date,open,high,low,close,volume")
+        try:
+            req = urllib.request.Request(u, headers={**headers, "Referer": "https://www.sse.com.cn/"})
+            _body = urllib.request.urlopen(req, timeout=20).read()
+            _raw_add(_body)
+            obj = json.loads(_body)
+            best: dict | None = None
+            for r in obj.get("kline") or []:
+                if not isinstance(r, list) or len(r) < 6 or r[0] is None:
+                    continue
+                s = str(r[0]).strip()[:8]
+                if len(s) != 8 or not s.isdigit():
+                    continue
+                d = f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+                if d > end_iso:
+                    continue
+                if best is None or d > best["date"]:
+                    best = {"date": d, "close": float(r[4]), "volume": float(r[5]),
+                            "amount": None, "trade_source": "exchange-eod-sse",
+                            "exchange": "sse", "volume_unit": "share",
+                            "source_url": "https://yunhq.sse.com.cn:32041/v1/sh1/dayk/"}
+            return best or {}
+        except Exception:  # noqa: BLE001
+            return {}
+    if code[:2] in ("15", "16"):
+        u = (f"https://www.szse.cn/api/market/ssjjhq/getHistoryData?"
+             f"cycleType=32&marketId=1&code={code}")
+        try:
+            req = urllib.request.Request(u, headers={**headers, "Referer": "https://www.szse.cn/"})
+            _body = urllib.request.urlopen(req, timeout=20).read()
+            _raw_add(_body)
+            obj = json.loads(_body)
+            best = None
+            for r in ((obj.get("data") or {}).get("picupdata") or []):
+                if not isinstance(r, list) or len(r) < 9 or not r[0]:
+                    continue
+                d = str(r[0])[:10]
+                if d > end_iso:
+                    continue
+                if best is None or d > best["date"]:
+                    best = {"date": d, "close": float(r[2]),
+                            "volume": float(r[7]) * 100.0,
+                            "amount": float(r[8]) if r[8] not in (None, "") else None,
+                            "trade_source": "exchange-eod-szse",
+                            "exchange": "szse", "volume_unit": "share",
+                            "source_url": "https://www.szse.cn/api/market/ssjjhq/getHistoryData"}
+            return best or {}
+        except Exception:  # noqa: BLE001
+            return {}
+    return {}
+
+
 def fetch(code: str, *, force: bool = False, as_of: str | None = None,
           area: str | None = None, is_qdii: bool = False) -> dict:
     """v399：官方日度份额×最新官方净值；不使用盘中估算值、实时价或腾讯快照份额。"""
@@ -918,8 +988,18 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
         out["source_warnings"].append(f"tencent day:{type(e).__name__}")
     if tx_price and not tx_price.get("date") and tx_price.get("trade_date"):
         tx_price = {**tx_price, "date": tx_price.get("trade_date")}
+    eod_price: dict = {}
+    eod_error = False
+    try:
+        eod_price = _exchange_eod_daily(code, end_iso) or {}
+    except Exception as e:  # noqa: BLE001
+        eod_error = True
+        out["source_warnings"].append(f"exchange eod:{type(e).__name__}")
+    if eod_price and not eod_price.get("date") and eod_price.get("trade_date"):
+        eod_price = {**eod_price, "date": eod_price.get("trade_date")}
     ly_ok = bool(ly_price.get("date") and ly_price.get("close") is not None)
     tx_ok = bool(tx_price.get("date") and tx_price.get("close") is not None)
+    eod_ok = bool(eod_price.get("date") and eod_price.get("close") is not None)
     out["price_observations"] = {
         "lixinger_price": {"date": ly_price.get("date"), "close": ly_price.get("close"),
                            "state": "ok" if ly_ok else ("error" if ly_error else "missing"),
@@ -927,8 +1007,73 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
         "tencent_price": {"date": tx_price.get("date") if tx_ok else None,
                           "close": tx_price.get("close") if tx_ok else None,
                           "state": "ok" if tx_ok else ("error" if tx_error else "missing")},
+        "exchange_eod": {"date": eod_price.get("date") if eod_ok else None,
+                         "close": eod_price.get("close") if eod_ok else None,
+                         "state": "ok" if eod_ok else ("error" if eod_error else "missing"),
+                         "source": eod_price.get("trade_source"),
+                         "source_url": eod_price.get("source_url")},
     }
-    if ly_ok:
+    if eod_ok:
+        # v457：交易所官方日行情是价格/成交量最高权威单源，可单独支撑入选/否决；
+        # 同时仍与理杏仁/腾讯同日数据做严格量化对账，发现不一致即阻断。
+        out["trade_date"] = eod_price["date"]
+        out["close"] = eod_price["close"]
+        out["volume"] = eod_price.get("volume")
+        out["amount"] = eod_price.get("amount")
+        out["trade_source"] = eod_price.get("trade_source") or "exchange-eod"
+        out["price_authority_ok"] = True
+        out["price_sources"] = ["exchange_eod"]
+        out["price_source_url"] = eod_price.get("source_url")
+        out["price_conflict"] = False
+        out["volume_conflict"] = False
+        matched_any = False
+        different = False
+        if ly_ok:
+            out["price_sources"].append("lixinger_price")
+            if ly_price["date"] == eod_price["date"]:
+                matched_any = True
+                if not _sr.price_match(eod_price["close"], ly_price["close"], tick="0.001"):
+                    out["price_conflict"] = True
+                lv, ev = ly_price.get("volume"), eod_price.get("volume")
+                if lv is not None and ev is not None:
+                    try:
+                        vok = _sr.volume_match(ev, lv, unit_a="share", unit_b="share",
+                                               tolerance_min_units=0)
+                    except Exception:  # noqa: BLE001
+                        vok = False
+                    if not vok:
+                        out["volume_conflict"] = True
+            else:
+                different = True
+        if tx_ok:
+            out["price_sources"].append("tencent_price")
+            if tx_price["date"] == eod_price["date"]:
+                matched_any = True
+                if not _sr.price_match(eod_price["close"], tx_price["close"], tick="0.001"):
+                    out["price_conflict"] = True
+                ev, tv = eod_price.get("volume"), tx_price.get("volume")
+                if ev is not None and tv is not None:
+                    try:
+                        # 腾讯 K 线成交量按“手”取整，换算成份额后按 1 手最小单位校准。
+                        vok = _sr.volume_match(ev, tv, unit_a="share", unit_b="share",
+                                               min_unit="lot", lot_size=100,
+                                               tolerance_min_units=1)
+                    except Exception:  # noqa: BLE001
+                        vok = False
+                    if not vok:
+                        out["volume_conflict"] = True
+            else:
+                different = True
+        out["volume_check_calibration"] = "tencent_lot_rounded_v1"
+        if out["price_conflict"] or out["volume_conflict"]:
+            out["price_check_status"] = "conflict"
+        elif matched_any:
+            out["price_check_status"] = "ok"
+        elif different:
+            out["price_check_status"] = "different_dates"
+        else:
+            out["price_check_status"] = "single_source_exchange_eod"
+    elif ly_ok:
         out["trade_date"] = ly_price["date"]
         out["close"] = ly_price["close"]
         out["volume"] = ly_price.get("volume")

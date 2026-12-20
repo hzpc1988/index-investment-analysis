@@ -49,6 +49,8 @@ def _fake_urlopen(req, timeout=None):
 
 def _env_fetch(monkeypatch, tmp_path, *, bars=None, navs=None, fees=None,
                lsjz="2.0", tencent=None):
+    # 旧用例测理杏仁/NAV 双源路径；显式关闭新增交易所官方 EOD（新用例单独覆盖）。
+    monkeypatch.setattr(etf_data, "_exchange_eod_daily", lambda *a, **k: {})
     monkeypatch.setattr(etf_data, "CACHE", tmp_path / "etf_metrics")
     monkeypatch.setattr(etf_data, "_official_shares_map", lambda target, force=False: {
         "510300": {"shares": 3e8, "shares_date": target, "shares_source": "SSE",
@@ -248,3 +250,89 @@ def test_v453_legacy_primary_cache_falls_back_only_as_primary_and_still_dual_che
     cached = etf_data.fetch("510300", as_of="2026-12-18")
     assert cached["cache_receipt"]["evidence_grade"] == "snapshot_with_legacy_primary"
     assert cached["data_fresh"] is True
+
+
+def test_v457_exchange_eod_is_authority_when_lixinger_403_and_dual_checks(monkeypatch, tmp_path):
+    """理杏仁 403 时：交易所官方 EOD 可独立支撑决策，同时与腾讯同日严格量化对账。"""
+    _env_fetch(monkeypatch, tmp_path)
+    monkeypatch.setattr(etf_data, "_exchange_eod_daily", lambda code, end=None: {
+        "date": "2026-12-18", "close": 2.0, "volume": 10000.0, "amount": None,
+        "trade_source": "exchange-eod-sse", "exchange": "sse", "volume_unit": "share",
+        "source_url": "http://yunhq.sse.com.cn:32041/v1/sh1/dayk/510300"})
+    monkeypatch.setattr(etf_data, "_tencent_daily", lambda *a, **k: {
+        "trade_date": "2026-12-18", "close": 2.0, "volume": 10000.0, "trade_source": "tencent-day"})
+
+    def fake_post(path, payload):
+        if path == "/cn/fund/fees":
+            return [{"date": "2026-12-18", "m_f_r": 0.005, "c_f_r": 0.001}]
+        raise RuntimeError("ForbiddenError: quota")
+
+    monkeypatch.setattr(etf_data, "_post", fake_post)
+    out = etf_data.fetch("510300", force=True, as_of="2026-12-18")
+    assert out["trade_source"] == "exchange-eod-sse"
+    assert out["price_authority_ok"] is True
+    assert out["price_check_status"] == "ok"
+    assert "exchange_eod" in out["price_sources"] and "tencent_price" in out["price_sources"]
+    assert out["price_observations"]["exchange_eod"]["state"] == "ok"
+    assert out["price_observations"]["lixinger_price"]["state"] == "error"
+    assert out["data_fresh"] is True and out["tier"] == "L4"
+    # 官方 EOD 与腾讯同日价格不一致 → 冲突降级
+    monkeypatch.setattr(etf_data, "_tencent_daily", lambda *a, **k: {
+        "trade_date": "2026-12-18", "close": 2.01, "volume": 10000.0, "trade_source": "tencent-day"})
+    out2 = etf_data.fetch("510300", force=True, as_of="2026-12-18")
+    assert out2["price_conflict"] is True and out2["data_fresh"] is False
+
+
+def test_v457_exchange_eod_parsers_sse_and_szse(monkeypatch):
+    class R:
+        def __init__(self, obj):
+            self._b = json.dumps(obj).encode()
+        def read(self):
+            return self._b
+    monkeypatch.setattr(etf_data.urllib.request, "urlopen", lambda req, timeout=None: R(
+        {"kline": [[20261217, 4.0, 4.1, 4.0, 4.05, 1000], [20261218, 4.05, 4.1, 4.0, 4.078, 3616433825]]}))
+    sse = etf_data._exchange_eod_daily("510300", "2026-12-18")
+    assert sse["date"] == "2026-12-18" and sse["close"] == 4.078
+    assert sse["volume"] == 3616433825 and sse["trade_source"] == "exchange-eod-sse"
+    monkeypatch.setattr(etf_data.urllib.request, "urlopen", lambda req, timeout=None: R(
+        {"data": {"picupdata": [["2026-12-18", "0.672", "0.661", "0.661", "0.675", "-0.009", "-1.34", 1434221, 95776311.0]]}}))
+    szse = etf_data._exchange_eod_daily("159607", "2026-12-18")
+    assert szse["date"] == "2026-12-18" and szse["close"] == 0.661
+    assert szse["volume"] == 143422100.0 and szse["trade_source"] == "exchange-eod-szse"
+
+
+def test_v457_candidate_b_official_catalog_refresh(monkeypatch, tmp_path):
+    monkeypatch.setattr(candidate_b, "CACHE_DIR", tmp_path / "candidate_b")
+    sse = {"result": [
+        {"fundCode": "510300", "fundAbbr": "沪深300ETF", "INDEX_CODE": "000300",
+         "INDEX_NAME": "沪深300", "listingDate": "20120528"},
+        {"fundCode": "515000", "fundAbbr": "科技ETF", "INDEX_CODE": "H30533",
+         "INDEX_NAME": "中证科技", "listingDate": "20190722"},
+        {"fundCode": "511010", "fundAbbr": "国债ETF", "INDEX_CODE": "", "INDEX_NAME": ""},
+    ]}
+    szse = [{"metadata": {"subname": "2026-12-18", "pagecount": 1, "recordcount": 2},
+             "data": [
+                 {"sys_key": "<a>159915</a>", "kzjcurl": "<a><u>创业板ETF易方达</u></a>",
+                  "nhzs": "399006 创业板指"},
+                 {"sys_key": "<a>159999</a>", "kzjcurl": "<a><u>无指数ETF</u></a>", "nhzs": ""},
+             ]}]
+    def fake_fetch(url, headers, *, timeout=30):
+        if "commonSoaQuery" in url:
+            return json.dumps(sse, ensure_ascii=False).encode()
+        return json.dumps(szse, ensure_ascii=False).encode()
+    monkeypatch.setattr(candidate_b, "_fetch_bytes", fake_fetch)
+    info = candidate_b.refresh_cn()
+    assert info["available"] and info["source"].startswith("official_exchange_etf_catalog")
+    assert info["coverage"]["cn"]["index_count"] == 3
+    obj = candidate_b.load("cn")
+    assert set(obj["by_index"]) == {"000300", "H30533", "399006"}
+    assert obj["by_index"]["000300"][0]["stockCode"] == "510300"
+    assert obj["by_index"]["399006"][0]["name"] == "创业板ETF易方达"
+    assert set(obj["unmapped"]) == {"511010", "159999"}
+    assert len(obj["raw_sha256"]["sse_fund_list"]) == 64
+    assert info["canonical_payload_sha256"] == obj["canonical_payload_sha256"]
+    assert candidate_b.provenance("cn")["coverage"]["cn"]["fund_count"] == 5
+    # 篡改缓存 canonical hash → load 拒用
+    obj["by_index"]["000300"][0]["stockCode"] = "510999"
+    (tmp_path / "candidate_b" / "cn.json").write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+    assert candidate_b.load("cn") is None

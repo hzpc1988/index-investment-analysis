@@ -1408,6 +1408,10 @@ def _tracking_has_etf(info: index_universe.IndexInfo,
         if any(_is_listed_etf(x) for x in rows):
             return True
         a_confirmed_empty = not any(_is_listed_etf(x) for x in rows)
+    # 产品范围规则（非候选全集声明）：港股相关指数仅境外账户 ETF 或接口未覆盖时
+    # 保持 hk_etf_out_of_scope 否决，不参与沪深场内 ETF 选取，也不冒充“确认无 ETF”。
+    if a_confirmed_empty and index_universe.is_hk_related(info):
+        return False
     # v450 P1b：候选 A 单源空结果不得判 no_etf_listed；需独立 B 源共同确认。
     try:
         import candidate_b
