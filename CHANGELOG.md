@@ -1,3 +1,21 @@
+## v459 · 2026-12-20
+
+v459 证据标签修正：港股相关指数 A 空结果标 candidate_source_status=A_empty_hk_out_of_scope（不再误标 A+B_confirmed_empty，因为 B 未参与港股范围判定）；ETF 结果保留 trade_source/price_source_url/volume_check_calibration 供审计追溯交易所官方 EOD 来源与腾讯手取整校准。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v458 · 2026-12-20
 
 v458 外部 CI 锚恢复 + 产品范围回补：新建公共签名专用仓库 hzpc1988/iia-release-anchor（只含 anchor.yml 签名工作流，无私密源码/报告），公钥加入 docs/anchor_allowed_signers；公共仓库 Actions 免费额度不受私有仓库账单阻断，可用于最终报告 CI 签名回执。screen._tracking_has_etf 对港股相关指数 A 空结果保持 hk_etf_out_of_scope 产品范围否决（不冒充确认无 ETF，也不变成 candidate_unverified）。

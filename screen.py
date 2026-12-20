@@ -726,7 +726,8 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                 if not m.get("trade_date"):
                     m = etf_data.fetch(code, force=True, as_of=as_of_str, is_qdii=_qdii)
                 for k in ("shares", "shares_date", "shares_source", "shares_raw_unit", "shares_raw_value", "shares_raw_text",
-                          "trade_date", "close", "volume", "amount", "nav", "nav_date", "nav_source",
+                          "trade_date", "close", "volume", "amount", "trade_source", "price_source_url",
+                          "volume_check_calibration", "nav", "nav_date", "nav_source",
                           "nav_raw_value",
                           "premium_pct", "premium_basis", "premium_reason", "nav_date_relation",
                           "nav_lag_days", "nav_is_target_day", "manage_fee", "custody_fee", "sales_fee",
@@ -837,6 +838,7 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                                    is_qdii=("QDII" in _rec_full.upper()))
                 for k in ("shares", "shares_date", "shares_source", "shares_raw_unit",
                           "shares_raw_value", "shares_raw_text", "trade_date", "close", "volume", "amount",
+                          "trade_source", "price_source_url", "volume_check_calibration",
                           "nav", "nav_date", "nav_source", "nav_raw_value", "premium_pct", "premium_basis",
                           "premium_reason", "nav_date_relation", "nav_lag_days",
                           "nav_is_target_day", "manage_fee", "custody_fee", "sales_fee",
@@ -1491,13 +1493,14 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     has_etf = _tracking_has_etf(info, ds)
     if has_etf is False:
         row.status = "rejected"
-        row.candidate_source_status = "A+B_confirmed_empty"
         if index_universe.is_hk_related(info):
             row.fail_reason = "hk_etf_out_of_scope"
             row.note = "仅境外账户 ETF 或接口未覆盖；本报告选指暂不纳入，不等于无 ETF"
+            row.candidate_source_status = "A_empty_hk_out_of_scope"
         else:
             row.fail_reason = "no_etf_listed"
             row.note = "跟踪基金接口未返回沪深场内 ETF"
+            row.candidate_source_status = "A+B_confirmed_empty"
         return row
     if has_etf == "candidate_unverified":
         row.status, row.fail_reason = "unjudged", "candidate_unverified"
