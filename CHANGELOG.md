@@ -1,3 +1,22 @@
+## v444 · 2026-12-20
+
+v444 外部锚适配入口：IIA_ANCHOR_LEDGER可指定独立append-only账本路径；seal写anchor_level local_ledger/external_ledger；report_audit从同一路径校验record，外部路径且通过时anchor_state=anchored；未配置仍诚实local unanchored。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `report_seal.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v443 · 2026-12-20
 
 v443 report_audit新增claims.html：从合并页内嵌screen HTML解码后提取data-claim计数(total/selected/rejected/unjudged)与results counts独立核对，真实报告passed=true。

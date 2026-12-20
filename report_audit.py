@@ -13,6 +13,7 @@ import re
 import sys
 import csv
 from decimal import Decimal, InvalidOperation
+import os
 
 
 def h(p: pathlib.Path) -> str:
@@ -158,11 +159,14 @@ def audit(root: pathlib.Path, out: pathlib.Path) -> dict:
         "anchor_level": "local_ledger"})
     try:
         import report_anchor
-        _v3_path = root / "cache" / "report_anchor" / "v3_ledger.jsonl"
+        _anchor_env = os.environ.get("IIA_ANCHOR_LEDGER", "").strip()
+        _v3_path = (pathlib.Path(_anchor_env).expanduser() if _anchor_env
+                    else root / "cache" / "report_anchor" / "v3_ledger.jsonl")
         _rec = report_anchor.current(f"atlas/{day}", _v3_path)
         _vr = report_anchor.verify_record(_rec, seal_path, _v3_path) if _rec else {"ok": False}
         checks.append({"id": "anchor.v3_protocol", "ok": bool(_vr.get("ok")),
-                       "anchor_state": _vr.get("anchor_state"), "anchor_level": "local_ledger"})
+                       "anchor_state": "anchored" if _anchor_env and _vr.get("ok") else _vr.get("anchor_state"),
+                       "anchor_level": "external_ledger" if _anchor_env else "local_ledger"})
     except Exception as exc:  # noqa: BLE001
         checks.append({"id": "anchor.v3_protocol", "ok": False, "error": type(exc).__name__})
     passed = all(c.get("ok") for c in checks)

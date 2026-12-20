@@ -14,6 +14,7 @@ import json
 import pathlib
 import re
 from typing import Any
+import os
 
 SCHEMA = "iia-report-seal/2"
 SEAL_NAME = "seal.json"
@@ -209,6 +210,10 @@ def write_seal(root: pathlib.Path, out_dir: pathlib.Path) -> pathlib.Path:
     if len(roles) != len(set(roles)):
         raise RuntimeError("seal artifact role 重复")
     build_info = json.loads((out_dir / "build_info.json").read_text(encoding="utf-8"))
+    _anchor_env = os.environ.get("IIA_ANCHOR_LEDGER", "").strip()
+    _anchor_path = (pathlib.Path(_anchor_env).expanduser() if _anchor_env
+                    else root / "cache" / "report_anchor" / "v3_ledger.jsonl")
+    _anchor_level = "external_ledger" if _anchor_env else "local_ledger"
     seal = {
         "schema": SCHEMA,
         "status": "complete",
@@ -229,6 +234,7 @@ def write_seal(root: pathlib.Path, out_dir: pathlib.Path) -> pathlib.Path:
         "audit_passed": True,
         "audit_report_sha256": "",
         "key_values_sha256": sha256_file(out_dir / KEY_VALUES_NAME),
+        "anchor_level": _anchor_level,
         "note": "本地封存凭证；外部可信锚由发布日志/CI 记录 seal_sha256。当前默认仅 sealed_unanchored。",
     }
     tmp = out_dir / (SEAL_NAME + ".tmp")
@@ -251,7 +257,7 @@ def write_seal(root: pathlib.Path, out_dir: pathlib.Path) -> pathlib.Path:
         pass
     try:
         import report_anchor
-        v3_ledger = root / "cache" / "report_anchor" / "v3_ledger.jsonl"
+        v3_ledger = _anchor_path
         report_anchor.record_issue(
             v3_ledger, f"atlas/{day}", seal["generation_id"],
             seal_path=out_dir / SEAL_NAME, reason="atlas final report issued")
