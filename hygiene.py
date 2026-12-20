@@ -33,6 +33,8 @@ class CheckResult:
     cache_mb: float = 0.0
     temp_dirs: list[str] = field(default_factory=list)
     sensitive: list[str] = field(default_factory=list)
+    cleanup_allowed: bool = True
+    cleanup_blockers: list[str] = field(default_factory=list)
 
     @property
     def exit_code(self) -> int:
@@ -135,20 +137,45 @@ def check(root: pathlib.Path | None = None, *, quiet: bool = False) -> CheckResu
     dist = {p.name: p for p in _date_dirs(root, "reports_distribution")}
     atlas = {p.name: p for p in _date_dirs(root, "reports_atlas")}
     all_dates = sorted(set(screen) | set(dist) | set(atlas))
+    _bad_anchor = {"unavailable", "mismatch", "rollback_suspected", "revoked", "superseded"}
     for day in all_dates:
         iso = _iso(day)
         s = _report_file(screen[day], "选指报告", iso) if day in screen else None
         d = _report_file(dist[day], "估值分布", iso) if day in dist else None
         a = _report_file(atlas[day], "估值分布与选指报告", iso) if day in atlas else None
         sealed_complete = False
+        if day in atlas:
+            _out = atlas[day]
+            if (_out / ".building").exists():
+                r.cleanup_allowed = False
+                r.cleanup_blockers.append(f"{day}:building")
+                r.warnings.append(f"报告组正在构建（.building），禁止清理：{day}")
+            _seal_exists = (_out / "seal.json").exists()
+        else:
+            _seal_exists = False
         if a and _valid_report(a):
             try:
                 import report_verify
                 _vd = report_verify.verify_detail(root, atlas[day])
-                sealed_complete = bool(_vd.get("integrity_ok")) and _vd.get("delivery_state") in (
-                    "sealed_anchored", "sealed_unanchored")
+                _astate = str(_vd.get("anchor_state") or "unavailable")
+                if _seal_exists and _astate in _bad_anchor:
+                    r.cleanup_allowed = False
+                    r.cleanup_blockers.append(f"{day}:anchor_{_astate}")
+                    r.warnings.append(f"锚状态 {_astate}，禁止报告清理：{day}")
+                if _seal_exists and not _vd.get("integrity_ok"):
+                    r.cleanup_allowed = False
+                    r.cleanup_blockers.append(f"{day}:integrity_error")
+                    r.warnings.append(f"封存包完整性错误，禁止报告清理：{day}")
+                sealed_complete = (bool(_vd.get("ok")) and bool(_vd.get("integrity_ok"))
+                                   and not (_out / ".building").exists()
+                                   and _astate in ("anchored", "unanchored")
+                                   and _vd.get("delivery_state") in (
+                                       "sealed_anchored", "sealed_unanchored"))
             except Exception:  # noqa: BLE001
                 sealed_complete = False
+                if _seal_exists:
+                    r.cleanup_allowed = False
+                    r.cleanup_blockers.append(f"{day}:verify_exception")
         # v427 单文件交付：有效 seal 单独即可证明报告组完整；旧三 HTML 组保留兼容。
         complete = bool(sealed_complete or
                         (s and d and a and _valid_report(s) and _valid_report(d) and _valid_report(a)))
@@ -206,6 +233,8 @@ def main(argv=None) -> int:
             "warnings": r.warnings, "errors": r.errors,
             "cache_mb": r.cache_mb, "temp_dirs": r.temp_dirs,
             "sensitive": r.sensitive, "exit_code": r.exit_code,
+            "cleanup_allowed": r.cleanup_allowed,
+            "cleanup_blockers": r.cleanup_blockers,
         }, ensure_ascii=False))
     return r.exit_code
 

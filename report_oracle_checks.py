@@ -289,5 +289,69 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
     _check(checks, "oracle.etf",
            not etf_bad and not uncovered_etf,
            **({"bad": etf_bad[:20], "uncovered": uncovered_etf[:20]}
-              if (etf_bad or uncovered_etf) else {}))
+             if (etf_bad or uncovered_etf) else {}))
+
+    # ---------------- 4) v460 P1a：全历史分位逐点独立复算 ----------------
+    hist_bad: list[str] = []
+    hist_required_series = 0
+    hist_covered_series = 0
+    hist_required_points = 0
+    hist_covered_points = 0
+    hist_rel = str(next((a.get("path") for a in manifest.get("artifacts") or []
+                         if a.get("role") == "screen/history_percentiles_full.json.gz"), ""))
+    prod_hist: dict[str, Any] = {}
+    try:
+        hraw = blobs.get(hist_rel)
+        if hraw is None and hist_rel:
+            hraw = (root / hist_rel).read_bytes()
+        hobj = json.loads(gzip.decompress(hraw or b"").decode("utf-8"))
+        if hobj.get("schema") != "iia-screen-history-percentiles/1":
+            hist_bad.append("history_percentiles schema 非法")
+        prod_hist = hobj.get("series") if isinstance(hobj.get("series"), dict) else {}
+    except Exception as exc:  # noqa: BLE001
+        hist_bad.append(f"history_percentiles 不可读：{type(exc).__name__}")
+    for key in sorted(series_map):
+        ev = series_map.get(key) or {}
+        for metric, vals in sorted((ev.get("series") or {}).items()):
+            if not isinstance(vals, list) or not vals:
+                continue
+            hist_required_series += 1
+            hist_required_points += len(vals)
+            prod_vals = (prod_hist.get(key) or {}).get(metric)
+            if not isinstance(prod_vals, list):
+                hist_bad.append(f"{key}:{metric}:missing_history")
+                continue
+            try:
+                expected_hist = AO.full_valuation_percentiles_missing(vals)
+            except Exception as exc:  # noqa: BLE001
+                hist_bad.append(f"{key}:{metric}:{type(exc).__name__}")
+                continue
+            if len(prod_vals) != len(expected_hist):
+                hist_bad.append(f"{key}:{metric}:len {len(prod_vals)}!={len(expected_hist)}")
+                continue
+            mismatch_at: int | None = None
+            for i, (a, b) in enumerate(zip(prod_vals, expected_hist)):
+                if a is None or b is None:
+                    if (a is None) != (b is None):
+                        mismatch_at = i
+                        break
+                elif not AO.close_enough(float(a), float(b), abs_tol=1e-9, rel_tol=0.0):
+                    mismatch_at = i
+                    break
+            if mismatch_at is not None:
+                hist_bad.append(f"{key}:{metric}:point[{mismatch_at}] mismatch")
+                continue
+            hist_covered_series += 1
+            hist_covered_points += len(vals)
+    coverage["history_percentile"] = {
+        "required_series": hist_required_series, "covered_series": hist_covered_series,
+        "required_points": hist_required_points, "covered_points": hist_covered_points,
+        "uncovered_series": hist_required_series - hist_covered_series,
+        "uncovered_points": hist_required_points - hist_covered_points,
+    }
+    _check(checks, "oracle.history_full",
+           hist_required_series > 0 and not hist_bad
+           and hist_covered_series == hist_required_series
+           and hist_covered_points == hist_required_points,
+           **({"bad": hist_bad[:20]} if (hist_bad or hist_required_series == 0) else {}))
     return checks, coverage

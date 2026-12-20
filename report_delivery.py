@@ -68,6 +68,7 @@ def artifact_paths(root: pathlib.Path, out_dir: pathlib.Path, day: str) -> list[
         out_dir / "README.txt",
         out_dir / C.KEY_VALUES_NAME,
         out_dir / C.CLAIMS_NAME,
+        out_dir / "source_receipts.json",
     ]
     for sub in ("reports_screen", "reports_distribution"):
         d = root / sub / day
@@ -350,3 +351,178 @@ def finalize_generation(root: pathlib.Path, out_dir: pathlib.Path, *,
 
 
 _ORIGINAL_FINALIZE = finalize_generation
+
+
+# ---------------------------------------------------------------------------
+# v460：规划 §3.2 的冻结协议 —— 只读 generation 快照 + 原子发布
+# ---------------------------------------------------------------------------
+SNAPSHOT_DIRS = ("reports_atlas", "reports_screen", "reports_distribution")
+SNAPSHOT_EXCLUDE = frozenset({
+    C.SEAL_NAME, C.AUDIT_NAME, C.AUDIT_FAILURE_NAME, C.DELIVERY_STATE_NAME,
+    C.ANCHOR_RECEIPT_NAME, C.BUILDING_NAME, "seal.json.tmp", "audit_report.json.tmp",
+    "delivery_state.json.tmp", "anchor_receipt.json.tmp",
+})
+
+
+def generations_root(root: pathlib.Path) -> pathlib.Path:
+    return pathlib.Path(root).resolve().parent / ".iia_generations"
+
+
+def _make_readonly_tree(path: pathlib.Path) -> None:
+    for p in sorted(path.rglob("*"), reverse=True):
+        if p.is_file() and not C.is_link_like(p):
+            C.set_readonly(p, True)
+
+
+def _remove_tree_force(path: pathlib.Path) -> None:
+    """Windows 只读文件也能清理的目录删除（仅用于已退役的临时快照）。"""
+    try:
+        for p in path.rglob("*"):
+            if p.is_file():
+                try:
+                    C.set_readonly(p, False)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def freeze_generation(root: pathlib.Path, out_dir: pathlib.Path,
+                      manifest: dict[str, Any]) -> pathlib.Path:
+    """把已构建工件复制为独立只读快照（同一卷，原子发布前置）。
+
+    返回 snapshot_root；快照保持与仓库相同的相对路径，包含 VERSION、审计器
+    依赖的 checker 源码、冻结规划以及三组 reports_* 工件。复制完成后逐文件
+    重新校验清单 bytes/sha256，随后整树置只读；旧 live 目录直到发布前不动。
+    """
+    import hashlib
+    root, out_dir = pathlib.Path(root).resolve(), pathlib.Path(out_dir).resolve()
+    day = out_dir.name
+    gen = str(manifest.get("generation_id") or "")
+    if not gen:
+        raise RuntimeError("generation_manifest 缺少 generation_id，拒绝冻结")
+    base = generations_root(root) / f"{gen}-{uuid.uuid4().hex[:8]}"
+    base.mkdir(parents=True, exist_ok=False)
+    try:
+        for sub in SNAPSHOT_DIRS:
+            src = root / sub / day
+            dst = base / sub / day
+            if src.is_dir():
+                shutil.copytree(src, dst, ignore=shutil.ignore_patterns(
+                    *sorted(SNAPSHOT_EXCLUDE), "*.tmp", ".snapshot-*"))
+            elif src.is_file():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+        for name in ("VERSION", C.PLAN_RELPATH, *C.CHECKER_FILES):
+            src = root / name
+            if src.is_file():
+                dst = base / name
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+        # 清单中的所有工件必须在快照中逐字节一致（冻结不是仅 hash 复核）。
+        for a in manifest.get("artifacts") or []:
+            rel = str(a.get("path") or "")
+            p = C.safe_relpath(base, rel)
+            if p is None or not p.is_file():
+                raise RuntimeError(f"冻结快照缺少工件：{rel}")
+            data = p.read_bytes()
+            if len(data) != a.get("bytes") or hashlib.sha256(data).hexdigest() != a.get("sha256"):
+                raise RuntimeError(f"冻结快照工件哈希不符：{rel}")
+        rp = C.safe_relpath(base, str((manifest.get("report") or {}).get("path") or ""))
+        if rp is None or not rp.is_file():
+            raise RuntimeError("冻结快照缺少最终报告")
+        _make_readonly_tree(base)
+        return base
+    except Exception:
+        _remove_tree_force(base)
+        raise
+
+
+def publish_snapshot(root: pathlib.Path, out_dir: pathlib.Path,
+                     snapshot_root: pathlib.Path) -> dict[str, Any]:
+    """把已审计/签发的只读快照原子换入 live；失败则把旧目录换回。"""
+    root, out_dir, snapshot_root = (
+        pathlib.Path(root).resolve(), pathlib.Path(out_dir).resolve(),
+        pathlib.Path(snapshot_root).resolve())
+    day = out_dir.name
+    retired = snapshot_root / "_retired"
+    moved_old: list[tuple[pathlib.Path, pathlib.Path]] = []
+    moved_new: list[tuple[pathlib.Path, pathlib.Path]] = []
+    try:
+        for sub in SNAPSHOT_DIRS:
+            live = root / sub / day
+            snap = snapshot_root / sub / day
+            if not snap.is_dir():
+                continue
+            if live.exists():
+                old = retired / sub
+                old.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(live, old)
+                moved_old.append((live, old))
+            os.replace(snap, live)
+            moved_new.append((live, snap))
+        return {"mode": "readonly-generation-copy+atomic-dir-swap",
+                "swapped": [str(p.relative_to(root)) for p, _ in moved_new],
+                "snapshot": str(snapshot_root)}
+    except Exception:
+        for live, snap in reversed(moved_new):
+            try:
+                os.replace(live, snap)
+            except OSError:
+                pass
+        for live, old in reversed(moved_old):
+            try:
+                os.replace(old, live)
+            except OSError:
+                pass
+        raise
+
+
+def finalize_generation_snapshot(root: pathlib.Path, out_dir: pathlib.Path, *,
+                                 day: str | None = None,
+                                 guard: GenerationGuard | None = None) -> dict[str, Any]:
+    """v460 正式路径：构建清单 → 只读 generation 快照 → 快照上独立审计签发
+    → 原子换入 live → 外部锚定。"""
+    root, out_dir = pathlib.Path(root).resolve(), pathlib.Path(out_dir).resolve()
+    manifest = build_manifest(root, out_dir, day=day, guard=guard)
+    snap_root: pathlib.Path | None = None
+    try:
+        snap_root = freeze_generation(root, out_dir, manifest)
+        snap_out = snap_root / out_dir.relative_to(root)
+        import report_audit
+        audit = report_audit.audit(snap_root, snap_out)
+        result: dict[str, Any] = {"passed": bool(audit.get("passed")), "audit": audit,
+                                  "manifest": manifest, "delivery_state": "invalid",
+                                  "snapshot": {"mode": "readonly-generation-copy",
+                                               "frozen": True,
+                                               "generation_id": manifest.get("generation_id")}}
+        if not result["passed"]:
+            return result
+        result["publication"] = publish_snapshot(root, out_dir, snap_root)
+        try:
+            import anchor_manager
+            anch = anchor_manager.anchor_generation(root, out_dir, guard=guard)
+            result["anchor"] = anch
+            result["delivery_state"] = anch.get("delivery_state", "sealed_unanchored")
+        except Exception as exc:  # noqa: BLE001
+            result["anchor"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            result["delivery_state"] = "sealed_unanchored"
+        bp = out_dir / C.BUILDING_NAME
+        if bp.exists():
+            C.set_readonly(bp, False)
+            try:
+                bp.unlink()
+            except OSError:
+                pass
+        if guard is not None:
+            guard.building = False
+        return result
+    finally:
+        if snap_root is not None and snap_root.exists():
+            # 只删除快照目录里残留的旧代备份/临时文件；live 已是（或仍为）原目录。
+            _remove_tree_force(snap_root)
+
+
+# v460：生产正式入口转用快照协议；旧函数保留为兼容别名（测试/直接调用）。
+finalize_generation = finalize_generation_snapshot

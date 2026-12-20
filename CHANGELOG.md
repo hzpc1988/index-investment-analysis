@@ -1,3 +1,34 @@
+## v460 · 2026-12-20
+
+v460 协议缺口补齐：① report_delivery/report_audit 增加只读 generation 快照冻结与原子目录换入，审计只在独立 .iia_generations 只读副本上运行、签发后原子发布 live；② hygiene/iia_cleanup 对锚 unavailable/mismatch/rollback_suspected/revoked/superseded、.building、integrity error 禁止报告清理；③ candidate_b 增加中证指数官网 queryByIndexCode 指数公司产品表（真实 520 指数、1145 ETF 行）与 docs/p1b0_candidate_b_feasibility.json，B 并集/成立日 PIT 覆盖率显式记录；④ source_receipts.py 生成全量输入回执账本 source_receipts.json，audit_oracle/report_oracle_checks 对冻结 oracle 序列全部历史分位逐点独立复算（oracle.history_full）；新增 test_v460_protocol_closure.py。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `audit_oracle.py`
+- `candidate_b.py`
+- `docs/p1b0_candidate_b_feasibility.json`
+- `hygiene.py`
+- `iia_cleanup.py`
+- `manifest.json`
+- `report_audit.py`
+- `report_delivery.py`
+- `report_oracle_checks.py`
+- `screen.py`
+- `source_receipts.py`
+- `stats/delivery_fixture.py`
+- `stats/test_p1b_authority.py`
+- `stats/test_v460_protocol_closure.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v459 · 2026-12-20
 
 v459 证据标签修正：港股相关指数 A 空结果标 candidate_source_status=A_empty_hk_out_of_scope（不再误标 A+B_confirmed_empty，因为 B 未参与港股范围判定）；ETF 结果保留 trade_source/price_source_url/volume_check_calibration 供审计追溯交易所官方 EOD 来源与腾讯手取整校准。

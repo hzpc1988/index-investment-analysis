@@ -726,6 +726,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
         _src_claims = scr_dir / "claims.json"
         if _src_claims.is_file():
             (out / "claims.json").write_bytes(_src_claims.read_bytes())
+        try:
+            import source_receipts
+            source_receipts.build_and_write(BASE, out, date)
+        except Exception as _sr_exc:  # noqa: BLE001
+            print(f"⚠️ P1a 源回执账本生成失败：{type(_sr_exc).__name__}: {_sr_exc}", file=sys.stderr)
         report_seal.build_key_values(BASE, out, day=date, scr_dir=scr_dir)
         _fin = report_delivery.finalize_generation(BASE, out, day=date, guard=_guard)
         if not _fin.get("passed"):

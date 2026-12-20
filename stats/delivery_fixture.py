@@ -129,6 +129,14 @@ def build_repo(root: pathlib.Path, *, issue: bool = True, anchor: bool = True) -
     }}
     with _gzip.open(scr / "oracle_inputs.json.gz", "wb", compresslevel=6) as _f:
         _f.write(json.dumps(ev, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    # v460 P1a：冻结全历史分位（生产实现）供独立审计逐点复算。
+    from stats import percentile as _pct
+    hist = {"schema": "iia-screen-history-percentiles/1", "window": 100, "series": {}}
+    for _k, _s in ev["series"].items():
+        hist["series"][_k] = {m: _pct.expanding_percentiles_missing(v)
+                              for m, v in _s["series"].items()}
+    with _gzip.open(scr / "history_percentiles_full.json.gz", "wb", compresslevel=6) as _f:
+        _f.write(json.dumps(hist, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
     (dist / "report.md").write_text("# 估值分布 2026-12-19\n", encoding="utf-8")
     _jwrite(dist / "history_manifest.json", {"feature": "功能一", "date": "2026-12-18", "history": {}})
     cl = claims.claims_from_results(results, version="446", report_date=ISO, build_id=BID)
@@ -138,6 +146,25 @@ def build_repo(root: pathlib.Path, *, issue: bool = True, anchor: bool = True) -
                                      "cache_fingerprint": "fp-test", "generated_at": "2026-12-19T09:00:00"})
     _jwrite(out / ".atlas_meta.json", {"version": "446", "build_id": BID, "trigger": "选指"})
     (out / "README.txt").write_text("唯一交付报告 HTML；其它为证据包。\n", encoding="utf-8")
+    # v460 P1a 全量输入回执账本（夹具覆盖唯一 ETF + B/日历）。
+    import hashlib as _hashlib
+    import source_receipts as _sr
+    _rec = {k: ("x" if k not in ("raw_response_sha256", "canonical_payload_sha256") else "a" * 64)
+            for k in _sr.REQUIRED_FIELDS}
+    _rec.update({"receipt_id": "etf_data:510300:2026-12-18", "domain": "etf_data",
+                 "evidence_grade": "normalized_snapshot"})
+    _sr_body = {
+        "schema": _sr.SCHEMA, "receipt_kind": "normalized-input-receipt-ledger (P1a)",
+        "generated_at": "2026-12-19T09:00:00", "as_of": "2026-12-18",
+        "required_fields": list(_sr.REQUIRED_FIELDS),
+        "coverage": {"etf_required": 1, "etf_receipts": 1, "etf_missing": [],
+                     "candidate_b_ok": True, "calendar_ok": True, "receipts_total": 1,
+                     "receipts_with_all_required_fields": 1, "all_required_fields": True},
+        "receipts": [_rec],
+    }
+    _sr_body["canonical_payload_sha256"] = _hashlib.sha256(json.dumps(
+        _sr_body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    _jwrite(out / "source_receipts.json", _sr_body)
     report_seal.build_key_values(root, out, day=DAY, scr_dir=scr)
     screen_html = (
         "<html><body><div class='claim-summary'>"

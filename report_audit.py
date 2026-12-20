@@ -378,6 +378,64 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
         ctx["coverage"] = {"oracle": "not_installed"}
     except Exception as exc:  # noqa: BLE001
         _check(checks, "oracle.run", False, error=f"{type(exc).__name__}: {exc}")
+    # v460 P1a：全量输入回执账本（etf_data 每个候选 + 候选 B 快照 + 官方日历）。
+    try:
+        import source_receipts as SR
+        sr_rel = next((str(a.get("path")) for a in (manifest.get("artifacts") or [])
+                       if a.get("role") == "atlas/source_receipts.json"), "")
+        sr_raw = blobs.get(sr_rel)
+        if sr_raw is None and sr_rel:
+            sr_raw = (root / sr_rel).read_bytes()
+        sr = json.loads((sr_raw or b"{}").decode("utf-8"))
+        sr_bad: list[str] = []
+        if sr.get("schema") != SR.SCHEMA:
+            sr_bad.append("schema_mismatch")
+        stored = sr.get("canonical_payload_sha256")
+        body = {k: v for k, v in sr.items() if k != "canonical_payload_sha256"}
+        calc = C.sha256_bytes(json.dumps(body, ensure_ascii=False, sort_keys=True,
+                                         separators=(",", ":")).encode("utf-8"))
+        if not stored or calc != stored:
+            sr_bad.append("canonical_hash_mismatch")
+        receipts = sr.get("receipts") if isinstance(sr.get("receipts"), list) else []
+        required_fields = set(sr.get("required_fields") or SR.REQUIRED_FIELDS)
+        for r in receipts:
+            if not isinstance(r, dict) or any(k not in r for k in required_fields):
+                sr_bad.append("receipt_missing_required_field")
+            elif not r.get("raw_response_sha256") or not r.get("canonical_payload_sha256"):
+                sr_bad.append(f"receipt_hash_missing:{r.get('receipt_id')}")
+        expected_etf: set[str] = set()
+        for row in (results.get("rows") or []):
+            e = row.get("etf")
+            if isinstance(e, dict) and e.get("code"):
+                expected_etf.add(str(e["code"]))
+            for x in row.get("etfs") or []:
+                if isinstance(x, dict) and x.get("code"):
+                    expected_etf.add(str(x["code"]))
+        etf_codes = set()
+        for r in receipts:
+            if isinstance(r, dict) and str(r.get("receipt_id") or "").startswith("etf_data:"):
+                parts = str(r["receipt_id"]).split(":")
+                if len(parts) >= 2:
+                    etf_codes.add(parts[1])
+        missing_etf = sorted(expected_etf - etf_codes)
+        if missing_etf:
+            sr_bad.append("missing_etf_receipts:" + ",".join(missing_etf[:10]))
+        if not sr.get("coverage", {}).get("candidate_b_ok"):
+            sr_bad.append("candidate_b_receipt_missing")
+        if not sr.get("coverage", {}).get("calendar_ok"):
+            sr_bad.append("calendar_receipt_missing")
+        _check(checks, "p1a.source_receipts",
+               not sr_bad and bool(expected_etf), **({"bad": sr_bad[:20]} if sr_bad else {}))
+        ctx.setdefault("coverage", {})["source_receipts"] = {
+            "required": len(expected_etf), "covered": len(expected_etf & etf_codes),
+            "receipts_total": len(receipts),
+            "candidate_b_ok": bool(sr.get("coverage", {}).get("candidate_b_ok")),
+            "calendar_ok": bool(sr.get("coverage", {}).get("calendar_ok")),
+            "uncovered": missing_etf[:50],
+        }
+        sr["_expected_etf"] = sorted(expected_etf)
+    except Exception as exc:  # noqa: BLE001
+        _check(checks, "p1a.source_receipts", False, error=f"{type(exc).__name__}: {exc}")
     # 落盘签发前最后再核对磁盘实际字节仍等于受审快照（审计期间 TOCTOU / 审计后写入）。
     changed_final: list[str] = []
     try:

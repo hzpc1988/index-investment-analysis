@@ -2203,6 +2203,28 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
         _evtmp.replace(out_dir / "oracle_inputs.json.gz")
     except Exception:  # noqa: BLE001
         pass
+    # v460 P1a：冻结全部 oracle 序列的逐日扩张分位历史（生产侧），供独立审计逐点复算。
+    try:
+        import gzip as _gzip
+        from stats import percentile as _prod_pct
+        _hist: dict[str, dict[str, list[Any]]] = {}
+        for _key in sorted(oracle_evidence):
+            _ev = oracle_evidence[_key]
+            _metrics: dict[str, list[Any]] = {}
+            for _metric, _vals in (_ev.get("series") or {}).items():
+                if isinstance(_vals, list) and _vals:
+                    _metrics[_metric] = _prod_pct.expanding_percentiles_missing(_vals)
+            if _metrics:
+                _hist[_key] = _metrics
+        _hobj = {"schema": "iia-screen-history-percentiles/1",
+                 "window": 100, "series": _hist}
+        _htmp = out_dir / "history_percentiles_full.json.gz.tmp"
+        with _gzip.open(_htmp, "wb", compresslevel=6) as _hf:
+            _hf.write(json.dumps(_hobj, ensure_ascii=False, sort_keys=True,
+                                 separators=(",", ":")).encode("utf-8"))
+        _htmp.replace(out_dir / "history_percentiles_full.json.gz")
+    except Exception:  # noqa: BLE001
+        pass
 
     def _csv(name: str, items: list[dict[str, Any]], cols: list[str]) -> None:
         tmp = out_dir / (name + ".tmp")
