@@ -880,7 +880,63 @@ def run(
 
     # 数字血缘清单：报告页头/回测表的关键数字，供 number_audit 与人工复核。
     try:
-        (outdir / "number_manifest.json").write_text(json.dumps({
+        import audit_oracle as _ao
+        _bt_manifest = {}
+        _bt_evidence = {}
+        for m, r in bt_results.items():
+            _flows: list[list[Any]] = []
+            for _row in r.rows:
+                if _row.action == "买入" and _row.amount > 0:
+                    _flows.append([_row.date.isoformat(), -float(_row.amount)])
+                elif _row.action == "卖出" and _row.amount > 0:
+                    _flows.append([_row.date.isoformat(), float(_row.amount)])
+            if r.market_value > 0 and r.rows:
+                _flows.append([r.rows[-1].date.isoformat(), float(r.market_value)])
+            _first_buy = next((_r for _r in r.rows
+                               if _r.action == "买入" and _r.amount > 0), None)
+            _priced = [_r for _r in r.rows if not _r.price_missing and _r.price > 0]
+            _last_price = _priced[-1].price if _priced else None
+            _first_price = _first_buy.price if _first_buy is not None else None
+            _cal_days = ((_priced[-1].date - _first_buy.date).days
+                         if _priced and _first_buy is not None else 0)
+            _ann = _ao.annualized_return(r.bh_same_start, _cal_days)
+            _bt_manifest[m] = {
+                "xirr": r.xirr, "bh_same_start": r.bh_same_start,
+                "annualized_bh": _ann,
+                "peak_net": r.peak_net, "invested": r.invested,
+                "recovered": r.recovered, "market_value": r.market_value,
+                "pnl": r.market_value - (r.invested - r.recovered),
+            }
+            _bt_evidence[m] = {
+                "flows": _flows, "last_price": _last_price,
+                "first_buy_price": _first_price,
+                "first_buy_date": _first_buy.date.isoformat() if _first_buy is not None else None,
+                "last_date": _priced[-1].date.isoformat() if _priced else None,
+                "calendar_days": _cal_days, "annualized_bh": _ann,
+            }
+        if bt_results:
+            _ev_obj = {
+                "schema": "iia-single-oracle-evidence/1", "code": code, "area": area,
+                "as_of": daily[-1].date.isoformat() if daily else None,
+                "latest": {
+                    "series": {
+                        "PE": [getattr(p, "pe", None) for p in daily],
+                        "PB": [getattr(p, "pb", None) for p in daily],
+                        "PS": [getattr(p, "ps", None) for p in daily],
+                    },
+                    "cp": latest_cp, "pct": dict(latest_pct or {}),
+                },
+                "backtest": _bt_evidence,
+            }
+            _ev_name = (f"single_oracle_evidence_{code_s}_"
+                        f"{daily[-1].date:%Y%m%d}.json" if daily else "")
+            if _ev_name:
+                (outdir / _ev_name).write_text(
+                    json.dumps(_ev_obj, ensure_ascii=False, sort_keys=True, indent=1) + "\n",
+                    encoding="utf-8")
+        else:
+            _ev_name = ""
+        _num_manifest = {
             "feature": "功能三",
             "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
             "data_through": daily[-1].date.isoformat() if daily else None,
@@ -888,16 +944,20 @@ def run(
                        "PS": latest_value.get("PS"), "DYR": latest_value.get("DYR"),
                        "cp": latest_cp,
                        "pct": {k: v for k, v in (latest_pct or {}).items()}},
-            "backtest": {m: {"xirr": r.xirr,
-                             "bh_same_start": r.bh_same_start,
-                             "peak_net": r.peak_net,
-                             "invested": r.invested,
-                             "recovered": r.recovered,
-                             "market_value": r.market_value,
-                             "pnl": r.market_value - (r.invested - r.recovered)}
-                         for m, r in bt_results.items()},
+            "backtest": _bt_manifest,
             "files": [x.name for x in ([out.html] + list(out.csvs or [])) if x],
-        }, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+            "oracle_evidence": _ev_name,
+        }
+        (outdir / "number_manifest.json").write_text(
+            json.dumps(_num_manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        # v449：单指数报告写完后立即由独立 oracle 审计复核（不写 seal）。
+        if _ev_name:
+            import single_report_audit
+            _sa = single_report_audit.audit_single(outdir / "number_manifest.json")
+            if not _sa.get("passed"):
+                degraded.append(("独立oracle审计", "单指数报告 oracle 审计未通过：" +
+                                 ",".join(str(c.get("id")) for c in _sa.get("checks", [])
+                                          if not c.get("ok"))))
     except Exception:  # noqa: BLE001
         pass
 

@@ -170,23 +170,37 @@ def _cache_can_reuse(out: pathlib.Path, scr_dir: pathlib.Path,
     try:
         meta = _json.loads(mf.read_text(encoding="utf-8"))
         if meta.get("version") != (BASE / "VERSION").read_text(encoding="utf-8").strip():
+            if os.environ.get("IIA_DEBUG_REUSE"):
+                print("DBG reuse: version mismatch", meta.get("version"), file=sys.stderr)
             return False
         if meta.get("trigger") != trigger:
+            if os.environ.get("IIA_DEBUG_REUSE"):
+                print("DBG reuse: trigger", file=sys.stderr)
             return False
         # R-07：build_id 绑定代码/文档/目标日/缓存指纹；变化后不得静默复用旧报告。
         if build_id is not None and str(meta.get("build_id") or "") != str(build_id):
+            if os.environ.get("IIA_DEBUG_REUSE"):
+                print("DBG reuse: build_id", meta.get("build_id"), build_id, file=sys.stderr)
             return False
         if meta.get("fingerprint") != _cache_fingerprint():
+            if os.environ.get("IIA_DEBUG_REUSE"):
+                print("DBG reuse: fingerprint", meta.get("fingerprint"), _cache_fingerprint(), file=sys.stderr)
             return False
         if _etf_metrics_expired(targets):
+            if os.environ.get("IIA_DEBUG_REUSE"):
+                print("DBG reuse: etf expired", file=sys.stderr)
             return False
         if not (scr_dir / "results.json").exists():
+            if os.environ.get("IIA_DEBUG_REUSE"):
+                print("DBG reuse: no results", file=sys.stderr)
             return False
         legacy_complete = (_dated_report(dist_dir, "估值分布").exists()
                            and _dated_report(scr_dir, "选指报告").exists())
         try:
             import report_seal
             ok, _errs = report_seal.verify_seal(BASE, out)
+            if os.environ.get("IIA_DEBUG_REUSE"):
+                print("DBG reuse: seal", ok, _errs[:4], "legacy", bool(legacy_complete), file=sys.stderr)
             return bool(ok or legacy_complete)
         except Exception:  # noqa: BLE001
             return bool(legacy_complete)
@@ -491,7 +505,10 @@ def _run_parallel(scr_dir: pathlib.Path, dist_dir: pathlib.Path,
     return p1.returncode, p2.returncode
 
 
-def main(argv: list[str] | None = None) -> int:
+_LAST_GUARD = None
+
+
+def _main_impl(argv: list[str] | None = None) -> int:
     trigger, out, workers, refresh = _parse(argv)
     # R-07：本次运行起始时间；用于校验子报告确实由本次运行重新生成。
     started_ns = time.time_ns()
@@ -536,6 +553,11 @@ def main(argv: list[str] | None = None) -> int:
             return _reuse_rc
         print("⚠️ 缓存 results 校验失败，重新生成。", flush=True)
     print(f"=== 单快照预取（{date}）===", flush=True)
+    # v446：真正要重算时才进入暂存/回滚保护；旧 seal 先失效，新代失败可恢复。
+    import report_delivery
+    global _LAST_GUARD
+    _guard = report_delivery.begin_build(BASE, out)
+    _LAST_GUARD = _guard
     _old_bid = os.environ.get("IIA_BUILD_ID")
     os.environ["IIA_BUILD_ID"] = _bid
     _old_end = os.environ.get("IIA_DATA_END")
@@ -587,6 +609,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as e:  # noqa: BLE001
         print(f"❌ 指数池不完整或快照预取失败：{type(e).__name__}: {e}", file=sys.stderr)
         _restore_env()
+        _guard.abort()
         return 1
     finally:
         if _prev_mirror is None:
@@ -624,6 +647,7 @@ def main(argv: list[str] | None = None) -> int:
         if rc1 not in (0, 3, 4):
             print(f"❌ 选指失败，退出码 {rc1}", file=sys.stderr)
             _restore_env()
+            _guard.abort()
             return rc1
         # R-07：rc=4 可能是“未判定>0.5%但已写完整报告”，也可能是 FeeUnavailable 中止
         # （未写报告）。先校验本次选指产物，缺失则不跑 distribution、不写合并页。
@@ -632,6 +656,7 @@ def main(argv: list[str] | None = None) -> int:
             print("❌ 本次选指报告缺失或不是本次生成，不写合并页：" +
                   "；".join(_scr_problems), file=sys.stderr)
             _restore_env()
+            _guard.abort()
             return rc1 if rc1 == 4 else 1
         print(f"=== 功能一：全指数估值分布（{date}）===", flush=True)
         import distribution
@@ -648,6 +673,7 @@ def main(argv: list[str] | None = None) -> int:
         if rc2 != 0:
             print(f"❌ 估值分布失败，退出码 {rc2}", file=sys.stderr)
             _restore_env()
+            _guard.abort()
             return rc2
     else:
         print(f"=== 功能二 + 功能一并行（{date}）===", flush=True)
@@ -656,6 +682,7 @@ def main(argv: list[str] | None = None) -> int:
         if rc1 not in (0, 3, 4) or rc2 != 0:
             print(f"❌ 子任务失败：screen={rc1} distribution={rc2}", file=sys.stderr)
             _restore_env()
+            _guard.abort()
             return rc1 if rc1 not in (0, 3, 4) else rc2
     _artifact_problems = (_screen_run_problems(scr_dir, _bid, started_ns) +
                           _distribution_run_problems(dist_dir, _bid, started_ns))
@@ -663,6 +690,7 @@ def main(argv: list[str] | None = None) -> int:
         print("❌ 本次子报告校验失败（缺失/旧报告/build_id 不匹配），不生成合并页：" +
               "；".join(_artifact_problems), file=sys.stderr)
         _restore_env()
+        _guard.abort()
         return rc1 if rc1 == 4 else 1
     # R6：父 meta/build_info/合并页与子报告统一使用预热后固定、传给子进程的
     # _run_fp/_bid；若子进程运行期间又改了 ETF 缓存，磁盘当前指纹与 meta 不符，
@@ -690,20 +718,30 @@ def main(argv: list[str] | None = None) -> int:
             _child.unlink()
         except OSError:
             pass
-    # P0b：工件定稿后生成关键值摘要与 seal，校验失败不得宣布成功交付。
+    # P0b（v446）：生产器只冻结清单/关键值；独立审计器签发 seal，发布器锚定。
     try:
         import report_seal
         report_seal.build_key_values(BASE, out, day=date, scr_dir=scr_dir)
-        report_seal.write_seal(BASE, out)
-        import report_audit
-        _audit = report_audit.audit(BASE, out)
-        if not _audit.get("passed"):
-            print("❌ 独立只读交付审计失败：" + "；".join(
+        _fin = report_delivery.finalize_generation(BASE, out, day=date, guard=_guard)
+        if not _fin.get("passed"):
+            _audit = _fin.get("audit") or {}
+            print("❌ 独立只读交付审计失败（未签发 seal）：" + "；".join(
                 c.get("id", "?") for c in _audit.get("checks", []) if not c.get("ok")),
                 file=sys.stderr)
+            _guard.abort()
             return 1
+        _guard.commit()
+        _LAST_GUARD = None
+        if _fin.get("delivery_state") != "sealed_anchored":
+            print("⚠️ 报告仅 sealed_unanchored（自洽、未由合格外部锚锚定）；"
+                  "不得宣称已锚定/防回滚。", flush=True)
     except Exception as _seal_exc:  # noqa: BLE001
-        print(f"❌ 最终报告封存失败：{type(_seal_exc).__name__}: {_seal_exc}", file=sys.stderr)
+        try:
+            _guard.abort()
+        except Exception:  # noqa: BLE001
+            pass
+        _LAST_GUARD = None
+        print(f"❌ 最终报告独立审计/封存失败：{type(_seal_exc).__name__}: {_seal_exc}", file=sys.stderr)
         return 1
     # 事件触发：只读检查；失败不影响本次报告，但 seal 校验失败已在上面硬阻断。
     try:
@@ -716,6 +754,22 @@ def main(argv: list[str] | None = None) -> int:
     print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}")
     # R-07：有完整报告但 screen 返回 3/4（未判定/中止状态）时必须向调用方传播，不得返回 0。
     return rc1 if rc1 in (3, 4) else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI/main 入口壳：异常时回滚尚未签发的暂存代，绝不留下半成品 PASS。"""
+    global _LAST_GUARD
+    _LAST_GUARD = None
+    try:
+        return _main_impl(argv)
+    except Exception:
+        if _LAST_GUARD is not None:
+            try:
+                _LAST_GUARD.abort()
+            except Exception:  # noqa: BLE001
+                pass
+        _LAST_GUARD = None
+        raise
 
 
 def _cli() -> int:

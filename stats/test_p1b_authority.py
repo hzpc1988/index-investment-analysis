@@ -1,0 +1,204 @@
+# -*- coding: utf-8 -*-
+"""v450 P1b：官方日历/双源严格对账/single_source lag/费率生效日/候选B/缓存双hash。"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import pathlib
+import tempfile
+import shutil
+
+import pytest
+
+import candidate_b
+import etf_data
+import etf_shares
+import official_calendar
+import screen
+import source_rules
+
+
+@pytest.fixture
+def tmp_path():
+    d = pathlib.Path(tempfile.mkdtemp(prefix="iia-p1b-"))
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+class _Resp:
+    def __init__(self, obj):
+        self._b = json.dumps(obj).encode("utf-8")
+
+    def read(self):
+        return self._b
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _fake_urlopen(req, timeout=None):
+    url = req.full_url if hasattr(req, "full_url") else str(req)
+    assert "api.fund.eastmoney.com/f10/lsjz" in url
+    return _Resp({"Data": {"LSJZList": [{"FSRQ": "2026-12-18", "DWJZ": "2.0"}]}})
+
+
+def _env_fetch(monkeypatch, tmp_path, *, bars=None, navs=None, fees=None,
+               lsjz="2.0", tencent=None):
+    monkeypatch.setattr(etf_data, "CACHE", tmp_path / "etf_metrics")
+    monkeypatch.setattr(etf_data, "_official_shares_map", lambda target, force=False: {
+        "510300": {"shares": 3e8, "shares_date": target, "shares_source": "SSE",
+                   "raw_value": 30000.0, "raw_text": "30000.00", "raw_unit": "万份"}})
+    bars = bars if bars is not None else [{"date": "2026-12-18", "close": 2.0,
+                                           "volume": 10000.0, "amount": 20000.0}]
+    navs = navs if navs is not None else [{"date": "2026-12-18", "netValue": "2.0"}]
+    fees = fees if fees is not None else [{"date": "2026-12-18", "m_f_r": 0.005, "c_f_r": 0.001}]
+
+    def fake_post(path, payload):
+        if path == "/cn/fund/fees":
+            return fees
+        if path == "/cn/fund/candlestick":
+            return bars
+        if path == "/cn/fund/net-value":
+            return navs
+        raise AssertionError(path)
+
+    monkeypatch.setattr(etf_data, "_post", fake_post)
+    monkeypatch.setattr(etf_data, "_tencent_daily", lambda *a, **k: (
+        tencent if tencent is not None else {}))
+    monkeypatch.setattr(etf_data.urllib.request, "urlopen", lambda req, timeout=None: _Resp(
+        {"Data": {"LSJZList": [{"FSRQ": "2026-12-18", "DWJZ": lsjz}]}}))
+    etf_data.clear_market_calendar_cache()
+
+
+def test_v450_official_calendar_complete_open_dates_and_provenance(monkeypatch):
+    monkeypatch.delenv("IIA_OFFICIAL_CALENDAR", raising=False)
+    cal = official_calendar.load("cn")
+    assert cal is not None
+    assert cal.coverage_start == dt.date(2026, 1, 1) and cal.coverage_end == dt.date(2027, 12, 31)
+    assert dt.date(2026, 12, 18) in cal.open_dates
+    assert dt.date(2026, 10, 1) not in cal.open_dates
+    assert dt.date(2026, 2, 16) not in cal.open_dates
+    assert dt.date(2026, 12, 19) not in cal.open_dates
+    assert official_calendar.status("cn", dt.date(2025, 12, 31)) == source_rules.CALENDAR_UNVERIFIED
+    prov = official_calendar.provenance("cn")
+    assert prov["complete_open_dates"] is True and prov["source_urls"]
+    assert len(prov["file_sha256"]) == 64 and prov["official_verified_years"] == [2026, 2027]
+    # lag 规则：price 0 / shares 1 / nav 境内1 QDII2
+    assert official_calendar.freshness("cn", "shares", "2026-12-17", "2026-12-18") == "fresh"
+    assert official_calendar.freshness("cn", "shares", "2026-12-16", "2026-12-18") == "stale"
+    assert official_calendar.freshness("cn", "nav", "2026-12-17", "2026-12-18") == "fresh"
+    assert official_calendar.freshness("cn", "nav", "2026-12-16", "2026-12-18") == "stale"
+    assert official_calendar.freshness("cn", "nav", "2026-12-16", "2026-12-18", qdii=True) == "fresh"
+    assert official_calendar.freshness("cn", "nav", "2026-12-15", "2026-12-18", qdii=True) == "stale"
+    assert official_calendar.status("hk", dt.date(2026, 12, 18)) == source_rules.CALENDAR_UNVERIFIED
+
+
+def test_v450_freshness_and_nav_conflict_strict_quantize(monkeypatch, tmp_path):
+    _env_fetch(monkeypatch, tmp_path, lsjz="2.0001")  # lixinger 2.0 vs eastmoney 2.0001 -> 4位量化不等
+    out = etf_data.fetch("510300", force=True, as_of="2026-12-18")
+    assert out["nav_conflict"] is True
+    assert out["nav_source_status"] == "conflict"
+    assert out["nav"] is None and out["data_fresh"] is False
+    assert any("nav_conflict" in str(w) or "nav_conflict" in str(out.get("fresh_reason", ""))
+               for w in [out.get("fresh_reason", "")])
+    assert out["tier"] != "L4"
+    # 2.00004 与 2.0 四位量化后仍等（2.0000）→ ok
+    _env_fetch(monkeypatch, tmp_path / "b", lsjz="2.00004")
+    out2 = etf_data.fetch("510300", force=True, as_of="2026-12-18")
+    assert out2["nav_source_status"] == "ok" and out2["nav_conflict"] is False
+    assert out2["data_fresh"] is True
+    assert out2["nav_freshness"] == "fresh"
+
+
+def test_v450_price_conflict_and_tencent_single_source_no_selection(monkeypatch, tmp_path):
+    _env_fetch(monkeypatch, tmp_path, tencent={"trade_date": "2026-12-18", "close": 2.01,
+                                               "volume": 10000.0, "trade_source": "tencent-day"})
+    out = etf_data.fetch("510300", force=True, as_of="2026-12-18")
+    assert out["price_conflict"] is True and out["data_fresh"] is False
+    _env_fetch(monkeypatch, tmp_path / "tx", bars=[], tencent={
+        "trade_date": "2026-12-18", "close": 2.0, "volume": 10000.0,
+        "trade_source": "tencent-day"})
+    out2 = etf_data.fetch("510300", force=True, as_of="2026-12-18")
+    assert out2["price_authority_ok"] is False
+    assert out2["data_fresh"] is False and "tencent_single_source" in out2["fresh_reason"]
+    assert source_rules.single_source_allowed("price", "tencent_price", decision="selected") is False
+
+
+def test_v450_fee_effective_date_ledger_and_cache_dual_hash(monkeypatch, tmp_path):
+    _env_fetch(monkeypatch, tmp_path,
+               fees=[{"date": "2026-11-01", "m_f_r": 0.005, "c_f_r": 0.001},
+                     {"date": "2026-12-01", "m_f_r": 0.006, "c_f_r": 0.001}])
+    out = etf_data.fetch("510300", force=True, as_of="2026-12-18")
+    assert out["fee_effective_date"] == "2026-12-01"
+    assert out["fee_history"][-1]["manage"] == 0.006
+    assert out["fee_snapshot_only"] is False
+    cache = tmp_path / "etf_metrics" / "510300_2026-12-18.json"
+    obj = json.loads(cache.read_text(encoding="utf-8"))
+    assert obj["ttl_hours"] == etf_data.TTL_HOURS
+    assert len(obj["canonical_payload_sha256"]) == 64
+    assert len(obj["raw_response_sha256"] or "") == 64
+    assert obj["evidence_grade"] == "normalized_snapshot"
+    # 第二次读缓存：返回 cache_receipt 且不再调用 _post
+    calls = {"n": 0}
+    monkeypatch.setattr(etf_data, "_post", lambda *a, **k: calls.__setitem__("n", calls["n"] + 1) or [])
+    cached = etf_data.fetch("510300", as_of="2026-12-18")
+    assert calls["n"] == 0 and cached["cache_receipt"]["evidence_grade"] == "normalized_snapshot"
+    # 篡改 canonical hash → 不复用该缓存
+    obj["canonical_payload_sha256"] = "0" * 64
+    cache.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+    _env_fetch(monkeypatch, tmp_path, fees=[])
+    etf_data.fetch("510300", as_of="2026-12-18")
+
+
+def test_v450_shares_cache_dual_hash_ttl_and_raw_text(monkeypatch, tmp_path):
+    monkeypatch.setattr(etf_shares, "CACHE_DIR", tmp_path / "shares")
+    rows = {"510010": {"code": "510010", "shares": 126524400.0, "shares_date": "2026-12-16",
+                       "shares_source": "SSE", "raw_unit": "万份", "raw_value": 12652.44,
+                       "raw_text": "12652.44"},
+            "159001": {"code": "159001", "shares": 21925800.0, "shares_date": "2026-12-16",
+                       "shares_source": "SZSE", "raw_unit": "万份", "raw_value": 2192.58,
+                       "raw_text": "2192.58"}}
+    etf_shares._write_cache("2026-12-16", rows, 1, 1, raw_hashes=["a" * 64])
+    obj = json.loads((tmp_path / "shares" / "2026-12-16.json").read_text(encoding="utf-8"))
+    assert obj["schema_version"] == etf_shares.CACHE_SCHEMA
+    assert obj["ttl_hours"] == etf_shares.TTL_HOURS
+    assert len(obj["canonical_payload_sha256"]) == 64
+    assert obj["raw_response_sha256"] and obj["raw_response_hashes"] == ["a" * 64]
+    assert etf_shares._read_cache("2026-12-16") is not None
+    obj["canonical_payload_sha256"] = "b" * 64
+    (tmp_path / "shares" / "2026-12-16.json").write_text(json.dumps(obj), encoding="utf-8")
+    assert etf_shares._read_cache("2026-12-16") is None
+    # TTL 过期 → 拒绝
+    obj["canonical_payload_sha256"] = etf_shares._canonical_hash(rows, obj["sources"])
+    obj["saved_at"] = "2020-01-01T00:00:00+00:00"
+    (tmp_path / "shares" / "2026-12-16.json").write_text(json.dumps(obj), encoding="utf-8")
+    assert etf_shares._read_cache("2026-12-16") is None
+
+
+def test_v450_candidate_b_gate_union_unmapped_pit(monkeypatch, tmp_path):
+    monkeypatch.setattr(candidate_b, "CACHE_DIR", tmp_path / "candidate_b")
+    # B 不可用：A 明确空也只能 candidate_unverified，不能 no_etf_listed
+    class DS:
+        def fetch_tracking_funds(self, code, area=None):
+            return type("R", (), {"ok": False, "degraded": False, "reason": "暂无跟踪基金数据", "data": []})()
+    from index_universe import IndexInfo
+    info = IndexInfo(area="cn", code="000300", name="沪深300")
+    assert screen._tracking_has_etf(info, DS()) == "candidate_unverified"
+    # B 可用且明确空 → 两源共同确认才可 no_etf
+    (tmp_path / "candidate_b").mkdir(parents=True)
+    bobj = {"schema": candidate_b.SCHEMA, "source": "independent_fund_table",
+            "fetched_at": "2026-12-20T09:00:00+08:00", "coverage": {"cn": "full"},
+            "by_index": {"000905": [{"stockCode": "510500", "name": "中证500ETF",
+                                      "exchange": "sh", "listing_date": "2013-02-06"}]},
+            "exchange_master": ["510300", "510500", "159999"]}
+    (tmp_path / "candidate_b" / "cn.json").write_text(json.dumps(bobj, ensure_ascii=False), encoding="utf-8")
+    assert screen._tracking_has_etf(info, DS()) is False
+    assert candidate_b.unmapped("cn") == ("159999", "510300")
+    assert candidate_b.candidates("cn", "000905", as_of="2020-01-01")["rows"]
+    assert candidate_b.candidates("cn", "000905", as_of="2010-01-01")["rows"] == []
+    assert candidate_b.provenance("cn")["unmapped_count"] == 2

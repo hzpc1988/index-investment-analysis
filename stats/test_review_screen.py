@@ -1471,6 +1471,8 @@ def _weekdays(start: dt.date, end: dt.date, exclude=()):
 def _pin_trading_days(monkeypatch, calendars):
     """把 etf_data 的市场交易日历固定为测试给定序列（同时供 screen 复用）。"""
     import etf_data
+    # 旧用例测供应商 bar/探针回退路径：显式关闭新的官方完整日历，避免覆盖测试日历。
+    monkeypatch.setenv("IIA_OFFICIAL_CALENDAR", str(pathlib.Path(__file__).resolve().parent / "_no_official_calendar.json"))
     monkeypatch.setattr(
         etf_data, "market_trading_dates",
         lambda area, end=None, code=None: [
@@ -2046,14 +2048,15 @@ def test_r1_older_official_shares_fresh_price_is_l4_and_pass(monkeypatch, tmp):
     assert out["shares_date"] == "2026-12-01"
     assert out["size_yi"] == pytest.approx(shares * 2.0 / 1e8)
     assert out["expected_trade_date"] == "2026-12-16"
-    assert out["data_fresh"] is True and "fresh_reason" not in out
-    assert out["tier"] == "L4"
+    # v3.0 P1b：份额最多回退 1 个交易日；12-01 对 12-16 已超 lag → 不能 L4/pass。
+    assert out["data_fresh"] is False and "shares_date=2026-12-01" in out["fresh_reason"]
+    assert out["tier"] != "L4"
     dec = screen._decide_etf([{
         "code": "510300", "size": out["size_yi"], "tier": out["tier"],
         "data_fresh": out["data_fresh"], "fresh_reason": out.get("fresh_reason", ""),
         "trade_date": out["trade_date"], "nav_date": out["nav_date"],
         "shares_date": out["shares_date"]}])
-    assert dec["status"] == "pass" and dec["etf"]["shares_date"] == "2026-12-01"
+    assert dec["status"] == "unjudged"
 
 
 def test_r1_historical_asof_stale_price_is_unjudged(monkeypatch, tmp):

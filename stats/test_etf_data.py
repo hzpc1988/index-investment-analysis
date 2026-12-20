@@ -54,7 +54,8 @@ def test_tiers():
     assert etf_data.tier(_tier_rec(premium_pct=1)) == "L4-unverified"
     # 停牌/无成交 L1 优先于规模等后续判定；缺规模 L0；费率不完整 L3.5。
     assert etf_data.tier(_tier_rec(volume=0, size_yi=1)) == "L1"
-    assert etf_data.tier(_tier_rec(volume=None)) == "L1"
+    # v450 P1b：成交量 None 是缺失（未核实），只有 0 且有行情才是停牌候选。
+    assert etf_data.tier(_tier_rec(volume=None)) == "L4-unverified"
     assert etf_data.tier(_tier_rec(size_yi=None)) == "L0"
     assert etf_data.tier(_tier_rec(fee_complete=False)) == "L3.5"
     # 价格新鲜度未通过时只能是未核实（有 trade_date）或 L0（连 trade_date 都没有）。
@@ -125,6 +126,8 @@ def _weekdays(start: dt.date, end: dt.date):
 
 def _pin_trading_days(monkeypatch, cal):
     import etf_data
+    # 旧用例测供应商 bar/探针回退路径：显式关闭新的官方完整日历，避免覆盖测试日历。
+    monkeypatch.setenv("IIA_OFFICIAL_CALENDAR", str(pathlib.Path(__file__).resolve().parent / "_no_official_calendar.json"))
     monkeypatch.setattr(
         etf_data, "market_trading_dates",
         lambda area, end=None, code=None: [d for d in cal if end is None or d <= end])
@@ -163,9 +166,8 @@ def _setup_fetch_env(monkeypatch, tmp_path, *, shares_map, fees, bars, navs,
         return {k: dict(v) for k, v in shares_map.items()}
 
     monkeypatch.setattr(etf_data, "_official_shares_map", fake_share_map)
-    monkeypatch.setattr(etf_data, "_tencent_daily",
-                        lambda *a, **k: (_ for _ in ()).throw(
-                            AssertionError("有理杏仁日线时不应触发腾讯日线")))
+    # v450 P1b：价格双源始终并发对账；这里腾讯返回空（缺失）→ 理杏仁单源权限允许。
+    monkeypatch.setattr(etf_data, "_tencent_daily", lambda *a, **k: {})
     rows = lsjz if lsjz is not None else []
 
     def fake_urlopen(req, timeout=None):

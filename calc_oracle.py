@@ -47,6 +47,8 @@ __all__ = [
     "C5_REASON_DECLINE",
     "C5_REASON_RECORD_UNUSABLE",
     "C5_REASON_FIELD_MISSING",
+    "C5_REASON_INSUFFICIENT_PERIODS",
+    "C5_REASON_GAP_PENDING",
     "etf_size_yuan",
     "etf_size_passes_min",
     "classify_etf_candidate",
@@ -84,6 +86,8 @@ C5_REASON_GAP_UNVERIFIED = "季度数据缺失未核实"
 C5_REASON_DECLINE = "c5_financial_decline"
 C5_REASON_RECORD_UNUSABLE = "理杏仁季度记录字段缺失/不可用"
 C5_REASON_FIELD_MISSING = "财务字段缺失"
+C5_REASON_INSUFFICIENT_PERIODS = "财务报告不足两期"
+C5_REASON_GAP_PENDING = "季度缺口待核查"
 
 _OTHER_CHECKS = frozenset({"pass", "unknown", "fail"})
 
@@ -306,13 +310,16 @@ class C5State:
     """
 
     g_anomaly: bool = False
+    insufficient_periods: bool = False
+    gap_pending: bool = False
     quarter_gap: int = 1
     gap_states: tuple[str, ...] = ()
     confirmed_decline: bool = False
     missing_fields: bool = False
 
     def __post_init__(self) -> None:
-        for name in ("g_anomaly", "confirmed_decline", "missing_fields"):
+        for name in ("g_anomaly", "insufficient_periods", "gap_pending",
+                     "confirmed_decline", "missing_fields"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} 必须是 bool")
         if (not isinstance(self.quarter_gap, int)
@@ -342,6 +349,10 @@ def evaluate_c5(state: C5State) -> C5Expectation:
     if not isinstance(state, C5State):
         raise TypeError("state 必须是 C5State")
 
+    # 0) 方案 §8.4 第 2 步：数据不足两期先于一切（包括 G 异常）。
+    if state.insufficient_periods:
+        return C5Expectation(STATUS_UNJUDGED, C5_REASON_INSUFFICIENT_PERIODS)
+
     # 1) G 异常最先；即使同时 >12 月、C/H 或已确认下降也先待核。
     if state.g_anomaly:
         return C5Expectation(STATUS_UNJUDGED, C5_REASON_ANOMALY)
@@ -349,6 +360,10 @@ def evaluate_c5(state: C5State) -> C5Expectation:
     # 2) 先于任何缺口状态/端点下降：超过 12 个月不可比。
     if state.quarter_gap > 4:
         return C5Expectation(STATUS_UNJUDGED, C5_REASON_GAP_OVER_12M)
+
+    # 3b) 尚未执行缺失季度定向核查：资料不全，不能假设已披露或跨期。
+    if state.gap_pending:
+        return C5Expectation(STATUS_UNJUDGED, C5_REASON_GAP_PENDING)
 
     # 3) 缺口状态优先级：H；任一非 C/E（含 D、B 等）；C；全 E。
     states = state.gap_states

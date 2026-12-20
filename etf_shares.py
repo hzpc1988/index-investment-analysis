@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import datetime as dt
 import gzip
+import hashlib
 import html
 import http.client
 import json
@@ -59,7 +60,38 @@ BACKOFF_SECONDS = 0.5
 MAX_SZSE_PAGES = 200
 
 CACHE_DIR = config.CACHE_DIR / "etf_shares"
-CACHE_SCHEMA = 1
+CACHE_SCHEMA = 2
+TTL_HOURS = 12
+_RAW_LOCAL = threading.local()
+
+
+def _raw_begin() -> None:
+    _RAW_LOCAL.hashes = []
+
+
+def _raw_add(data: bytes) -> None:
+    try:
+        lst = getattr(_RAW_LOCAL, "hashes", None)
+        if lst is None:
+            lst = []
+            _RAW_LOCAL.hashes = lst
+        lst.append(hashlib.sha256(data).hexdigest())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _raw_take() -> list[str]:
+    try:
+        lst = list(getattr(_RAW_LOCAL, "hashes", []) or [])
+        _RAW_LOCAL.hashes = []
+        return lst
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _canonical_hash(rows: dict, sources: dict) -> str:
+    return hashlib.sha256(json.dumps({"rows": rows, "sources": sources}, ensure_ascii=False,
+                                     sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 # 保护内存缓存、磁盘缓存和网络加载；get_shares 的历史回退也在此锁内。
 _LOCK = threading.RLock()
@@ -190,6 +222,24 @@ def _parse_wan(value) -> tuple[float, float] | None:
     return raw_value, shares
 
 
+def _raw_decimal_text(value) -> str | None:
+    """原始“万份”文本的规范十进制字符串（不经过二进制 float，供 oracle 精确复算）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    text = html.unescape(str(value).strip())
+    text = re.sub(r"<[^>]*>", "", text).replace("\xa0", " ")
+    text = re.sub(r"\s+", "", text).replace(",", "").replace("，", "")
+    if not text or text in {"-", "--", "—", "－", "N/A", "null", "None"}:
+        return None
+    try:
+        dec = Decimal(text)
+    except InvalidOperation:
+        return None
+    if not dec.is_finite() or dec < 0:
+        return None
+    return format(dec, "f")
+
+
 def _record_valid(code: str, rec, target: str, source: str) -> bool:
     """校验一条完整结果/缓存记录，防止错日、错源、错单位或坏数值被复用。"""
     if not isinstance(rec, dict):
@@ -236,6 +286,7 @@ def _http_get_json(url: str, *, headers: dict[str, str] | None = None,
             req = urllib.request.Request(url, headers=request_headers)
             with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
                 raw = resp.read()
+            _raw_add(raw)
             if raw[:2] == b"\x1f\x8b":
                 raw = gzip.decompress(raw)
             return json.loads(raw.decode("utf-8-sig"))
@@ -309,6 +360,7 @@ def _parse_sse_rows(rows, target: str) -> dict[str, dict]:
             "shares_source": "SSE",
             "raw_unit": "万份",
             "raw_value": raw_value,
+            "raw_text": _raw_decimal_text(row.get("TOT_VOL")),
             "raw_tot_vol_wan": raw_cell,
         }
         name = _clean_text(row.get("SEC_NAME"))
@@ -378,6 +430,7 @@ def _parse_szse_list_rows(rows, target: str) -> dict[str, dict]:
             "shares_source": "SZSE",
             "raw_unit": "万份",
             "raw_value": raw_value,
+            "raw_text": _raw_decimal_text(row.get("dqgm")),
             "raw_dqgm": raw_cell,
         }
         name = _clean_text(row.get("jjjcurl"))
@@ -472,6 +525,7 @@ def _parse_szse_history_rows(rows, code: str, target: str) -> dict | None:
         "shares_source": "SZSE",
         "raw_unit": "万份",
         "raw_value": raw_value,
+        "raw_text": _raw_decimal_text(best[1].get("current_size")) if isinstance(best[1], dict) else None,
         "raw_current_size": raw_cell,
     }
     name = _clean_text(best[1].get("security_short_name"))
@@ -560,6 +614,15 @@ def _read_cache(target: str) -> dict[str, dict] | None:
     if not isinstance(obj.get("saved_at"), str) or not obj.get("saved_at"):
         invalid("saved_at 缺失")
         return None
+    try:
+        _saved = dt.datetime.fromisoformat(obj["saved_at"])
+        _ttl = float(obj.get("ttl_hours") or TTL_HOURS)
+        if dt.datetime.now().astimezone() - (_saved if _saved.tzinfo else _saved.astimezone()) >= dt.timedelta(hours=_ttl):
+            invalid("超过TTL")
+            return None
+    except (TypeError, ValueError):
+        invalid("saved_at 非法")
+        return None
     sources = obj.get("sources")
     rows = obj.get("rows")
     if not isinstance(sources, dict) or not isinstance(rows, dict) or not rows:
@@ -602,21 +665,36 @@ def _read_cache(target: str) -> dict[str, dict] | None:
     if actual != declared:
         invalid(f"行数与 sources 声明不一致：{actual} != {declared}")
         return None
+    _canon = _canonical_hash(validated, sources)
+    if obj.get("canonical_payload_sha256") is not None and obj.get("canonical_payload_sha256") != _canon:
+        invalid("canonical hash 不符")
+        return None
     return validated
 
 
-def _write_cache(target: str, rows: dict[str, dict], sse_count: int, szse_count: int) -> None:
+def _write_cache(target: str, rows: dict[str, dict], sse_count: int, szse_count: int,
+                 raw_hashes: list[str] | None = None) -> None:
     path = _cache_path(target)
+    _sources = {
+        "SSE": {"ok": True, "rows": sse_count, "shares_date": target,
+                "endpoint": SSE_URL},
+        "SZSE": {"ok": True, "rows": szse_count, "shares_date": target,
+                 "endpoint": SZSE_URL},
+    }
+    _raw_hashes = list(raw_hashes or [])
+    _raw_digest = (hashlib.sha256(json.dumps(_raw_hashes, separators=(",", ":")).encode()).hexdigest()
+                   if _raw_hashes else None)
     payload = {
         "schema_version": CACHE_SCHEMA,
         "target": target,
         "saved_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-        "sources": {
-            "SSE": {"ok": True, "rows": sse_count, "shares_date": target,
-                    "endpoint": SSE_URL},
-            "SZSE": {"ok": True, "rows": szse_count, "shares_date": target,
-                     "endpoint": SZSE_URL},
-        },
+        "ttl_hours": TTL_HOURS,
+        "canonicalization_version": "iia-etf-shares/2",
+        "canonical_payload_sha256": _canonical_hash(rows, _sources),
+        "raw_response_sha256": _raw_digest,
+        "raw_response_hashes": _raw_hashes,
+        "evidence_grade": ("normalized_snapshot" if _raw_digest else "legacy_cache"),
+        "sources": _sources,
         "rows": rows,
     }
     tmp_name: str | None = None
@@ -674,6 +752,7 @@ def load_official_shares(target, *, force: bool = False,
             if cached is not None:
                 _MEMORY[target_iso] = cached
                 return _copy_mapping(cached)
+        _raw_begin()
         sse_source = sse_fetcher if sse_fetcher is not None else fetch_sse_shares
         szse_source = szse_fetcher if szse_fetcher is not None else fetch_szse_list_shares
         sse_rows = _call_source(sse_source, target_iso, "SSE")
@@ -685,7 +764,8 @@ def load_official_shares(target, *, force: bool = False,
             combined[code] = rec
         if sse_rows and szse_rows:
             _MEMORY[target_iso] = _copy_mapping(combined)
-            _write_cache(target_iso, combined, len(sse_rows), len(szse_rows))
+            _write_cache(target_iso, combined, len(sse_rows), len(szse_rows),
+                         raw_hashes=_raw_take())
         elif sse_rows or szse_rows:
             LOGGER.warning(
                 "目标日 %s 官方份额不完整（SSE=%d，SZSE=%d），不缓存为完整结果",

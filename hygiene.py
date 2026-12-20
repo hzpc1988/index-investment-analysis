@@ -143,8 +143,10 @@ def check(root: pathlib.Path | None = None, *, quiet: bool = False) -> CheckResu
         sealed_complete = False
         if a and _valid_report(a):
             try:
-                import report_seal
-                sealed_complete, _ = report_seal.verify_seal(root, atlas[day])
+                import report_verify
+                _vd = report_verify.verify_detail(root, atlas[day])
+                sealed_complete = bool(_vd.get("integrity_ok")) and _vd.get("delivery_state") in (
+                    "sealed_anchored", "sealed_unanchored")
             except Exception:  # noqa: BLE001
                 sealed_complete = False
         # v427 单文件交付：有效 seal 单独即可证明报告组完整；旧三 HTML 组保留兼容。

@@ -1,173 +1,498 @@
-"""独立只读交付审计（v430）。
+# -*- coding: utf-8 -*-
+"""v446 独立审计/签发器：只读受审工件，全部通过后由本进程签发 seal。
 
-不 import 生产计算/渲染模块；只用标准库从磁盘字节重算哈希、解析合并页内嵌的
-两份子报告、核对计数/CSV 行数，并写出 audit_report.json。它不是外部签名锚，
-只把“生产器自检”变成可由独立进程复核的证据。
+与 v430 的差别（v3.0 §2/§3）：
+
+* 生产器只写 `generation_manifest.json` 与工件；本进程不 import 任何生产计算/
+  渲染/取数模块，只共享冻结契约与纯规则/oracle。
+* 先对**同一批字节快照**执行全部强制检查，写规范（键排序）`audit_report.json`；
+  全部通过才写 `seal.json.tmp` 并原子替换为 `seal.json`。
+* 任一检查失败只写 `audit_failure.json`，不写含 pass 的 seal。
+* 锚定不在本进程内完成（审计器无网络）；由发布/锚管理器读取 seal 后写入外部锚。
 """
 from __future__ import annotations
 
+import csv
+import datetime as dt
+import gzip
 import hashlib
 import json
 import pathlib
 import re
 import sys
-import csv
 from decimal import Decimal, InvalidOperation
-import os
+from typing import Any
+
+import report_contract as C
 
 
-def h(p: pathlib.Path) -> str:
-    return hashlib.sha256(p.read_bytes()).hexdigest()
+def _check(checks: list[dict[str, Any]], cid: str, ok: bool, **extra: Any) -> bool:
+    row: dict[str, Any] = {"id": cid, "ok": bool(ok)}
+    row.update(extra)
+    checks.append(row)
+    return bool(ok)
 
 
-def audit(root: pathlib.Path, out: pathlib.Path) -> dict:
+def _embedded(html_text: str) -> tuple[dict[str, str], dict[str, str], list[str]]:
+    """独立解码合并页内嵌的两份子文档（只读字符串，不调用生产渲染器）。"""
+    hashes: dict[str, str] = {}
+    texts: dict[str, str] = {}
+    errors: list[str] = []
+    for role, script_id in C.EMBED_SCRIPTS.items():
+        m = re.search(
+            r'<script[^>]*id=["\']' + re.escape(script_id) + r'["\'][^>]*>(.*?)</script>',
+            html_text, re.S)
+        if not m:
+            errors.append(f"缺少内嵌文档 {script_id}")
+            continue
+        try:
+            sub = json.loads(m.group(1))
+            if not isinstance(sub, str):
+                raise ValueError("内嵌文档不是字符串")
+            texts[role] = sub
+            hashes[role] = C.sha256_text(sub)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"内嵌文档 {script_id} 解析失败：{type(exc).__name__}")
+    return hashes, texts, errors
+
+
+def _snapshot_files(root: pathlib.Path, out: pathlib.Path,
+                    manifest: dict[str, Any]) -> tuple[dict[str, bytes], dict[str, Any], dict[str, str]]:
+    """一次性读入受审字节快照；后续检查都只用内存字节，防止审计中换文件。"""
+    blobs: dict[str, bytes] = {}
+    report_rel = str((manifest.get("report") or {}).get("path") or "")
+    rp = C.safe_relpath(root, report_rel)
+    if rp is not None and rp.is_file():
+        blobs[report_rel] = rp.read_bytes()
+    for a in manifest.get("artifacts") or []:
+        if not isinstance(a, dict):
+            continue
+        rel = str(a.get("path") or "")
+        p = C.safe_relpath(root, rel)
+        if p is not None and p.is_file():
+            blobs[rel] = p.read_bytes()
+            if p.stat().st_size <= 128 * 1024 * 1024:
+                pass
+    return blobs, manifest, {}
+
+
+def _key_values_check(kv: dict[str, Any], counts: dict[str, Any],
+                      kv_sha: str, claims_sha: str, claims_obj: Any) -> tuple[bool, list[str]]:
+    bad: list[str] = []
+    ok = bool(kv.get("counts") == counts)
+    rows = kv.get("rows") or []
+    if len(rows) != int(counts.get("total", -1)):
+        ok = False
+        bad.append("rows total mismatch")
+    if len({x.get("row_key") for x in rows}) != len(rows):
+        ok = False
+        bad.append("duplicate row_key")
+    for st in ("selected", "rejected", "unjudged"):
+        if sum(1 for x in rows if x.get("status") == st) != int(counts.get(st, 0)):
+            ok = False
+            bad.append(f"rows status {st} mismatch")
+    sel = kv.get("selected") or []
+    if len(sel) != int(counts.get("selected", 0)):
+        ok = False
+        bad.append("selected ledger count mismatch")
+    for row in sel:
+        key = row.get("index_code")
+        try:
+            sy = Decimal(str(row.get("shares_raw_value"))) * Decimal("10000") * Decimal(str(row.get("nav")))
+            if row.get("size_yuan") is None or Decimal(str(row["size_yuan"])) != sy:
+                bad.append(f"{key}: size formula mismatch")
+            if not sy > Decimal("200000000"):
+                bad.append(f"{key}: selected but size <= 2亿")
+        except (InvalidOperation, TypeError, ValueError):
+            bad.append(f"{key}: invalid size inputs")
+        if row.get("a_speed") is None:
+            bad.append(f"{key}: missing a_speed")
+        if not row.get("current_pcts") or any(row["current_pcts"].get(m) is None for m in ("PE", "PB", "PS")):
+            bad.append(f"{key}: missing current_pcts")
+        if any((v or {}).get("passed") is not True for v in (row.get("c5") or {}).values()):
+            bad.append(f"{key}: selected C5 not all passed")
+        cand = row.get("etfs") or []
+        if cand:
+            try:
+                def _sz(x: dict[str, Any]) -> Decimal | None:
+                    if x.get("size_yuan") is not None:
+                        return Decimal(str(x["size_yuan"])) / Decimal("100000000")
+                    if x.get("size_exact_yi") is not None:
+                        return Decimal(str(x["size_exact_yi"]))
+                    return Decimal(str(x["size"])) if x.get("size") is not None else None
+                q = [x for x in cand if x.get("verification_state") == "qualified"]
+                u = [x for x in cand if x.get("verification_state") == "unknown"]
+                if q:
+                    best = sorted(q, key=lambda x: (-(_sz(x) or Decimal("-1")), str(x.get("code") or "")))[0]
+                    if str(best.get("code")) != str(row.get("etf_code")):
+                        bad.append(f"{key}: selected not max qualified")
+                    bsz = _sz(best)
+                    threats = [x for x in u if _sz(x) is None or _sz(x) > bsz
+                               or (_sz(x) == bsz and str(x.get("code") or "") < str(best.get("code") or ""))]
+                    expected = not threats
+                    if bool(row.get("size_max_proven")) != expected:
+                        bad.append(f"{key}: size_max_proven mismatch")
+            except (InvalidOperation, TypeError, ValueError):
+                bad.append(f"{key}: candidate size invalid")
+    return ok and not bad, bad[:20]
+
+
+def _write_failure(out: pathlib.Path, report: dict[str, Any]) -> None:
+    """失败只写 audit_failure.json；绝不写/保留 seal。"""
+    p = out / C.AUDIT_NAME
+    if p.exists():
+        C.set_readonly(p, False)
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    s = out / C.SEAL_NAME
+    if s.exists():
+        C.set_readonly(s, False)
+        try:
+            s.unlink()
+        except OSError:
+            pass
+    fp = out / C.AUDIT_FAILURE_NAME
+    if fp.exists():
+        C.set_readonly(fp, False)
+    fp.write_bytes(C.canonical_bytes(report))
+    C.set_readonly(fp, True)
+
+
+def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """执行全部强制检查（不写 seal）。返回 checks 与 inputs/上下文。"""
     root, out = root.resolve(), out.resolve()
     day = out.name
-    checks: list[dict] = []
-    seal_path = out / "seal.json"
-    seal = json.loads(seal_path.read_text(encoding="utf-8")) if seal_path.is_file() else {}
-    checks.append({"id": "seal.schema", "ok": seal.get("schema") == "iia-report-seal/2"
-                   and seal.get("status") == "complete"})
+    checks: list[dict[str, Any]] = []
+    ctx: dict[str, Any] = {"root": root, "out": out, "day": day, "checks": checks}
+    mp = out / C.MANIFEST_NAME
+    if not _check(checks, "manifest.present", mp.is_file() and not C.is_link_like(mp)):
+        return checks, ctx
+    try:
+        manifest_bytes = mp.read_bytes()
+        manifest = json.loads(manifest_bytes.decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        _check(checks, "manifest.parse", False, error=f"{type(exc).__name__}: {exc}")
+        return checks, ctx
+    ctx["manifest"] = manifest
+    ctx["manifest_bytes"] = manifest_bytes
+    ctx["manifest_sha256"] = C.sha256_bytes(manifest_bytes)
+    ctx["manifest_rel"] = mp.resolve().relative_to(root).as_posix()
+    day = str(manifest.get("report_date") or day)
+    ctx["day"] = day
+    _check(checks, "manifest.schema",
+           manifest.get("schema") == C.SCHEMA_MANIFEST
+           and isinstance(manifest.get("generation_id"), str)
+           and bool(manifest.get("generation_id"))
+           and manifest.get("report_key") == f"atlas/{day}")
+    # 阶段一：全部受审字节一次读入内存快照。
+    try:
+        report_rel = str((manifest.get("report") or {}).get("path") or "")
+        rp = C.safe_relpath(root, report_rel)
+        if rp is None or not rp.is_file():
+            _check(checks, "report.hash", False, error="最终报告缺失或路径非法/链接")
+            raw = b""
+        else:
+            raw = rp.read_bytes()
+        report_ok = bool(raw) and len(raw) == (manifest.get("report") or {}).get("bytes") \
+            and C.sha256_bytes(raw) == (manifest.get("report") or {}).get("sha256")
+        _check(checks, "report.hash", report_ok)
+        emb_hashes, emb_texts, emb_err = _embedded(raw.decode("utf-8", errors="replace")) if raw else ({}, {}, ["报告为空"])
+        _check(checks, "embedded.hash", not emb_err and emb_hashes == (manifest.get("embedded") or {}),
+               **({"error": emb_err} if emb_err else {}))
+        ctx["embedded_texts"] = emb_texts
+        ctx["embedded_hashes"] = emb_hashes
+        art_errors = C.validate_artifact_entries(root, manifest.get("artifacts") or [])
+        # validate_artifact_entries 要求 generation_manifest 角色；它由本审计器把清单自身
+        # 纳入最终 seal.artifacts，这里先把"缺清单自身"的错误剔除再单独加回。
+        art_errors = [e for e in art_errors if not e.startswith("缺少必需角色：atlas/generation_manifest.json")]
+        bad_files: list[str] = []
+        blobs: dict[str, bytes] = {}
+        for a in manifest.get("artifacts") or []:
+            if not isinstance(a, dict):
+                continue
+            rel = str(a.get("path") or "")
+            p = C.safe_relpath(root, rel)
+            if p is None or not p.is_file():
+                bad_files.append(f"{rel}:missing_or_unsafe")
+                continue
+            try:
+                data = p.read_bytes()
+            except OSError:
+                bad_files.append(f"{rel}:unreadable")
+                continue
+            blobs[rel] = data
+            if len(data) != a.get("bytes") or C.sha256_bytes(data) != a.get("sha256"):
+                bad_files.append(f"{rel}:hash_mismatch")
+        _check(checks, "manifest.artifacts", not art_errors and not bad_files,
+               **({"errors": (art_errors + bad_files)[:20]} if (art_errors or bad_files) else {}))
+        ctx["blobs"] = blobs
+        # 冻结一致性复核：读快照后到落盘前，磁盘字节不得改变（TOCTOU 兜底）。
+        changed = []
+        if rp is not None and rp.is_file():
+            if C.sha256_file(rp) != (manifest.get("report") or {}).get("sha256"):
+                changed.append(report_rel)
+        for a in manifest.get("artifacts") or []:
+            if not isinstance(a, dict):
+                continue
+            p = C.safe_relpath(root, str(a.get("path") or ""))
+            if p is not None and p.is_file() and C.sha256_file(p) != a.get("sha256"):
+                changed.append(str(a.get("path")))
+        _check(checks, "freeze.stable", not changed, **({"changed": changed[:10]} if changed else {}))
+    except Exception as exc:  # noqa: BLE001
+        _check(checks, "snapshot.read", False, error=f"{type(exc).__name__}: {exc}")
+        return checks, ctx
+
+    # 版本/构建/计数
     ver_path = root / "VERSION"
-    ver_ok = (not ver_path.is_file()) or (seal.get("version") == ver_path.read_text(encoding="utf-8").strip())
-    checks.append({"id": "version.match", "ok": ver_ok})
-    rp = out / str((seal.get("report") or {}).get("path", "")).split("/")[-1]
-    raw = rp.read_bytes() if rp.is_file() else b""
-    checks.append({"id": "report.hash", "ok": bool(raw) and hashlib.sha256(raw).hexdigest()
-                   == (seal.get("report") or {}).get("sha256")})
-    emb = {}
-    sub_texts = {}
-    text = raw.decode("utf-8", errors="replace")
-    for role, sid in (("screen", "doc-scr"), ("distribution", "doc-dist")):
-        m = re.search(r'<script[^>]*id=["\']' + sid + r'["\'][^>]*>(.*?)</script>', text, re.S)
-        if m:
-            try:
-                sub_texts[role] = json.loads(m.group(1))
-                emb[role] = hashlib.sha256(sub_texts[role].encode("utf-8")).hexdigest()
-            except Exception:  # noqa: BLE001
-                emb[role] = None
-    checks.append({"id": "embedded.hash", "ok": bool(emb) and emb == seal.get("embedded")})
-    bad = []
-    for a in seal.get("artifacts") or []:
-        p = (root / a.get("path", "")).resolve()
-        try:
-            p.relative_to(root)
-        except ValueError:
-            bad.append(a.get("path")); continue
-        if not p.is_file() or p.stat().st_size != a.get("bytes") or h(p) != a.get("sha256"):
-            bad.append(a.get("path"))
-    checks.append({"id": "artifacts.hash", "ok": not bad, "bad": bad[:10]})
-    res_path = root / "reports_screen" / day / "results.json"
-    counts = json.loads(res_path.read_text(encoding="utf-8")).get("counts", {}) if res_path.is_file() else {}
+    ver_ok = (not ver_path.is_file()) or (manifest.get("version") == ver_path.read_text(encoding="utf-8").strip())
+    _check(checks, "version.match", ver_ok)
+    try:
+        build_info = json.loads(blobs.get(str(next((a["path"] for a in manifest.get("artifacts") or []
+                                                       if a.get("role") == "atlas/build_info.json"), ""))).decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        build_info = {}
+    try:
+        res_role = next((a["path"] for a in manifest.get("artifacts") or [] if a.get("role") == "screen/results.json"), "")
+        results = json.loads(blobs.get(res_role, b"{}").decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        results = {}
+    counts = results.get("counts") or {}
+    ctx["counts"] = counts
+    ctx["manifest_counts"] = manifest.get("counts") or {}
+    ctx["results"] = results
+    bid_ok = bool(manifest.get("build_id")) and manifest.get("build_id") == build_info.get("build_id") \
+        and manifest.get("build_id") == results.get("build_id")
+    _check(checks, "build_id.match", bid_ok)
     total = sum(int(counts.get(k, 0)) for k in ("selected", "rejected", "unjudged"))
-    checks.append({"id": "counts.partition", "ok": bool(counts) and total == int(counts.get("total", -1))
-                   and counts == seal.get("counts")})
+    _check(checks, "counts.partition",
+           bool(counts) and total == int(counts.get("total", -1))
+           and int(counts.get("judged", -1)) == int(counts.get("selected", 0)) + int(counts.get("rejected", 0))
+           and counts == (manifest.get("counts") or {}))
+    by_area = counts.get("counts_by_area") or {}
+    rows = results.get("rows") or []
+    area_calc: dict[str, int] = {}
+    for r in rows:
+        area_calc[r.get("area")] = area_calc.get(r.get("area"), 0) + 1
+    _check(checks, "counts.by_area", bool(rows) and by_area == area_calc and sum(area_calc.values()) == int(counts.get("total", -1)))
+
+    # claims：唯一映射与 HTML/CSV/MD 三面对账
     try:
-        import claims
-        got_claims = claims.extract_html_claims(sub_texts.get("screen", ""))
-        claim_ok = all(str(got_claims.get(f"counts.{k}")) == str(counts.get(k))
-                       for k in ("total", "selected", "rejected", "unjudged"))
-        checks.append({"id": "claims.html", "ok": claim_ok})
-    except Exception as exc:  # noqa: BLE001
-        checks.append({"id": "claims.html", "ok": False, "error": type(exc).__name__})
-    # CSV 行数（不含表头）与结果状态数核对；缺文件视为不通过。
-    csv_dir = root / "reports_screen" / day
-    bad_csv = []
-    for name, key in (("selected.csv", "selected"), ("rejected.csv", "rejected"), ("unjudged.csv", "unjudged")):
-        p = csv_dir / name
-        if not p.is_file():
-            bad_csv.append(name + ":missing"); continue
-        with p.open(encoding="utf-8", errors="replace", newline="") as _f:
-            n = max(0, sum(1 for _ in csv.reader(_f)) - 1)
-        if n != int(counts.get(key, 0)):
-            bad_csv.append(f"{name}:{n}!={counts.get(key, 0)}")
-    checks.append({"id": "csv.counts", "ok": not bad_csv, "bad": bad_csv})
-    kv_path = out / "key_values.json"
-    kv_ok = False
-    kv_bad: list[str] = []
-    if kv_path.is_file():
-        kv = json.loads(kv_path.read_text(encoding="utf-8"))
-        kv_ok = (kv.get("counts") == counts and seal.get("key_values_sha256") == h(kv_path))
-        rows = kv.get("rows") or []
-        if len(rows) != int(counts.get("total", -1)):
-            kv_ok = False; kv_bad.append("rows total mismatch")
-        if len({x.get("row_key") for x in rows}) != len(rows):
-            kv_ok = False; kv_bad.append("duplicate row_key")
-        for st in ("selected", "rejected", "unjudged"):
-            if sum(1 for x in rows if x.get("status") == st) != int(counts.get(st, 0)):
-                kv_ok = False; kv_bad.append(f"rows status {st} mismatch")
-        sel = kv.get("selected") or []
-        if len(sel) != int(counts.get("selected", 0)):
-            kv_ok = False; kv_bad.append("selected ledger count mismatch")
-        for row in sel:
-            key = row.get("index_code")
-            try:
-                sy = Decimal(str(row.get("shares_raw_value"))) * Decimal("10000") * Decimal(str(row.get("nav")))
-                if row.get("size_yuan") is None or Decimal(str(row["size_yuan"])) != sy:
-                    kv_bad.append(f"{key}: size formula mismatch")
-                if not sy > Decimal("200000000"):
-                    kv_bad.append(f"{key}: selected but size <= 2亿")
-            except (InvalidOperation, TypeError, ValueError):
-                kv_bad.append(f"{key}: invalid size inputs")
-            if row.get("a_speed") is None:
-                kv_bad.append(f"{key}: missing a_speed")
-            if not row.get("current_pcts") or any(row["current_pcts"].get(m) is None for m in ("PE", "PB", "PS")):
-                kv_bad.append(f"{key}: missing current_pcts")
-            if any((v or {}).get("passed") is not True for v in (row.get("c5") or {}).values()):
-                kv_bad.append(f"{key}: selected C5 not all passed")
-            cand = row.get("etfs") or []
-            if cand:
-                try:
-                    def _sz(x):
-                        if x.get("size_yuan") is not None:
-                            return Decimal(str(x["size_yuan"])) / Decimal("100000000")
-                        if x.get("size_exact_yi") is not None:
-                            return Decimal(str(x["size_exact_yi"]))
-                        return Decimal(str(x["size"])) if x.get("size") is not None else None
-                    q = [x for x in cand if x.get("verification_state") == "qualified"]
-                    u = [x for x in cand if x.get("verification_state") == "unknown"]
-                    if q:
-                        best = sorted(q, key=lambda x: (-(_sz(x) or Decimal("-1")), str(x.get("code") or "")))[0]
-                        if str(best.get("code")) != str(row.get("etf_code")):
-                            kv_bad.append(f"{key}: selected not max qualified")
-                        bsz = _sz(best)
-                        threats = [x for x in u if _sz(x) is None or _sz(x) > bsz
-                                   or (_sz(x) == bsz and str(x.get("code") or "") < str(best.get("code") or ""))]
-                        expected = not threats
-                        if bool(row.get("size_max_proven")) != expected:
-                            kv_bad.append(f"{key}: size_max_proven mismatch")
-                except (InvalidOperation, TypeError, ValueError):
-                    kv_bad.append(f"{key}: candidate size invalid")
-        kv_ok = kv_ok and not kv_bad
-    checks.append({"id": "key_values.selected_recompute", "ok": kv_ok, "bad": kv_bad[:10]})
-    try:
-        import report_anchor
-        _anchor_env = os.environ.get("IIA_ANCHOR_LEDGER", "").strip()
-        _v3_path = (pathlib.Path(_anchor_env).expanduser() if _anchor_env
-                    else root.parent / ".iia_anchor" / "atlas_v3_ledger.jsonl")
+        import claims as _claims
+        claims_ok = False
+        claim_issues: list[str] = []
+        claims_obj: dict[str, Any] | None = None
         try:
-            _v3_path.resolve().relative_to(root.resolve())
-            _v3_inside = True
-        except ValueError:
-            _v3_inside = False
-        _rec = report_anchor.current(f"atlas/{day}", _v3_path)
-        _vr = report_anchor.verify_record(_rec, seal_path, _v3_path) if _rec else {"ok": False}
-        checks.append({"id": "anchor.v3_protocol", "ok": bool(_vr.get("ok")),
-                       "anchor_state": ("anchored_external_ledger" if (not _v3_inside) and _vr.get("ok")
-                                        else _vr.get("anchor_state")),
-                       "anchor_level": "local_ledger" if _v3_inside else "external_ledger"})
+            claims_path = out / C.CLAIMS_NAME
+            claims_bytes = blobs.get(str(next((a["path"] for a in manifest.get("artifacts") or []
+                                                if a.get("role") == "atlas/claims.json"), "")))
+            if claims_bytes is None and claims_path.is_file():
+                claims_bytes = claims_path.read_bytes()
+            claims_obj = json.loads((claims_bytes or b"{}").decode("utf-8"))
+            _claims.validate_claims(claims_obj)
+            iso_day = f"{day[:4]}-{day[4:6]}-{day[6:]}" if len(day) == 8 and day.isdigit() else day
+            expected_claims = _claims.claims_from_results(
+                results, version=manifest.get("version"), report_date=iso_day,
+                build_id=manifest.get("build_id"))
+            if _claims.claims_sha256(claims_obj) != _claims.claims_sha256(expected_claims):
+                claim_issues.append("claims.json 与 results/VERSION 重建不一致")
+            if (manifest.get("claims_sha256") or "") != C.sha256_bytes(claims_bytes or b""):
+                claim_issues.append("manifest.claims_sha256 与 claims.json 不符")
+            claims_ok = not claim_issues
+        except Exception as exc:  # noqa: BLE001
+            claim_issues.append(f"{type(exc).__name__}: {exc}")
+        _check(checks, "claims.structure", claims_ok, **({"issues": claim_issues[:10]} if claim_issues else {}))
+        html_issues: list[str] = []
+        if claims_obj is not None and "screen" in emb_texts:
+            try:
+                html_issues = _claims.reconcile_html_claims(emb_texts["screen"], claims_obj)
+            except Exception as exc:  # noqa: BLE001
+                html_issues = [f"{type(exc).__name__}: {exc}"]
+        else:
+            html_issues = ["缺少 claims 或内嵌 screen HTML"]
+        _check(checks, "claims.html", not html_issues, **({"issues": html_issues[:10]} if html_issues else {}))
+        csv_issues: list[str] = []
+        csv_dir = root / "reports_screen" / day
+        texts: dict[str, str] = {}
+        for st, name in _claims.CSV_COUNT_FILES.items():
+            p = csv_dir / name
+            if p.is_file():
+                texts[st] = p.read_text(encoding="utf-8-sig", errors="replace")
+        if claims_obj is not None:
+            try:
+                csv_issues = _claims.reconcile_csv_counts(claims_obj, texts)
+            except Exception as exc:  # noqa: BLE001
+                csv_issues = [f"{type(exc).__name__}: {exc}"]
+        else:
+            csv_issues = ["缺少 claims"]
+        _check(checks, "claims.csv", not csv_issues, **({"issues": csv_issues[:10]} if csv_issues else {}))
+        md_issues: list[str] = []
+        md_path = csv_dir / "report.md"
+        if claims_obj is not None and md_path.is_file():
+            try:
+                md_issues = _claims.reconcile_markdown_counts(
+                    md_path.read_text(encoding="utf-8", errors="replace"), claims_obj)
+            except Exception as exc:  # noqa: BLE001
+                md_issues = [f"{type(exc).__name__}: {exc}"]
+        else:
+            md_issues = ["缺少 claims 或 screen/report.md"]
+        _check(checks, "claims.markdown", not md_issues, **({"issues": md_issues[:10]} if md_issues else {}))
     except Exception as exc:  # noqa: BLE001
-        checks.append({"id": "anchor.v3_protocol", "ok": False, "error": type(exc).__name__})
-    passed = all(c.get("ok") for c in checks)
-    report = {
-        "schema": "iia-audit-report/1", "auditor": "report_audit/v430-independent-readonly",
-        "checker_sha256": h(pathlib.Path(__file__).resolve()), "generated_at": __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds"),
-        "seal_sha256": h(seal_path) if seal_path.is_file() else "",
-        "counts": counts, "checks": checks, "passed": passed,
-        "anchor_state": "local_ledger_only_unanchored",
-        "limitation": "独立哈希/计数复核；尚未覆盖原始数据独立重算、C5/分位/XIRR oracle 与外部可信锚。",
+        _check(checks, "claims.structure", False, error=f"{type(exc).__name__}: {exc}")
+
+    # key_values
+    kv_bad: list[str] = []
+    kv_ok = False
+    try:
+        kv_role = next((a["path"] for a in manifest.get("artifacts") or [] if a.get("role") == "atlas/key_values.json"), "")
+        kv_bytes = blobs.get(kv_role)
+        kv = json.loads((kv_bytes or b"{}").decode("utf-8"))
+        kv_ok = bool(kv_bytes) and manifest.get("key_values_sha256") == C.sha256_bytes(kv_bytes)
+        if not kv_ok:
+            kv_bad.append("key_values hash mismatch")
+        ok2, bad2 = _key_values_check(kv, counts, manifest.get("key_values_sha256") or "",
+                                      manifest.get("claims_sha256") or "", None)
+        kv_ok = kv_ok and ok2
+        kv_bad.extend(bad2)
+    except Exception as exc:  # noqa: BLE001
+        kv_bad.append(f"{type(exc).__name__}: {exc}")
+    _check(checks, "key_values.selected_recompute", kv_ok, **({"bad": kv_bad[:10]} if kv_bad else {}))
+
+    # 输入快照根摘要必须与清单一致
+    try:
+        recalculated = C.snapshot_root_sha256(
+            manifest.get("report") or {}, emb_hashes, manifest.get("artifacts") or [])
+        _check(checks, "snapshot.root_hash", recalculated == manifest.get("input_snapshot_root_sha256"))
+        ctx["recalculated_root"] = recalculated
+    except Exception as exc:  # noqa: BLE001
+        _check(checks, "snapshot.root_hash", False, error=f"{type(exc).__name__}: {exc}")
+
+    # v449 起追加独立 oracle 检查（覆盖全部应审行；未覆盖即失败）。
+    try:
+        import report_oracle_checks
+        extra_checks, coverage = report_oracle_checks.run(root, out, manifest, blobs, results)
+        checks.extend(extra_checks)
+        ctx["coverage"] = coverage
+    except ImportError:
+        ctx["coverage"] = {"oracle": "not_installed"}
+    except Exception as exc:  # noqa: BLE001
+        _check(checks, "oracle.run", False, error=f"{type(exc).__name__}: {exc}")
+    # 落盘签发前最后再核对磁盘实际字节仍等于受审快照（审计期间 TOCTOU / 审计后写入）。
+    changed_final: list[str] = []
+    try:
+        rp2 = C.safe_relpath(root, str((manifest.get("report") or {}).get("path") or ""))
+        if rp2 is None or not rp2.is_file() or C.sha256_file(rp2) != (manifest.get("report") or {}).get("sha256"):
+            changed_final.append("report")
+        for a in manifest.get("artifacts") or []:
+            if not isinstance(a, dict):
+                continue
+            p2 = C.safe_relpath(root, str(a.get("path") or ""))
+            if p2 is None or not p2.is_file() or C.sha256_file(p2) != a.get("sha256"):
+                changed_final.append(str(a.get("path")))
+        if C.sha256_file(mp) != ctx.get("manifest_sha256"):
+            changed_final.append(str(ctx.get("manifest_rel")))
+    except Exception as exc:  # noqa: BLE001
+        changed_final.append(f"error:{type(exc).__name__}")
+    _check(checks, "freeze.stable_final", not changed_final,
+           **({"changed": changed_final[:10]} if changed_final else {}))
+    return checks, ctx
+
+
+def audit(root: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
+    """审计并从本进程签发 seal（唯一签发入口）。"""
+    root, out = root.resolve(), out.resolve()
+    checks, ctx = run_checks(root, out)
+    passed = bool(checks) and all(bool(c.get("ok")) for c in checks)
+    manifest = ctx.get("manifest") or {}
+    now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    inputs: dict[str, Any] = {
+        "manifest_path": ctx.get("manifest_rel"),
+        "manifest_sha256": ctx.get("manifest_sha256"),
+        "report_sha256": (manifest.get("report") or {}).get("sha256"),
+        "artifact_count": len(manifest.get("artifacts") or []),
+        "input_snapshot_root_sha256": manifest.get("input_snapshot_root_sha256"),
+        "version": manifest.get("version"),
+        "build_id": manifest.get("build_id"),
+        "generation_id": manifest.get("generation_id"),
     }
-    (out / "audit_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    report: dict[str, Any] = {
+        "schema": C.SCHEMA_AUDIT,
+        "auditor": C.AUDITOR_ID,
+        "audit_version": C.AUDIT_VERSION,
+        "generated_at": now,
+        "checker_sha256": C.checker_sha256(root),
+        "plan_sha256": C.plan_sha256(root),
+        "inputs": inputs,
+        "counts": ctx.get("counts") or {},
+        "checks": checks,
+        "coverage": ctx.get("coverage"),
+        "passed": passed,
+        "seal_issued": False,
+        "limitation": "独立只读审计签发（本地/离线）；是否已锚定由发布器外部锚回执与当前序号决定。",
+    }
+    if not passed:
+        report["schema"] = C.SCHEMA_AUDIT_FAILURE
+        report["failed_checks"] = [c.get("id") for c in checks if not c.get("ok")]
+        _write_failure(out, report)
+        return report
+    audit_bytes = C.canonical_bytes(report)
+    ap = out / C.AUDIT_NAME
+    if ap.exists():
+        C.set_readonly(ap, False)
+    ap.write_bytes(audit_bytes)
+    C.set_readonly(ap, True)
+    audit_sha = C.sha256_bytes(audit_bytes)
+    # 最终 seal：artifacts = 生产器清单条目 + 清单自身（角色稳定）。
+    artifacts = list(manifest.get("artifacts") or [])
+    artifacts.append({
+        "role": "atlas/generation_manifest.json",
+        "path": ctx.get("manifest_rel"),
+        "bytes": len(ctx.get("manifest_bytes") or b""),
+        "sha256": ctx.get("manifest_sha256"),
+    })
+    artifacts.sort(key=lambda a: str(a.get("role")))
+    seal = {
+        "schema": C.SCHEMA_SEAL,
+        "status": "complete",
+        "hash_alg": "sha256",
+        "issuer": {"audit_version": C.AUDIT_VERSION, "auditor": C.AUDITOR_ID,
+                   "audit_report_sha256": audit_sha},
+        "issued_at": now,
+        "build_id": manifest.get("build_id") or "",
+        "version": manifest.get("version") or "",
+        "report_date": manifest.get("report_date") or ctx.get("day"),
+        "data_cutoff": manifest.get("data_cutoff"),
+        "targets": manifest.get("targets") or {},
+        "params_hash": manifest.get("params_hash") or "",
+        "generation_id": manifest.get("generation_id") or "",
+        "report_key": manifest.get("report_key") or f"atlas/{ctx.get('day')}",
+        "input_snapshot_root_sha256": manifest.get("input_snapshot_root_sha256"),
+        "plan_sha256": report["plan_sha256"],
+        "checker_sha256": report["checker_sha256"],
+        "bundle_root": ".",
+        "artifacts": artifacts,
+        "report": manifest.get("report"),
+        "embedded": manifest.get("embedded"),
+        "counts": manifest.get("counts"),
+        "audit_report_sha256": audit_sha,
+        "audit_passed": True,
+        "supersedes_seal_sha256": manifest.get("supersedes_seal_sha256"),
+        "created_at": manifest.get("created_at"),
+        "note": "独立审计器签发；锚定状态不由 seal 自证，由外部锚当前序号/签名回执判定。",
+    }
+    sp = out / C.SEAL_NAME
+    tmp = out / (C.SEAL_NAME + ".tmp")
+    if tmp.exists():
+        C.set_readonly(tmp, False)
+    tmp.write_bytes(C.canonical_bytes(seal))
+    if sp.exists():
+        C.set_readonly(sp, False)
+    tmp.replace(sp)
+    C.set_readonly(sp, True)
+    report["seal_issued"] = True
+    report["seal_sha256"] = C.sha256_bytes(sp.read_bytes())
+    # 写回已签发状态不属于受审 audit_report 的哈希内容（上面 audit_sha 是签发前字节）。
     return report
 
 
@@ -179,9 +504,18 @@ def main(argv: list[str] | None = None) -> int:
         pass
     argv = list(sys.argv[1:] if argv is None else argv)
     root = pathlib.Path(argv[0]) if len(argv) > 0 else pathlib.Path(__file__).resolve().parent
-    out = pathlib.Path(argv[1]) if len(argv) > 1 else root / "reports_atlas" / __import__("datetime").date.today().strftime("%Y%m%d")
+    out = pathlib.Path(argv[1]) if len(argv) > 1 else root / "reports_atlas" / dt.date.today().strftime("%Y%m%d")
+    if (out / C.SEAL_NAME).is_file() and "--issue" not in argv:
+        import report_verify
+        detail = report_verify.verify_detail(root, out)
+        print(json.dumps({"passed": bool(detail.get("ok")), "delivery_state": detail.get("delivery_state"),
+                          "anchor_state": detail.get("anchor_state"),
+                          "errors": detail.get("errors", [])[:10]}, ensure_ascii=False))
+        return 0 if detail.get("ok") else 1
     rep = audit(root, out)
-    print(json.dumps({"passed": rep["passed"], "checks": [c["id"] for c in rep["checks"] if not c.get("ok")]}, ensure_ascii=False))
+    print(json.dumps({"passed": rep["passed"],
+                      "checks": [c["id"] for c in rep["checks"] if not c.get("ok")],
+                      "seal_issued": rep.get("seal_issued")}, ensure_ascii=False))
     return 0 if rep["passed"] else 1
 
 

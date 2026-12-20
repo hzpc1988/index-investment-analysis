@@ -1,0 +1,357 @@
+# -*- coding: utf-8 -*-
+"""v446 两阶段交付的生产器侧：暂存/冻结清单、提交给独立审计器、失败回滚。
+
+生产器只构建工件与 `generation_manifest.json`，**不写 seal.json、不签发 PASS**。
+独立审计器 `report_audit.audit()` 只读同一批字节，全部通过后才写
+`audit_report.json` 并原子签发 seal；发布/锚管理器随后写锚回执。
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import pathlib
+import shutil
+import tempfile
+import uuid
+from typing import Any
+
+import report_contract as C
+
+
+def _report_day(out_dir: pathlib.Path, day: str | None = None) -> str:
+    if day:
+        return str(day)
+    reports = sorted(out_dir.glob("估值分布与选指报告_*.html"))
+    if len(reports) == 1:
+        import re
+        m = re.search(r"_(\d{4})-(\d{2})-(\d{2})\.html$", reports[0].name)
+        if m:
+            return "".join(m.groups())
+    return out_dir.name
+
+
+def _embedded(html_text: str) -> tuple[dict[str, str], list[str]]:
+    import re
+    result: dict[str, str] = {}
+    errors: list[str] = []
+    for role, script_id in C.EMBED_SCRIPTS.items():
+        m = re.search(
+            r'<script[^>]*id=["\']' + re.escape(script_id) + r'["\'][^>]*>(.*?)</script>',
+            html_text, re.S)
+        if not m:
+            errors.append(f"缺少内嵌文档 {script_id}")
+            continue
+        try:
+            sub = json.loads(m.group(1))
+            if not isinstance(sub, str):
+                raise ValueError("内嵌文档不是字符串")
+            result[role] = C.sha256_text(sub)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"内嵌文档 {script_id} 解析失败：{type(exc).__name__}")
+    return result, errors
+
+
+GENERATED_IGNORE = frozenset({
+    C.SEAL_NAME, C.AUDIT_NAME, C.AUDIT_FAILURE_NAME, C.MANIFEST_NAME,
+    C.ANCHOR_RECEIPT_NAME, C.DELIVERY_STATE_NAME, C.BUILDING_NAME,
+    "delivery_state.json.tmp", "seal.json.tmp", "audit_report.json.tmp",
+})
+
+
+def artifact_paths(root: pathlib.Path, out_dir: pathlib.Path, day: str) -> list[pathlib.Path]:
+    """受管工件集合：根 atlas 元数据 + screen/distribution 下的文本证据。"""
+    root, out_dir = root.resolve(), out_dir.resolve()
+    paths = [
+        out_dir / "build_info.json",
+        out_dir / ".atlas_meta.json",
+        out_dir / "README.txt",
+        out_dir / C.KEY_VALUES_NAME,
+        out_dir / C.CLAIMS_NAME,
+    ]
+    for sub in ("reports_screen", "reports_distribution"):
+        d = root / sub / day
+        if d.is_dir():
+            paths += sorted(p for p in d.iterdir()
+                            if p.is_file() and p.name not in GENERATED_IGNORE
+                            and p.suffix.lower() in (".json", ".csv", ".md", ".txt", ".gz"))
+    return [p for p in paths if p.is_file()]
+    # 注意：不在这里包含 generation_manifest.json；清单不能自含自身哈希。
+
+
+def _collect_ids(artifacts: list[dict[str, Any]]) -> dict[str, Any]:
+    return {a["role"]: a for a in artifacts}
+
+
+def build_manifest(root: pathlib.Path, out_dir: pathlib.Path, *,
+                   day: str | None = None, guard: "GenerationGuard | None" = None) -> dict[str, Any]:
+    """写 generation_manifest.json（生产器侧，不含 seal/audit 结果）。"""
+    root, out_dir = root.resolve(), out_dir.resolve()
+    reports = sorted(out_dir.glob("估值分布与选指报告_*.html"))
+    if len(reports) != 1:
+        raise RuntimeError(f"最终报告数量异常：{len(reports)}")
+    report = reports[0]
+    day = _report_day(out_dir, day)
+    report_bytes = report.read_bytes()
+    report_text = report_bytes.decode("utf-8")
+    embedded, emb_err = _embedded(report_text)
+    if emb_err:
+        raise RuntimeError("；".join(emb_err))
+    results = json.loads((root / "reports_screen" / day / "results.json").read_text(encoding="utf-8"))
+    counts = results.get("counts") or {}
+    artifacts: list[dict[str, Any]] = []
+    seen_roles: set[str] = set()
+    for p in artifact_paths(root, out_dir, day):
+        role = C.role_for(root, p, out_dir, day)
+        if role is None:
+            raise RuntimeError(f"工件不在受管目录或路径非法：{p}")
+        if role in seen_roles:
+            raise RuntimeError(f"artifact role 重复：{role}")
+        if C.is_link_like(p) or any(C.is_link_like(q) for q in p.parents if q != root and root in q.parents):
+            raise RuntimeError(f"工件路径包含符号链接/联接：{p}")
+        seen_roles.add(role)
+        artifacts.append({
+            "role": role,
+            "path": p.resolve().relative_to(root).as_posix(),
+            "bytes": p.stat().st_size,
+            "sha256": C.sha256_file(p),
+        })
+    artifacts.sort(key=lambda x: x["role"])
+    build_info = json.loads((out_dir / "build_info.json").read_text(encoding="utf-8"))
+    key_values_sha = C.sha256_file(out_dir / C.KEY_VALUES_NAME)
+    claims_sha = C.sha256_file(out_dir / C.CLAIMS_NAME)
+    report_info = {"path": report.resolve().relative_to(root).as_posix(),
+                   "bytes": len(report_bytes), "sha256": C.sha256_bytes(report_bytes)}
+    root_sha = C.snapshot_root_sha256(report_info, embedded, artifacts)
+    old_gen_id = None
+    supersedes = None
+    if guard is not None:
+        old_gen_id = guard.old_generation_id
+        supersedes = guard.supersedes_seal_sha256
+    now = dt.datetime.now().astimezone()
+    generation_id = f"{day}-{build_info.get('build_id', '')}-{now:%Y%m%d%H%M%S}-{uuid.uuid4().hex[:6]}"
+    manifest = {
+        "schema": C.SCHEMA_MANIFEST,
+        "producer": "report_delivery/v446",
+        "generation_id": generation_id,
+        "report_key": f"atlas/{day}",
+        "build_id": build_info.get("build_id") or "",
+        "version": (root / "VERSION").read_text(encoding="utf-8").strip(),
+        "report_date": day,
+        "data_cutoff": counts.get("data_cutoff"),
+        "targets": build_info.get("targets") or {},
+        "params_hash": results.get("params_hash") or "",
+        "counts": counts,
+        "report": report_info,
+        "embedded": embedded,
+        "artifacts": artifacts,
+        "input_snapshot_root_sha256": root_sha,
+        "key_values_sha256": key_values_sha,
+        "claims_sha256": claims_sha,
+        "supersedes_seal_sha256": supersedes,
+        "anchor_requirement": "external_ci_attestation_or_signed_receipt",
+        "created_at": now.isoformat(timespec="seconds"),
+    }
+    mp = out_dir / C.MANIFEST_NAME
+    tmp = out_dir / (C.MANIFEST_NAME + ".tmp")
+    if tmp.exists():
+        C.set_readonly(tmp, False)
+    tmp.write_text(json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=1) + "\n",
+                   encoding="utf-8", newline="\n")
+    if mp.exists():
+        C.set_readonly(mp, False)
+    os.replace(tmp, mp)
+    # 冻结：只读位只是补充；审计器/验证器仍逐字节核对同一快照。
+    for p in [report] + [root / a["path"] for a in artifacts] + [mp]:
+        C.set_readonly(p, True)
+    return manifest
+
+
+class GenerationGuard:
+    """一次 atlas 生成的暂存/回滚上下文（不签发任何 PASS）。"""
+
+    def __init__(self, root: pathlib.Path, out_dir: pathlib.Path):
+        self.root = pathlib.Path(root).resolve()
+        self.out = pathlib.Path(out_dir).resolve()
+        self.backup_dir: pathlib.Path | None = None
+        self.backed: dict[str, bytes] = {}
+        self.modes: dict[str, int] = {}
+        self.old_generation_id: str | None = None
+        self.old_seal_sha256: str | None = None
+        self.supersedes_seal_sha256: str | None = None
+        self.building = False
+
+    def begin(self) -> "GenerationGuard":
+        self.out.mkdir(parents=True, exist_ok=True)
+        seal_path = self.out / C.SEAL_NAME
+        seal: dict[str, Any] | None = None
+        if seal_path.is_file():
+            try:
+                seal = json.loads(seal_path.read_text(encoding="utf-8"))
+                if isinstance(seal, dict):
+                    self.old_generation_id = seal.get("generation_id")
+                    self.supersedes_seal_sha256 = C.sha256_file(seal_path)
+            except Exception:  # noqa: BLE001
+                pass
+            # 备份旧封存包（含报告/全部附件/审计报告/交付状态），失败可恢复。
+            self.backup_dir = pathlib.Path(tempfile.mkdtemp(prefix=f"iia-rollback-{self.out.name}-"))
+            candidates = [seal_path]
+            if isinstance(seal, dict):
+                rels = [str((seal.get("report") or {}).get("path") or "")]
+                rels += [str(a.get("path") or "") for a in (seal.get("artifacts") or [])]
+                for extra in (C.AUDIT_NAME, C.DELIVERY_STATE_NAME, C.ANCHOR_RECEIPT_NAME,
+                              C.MANIFEST_NAME, C.CLAIMS_NAME):
+                    rels.append((self.out / extra).resolve().relative_to(self.root).as_posix()
+                                if self.out.resolve().is_relative_to(self.root) else "")
+                for rel in rels:
+                    p = C.safe_relpath(self.root, rel)
+                    if p is not None and p.is_file() and not C.is_link_like(p):
+                        candidates.append(p)
+            for p in candidates:
+                if not p.is_file():
+                    continue
+                try:
+                    rel = p.resolve().relative_to(self.root).as_posix()
+                except ValueError:
+                    continue
+                if rel in self.backed:
+                    continue
+                try:
+                    self.modes[rel] = p.stat().st_mode
+                    self.backed[rel] = p.read_bytes()
+                    C.set_readonly(p, False)
+                    dst = self.backup_dir / pathlib.Path(*pathlib.PurePosixPath(rel).parts)
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(self.backed[rel])
+                except OSError:
+                    continue
+        # 失效旧 seal/审计/交付状态，并标记 .building；旧 current 仍在锚账本中，
+        # 但任何缺 seal/.building 的组不可交付，直到新审计成功并锚定。
+        for name in (C.SEAL_NAME, C.AUDIT_NAME, C.AUDIT_FAILURE_NAME,
+                     C.DELIVERY_STATE_NAME, C.ANCHOR_RECEIPT_NAME, C.MANIFEST_NAME):
+            p = self.out / name
+            if p.exists():
+                C.set_readonly(p, False)
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+        self.seal_backup_sha = self.backed.get(
+            self.out.joinpath(C.SEAL_NAME).resolve().relative_to(self.root).as_posix()) \
+            if self.out.resolve().is_relative_to(self.root) else None
+        marker = {"schema": "iia-building/1", "pid": os.getpid(),
+                  "started_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                  "old_generation_id": self.old_generation_id,
+                  "supersedes_seal_sha256": self.supersedes_seal_sha256}
+        bp = self.out / C.BUILDING_NAME
+        if bp.exists():
+            C.set_readonly(bp, False)
+        bp.write_text(json.dumps(marker, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        self.building = True
+        return self
+
+    def commit(self) -> None:
+        """新代已签发并完成锚管理：清掉 .building/备份。"""
+        bp = self.out / C.BUILDING_NAME
+        if bp.exists():
+            C.set_readonly(bp, False)
+            try:
+                bp.unlink()
+            except OSError:
+                pass
+        self.building = False
+        if self.backup_dir is not None:
+            shutil.rmtree(self.backup_dir, ignore_errors=True)
+            self.backup_dir = None
+
+    def abort(self) -> None:
+        """新代失败：恢复旧封存包/旧 seal，去掉本次新 seal 与 .building。"""
+        if self.backup_dir is not None:
+            # 先移除本次新产物（不在旧备份中的受管文件），避免新旧混合。
+            if self.backed:
+                for rel in list(self.backed):
+                    p = self.root / pathlib.Path(*pathlib.PurePosixPath(rel).parts)
+                    if not p.is_file():
+                        continue
+                    # 新生成但旧包没有列出的文件按已知名称清理（由 finalize 生成）。
+                    for rel, data in self.backed.items():
+                        dst = self.root / pathlib.Path(*pathlib.PurePosixPath(rel).parts)
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    C.set_readonly(dst, False)
+                    dst.write_bytes(data)
+                    try:
+                        os.chmod(dst, self.modes.get(rel, dst.stat().st_mode))
+                    except OSError:
+                        pass
+            backed_rels = set(self.backed)
+            for name in (C.SEAL_NAME, C.AUDIT_NAME, C.AUDIT_FAILURE_NAME,
+                         C.MANIFEST_NAME, C.DELIVERY_STATE_NAME, C.ANCHOR_RECEIPT_NAME,
+                         C.CLAIMS_NAME, C.BUILDING_NAME):
+                p = self.out / name
+                try:
+                    rel = p.resolve().relative_to(self.root).as_posix()
+                except ValueError:
+                    rel = ""
+                if rel in backed_rels:
+                    continue
+                if p.exists():
+                    C.set_readonly(p, False)
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+            shutil.rmtree(self.backup_dir, ignore_errors=True)
+            self.backup_dir = None
+        else:
+            for name in (C.SEAL_NAME, C.AUDIT_NAME, C.AUDIT_FAILURE_NAME,
+                         C.MANIFEST_NAME, C.DELIVERY_STATE_NAME, C.ANCHOR_RECEIPT_NAME,
+                         C.BUILDING_NAME):
+                p = self.out / name
+                if p.exists():
+                    C.set_readonly(p, False)
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+        self.building = False
+
+
+def begin_build(root: pathlib.Path, out_dir: pathlib.Path) -> GenerationGuard:
+    return GenerationGuard(root, out_dir).begin()
+
+
+def finalize_generation(root: pathlib.Path, out_dir: pathlib.Path, *,
+                        day: str | None = None,
+                        guard: GenerationGuard | None = None) -> dict[str, Any]:
+    """生产器收尾：冻结清单 → 独立审计器签发 → 发布/锚管理器锚定。"""
+    root, out_dir = pathlib.Path(root).resolve(), pathlib.Path(out_dir).resolve()
+    manifest = build_manifest(root, out_dir, day=day, guard=guard)
+    import report_audit
+    audit = report_audit.audit(root, out_dir)  # 唯一签发入口；通过才会产生 seal
+    result: dict[str, Any] = {"passed": bool(audit.get("passed")), "audit": audit,
+                              "manifest": manifest,
+                              "delivery_state": "invalid"}
+    if not result["passed"]:
+        return result
+    try:
+        import anchor_manager
+        anch = anchor_manager.anchor_generation(root, out_dir, guard=guard)
+        result["anchor"] = anch
+        result["delivery_state"] = anch.get("delivery_state", "sealed_unanchored")
+    except Exception as exc:  # noqa: BLE001 - 锚不可用允许 sealed_unanchored，不伪装已锚定
+        result["anchor"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        result["delivery_state"] = "sealed_unanchored"
+    # 审计/签发成功；锚失败不撤销 seal，但只允许标 sealed_unanchored。
+    bp = out_dir / C.BUILDING_NAME
+    if bp.exists():
+        C.set_readonly(bp, False)
+        try:
+            bp.unlink()
+        except OSError:
+            pass
+    if guard is not None:
+        guard.building = False
+    return result
+
+
+_ORIGINAL_FINALIZE = finalize_generation

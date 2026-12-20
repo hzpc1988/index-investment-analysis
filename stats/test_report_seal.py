@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
-"""v428: 单文件报告封存与 ETF 精确门槛回归。"""
+"""v428/v446：单文件报告封存、独立审计签发与 ETF 精确门槛回归。"""
 from __future__ import annotations
 
 import json
-import pathlib
 
+import report_delivery
 import report_seal
+import report_verify
 import screen
+from stats import delivery_fixture
 
 
 def _etf(code, size_yuan, tier="L4", **extra):
@@ -23,7 +25,6 @@ def _etf(code, size_yuan, tier="L4", **extra):
 
 
 def test_v428_etf_threshold_uses_unrounded_decimal():
-    # 2.00000004 亿 > 2 亿；不能因旧 float 舍入成 2.0 被拒。
     ok = screen._decide_etf([_etf("510300", 200000004)])
     assert ok["status"] == "pass" and ok["etf"]["code"] == "510300"
     exact = screen._decide_etf([_etf("510300", 200000000)])
@@ -43,28 +44,33 @@ def test_v428_unknown_equal_size_code_tie_is_threat():
     assert r2["status"] == "pass" and r2["size_max_proven"] is True
 
 
-def test_v428_seal_roundtrip_and_tamper(tmp_path):
-    root = tmp_path / "repo"
-    out = root / "reports_atlas" / "20261219"
-    out.mkdir(parents=True)
-    day_dir = root / "reports_screen" / "20261219"
-    day_dir.mkdir(parents=True)
-    sub_s = "<html>screen</html>"
-    sub_d = "<html>dist</html>"
-    html = ("<html><script type='application/json' id='doc-scr'>"
-            + json.dumps(sub_s) + "</script><script type='application/json' id='doc-dist'>"
-            + json.dumps(sub_d) + "</script></html>")
-    (out / "估值分布与选指报告_2026-12-19.html").write_text(html, encoding="utf-8")
-    (out / "build_info.json").write_text(json.dumps({"build_id": "bid-test"}), encoding="utf-8")
-    (out / "README.txt").write_text("only report\n", encoding="utf-8")
-    (root / "VERSION").write_text("v428\n", encoding="utf-8")
-    counts = {"total": 1, "selected": 1, "rejected": 0, "unjudged": 0, "data_cutoff": "2026-12-18"}
-    (day_dir / "results.json").write_text(json.dumps({"counts": counts, "rows": []}), encoding="utf-8")
-    report_seal.build_key_values(root, out, day="20261219", scr_dir=day_dir)
-    report_seal.write_seal(root, out)
-    ok, errors = report_seal.verify_seal(root, out)
-    assert ok, errors
-    report = out / "估值分布与选指报告_2026-12-19.html"
-    report.write_text(html + " ", encoding="utf-8")
+def test_v446_auditor_issues_and_tamper_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("IIA_ANCHOR_LEDGER", str(tmp_path / "ledger.jsonl"))
+    fx = delivery_fixture.build_repo(tmp_path / "repo")
+    root, out = fx["root"], fx["out"]
+    assert fx["audit"]["passed"] is True and fx["audit"]["seal_issued"] is True
+    seal = json.loads((out / "seal.json").read_text(encoding="utf-8"))
+    assert seal["schema"] == "iia-report-seal/3"
+    assert seal["issuer"]["audit_version"].startswith("report_audit/")
+    detail = report_verify.verify_detail(root, out)
+    assert detail["ok"] is True and detail["integrity_ok"] is True
+    assert detail["delivery_state"] == "sealed_unanchored"  # 本机账本不算外部可信锚
+    assert detail["anchor_state"] == "unanchored"
+    # 篡改最终报告后完整 verify 失败
+    report_seal.C.set_readonly(fx["html"], False)
+    fx["html"].write_text(fx["html"].read_text(encoding="utf-8") + " ", encoding="utf-8")
     ok2, errors2 = report_seal.verify_seal(root, out)
     assert not ok2 and any("最终报告" in e for e in errors2)
+
+
+def test_v446_verify_replays_core_checks(tmp_path, monkeypatch):
+    monkeypatch.setenv("IIA_ANCHOR_LEDGER", str(tmp_path / "ledger.jsonl"))
+    fx = delivery_fixture.build_repo(tmp_path / "repo")
+    root, out = fx["root"], fx["out"]
+    # 篡改 CSV 后独立重放必须失败
+    csvp = root / "reports_screen" / delivery_fixture.DAY / "selected.csv"
+    report_delivery.C.set_readonly(csvp, False)
+    csvp.write_text("区域,指数/ETF/规模\n", encoding="utf-8-sig")
+    detail = report_verify.verify_detail(root, out)
+    assert detail["integrity_ok"] is False
+    assert any("hash" in e or "重放" in e or "audit_report" in e for e in detail["errors"])

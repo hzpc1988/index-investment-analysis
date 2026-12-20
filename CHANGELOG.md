@@ -1,3 +1,55 @@
+## v451 · 2026-12-20
+
+v446–v451 v3.0 剩余六类：①独立审计器成为 seal 唯一签发者（generation_manifest 冻结清单→规范 audit_report→原子 seal；失败只写 audit_failure；.building 暂存/失败回滚；本机账本仅 unanchored）；②受管 CI 外部锚（GitHub Actions 仅用仓库 Secret 的 Ed25519 签 anchor_receipt；ssh-keygen 公钥验签、签名账本回放替代/回滚/撤销、可选在线复核）；③calc_oracle 接管 ETF/C5 生产终态，claims.json 生成并核对 HTML/CSV/MD；④独立 oracle 审计最新分位 rank、C5 全量证据链、全部 ETF 候选/阈值/threat，单指数报告 XIRR/同起始 BH/最新分位独立复算；⑤P1b：沪深2026–2027完整开市日历、NAV/价格双源量化严格对账与冲突降级、single_source 权限、份额/NAV lag、费率生效日台账、候选B闸门/并集/unmapped/PIT、缓存 raw/canonical 双hash/TTL；⑥19项故障注入矩阵+TOCTOU 签发前复核。
+
+改动文件：
+- `.github/workflows/anchor.yml`
+- `.github/workflows/ci.yml`
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `anchor_manager.py`
+- `atlas.py`
+- `audit_oracle.py`
+- `calc_oracle.py`
+- `candidate_b.py`
+- `docs/anchor_allowed_signers`
+- `docs/unified_plan_v3.0.md`
+- `etf_data.py`
+- `etf_shares.py`
+- `external_anchor.py`
+- `hygiene.py`
+- `manifest.json`
+- `market_calendar.json`
+- `official_calendar.py`
+- `report_audit.py`
+- `report_contract.py`
+- `report_delivery.py`
+- `report_fault_matrix.py`
+- `report_oracle_checks.py`
+- `report_seal.py`
+- `report_verify.py`
+- `run.py`
+- `screen.py`
+- `single_report_audit.py`
+- `stats/conftest.py`
+- `stats/delivery_fixture.py`
+- `stats/test_audit_oracle.py`
+- `stats/test_delivery_fault_matrix.py`
+- `stats/test_etf_data.py`
+- `stats/test_external_anchor.py`
+- `stats/test_p1b_authority.py`
+- `stats/test_report_seal.py`
+- `stats/test_review_screen.py`
+- `stats/test_single_report_audit.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v445 · 2026-12-20
 
 v445 锚账本迁出仓库：默认写入工作区 .iia_anchor/atlas_v3_ledger.jsonl（仓库外独立append-only账本），seal标external_ledger；report_audit按同一路径校验并标anchored_external_ledger；不再以仓库内旧ledger作为强制审计项。IIA_ANCHOR_LEDGER仍可指定CI/外部位置。
@@ -5380,4 +5432,3 @@ bootstrap 补 git 身份兜底（新沙箱缺 user.name/email 会导致 commit �
 - `preflight.py`
 - `release.py`
 - `selfcheck.py`
-

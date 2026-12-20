@@ -1,0 +1,293 @@
+# -*- coding: utf-8 -*-
+"""v449 独立审计器的 oracle 检查：最新分位 rank / C5 / ETF 全量覆盖。
+
+只看冻结字节（manifest/blobs/results/oracle_inputs.gz），不导入任何生产计算/
+渲染/取数模块；只调用独立 `audit_oracle` 与 `calc_oracle` 纯函数。覆盖率写进
+audit_report；有 P0 应审行未覆盖即失败。
+"""
+from __future__ import annotations
+
+import gzip
+import json
+import pathlib
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+import audit_oracle as AO
+import calc_oracle as CO
+
+
+def _check(checks: list[dict[str, Any]], cid: str, ok: bool, **extra: Any) -> None:
+    row: dict[str, Any] = {"id": cid, "ok": bool(ok)}
+    row.update(extra)
+    checks.append(row)
+
+
+def _role_path(manifest: dict[str, Any], role: str) -> str:
+    for a in manifest.get("artifacts") or []:
+        if a.get("role") == role:
+            return str(a.get("path") or "")
+    return ""
+
+
+def _c5_evidence_issues(row: dict[str, Any], c6: dict[str, Any]) -> list[str]:
+    issues: list[str] = []
+    oi = c6.get("oracle_inputs")
+    if not isinstance(oi, dict):
+        return ["c6 缺少 oracle_inputs"]
+    # 1) 报告期与季度间隔独立复算
+    periods = c6.get("periods")
+    if isinstance(periods, list) and len(periods) == 2 and not oi.get("insufficient_periods"):
+        try:
+            gap = AO.quarter_index(str(periods[1])) - AO.quarter_index(str(periods[0]))
+            if gap != oi.get("period_gap"):
+                issues.append(f"period_gap={oi.get('period_gap')} != 报告期复算 {gap}")
+        except Exception as exc:  # noqa: BLE001
+            issues.append(f"periods 非法：{type(exc).__name__}")
+    # 2) 缺口状态与 c6.gap_states 一致
+    if "gap_states" in c6 and list(c6.get("gap_states") or []) != list(oi.get("gap_states") or []):
+        issues.append("oracle_inputs.gap_states 与 c6.gap_states 不一致")
+    # 3) 指标端点独立比较 confirmed_decline / missing_fields
+    pairs = c6.get("metric_pairs")
+    if isinstance(pairs, dict) and pairs:
+        missing = False
+        decline = False
+        for m, pair in pairs.items():
+            if not isinstance(pair, dict):
+                issues.append(f"metric_pairs.{m} 非法")
+                continue
+            prev, cur = pair.get("prev"), pair.get("current")
+            if prev is None or cur is None:
+                missing = True
+                continue
+            try:
+                if Decimal(str(cur)) <= Decimal(str(prev)):
+                    decline = True
+            except (InvalidOperation, ValueError):
+                issues.append(f"metric_pairs.{m} 非数值")
+        if missing != bool(oi.get("missing_fields")):
+            issues.append(f"missing_fields={oi.get('missing_fields')} != 端点复算 {missing}")
+        if decline != bool(oi.get("confirmed_decline")):
+            issues.append(f"confirmed_decline={oi.get('confirmed_decline')} != 端点复算 {decline}")
+    elif oi.get("confirmed_decline") or oi.get("missing_fields"):
+        issues.append("c6 缺少 metric_pairs 却声明 decline/missing")
+    # 4) G 异常标记必须有结构化异常报告期证据
+    anomalies = c6.get("anomaly_periods")
+    if bool(oi.get("g_anomaly")) != bool(anomalies):
+        issues.append(f"g_anomaly={oi.get('g_anomaly')} != anomaly_periods 证据")
+    return issues
+
+
+def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
+        blobs: dict[str, bytes], results: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    root, out = pathlib.Path(root), pathlib.Path(out)
+    checks: list[dict[str, Any]] = []
+    coverage: dict[str, Any] = {}
+    rows = results.get("rows") or []
+
+    # ---------------- 1) 最新分位独立 rank（全部有 current_pcts 的行）
+    pct_bad: list[str] = []
+    uncovered_pct: list[str] = []
+    pct_required = 0
+    pct_covered = 0
+    pct_ev: dict[str, Any] = {}
+    ev_role = _role_path(manifest, "screen/oracle_inputs.json.gz")
+    ev_rel = str(next((a.get("path") for a in manifest.get("artifacts") or []
+                       if a.get("role") == "screen/oracle_inputs.json.gz"), ""))
+    try:
+        raw = blobs.get(ev_rel)
+        if raw is None and ev_role:
+            raw = (root / ev_rel).read_bytes()
+        pct_ev = json.loads(gzip.decompress(raw or b"").decode("utf-8"))
+        if pct_ev.get("schema") != "iia-screen-oracle-inputs/1":
+            pct_bad.append("oracle_inputs schema 非法")
+    except Exception as exc:  # noqa: BLE001
+        pct_bad.append(f"oracle_inputs 不可读：{type(exc).__name__}")
+    series_map = pct_ev.get("series") if isinstance(pct_ev.get("series"), dict) else {}
+    for row in rows:
+        cp = row.get("current_pcts")
+        if not isinstance(cp, dict) or not any(v is not None for v in cp.values()):
+            continue
+        key = f"{row.get('area')}:{row.get('code')}"
+        for metric, reported in cp.items():
+            if reported is None:
+                continue
+            pct_required += 1
+            ev = series_map.get(key) or {}
+            vals = (ev.get("series") or {}).get(metric) if isinstance(ev, dict) else None
+            if not isinstance(vals, list) or not vals:
+                uncovered_pct.append(f"{key}:{metric}:missing_series")
+                continue
+            try:
+                expected = AO.latest_valuation_percentile_missing(vals)
+            except Exception as exc:  # noqa: BLE001
+                pct_bad.append(f"{key}:{metric}:{type(exc).__name__}")
+                continue
+            if expected is None:
+                pct_bad.append(f"{key}:{metric}:oracle_none")
+                continue
+            if not AO.close_enough(expected, float(reported), abs_tol=1e-9, rel_tol=0.0):
+                pct_bad.append(f"{key}:{metric}:{reported!r}!={expected!r}")
+                continue
+            # 最新绝对值也应等于序列最后一个非缺失观测
+            last_val = next((v for v in reversed(vals) if v is not None), None)
+            cv = (row.get("current_values") or {}).get(metric)
+            if cv is not None and last_val is not None and not AO.close_enough(
+                    float(cv), float(last_val), abs_tol=1e-9, rel_tol=0.0):
+                pct_bad.append(f"{key}:{metric}:current_value {cv!r}!={last_val!r}")
+                continue
+            pct_covered += 1
+    coverage["percentile"] = {"required": pct_required, "covered": pct_covered,
+                              "uncovered": uncovered_pct[:50],
+                              "uncovered_count": len(uncovered_pct)}
+    _check(checks, "oracle.percentile",
+           pct_required > 0 and not pct_bad and not uncovered_pct,
+           **({"bad": pct_bad[:20], "uncovered": uncovered_pct[:20]}
+              if (pct_bad or uncovered_pct or pct_required == 0) else {}))
+
+    # ---------------- 2) C5 全量真值表 + 证据链
+    c5_bad: list[str] = []
+    uncovered_c5: list[str] = []
+    c5_required = 0
+    c5_covered = 0
+    c5_na: list[str] = []
+    for row in rows:
+        key = f"{row.get('area')}:{row.get('code')}"
+        c6 = row.get("c6")
+        status = row.get("status")
+        fail_reason = str(row.get("fail_reason") or "")
+        has_c6 = isinstance(c6, dict) and bool(c6)
+        c5_applicable = has_c6 or status == "selected" or (
+            status == "unjudged" and ("c5" in fail_reason or "财务" in fail_reason))
+        if not c5_applicable:
+            if status == "unjudged":
+                c5_na.append(f"{key}:{fail_reason or 'before_c5'}")
+            continue
+        c5_required += 1
+        if not has_c6:
+            uncovered_c5.append(f"{key}:no_c6")
+            continue
+        try:
+            issues = _c5_evidence_issues(row, c6)
+            expected = AO.evaluate_c5_from_evidence(c6)
+            if expected.status != c6.get("status") or expected.reason != c6.get("reason"):
+                issues.append(f"oracle={expected.status}/{expected.reason} "
+                              f"!= prod={c6.get('status')}/{c6.get('reason')}")
+            # 生产行终态与 c6 一致（selected 必须 pass；c5 否决/资料不全映射正确）
+            if status == "selected" and c6.get("status") != "pass":
+                issues.append("selected 行 c6 不是 pass")
+            if c6.get("status") == "rejected" and status != "rejected":
+                issues.append("c6 rejected 但行不是 rejected")
+            if c6.get("status") == "unjudged" and status not in ("unjudged", "rejected"):
+                issues.append("c6 unjudged 但行被选中")
+            if issues:
+                c5_bad.append(f"{key}: " + "；".join(issues))
+            else:
+                c5_covered += 1
+        except Exception as exc:  # noqa: BLE001
+            c5_bad.append(f"{key}:{type(exc).__name__}:{exc}")
+    coverage["c5"] = {"required": c5_required, "covered": c5_covered,
+                      "uncovered": uncovered_c5[:50], "uncovered_count": len(uncovered_c5),
+                      "not_applicable_before_c5": c5_na[:50]}
+    _check(checks, "oracle.c5",
+           not c5_bad and not uncovered_c5,
+           **({"bad": c5_bad[:20], "uncovered": uncovered_c5[:20]} if (c5_bad or uncovered_c5) else {}))
+
+    # ---------------- 3) ETF 全量候选/阈值/最大/tie/threat/终态
+    etf_bad: list[str] = []
+    uncovered_etf: list[str] = []
+    etf_required = 0
+    etf_covered = 0
+    for row in rows:
+        key = f"{row.get('area')}:{row.get('code')}"
+        etfs = row.get("etfs") or []
+        dec_prod = row.get("etf_decision")
+        if not etfs and not dec_prod:
+            continue
+        etf_required += 1
+        if not etfs or not isinstance(dec_prod, dict):
+            uncovered_etf.append(f"{key}:no_candidates_or_decision")
+            continue
+        try:
+            ev_rows = []
+            for x in etfs:
+                raw_v = x.get("shares_raw_text")
+                if raw_v is None:
+                    raw_v = x.get("shares_raw_value")
+                    if isinstance(raw_v, float):
+                        raw_v = str(raw_v)
+                nav_v = x.get("nav_raw_value")
+                if nav_v is None:
+                    nav_v = x.get("nav")
+                    if isinstance(nav_v, float):
+                        nav_v = str(nav_v)
+                ev_rows.append({
+                    "code": str(x.get("code") or ""),
+                    "raw_wan": raw_v,
+                    "nav": nav_v,
+                    "other_checks": x.get("oracle_other_checks") or (
+                        "unknown" if not (x.get("data_fresh") is True
+                                          and not str(x.get("fresh_reason") or "").strip()
+                                          and str(x.get("trade_date") or "").strip()
+                                          and str(x.get("nav_date") or "").strip()
+                                          and str(x.get("shares_date") or "").strip())
+                        else "fail" if str(x.get("tier") or "") in ("L1", "L2")
+                        else "pass" if str(x.get("tier") or "") in ("L3", "L4")
+                        else "unknown"),
+                })
+            dec = AO.evaluate_etf_from_evidence(ev_rows)
+            issues = []
+            if dec_prod.get("status") != dec.status:
+                issues.append(f"status {dec_prod.get('status')} != {dec.status}")
+            if dec.status == CO.STATUS_PASS:
+                if str(dec_prod.get("selected_code")) != str(dec.selected_code):
+                    issues.append(f"selected_code {dec_prod.get('selected_code')} != {dec.selected_code}")
+                if bool(dec_prod.get("size_max_proven")) != bool(dec.size_max_proven):
+                    issues.append("size_max_proven 不一致")
+                if str((row.get("etf") or {}).get("code") or "") != str(dec.selected_code):
+                    issues.append("row.etf.code 不是 oracle 最大合格候选")
+                if bool(row.get("size_max_proven")) != bool(dec.size_max_proven):
+                    issues.append("row.size_max_proven 不一致")
+                if row.get("status") == "selected":
+                    try:
+                        prod_size = Decimal(str((row.get("etf") or {}).get("size_yuan")))
+                        if prod_size != dec.size_yuan:
+                            issues.append(f"selected size_yuan {prod_size} != oracle {dec.size_yuan}")
+                    except (InvalidOperation, TypeError):
+                        issues.append("selected size_yuan 非法")
+            elif dec.status == CO.STATUS_UNJUDGED:
+                if dec_prod.get("reason") not in ("etf_data_incomplete", "etf_price_stale", "tracking_degraded"):
+                    # 只有生产明确的资料不全 reason 可映射
+                    if row.get("status") != "selected":
+                        issues.append(f"oracle unjudged 但生产 reason={dec_prod.get('reason')}")
+            # 每个候选的冻结分类必须等于 oracle 分类
+            q, u, d = set(dec.qualified_codes), set(dec.unknown_codes), set(dec.disqualified_codes)
+            for x in etfs:
+                code = str(x.get("code") or "")
+                want = "qualified" if code in q else "unknown" if code in u else "disqualified" if code in d else "?"
+                if str(x.get("verification_state") or "") != want:
+                    issues.append(f"{code} verification_state {x.get('verification_state')} != {want}")
+            # 终态一致性（仅在本行确实由 ETF 决策否决/资料不全时）
+            if row.get("status") == "rejected" and str(row.get("fail_reason") or "") in (
+                    "size_below_2yi", "etf_premium_over_5", "etf_not_tradable"):
+                if dec.status != CO.STATUS_REJECT:
+                    issues.append(f"ETF 否决行 oracle={dec.status}")
+            if row.get("status") == "unjudged" and str(row.get("fail_reason") or "").startswith(
+                    ("etf_", "ETF", "size_fetch_failed")):
+                if dec.status not in (CO.STATUS_UNJUDGED,):
+                    issues.append(f"ETF 资料不全行 oracle={dec.status}")
+            if row.get("status") == "selected" and dec.status != CO.STATUS_PASS:
+                issues.append(f"入选行 oracle ETF={dec.status}")
+            if issues:
+                etf_bad.append(f"{key}: " + "；".join(issues))
+            else:
+                etf_covered += 1
+        except Exception as exc:  # noqa: BLE001
+            etf_bad.append(f"{key}:{type(exc).__name__}:{exc}")
+    coverage["etf"] = {"required": etf_required, "covered": etf_covered,
+                       "uncovered": uncovered_etf[:50], "uncovered_count": len(uncovered_etf)}
+    _check(checks, "oracle.etf",
+           not etf_bad and not uncovered_etf,
+           **({"bad": etf_bad[:20], "uncovered": uncovered_etf[:20]}
+              if (etf_bad or uncovered_etf) else {}))
+    return checks, coverage
