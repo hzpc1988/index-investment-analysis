@@ -117,6 +117,10 @@ def verify_missing_quarters(ds, code: str, area: str, missing_periods,
         else:
             res = {"period": iso, "state": "D", "detail": "", "usable_rows": [],
                    "report_type": "", "report_date": "", "evidence_id": ""}
+            # v465：随 evidence 持久化本次查询的原始观测。非空行必须保留整包原始
+            # data 行（不只 usable_rows/state），否则独立 oracle 无法重分类 B/C/H/D；
+            # 空响应仍沿用既有 outcome=empty 语义（E/核心 H 的判定不变）。
+            observation: dict = {}
             q_start = dt.date(p.year, p.month - 2, 1)
             body = {"stockCodes": [code], "startDate": q_start.isoformat(),
                     "endDate": p.isoformat(), "metricsList": use_metrics}
@@ -154,21 +158,31 @@ def verify_missing_quarters(ds, code: str, area: str, missing_periods,
                         verified.append(iso)
                 res["raw_sha256"] = raw_hash; res["raw_rows"] = len(rows)
                 res["url"] = url; res["fs_table_type"] = subtype
+                if rows:
+                    # 非空候选行连同完整原始响应对象冻结，保证后续可校验
+                    # raw_sha256 ↔ raw_response ↔ rows 的绑定关系。
+                    observation = {"outcome": "rows", "rows": rows,
+                                   "raw_response": obj}
+                else:
+                    observation = {"outcome": "empty"}
             except _NoData:
                 res["state"] = "H" if core else "E"
                 res["detail"] = "核心定期报告期不可得（理杏仁无数据）" if core else "理杏仁该季度查询无数据"
                 if not core:
                     verified.append(iso)
                 res["url"] = url; res["fs_table_type"] = subtype
+                observation = {"outcome": "no_data"}
             except Exception as e:  # noqa: BLE001 - 失败绝不冒充未披露
                 res["state"] = "D"; res["detail"] = f"{type(e).__name__}:{str(e)[:160]}"
+                observation = {"outcome": "error", "error_detail": res["detail"]}
             res["evidence_id"] = hashlib.sha256(f"{key}|{res['state']}|{res.get('raw_sha256','')}".encode()).hexdigest()[:16]
             _append_ledger({"ts": dt.datetime.now().isoformat(timespec="seconds"),
                             "code": code, "area": area, "subtype": subtype, "period": iso,
                             "state": res["state"], "detail": res["detail"],
-                            "url": url, "metrics_count": len(use_metrics), "as_of": str(as_of),
+                            "url": url, "metrics_count": len(use_metrics),
+                            "metrics": list(use_metrics), "as_of": str(as_of),
                             "raw_sha256": res.get("raw_sha256",""), "raw_rows": res.get("raw_rows"),
-                            "evidence_id": res["evidence_id"]})
+                            "evidence_id": res["evidence_id"], **observation})
             with _LOCK:
                 _CACHE[key] = res
         results[iso] = res

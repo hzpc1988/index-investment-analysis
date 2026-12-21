@@ -32,7 +32,7 @@ def build_steps(*, skip_update=False, skip_install=False,
                 token_file: str | None = None, hk: bool = False) -> list[dict]:
     steps: list[dict] = []
     if not skip_update:
-        steps.append({"name": "update", "args": ["remote_sync.py", "pull", "--ref", "main"],
+        steps.append({"name": "update", "args": ["workbuddy_update.py"],
                       "allowed": (0,)})
     if not skip_install:
         steps.append({"name": "install", "args": ["install.py", "--register-only"], "allowed": (0,)})

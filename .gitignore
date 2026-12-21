@@ -11,6 +11,7 @@ reports/
 论证过程记录.html
 # 运行产物：缓存/报告不入库（v78 瘦身：cache/ 曾占提交体积 80%）
 cache/
+.iia_traces/
 *.parquet
 # 凭据：绝不进库
 .gitee_credential

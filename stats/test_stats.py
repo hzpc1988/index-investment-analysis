@@ -1467,7 +1467,7 @@ def test_agents_md_states_the_no_question_rule():
     txt = (base / "AGENTS.md").read_text(encoding="utf-8")
     # v393 起 AGENTS.md 由 docs_current.py 自动生成、刻意精简为开工须知；
     # 口径红线保留在生成正文里，交互措辞在 SKILL.md 中。
-    for kw in ("当前版本", "用户说“选指”", "不把 token 写进仓库", "不把未判定塞进否决",
+    for kw in ("当前版本", "用户说“选指”", "不把 token 写进仓库", "不把资料不全塞进否决",
                "不因缺数据降门槛", "自动生成"):
         assert kw in txt, f"AGENTS.md 缺少关键约定：{kw}"
     skill = (base / "SKILL.md").read_text(encoding="utf-8")

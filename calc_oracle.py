@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""P0 独立计算 oracle：只表达冻结后的决策真值表。
+
+本模块刻意不导入项目内的取数、归一化、筛选、财务或报告模块，也不读写缓存。
+它只接收已经确定的状态/原始字符串，使用标准库与 ``Decimal`` 给出期望结果，
+供独立审计与生产结果做差分。这里不是第二套生产实现，不生成文案。
+
+ETF 真值表（v3.0 P0）：
+* 规模：``raw_wan * 10000 * nav`` 元，严格 ``> 200000000`` 才合格；
+* 不合格的明确证据一票即为 disqualified；其它非规模项无法核实为 unknown；
+* qualified 中按 ``(-size_yuan, code)`` 取最小者；
+* unknown 若规模未知，或严格大于 best，或同规模且代码排在 best 前，是
+  “未证实为最大”的威胁；有合格候选时仍可 pass，仅 ``size_max_proven=False``；
+* 无 qualified 但有 unknown → unjudged；全部明确不合格 → reject。
+
+C5 真值表（v3.0 P0）：
+* G 异常最优先；
+* 季度距离 >4（至少缺 4 个季度）先于所有缺口状态和端点下降判断；
+* H 优先于其它缺口状态；存在任一非 C/E 状态 → 资料不全（未核实）；
+* 可评估路径（正常、纯 C、纯 E）先看任一指标已确认下降/持平 → rejected；
+* 再处理 C → unjudged，最后处理字段缺失 → unjudged；否则 pass。
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation, localcontext
+from typing import Any
+
+__all__ = [
+    "ETF_MIN_YUAN",
+    "STATUS_PASS",
+    "STATUS_UNJUDGED",
+    "STATUS_REJECT",
+    "STATUS_REJECTED",
+    "OracleInputError",
+    "ETF_PASS_PROVEN",
+    "ETF_PASS_UNPROVEN",
+    "ETF_UNJUDGED_EMPTY",
+    "ETF_UNJUDGED_UNKNOWN",
+    "ETF_REJECT_ALL",
+    "C5_REASON_ANOMALY",
+    "C5_REASON_GAP_OVER_12M",
+    "C5_REASON_CORE_UNAVAILABLE",
+    "C5_REASON_GAP_UNVERIFIED",
+    "C5_REASON_DECLINE",
+    "C5_REASON_RECORD_UNUSABLE",
+    "C5_REASON_FIELD_MISSING",
+    "C5_REASON_INSUFFICIENT_PERIODS",
+    "C5_REASON_GAP_PENDING",
+    "etf_size_yuan",
+    "etf_size_passes_min",
+    "classify_etf_candidate",
+    "EtfCandidate",
+    "EtfDecision",
+    "decide_etf",
+    "C5State",
+    "C5Expectation",
+    "evaluate_c5",
+    "c5_expectation",
+]
+
+
+ETF_MIN_YUAN = Decimal("200000000")
+_ONE_YI = Decimal("100000000")
+_WAN = Decimal("10000")
+
+STATUS_PASS = "pass"
+STATUS_UNJUDGED = "unjudged"
+STATUS_REJECT = "reject"          # ETF 决策
+STATUS_REJECTED = "rejected"      # C5 决策
+
+# ETF 最终决策的结构性原因；不与生产的中文文案耦合。
+ETF_PASS_PROVEN = "qualified_max_proven"
+ETF_PASS_UNPROVEN = "qualified_max_unproven"
+ETF_UNJUDGED_EMPTY = "no_candidates"
+ETF_UNJUDGED_UNKNOWN = "no_qualified_with_unknown"
+ETF_REJECT_ALL = "all_disqualified"
+
+# C5 与生产 c5_financial_growth 的 status/reason 契约一致。
+C5_REASON_ANOMALY = "财务数据异常待核"
+C5_REASON_GAP_OVER_12M = "跨报告期超过12个月"
+C5_REASON_CORE_UNAVAILABLE = "核心定期报告期不可得"
+C5_REASON_GAP_UNVERIFIED = "季度数据缺失未核实"
+C5_REASON_DECLINE = "c5_financial_decline"
+C5_REASON_RECORD_UNUSABLE = "理杏仁季度记录字段缺失/不可用"
+C5_REASON_FIELD_MISSING = "财务字段缺失"
+C5_REASON_INSUFFICIENT_PERIODS = "财务报告不足两期"
+C5_REASON_GAP_PENDING = "季度缺口待核查"
+
+_OTHER_CHECKS = frozenset({"pass", "unknown", "fail"})
+
+
+class OracleInputError(ValueError):
+    """调用方给了 oracle 无法安全解释的输入。"""
+
+
+def _to_decimal(value: Any, *, name: str) -> Decimal | None:
+    """把外部原始值转成有限 Decimal；不允许二进制 float 偷渡进门槛。
+
+    缺失/空串/非法字符串/NaN/Infinity 返回 None（由上层归为 unknown）。
+    bool 与 float 不是合法数值输入；其它对象类型抛 TypeError。
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, float):
+        raise TypeError(f"{name} 不接受 float，只能传 Decimal/str/int 原始值")
+    if isinstance(value, Decimal):
+        d = value
+    elif isinstance(value, int):
+        d = Decimal(value)
+    elif isinstance(value, str):
+        text = value.strip().replace(",", "")
+        if not text:
+            return None
+        try:
+            d = Decimal(text)
+        except InvalidOperation:
+            return None
+    else:
+        raise TypeError(f"{name} 类型不支持：{type(value).__name__}")
+    return d if d.is_finite() else None
+
+
+def etf_size_yuan(raw_wan: Any, nav: Any) -> Decimal | None:
+    """官方份额原始“万份” × 10000 × 单位净值，返回未舍入的元。
+
+    任一输入缺失、非有限、非正或不可解析 → None（不是 0，也不是否决）。
+    """
+    raw = _to_decimal(raw_wan, name="raw_wan")
+    unit_nav = _to_decimal(nav, name="nav")
+    if raw is None or unit_nav is None or raw <= 0 or unit_nav <= 0:
+        return None
+    digits = len(raw.as_tuple().digits) + len(unit_nav.as_tuple().digits) + 16
+    with localcontext() as ctx:
+        # 保证规范化乘积不被调用方的 Decimal context 截断。
+        ctx.prec = max(32, digits)
+        return raw * _WAN * unit_nav
+
+
+def etf_size_passes_min(size_yuan: Any) -> bool:
+    """严格 > 2 亿元；=2 亿以及任何低于阈值的精确值都不合格。"""
+    size = _to_decimal(size_yuan, name="size_yuan")
+    if size is None:
+        raise OracleInputError("size_yuan 必须是非空有限 Decimal/字符串")
+    return size > ETF_MIN_YUAN
+
+
+def _check_other_checks(value: str) -> str:
+    if not isinstance(value, str) or value not in _OTHER_CHECKS:
+        raise OracleInputError(
+            f"other_checks 必须是 {sorted(_OTHER_CHECKS)} 之一，得到 {value!r}")
+    return value
+
+
+def classify_etf_candidate(
+    raw_wan: Any,
+    nav: Any,
+    *,
+    other_checks: str = "pass",
+) -> tuple[str, Decimal | None]:
+    """只按规模门槛把候选分类成 qualified / unknown / disqualified。
+
+    ``other_checks`` 是**规模之外**的硬条件聚合状态，不允许调用方把规模
+    判断结果塞进来：``pass`` 表示其它条件均已核实通过，``fail`` 表示存在
+    明确失败，``unknown`` 表示其它条件资料不全。
+
+    返回的 ``size`` 是用于比较的未舍入精确规模（无法计算时为 None）。
+    """
+    _check_other_checks(other_checks)
+    size = etf_size_yuan(raw_wan, nav)
+    if other_checks == "fail":
+        return "disqualified", size
+    if other_checks == "unknown":
+        return "unknown", size
+    if size is None:
+        return "unknown", None
+    if etf_size_passes_min(size):
+        return "qualified", size
+    return "disqualified", size
+
+
+@dataclass(frozen=True)
+class EtfCandidate:
+    """oracle 的 ETF 输入：原始份额/净值 + 非规模条件聚合状态。
+
+    不接收生产算好的 float 规模或最终 qualified 标签，确保门槛由 oracle
+    自己从原始值独立判一次。
+    """
+
+    code: str
+    raw_wan: Decimal | str | int | None = None
+    nav: Decimal | str | int | None = None
+    other_checks: str = "pass"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.code, str) or not self.code.strip():
+            raise OracleInputError("ETF code 必须是非空字符串")
+        if self.code != self.code.strip():
+            raise OracleInputError("ETF code 不能带首尾空白")
+        _check_other_checks(self.other_checks)
+
+
+@dataclass(frozen=True)
+class EtfDecision:
+    status: str
+    reason: str
+    selected_code: str | None = None
+    size_yuan: Decimal | None = None
+    size_max_proven: bool = False
+    qualified_codes: tuple[str, ...] = ()
+    unknown_codes: tuple[str, ...] = ()
+    disqualified_codes: tuple[str, ...] = ()
+    threats: tuple[str, ...] = ()
+
+
+def _coerce_candidate(value: EtfCandidate | Mapping[str, Any]) -> EtfCandidate:
+    if isinstance(value, EtfCandidate):
+        return value
+    if isinstance(value, Mapping):
+        try:
+            return EtfCandidate(**dict(value))
+        except TypeError as exc:
+            raise OracleInputError(f"无效 ETF 候选字段：{exc}") from exc
+    raise TypeError(f"ETF 候选类型不支持：{type(value).__name__}")
+
+
+def decide_etf(candidates: Iterable[EtfCandidate | Mapping[str, Any]]) -> EtfDecision:
+    """按冻结决策表汇总单个指数的全部 ETF 候选。
+
+    ``other_checks`` 的输入边界与 :func:`classify_etf_candidate` 相同。
+    返回的代码列表均按代码排序，qualified 为最大优先顺序；重复代码拒绝。
+    """
+    rows = [_coerce_candidate(c) for c in candidates]
+    if not rows:
+        return EtfDecision(STATUS_UNJUDGED, ETF_UNJUDGED_EMPTY)
+
+    seen: set[str] = set()
+    qualified: list[tuple[EtfCandidate, Decimal]] = []
+    unknown: list[tuple[EtfCandidate, Decimal | None]] = []
+    disqualified: list[EtfCandidate] = []
+
+    for c in rows:
+        if c.code in seen:
+            raise OracleInputError(f"ETF 候选代码重复：{c.code}")
+        seen.add(c.code)
+        state, size = classify_etf_candidate(
+            c.raw_wan, c.nav, other_checks=c.other_checks)
+        if state == "qualified":
+            assert size is not None
+            qualified.append((c, size))
+        elif state == "unknown":
+            unknown.append((c, size))
+        else:
+            disqualified.append(c)
+
+    qualified_codes = tuple(
+        c.code for c, _ in sorted(qualified, key=lambda x: (-x[1], x[0].code)))
+    unknown_codes = tuple(sorted(c.code for c, _ in unknown))
+    disqualified_codes = tuple(sorted(c.code for c in disqualified))
+
+    if qualified:
+        best, best_size = min(qualified, key=lambda x: (-x[1], x[0].code))
+        best_key = (-best_size, best.code)
+        threats = tuple(sorted(
+            c.code for c, size in unknown
+            if size is None or (-size, c.code) < best_key
+        ))
+        proven = not threats
+        return EtfDecision(
+            status=STATUS_PASS,
+            reason=ETF_PASS_PROVEN if proven else ETF_PASS_UNPROVEN,
+            selected_code=best.code,
+            size_yuan=best_size,
+            size_max_proven=proven,
+            qualified_codes=qualified_codes,
+            unknown_codes=unknown_codes,
+            disqualified_codes=disqualified_codes,
+            threats=threats,
+        )
+
+    if unknown:
+        return EtfDecision(
+            status=STATUS_UNJUDGED,
+            reason=ETF_UNJUDGED_UNKNOWN,
+            qualified_codes=qualified_codes,
+            unknown_codes=unknown_codes,
+            disqualified_codes=disqualified_codes,
+        )
+
+    return EtfDecision(
+        status=STATUS_REJECT,
+        reason=ETF_REJECT_ALL,
+        disqualified_codes=disqualified_codes,
+    )
+
+
+@dataclass(frozen=True)
+class C5State:
+    """C5 的纯状态输入。
+
+    quarter_gap：最新实际报告期与上一实际报告期的自然季度差（相邻=1）。
+        ``gap > 4`` 即超过 12 个月；等价于至少缺 4 个季度。
+    gap_states：自上期起逐季的缺失期核验状态（每个缺失季度一项），
+        长度必须等于 quarter_gap - 1。状态 C/E 可参与分类；H 与任何
+        其它非 C/E 状态分别落入核心期不可得、季度缺失未核实。
+    confirmed_decline：任一当前低分位财务指标已确认“不大于上期”（含持平）。
+    missing_fields：任一当前低分位财务指标至少一端缺值。
+    """
+
+    g_anomaly: bool = False
+    insufficient_periods: bool = False
+    gap_pending: bool = False
+    quarter_gap: int = 1
+    gap_states: tuple[str, ...] = ()
+    confirmed_decline: bool = False
+    missing_fields: bool = False
+
+    def __post_init__(self) -> None:
+        for name in ("g_anomaly", "insufficient_periods", "gap_pending",
+                     "confirmed_decline", "missing_fields"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} 必须是 bool")
+        if (not isinstance(self.quarter_gap, int)
+                or isinstance(self.quarter_gap, bool)
+                or self.quarter_gap < 1):
+            raise OracleInputError("quarter_gap 必须是 >=1 的整数")
+        if isinstance(self.gap_states, (str, bytes)):
+            raise OracleInputError("gap_states 必须是状态序列，不能是字符串")
+        states = tuple(self.gap_states)
+        if any(not isinstance(s, str) or not s for s in states):
+            raise OracleInputError("gap_states 每项必须是非空状态字符串")
+        if len(states) != self.quarter_gap - 1:
+            raise OracleInputError(
+                f"quarter_gap={self.quarter_gap} 需要 {self.quarter_gap - 1} 个"
+                f"缺失季度状态，实际 {len(states)} 个")
+        object.__setattr__(self, "gap_states", states)
+
+
+@dataclass(frozen=True)
+class C5Expectation:
+    status: str
+    reason: str
+
+
+def evaluate_c5(state: C5State) -> C5Expectation:
+    """根据冻结优先级返回 expected status/reason（不读原始数据、不算数值）。"""
+    if not isinstance(state, C5State):
+        raise TypeError("state 必须是 C5State")
+
+    # 0) 方案 §8.4 第 2 步：数据不足两期先于一切（包括 G 异常）。
+    if state.insufficient_periods:
+        return C5Expectation(STATUS_UNJUDGED, C5_REASON_INSUFFICIENT_PERIODS)
+
+    # 1) G 异常最先；即使同时 >12 月、C/H 或已确认下降也先待核。
+    if state.g_anomaly:
+        return C5Expectation(STATUS_UNJUDGED, C5_REASON_ANOMALY)
+
+    # 2) 先于任何缺口状态/端点下降：超过 12 个月不可比。
+    if state.quarter_gap > 4:
+        return C5Expectation(STATUS_UNJUDGED, C5_REASON_GAP_OVER_12M)
+
+    # 3b) 尚未执行缺失季度定向核查：资料不全，不能假设已披露或跨期。
+    if state.gap_pending:
+        return C5Expectation(STATUS_UNJUDGED, C5_REASON_GAP_PENDING)
+
+    # 3) 缺口状态优先级：H；任一非 C/E（含 D、B 等）；C；全 E。
+    states = state.gap_states
+    if state.quarter_gap > 1:
+        if "H" in states:
+            return C5Expectation(STATUS_UNJUDGED, C5_REASON_CORE_UNAVAILABLE)
+        if any(s not in ("C", "E") for s in states):
+            return C5Expectation(STATUS_UNJUDGED, C5_REASON_GAP_UNVERIFIED)
+
+    # 4) 可评估路径（正常、C、E）先看已确认下降；任一不上升就否决。
+    if state.confirmed_decline:
+        return C5Expectation(STATUS_REJECTED, C5_REASON_DECLINE)
+
+    # 5) C 资料不全；之后再是字段缺失。
+    if state.quarter_gap > 1 and "C" in states:
+        return C5Expectation(STATUS_UNJUDGED, C5_REASON_RECORD_UNUSABLE)
+    if state.missing_fields:
+        return C5Expectation(STATUS_UNJUDGED, C5_REASON_FIELD_MISSING)
+    return C5Expectation(STATUS_PASS, "")
+
+
+def c5_expectation(
+    *,
+    g_anomaly: bool = False,
+    gap_states: Iterable[str] = (),
+    confirmed_decline: bool = False,
+    missing_fields: bool = False,
+) -> C5Expectation:
+    """便捷入口：由缺失季度状态的数量推导 quarter_gap = len(states)+1。"""
+    if isinstance(gap_states, (str, bytes)):
+        raise OracleInputError("gap_states 必须是状态序列，不能是字符串")
+    states = tuple(gap_states)
+    return evaluate_c5(C5State(
+        g_anomaly=g_anomaly,
+        quarter_gap=len(states) + 1,
+        gap_states=states,
+        confirmed_decline=confirmed_decline,
+        missing_fields=missing_fields,
+    ))

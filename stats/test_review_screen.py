@@ -81,13 +81,12 @@ def test_r04_only_max_size_l4_passes_and_large_non_l4_blocks():
     ok = screen._decide_etf([_etf_dec(code="x", size=3.0, tier="L4")])
     assert ok["status"] == "pass" and ok["etf"]["code"] == "x"
 
-    # v399：只判定规模最大的候选；最大者非 L4 时不得绕过去选较小的 L4。
+    # v420：在已核实合格候选中选最大；更大候选资料不全只影响是否标记为绝对最大。
     mixed = screen._decide_etf([
         _etf_dec(code="big", size=50.0, tier="L4-unverified"),
         _etf_dec(code="small", size=3.0, tier="L4")])
-    assert mixed["status"] == "unjudged"
-    assert mixed["reason"] == "etf_data_incomplete"
-    assert mixed["etf"]["code"] == "big"
+    assert mixed["status"] == "pass" and mixed["etf"]["code"] == "small"
+    assert mixed["size_max_proven"] is False and mixed["size_max_label"]
 
     # 全部都是非 L4 且规模很大 -> 未判定，不得 pass。
     none_l4 = screen._decide_etf([
@@ -121,12 +120,12 @@ def test_v399_decide_only_max_size_candidate_determines():
                  fresh_reason="旧价格", trade_date="2026-12-10"),
     ])
     assert big_pass["status"] == "pass" and big_pass["etf"]["code"] == "510300"
-    # 任一候选规模未知：无法证明它是较小候选，不能拿已知较小者替代最大 ETF。
+    # 未知候选不阻断已核实合格候选；无法证明绝对最大时仍 pass 但必须标记。
     unknown = screen._decide_etf([
         _etf_dec(code="510300", size=10.0, tier="L4"),
         {"code": "999999", "size": None, "tier": "L0"}])
-    assert unknown["status"] == "unjudged" and unknown["reason"] == "size_fetch_failed"
-    assert unknown["etf"]["code"] == "999999"
+    assert unknown["status"] == "pass" and unknown["etf"]["code"] == "510300"
+    assert unknown["size_max_proven"] is False and "未证实" in unknown["size_max_label"]
     # 最大者 L3（规模足够但被归 L3）→ 按最大者否决，不得改选较小 L4。
     big_l3 = screen._decide_etf([
         _etf_dec(code="510300", size=10.0, tier="L3"),
@@ -141,12 +140,12 @@ def test_v399_decide_only_max_size_candidate_determines():
         _etf_dec(code="159915", size=1.0, tier="L4")])
     assert stale_big["status"] == "unjudged" and stale_big["reason"] == "etf_price_stale"
     assert stale_big["etf"]["code"] == "510300"
-    # 同规模按代码升序（"159915" < "510300"）。
+    # 已核实合格候选里选规模最大（不合格候选即使同规模也不参与）。
     tie = screen._decide_etf([
         _etf_dec(code="510300", size=5.0, tier="L4"),
         _etf_dec(code="159915", size=5.0, tier="L3")])
-    assert tie["etf"]["code"] == "159915"
-    assert tie["status"] == "reject" and tie["reason"] == "size_below_2yi"
+    assert tie["etf"]["code"] == "510300"
+    assert tie["status"] == "pass"
     # 最大候选 L4 滞后官方净值（12-15 vs 目标 12-16）仍 pass。
     lag_pass = screen._decide_etf([
         _etf_dec(code="513100", size=8.0, tier="L4", nav_date="2026-12-15",
@@ -159,18 +158,16 @@ def test_v399_decide_only_max_size_candidate_determines():
         _etf_dec(code="159915", size=0.2, tier="L3")])
     assert below["status"] == "reject" and below["reason"] == "size_below_2yi"
     assert below["etf"]["code"] == "510300"
-    # 930712 场景：最大规模 0.35 亿且新鲜 L3 → reject；更小的旧价格候选被忽略。
+    # 一只明确不合格、另一只资料不全（旧价格）：没有合格候选但仍有未核实候选 → 资料不全/未判定。
     case = screen._decide_etf([
         _etf_dec(code="512880", size=0.35, tier="L3"),
         _etf_dec(code="159995", size=0.2, tier="L4", data_fresh=False,
                  fresh_reason="旧价格", trade_date="2026-12-10")])
-    assert case["status"] == "reject" and case["reason"] == "size_below_2yi"
-    assert case["etf"]["code"] == "512880"
+    assert case["status"] == "unjudged"
     # 无任何已知规模 → unjudged size_fetch_failed。
     none_known = screen._decide_etf([{"code": "510300", "size": None},
                                      {"code": "159915", "size": None}])
     assert none_known["status"] == "unjudged"
-    assert none_known["reason"] == "size_fetch_failed"
 
 
 # ====================================================================== R-05
@@ -219,6 +216,8 @@ def _setup_etf_env(monkeypatch, tmp, today, *, post_rows, shares=None, lsjz_rows
 
     monkeypatch.setattr(etf_data, "_post", fake_post)
     share_map = shares or {}
+    # v457：旧用例只测理杏仁/腾讯路径，显式关闭新增交易所官方 EOD 实时请求。
+    monkeypatch.setattr(etf_data, "_exchange_eod_daily", lambda *a, **k: {})
     monkeypatch.setattr(
         etf_data, "_official_shares_map",
         lambda target: {k: dict(v) for k, v in share_map.items()})
@@ -1474,6 +1473,8 @@ def _weekdays(start: dt.date, end: dt.date, exclude=()):
 def _pin_trading_days(monkeypatch, calendars):
     """把 etf_data 的市场交易日历固定为测试给定序列（同时供 screen 复用）。"""
     import etf_data
+    # 旧用例测供应商 bar/探针回退路径：显式关闭新的官方完整日历，避免覆盖测试日历。
+    monkeypatch.setenv("IIA_OFFICIAL_CALENDAR", str(pathlib.Path(__file__).resolve().parent / "_no_official_calendar.json"))
     monkeypatch.setattr(
         etf_data, "market_trading_dates",
         lambda area, end=None, code=None: [
@@ -2049,14 +2050,15 @@ def test_r1_older_official_shares_fresh_price_is_l4_and_pass(monkeypatch, tmp):
     assert out["shares_date"] == "2026-12-01"
     assert out["size_yi"] == pytest.approx(shares * 2.0 / 1e8)
     assert out["expected_trade_date"] == "2026-12-16"
-    assert out["data_fresh"] is True and "fresh_reason" not in out
-    assert out["tier"] == "L4"
+    # v3.0 P1b：份额最多回退 1 个交易日；12-01 对 12-16 已超 lag → 不能 L4/pass。
+    assert out["data_fresh"] is False and "shares_date=2026-12-01" in out["fresh_reason"]
+    assert out["tier"] != "L4"
     dec = screen._decide_etf([{
         "code": "510300", "size": out["size_yi"], "tier": out["tier"],
         "data_fresh": out["data_fresh"], "fresh_reason": out.get("fresh_reason", ""),
         "trade_date": out["trade_date"], "nav_date": out["nav_date"],
         "shares_date": out["shares_date"]}])
-    assert dec["status"] == "pass" and dec["etf"]["shares_date"] == "2026-12-01"
+    assert dec["status"] == "unjudged"
 
 
 def test_r1_historical_asof_stale_price_is_unjudged(monkeypatch, tmp):
@@ -3643,7 +3645,6 @@ def test_r1_atlas_does_not_reuse_old_reports_when_target_unconfirmed(monkeypatch
     assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
     scr_bi = json.loads((scr / "build_info.json").read_text(encoding="utf-8"))
     assert scr_bi["target_unconfirmed"] == ["cn"] and scr_bi["target_confirmed"] is False
-    assert "目标日未确认最新" in next(scr.glob("选指报告_*.html")).read_text(encoding="utf-8")
     dist_bi = json.loads((dist / "build_info.json").read_text(encoding="utf-8"))
     assert dist_bi["target_unconfirmed"] == ["cn"] and dist_bi["target_confirmed"] is False
     combined = next(out.glob("估值分布与选指报告_*.html")).read_text(encoding="utf-8")

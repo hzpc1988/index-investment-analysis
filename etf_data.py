@@ -26,6 +26,36 @@ CACHE = config.CACHE_DIR / "etf_metrics" / "v399"
 TTL_HOURS = 12
 _SHARES_MAP_CACHE: dict[str, dict] = {}
 _SHARES_MAP_LOCK = threading.Lock()
+_RAW_LOCAL = threading.local()
+
+
+def _raw_begin() -> None:
+    _RAW_LOCAL.hashes = []
+
+
+def _raw_add(data: bytes) -> None:
+    try:
+        lst = getattr(_RAW_LOCAL, "hashes", None)
+        if lst is None:
+            lst = []
+            _RAW_LOCAL.hashes = lst
+        lst.append(hashlib.sha256(data).hexdigest())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _raw_take() -> list[str]:
+    try:
+        lst = list(getattr(_RAW_LOCAL, "hashes", []) or [])
+        _RAW_LOCAL.hashes = []
+        return lst
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _canonical_hash(value) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def _official_shares_map(target_iso: str, *, force: bool = False) -> dict:
@@ -50,6 +80,12 @@ def _official_shares_map(target_iso: str, *, force: bool = False) -> dict:
             dp = d0 - dt.timedelta(days=back)
             if dp.weekday() >= 5:
                 continue
+            try:
+                import official_calendar as _ocal
+                if _ocal.is_open("cn", dp) is False:
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 prev = etf_shares.load_official_shares(dp.isoformat()) or {}
             except Exception:
@@ -81,6 +117,7 @@ def _post(path: str, payload: dict):
         headers={"Content-Type": "application/json", "Accept-Encoding": "gzip"})
     with urllib.request.urlopen(req, timeout=20) as r:
         raw = r.read()
+    _raw_add(raw)
     if raw[:2] == b"\x1f\x8b":
         raw = gzip.decompress(raw)
     obj = json.loads(raw)
@@ -424,6 +461,38 @@ def resolve_target_date(area: str, requested: dt.date | None = None, *,
     """
     today = today or dt.date.today()
     try:
+        import official_calendar as _ocal
+        _ocal_cal = _ocal.load(area)
+    except Exception:  # noqa: BLE001
+        _ocal_cal = None
+    if _ocal_cal is not None and dates is None:
+        if requested is not None:
+            _st = _ocal.status(area, requested)
+            if _st == "closed":
+                _prev = _ocal.previous_open(area, requested)
+                if _prev is not None:
+                    if status is not None:
+                        status.clear(); status.update({"confirmed": True, "reason": "official_calendar_holiday"})
+                    return _prev
+            elif _st == "open":
+                if status is not None:
+                    status.clear(); status.update({"confirmed": True, "reason": "official_calendar"})
+                return requested
+        else:
+            _local_date, _before_close = _market_clock(area, today, now)
+            _cand = _local_date - dt.timedelta(days=1) if _before_close else _local_date
+            _st = _ocal.status(area, _cand)
+            if _st == "open":
+                if status is not None:
+                    status.clear(); status.update({"confirmed": True, "reason": "official_calendar"})
+                return _cand
+            if _st == "closed":
+                _prev = _ocal.previous_open(area, _cand)
+                if _prev is not None:
+                    if status is not None:
+                        status.clear(); status.update({"confirmed": True, "reason": "official_calendar_holiday"})
+                    return _prev
+    try:
         cal = sorted(set(dates if dates is not None
                          else market_trading_dates(area, code=code)))
     except Exception:  # noqa: BLE001
@@ -502,6 +571,19 @@ def expected_trade_date(area: str, target: dt.date, *,
     """给定截止目标日，返回该市场最近应有交易日（价格/净值/折溢价新鲜度下界）。"""
     today = today or dt.date.today()
     try:
+        import official_calendar as _ocal
+        _ocal_cal = _ocal.load(area)
+    except Exception:  # noqa: BLE001
+        _ocal_cal = None
+    if _ocal_cal is not None and dates is None:
+        _st = _ocal.status(area, target)
+        if _st == "open":
+            return target
+        if _st == "closed":
+            _prev = _ocal.previous_open(area, target)
+            if _prev is not None:
+                return _prev
+    try:
         cal = sorted(set(dates if dates is not None
                          else market_trading_dates(area, code=code)))
     except Exception:  # noqa: BLE001
@@ -520,9 +602,22 @@ def expected_trade_date(area: str, target: dt.date, *,
     return target
 
 
+def _fallback_lag_days(area: str, data_date: dt.date, expected: dt.date) -> int:
+    """无官方完整日历时只用周末+已知休市的退市日计数（覆盖外不冒充官方）。"""
+    if data_date > expected:
+        return -1
+    n = 0
+    d = data_date + dt.timedelta(days=1)
+    while d <= expected:
+        if d.weekday() < 5 and not _is_known_holiday(area, d):
+            n += 1
+        d += dt.timedelta(days=1)
+    return n
+
+
 def _apply_freshness(out: dict, target: dt.date, *, area: str,
-                     code: str) -> dict:
-    """v399：价格必须为目标日收盘；份额用目标日正式披露；净值允许最新已公布滞后并标记。"""
+                     code: str, is_qdii: bool = False) -> dict:
+    """v450 P1b：价格 lag=0、份额≤1交易日、净值境内≤1/QDII≤2；双源冲突必须降级。"""
     try:
         expected = expected_trade_date(area, target, code=code)
     except Exception:  # noqa: BLE001
@@ -535,13 +630,60 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
     # 价格只接受目标日已完成收盘；旧价格不能参与规模/折溢价否决。
     if trade_date != expected_iso:
         bad.append(f"trade_date={trade_date or '缺失'}")
-    # 份额：交易所最新正式披露的日度总份额（允许目标日正式值尚未发布时用最近已披露值，
-    # 但必须保留真实 shares_date，不得写成目标日/未来）。
+    try:
+        import official_calendar as _ocal
+        _has_official = _ocal.load(area) is not None
+    except Exception:  # noqa: BLE001
+        _has_official = False
+    # 份额：交易所正式披露；最多回退 1 个交易日（不能用很旧的份额冒充新鲜）。
     if not shares_date or shares_date > expected_iso:
         bad.append(f"shares_date={shares_date or '缺失'}")
-    # 净值：最新已公布官方单位净值，允许早于目标日（QDII），但不得缺失或未来。
+    else:
+        sd = dt.date.fromisoformat(shares_date)
+        lag = None
+        if _has_official:
+            import official_calendar as _ocal
+            fs = _ocal.freshness(area, "shares", sd, expected)
+            out["shares_freshness"] = fs
+            if fs == "fresh":
+                lag = 0 if sd == expected else 1
+            elif fs == "stale":
+                bad.append(f"shares_date={shares_date} 超过1个交易日lag")
+            elif fs != "calendar_unverified":
+                bad.append(f"shares_date={shares_date} {fs}")
+        if lag is None and not _has_official:
+            _lag = _fallback_lag_days(area, sd, expected)
+            out["shares_lag_days"] = _lag
+            if _lag < 0 or _lag > 1:
+                bad.append(f"shares_date={shares_date} 超过1个交易日lag")
+    # 净值：官方/镜像；境内最多 lag=1，QDII 最多 lag=2。
     if not nav_date or nav_date > expected_iso:
         bad.append(f"nav_date={nav_date or '缺失'}")
+    else:
+        nd = dt.date.fromisoformat(nav_date)
+        nav_max = 2 if is_qdii else 1
+        if _has_official:
+            import official_calendar as _ocal
+            fs = _ocal.freshness(area, "nav", nd, expected, qdii=is_qdii)
+            out["nav_freshness"] = fs
+            if fs == "stale":
+                bad.append(f"nav_date={nav_date} 超过{nav_max}个交易日lag")
+            elif fs not in ("fresh", "calendar_unverified"):
+                bad.append(f"nav_date={nav_date} {fs}")
+        else:
+            _lag = _fallback_lag_days(area, nd, expected)
+            out["nav_lag_trading_days"] = _lag
+            if _lag < 0 or _lag > nav_max:
+                bad.append(f"nav_date={nav_date} 超过{nav_max}个交易日lag")
+    # P1b 双源/单源权限结果：冲突或低权限单源不能支撑入选/否决。
+    if out.get("price_conflict"):
+        bad.append("price_conflict（同日双源价格量化后不相等）")
+    if out.get("volume_conflict"):
+        bad.append("volume_conflict（同日双源成交量统一单位后超1最小单位）")
+    if out.get("nav_conflict"):
+        bad.append("nav_conflict（同日双源净值量化后不相等）")
+    if out.get("price_authority_ok") is False:
+        bad.append("price_source=tencent_single_source（腾讯价格单源无硬决策权限）")
     out["expected_trade_date"] = expected_iso
     out["data_fresh"] = not bad
     if nav_date and nav_date <= expected_iso:
@@ -604,7 +746,9 @@ def _tencent_daily(code: str, as_of: str | None = None) -> dict:
          f"{end.isoformat()},30")
     for _ in range(2):
         try:
-            obj = json.loads(urllib.request.urlopen(u, timeout=15).read())
+            _body = urllib.request.urlopen(u, timeout=15).read()
+            _raw_add(_body)
+            obj = json.loads(_body)
             days = ((obj.get("data") or {}).get(prefix + code) or {}).get("day") or []
             if days:
                 usable = [r for r in days if not as_of or str(r[0])[:10] <= end.isoformat()]
@@ -613,17 +757,90 @@ def _tencent_daily(code: str, as_of: str | None = None) -> dict:
                 r = usable[-1]
                 return {"trade_date": str(r[0])[:10],
                         "close": float(r[2]) if r[2] else None,
-                        "volume": float(r[5]) if r[5] else None,
+                        # 腾讯 K 线成交量单位为“手”，统一换算为份额（1手=100份）。
+                        "volume": float(r[5]) * 100.0 if r[5] else None,
+                        "volume_unit": "share",
                         "trade_source": "tencent-day"}
         except Exception:
             pass
     return {}
 
 
+def _exchange_eod_daily(code: str, as_of: str | None = None) -> dict:
+    """v457：交易所官方日行情（SSE/SZSE），价格/成交量权威单源。
+
+    沪市：上交所行情服务 dayk（date,open,high,low,close,volume，volume=份）；
+    深市：深交所基金历史行情（date,open,close,low,high,change,pct,volume,amount，
+    volume 单位为手，统一 ×100 为份）。官方源可单独支撑 hard decision。
+    """
+    today = dt.date.today()
+    end = today
+    if as_of:
+        try:
+            end = min(today, dt.date.fromisoformat(str(as_of)[:10]))
+        except ValueError:
+            end = today
+    end_iso = end.isoformat()
+    headers = {"User-Agent": "Mozilla/5.0"}
+    if code[:1] in ("5", "6"):
+        u = (f"http://yunhq.sse.com.cn:32041/v1/sh1/dayk/{code}"
+             "?begin=0&end=100000&select=date,open,high,low,close,volume")
+        try:
+            req = urllib.request.Request(u, headers={**headers, "Referer": "https://www.sse.com.cn/"})
+            _body = urllib.request.urlopen(req, timeout=20).read()
+            _raw_add(_body)
+            obj = json.loads(_body)
+            best: dict | None = None
+            for r in obj.get("kline") or []:
+                if not isinstance(r, list) or len(r) < 6 or r[0] is None:
+                    continue
+                s = str(r[0]).strip()[:8]
+                if len(s) != 8 or not s.isdigit():
+                    continue
+                d = f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+                if d > end_iso:
+                    continue
+                if best is None or d > best["date"]:
+                    best = {"date": d, "close": float(r[4]), "volume": float(r[5]),
+                            "amount": None, "trade_source": "exchange-eod-sse",
+                            "exchange": "sse", "volume_unit": "share",
+                            "source_url": "https://yunhq.sse.com.cn:32041/v1/sh1/dayk/"}
+            return best or {}
+        except Exception:  # noqa: BLE001 - 交给 fetch 统一记 error，不能伪装 missing
+            raise
+    if code[:2] in ("15", "16"):
+        u = (f"https://www.szse.cn/api/market/ssjjhq/getHistoryData?"
+             f"cycleType=32&marketId=1&code={code}")
+        try:
+            req = urllib.request.Request(u, headers={**headers, "Referer": "https://www.szse.cn/"})
+            _body = urllib.request.urlopen(req, timeout=20).read()
+            _raw_add(_body)
+            obj = json.loads(_body)
+            best = None
+            for r in ((obj.get("data") or {}).get("picupdata") or []):
+                if not isinstance(r, list) or len(r) < 9 or not r[0]:
+                    continue
+                d = str(r[0])[:10]
+                if d > end_iso:
+                    continue
+                if best is None or d > best["date"]:
+                    best = {"date": d, "close": float(r[2]),
+                            "volume": float(r[7]) * 100.0,
+                            "amount": float(r[8]) if r[8] not in (None, "") else None,
+                            "trade_source": "exchange-eod-szse",
+                            "exchange": "szse", "volume_unit": "share",
+                            "source_url": "https://www.szse.cn/api/market/ssjjhq/getHistoryData"}
+            return best or {}
+        except Exception:  # noqa: BLE001 - 交给 fetch 统一记 error，不能伪装 missing
+            raise
+    return {}
+
+
 def fetch(code: str, *, force: bool = False, as_of: str | None = None,
-          area: str | None = None) -> dict:
+          area: str | None = None, is_qdii: bool = False) -> dict:
     """v399：官方日度份额×最新官方净值；不使用盘中估算值、实时价或腾讯快照份额。"""
     as_of_iso = _asof_iso(as_of)
+    _raw_begin()
     p = _path(code, as_of_iso)
     today = dt.date.today()
     try:
@@ -632,18 +849,50 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
         end_date = today
     end_iso = end_date.isoformat()
     area = area or _area_of_code(code)
+    legacy_data: dict = {}
     try:
         if not force:
             raw = json.loads(p.read_text(encoding="utf-8"))
-            saved = dt.datetime.fromisoformat(raw.get("saved", ""))
-            if dt.datetime.now() - saved < dt.timedelta(hours=TTL_HOURS):
+            saved = dt.datetime.fromisoformat(raw.get("saved_at") or raw.get("saved", ""))
+            if saved.tzinfo is None:
+                saved = saved.astimezone()
+            _now = dt.datetime.now().astimezone()
+            ttl_hours = float(raw.get("ttl_hours") or TTL_HOURS)
+            if _now - saved < dt.timedelta(hours=ttl_hours):
                 cached = dict(raw.get("data") or {})
                 if cached:
-                    _apply_freshness(cached, end_date, area=area, code=code)
-                    if cached.get("data_fresh") is not False:
-                        return cached
-    except Exception:
-        pass
+                    _canon = _canonical_hash(cached)
+                    _stored_canon = raw.get("canonical_payload_sha256")
+                    _is_v2 = (raw.get("canonicalization_version") == "iia-etf-metrics/2"
+                              and _stored_canon is not None)
+                    if _is_v2 and _stored_canon != _canon:
+                        raise ValueError("etf metrics canonical hash mismatch")
+                    if cached.get("shares_raw_text") is None and cached.get("shares_raw_value") is not None:
+                        cached["shares_raw_text"] = str(cached.get("shares_raw_value"))
+                    if cached.get("nav_raw_value") is None and cached.get("nav") is not None:
+                        cached["nav_raw_value"] = str(cached.get("nav"))
+                    if _is_v2:
+                        cached["cache_receipt"] = {
+                            "saved_at": saved.isoformat(),
+                            "ttl_hours": ttl_hours,
+                            "canonical_payload_sha256": _canon,
+                            "raw_response_sha256": raw.get("raw_response_sha256"),
+                            "canonicalization_version": raw.get("canonicalization_version"),
+                            "evidence_grade": (cached.get("evidence_grade")
+                                               or ("normalized_snapshot" if raw.get("raw_response_sha256")
+                                                   else "legacy_cache")),
+                        }
+                        _apply_freshness(cached, end_date, area=area, code=code, is_qdii=is_qdii)
+                        if cached.get("data_fresh") is not False:
+                            return cached
+                    else:
+                        # v445 及更早旧格式缓存：仅作为主源失败时的同 TTL 兜底证据，
+                        # 不直接冒充已双源对账的新快照；继续尝试实时双源对账。
+                        legacy_data = cached
+    except Exception as _cache_exc:  # noqa: BLE001
+        if os.environ.get("IIA_DEBUG_CACHE"):
+            import sys as _sys
+            print(f"DBG etf cache ignored: {type(_cache_exc).__name__}: {_cache_exc}", file=_sys.stderr)
     out: dict = {"code": code, "as_of": as_of_iso, "source_warnings": []}
     start = end_date - dt.timedelta(days=370)
     # 1) 正式份额：沪深交易所官方日度总份额（含自己的基准日）；失败不拿其它来源冒充。
@@ -664,58 +913,242 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
             out["shares_source"] = str(sh.get("shares_source") or "")
             out["shares_raw_unit"] = "万份"
             out["shares_raw_value"] = sh.get("raw_value")
+            out["shares_raw_text"] = str(sh.get("raw_text") or sh.get("raw_value"))
     except Exception as e:  # noqa: BLE001
         out["source_warnings"].append(f"官方份额:{type(e).__name__}:{e}")
-    # 2) 费用（理杏仁收盘后可得字段；失败由网页面费率补，页面只取费率，不取规模）。
+    # 2) 费用生效日台账（理杏仁按日历史）。页面快照只在实时/当前实盘兜底。
     try:
         rows = _post("/cn/fund/fees", {"stockCode": code,
                                        "startDate": start.isoformat(),
                                        "endDate": end_iso}) or []
         rows = _rows_asof(rows, end_iso)
-        latest = max(rows, key=lambda r: str(r.get("date") or "")) if rows else {}
-        out["manage_fee"] = latest.get("m_f_r")
-        out["custody_fee"] = latest.get("c_f_r")
-        out["fee_date"] = str(latest.get("date") or "")[:10]
+        fee_hist = [{"date": str(r.get("date") or "")[:10],
+                     "manage": r.get("m_f_r"), "custody": r.get("c_f_r")}
+                    for r in sorted(rows, key=lambda r: str(r.get("date") or ""))
+                    if str(r.get("date") or "")[:10]]
+        out["fee_history"] = fee_hist
+        latest = fee_hist[-1] if fee_hist else {}
+        out["manage_fee"] = latest.get("manage")
+        out["custody_fee"] = latest.get("custody")
+        out["fee_date"] = str(latest.get("date") or "")
+        out["fee_effective_date"] = out["fee_date"]
+        out["fee_source"] = "lixinger-fees" if fee_hist else ""
+        out["fee_snapshot_only"] = False
     except Exception as e:  # noqa: BLE001
-        out["source_warnings"].append(f"ly fees:{type(e).__name__}")
-    # 3) 已完成交易日日线收盘：优先理杏仁，失败用腾讯历史日线（绝不是实时快照）。
-    bars = []
+        if (legacy_data.get("manage_fee") is not None
+                and legacy_data.get("custody_fee") is not None):
+            out["manage_fee"] = legacy_data.get("manage_fee")
+            out["custody_fee"] = legacy_data.get("custody_fee")
+            out["fee_date"] = str(legacy_data.get("fee_date") or "")
+            out["fee_effective_date"] = out["fee_date"]
+            out["fee_history"] = [{"date": out["fee_date"],
+                                   "manage": out["manage_fee"],
+                                   "custody": out["custody_fee"]}] if out["fee_date"] else []
+            out["fee_source"] = "lixinger-fees:legacy_cache"
+            out["fee_snapshot_only"] = False
+            out["legacy_cache_fallback"] = True
+            out["source_warnings"].append(f"ly fees:{type(e).__name__}:legacy_cache_fallback")
+        else:
+            out["source_warnings"].append(f"ly fees:{type(e).__name__}")
+    # 3) 价格双源始终并发检查：理杏仁运营主源 + 腾讯历史日线兜底/对账。
+    import source_rules as _sr
+    ly_price: dict = {}
+    ly_error = False
+    ly_from_legacy = False
     try:
-        rows = bars = _post("/cn/fund/candlestick", {"stockCode": code,
+        rows = _post("/cn/fund/candlestick", {"stockCode": code,
                                               "startDate": (end_date - dt.timedelta(days=15)).isoformat(),
                                               "endDate": end_iso}) or []
         rows = _rows_asof(rows, end_iso)
-        bars = rows
         latest = max(rows, key=lambda r: str(r.get("date") or "")) if rows else {}
-        out["trade_date"] = str(latest.get("date") or "")[:10]
-        out["close"] = latest.get("close")
-        out["volume"] = latest.get("volume")
-        out["amount"] = latest.get("amount")
+        if latest:
+            ly_price = {"date": str(latest.get("date") or "")[:10],
+                        "close": latest.get("close"), "volume": latest.get("volume"),
+                        "amount": latest.get("amount")}
+    except Exception as e:  # noqa: BLE001
+        if (legacy_data.get("trade_source") == "lixinger-candlestick"
+                and legacy_data.get("trade_date") and legacy_data.get("close") is not None):
+            ly_price = {"date": str(legacy_data.get("trade_date"))[:10],
+                        "close": legacy_data.get("close"),
+                        "volume": legacy_data.get("volume"),
+                        "amount": legacy_data.get("amount")}
+            ly_from_legacy = True
+            out["legacy_cache_fallback"] = True
+            out["legacy_fallback_fields"] = sorted(set(out.get("legacy_fallback_fields") or []) | {"price"})
+            out["source_warnings"].append(f"ly bars:{type(e).__name__}:legacy_cache_fallback")
+        else:
+            ly_error = True
+            out["source_warnings"].append(f"ly bars:{type(e).__name__}")
+    tx_price: dict = {}
+    tx_error = False
+    try:
+        tx_price = _tencent_daily(code, end_iso) or {}
+    except Exception as e:  # noqa: BLE001
+        tx_error = True
+        out["source_warnings"].append(f"tencent day:{type(e).__name__}")
+    if tx_price and not tx_price.get("date") and tx_price.get("trade_date"):
+        tx_price = {**tx_price, "date": tx_price.get("trade_date")}
+    eod_price: dict = {}
+    eod_error = False
+    try:
+        eod_price = _exchange_eod_daily(code, end_iso) or {}
+    except Exception as e:  # noqa: BLE001
+        eod_error = True
+        out["source_warnings"].append(f"exchange eod:{type(e).__name__}")
+    if eod_price and not eod_price.get("date") and eod_price.get("trade_date"):
+        eod_price = {**eod_price, "date": eod_price.get("trade_date")}
+    ly_ok = bool(ly_price.get("date") and ly_price.get("close") is not None)
+    tx_ok = bool(tx_price.get("date") and tx_price.get("close") is not None)
+    eod_ok = bool(eod_price.get("date") and eod_price.get("close") is not None)
+    out["price_observations"] = {
+        "lixinger_price": {"date": ly_price.get("date"), "close": ly_price.get("close"),
+                           "state": "ok" if ly_ok else ("error" if ly_error else "missing"),
+                           "origin": "legacy_cache" if ly_from_legacy else "live"},
+        "tencent_price": {"date": tx_price.get("date") if tx_ok else None,
+                          "close": tx_price.get("close") if tx_ok else None,
+                          "state": "ok" if tx_ok else ("error" if tx_error else "missing")},
+        "exchange_eod": {"date": eod_price.get("date") if eod_ok else None,
+                         "close": eod_price.get("close") if eod_ok else None,
+                         "state": "ok" if eod_ok else ("error" if eod_error else "missing"),
+                         "source": eod_price.get("trade_source"),
+                         "source_url": eod_price.get("source_url")},
+    }
+    if eod_ok:
+        # v457：交易所官方日行情是价格/成交量最高权威单源，可单独支撑入选/否决；
+        # 同时仍与理杏仁/腾讯同日数据做严格量化对账，发现不一致即阻断。
+        out["trade_date"] = eod_price["date"]
+        out["close"] = eod_price["close"]
+        out["volume"] = eod_price.get("volume")
+        out["amount"] = eod_price.get("amount")
+        out["trade_source"] = eod_price.get("trade_source") or "exchange-eod"
+        out["price_authority_ok"] = True
+        out["price_sources"] = ["exchange_eod"]
+        out["price_source_url"] = eod_price.get("source_url")
+        out["price_conflict"] = False
+        out["volume_conflict"] = False
+        matched_any = False
+        different = False
+        if ly_ok:
+            out["price_sources"].append("lixinger_price")
+            if ly_price["date"] == eod_price["date"]:
+                matched_any = True
+                if not _sr.price_match(eod_price["close"], ly_price["close"], tick="0.001"):
+                    out["price_conflict"] = True
+                lv, ev = ly_price.get("volume"), eod_price.get("volume")
+                if lv is not None and ev is not None:
+                    try:
+                        vok = _sr.volume_match(ev, lv, unit_a="share", unit_b="share",
+                                               tolerance_min_units=0)
+                    except Exception:  # noqa: BLE001
+                        vok = False
+                    if not vok:
+                        out["volume_conflict"] = True
+            else:
+                different = True
+        if tx_ok:
+            out["price_sources"].append("tencent_price")
+            if tx_price["date"] == eod_price["date"]:
+                matched_any = True
+                if not _sr.price_match(eod_price["close"], tx_price["close"], tick="0.001"):
+                    out["price_conflict"] = True
+                ev, tv = eod_price.get("volume"), tx_price.get("volume")
+                if ev is not None and tv is not None:
+                    try:
+                        # 腾讯 K 线成交量按“手”取整，换算成份额后按 1 手最小单位校准。
+                        vok = _sr.volume_match(ev, tv, unit_a="share", unit_b="share",
+                                               min_unit="lot", lot_size=100,
+                                               tolerance_min_units=1)
+                    except Exception:  # noqa: BLE001
+                        vok = False
+                    if not vok:
+                        out["volume_conflict"] = True
+            else:
+                different = True
+        out["volume_check_calibration"] = "tencent_lot_rounded_v1"
+        if out["price_conflict"] or out["volume_conflict"]:
+            out["price_check_status"] = "conflict"
+        elif matched_any:
+            out["price_check_status"] = "ok"
+        elif different:
+            out["price_check_status"] = "different_dates"
+        else:
+            out["price_check_status"] = "single_source_exchange_eod"
+    elif ly_ok:
+        out["trade_date"] = ly_price["date"]
+        out["close"] = ly_price["close"]
+        out["volume"] = ly_price.get("volume")
+        out["amount"] = ly_price.get("amount")
         out["trade_source"] = "lixinger-candlestick"
-    except Exception as e:  # noqa: BLE001
-        out["source_warnings"].append(f"ly bars:{type(e).__name__}")
-    if not out.get("close") or not out.get("volume"):
-        try:
-            d = _tencent_daily(code, end_iso) or {}
-            if d:
-                out.update(d)
-                out["trade_source"] = d.get("trade_source") or "tencent-day"
-        except Exception as e:  # noqa: BLE001
-            out["source_warnings"].append(f"tencent day:{type(e).__name__}")
-    # 4) 最新官方单位净值：理杏仁 net-value + 东财 lsjz；只取 <= end_iso 的最大日期。
-    navs = []
+        out["price_authority_ok"] = True
+        out["price_sources"] = ["lixinger_price"]
+        if tx_ok:
+            out["price_sources"].append("tencent_price")
+            if tx_price["date"] == ly_price["date"]:
+                pok = _sr.price_match(ly_price["close"], tx_price["close"], tick="0.001")
+                out["price_check_status"] = "ok" if pok else "conflict"
+                out["price_conflict"] = not pok
+                lv, tv = ly_price.get("volume"), tx_price.get("volume")
+                if lv is not None and tv is not None:
+                    try:
+                        vok = _sr.volume_match(lv, tv, unit_a="share", unit_b="share",
+                                               tolerance_min_units=0)
+                    except Exception:  # noqa: BLE001
+                        vok = False
+                    out["volume_check_status"] = "ok" if vok else "conflict"
+                    out["volume_conflict"] = not vok
+                else:
+                    out["volume_check_status"] = "missing"
+            else:
+                out["price_check_status"] = "different_dates"
+                out["price_conflict"] = False
+        else:
+            out["price_check_status"] = "single_source"
+            out["price_conflict"] = False
+            if tx_error:
+                out["price_source_error"] = "tencent_price:error"
+    elif tx_ok:
+        # 腾讯单独到达：可用于展示/兜底线索，但单源权限禁止支撑入选或否决。
+        out["trade_date"] = tx_price["date"]
+        out["close"] = tx_price["close"]
+        out["volume"] = tx_price.get("volume")
+        out["amount"] = tx_price.get("amount")
+        out["trade_source"] = tx_price.get("trade_source") or "tencent-day"
+        out["price_sources"] = ["tencent_price"]
+        out["price_check_status"] = "single_source"
+        out["price_authority_ok"] = False
+        out["price_conflict"] = False
+        if ly_error:
+            out["price_source_error"] = "lixinger_price:error"
+    else:
+        out["price_check_status"] = "missing"
+        out["price_conflict"] = False
+    # 4) 最新官方单位净值双源始终检查：理杏仁 net-value + 东财 lsjz。
+    ly_nav: dict = {}
+    ly_nav_error = False
+    ly_nav_from_legacy = False
     try:
-        rows = navs = _post("/cn/fund/net-value", {"stockCode": code,
+        rows = _post("/cn/fund/net-value", {"stockCode": code,
                                               "startDate": (end_date - dt.timedelta(days=15)).isoformat(),
                                               "endDate": end_iso}) or []
         rows = _rows_asof(rows, end_iso)
-        navs = rows
         latest = max(rows, key=lambda r: str(r.get("date") or "")) if rows else {}
-        out["nav_date"] = str(latest.get("date") or "")[:10]
-        out["nav"] = latest.get("netValue")
-        out["nav_source"] = "lixinger-net-value"
+        if latest:
+            ly_nav = {"date": str(latest.get("date") or "")[:10],
+                      "value": latest.get("netValue")}
     except Exception as e:  # noqa: BLE001
-        out["source_warnings"].append(f"ly nav:{type(e).__name__}")
+        if (legacy_data.get("nav_source") == "lixinger-net-value"
+                and legacy_data.get("nav_date") and legacy_data.get("nav") is not None):
+            ly_nav = {"date": str(legacy_data.get("nav_date"))[:10],
+                      "value": legacy_data.get("nav_raw_value") or legacy_data.get("nav")}
+            ly_nav_from_legacy = True
+            out["legacy_cache_fallback"] = True
+            out["legacy_fallback_fields"] = sorted(set(out.get("legacy_fallback_fields") or []) | {"nav"})
+            out["source_warnings"].append(f"ly nav:{type(e).__name__}:legacy_cache_fallback")
+        else:
+            ly_nav_error = True
+            out["source_warnings"].append(f"ly nav:{type(e).__name__}")
+    em_nav: dict = {}
+    em_nav_error = False
     try:
         import urllib.parse
         q = urllib.parse.urlencode({"fundCode": code, "pageIndex": 1, "pageSize": 5,
@@ -724,22 +1157,81 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
         req = urllib.request.Request("https://api.fund.eastmoney.com/f10/lsjz?" + q,
                                      headers={"User-Agent": "Mozilla/5.0",
                                               "Referer": "https://fundf10.eastmoney.com/"})
-        obj = json.loads(urllib.request.urlopen(req, timeout=15).read())
+        _body = urllib.request.urlopen(req, timeout=15).read()
+        _raw_add(_body)
+        obj = json.loads(_body)
         rows = [r for r in ((obj.get("Data") or {}).get("LSJZList") or [])
                 if isinstance(r, dict)
                 and str(r.get("FSRQ") or "")[:10]
                 and str(r.get("FSRQ") or "")[:10] <= end_iso]
         if rows:
             latest = max(rows, key=lambda r: str(r.get("FSRQ") or ""))
-            d = str(latest.get("FSRQ") or "")[:10]
-            v = latest.get("DWJZ")
-            if d > str(out.get("nav_date") or ""):
-                out["nav_date"] = d
-                out["nav"] = float(v) if v not in (None, "") else None
-                out["nav_source"] = "eastmoney-lsjz"
+            em_nav = {"date": str(latest.get("FSRQ") or "")[:10],
+                      "value": latest.get("DWJZ")}
     except Exception as e:  # noqa: BLE001
+        em_nav_error = True
         out["source_warnings"].append(f"eastmoney nav:{type(e).__name__}")
+    ly_nav_ok = bool(ly_nav.get("date") and ly_nav.get("value") not in (None, ""))
+    em_nav_ok = bool(em_nav.get("date") and em_nav.get("value") not in (None, ""))
+    out["nav_observations"] = {
+        "lixinger_net_value": {"date": ly_nav.get("date"), "value": ly_nav.get("value"),
+                               "state": "ok" if ly_nav_ok else ("error" if ly_nav_error else "missing"),
+                               "origin": "legacy_cache" if ly_nav_from_legacy else "live"},
+        "eastmoney_lsjz": {"date": em_nav.get("date"),
+                           "value": em_nav.get("value") if em_nav_ok else None,
+                           "state": "ok" if em_nav_ok else ("error" if em_nav_error else "missing")},
+    }
+    out["nav_conflict"] = False
+    if ly_nav_ok and em_nav_ok:
+        out["nav_sources"] = ["lixinger_net_value", "eastmoney_lsjz"]
+        if ly_nav["date"] == em_nav["date"]:
+            nm = _sr.nav_match(ly_nav["value"], em_nav["value"], precision=4)
+            if nm:
+                out["nav_date"] = ly_nav["date"]
+                out["nav"] = ly_nav["value"]
+                out["nav_raw_value"] = str(ly_nav["value"])
+                out["nav_source"] = "lixinger-net-value"
+                out["nav_source_status"] = "ok"
+            else:
+                out["nav_conflict"] = True
+                out["nav_date"] = ly_nav["date"]
+                out["nav"] = None
+                out["nav_raw_value"] = None
+                out["nav_source"] = "conflict"
+                out["nav_source_status"] = "conflict"
+                out["nav_source_error"] = ("lixinger_net_value != eastmoney_lsjz "
+                                           "(精度4 quantize 后不等)")
+        elif ly_nav["date"] > em_nav["date"]:
+            out["nav_date"] = ly_nav["date"]; out["nav"] = ly_nav["value"]
+            out["nav_raw_value"] = str(ly_nav["value"])
+            out["nav_source"] = "lixinger-net-value"
+            out["nav_source_status"] = "different_dates"
+        else:
+            out["nav_date"] = em_nav["date"]; out["nav"] = em_nav["value"]
+            out["nav_raw_value"] = str(em_nav["value"])
+            out["nav_source"] = "eastmoney-lsjz"
+            out["nav_source_status"] = "different_dates"
+    elif ly_nav_ok:
+        out["nav_date"] = ly_nav["date"]; out["nav"] = ly_nav["value"]
+        out["nav_raw_value"] = str(ly_nav["value"])
+        out["nav_source"] = "lixinger-net-value"
+        out["nav_source_status"] = "single_source"
+        out["nav_sources"] = ["lixinger_net_value"]
+        if em_nav_error:
+            out["nav_source_error"] = "eastmoney_lsjz:error"
+    elif em_nav_ok:
+        out["nav_date"] = em_nav["date"]; out["nav"] = em_nav["value"]
+        out["nav_raw_value"] = str(em_nav["value"])
+        out["nav_source"] = "eastmoney-lsjz"
+        out["nav_source_status"] = "single_source"
+        out["nav_sources"] = ["eastmoney_lsjz"]
+        if ly_nav_error:
+            out["nav_source_error"] = "lixinger_net_value:error"
+    else:
+        out["nav_source_status"] = "missing"
+        out["nav_sources"] = []
     # 5) 数值归一和派生指标。规模=官方份额(份)×最新官方单位净值(元/份)的估算基金净资产。
+    raw_shares_value, raw_nav_value = out.get("shares"), out.get("nav")
     for k in ("shares", "manage_fee", "custody_fee", "close", "volume", "amount", "nav"):
         if out.get(k) is not None:
             try:
@@ -749,9 +1241,23 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
     out["size_label"] = "基金净资产规模（估算）"
     shares, nav = out.get("shares"), out.get("nav")
     sd, nd = str(out.get("shares_date") or "")[:10], str(out.get("nav_date") or "")[:10]
+    out["size_exact_yi"] = None
+    out["size_yuan"] = None
     if shares and nav and shares > 0 and sd and nd and sd <= end_iso and nd <= end_iso:
         out["size_yi"] = round(shares * nav / 1e8, 6)
         out["size_source"] = "沪深交易所正式日度份额×最新官方单位净值（估算）"
+        # v428：门槛决策用未舍入 Decimal；原 float size_yi 只保留兼容展示。
+        try:
+            from decimal import Decimal
+            sh_d = Decimal(str(raw_shares_value))
+            nav_d = Decimal(str(raw_nav_value))
+            if sh_d.is_finite() and nav_d.is_finite() and sh_d > 0 and nav_d > 0:
+                sy = sh_d * nav_d
+                out["size_yuan"] = str(sy)
+                out["size_exact_yi"] = str(sy / Decimal("100000000"))
+        except Exception:  # noqa: BLE001
+            out["size_exact_yi"] = None
+            out["size_yuan"] = None
     else:
         out["size_yi"] = None
         out.pop("size_source", None)
@@ -770,10 +1276,27 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
         out["premium_pct"] = None
         out["premium_reason"] = "nav_missing"
         out["premium_basis"] = None
-    _apply_freshness(out, end_date, area=area, code=code)
+    _apply_freshness(out, end_date, area=area, code=code, is_qdii=is_qdii)
+    out["evidence_grade"] = ("snapshot_with_legacy_primary"
+                             if out.get("legacy_cache_fallback") else "normalized_snapshot")
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps({"saved": dt.datetime.now().isoformat(), "data": out},
+        _now = dt.datetime.now().astimezone()
+        _raw_hashes = _raw_take()
+        _canon = _canonical_hash(out)
+        _raw_hash = (hashlib.sha256(json.dumps(_raw_hashes, separators=(",", ":")).encode()).hexdigest()
+                     if _raw_hashes else None)
+        _payload = {
+            "saved": _now.isoformat(), "saved_at": _now.isoformat(timespec="seconds"),
+            "ttl_hours": TTL_HOURS, "canonicalization_version": "iia-etf-metrics/2",
+            "canonical_payload_sha256": _canon,
+            "raw_response_sha256": _raw_hash,
+            "raw_response_hashes": _raw_hashes,
+            "evidence_grade": (out.get("evidence_grade")
+                               or ("normalized_snapshot" if _raw_hash else "legacy_cache")),
+            "data": out,
+        }
+        p.write_text(json.dumps(_payload,
                                 ensure_ascii=False), encoding="utf-8")
     except Exception:
         pass
@@ -788,14 +1311,37 @@ def tier(r: dict) -> str:
         if r.get("size_yi") is not None and r.get("fee_complete"):
             return "L4-unverified"
         return "L0"
-    if r.get("volume") in (None, 0):
+    if r.get("volume") == 0:
         return "L1"
+    if r.get("volume") is None:
+        # v3.0：成交量 None 是缺失（资料不全），只有 0 且有行情才是停牌候选。
+        return "L4-unverified"
     p = r.get("premium_pct")
     if p is not None and abs(p) > 5:
         return "L2"
-    if r.get("size_yi") is None:
+    if r.get("size_yi") is None and r.get("size_exact_yi") is None:
         return "L0"
-    if r.get("size_yi") < 2:
+    try:
+        from decimal import Decimal
+        import calc_oracle as _co
+        _raw = r.get("shares_raw_text")
+        if _raw is None and r.get("shares_raw_value") is not None:
+            _raw = str(r.get("shares_raw_value"))
+        _nav = r.get("nav_raw_value")
+        if _nav is None and r.get("nav") is not None:
+            _nav = str(r.get("nav"))
+        _sy = _co.etf_size_yuan(_raw, _nav) if _raw is not None and _nav is not None else None
+        if _sy is not None:
+            size_ok = _co.etf_size_passes_min(_sy)
+        elif r.get("size_yuan") is not None:
+            size_ok = Decimal(str(r["size_yuan"])) > Decimal("200000000")
+        elif r.get("size_exact_yi") is not None:
+            size_ok = Decimal(str(r["size_exact_yi"])) > Decimal("2")
+        else:
+            size_ok = float(r.get("size_yi") or 0) > 2.0
+    except Exception:  # noqa: BLE001
+        return "L0"
+    if not size_ok:
         return "L3"
     if not r.get("fee_complete"):
         return "L3.5"
