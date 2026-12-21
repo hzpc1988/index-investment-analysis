@@ -103,6 +103,23 @@ def test_v471_candidate_b_stale_snapshot_allowed_only_for_its_own_as_of(monkeypa
     assert candidate_b.load("cn", as_of="2026-12-21") is None
 
 
+def test_v471_combined_heading_has_no_report_date_but_filename_keeps_it(tmp_path):
+    scr = tmp_path / "reports_screen" / "20261221"
+    dist = tmp_path / "reports_distribution" / "20261221"
+    out = tmp_path / "reports_atlas" / "20261221"
+    scr.mkdir(parents=True)
+    dist.mkdir(parents=True)
+    (scr / "选指报告_2026-12-21.html").write_text("<html>screen</html>", encoding="utf-8")
+    (dist / "估值分布_2026-12-21.html").write_text("<html>dist</html>", encoding="utf-8")
+    (scr / "results.json").write_text('{"counts":{"total":1,"selected":0,"data_cutoff":"2026-12-21"}}', encoding="utf-8")
+    atlas._write_combined(out, "选指", scr, dist, build_id="bid")
+    f = out / "估值分布与选指报告_2026-12-21.html"
+    assert f.is_file()  # file name unchanged
+    html = f.read_text(encoding="utf-8")
+    assert "<h1>估值分布与选指报告</h1>" in html
+    assert "<h1>估值分布与选指报告 2026" not in html
+
+
 def test_v471_atlas_explicit_data_end_never_silently_falls_back(monkeypatch):
     seen = []
 
