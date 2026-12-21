@@ -376,6 +376,37 @@ class TestFsGapsEvidence(unittest.TestCase):
             self.assertEqual(derived["detail"], rr["detail"])
             self.assertEqual(derived["evidence_id"], rr["evidence_id"])
 
+    def test_gap_results_include_full_raw_response_b5(self):
+        """v470 B5：verify_missing_quarters 返回的 gap_results 保留完整原始响应对象。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            fin_rows = _base_fin_rows()
+            gap = _raw_row("2026-03-31", "2026-04-28", "first_quarterly_report")
+            _write_caches(root, fin_rows)
+            obj = {"code": 1, "message": "ok", "extra": {"keep": "as-is"},
+                   "data": [gap]}
+            _merged, gap_results = _run_resolve(root, obj, fin_rows)
+            r = gap_results["2026-03-31"]
+            self.assertEqual(r["state"], "B")
+            self.assertEqual(r["raw_response"], obj)  # 完整对象、data 原样
+            self.assertEqual(r["raw_rows"], len(obj["data"]))
+            self.assertEqual(r["raw_sha256"], _canonical_sha(obj))
+            for k in ("period", "state", "detail", "usable_rows", "report_type",
+                      "report_date", "evidence_id", "url", "fs_table_type"):
+                self.assertIn(k, r)
+            self.assertEqual(r["usable_rows"], [gap])
+            # 空响应同样冻结 obj（无候选行，E）。
+            with tempfile.TemporaryDirectory() as td2:
+                root2 = pathlib.Path(td2)
+                _write_caches(root2, fin_rows)
+                empty = {"code": 1, "message": "no data", "data": []}
+                res = _run_verify(root2, empty, ["2026-03-31"])
+                rr = res["results"]["2026-03-31"]
+                self.assertEqual(rr["state"], "E")
+                self.assertEqual(rr["raw_response"], empty)
+                self.assertEqual(rr["raw_rows"], 0)
+                self.assertEqual(rr["raw_sha256"], _canonical_sha(empty))
+
     def test_legacy_or_missing_rows_marked_reported_state_unsupported(self):
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -647,21 +678,51 @@ class TestP1aBindingSynthetic(unittest.TestCase):
             self.assertEqual(r["bindings"]["cn:SYN"]["2026-03-31"]["match"],
                              "direct_hash")
 
+    def test_empty_outcome_cannot_bind_nonempty_raw_body(self):
+        """v470 H2：outcome=empty(E) 不得借非空响应的 hash 冒充“无数据未披露”。"""
+        with tempfile.TemporaryDirectory() as td:
+            case = _binding_case(pathlib.Path(td))
+            c6 = copy.deepcopy(case["c6"])
+            c6["indices"]["cn:SYN"]["gap_observations"]["2026-03-31"] = {
+                "outcome": "empty", "raw_rows": 0, "raw_sha256": case["canon"]}
+            r = AO.bind_c6_to_p1a(c6, case["ledger"], root=case["root"])
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["bound"], 0)
+            self.assertTrue(any("empty" in x and "非空" in x for x in r["bad"]), r["bad"])
+
 
 class TestP1aBindingReal(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.trace = ROOT / ".iia_traces" / "v464-live"
-        cls.ledger_path = (
-            ROOT / "reports_atlas" / "20261220" / "p1a_raw_receipts.json")
+        # v470 M5：动态选择最新一代带完整 raw 归档/冻结 trace 的真实 atlas 报告，
+        # 不再硬编码某一日期（原 20261220 已不存在，导致真实绑定回归静默 skip）。
         cache_ok = ((ROOT / "cache" / "screen").is_dir()
                     and (ROOT / "cache" / "fs").is_dir()
                     and (ROOT / "cache" / "fs_gaps" / "evidence.jsonl").is_file())
-        if (not cls.trace.is_dir() or not cls.ledger_path.is_file()
-                or not cache_ok):
+        picked = None
+        atlas_root = ROOT / "reports_atlas"
+        if cache_ok and atlas_root.is_dir():
+            for out in sorted((d for d in atlas_root.iterdir() if d.is_dir()),
+                              key=lambda p: p.name, reverse=True):
+                lp = out / "p1a_raw_receipts.json"
+                am = out / "p1a_raw_archive_manifest.json"
+                if not (lp.is_file() and am.is_file()):
+                    continue
+                try:
+                    ledger = json.loads(lp.read_text(encoding="utf-8"))
+                except Exception:  # noqa: BLE001
+                    continue
+                if not (ledger.get("coverage") or {}).get("p1a_complete"):
+                    continue
+                rel = str(ledger.get("archive_rel") or "")
+                tr = ROOT / rel
+                if rel and ".." not in rel and tr.is_dir():
+                    picked = (lp, tr, ledger)
+                    break
+        if picked is None:
             raise unittest.SkipTest(
                 "缺真实 P1a trace/raw ledger 或冻结缓存，跳过真实交叉绑定测试")
-        cls.ledger = json.loads(cls.ledger_path.read_text(encoding="utf-8"))
+        cls.ledger_path, cls.trace, cls.ledger = picked
         cls.c6 = AO.build_c6_inputs_from_cache(ROOT)
         cls.binding = AO.bind_c6_to_p1a(
             cls.c6, cls.ledger_path, root=ROOT)
@@ -700,6 +761,99 @@ class TestP1aBindingReal(unittest.TestCase):
         r2 = AO.bind_c6_to_p1a(self.c6, l2, root=ROOT)
         self.assertFalse(r2["ok"])
         self.assertTrue(r2["bad"])
+
+
+def _no_data_case(root: pathlib.Path, *, response_obj: dict | None = None,
+                  with_raw_sha: bool = False) -> dict:
+    """构造 no_data 缺口观察 + 同查询 P1a 回执（默认原始响应为 NoData 业务错误）。"""
+    obj = response_obj if response_obj is not None else {
+        "error": {"name": "UpstreamNoDataError", "message": "no data for period"}}
+    decoded = json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    wire = gzip.compress(decoded, mtime=0)
+    wire_sha = hashlib.sha256(wire).hexdigest()
+    decoded_sha = hashlib.sha256(decoded).hexdigest()
+    canon_sha = _canonical_sha(obj)
+    txn_id = "txn-nodata-1"
+    trace = root / "trace"
+    (trace / "raw").mkdir(parents=True, exist_ok=True)
+    (trace / "raw" / f"{txn_id}.bin").write_bytes(wire)
+    payload = {"stockCodes": ["SYN"], "startDate": "2026-01-01",
+               "endDate": "2026-03-31", "metricsList": list(GAP_METRICS)}
+    receipt = {
+        "receipt_id": txn_id, "domain": "index_fs", "area": "cn", "input_key": "cn:SYN",
+        "source": "lixinger_fs", "success": False, "http_status": 200,
+        "business_status": "error", "endpoint": GAP_URL,
+        "request_params_redacted": {"payload_redacted": payload, "query_redacted": ""},
+        "fetch_started_at": "2026-12-20T00:00:00Z",
+        "raw_response_path": f"raw/{txn_id}.bin", "raw_response_sha256": wire_sha,
+        "raw_stored_sha256": wire_sha, "raw_decoded_sha256": decoded_sha,
+        "raw_response_bytes": len(wire), "raw_redacted": False,
+        "canonical_payload_sha256": decoded_sha,
+    }
+    ledger = {"schema": "iia-p1a-raw-receipts/1", "archive_rel": str(trace),
+              "receipts": [receipt]}
+    obs = {"outcome": "no_data", "raw_rows": 0,
+           "raw_sha256": canon_sha if with_raw_sha else ""}
+    c6 = {
+        "schema": AO.C6_INPUT_SCHEMA,
+        "indices": {"cn:SYN": {
+            "area": "cn", "code": "SYN", "as_of": AS_OF,
+            "low_metrics": ["PE", "PB", "PS"], "fin_points": [],
+            "gap_request": {"fs_table_type": "non_financial",
+                            "metrics": list(GAP_METRICS), "url": GAP_URL},
+            "gap_observations": {"2026-03-31": obs},
+        }},
+    }
+    return {"root": root, "trace": trace, "ledger": ledger, "c6": c6,
+            "payload": payload, "canon_sha": canon_sha}
+
+
+class TestNoDataBinding(unittest.TestCase):
+    """v470 H2：no_data/E 不再 skipped ok；必须绑定同查询且正文确为 NoData 的回执。"""
+
+    def test_no_data_binds_to_raw_body_nodata_receipt(self):
+        with tempfile.TemporaryDirectory() as td:
+            case = _no_data_case(pathlib.Path(td))
+            r = AO.bind_c6_to_p1a(case["c6"], case["ledger"], root=case["root"],
+                                  trace_dir=case["trace"])
+            self.assertTrue(r["ok"], r["bad"])
+            self.assertEqual((r["checked"], r["bound"], r["skipped"]), (1, 1, []))
+            b = r["bindings"]["cn:SYN"]["2026-03-31"]
+            self.assertEqual(b["match"], "raw_body_no_data_error")
+            self.assertEqual(b["raw_sha256"], "")
+            self.assertTrue(b["receipt_id"])
+
+    def test_no_data_without_query_receipt_fails_not_skips(self):
+        with tempfile.TemporaryDirectory() as td:
+            case = _no_data_case(pathlib.Path(td))
+            other = copy.deepcopy(case["ledger"])
+            rec = other["receipts"][0]
+            rec["input_key"] = "cn:OTHER"
+            rec["request_params_redacted"] = {"payload_redacted": {
+                **case["payload"], "stockCodes": ["OTHER"]}, "query_redacted": ""}
+            r = AO.bind_c6_to_p1a(case["c6"], other, root=case["root"],
+                                  trace_dir=case["trace"])
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["skipped"], [])
+            self.assertTrue(any("no_data" in x and "未找到" in x for x in r["bad"]), r["bad"])
+
+    def test_no_data_with_normal_response_or_without_raw_sha_never_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1) 同查询回执正文是普通 ok JSON（非 NoData）→ no_data 观察不得通过。
+            case = _no_data_case(pathlib.Path(td) / "a",
+                                 response_obj={"code": 1, "message": "ok", "data": []},
+                                 with_raw_sha=True)
+            r = AO.bind_c6_to_p1a(case["c6"], case["ledger"], root=case["root"],
+                                  trace_dir=case["trace"])
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["bound"], 0)
+            self.assertTrue(any("NoData" in x or "no_data" in x for x in r["bad"]), r["bad"])
+            # 2) 即使 no_data 观察缺 raw_sha 且 ledger 有别的回执，也不是 skipped ok。
+            case2 = _no_data_case(pathlib.Path(td) / "b")
+            r2 = AO.bind_c6_to_p1a(case2["c6"], {"receipts": case2["ledger"]["receipts"]},
+                                   root=case2["root"])
+            self.assertFalse(r2["ok"])
+            self.assertEqual(r2["skipped"], [])
 
 
 if __name__ == "__main__":

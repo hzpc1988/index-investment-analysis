@@ -6,7 +6,7 @@ description: >-
   不要反问要什么、不要只复述新闻、不要问怎么取数。
   输出估值分位、五档分区持有期统计、点位涨跌归因、相关性、财务分位、纪律回测，
   生成单文件 HTML 报告 + CSV。数据源理杏仁开放平台。
-version: 469
+version: 470
 ---
 
 # 指数投资分析技能
@@ -72,6 +72,8 @@ python analyze.py 沪深300     # 底层等价写法
 沪深300 --synthetic          # 无 token 时验证计算链路，报告强制标注「合成数据」
 沪深300 --offline            # 只用已落盘缓存（无 pyarrow 时读 JSON 回落）
 ```
+
+> **封存与 P1a trace（v470 起）**：`atlas.py` 默认自动创建 P1a trace 并签发封存报告；单指数正式运行默认写入受管 `reports_single/<area>/<code>/<day>/` 并封存。自定义 `--out` 的单指数报告默认不自动写入受管目录，需显式 `IIA_SINGLE_SEALED=1` 才封存；`IIA_P1A_TRACE_DIR` 可指定或复用 trace 目录。收盘后数据源尚未更新时，atlas 不会用超过 0.5% 未判定的退化报告覆盖已签发报告；可用 `python atlas.py 选指 --data-end YYYY-MM-DD` 指定已确认截止日。
 
 ## 目录（方案 §六 · 6 层架构）
 

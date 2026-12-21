@@ -351,6 +351,15 @@ def _fp(period: str, visible: str, np: float, eq: float, rev: float,
         np_ttm=np, equity=eq, revenue_ttm=rev, report_type=rt)
 
 
+def _gap_evidence_id(*, area: str, code: str, subtype: str, iso: str,
+                     cutoff: str, state: str, raw_sha256: str) -> str:
+    metrics = ("q.ps.npatshaoehopc.ttm", "q.bs.tetshaoehopc.t",
+               "q.ps.toi.ttm", "q.bs.toe.t")
+    key = (code, area, subtype, iso, metrics, cutoff)
+    return hashlib.sha256(
+        f"{key}|{state}|{raw_sha256}".encode("utf-8")).hexdigest()[:16]
+
+
 def _eval_fin(points_used, points_raw, gap_results, daily_points, base_manifest):
     """用生产 fundamentals 生成 fin manifest，交给独立 oracle 全量核对。"""
     verified = {dt.date.fromisoformat(iso) for iso, r in gap_results.items()
@@ -476,10 +485,20 @@ def test_v466_fin_pit_gap_backfill_and_tamper():
         "q": {"ps": {"npatshaoehopc": {"ttm": 120.0}, "toi": {"ttm": 220.0}},
               "bs": {"tetshaoehopc": {"t": 540.0}}},
     }
+    gap_raw_response = {"code": 1, "message": "ok", "data": [gap_raw_row]}
+    gap_raw_sha = hashlib.sha256(json.dumps(
+        gap_raw_response, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
     gap_results = {"2019-09-30": {"state": "B", "detail": "有效定期报告原版",
                                   "usable_rows": [gap_raw_row],
                                   "report_type": "third_quarterly_report",
-                                  "report_date": "2019-10-30"}}
+                                  "report_date": "2019-10-30",
+                                  "raw_rows": 1, "raw_sha256": gap_raw_sha,
+                                  "raw_response": gap_raw_response,
+                                  "evidence_id": _gap_evidence_id(
+                                      area="cn", code="000300",
+                                      subtype="non_financial",
+                                      iso="2019-09-30", cutoff=cutoff.isoformat(),
+                                      state="B", raw_sha256=gap_raw_sha)}}
     backfill = _fp("2019-09-30", "2019-10-30", 120.0, 540.0, 220.0, "third_quarterly_report")
     used = visible + [backfill]
     # 生产口径：used=可见原始点+缺口回填；raw=过滤前的全部规整点（含未来披露）
@@ -493,6 +512,7 @@ def test_v466_fin_pit_gap_backfill_and_tamper():
         area="cn", code="000300", as_of=cutoff,
         cutoff=cutoff, daily=daily_points,
         fin_raw=raw, fin_used=used, fin_trimmed=1, gap_results=gap_results,
+        fs_table_type="non_financial",
         backtest={"enabled": True, "display": True,
                   "bounds": [20, 35, 65, 80], "min_days": 100,
                   "buy_max": None, "sell_min": None,

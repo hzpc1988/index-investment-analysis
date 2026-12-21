@@ -32,7 +32,7 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 AREA, CODE, DAY = "cn", "000300", "20261221"
 
 
-def _copy_modules(root: pathlib.Path) -> None:
+def _copy_modules(root: pathlib.Path, *, version: str | None = None) -> None:
     root.mkdir(parents=True, exist_ok=True)
     for src in REPO.glob("*.py"):
         shutil.copy2(src, root / src.name)
@@ -40,7 +40,9 @@ def _copy_modules(root: pathlib.Path) -> None:
     if plan.is_file():
         (root / "docs").mkdir(parents=True, exist_ok=True)
         shutil.copy2(plan, root / "docs" / "unified_plan_v3.0.md")
-    (root / "VERSION").write_text((REPO / "VERSION").read_text(encoding="utf-8"), encoding="utf-8")
+    (root / "VERSION").write_text(
+        version if version is not None else (REPO / "VERSION").read_text(encoding="utf-8"),
+        encoding="utf-8")
 
 
 def _write_bundle(root: pathlib.Path, out: pathlib.Path, *, display: bool = True) -> dict[str, pathlib.Path]:
@@ -105,9 +107,11 @@ def _write_bundle(root: pathlib.Path, out: pathlib.Path, *, display: bool = True
             "number_manifest": mp}
 
 
-def _make_repo(tmp_path: pathlib.Path, *, display: bool = True) -> tuple[pathlib.Path, pathlib.Path, dict]:
+def _make_repo(tmp_path: pathlib.Path, *, display: bool = True,
+               version: str = "465") -> tuple[pathlib.Path, pathlib.Path, dict]:
+    # 默认显式走 v465 legacy 兼容夹具；v>=466/467 的强制证据由 v469 回归测试覆盖。
     root = tmp_path / "repo"
-    _copy_modules(root)
+    _copy_modules(root, version=version)
     out = root / "reports_single" / AREA / CODE / DAY
     out.mkdir(parents=True, exist_ok=True)
     files = _write_bundle(root, out, display=display)
@@ -162,6 +166,7 @@ def _ledger_env(monkeypatch, tmp_path: pathlib.Path) -> pathlib.Path:
 def test_v466_single_finalize_inprocess_issues_profile_seal_and_verifies(tmp_path, monkeypatch):
     ledger = _ledger_env(monkeypatch, tmp_path)
     monkeypatch.setenv("IIA_AUDIT_INPROCESS", "1")
+    monkeypatch.setenv(single_delivery.TEST_INPROCESS_ENV, "1")
     root, out, files = _make_repo(tmp_path)
     res = single_delivery.finalize_single_report(root, out, AREA, CODE, DAY)
     assert res["passed"] is True, res.get("audit")
@@ -246,6 +251,7 @@ def test_v466_single_finalize_inprocess_issues_profile_seal_and_verifies(tmp_pat
 def test_v466_single_finalize_default_subprocess_auditor(tmp_path, monkeypatch):
     _ledger_env(monkeypatch, tmp_path)
     monkeypatch.delenv("IIA_AUDIT_INPROCESS", raising=False)
+    monkeypatch.delenv(single_delivery.TEST_INPROCESS_ENV, raising=False)
     root, out, _files = _make_repo(tmp_path)
     res = single_delivery.finalize_single_report(root, out, AREA, CODE, DAY)
     assert res["passed"] is True, res.get("audit")
@@ -258,6 +264,7 @@ def test_v466_single_finalize_default_subprocess_auditor(tmp_path, monkeypatch):
 def test_v466_single_audit_failure_never_issues_or_keeps_seal(tmp_path, monkeypatch):
     _ledger_env(monkeypatch, tmp_path)
     monkeypatch.setenv("IIA_AUDIT_INPROCESS", "1")
+    monkeypatch.setenv(single_delivery.TEST_INPROCESS_ENV, "1")
     root, out, files = _make_repo(tmp_path)
     single_delivery.build_single_manifest(root, out, AREA, CODE, DAY)
     # 清单构建后篡改 CSV：哈希闭包失败 → 不签 seal。
@@ -309,7 +316,7 @@ def test_v466_single_display_manifest_semantic_gate(tmp_path, monkeypatch):
     # 2) 真实 run.py 输出在 Windows 上为 CRLF，display_manifest 记录规范化文本哈希；
     #    v468 要求 ambiguous==0 且 token 级重扫一致，规范化哈希绑定仍通过。
     root2 = tmp_path / "crlf" / "repo"
-    _copy_modules(root2)
+    _copy_modules(root2, version="465")
     out2 = root2 / "reports_single" / AREA / CODE / DAY
     out2.mkdir(parents=True)
     _write_bundle(root2, out2)
@@ -435,6 +442,9 @@ def test_v466_single_p0_oracle_audit_gate_accepts_bound_result(tmp_path, monkeyp
     assert by_id["single.p0.oracle_audit"]["ok"] is True and not by_id["single.p0.oracle_audit"].get("skipped")
     assert by_id["single.frozen_inputs"]["ok"] is True and not by_id["single.frozen_inputs"].get("skipped")
     assert (out / "seal.json").is_file()
+    # B6：单签 seal 尚未登记锚时不是最终可验收态；登记锚后再 verify。
+    import anchor_manager
+    assert anchor_manager.anchor_generation(root, out)["ok"] is True
     assert single_delivery.verify_single_report(root, out)["ok"] is True
 
 
@@ -459,6 +469,7 @@ def test_v466_single_manifest_requires_core_artifacts_and_rejects_path_escape(tm
 def test_v466_single_verify_detects_tamper_and_delivery_state_lies(tmp_path, monkeypatch):
     _ledger_env(monkeypatch, tmp_path)
     monkeypatch.setenv("IIA_AUDIT_INPROCESS", "1")
+    monkeypatch.setenv(single_delivery.TEST_INPROCESS_ENV, "1")
     root, out, files = _make_repo(tmp_path)
     assert single_delivery.finalize_single_report(root, out, AREA, CODE, DAY)["passed"] is True
     assert single_delivery.verify_single_report(root, out)["ok"] is True
@@ -513,8 +524,9 @@ def test_v466_single_raw_ledger_is_bound_and_verified_in_snapshot_and_live(tmp_p
     _ledger_env(monkeypatch, tmp_path)
     monkeypatch.delenv("IIA_P1A_TRACE_DIR", raising=False)
     monkeypatch.delenv("IIA_AUDIT_INPROCESS", raising=False)
+    monkeypatch.delenv(single_delivery.TEST_INPROCESS_ENV, raising=False)
     root = tmp_path / "repo"
-    _copy_modules(root)
+    _copy_modules(root, version="465")
     out = root / "reports_single" / AREA / CODE / DAY
     out.mkdir(parents=True, exist_ok=True)
     _write_bundle(root, out)
@@ -543,6 +555,7 @@ def test_v466_single_raw_ledger_is_bound_and_verified_in_snapshot_and_live(tmp_p
 def test_v466_single_old_generation_rolls_back_when_anchor_fails(tmp_path, monkeypatch):
     ledger = _ledger_env(monkeypatch, tmp_path)
     monkeypatch.setenv("IIA_AUDIT_INPROCESS", "1")
+    monkeypatch.setenv(single_delivery.TEST_INPROCESS_ENV, "1")
     root, out, files = _make_repo(tmp_path)
     res = single_delivery.finalize_single_report(root, out, AREA, CODE, DAY)
     assert res["passed"] is True

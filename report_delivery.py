@@ -395,6 +395,42 @@ def _remove_tree_force(path: pathlib.Path) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
+def _copy_referenced_trace_archive(root: pathlib.Path, out_dir: pathlib.Path,
+                                   base: pathlib.Path) -> None:
+    """v470 M3：把 P1a raw ledger 的 archive_rel 指向的 trace 归档复制进快照。
+
+    快照审计必须自包含，不能靠 live 的 ``.iia_traces`` 或 ``IIA_P1A_TRACE_DIR``。
+    复制的归档与仓库同相对路径（``<base>/.iia_traces/<name>``），这样
+    ``p1a_raw_receipts.resolve_archive_dir(snapshot_root, archive_rel)`` 优先命中
+    快照内冻结字节。归档缺失/越界/含链接时不复制（审计会按 archive_missing 失败），
+    不会静默用 live 归档补位。
+    """
+    pr_path = out_dir / "p1a_raw_receipts.json"
+    if not pr_path.is_file() or C.is_link_like(pr_path):
+        return
+    try:
+        obj = json.loads(pr_path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return
+    archive_rel = str(obj.get("archive_rel") or "") if isinstance(obj, dict) else ""
+    if not archive_rel:
+        return
+    src = C.safe_relpath(root, archive_rel)
+    if src is None or not src.is_dir() or C.is_link_like(src):
+        return
+    try:
+        for p in src.rglob("*"):
+            if C.is_link_like(p):
+                return
+    except OSError:
+        return
+    dst = base.joinpath(*pathlib.PurePosixPath(archive_rel).parts)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        return
+    shutil.copytree(src, dst)
+
+
 def freeze_generation(root: pathlib.Path, out_dir: pathlib.Path,
                       manifest: dict[str, Any]) -> pathlib.Path:
     """把已构建工件复制为独立只读快照（同一卷，原子发布前置）。
@@ -432,6 +468,8 @@ def freeze_generation(root: pathlib.Path, out_dir: pathlib.Path,
             dst = base / src.name
             if not dst.exists():
                 shutil.copy2(src, dst)
+        # v470 M3：复制 P1a ledger 引用的 trace raw 归档，审计/离线复核不依赖 env/live。
+        _copy_referenced_trace_archive(root, out_dir, base)
         # 清单中的所有工件必须在快照中逐字节一致（冻结不是仅 hash 复核）。
         for a in manifest.get("artifacts") or []:
             rel = str(a.get("path") or "")

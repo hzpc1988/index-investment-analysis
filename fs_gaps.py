@@ -130,6 +130,11 @@ def verify_missing_quarters(ds, code: str, area: str, missing_periods,
                 if isinstance(rows, dict):
                     rows = [rows]
                 raw_hash = hashlib.sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+                # v470 B5：随 gap_results 返回冻结的完整原始响应对象（含原样 data），供
+                # single_oracle_ext._compact_gap 重算 raw_sha256 并独立重分类 B/C/H/D。
+                # raw_hash 正是对同一 obj 的 canonical（sort_keys、默认分隔符）哈希；
+                # raw_rows 仍等于归一化后的候选行数（list data 时即 len(data)）。
+                res["raw_response"] = obj
                 hits = [r for r in rows if isinstance(r, dict) and _period_of_row(r) == iso]
                 if hits:
                     # 同一报告期多版本：仅在可见且为正式期报的版本中取 reportDate 最早者。

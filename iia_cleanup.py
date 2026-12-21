@@ -339,16 +339,65 @@ def _hygiene(repo: pathlib.Path) -> tuple[dict | None, str]:
     if data is None:
         return None, f"hygiene 输出无法解析（rc={rc}）：{out.strip()[-300:]}"
     schema = {"latest_group": str, "complete_groups": list, "old_groups": list,
-              "warnings": list, "errors": list}
+              "warnings": list, "errors": list,
+              "single_groups": list, "single_latest": dict,
+              "single_obsolete_groups": list,
+              "cleanup_allowed": bool, "cleanup_blockers": list}
     if any(k not in data or not isinstance(data[k], typ) for k, typ in schema.items()):
         return None, "hygiene JSON 缺少约定字段或类型不符（拒绝按不完整结果删报告）"
-    if "single_obsolete_groups" in data and not isinstance(data.get("single_obsolete_groups"), list):
-        return None, "hygiene JSON single_obsolete_groups 类型不符（拒绝按不完整结果删报告）"
+    for key in ("single_groups", "single_obsolete_groups", "cleanup_blockers"):
+        if any(not isinstance(x, str) for x in data.get(key) or []):
+            return None, f"hygiene JSON {key} 元素类型不符（拒绝按不完整结果删报告）"
+    if any(not isinstance(k, str) or not isinstance(v, str)
+           for k, v in (data.get("single_latest") or {}).items()):
+        return None, "hygiene JSON single_latest 类型不符（拒绝按不完整结果删报告）"
     if data.get("errors"):
         return None, "hygiene 报错：" + "; ".join(data["errors"])
-    if "cleanup_allowed" in data and not isinstance(data.get("cleanup_allowed"), bool):
+    if data.get("cleanup_allowed") is not True and data.get("cleanup_allowed") is not False:
         return None, "hygiene JSON cleanup_allowed 类型非法（拒绝删报告）"
+    if data.get("cleanup_allowed") is True and data.get("cleanup_blockers"):
+        return None, "hygiene JSON cleanup_allowed=true 但 blockers 非空（拒绝删报告）"
     return data, ""
+
+
+def _single_target_checked(repo: pathlib.Path, rel: Any) -> tuple[pathlib.Path | None, str]:
+    """删除前逐级核验 reports_single/<area>/<code>/<day>：拒链接且 resolved 不越界。"""
+    if not isinstance(rel, str):
+        return None, "候选不是字符串"
+    parts = rel.split("/")
+    if len(parts) != 3:
+        return None, "候选路径层数不是 3"
+    for part in parts:
+        if (not re.fullmatch(r"[A-Za-z0-9_.-]+", part) or part in (".", "..")
+                or part.endswith(".")):
+            return None, f"候选路径段非法：{part!r}"
+    if not DATE_RE.match(parts[2]):
+        return None, "候选日期目录名非法"
+    repo_p = pathlib.Path(repo)
+    if _is_link(repo_p):
+        return None, "repo 是链接/重解析点"
+    cur = repo_p
+    for label in ("reports_single", *parts):
+        cur = cur / label
+        if not os.path.lexists(cur):
+            return None, f"路径不存在：{label}"
+        if _is_link(cur):
+            return None, f"路径含链接/重解析点：{label}"
+        if not cur.is_dir():
+            return None, f"路径不是目录：{label}"
+    repo_res = repo_p.resolve()
+    base_guard = repo_res / "reports_single"
+    target_res = cur.resolve()
+    try:
+        inside_parts = target_res.relative_to(base_guard).parts
+    except ValueError:
+        return None, "resolved 路径越出受管 reports_single"
+    if inside_parts != tuple(parts):
+        return None, "resolved 路径与声明坐标不一致"
+    if target_res.name != parts[2] or target_res.parent.name != parts[1] \
+            or target_res.parent.parent.name != parts[0]:
+        return None, "resolved 路径层级不一致"
+    return cur, ""
 
 
 def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_conflicts: bool):
@@ -385,12 +434,13 @@ def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_confli
     drop_days: dict[str, str] = {}
     keep_days: set[str] = set()
     if hygiene:
-        if hygiene.get("cleanup_allowed") is False:
-            # v460：锚 unavailable/mismatch/rollback/revoked/superseded、
-            # .building 或封存完整性错误 → 禁止任何旧报告清理。
+        if hygiene.get("cleanup_allowed") is not True or hygiene.get("cleanup_blockers"):
+            # v47x：cleanup_allowed 缺失/非 True/False 一律 fail-closed；
+            # 阻断时 old/obsolete/single 三类候选全部清空，一个报告组也不删。
             reasons = "; ".join(str(x) for x in (hygiene.get("cleanup_blockers") or []))[:300]
-            failures.append("清理已阻止（锚/完整性/构建状态不安全）：" + (reasons or "cleanup_allowed=false"))
-            hygiene = {**hygiene, "old_groups": []}
+            failures.append("清理已阻止（锚/完整性/构建状态不安全）：" + (reasons or "cleanup_allowed!=true"))
+            hygiene = {**hygiene, "cleanup_allowed": False, "old_groups": [], "obsolete_groups": [],
+                       "single_obsolete_groups": []}
         latest = hygiene.get("latest_group") or ""
         if latest:
             keep_days.add(latest)
@@ -410,17 +460,101 @@ def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_confli
         for day, kind in sorted(drop_days.items()):
             for d in REPORT_DIRS:
                 act(kind, repo / d / day)
-        # v468: single-index profile obsolete groups (only when cleanup allowed).
-        if hygiene.get("cleanup_allowed") is not False:
-            _single_base = (repo / "reports_single").resolve()
-            for rel in hygiene.get("single_obsolete_groups", []) or []:
-                parts = str(rel).split("/")
-                if (len(parts) == 3
-                        and all(re.fullmatch(r"[A-Za-z0-9_.-]+", x) for x in parts)
-                        and DATE_RE.match(parts[2])):
-                    target = (_single_base.joinpath(*parts)).resolve()
-                    if _single_base in target.parents and target.is_dir():
-                        act("旧单指数报告组", target)
+        # v47x: single-index obsolete groups. 仅 cleanup_allowed=True 时处理；
+        # 候选必须逐级无链接、早于已复验的最新组，且删前重新完整 verify。
+        if hygiene.get("cleanup_allowed") is True:
+            single_latest = hygiene.get("single_latest")
+            single_groups = hygiene.get("single_groups")
+            rels = hygiene.get("single_obsolete_groups")
+            if (not isinstance(single_latest, dict) or not isinstance(single_groups, list)
+                    or not isinstance(rels, list)):
+                failures.append("单指数清理清单不完整（single_latest/single_groups/single_obsolete_groups），已跳过")
+                rels = []
+                single_latest, single_groups = {}, []
+            validated: list[tuple[str, pathlib.Path]] = []
+            single_rejected = False
+            latest_ok: dict[str, bool] = {}
+
+            def _verify_fresh(target: pathlib.Path) -> tuple[dict | None, str]:
+                try:
+                    import single_delivery as _sd
+                    return _sd.verify_single_report(pathlib.Path(repo).resolve(), target), ""
+                except Exception as exc:  # noqa: BLE001
+                    return None, f"{type(exc).__name__}: {exc}"
+
+            def _latest_verified(key: str, latest_day: str) -> bool:
+                cached = latest_ok.get(key)
+                if cached is not None:
+                    return cached
+                latest_rel = f"{key}/{latest_day}"
+                latest_target, latest_reason = _single_target_checked(repo, latest_rel)
+                good = False
+                if latest_target is None:
+                    failures.append(f"最新单指数报告组核验失败：{latest_rel} → {latest_reason}")
+                elif latest_rel not in single_groups:
+                    failures.append(f"最新单指数报告组不在已验封存组：{latest_rel}")
+                else:
+                    vd, verr = _verify_fresh(latest_target)
+                    astate = str((vd or {}).get("anchor_state") or "unavailable")
+                    good = bool(
+                        vd and vd.get("ok") and vd.get("integrity_ok")
+                        and astate in ("anchored", "unanchored")
+                        and vd.get("delivery_state") in ("sealed_anchored", "sealed_unanchored"))
+                    if not good:
+                        failures.append(f"最新单指数报告组删前复验未通过：{latest_rel}"
+                                        + (f"（{verr}）" if verr else ""))
+                latest_ok[key] = good
+                return good
+
+            for rel in rels:
+                if not isinstance(rel, str):
+                    failures.append(f"旧单指数报告组: 候选类型非法 {rel!r}")
+                    single_rejected = True
+                    continue
+            for rel in sorted({x for x in rels if isinstance(x, str)}):
+                target, reason = _single_target_checked(repo, rel)
+                if target is None:
+                    failures.append(f"旧单指数报告组: 已拒绝 {rel} → {reason}")
+                    single_rejected = True
+                    continue
+                parts = rel.split("/")
+                key = f"{parts[0]}/{parts[1]}"
+                latest_day = single_latest.get(key)
+                if (not isinstance(latest_day, str) or not DATE_RE.match(latest_day)
+                        or parts[2] >= latest_day):
+                    failures.append(f"旧单指数报告组: {rel} 不是早于最新有效组的候选，拒绝删除")
+                    single_rejected = True
+                    continue
+                if not _latest_verified(key, latest_day):
+                    single_rejected = True
+                    continue
+                vd, verr = _verify_fresh(target)
+                astate = str((vd or {}).get("anchor_state") or "unavailable")
+                drift_only = bool((vd or {}).get("version_drift_only")
+                                  and (vd or {}).get("content_integrity_ok"))
+                complete = bool(
+                    vd and vd.get("ok") and vd.get("integrity_ok")
+                    and astate in ("anchored", "unanchored")
+                    and vd.get("delivery_state") in ("sealed_anchored", "sealed_unanchored"))
+                sealed_drift = bool(drift_only and astate in ("anchored", "unanchored")
+                                    and (target / "seal.json").is_file())
+                listed_complete = rel in single_groups
+                if not ((complete and listed_complete) or (sealed_drift and not complete)):
+                    failures.append(f"旧单指数报告组: 删前复验未通过，拒绝删除 {rel}"
+                                    + (f"（{verr}）" if verr else ""))
+                    single_rejected = True
+                    continue
+                validated.append((rel, target))
+
+            if single_rejected:
+                failures.append("单指数旧组清理已整体跳过（存在未通过复验/链接/非最新候选）")
+            else:
+                for rel, target in validated:
+                    again, reason = _single_target_checked(repo, rel)
+                    if again is None:
+                        failures.append(f"旧单指数报告组: 删除前二次核验失败 {rel} → {reason}")
+                        continue
+                    act("旧单指数报告组", again)
 
     # 3) 根目录日志
     for f in sorted(repo.glob("*.log")):

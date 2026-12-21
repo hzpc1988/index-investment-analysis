@@ -23,8 +23,9 @@
       ``invested`` / ``peak_net`` / ``recovered`` / ``market_value`` /
       ``pnl``。P50 中位、可比性、同号负值倒数式、缺收盘价顺延、
       ``zone_ready`` 门控均按生产口径独立实现。
-    * 财务：独立做 ``visible_from <= cutoff`` 的 PIT 过滤；只从冻结的缺口
-      观测 ``usable_rows`` 按白名单路径重建 B 类回填；独立识别 G 类异常期；
+    * 财务：独立做 ``visible_from <= cutoff`` 的 PIT 过滤；从冻结的缺口观测
+      独立校验 reportType 白名单/日期/哈希/evidence_id，并在有原始响应时
+      重分类 B/C/H/D 后按白名单路径重建 B 类回填；独立识别 G 类异常期；
       重建自然季度骨架、两期环比/状态/标记与 20 季暖机分位，与
       ``FinSummary`` 核对 latest / qoq / status / marker / pct / 季数等。
 
@@ -40,6 +41,7 @@ import datetime as dt
 import hashlib
 import json
 import math
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -73,6 +75,31 @@ FIN_WARMUP_QUARTERS = 20
 FIN_FIELDS: tuple[str, ...] = ("np_ttm", "equity", "revenue_ttm")
 FIN_LABELS = {"np_ttm": "净利润TTM", "equity": "净资产", "revenue_ttm": "营业总收入TTM"}
 BT_METRIC_FIELDS = {"PE": "pe", "PB": "pb", "PS": "ps", "DYR": "dyr"}
+#: 生产回测常量（run.py 恒传这些值；不得由可篡改的冻结输入自报）。
+BT_MIN_DAYS = 100
+BT_PRODUCTION_BOUNDS: tuple[float, float, float, float] = (20.0, 35.0, 65.0, 80.0)
+BT_PRODUCTION_METRICS: tuple[str, ...] = ("PE", "PB", "PS")
+BT_ZONE_WARMUP = 100
+BT_ZONE_LOW = 0.20
+BT_ZONE_HIGH = 0.80
+#: run.py 调 fs_gaps 定向核查时实际使用的 metricsList（有序）。
+GAP_QUERY_METRICS: tuple[str, ...] = (
+    "q.ps.npatshaoehopc.ttm",
+    "q.bs.tetshaoehopc.t",
+    "q.ps.toi.ttm",
+    "q.bs.toe.t",
+)
+#: 与 fs_gaps._usable_point 一致的定期报告类型白名单。
+_REPORT_TYPES_BY_MONTH: dict[int, frozenset[str]] = {
+    3: frozenset({"first_quarterly_report", "first_quarter_report",
+                  "quarterly_report"}),
+    6: frozenset({"interim_report", "semiannual_report", "quarterly_report"}),
+    9: frozenset({"third_quarterly_report", "third_quarter_report",
+                  "quarterly_report"}),
+    12: frozenset({"annual_report", "quarterly_report"}),
+}
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_EVIDENCE_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 #: 回测摘要里逐字段独立复算并核对的范围（来自 run.py 的 number_manifest.backtest）。
 BT_FIELDS: tuple[str, ...] = (
     "xirr", "bh_same_start", "annualized_bh", "invested", "peak_net",
@@ -193,8 +220,9 @@ def _compact_gap(gap: Any) -> dict[str, Any]:
     if not isinstance(gap, Mapping):
         return {"state": "", "detail": "", "report_type": "", "report_date": "",
                 "usable_rows": [], "raw_rows": None, "raw_sha256": "",
-                "evidence_id": ""}
+                "evidence_id": "", "raw_response": None}
     rows = gap.get("usable_rows") or []
+    raw_response = gap.get("raw_response")
     return {
         "state": str(gap.get("state") or ""),
         "detail": str(gap.get("detail") or ""),
@@ -204,6 +232,10 @@ def _compact_gap(gap: Any) -> dict[str, Any]:
         "raw_rows": gap.get("raw_rows"),
         "raw_sha256": str(gap.get("raw_sha256") or ""),
         "evidence_id": str(gap.get("evidence_id") or ""),
+        # fs_gaps 现随 gap_results 携带完整原始响应；旧输入缺省 None 时
+        # 保持兼容，提供时供 oracle 重算规范哈希并独立重分类 B/C/H/D。
+        "raw_response": (_json_plain(raw_response)
+                         if raw_response is not None else None),
     }
 
 
@@ -234,7 +266,7 @@ def _default_strategy() -> dict[str, str]:
 
 def _freeze_backtest(backtest: Mapping[str, Any] | None) -> dict[str, Any]:
     src = dict(backtest or {})
-    bounds = src.get("bounds") or [20.0, 35.0, 65.0, 80.0]
+    bounds = src.get("bounds") or list(BT_PRODUCTION_BOUNDS)
     zone = src.get("zone_gate") or {}
     strategy = _default_strategy()
     if isinstance(src.get("strategy"), Mapping):
@@ -243,16 +275,16 @@ def _freeze_backtest(backtest: Mapping[str, Any] | None) -> dict[str, Any]:
         "enabled": bool(src.get("enabled", True)),
         "display": bool(src.get("display", True)),
         "bounds": [float(x) for x in bounds],
-        "min_days": int(src.get("min_days", 100)),
+        "min_days": int(src.get("min_days", BT_MIN_DAYS)),
         "buy_max": (None if src.get("buy_max") is None
                     else float(src["buy_max"])),
         "sell_min": (None if src.get("sell_min") is None
                      else float(src["sell_min"])),
-        "metrics": [str(m) for m in (src.get("metrics") or ["PE", "PB", "PS"])],
+        "metrics": [str(m) for m in (src.get("metrics") or list(BT_PRODUCTION_METRICS))],
         "zone_gate": {
-            "warmup": int(zone.get("warmup", 100)),
-            "low": float(zone.get("low", 0.20)),
-            "high": float(zone.get("high", 0.80)),
+            "warmup": int(zone.get("warmup", BT_ZONE_WARMUP)),
+            "low": float(zone.get("low", BT_ZONE_LOW)),
+            "high": float(zone.get("high", BT_ZONE_HIGH)),
         },
         "strategy": strategy,
     }
@@ -543,7 +575,13 @@ def replay_backtest(daily: Mapping[str, Any], metric: str,
         # 生产单指数回测只为 PE/PB/PS 构造 zone_ready；DYR 缺省视为 True。
         zone_ready = [True] * n
     else:
-        zone_ready = _zone_gate_mask(pct_seq, warmup=warmup, low=low, high=high)
+        # run.py 的 zone_masks 取自未经回测去零的原始日频估值列分位；
+        # 回测内部用于交易信号的 pct_seq 另把 PE/PB/PS==0 视为缺失。
+        # 两者口径不同，门控必须按生产 run 的含 0 原列独立重算。
+        raw_ranks = [_finite_number(v) for v in raw_series]
+        zone_pct_seq = AO.full_valuation_percentiles_missing(raw_ranks)
+        zone_ready = _zone_gate_mask(zone_pct_seq, warmup=warmup, low=low,
+                                     high=high)
     buy_max = b[0] if params.get("buy_max") is None else float(params["buy_max"])
     sell_min = b[3] if params.get("sell_min") is None else float(params["sell_min"])
 
@@ -675,25 +713,251 @@ def _dig(obj: Any, path: Sequence[str]) -> Any:
     return cur
 
 
-def _parse_fs_row(row: Any) -> dict[str, Any] | None:
-    """按冻结的缺口原始行独立提取财务点（白名单 q.* 路径，equity 允许 toe.t 回退）。"""
+def _raw_period_iso(row: Mapping[str, Any]) -> str:
+    """同 fs_gaps._period_of_row：取首个非空的报告期字段并截前 10 位。"""
+    for key in ("standardDate", "date", "period"):
+        value = row.get(key)
+        if value:
+            return str(value)[:10]
+    return ""
+
+
+def _fs_row_problem(row: Any, period_iso: str, cutoff_iso: str | None
+                    ) -> str:
+    """独立复刻 fs_gaps._usable_point 的行级资格检查；空串表示可用。"""
     if not isinstance(row, Mapping):
-        return None
-    visible = _iso_date(row.get("reportDate"))
-    period = _iso_date(row.get("standardDate")) or _iso_date(row.get("date"))
-    if visible is None or period is None:
-        return None
+        return "行不是 mapping"
+    period = _as_date(period_iso)
+    if period is None or _raw_period_iso(row) != period_iso:
+        return "报告期不匹配"
+    rt = str(row.get("reportType") or "")
+    allowed = _REPORT_TYPES_BY_MONTH.get(period.month, frozenset())
+    if rt not in allowed:
+        return f"报告类型不匹配:{rt or '缺失'}"
+    visible = _as_date(row.get("reportDate"))
+    if visible is None or visible.year < 1990:
+        return "reportDate非法"
+    if cutoff_iso is not None:
+        cutoff = _as_date(cutoff_iso)
+        if cutoff is None or visible > cutoff:
+            return "reportDate晚于数据截止日"
+    # contracts.normalize_fin 只从 standardDate/date 取报告期；period 别名不算。
+    row_period = _iso_date(row.get("standardDate")) or _iso_date(row.get("date"))
+    if row_period != period_iso:
+        return "报告期日期不匹配"
     np_ttm = _finite_number(_dig(row, ("q", "ps", "npatshaoehopc", "ttm")))
     equity = _finite_number(_dig(row, ("q", "bs", "tetshaoehopc", "t")))
     if equity is None:
         equity = _finite_number(_dig(row, ("q", "bs", "toe", "t")))
     revenue_ttm = _finite_number(_dig(row, ("q", "ps", "toi", "ttm")))
-    if np_ttm is None and equity is None and revenue_ttm is None:
+    values = (np_ttm, equity, revenue_ttm)
+    if all(v is None for v in values):
+        return "理杏仁有记录但所需财务字段缺失/不可用"
+    return ""
+
+
+def _parse_fs_row(row: Any, *, period_iso: str | None = None,
+                  cutoff_iso: str | None = None) -> dict[str, Any] | None:
+    """按冻结的缺口原始行独立提取财务点（含报告类型/日期/期间资格检查）。"""
+    if not isinstance(row, Mapping):
         return None
+    wanted = period_iso or _raw_period_iso(row)
+    if not wanted or _fs_row_problem(row, wanted, cutoff_iso):
+        return None
+    visible = _iso_date(row.get("reportDate"))
+    assert visible is not None
+    np_ttm = _finite_number(_dig(row, ("q", "ps", "npatshaoehopc", "ttm")))
+    equity = _finite_number(_dig(row, ("q", "bs", "tetshaoehopc", "t")))
+    if equity is None:
+        equity = _finite_number(_dig(row, ("q", "bs", "toe", "t")))
+    revenue_ttm = _finite_number(_dig(row, ("q", "ps", "toi", "ttm")))
     rt = row.get("reportType") or row.get("report_type") or None
-    return {"period": period, "visible_from": visible,
+    return {"period": wanted, "visible_from": visible,
             "report_type": str(rt) if rt not in (None, "") else None,
             "np_ttm": np_ttm, "equity": equity, "revenue_ttm": revenue_ttm}
+
+
+def _canonical_json_sha256(value: Any) -> str:
+    return hashlib.sha256(json.dumps(
+        value, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _expected_gap_evidence_id(*, area: str, code: str, subtype: str,
+                              iso: str, cutoff_iso: str, state: str,
+                              raw_sha256: str) -> str:
+    """复算 fs_gaps.verify_missing_quarters 的 evidence_id。"""
+    key = (code, area, subtype, iso, GAP_QUERY_METRICS, cutoff_iso)
+    return hashlib.sha256(
+        f"{key}|{state}|{raw_sha256}".encode("utf-8")).hexdigest()[:16]
+
+
+def _derive_gap_b_from_rows(rows: Sequence[Any], iso: str, cutoff_iso: str
+                            ) -> tuple[str, Mapping[str, Any] | None]:
+    """从完整原始响应 data 独立重分类所选行是否符合生产 B 类口径。"""
+    hits: list[tuple[Mapping[str, Any], str]] = []
+    for row in rows:
+        if not isinstance(row, Mapping) or _raw_period_iso(row) != iso:
+            continue
+        hits.append((row, _fs_row_problem(row, iso, cutoff_iso)))
+    if not hits:
+        period = _as_date(iso)
+        return (("H" if period is not None and period.month in (6, 12) else "E"),
+                None)
+    usable = [(row, why) for row, why in hits if not why]
+    if not usable:
+        return "C", None
+    chosen, _ = min(usable, key=lambda item: str(
+        item[0].get("reportDate") or ""))
+    empties = [row for row, why in hits if why and "字段" in why]
+    if empties:
+        earlier = min(empties, key=lambda row: str(row.get("reportDate") or ""))
+        if str(earlier.get("reportDate") or "") < str(
+                chosen.get("reportDate") or ""):
+            return "C", None
+    return "B", chosen
+
+
+def _gap_b_envelope_issues(*, area: Any, code: Any, subtype: Any,
+                           cutoff_iso: str, gap_results: Mapping[str, Any]
+                           ) -> list[str]:
+    """校验 B 类回填的可验证信封：行资格、元数据、哈希与 evidence_id。"""
+    issues: list[str] = []
+    area_s = str(area or "")
+    code_s = str(code or "")
+    subtype_s = str(subtype or "")
+    for iso in sorted(gap_results.keys()):
+        g = gap_results.get(iso)
+        if not isinstance(g, Mapping):
+            issues.append(f"{iso}: gap 结果不是 mapping")
+            continue
+        state = str(g.get("state") or "")
+        if state not in ("B", "C", "E", "H", "D"):
+            issues.append(f"{iso}: 非法缺口状态 {state!r}")
+            continue
+        raw_sha_pre = str(g.get("raw_sha256") or "")
+        raw_response_pre = g.get("raw_response")
+        if raw_response_pre is None and (
+                state == "B" or _SHA256_RE.fullmatch(raw_sha_pre)):
+            issues.append(
+                f"{iso}: {state} 带原始响应哈希但缺 raw_response，"
+                "无法独立重算哈希/重分类")
+        if state != "B":
+            # 非 B 状态不新增财务点，但若冻结信封带证据字段也要自洽；
+            # 旧测试夹具仅 {"state": "E"} 时仍保持兼容。
+            raw_sha = str(g.get("raw_sha256") or "")
+            evidence_id = str(g.get("evidence_id") or "")
+            if raw_sha and not _SHA256_RE.fullmatch(raw_sha):
+                issues.append(f"{iso}: {state} raw_sha256 非法")
+            if evidence_id and not _EVIDENCE_ID_RE.fullmatch(evidence_id):
+                issues.append(f"{iso}: {state} evidence_id 非法")
+            if evidence_id and area_s and code_s and subtype_s:
+                want = _expected_gap_evidence_id(
+                    area=area_s, code=code_s, subtype=subtype_s, iso=iso,
+                    cutoff_iso=cutoff_iso, state=state, raw_sha256=raw_sha)
+                if evidence_id != want:
+                    issues.append(f"{iso}: {state} evidence_id 与冻结元数据不一致")
+            elif evidence_id and not (area_s and code_s and subtype_s):
+                issues.append(f"{iso}: 缺 area/code/fs_table_type，无法复核 {state} evidence_id")
+            if state in ("C", "E", "H") and raw_response_pre is not None:
+                if not isinstance(raw_response_pre, Mapping):
+                    issues.append(f"{iso}: {state} raw_response 不是对象")
+                elif not _SHA256_RE.fullmatch(raw_sha):
+                    issues.append(f"{iso}: {state} raw_response 缺合法 raw_sha256")
+                else:
+                    try:
+                        got_sha = _canonical_json_sha256(raw_response_pre)
+                    except (TypeError, ValueError) as exc:
+                        issues.append(
+                            f"{iso}: {state} raw_response 不可规范化（{type(exc).__name__}）")
+                    else:
+                        if got_sha != raw_sha:
+                            issues.append(
+                                f"{iso}: {state} raw_sha256 与 raw_response 重算不一致")
+                        data = raw_response_pre.get("data") or []
+                        if isinstance(data, Mapping):
+                            data = [data]
+                        if not isinstance(data, list):
+                            issues.append(f"{iso}: {state} raw_response.data 不是列表")
+                        else:
+                            raw_rows = g.get("raw_rows")
+                            if (isinstance(raw_rows, int)
+                                    and not isinstance(raw_rows, bool)
+                                    and raw_rows != len(data)):
+                                issues.append(
+                                    f"{iso}: {state} raw_rows 与 raw_response.data 长度不一致")
+                            derived_state, _ = _derive_gap_b_from_rows(
+                                data, iso, cutoff_iso)
+                            if derived_state != state:
+                                issues.append(
+                                    f"{iso}: raw_response 独立重分类={derived_state}，"
+                                    f"与冻结 state={state} 不一致")
+            continue
+        raw_sha = str(g.get("raw_sha256") or "")
+        evidence_id = str(g.get("evidence_id") or "")
+        raw_rows = g.get("raw_rows")
+        rows = g.get("usable_rows")
+        if not _SHA256_RE.fullmatch(raw_sha):
+            issues.append(f"{iso}: B 缺合法 raw_sha256")
+        if not _EVIDENCE_ID_RE.fullmatch(evidence_id):
+            issues.append(f"{iso}: B 缺合法 evidence_id")
+        if (not isinstance(raw_rows, int) or isinstance(raw_rows, bool)
+                or raw_rows < 1):
+            issues.append(f"{iso}: B raw_rows 必须为正整数")
+        if not isinstance(rows, list) or len(rows) != 1:
+            issues.append(f"{iso}: B usable_rows 必须恰为所选的一行")
+            continue
+        row = rows[0]
+        problem = _fs_row_problem(row, iso, cutoff_iso)
+        if problem:
+            issues.append(f"{iso}: B 原始行无效（{problem}）")
+            continue
+        assert isinstance(row, Mapping)
+        actual_type = str(row.get("reportType") or "")
+        if str(g.get("report_type") or "") != actual_type:
+            issues.append(f"{iso}: B report_type 与所选行不一致")
+        actual_date = _iso_date(row.get("reportDate")) or ""
+        meta_date = str(g.get("report_date") or "")[:10]
+        if meta_date != actual_date:
+            issues.append(f"{iso}: B report_date 与所选行不一致")
+        if isinstance(raw_rows, int) and raw_rows < len(rows):
+            issues.append(f"{iso}: B raw_rows 小于 usable_rows 数")
+        if not (area_s and code_s and subtype_s):
+            issues.append(f"{iso}: 缺 area/code/fs_table_type，无法复核 B evidence_id")
+        elif _SHA256_RE.fullmatch(raw_sha) and _EVIDENCE_ID_RE.fullmatch(evidence_id):
+            want = _expected_gap_evidence_id(
+                area=area_s, code=code_s, subtype=subtype_s, iso=iso,
+                cutoff_iso=cutoff_iso, state="B", raw_sha256=raw_sha)
+            if evidence_id != want:
+                issues.append(f"{iso}: B evidence_id 与冻结查询元数据/哈希不一致")
+        raw_response = g.get("raw_response")
+        if raw_response is not None:
+            if not isinstance(raw_response, Mapping):
+                issues.append(f"{iso}: B raw_response 不是对象")
+                continue
+            try:
+                got_sha = _canonical_json_sha256(raw_response)
+            except (TypeError, ValueError) as exc:
+                issues.append(f"{iso}: B raw_response 不可规范化（{type(exc).__name__}）")
+                continue
+            if raw_sha and got_sha != raw_sha:
+                issues.append(f"{iso}: B raw_sha256 与 raw_response 重算不一致")
+            data = raw_response.get("data") or []
+            if isinstance(data, Mapping):
+                data = [data]
+            if not isinstance(data, list):
+                issues.append(f"{iso}: B raw_response.data 不是列表")
+                continue
+            if isinstance(raw_rows, int) and raw_rows != len(data):
+                issues.append(f"{iso}: B raw_rows 与 raw_response.data 长度不一致")
+            chosen = _parse_fs_row(row, period_iso=iso,
+                                   cutoff_iso=cutoff_iso)
+            derived_state, derived_row = _derive_gap_b_from_rows(
+                data, iso, cutoff_iso)
+            if (derived_state != "B" or derived_row is None
+                    or derived_row != row or chosen is None):
+                issues.append(
+                    f"{iso}: raw_response 独立重分类非B或所选行非最早可用版本")
+    return issues
 
 
 def _point_key(point: Mapping[str, Any]) -> tuple[Any, ...]:
@@ -734,10 +998,10 @@ def _reconstruct_fin_points(fin_section: Mapping[str, Any], cutoff_iso: str
             if not rows:
                 continue
             for row in rows:
-                p = _parse_fs_row(row)
+                p = _parse_fs_row(row, period_iso=iso, cutoff_iso=cutoff_iso)
                 if p is None:
                     continue
-                if p["period"] == iso and p["visible_from"] <= cutoff_iso:
+                if p["period"] == iso and _as_date(p["visible_from"]) <= cutoff_d:
                     expected.append(p)
     return expected, visible_raw, excluded_raw, raw_points
 
@@ -962,6 +1226,35 @@ def _fin_summaries(points: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, A
     return out
 
 
+def _anomaly_application_issues(
+        anomaly_periods: set[str],
+        quarters: Sequence[Mapping[str, Any]]) -> list[str]:
+    """核对 G 类异常识别结果确实落到季度骨架（清值、状态、向后传播）。"""
+    issues: list[str] = []
+    actual_periods = {str(qp.get("period")) for qp in quarters
+                      if not qp.get("placeholder")}
+    missing = sorted(anomaly_periods - actual_periods)
+    if missing:
+        issues.append(f"异常期不在季度骨架中: {missing}")
+    if anomaly_periods and not actual_periods:
+        issues.append("识别到异常期但季度骨架为空")
+    first = min(anomaly_periods) if anomaly_periods else None
+    for qp in quarters:
+        if qp.get("placeholder"):
+            continue
+        per = str(qp.get("period"))
+        vals = qp.get("values") or {}
+        is_anom = per in anomaly_periods
+        if is_anom:
+            if any(vals.get(f) is not None for f in FIN_FIELDS):
+                issues.append(f"{per}: 异常期数值未清空")
+            if qp.get("qoq_status") != "data_quality_anomaly":
+                issues.append(f"{per}: 异常期状态非 data_quality_anomaly")
+        elif first is not None and per >= first:
+            issues.append(f"{per}: 首个异常期之后的实际期未继续打标")
+    return list(dict.fromkeys(issues))
+
+
 def _fin_equal(field_name: str, expected: Any, got: Any) -> bool:
     if isinstance(expected, list) or isinstance(got, list):
         if not (isinstance(expected, list) and isinstance(got, list)):
@@ -1124,34 +1417,63 @@ def evaluate(inputs: Mapping[str, Any], reported: Mapping[str, Any]) -> dict[str
     if not isinstance(bt_params, Mapping):
         input_issues.append("backtest 不是 mapping")
         bt_params = {}
+    bt_keys = {"enabled", "display", "bounds", "min_days", "buy_max",
+               "sell_min", "metrics", "zone_gate", "strategy"}
+    if set(bt_params) != bt_keys:
+        missing = sorted(bt_keys - set(bt_params))
+        extra = sorted(set(bt_params) - bt_keys)
+        input_issues.append(
+            f"backtest 键集合必须为生产 schema；缺={missing}，多={extra}")
+    # 以下常量由 run.py 固定传入。不得信任可被联合篡改的冻结参数来降低
+    # 审计要求：enabled/min_days 决定适用性，bounds/zone/strategy 决定交易。
+    if bt_params.get("enabled") is not True:
+        input_issues.append("backtest.enabled 必须为生产固定值 True")
+    md = bt_params.get("min_days")
+    if (isinstance(md, bool) or not isinstance(md, int)
+            or md != BT_MIN_DAYS):
+        input_issues.append(
+            f"backtest.min_days 必须为生产固定值 {BT_MIN_DAYS}: {md!r}")
+    bt_metrics = bt_params.get("metrics")
+    if (not isinstance(bt_metrics, list)
+            or tuple(bt_metrics) != BT_PRODUCTION_METRICS):
+        input_issues.append(
+            f"backtest.metrics 必须为生产固定值 {list(BT_PRODUCTION_METRICS)}: {bt_metrics!r}")
     bnds = bt_params.get("bounds")
     if not isinstance(bnds, list) or len(bnds) != 4:
         input_issues.append("backtest.bounds 必须是 4 个数")
     else:
-        try:
-            bn = [float(x) for x in bnds]
-            if (any(not math.isfinite(x) or not (0.0 < x < 100.0) for x in bn)
-                    or not all(x < y for x, y in zip(bn, bn[1:]))):
-                input_issues.append(f"backtest.bounds 非法: {bnds!r}")
-        except (TypeError, ValueError):
-            input_issues.append(f"backtest.bounds 非法: {bnds!r}")
-    bt_metrics = bt_params.get("metrics")
-    if (not isinstance(bt_metrics, list) or not bt_metrics
-            or any(m not in BT_METRIC_FIELDS for m in bt_metrics)):
-        input_issues.append(f"backtest.metrics 非法: {bt_metrics!r}")
-    try:
-        int(bt_params.get("min_days", 100))
-    except (TypeError, ValueError):
-        input_issues.append("backtest.min_days 非整数")
-    zg = bt_params.get("zone_gate") or {}
+        numeric = all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                      and math.isfinite(float(x)) for x in bnds)
+        if (not numeric
+                or tuple(float(x) for x in bnds) != BT_PRODUCTION_BOUNDS):
+            input_issues.append(
+                f"backtest.bounds 必须为生产固定边界 {list(BT_PRODUCTION_BOUNDS)}: {bnds!r}")
+    if bt_params.get("buy_max") is not None or bt_params.get("sell_min") is not None:
+        input_issues.append("backtest.buy_max/sell_min 必须为生产固定值 None")
+    zg = bt_params.get("zone_gate")
     if not isinstance(zg, Mapping):
         input_issues.append("backtest.zone_gate 不是 mapping")
     else:
-        try:
-            if not (0.0 <= float(zg.get("low", 0.2)) < float(zg.get("high", 0.8)) <= 1.0):
-                input_issues.append("backtest.zone_gate low/high 非法")
-        except (TypeError, ValueError):
-            input_issues.append("backtest.zone_gate low/high 非法")
+        if set(zg) != {"warmup", "low", "high"}:
+            input_issues.append(
+                f"backtest.zone_gate 键集合必须为 warmup/low/high: {sorted(zg)}")
+        warm = zg.get("warmup")
+        low = zg.get("low")
+        high = zg.get("high")
+        zone_ok = (
+            isinstance(warm, int) and not isinstance(warm, bool)
+            and warm == BT_ZONE_WARMUP
+            and isinstance(low, (int, float)) and not isinstance(low, bool)
+            and isinstance(high, (int, float)) and not isinstance(high, bool)
+            and math.isfinite(float(low)) and math.isfinite(float(high))
+            and float(low) == BT_ZONE_LOW and float(high) == BT_ZONE_HIGH
+        )
+        if not zone_ok:
+            input_issues.append(
+                "backtest.zone_gate 必须为生产固定值 "
+                f"{BT_ZONE_WARMUP}/{BT_ZONE_LOW}/{BT_ZONE_HIGH}: {zg!r}")
+    if bt_params.get("strategy") != _default_strategy():
+        input_issues.append("backtest.strategy 与生产固定策略说明不一致")
 
     add_check("single.ext.inputs", not input_issues, "inputs",
               **({"issues": input_issues} if input_issues else {}))
@@ -1189,6 +1511,11 @@ def evaluate(inputs: Mapping[str, Any], reported: Mapping[str, Any]) -> dict[str
         val_details.setdefault(label, {})["last_valid"] = expected
         val_details[label]["date"] = ldate
         item_id = f"valuation.latest.{label}"
+        if label in VALUATION_METRICS and _finite_number(expected) is None:
+            val_latest_issues.append(f"{label}: input_last_valid_missing")
+            add_item(item_id, "valuation", "uncovered",
+                     f"三项核心估值之一 {label} 无最后有效有限值")
+            continue
         if label not in latest_part:
             add_item(item_id, "valuation", "uncovered",
                      "number_manifest.latest 缺该字段")
@@ -1198,7 +1525,7 @@ def evaluate(inputs: Mapping[str, Any], reported: Mapping[str, Any]) -> dict[str
         if not _close_num(expected, got, abs_tol=1e-9, rel_tol=1e-9):
             val_latest_issues.append(
                 f"{label}: reported={got!r} != 最后有效值 {expected!r} (date={ldate})")
-            add_item(item_id, "valuation", "covered",
+            add_item(item_id, "valuation", "uncovered",
                      f"最后有效值不一致（独立值 {expected!r} @ {ldate}）")
         else:
             add_item(item_id, "valuation", "covered",
@@ -1214,7 +1541,11 @@ def evaluate(inputs: Mapping[str, Any], reported: Mapping[str, Any]) -> dict[str
             "points": len(hist),
         }
         pct_item = f"valuation.pct.{metric}"
-        if metric not in pct_rep:
+        if _finite_number(last_pct) is None:
+            val_latest_issues.append(f"{metric}.pct: oracle_missing")
+            add_item(pct_item, "valuation", "uncovered",
+                     "完整扩张历史没有非空有效分位")
+        elif metric not in pct_rep:
             add_item(pct_item, "valuation", "uncovered",
                      "number_manifest.latest.pct 缺三项指标之一")
             val_latest_issues.append(f"{metric}.pct: manifest_missing")
@@ -1223,7 +1554,7 @@ def evaluate(inputs: Mapping[str, Any], reported: Mapping[str, Any]) -> dict[str
             if not _close_num(last_pct, got, abs_tol=1e-9, rel_tol=0.0):
                 val_latest_issues.append(
                     f"{metric}.pct: reported={got!r} != oracle={last_pct!r}")
-                add_item(pct_item, "valuation", "covered",
+                add_item(pct_item, "valuation", "uncovered",
                          "最新分位与完整历史末值不一致")
             else:
                 add_item(pct_item, "valuation", "covered",
@@ -1237,7 +1568,7 @@ def evaluate(inputs: Mapping[str, Any], reported: Mapping[str, Any]) -> dict[str
         elif want != digest:
             val_hist_issues.append(
                 f"{metric}.pct_history: reported_sha256={want!r} != oracle={digest!r}")
-            add_item(hist_item, "valuation", "covered",
+            add_item(hist_item, "valuation", "uncovered",
                      "完整分位历史摘要不一致（可能历史被改）")
         else:
             add_item(hist_item, "valuation", "covered",
@@ -1252,18 +1583,41 @@ def evaluate(inputs: Mapping[str, Any], reported: Mapping[str, Any]) -> dict[str
         "non_null": sum(1 for x in dyr_hist if x is not None),
         "points": len(dyr_hist), "order": "natural(-DYR)",
     }
-    add_item("valuation.pct_history.DYR", "valuation", "covered",
-             "DYR 取负后自然序完整扩张分位历史已独立复算（报告不发布该分位，仅作证据）")
+    # 用自然升序的平均秩定义对末个有效点做独立慢算自检，避免该证据项恒 covered。
+    last_dyr_idx = _last_present_index(dyr_rank)
+    dyr_slow_last: float | None = None
+    if (last_dyr_idx is not None
+            and last_dyr_idx + 1 >= VALUATION_WINDOW):
+        ys = [float(v) for v in dyr_rank[:last_dyr_idx + 1]
+              if v is not None]
+        if len(ys) >= 2:
+            x_last = ys[-1]
+            less = sum(1 for y in ys if y < x_last)
+            equal = sum(1 for y in ys if y == x_last)
+            dyr_slow_last = (
+                less + (equal + 1) / 2.0 - 1.0) / (len(ys) - 1.0)
+    dyr_history_ok = (
+        len(dyr_hist) == n_days
+        and _close_num(dyr_last_pct, dyr_slow_last,
+                       abs_tol=1e-12, rel_tol=0.0)
+    )
+    if not dyr_history_ok:
+        val_hist_issues.append("DYR.history: 独立慢算自检不一致")
+    dyr_item_status = "covered" if dyr_history_ok else "uncovered"
     if "DYR" in pct_rep:
         got = pct_rep.get("DYR")
         if not _close_num(dyr_last_pct, got, abs_tol=1e-9, rel_tol=0.0):
             val_latest_issues.append(
                 f"DYR.pct: reported={got!r} != oracle={dyr_last_pct!r}")
-            add_item("valuation.pct.DYR", "valuation", "covered",
+            add_item("valuation.pct.DYR", "valuation", "uncovered",
                      "DYR 最新分位（若报告）与自然序完整历史末值不一致")
+            dyr_item_status = "uncovered"
         else:
             add_item("valuation.pct.DYR", "valuation", "covered",
                      "DYR 最新分位（若报告）与自然序完整历史末值一致")
+    add_item("valuation.pct_history.DYR", "valuation", dyr_item_status,
+             "DYR 取负后自然序完整扩张分位历史已独立复算并通过慢算自检"
+             if dyr_history_ok else "DYR 历史自检失败")
 
     add_check("single.ext.valuation.latest", not val_latest_issues, "valuation",
               **({"issues": val_latest_issues} if val_latest_issues else {}))
@@ -1275,10 +1629,9 @@ def evaluate(inputs: Mapping[str, Any], reported: Mapping[str, Any]) -> dict[str
     reported_bt = reported.get("backtest")
     if not isinstance(reported_bt, Mapping):
         reported_bt = {}
-    enabled = bool(bt_params.get("enabled", True))
-    min_days = int(bt_params.get("min_days", 100))
     metrics = [str(m) for m in bt_metrics]
-    replayable = bool(enabled and n_days >= min_days + 1)
+    # 适用性只由生产固定门槛与交易日数决定，不由冻结输入自报开关决定。
+    replayable = n_days >= BT_MIN_DAYS + 1
     bt_details: dict[str, Any] = {}
     details["backtest"] = bt_details
 
@@ -1333,7 +1686,7 @@ def evaluate(inputs: Mapping[str, Any], reported: Mapping[str, Any]) -> dict[str
                 got = row_rep.get(f)
                 if not _close_num(expected, got, abs_tol=1e-7, rel_tol=1e-9):
                     issues.append(f"{f}: reported={got!r} != oracle={expected!r}")
-                    add_item(item_id, "backtest", "covered",
+                    add_item(item_id, "backtest", "uncovered",
                              f"独立重放不一致（oracle={expected!r}）")
                 else:
                     add_item(item_id, "backtest", "covered", f"独立重放一致（{f}）")
@@ -1358,7 +1711,7 @@ def evaluate(inputs: Mapping[str, Any], reported: Mapping[str, Any]) -> dict[str
         if expected_set == got_set:
             add_check("single.ext.backtest.applicability", True, "backtest")
     else:
-        why = "回测未启用" if not enabled else f"日频样本 {n_days} 日不足门槛 {min_days + 1} 日"
+        why = f"日频样本 {n_days} 日不足生产固定门槛 {BT_MIN_DAYS + 1} 日"
         if not reported_bt:
             add_item("backtest.applicability", "backtest", "covered",
                      f"{why}；报告 backtest 为空（正确）")
@@ -1382,6 +1735,11 @@ def evaluate(inputs: Mapping[str, Any], reported: Mapping[str, Any]) -> dict[str
     raw_points = list(raw_points_raw)
     used_points = list(used_points_raw)
     assert cutoff_d is not None
+    gap_results = fin_section.get("gap_results") or {}
+    fin_issues_gap.extend(_gap_b_envelope_issues(
+        area=inputs.get("area"), code=inputs.get("code"),
+        subtype=inputs.get("fs_table_type"), cutoff_iso=cutoff_iso,
+        gap_results=gap_results))
     expected_points, visible_raw, excluded_raw, _ = _reconstruct_fin_points(
         fin_section, cutoff_iso)
     for p in used_points:
@@ -1403,24 +1761,32 @@ def evaluate(inputs: Mapping[str, Any], reported: Mapping[str, Any]) -> dict[str
         fin_issues_gap.append(
             f"used_points 与独立重建不一致：expected={len(exp_sorted)} used={len(used_sorted)} "
             f"缺 {len(exp_set - used_set)} 条（如 {missing!r}），多 {len(used_set - exp_set)} 条（如 {extra!r}）")
-    add_item("fin.pit_visibility", "financial", "covered",
-             f"raw={len(raw_points)} 可见={len(visible_raw)} 剔除={len(excluded_raw)} used={len(used_points)}; cutoff={cutoff_iso}")
-    add_item("fin.gap_backfill", "financial", "covered",
-             f"仅从冻结 gap_results 的 B 类 usable_rows 重建回填；used={len(used_points)} expected={len(expected_points)}")
-    add_check("single.ext.fin.pit", not fin_issues_pit, "financial",
+    pit_ok = not fin_issues_pit
+    gap_ok = not fin_issues_gap
+    add_check("single.ext.fin.pit", pit_ok, "financial",
               **({"issues": fin_issues_pit} if fin_issues_pit else {}))
-    add_check("single.ext.fin.gap_backfill", not fin_issues_gap, "financial",
+    add_item("fin.pit_visibility", "financial",
+             "covered" if pit_ok else "uncovered",
+             (f"raw={len(raw_points)} 可见={len(visible_raw)} "
+              f"剔除={len(excluded_raw)} used={len(used_points)}; cutoff={cutoff_iso}")
+             if pit_ok else "PIT 可见性核对失败：" + "；".join(fin_issues_pit[:2]))
+    add_check("single.ext.fin.gap_backfill", gap_ok, "financial",
               **({"issues": fin_issues_gap} if fin_issues_gap else {}))
+    add_item("fin.gap_backfill", "financial",
+             "covered" if gap_ok else "uncovered",
+             (f"仅从经白名单/日期/哈希校验的 B 类 usable_rows 重建回填；"
+              f"used={len(used_points)} expected={len(expected_points)}")
+             if gap_ok else "B 回填/缺口证据核对失败：" + "；".join(fin_issues_gap[:2]))
 
     anomalies = _detect_anomaly_periods(expected_points)
     anomaly_periods = set(anomalies.keys())
     quarters = _fin_quarter_points(
         expected_points, anomaly_periods,
-        fin_section.get("gap_results") or {})
+        gap_results)
     _fin_add_percentiles(quarters)
     expected_summary = _fin_summaries(quarters) if quarters else {}
-    add_item("fin.anomaly_rules", "financial", "covered",
-             f"独立识别异常期 {sorted(anomaly_periods)}（三指标同相邻期>50%下滑；首异常起向后打标）")
+    anomaly_rule_issues = _anomaly_application_issues(
+        anomaly_periods, quarters)
     details["financial"] = {
         "raw_points": len(raw_points), "visible_raw": len(visible_raw),
         "used_points": len(used_points), "expected_points": len(expected_points),
@@ -1448,6 +1814,9 @@ def evaluate(inputs: Mapping[str, Any], reported: Mapping[str, Any]) -> dict[str
                     item_issues.append(f"{group}: manifest field_missing")
             add_check(f"single.ext.fin.{fld}", not item_issues, "financial",
                       **({"issues": item_issues} if item_issues else {}))
+            if item_issues:
+                anomaly_rule_issues.extend(
+                    f"{fld}: {msg}" for msg in item_issues)
             continue
         got_field = reported_fin.get(fld) if fin_map_ok else None
         for group, keys in _FIN_COMPARE_GROUPS:
@@ -1457,24 +1826,39 @@ def evaluate(inputs: Mapping[str, Any], reported: Mapping[str, Any]) -> dict[str
                          "number_manifest.fin 缺该字段摘要")
                 item_issues.append(f"{group}: manifest field_missing")
                 continue
-            covered_any = False
-            for key in keys:
-                if key not in got_field:
+            missing_keys = [key for key in keys if key not in got_field]
+            if missing_keys:
+                for key in missing_keys:
                     item_issues.append(f"{key}: manifest_missing")
-                    continue
-                covered_any = True
+                add_item(iid, "financial", "uncovered",
+                         "number_manifest.fin 缺子键: " + ",".join(missing_keys))
+                continue
+            group_issues: list[str] = []
+            for key in keys:
                 exp_v = expected.get(key)
                 got_v = got_field.get(key)
                 if not _fin_equal(key, exp_v, got_v):
-                    item_issues.append(
+                    group_issues.append(
                         f"{key}: reported={got_v!r} != oracle={exp_v!r}")
-            if covered_any:
+            item_issues.extend(group_issues)
+            if not group_issues:
                 add_item(iid, "financial", "covered",
-                         f"独立重建 FinSummary.{group} 字段并核对")
+                         f"独立重建 FinSummary.{group} 全部 {len(keys)} 个子键并核对")
             else:
                 add_item(iid, "financial", "uncovered",
-                         "number_manifest.fin 缺该组全部字段")
+                         "；".join(group_issues[:2]))
         add_check(f"single.ext.fin.{fld}", not item_issues, "financial",
                   **({"issues": item_issues} if item_issues else {}))
+        if item_issues:
+            anomaly_rule_issues.extend(
+                f"{fld}: {msg}" for msg in item_issues)
 
+    anomaly_ok = not anomaly_rule_issues
+    add_check("single.ext.fin.anomaly_rules", anomaly_ok, "financial",
+              **({"issues": anomaly_rule_issues} if anomaly_rule_issues else {}))
+    add_item("fin.anomaly_rules", "financial",
+             "covered" if anomaly_ok else "uncovered",
+             (f"独立识别异常期 {sorted(anomaly_periods)}（三指标同相邻期>50%下滑；"
+              "首异常起向后打标）且财务摘要核对反映该规则")
+             if anomaly_ok else "异常规则应用或摘要核对失败：" + "；".join(anomaly_rule_issues[:2]))
     return _finalize(checks, items, details)

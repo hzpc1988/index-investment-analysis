@@ -41,7 +41,7 @@ def _copy_repo(tmp: pathlib.Path) -> pathlib.Path:
 
     def ignore(_dir, names):
         bad = {".git", "cache", ".test_tmp", ".pytest_tmp", "__pycache__",
-               ".pytest_cache", "_snapshots", "_sync_conflicts"}
+               ".pytest_cache", "_snapshots", "_sync_conflicts", ".iia_traces"}
         return {n for n in names
                 if n in bad or n.startswith("reports") or n.endswith((".pyc", ".log"))}
 
