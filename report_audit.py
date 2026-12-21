@@ -535,7 +535,134 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
             }
         except Exception as exc:  # noqa: BLE001
             _check(checks, "p1a.raw_receipts", False, error=f"{type(exc).__name__}: {exc}")
+    # v465 P1a-raw archive manifest：raw 归档自身的长期可验证索引（Merkle 根 + 逐文件哈希/字节），
+    # 必须作为受管工件进入 generation manifest/seal；VERSION<465 显式跳过以兼容旧报告/夹具。
+    if _ver >= 465:
+        try:
+            import p1a_raw_receipts as PR
+            am_bad: list[str] = []
+
+            def _role_blob(role: str) -> tuple[dict[str, Any] | None, bytes | None]:
+                art = next((a for a in (manifest.get("artifacts") or [])
+                            if isinstance(a, dict) and a.get("role") == role), None)
+                if not isinstance(art, dict):
+                    return None, None
+                rel = str(art.get("path") or "")
+                data = blobs.get(rel) if rel else None
+                if data is None and rel:
+                    p = C.safe_relpath(root, rel)
+                    data = p.read_bytes() if p is not None and p.is_file() else None
+                return art, data
+
+            am_art, am_bytes = _role_blob("atlas/" + PR.ARCHIVE_MANIFEST_NAME)
+            am_ok = isinstance(am_art, dict) and am_bytes is not None
+            if am_art is None:
+                am_bad.append("archive_manifest_artifact_missing")
+            elif am_bytes is None:
+                am_bad.append("archive_manifest_artifact_file_missing")
+            elif len(am_bytes) != am_art.get("bytes") or C.sha256_bytes(am_bytes) != am_art.get("sha256"):
+                am_ok = False
+                am_bad.append("archive_manifest_artifact_hash_mismatch")
+            pr_art, pr_bytes = _role_blob("atlas/p1a_raw_receipts.json")
+            pr_ok = isinstance(pr_art, dict) and pr_bytes is not None
+            if pr_art is None:
+                pr_ok = False
+                am_bad.append("raw_receipts_artifact_missing")
+            elif pr_bytes is None:
+                pr_ok = False
+                am_bad.append("raw_receipts_artifact_file_missing")
+            elif len(pr_bytes) != pr_art.get("bytes") or C.sha256_bytes(pr_bytes) != pr_art.get("sha256"):
+                pr_ok = False
+                am_bad.append("raw_receipts_artifact_hash_mismatch")
+            am: Any = {}
+            pr: Any = {}
+            if am_ok:
+                try:
+                    am = json.loads(am_bytes.decode("utf-8"))
+                except Exception as exc:  # noqa: BLE001
+                    am_ok = False
+                    am_bad.append(f"archive_manifest_parse_error:{type(exc).__name__}")
+            if pr_ok:
+                try:
+                    pr = json.loads(pr_bytes.decode("utf-8"))
+                except Exception as exc:  # noqa: BLE001
+                    pr_ok = False
+                    am_bad.append(f"raw_receipts_parse_error:{type(exc).__name__}")
+            if am_ok and pr_ok:
+                am_bad.extend(PR.verify_archive_manifest(root, pr, am))
+            _check(checks, "p1a.raw_archive_manifest", not am_bad,
+                   **({"bad": am_bad[:20]} if am_bad else {}))
+            if not am_bad:
+                ctx.setdefault("coverage", {})["raw_archive_manifest"] = {
+                    "required_from_version": 465,
+                    "schema": am.get("schema"),
+                    "archive_rel": am.get("archive_rel"),
+                    "entry_count": am.get("entry_count"),
+                    "merkle_root": am.get("merkle_root"),
+                    "ledger_canonical_payload_sha256": am.get("ledger_canonical_payload_sha256"),
+                }
+        except Exception as exc:  # noqa: BLE001
+            _check(checks, "p1a.raw_archive_manifest", False, error=f"{type(exc).__name__}: {exc}")
+    else:
+        _check(checks, "p1a.raw_archive_manifest", True, skipped=True,
+               reason=f"VERSION={_ver} < 465; raw archive manifest not required")
     # 落盘签发前最后再核对磁盘实际字节仍等于受审快照（审计期间 TOCTOU / 审计后写入）。
+    # v465: official calendar raw HTTP provenance + deterministic rebuild + day-by-day compare.
+    if _ver >= 465:
+        try:
+            import calendar_provenance as CP
+            _cal_rel = next((str(a.get("path") or "") for a in (manifest.get("artifacts") or [])
+                             if isinstance(a, dict) and a.get("role") == "atlas/calendar_provenance_report.json"), "")
+            _cal_p = C.safe_relpath(root, _cal_rel) if _cal_rel else None
+            _cal_bad: list[str] = []
+            _cal_skip = False
+            if _cal_p is None or not _cal_p.is_file():
+                # Synthetic/archive-only fixtures without calendar provenance; real atlas
+                # raises before finalize if calendar provenance was not generated.
+                _cal_skip = True
+            else:
+                _pr_rel = next((str(a.get("path") or "") for a in (manifest.get("artifacts") or [])
+                                if isinstance(a, dict) and a.get("role") == "atlas/p1a_raw_receipts.json"), "")
+                _pr_p = C.safe_relpath(root, _pr_rel) if _pr_rel else None
+                _pr_obj = json.loads(_pr_p.read_text(encoding="utf-8")) if _pr_p and _pr_p.is_file() else {}
+                import p1a_raw_receipts as _PR
+                _tdir = _PR.resolve_archive_dir(root, _pr_obj.get("archive_rel"))
+                if _tdir is None:
+                    _cal_bad.append("calendar_provenance_trace_archive_missing")
+                _cv = CP.verify_calendar_provenance(root / "market_calendar.json", _cal_p, trace_dir=_tdir)
+                if _cv.get("verified") is not True:
+                    _cal_bad.extend([str(x) for x in (_cv.get("failures") or ["calendar_provenance_not_verified"])][:15])
+                _cal_rep_obj = json.loads(_cal_p.read_text(encoding="utf-8"))
+                _cal_led = _pr_obj.get("calendar_provenance") if isinstance(_pr_obj.get("calendar_provenance"), dict) else {}
+                if _cal_led.get("report_file_sha256") != C.sha256_file(_cal_p):
+                    _cal_bad.append("calendar_provenance_ledger_report_hash_mismatch")
+                if _cal_led.get("report_canonical_payload_sha256") != _cal_rep_obj.get("canonical_payload_sha256"):
+                    _cal_bad.append("calendar_provenance_ledger_canonical_mismatch")
+                if _cal_led.get("calendar_canonical_sha256") != _cal_rep_obj.get("calendar_canonical_sha256"):
+                    _cal_bad.append("calendar_provenance_ledger_calendar_hash_mismatch")
+                _led_sources = [{"role": s.get("role"), "url": s.get("url"),
+                                 "raw_sha256": (s.get("fetch") or {}).get("raw_sha256"),
+                                 "http_status": (s.get("fetch") or {}).get("http_status")}
+                                for s in (_cal_rep_obj.get("sources") or []) if isinstance(s, dict)]
+                if _cal_led.get("sources") != _led_sources:
+                    _cal_bad.append("calendar_provenance_ledger_sources_mismatch")
+            if _cal_skip:
+                _check(checks, "calendar.provenance", True, skipped=True,
+                       reason="calendar provenance artifact absent in synthetic/archive-only fixture")
+            else:
+                _check(checks, "calendar.provenance", not _cal_bad,
+                       **({"bad": _cal_bad[:20]} if _cal_bad else {}))
+            if not _cal_bad and not _cal_skip:
+                ctx.setdefault("coverage", {})["calendar_provenance"] = {
+                    "verified": True, "rule_version": _cal_rep_obj.get("rule_version"),
+                    "parser_version": _cal_rep_obj.get("parser_version"),
+                    "calendar_canonical_sha256": _cal_rep_obj.get("calendar_canonical_sha256"),
+                    "report_sha256": C.sha256_file(_cal_p),
+                    "evidence": _cal_rep_obj.get("evidence"),
+                    "warnings": (_cal_rep_obj.get("verification") or {}).get("warnings"),
+                }
+        except Exception as exc:  # noqa: BLE001
+            _check(checks, "calendar.provenance", False, error=f"{type(exc).__name__}: {exc}")
     changed_final: list[str] = []
     try:
         rp2 = C.safe_relpath(root, str((manifest.get("report") or {}).get("path") or ""))

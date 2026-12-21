@@ -1,3 +1,34 @@
+## v465 · 2026-12-21
+
+v465 边界继续消减：P1a HTTP 记录器加固（重定向链/流式落盘/跨进程 logical id/仅标准库客户端AST门禁）；raw 归档 manifest（Merkle root）纳入 generation manifest/seal 并独立审计；C6 缺口非空候选原始行冻结与独立重分类、raw_sha256 与 P1a raw 响应交叉绑定；官方日历三源真实公告抓取/原文归档/显式规则重建/730日逐日比对与 fail-closed provenance 审计；保留单指数报告路径未统一审计的外部/后续边界。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `audit_oracle_returns.py`
+- `calendar_provenance.py`
+- `fs_gaps.py`
+- `manifest.json`
+- `p1a_raw_receipts.py`
+- `p1a_trace.py`
+- `report_audit.py`
+- `report_contract.py`
+- `report_delivery.py`
+- `report_oracle_checks.py`
+- `stats/test_v465_archive_seal.py`
+- `stats/test_v465_c6_gap.py`
+- `stats/test_v465_calendar_provenance.py`
+- `stats/test_v465_http_hardening.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v464 · 2026-12-20
 
 v464 P1a-raw 与全量 P0 oracle：新增逐请求 HTTP 事务记录器（原始 wire bytes 归档、脱敏、真实重试/限流头/状态/时间）及 P1a 原始回执账本/独立审计门禁（全被消费输入覆盖：ETF/指数 fundamental/财务/跟踪/指数池/候选B/官方日历静态文件）；分布全历史独立 oracle 冻结全部557指数分位前原始估值并逐日独立复算；C4/C5收益、a_speed、C6财务及ETF全字段独立 oracle 接入；ETL/审计冻结新增输入与测试；保留 normalized receipts 账本分层。

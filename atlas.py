@@ -743,6 +743,20 @@ def _main_impl(argv: list[str] | None = None) -> int:
             if _td:
                 import p1a_trace
                 import p1a_raw_receipts
+                import calendar_provenance
+                try:
+                    calendar_provenance.capture_calendar_sources(
+                        trace_dir=pathlib.Path(_td), timeout=20.0,
+                        calendar_path=BASE / "market_calendar.json",
+                        archive_dir=out / "calendar_sources")
+                    calendar_provenance.build_calendar_provenance(
+                        calendar_path=BASE / "market_calendar.json",
+                        report_path=out / "calendar_provenance_report.json",
+                        trace_dir=pathlib.Path(_td),
+                        archive_dir=out / "calendar_sources")
+                except Exception as _cal_exc:  # noqa: BLE001
+                    print(f"⚠️ 官方日历来源抓取/重建失败：{type(_cal_exc).__name__}: {_cal_exc}", file=sys.stderr)
+                    raise
                 p1a_trace.finalize_trace(pathlib.Path(_td))
                 _p1a_raw = p1a_raw_receipts.build(BASE, out, date, pathlib.Path(_td))
                 print(f"P1a-raw：{_p1a_raw.get('success_receipts')} 成功回执 / {_p1a_raw.get('failed_attempts')} 失败尝试；"

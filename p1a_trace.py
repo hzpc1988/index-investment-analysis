@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v464 P1a：逐请求 HTTP 原始回执记录器（独立模块，仅依赖标准库）。
+"""v464 P1a（v465 HTTP 加固）：逐请求 HTTP 原始回执记录器（独立模块，仅依赖标准库）。
 
 定位：**只做记录器**，不生成 P1a receipt，不覆盖任何结论。由入口调用
 ``install_from_env()``；当环境变量 ``IIA_P1A_TRACE_DIR`` 非空时，把
@@ -22,15 +22,30 @@
 
 边界与限制（如实交代）：
 
-* 只包 ``urllib.request.urlopen``。直接用 ``OpenerDirector.open`` 或其他 HTTP
-  客户端的请求不会被记录；``urlopen`` 内部跟随的 3xx 跳转只记外层一次事务
-  （endpoint 是调用时请求的 URL，不是最终落点）。
-* 成功响应会被**完整读入内存**后再交给调用者（为了拿到完整 wire bytes）；
-  超大的流式响应会有内存开销。
+* 只包 ``urllib.request.urlopen``。直接用 ``OpenerDirector.open``、自定义
+  ``build_opener(...).open`` 或其他 HTTP 客户端的请求不会被记录。
+* ``urlopen`` 跟随的 301/302/303/307/308 跳转记在同一条事务的
+  ``redirect_chain``（每跳 ``hop``/``url``/``status``/``location``/``next_url``），
+  另有 ``redirect_count`` 与 ``final_url``（成功时取最终 ``resp.geturl()``，
+  出错时取报错/最后请求的 URL）。重定向观察器只挂在 ``urllib.request`` 的
+  opener 上：默认 opener 与 ``install_opener()`` 安装的 opener 可观察；
+  ``urlopen(..., context=...)`` / ``cafile=...`` 会临时新建 opener，那类调用
+  只有 ``final_url``，``redirect_chain`` 为空。
+* 成功响应按块读入 ``SpooledTemporaryFile``（超过 1 MiB 自动滚到本地临时
+  文件），同时增量计算 wire sha256；调用者仍从这个缓冲 ``read()`` / ``with``，
+  行为不变；``HTTPError`` body 同样可重读。
+* 超过 8 MiB 的响应不再整体载入内存做脱敏/JSON 业务状态解析：流式扫描脱敏
+  触发词；无触发时直接把 spool 复制到 raw 文件，并用流式 gzip 解码计算
+  decoded sha256；有触发时回退到整体脱敏（此时仍可能占用内存）。这类大响应
+  的 ``business_status`` 只按 HTTP 状态判断，记录里标
+  ``business_inspection = "skipped_large_body"``，错误消息回退到异常文本。
 * 若调用者传入 file-like 的请求体（不常见），记录器不读取它以免改变请求，
   该请求的 ``request_payload_redacted`` 记 null、fingerprint 的 body hash 按空体。
 * ``attempt_index`` 是**单进程**计数（跨进程重试不连续）；同一进程内相同逻辑
   请求（即使中间成功过）继续递增，``is_retry`` 只按 ``attempt_index > 1``。
+  v465 起另有跨进程稳定的 ``logical_request_id``（由脱敏后的 method + URL +
+  body 指纹派生），可用于把多个进程里的同一逻辑请求归并；不改动
+  ``attempt_index`` 语义。
 * 响应若回显 token，落盘 raw 是脱敏后的副本（gzip 会被重新压缩），不再等于
   wire bytes；相关哈希字段与 ``raw_redacted`` 会明确标出，verify 按落盘哈希校验。
 * 记录器自身失败只告警到 stderr，绝不改变调用者的响应/异常。
@@ -47,7 +62,9 @@ import json
 import os
 import pathlib
 import re
+import string
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -62,6 +79,8 @@ __all__ = [
     "INDEX_SCHEMA",
     "VERIFY_SCHEMA",
     "TRANSACTION_FIELDS",
+    "OPTIONAL_TRANSACTION_FIELDS",
+    "REDIRECT_HOP_FIELDS",
     "install_from_env",
     "uninstall",
     "is_installed",
@@ -89,6 +108,20 @@ TRANSACTION_FIELDS: tuple[str, ...] = (
     "decoded_response_bytes", "rate_limit_headers", "is_retry", "page",
     "parser_version", "unit_currency",
 )
+
+#: v465 新增字段（可选：v464 的旧记录没有这些字段，verify_trace 不把它们当缺失）。
+OPTIONAL_TRANSACTION_FIELDS: tuple[str, ...] = (
+    "logical_request_id", "final_url", "redirect_chain", "redirect_count",
+    "business_inspection",
+)
+
+#: ``redirect_chain`` 每一跳的字段。
+REDIRECT_HOP_FIELDS: tuple[str, ...] = ("hop", "url", "status", "location", "next_url")
+
+#: 流式响应缓冲参数（v465）。
+_READ_CHUNK_SIZE = 64 * 1024
+_SPOOL_MAX_MEMORY = 1024 * 1024
+_INSPECT_BODY_LIMIT = 8 * 1024 * 1024
 
 _INSTALL_LOCK = threading.RLock()
 
@@ -405,6 +438,61 @@ def _sanitize_raw(raw: bytes, content_encoding: str,
 
 
 # ---------------------------------------------------------------------------
+# 重定向链 / URL 脱敏（v465）
+# ---------------------------------------------------------------------------
+
+def _logical_request_id(fingerprint: str) -> str:
+    """跨进程稳定的逻辑请求 id：由脱敏 method + URL + body 的指纹派生。"""
+    fp = str(fingerprint or "")
+    return f"lreq-{fp}" if fp else ""
+
+
+def _url_for_trace(url: Any, secrets: Iterable[str] = ()) -> str:
+    """返回可落盘的 URL：敏感 query 参数值替换为 REDACTED，再做自由文本脱敏。"""
+    if url is None:
+        return ""
+    try:
+        s = str(url).strip()
+    except Exception:  # noqa: BLE001
+        return ""
+    if not s:
+        return ""
+    cleaned = s
+    try:
+        parts = urllib.parse.urlsplit(s)
+        query = parts.query
+        if query:
+            pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+            if any(_is_sensitive_key(k) for k, _ in pairs):
+                pairs = [(k, REDACTED if _is_sensitive_key(k) else v) for k, v in pairs]
+                parts = parts._replace(query=urllib.parse.urlencode(pairs))
+                cleaned = urllib.parse.urlunsplit(parts)
+    except Exception:  # noqa: BLE001
+        cleaned = s
+    return _redact_text(cleaned, secrets)
+
+
+def _resolve_redirect_target(base_url: str, location: str) -> str:
+    """按 stdlib ``HTTPRedirectHandler`` 的规则解析 Location（只用于记录，不参与发请求）。"""
+    if not location:
+        return ""
+    try:
+        urlparts = urllib.parse.urlparse(location)
+        if urlparts.scheme not in ("http", "https", "ftp", ""):
+            return ""
+        if not urlparts.path and urlparts.netloc:
+            urlparts = urlparts._replace(path="/")
+        quoted = urllib.parse.quote(urllib.parse.urlunparse(urlparts),
+                                    encoding="iso-8859-1", safe=string.punctuation)
+        return urllib.parse.urljoin(base_url, quoted)
+    except Exception:  # noqa: BLE001
+        try:
+            return urllib.parse.urljoin(base_url, location)
+        except Exception:  # noqa: BLE001
+            return ""
+
+
+# ---------------------------------------------------------------------------
 # URL / 请求体解析（source、input_key、page）
 # ---------------------------------------------------------------------------
 
@@ -649,12 +737,420 @@ def _response_status(resp: Any) -> int | None:
     return None
 
 
-class _BufferedResponse:
-    """已完整缓冲的 urllib 响应代理：元数据沿用原响应，读接口走内存缓冲。"""
+# ---------------------------------------------------------------------------
+# 重定向链观察（v465）
+# ---------------------------------------------------------------------------
 
-    def __init__(self, original: Any, raw: bytes) -> None:
+class _RequestTraceContext:
+    """单次 ``urlopen`` 调用的重定向观察上下文（挂在 thread-local 栈顶）。"""
+
+    def __init__(self, request_url: Any, secrets: Iterable[str]) -> None:
+        self._secrets = set(secrets or ())
+        self.initial_url = _url_for_trace(request_url, self._secrets)
+        self.current_url = self.initial_url
+        self.hops: list[dict[str, Any]] = []
+
+    def record(self, req: Any, code: Any, headers: Any) -> None:
+        try:
+            raw_url = str(getattr(req, "full_url", "") or "")
+        except Exception:  # noqa: BLE001
+            raw_url = ""
+        if not raw_url:
+            raw_url = self.current_url
+        try:
+            status: Any = int(code)
+        except Exception:  # noqa: BLE001
+            status = code
+        try:
+            location_raw = str(_ci_header(headers, "location")
+                               or _ci_header(headers, "uri") or "").strip()
+        except Exception:  # noqa: BLE001
+            location_raw = ""
+        next_raw = _resolve_redirect_target(raw_url, location_raw) if location_raw else ""
+        hop = {
+            "hop": len(self.hops) + 1,
+            "url": _url_for_trace(raw_url, self._secrets),
+            "status": status,
+            "location": _url_for_trace(location_raw, self._secrets) if location_raw else "",
+            "next_url": _url_for_trace(next_raw, self._secrets) if next_raw else "",
+        }
+        self.hops.append(hop)
+        if hop["next_url"]:
+            self.current_url = hop["next_url"]
+
+    def snapshot_chain(self) -> list[dict[str, Any]]:
+        return [dict(h) for h in self.hops]
+
+
+_TRACE_LOCAL = threading.local()
+
+
+def _request_trace_stack() -> list[_RequestTraceContext]:
+    stack = getattr(_TRACE_LOCAL, "stack", None)
+    if stack is None:
+        stack = []
+        _TRACE_LOCAL.stack = stack
+    return stack
+
+
+def _current_request_trace() -> _RequestTraceContext | None:
+    try:
+        stack = getattr(_TRACE_LOCAL, "stack", None)
+        if stack:
+            return stack[-1]
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _begin_request_trace(meta: Mapping[str, Any]) -> _RequestTraceContext | None:
+    try:
+        initial = meta.get("request_url") or meta.get("endpoint") or ""
+        ctx = _RequestTraceContext(initial, meta.get("secrets") or ())
+        _request_trace_stack().append(ctx)
+        return ctx
+    except Exception as exc:  # noqa: BLE001
+        _warn(f"request trace context failed: {type(exc).__name__}")
+        return None
+
+
+def _end_request_trace(ctx: _RequestTraceContext | None) -> dict[str, Any]:
+    snapshot: dict[str, Any] = {"redirect_chain": [], "current_url": ""}
+    if ctx is None:
+        return snapshot
+    try:
+        snapshot["redirect_chain"] = ctx.snapshot_chain()
+        snapshot["current_url"] = ctx.current_url
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        stack = getattr(_TRACE_LOCAL, "stack", None) or []
+        for i in range(len(stack) - 1, -1, -1):
+            if stack[i] is ctx:
+                del stack[i]
+                break
+    except Exception:  # noqa: BLE001
+        pass
+    return snapshot
+
+
+class _RedirectObserver(urllib.request.BaseHandler):
+    """排在 ``HTTPRedirectHandler`` 之前的旁路观察者：只记录，不消费响应。"""
+
+    handler_order = 100
+
+    def _observe(self, req, fp, code, msg, headers):
+        try:
+            ctx = _current_request_trace()
+            if ctx is not None:
+                ctx.record(req, code, headers)
+        except Exception:  # noqa: BLE001 - 记录器失败绝不改变调用者行为
+            pass
+        return None
+
+    http_error_301 = _observe
+    http_error_302 = _observe
+    http_error_303 = _observe
+    http_error_307 = _observe
+    http_error_308 = _observe
+
+
+_REDIRECT_OBSERVER = _RedirectObserver()
+
+
+def _attach_redirect_observer(opener: Any) -> None:
+    try:
+        if getattr(opener, "_iia_p1a_redirect_observer", None) is _REDIRECT_OBSERVER:
+            return
+        opener.add_handler(_REDIRECT_OBSERVER)
+        setattr(opener, "_iia_p1a_redirect_observer", _REDIRECT_OBSERVER)
+    except Exception as exc:  # noqa: BLE001
+        _warn(f"redirect observer attach failed: {type(exc).__name__}")
+
+
+def _ensure_redirect_observer_installed() -> None:
+    """确保 ``urlopen`` 将使用的全局 opener 带有重定向观察者。"""
+    with _INSTALL_LOCK:
+        opener = getattr(urllib.request, "_opener", None)
+        if opener is None:
+            opener = urllib.request.build_opener()
+            urllib.request._opener = opener
+        _attach_redirect_observer(opener)
+
+
+def _exception_url(exc: BaseException) -> str:
+    """取异常里记录的请求 URL（HTTPError.geturl()，退而求其次 url/filename）。"""
+    try:
+        getter = getattr(exc, "geturl", None)
+        if callable(getter):
+            val = getter()
+            if val:
+                return str(val)
+    except Exception:  # noqa: BLE001
+        pass
+    for attr in ("url", "filename"):
+        try:
+            val = getattr(exc, attr, None)
+        except Exception:  # noqa: BLE001
+            val = None
+        if isinstance(val, str) and val:
+            return val
+    return ""
+
+
+def _final_url_from_exception(exc: BaseException, snapshot: Mapping[str, Any],
+                              secrets: Iterable[str]) -> str:
+    raw = _exception_url(exc)
+    if raw:
+        return _url_for_trace(raw, secrets)
+    return str(snapshot.get("current_url") or "")
+
+
+# ---------------------------------------------------------------------------
+# 流式响应捕获 / 增量哈希（v465）
+# ---------------------------------------------------------------------------
+
+class _SpooledBodyFile(tempfile.SpooledTemporaryFile):
+    """SpooledTemporaryFile，但未显式 close 而被回收时静默关闭、不告警。"""
+
+    def __del__(self):
+        try:
+            if not self.closed:
+                self.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class _CapturedBody:
+    """按块读入的原始响应体：spooled 临时文件 + 读取时增量算出的 sha256。"""
+
+    def __init__(self, spool: Any, *, wire_sha256: str, wire_bytes: int) -> None:
+        self.spool = spool
+        self.wire_sha256 = wire_sha256
+        self.wire_bytes = wire_bytes
+
+    @classmethod
+    def from_bytes(cls, data: Any) -> "_CapturedBody":
+        raw = _as_bytes(data)
+        spool = _SpooledBodyFile(max_size=_SPOOL_MAX_MEMORY, mode="w+b")
+        if raw:
+            spool.write(raw)
+        spool.seek(0)
+        return cls(spool, wire_sha256=_sha256_hex(raw), wire_bytes=len(raw))
+
+    def rewind(self) -> None:
+        try:
+            self.spool.seek(0)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def materialize(self) -> bytes:
+        self.rewind()
+        data = self.spool.read()
+        self.rewind()
+        return _as_bytes(data)
+
+    def close(self) -> None:
+        try:
+            self.spool.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _capture_stream(stream: Any) -> tuple[_CapturedBody, BaseException | None]:
+    """按块读取 ``stream``（成功响应或 HTTPError body），不整体载入内存。"""
+    spool = _SpooledBodyFile(max_size=_SPOOL_MAX_MEMORY, mode="w+b")
+    hasher = hashlib.sha256()
+    total = 0
+    read_exc: BaseException | None = None
+
+    def _take(chunk: Any) -> None:
+        nonlocal total
+        if isinstance(chunk, memoryview):
+            chunk = chunk.tobytes()
+        elif isinstance(chunk, bytearray):
+            chunk = bytes(chunk)
+        elif not isinstance(chunk, bytes):
+            chunk = _as_bytes(chunk)
+        if chunk:
+            spool.write(chunk)
+            hasher.update(chunk)
+            total += len(chunk)
+
+    try:
+        chunks = 0
+        while True:
+            try:
+                chunk = stream.read(_READ_CHUNK_SIZE)
+            except TypeError as type_exc:
+                if chunks:
+                    read_exc = type_exc
+                    break
+                # 极少数自定义响应对象只实现无参 read()：退回一次性读取，保持兼容。
+                try:
+                    chunk = stream.read()
+                except Exception as single_exc:  # noqa: BLE001
+                    read_exc = single_exc
+                    _take(_partial_bytes(single_exc))
+                    break
+                _take(chunk)
+                break
+            except Exception as exc:  # noqa: BLE001 - 保留已读到的字节 + partial
+                read_exc = exc
+                _take(_partial_bytes(exc))
+                break
+            if not chunk:
+                break
+            _take(chunk)
+            chunks += 1
+    except Exception as exc:  # noqa: BLE001 - 写 spool 失败也要把已读内容保住
+        read_exc = read_exc or exc
+    finally:
+        try:
+            spool.seek(0)
+        except Exception:  # noqa: BLE001
+            pass
+    return _CapturedBody(spool, wire_sha256=hasher.hexdigest(), wire_bytes=total), read_exc
+
+
+def _copy_stream_to_path(spool: Any, target: pathlib.Path) -> tuple[str, int]:
+    """把 spool 流式复制到目标文件，同时增量算 sha256；返回 (sha256, bytes)。"""
+    hasher = hashlib.sha256()
+    total = 0
+    try:
+        spool.seek(0)
+        with open(target, "wb") as out:
+            while True:
+                chunk = spool.read(_READ_CHUNK_SIZE)
+                if not chunk:
+                    break
+                out.write(chunk)
+                hasher.update(chunk)
+                total += len(chunk)
+    finally:
+        try:
+            spool.seek(0)
+        except Exception:  # noqa: BLE001
+            pass
+    return hasher.hexdigest(), total
+
+
+def _redaction_triggers(secrets: Iterable[str]) -> tuple[list[bytes], list[bytes]]:
+    """返回 (_redact_bytes 会触发的已知 secret 字节, 小写触发词)。
+
+    与 ``_redact_bytes`` 的触发条件保持一致：命中任一即回退到整体脱敏，
+    因此流式扫描只会“多触发”，不会漏掉需要改写的响应。
+    """
+    secret_needles: list[bytes] = []
+    for sec in _sorted_secrets(secrets):
+        sb = sec.encode("utf-8", "ignore")
+        if len(sb) >= 4:
+            secret_needles.append(sb)
+    markers = [b"authorization", b"bearer "] + list(_BYTES_SUSPECT_KEYS)
+    return secret_needles, markers
+
+
+def _buffer_has_redaction_trigger(buf: bytes, secret_needles: list[bytes],
+                                  markers: list[bytes]) -> bool:
+    if not buf:
+        return False
+    low = buf.lower()
+    for marker in markers:
+        if marker in low:
+            return True
+    for needle in secret_needles:
+        if needle in buf:
+            return True
+    return False
+
+
+def _scan_stream_for_redaction(spool: Any, secrets: Iterable[str]) -> bool:
+    """流式扫描 spool 是否含 secret 或 ``_redact_bytes`` 的触发词。"""
+    secret_needles, markers = _redaction_triggers(secrets)
+    if not secret_needles and not markers:
+        return False
+    overlap = max(len(x) for x in secret_needles + markers) - 1
+    spool.seek(0)
+    tail = b""
+    try:
+        while True:
+            chunk = spool.read(_READ_CHUNK_SIZE)
+            if not chunk:
+                break
+            buf = tail + chunk
+            if _buffer_has_redaction_trigger(buf, secret_needles, markers):
+                return True
+            tail = buf[-overlap:] if overlap > 0 else b""
+        return False
+    finally:
+        try:
+            spool.seek(0)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _is_gzip_candidate(captured: _CapturedBody, content_encoding: str) -> bool:
+    if "gzip" in (content_encoding or "").lower():
+        return True
+    try:
+        captured.rewind()
+        magic = captured.spool.read(2)
+    except Exception:  # noqa: BLE001
+        magic = b""
+    finally:
+        captured.rewind()
+    return magic == b"\x1f\x8b"
+
+
+def _scan_gzip_stream(captured: _CapturedBody, secrets: Iterable[str]
+                      ) -> tuple[bool, str, int | None, bool]:
+    """流式解压 gzip 并增量算 sha256；返回 (ok, sha256, size, needs_redaction)。"""
+    spool = captured.spool
+    secret_needles, markers = _redaction_triggers(secrets)
+    overlap = max((len(x) for x in secret_needles + markers), default=1) - 1
+    hasher = hashlib.sha256()
+    total = 0
+    trigger = False
+    try:
+        spool.seek(0)
+        gz = gzip.GzipFile(fileobj=spool, mode="rb")
+        try:
+            tail = b""
+            while True:
+                chunk = gz.read(_READ_CHUNK_SIZE)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+                total += len(chunk)
+                buf = tail + chunk
+                if not trigger and _buffer_has_redaction_trigger(buf, secret_needles, markers):
+                    trigger = True
+                tail = buf[-overlap:] if overlap > 0 else b""
+        finally:
+            try:
+                gz.close()
+            except Exception:  # noqa: BLE001
+                pass
+        return True, hasher.hexdigest(), total, trigger
+    except Exception:  # noqa: BLE001 - 坏 gzip 与 _maybe_decode_gzip 一样按“无解码体”处理
+        return False, "", None, False
+    finally:
+        try:
+            spool.seek(0)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class _BufferedResponse:
+    """已完整缓冲的 urllib 响应代理：元数据沿用原响应，读接口走内存/spool 缓冲。"""
+
+    def __init__(self, original: Any, raw: Any) -> None:
         self._original = original
-        self._buffer = io.BytesIO(raw)
+        if isinstance(raw, (bytes, bytearray, memoryview)):
+            self._buffer = io.BytesIO(bytes(raw))
+        else:
+            # v465：SpooledTemporaryFile（大响应自动滚到磁盘）；位置由调用方保证在 0。
+            self._buffer = raw
         headers = getattr(original, "headers", None)
         if headers is None:
             try:
@@ -683,13 +1179,24 @@ class _BufferedResponse:
         return self._buffer.read(-1 if amt is None else amt)
 
     def read1(self, amt: int = -1) -> bytes:
-        return self._buffer.read1(amt)
+        read1 = getattr(self._buffer, "read1", None)
+        if callable(read1):
+            return read1(amt)
+        return self._buffer.read(amt)
 
     def readinto(self, b: Any) -> int:
-        return self._buffer.readinto(b)
+        readinto = getattr(self._buffer, "readinto", None)
+        if callable(readinto):
+            return readinto(b)
+        data = self._buffer.read(len(b))
+        b[:len(data)] = data
+        return len(data)
 
     def readinto1(self, b: Any) -> int:
-        return self._buffer.readinto1(b)
+        readinto1 = getattr(self._buffer, "readinto1", None)
+        if callable(readinto1):
+            return readinto1(b)
+        return self._buffer.readinto(b)
 
     def readline(self, limit: int = -1) -> bytes:
         return self._buffer.readline(limit)
@@ -717,7 +1224,10 @@ class _BufferedResponse:
         return self
 
     def __next__(self) -> bytes:
-        return next(self._buffer)
+        line = self._buffer.readline()
+        if not line:
+            raise StopIteration
+        return line
 
     def close(self) -> None:
         try:
@@ -775,8 +1285,8 @@ class _BufferedResponse:
                 f"url={self.url!r} closed={self.closed}>")
 
 
-def _clone_http_error(exc: urllib.error.HTTPError, body: bytes) -> urllib.error.HTTPError:
-    """构造新的 HTTPError：保留 code/msg/headers，body 放在可重读的 BytesIO。"""
+def _clone_http_error(exc: urllib.error.HTTPError, body: Any) -> urllib.error.HTTPError:
+    """构造新的 HTTPError：保留 code/msg/headers，body 放在可重读的 BytesIO/spool。"""
     hdrs = getattr(exc, "hdrs", None)
     if hdrs is None:
         hdrs = getattr(exc, "headers", None)
@@ -784,8 +1294,12 @@ def _clone_http_error(exc: urllib.error.HTTPError, body: bytes) -> urllib.error.
     msg = getattr(exc, "msg", None)
     if msg is None:
         msg = getattr(exc, "reason", "") or ""
+    if isinstance(body, (bytes, bytearray, memoryview)):
+        fp: Any = io.BytesIO(bytes(body or b""))
+    else:
+        fp = body
     new = urllib.error.HTTPError(url, getattr(exc, "code", None), msg, hdrs,
-                                 io.BytesIO(body or b""))
+                                 fp)
     filename = getattr(exc, "filename", None)
     if filename:
         try:
@@ -1020,6 +1534,7 @@ def _prepare_meta(url: Any, args: tuple, kwargs: dict, state: "_RecorderState") 
     input_key = _extract_input_key(full_url, payload_obj if is_json else None)
     input_key = _redact_text(str(input_key or ""), secrets)
     page = _extract_page(parts.query, payload_obj if is_json else None)
+    request_url = _url_for_trace(full_url, secrets)
 
     return {
         "method": method,
@@ -1030,6 +1545,8 @@ def _prepare_meta(url: Any, args: tuple, kwargs: dict, state: "_RecorderState") 
         "query_redacted": query_redacted,
         "request_payload_redacted": payload_redacted,
         "request_fingerprint_sha256": fingerprint,
+        "logical_request_id": _logical_request_id(fingerprint),
+        "request_url": request_url,
         "attempt_index": attempt_index,
         "page": page,
         "secrets": secrets,
@@ -1061,6 +1578,8 @@ def _minimal_meta(url: Any, state: "_RecorderState") -> dict[str, Any]:
         "query_redacted": "",
         "request_payload_redacted": None,
         "request_fingerprint_sha256": fingerprint,
+        "logical_request_id": _logical_request_id(fingerprint),
+        "request_url": _url_for_trace(full, _env_secret_values()),
         "attempt_index": state.next_attempt(fingerprint),
         "page": None,
         "secrets": _env_secret_values(),
@@ -1153,22 +1672,82 @@ def _append_jsonl(path: pathlib.Path, rec: Mapping[str, Any], lock: threading.RL
 
 def _finish_transaction(
     state: _RecorderState, meta: Mapping[str, Any], *, started_at: str, ended_at: str,
-    duration_ms: float, http_status: int | None, headers: Any, raw: bytes,
+    duration_ms: float, http_status: int | None, headers: Any, raw: Any,
     error_exc: BaseException | None = None,
+    redirect_chain: Iterable[Mapping[str, Any]] | None = None,
+    final_url: str | None = None,
 ) -> dict[str, Any]:
     with state._lock:
         trace_dir = state.trace_dir
         raw_dir = state.raw_dir
 
     secrets = meta.get("secrets") or set()
-    raw = _as_bytes(raw)
+    owns_captured = not isinstance(raw, _CapturedBody)
+    captured = raw if isinstance(raw, _CapturedBody) else _CapturedBody.from_bytes(raw)
     content_encoding = _ci_header(headers, "Content-Encoding").strip().lower()
     content_type = _redact_text(_ci_header(headers, "Content-Type").strip(), secrets)[:200]
-    wire_sha = _sha256_hex(raw)
-    stored_raw, decoded, was_redacted = _sanitize_raw(raw, content_encoding, secrets)
-    stored_sha = _sha256_hex(stored_raw)
-    decoded_sha = _sha256_hex(decoded) if decoded is not None else ""
-    decoded_len = len(decoded) if decoded is not None else None
+    wire_sha = captured.wire_sha256
+    wire_len = captured.wire_bytes
+
+    # ---- 响应体落盘 / 哈希 -------------------------------------------------
+    # 小响应走 v464 原有路径（整体脱敏 + JSON 业务状态解析）；大响应按块扫描，
+    # 无脱敏触发时把 spool 直接复制成 raw 文件，不整体载入内存。
+    decoded: bytes | None = None
+    stored_bytes: bytes | None = None
+    stored_from_capture = False
+    was_redacted = False
+    stored_sha = wire_sha
+    stored_len = wire_len
+    decoded_sha = ""
+    decoded_len: int | None = None
+    raw_for_message: bytes | None = None
+    inspect_body = True
+    inspection_skipped = False
+
+    gz_ok = False
+    gz_sha = ""
+    gz_len: int | None = None
+    gz_needs_redaction = False
+    if wire_len > 0 and _is_gzip_candidate(captured, content_encoding):
+        gz_ok, gz_sha, gz_len, gz_needs_redaction = _scan_gzip_stream(captured, secrets)
+    raw_large = wire_len > _INSPECT_BODY_LIMIT
+    decoded_large = bool(gz_ok and gz_len is not None and gz_len > _INSPECT_BODY_LIMIT)
+    heavy = raw_large or decoded_large
+
+    if heavy:
+        inspect_body = False
+        inspection_skipped = True
+        raw_needs_redaction = _scan_stream_for_redaction(captured.spool, secrets) if wire_len else False
+        if raw_needs_redaction or gz_needs_redaction:
+            raw_bytes = captured.materialize()
+            stored_raw, decoded, was_redacted = _sanitize_raw(raw_bytes, content_encoding, secrets)
+            stored_bytes = stored_raw
+            stored_sha = _sha256_hex(stored_raw)
+            stored_len = len(stored_raw)
+            decoded_sha = _sha256_hex(decoded) if decoded is not None else ""
+            decoded_len = len(decoded) if decoded is not None else None
+            raw_for_message = raw_bytes
+        else:
+            stored_from_capture = True
+            stored_sha = wire_sha
+            stored_len = wire_len
+            was_redacted = False
+            if gz_ok:
+                decoded_sha = gz_sha
+                decoded_len = gz_len
+            else:
+                decoded_sha = ""
+                decoded_len = None
+            raw_for_message = None
+    else:
+        raw_bytes = captured.materialize() if wire_len else b""
+        stored_raw, decoded, was_redacted = _sanitize_raw(raw_bytes, content_encoding, secrets)
+        stored_bytes = stored_raw
+        stored_sha = _sha256_hex(stored_raw)
+        stored_len = len(stored_raw)
+        decoded_sha = _sha256_hex(decoded) if decoded is not None else ""
+        decoded_len = len(decoded) if decoded is not None else None
+        raw_for_message = raw_bytes
 
     error_type = ""
     error_message = ""
@@ -1179,7 +1758,9 @@ def _finish_transaction(
             pass
         business_status = f"http_{http_status}" if http_status is not None else "error"
         error_type = type(error_exc).__name__
-        error_message = _error_message_from_raw(raw, content_encoding) or _exception_message(error_exc)
+        if raw_for_message is not None:
+            error_message = _error_message_from_raw(raw_for_message, content_encoding)
+        error_message = error_message or _exception_message(error_exc)
     elif error_exc is not None:
         if isinstance(error_exc, (urllib.error.URLError, TimeoutError, ConnectionError,
                                   OSError, http.client.HTTPException)):
@@ -1194,8 +1775,8 @@ def _finish_transaction(
             business_status = f"http_{http_status}"
             error_type = "HTTPStatusError"
             error_message = f"HTTP {http_status}"
-        else:
-            decoded_for_json = decoded if decoded is not None else raw
+        elif inspect_body and raw_for_message is not None:
+            decoded_for_json = decoded if decoded is not None else raw_for_message
             obj, ok = _try_parse_json_bytes(decoded_for_json)
             if ok:
                 is_err, kind, msg = _inspect_json_business(obj)
@@ -1213,7 +1794,10 @@ def _finish_transaction(
         raw_dir.mkdir(parents=True, exist_ok=True)
         target = raw_dir / f"{txn_id}.bin"
         tmp_path = raw_dir / f".{txn_id}.bin.tmp"
-        tmp_path.write_bytes(stored_raw)
+        if stored_from_capture:
+            stored_sha, stored_len = _copy_stream_to_path(captured.spool, tmp_path)
+        else:
+            tmp_path.write_bytes(stored_bytes if stored_bytes is not None else b"")
         os.replace(tmp_path, target)
         raw_rel = f"{RAW_DIRNAME}/{txn_id}.bin"
     except Exception as exc:  # noqa: BLE001
@@ -1225,6 +1809,13 @@ def _finish_transaction(
                 pass
 
     attempt = int(meta.get("attempt_index") or 1)
+    fingerprint = str(meta.get("request_fingerprint_sha256") or "")
+    chain: list[dict[str, Any]] = []
+    for hop in redirect_chain or ():
+        if isinstance(hop, Mapping):
+            chain.append(dict(hop))
+    if final_url is None:
+        final_url = str(meta.get("request_url") or meta.get("endpoint") or "")
     rec: dict[str, Any] = {
         "txn_id": txn_id,
         "ts_utc": started_at,
@@ -1239,7 +1830,8 @@ def _finish_transaction(
         "url_path": meta.get("url_path") or "/",
         "query_redacted": meta.get("query_redacted") or "",
         "request_payload_redacted": meta.get("request_payload_redacted"),
-        "request_fingerprint_sha256": meta.get("request_fingerprint_sha256") or "",
+        "request_fingerprint_sha256": fingerprint,
+        "logical_request_id": str(meta.get("logical_request_id") or _logical_request_id(fingerprint)),
         "started_at": started_at,
         "ended_at": ended_at,
         "duration_ms": round(float(duration_ms), 3),
@@ -1250,9 +1842,9 @@ def _finish_transaction(
         "response_content_encoding": content_encoding,
         "response_content_type": content_type,
         "raw_response_sha256": wire_sha,
-        "raw_response_bytes": len(raw),
+        "raw_response_bytes": wire_len,
         "raw_stored_sha256": stored_sha,
-        "raw_stored_bytes": len(stored_raw),
+        "raw_stored_bytes": stored_len,
         "raw_redacted": bool(was_redacted),
         "raw_path": raw_rel,
         "raw_decoded_sha256": decoded_sha,
@@ -1261,8 +1853,14 @@ def _finish_transaction(
         "page": meta.get("page"),
         "parser_version": PARSER_VERSION,
         "unit_currency": "",
+        "final_url": str(final_url or ""),
+        "redirect_chain": chain,
+        "redirect_count": len(chain),
+        "business_inspection": "skipped_large_body" if inspection_skipped else "full",
     }
     _append_jsonl(trace_dir / f"transactions-{os.getpid()}.jsonl", rec, state._lock)
+    if owns_captured:
+        captured.close()
     return rec
 
 
@@ -1289,64 +1887,84 @@ def _make_wrapper(original: Any, state: _RecorderState):
                     "endpoint": "", "url_path": "", "query_redacted": "",
                     "request_payload_redacted": None,
                     "request_fingerprint_sha256": "", "attempt_index": 1,
+                    "logical_request_id": "", "request_url": "",
                     "page": None, "secrets": set(),
                 }
+        if not meta.get("request_url"):
+            try:
+                raw_url = url.full_url if isinstance(url, urllib.request.Request) else url
+                meta["request_url"] = _url_for_trace(raw_url, meta.get("secrets") or ())
+            except Exception:  # noqa: BLE001
+                pass
         started_at = _utc_now()
         started_mono = time.perf_counter()
 
+        # context=/cafile=... 时 urlopen 会临时 build_opener，观察器挂不上去；
+        # 这类调用仍记 final_url，只是 redirect_chain 为空。
         try:
-            resp = original(url, *args, **kwargs)
-        except urllib.error.HTTPError as exc:
-            ended_at = _utc_now()
-            duration_ms = (time.perf_counter() - started_mono) * 1000.0
-            raw = b""
-            read_failed = False
-            try:
-                raw = _as_bytes(exc.read())
-            except Exception as read_exc:  # noqa: BLE001
-                raw = _partial_bytes(read_exc)
-                read_failed = True
-            try:
-                exc.close()
-            except Exception:  # noqa: BLE001
-                pass
-            try:
-                _finish_transaction(
-                    state, meta, started_at=started_at, ended_at=ended_at,
-                    duration_ms=duration_ms, http_status=getattr(exc, "code", None),
-                    headers=getattr(exc, "headers", None) or getattr(exc, "hdrs", None),
-                    raw=raw, error_exc=exc)
-            except Exception as rec_exc:  # noqa: BLE001
-                _warn(f"record HTTPError failed: {type(rec_exc).__name__}")
-            try:
-                new_exc = _clone_http_error(exc, raw)
-            except Exception as clone_exc:  # noqa: BLE001
-                _warn(f"clone HTTPError failed: {type(clone_exc).__name__}")
-                raise
-            if read_failed and not raw:
-                # 读不出 body 时保留原异常更忠实（fp 已耗尽的极端场景）。
-                raise new_exc from None
-            raise new_exc from None
-        except Exception as exc:  # noqa: BLE001 - 网络/超时等：记录后原样抛出
-            ended_at = _utc_now()
-            duration_ms = (time.perf_counter() - started_mono) * 1000.0
-            try:
-                _finish_transaction(
-                    state, meta, started_at=started_at, ended_at=ended_at,
-                    duration_ms=duration_ms, http_status=None, headers=None,
-                    raw=b"", error_exc=exc)
-            except Exception as rec_exc:  # noqa: BLE001
-                _warn(f"record exception failed: {type(rec_exc).__name__}")
-            raise
-
-        # 成功返回：完整读入 wire bytes 再交给调用者。
-        raw = b""
-        read_exc: BaseException | None = None
-        try:
-            raw = _as_bytes(resp.read())
+            if not any(kwargs.get(name) for name in ("context", "cafile", "capath", "cadefault")):
+                _ensure_redirect_observer_installed()
         except Exception as exc:  # noqa: BLE001
-            read_exc = exc
-            raw = _partial_bytes(exc)
+            _warn(f"redirect observer install failed: {type(exc).__name__}")
+        ctx = _begin_request_trace(meta)
+
+        try:
+            try:
+                resp = original(url, *args, **kwargs)
+            except urllib.error.HTTPError as exc:
+                snapshot = _end_request_trace(ctx)
+                ctx = None
+                ended_at = _utc_now()
+                duration_ms = (time.perf_counter() - started_mono) * 1000.0
+                captured, _read_exc = _capture_stream(exc)
+                try:
+                    exc.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                secrets = meta.get("secrets") or set()
+                final_url = _final_url_from_exception(exc, snapshot, secrets)
+                try:
+                    _finish_transaction(
+                        state, meta, started_at=started_at, ended_at=ended_at,
+                        duration_ms=duration_ms, http_status=getattr(exc, "code", None),
+                        headers=getattr(exc, "headers", None) or getattr(exc, "hdrs", None),
+                        raw=captured, error_exc=exc,
+                        redirect_chain=snapshot.get("redirect_chain"),
+                        final_url=final_url)
+                except Exception as rec_exc:  # noqa: BLE001
+                    _warn(f"record HTTPError failed: {type(rec_exc).__name__}")
+                try:
+                    captured.rewind()
+                    new_exc = _clone_http_error(exc, captured.spool)
+                except Exception as clone_exc:  # noqa: BLE001
+                    _warn(f"clone HTTPError failed: {type(clone_exc).__name__}")
+                    captured.close()
+                    raise
+                raise new_exc from None
+            except Exception as exc:  # noqa: BLE001 - 网络/超时等：记录后原样抛出
+                snapshot = _end_request_trace(ctx)
+                ctx = None
+                ended_at = _utc_now()
+                duration_ms = (time.perf_counter() - started_mono) * 1000.0
+                final_url = _final_url_from_exception(exc, snapshot, meta.get("secrets") or set())
+                try:
+                    _finish_transaction(
+                        state, meta, started_at=started_at, ended_at=ended_at,
+                        duration_ms=duration_ms, http_status=None, headers=None,
+                        raw=b"", error_exc=exc,
+                        redirect_chain=snapshot.get("redirect_chain"),
+                        final_url=final_url)
+                except Exception as rec_exc:  # noqa: BLE001
+                    _warn(f"record exception failed: {type(rec_exc).__name__}")
+                raise
+            snapshot = _end_request_trace(ctx)
+            ctx = None
+        finally:
+            if ctx is not None:
+                _end_request_trace(ctx)
+
+        # 成功返回：按块读入 spool（大响应自动落盘），同时增量算 wire sha256。
+        captured, read_exc = _capture_stream(resp)
         ended_at = _utc_now()
         duration_ms = (time.perf_counter() - started_mono) * 1000.0
         status = _response_status(resp)
@@ -1356,22 +1974,39 @@ def _make_wrapper(original: Any, state: _RecorderState):
                 headers = resp.info()
             except Exception:  # noqa: BLE001
                 headers = None
+        secrets = meta.get("secrets") or set()
+        try:
+            final_raw = resp.geturl()
+        except Exception:  # noqa: BLE001
+            try:
+                final_raw = getattr(resp, "url", "") or ""
+            except Exception:  # noqa: BLE001
+                final_raw = ""
+        if final_raw:
+            final_url = _url_for_trace(final_raw, secrets)
+        else:
+            final_url = str(snapshot.get("current_url") or "")
         try:
             _finish_transaction(
                 state, meta, started_at=started_at, ended_at=ended_at,
                 duration_ms=duration_ms, http_status=status, headers=headers,
-                raw=raw, error_exc=read_exc)
+                raw=captured, error_exc=read_exc,
+                redirect_chain=snapshot.get("redirect_chain"),
+                final_url=final_url)
         except Exception as rec_exc:  # noqa: BLE001
             _warn(f"record response failed: {type(rec_exc).__name__}")
         if read_exc is not None:
+            captured.close()
             try:
                 resp.close()
             except Exception:  # noqa: BLE001
                 pass
             raise read_exc
         try:
-            return _BufferedResponse(resp, raw)
+            captured.rewind()
+            return _BufferedResponse(resp, captured.spool)
         except Exception:  # noqa: BLE001 - 极端情况退回原响应，不破坏调用者
+            captured.close()
             try:
                 resp.close()
             except Exception:  # noqa: BLE001
@@ -1438,6 +2073,10 @@ def install_from_env() -> bool:
             _warn(f"trace dir not writable: {type(exc).__name__}")
         wrapper = _make_wrapper(current, state)
         urllib.request.urlopen = wrapper
+        try:
+            _ensure_redirect_observer_installed()
+        except Exception as exc:  # noqa: BLE001
+            _warn(f"redirect observer install failed: {type(exc).__name__}")
         return True
 
 
@@ -1919,12 +2558,27 @@ def verify_trace(trace_dir: str | os.PathLike, index_path: Any = None, *,
                                         "rule": "query_sensitive_value"})
                     errors.append(f"token_leak:{label}:query_redacted:{qk}")
         for field in ("error_message_redacted", "endpoint", "url_path", "input_key",
-                      "response_content_type"):
+                      "response_content_type", "final_url"):
             val = rec.get(field)
             if isinstance(val, str) and val:
                 for rule in _find_text_leak_rules(val, known):
                     token_leaks.append({"where": f"txn:{label}:{field}", "rule": rule})
                     errors.append(f"token_leak:{label}:{field}:{rule}")
+        chain = rec.get("redirect_chain")
+        if isinstance(chain, list):
+            for hi, hop in enumerate(chain):
+                if not isinstance(hop, Mapping):
+                    continue
+                for hfield in ("url", "location", "next_url"):
+                    hval = hop.get(hfield)
+                    if isinstance(hval, str) and hval:
+                        for rule in _find_text_leak_rules(hval, known):
+                            token_leaks.append({
+                                "where": f"txn:{label}:redirect_chain[{hi}].{hfield}",
+                                "rule": rule,
+                            })
+                            errors.append(
+                                f"token_leak:{label}:redirect_chain[{hi}].{hfield}:{rule}")
         if isinstance(rec.get("rate_limit_headers"), Mapping):
             for k, v in rec["rate_limit_headers"].items():
                 for rule in _find_text_leak_rules(str(v), known):

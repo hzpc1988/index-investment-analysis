@@ -16,6 +16,7 @@ import tempfile
 import uuid
 from typing import Any
 
+import p1a_raw_receipts
 import report_contract as C
 
 
@@ -70,7 +71,12 @@ def artifact_paths(root: pathlib.Path, out_dir: pathlib.Path, day: str) -> list[
         out_dir / C.CLAIMS_NAME,
         out_dir / "source_receipts.json",
         out_dir / "p1a_raw_receipts.json",
+        out_dir / p1a_raw_receipts.ARCHIVE_MANIFEST_NAME,
+        out_dir / "calendar_provenance_report.json",
     ]
+    _cal_src = out_dir / "calendar_sources"
+    if _cal_src.is_dir():
+        paths += sorted(p for p in _cal_src.rglob("*") if p.is_file())
     for sub in ("reports_screen", "reports_distribution"):
         d = root / sub / day
         if d.is_dir():
@@ -415,7 +421,7 @@ def freeze_generation(root: pathlib.Path, out_dir: pathlib.Path,
             elif src.is_file():
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
-        for name in ("VERSION", C.PLAN_RELPATH, *C.CHECKER_FILES):
+        for name in ("VERSION", "market_calendar.json", C.PLAN_RELPATH, *C.CHECKER_FILES):
             src = root / name
             if src.is_file():
                 dst = base / name

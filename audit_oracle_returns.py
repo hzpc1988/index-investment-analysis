@@ -75,7 +75,7 @@
             "2026-06-30": {"outcome": "no_data"},
             "2026-09-30": {"outcome": "error", "error_detail": "TimeoutError:..."},
             "2025-09-30": {"outcome": "rows", "raw_rows": 2, "raw_sha256": "...",
-                           "rows": [ {与 fin_points 同结构的候选行}, ... ]}
+                           "rows": [ {原始 q.* 响应行或归一化候选行}, ... ]}
           },
           "daily": [{"date": "...", "mc": ..., "pb": ...}]   # 可选：equity 缺失时的 mc/pb 回退
         }
@@ -88,7 +88,19 @@
 * ``error``：非 ``_NoData`` 异常（D，不冒充未披露）；
 * ``rows``：请求成功并返回了候选行；本模块自己重跑报告类型/reportDate/字段检查、
   多版本取最早 reportDate、更早空壳 C 判定，得到 B/C/H/E；
-* ``reported_state`` 只给已分类 state、没有原始行：标记为 unsupported，不算通过。
+  独立判为 B 的原始行会像生产 ``resolve_financial_gaps`` 一样回填进本次复算的
+  可见财务点；C/H/E/D 不回填；
+* ``reported_state`` 只给已分类 state、没有原始行：标记为 unsupported，不算通过；
+  ``outcome=rows`` 但 ``rows`` 缺失同样 unsupported（不能靠删字段伪装通过）。
+
+``raw_sha256`` 是生产 fs_gaps 对完整响应对象的规范哈希
+``sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True))``；可选
+``raw_response`` 存在时会重算并校验该哈希，且校验 ``rows`` 与 ``raw_response.data``
+一致（v465 生产对非空 rows 会同时冻结 raw_response）。P1a 原始回执/raw 字节的交叉绑定见
+``bind_c6_to_p1a(c6_inputs, receipts_or_ledger)``：按查询 stockCodes /
+startDate / endDate / metricsList / endpoint 定位 index_fs txn，用归档 raw
+正文重算 wire/decoded/规范对象哈希并与本字段对齐、校验冻结 rows 等于 raw 正文的
+data；篡改任一环节返回 ok=False。
 
 本模块独立重算 PIT（visible_from<=as_of，同报告期只取最早可见版本）、G 异常检测
 （相邻实际报告期三项同时 >50% 下滑，自首次异常期向后的报告期全部传播标记）、
@@ -122,6 +134,7 @@ import gzip
 import hashlib
 import json
 import math
+import os
 import pathlib
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
@@ -147,6 +160,7 @@ __all__ = [
     "build_return_inputs_from_cache",
     "build_c6_inputs_from_cache",
     "build_oracle_inputs_from_cache",
+    "bind_c6_to_p1a",
 ]
 
 RETURN_INPUT_SCHEMA = "iia-screen-return-oracle-inputs/1"
@@ -923,14 +937,16 @@ def _candidate_row(row: Any) -> dict[str, Any] | None:
         if equity is None:
             equity = fin("bs.toe.t")
         revenue = fin("ps.toi.ttm")
-        period_raw = row.get("period", row.get("standardDate", row.get("date")))
+        period_raw = next((row.get(k) for k in ("standardDate", "date", "period")
+                           if row.get(k)), None)
         report_raw = row.get("reportDate", row.get("report_date"))
         report_type = str(row.get("reportType") or row.get("report_type") or "")
     else:
         np_ttm = _raw_num(row.get("np_ttm"))
         equity = _raw_num(row.get("equity"))
         revenue = _raw_num(row.get("revenue_ttm"))
-        period_raw = row.get("period", row.get("standardDate", row.get("date")))
+        period_raw = next((row.get(k) for k in ("standardDate", "date", "period")
+                           if row.get(k)), None)
         report_raw = row.get("reportDate", row.get("report_date"))
         report_type = str(row.get("reportType") or row.get("report_type") or "")
     period = _try_date(period_raw)
@@ -988,12 +1004,30 @@ def _derive_gap_result(
     core = period.month in (6, 12)
     outcome = obs.get("outcome")
     raw_sha = str(obs.get("raw_sha256") or "")
+    raw_response = obs.get("raw_response")
+    if raw_response is not None and raw_sha:
+        try:
+            got_sha = hashlib.sha256(json.dumps(
+                raw_response, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+        except (TypeError, ValueError) as exc:
+            raise OracleInputError(
+                f"gap_observations[{iso}].raw_response 不可规范化：{exc}") from exc
+        if got_sha != raw_sha:
+            raise OracleInputError(
+                f"gap_observations[{iso}].raw_sha256 与 raw_response 重算不一致")
     res: dict[str, Any] = {
         "period": iso, "state": "", "detail": "", "usable_rows": [],
         "report_type": "", "report_date": "",
     }
     add_tail = False
     if outcome == "empty":
+        if isinstance(raw_response, Mapping):
+            data = raw_response.get("data") or []
+            if isinstance(data, dict):
+                data = [data]
+            if data:
+                raise OracleInputError(
+                    f"gap_observations[{iso}].outcome=empty 但 raw_response.data 非空")
         res["state"] = "H" if core else "E"
         res["detail"] = ("核心定期报告期不可得（理杏仁季度查询无记录）" if core
                          else "理杏仁该季度查询无记录")
@@ -1011,8 +1045,23 @@ def _derive_gap_result(
         raw_sha = ""
     elif outcome == "rows":
         rows = obs.get("rows")
+        if rows is None:
+            raise OracleUnsupported(
+                f"缺口 {iso} 的 rows 观测未冻结原始候选行，无法独立复算 B/C/H/D",
+                fields=("gap_observations.rows",),
+            )
         if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)):
             raise OracleInputError(f"gap_observations[{iso}].rows 必须是列表")
+        if isinstance(raw_response, Mapping):
+            data = raw_response.get("data") or []
+            if isinstance(data, dict):
+                data = [data]
+            if not isinstance(data, Sequence) or isinstance(data, (str, bytes)):
+                raise OracleInputError(
+                    f"gap_observations[{iso}].raw_response.data 必须是列表")
+            if list(rows) != list(data):
+                raise OracleInputError(
+                    f"gap_observations[{iso}].rows 与 raw_response.data 不一致")
         candidates = [c for c in (_candidate_row(r) for r in rows)
                       if c is not None]
         hits = [c for c in candidates if c["period"] == period]
@@ -1111,6 +1160,37 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
             gap_results[str(iso)] = _derive_gap_result(
                 str(iso), obs, code=code, area=area, subtype=subtype,
                 metrics=metrics, asof_iso=asof_iso, url=url)
+        # v465：production 的 resolve_financial_gaps 会用独立判为 B 的原始候选行
+        # 回填 fin_points（cache/fs 不含这些定向查询行）。oracle 也只用自己从冻结
+        # 原始行重分类得到的 B 结果回填，再继续做 C6 复算；C/H/E/D 不回填。
+        if gap_results:
+            initial = _eligible_by_period(fin, as_of)
+            missing_initial: set[str] = set()
+            for a_pt, b_pt in zip(initial, initial[1:]):
+                missing_initial.update(
+                    d.isoformat() for d in _missing_quarter_ends(a_pt["period"], b_pt["period"]))
+            for missing_iso in sorted(missing_initial):
+                gres = gap_results.get(missing_iso) or {}
+                if gres.get("state") != "B":
+                    continue
+                for raw_row in gres.get("usable_rows") or []:
+                    cand = _candidate_row(raw_row)
+                    if (cand is None or cand["period"] is None
+                            or cand["report_date"] is None
+                            or cand["report_date"] > as_of):
+                        continue
+                    if (cand["np_ttm"] is None and cand["equity"] is None
+                            and cand["revenue_ttm"] is None):
+                        continue
+                    fin.append({
+                        "period": cand["period"],
+                        "visible_from": cand["report_date"],
+                        "report_date": cand["report_date"],
+                        "report_type": str(cand["report_type"] or ""),
+                        "np_ttm": cand["np_ttm"],
+                        "equity": cand["equity"],
+                        "revenue_ttm": cand["revenue_ttm"],
+                    })
 
     daily: list[dict[str, Any]] = []
     if "daily" in entry and entry.get("daily") is not None:
@@ -1990,7 +2070,12 @@ def build_return_inputs_from_cache(
 def _ledger_observations(
     root: pathlib.Path, area: str, code: str, as_of: str
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
-    """从 append-only fs_gaps ledger 取该指数 as_of 的最近一次观测。"""
+    """从 append-only fs_gaps ledger 取该指数 as_of 的最近一次观测。
+
+    v465：ledger 若带 ``outcome``/``rows`` 原始观测，则把这些原始候选行原样冻结进
+    c6_oracle_inputs（不带生产 state/detail/usable_rows），由 oracle 独立重分类。
+    只有旧格式或确实缺原始行时，才退回 ``reported_state``（ultimately unsupported）。
+    """
     p = root / "cache" / "fs_gaps" / "evidence.jsonl"
     if not p.is_file():
         return {}, {}
@@ -2012,35 +2097,94 @@ def _ledger_observations(
         if per not in latest:
             order.append(per)
         latest[per] = e
+
+    def _reported(e: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "outcome": "reported_state",
+            "reported_state": str(e.get("state") or ""),
+            "detail": str(e.get("detail") or ""),
+            "raw_sha256": str(e.get("raw_sha256") or ""),
+            "raw_rows": e.get("raw_rows"),
+        }
+
+    def _observation(e: Mapping[str, Any]) -> dict[str, Any]:
+        state = str(e.get("state") or "")
+        detail = str(e.get("detail") or "")
+        raw_sha = str(e.get("raw_sha256") or "")
+        raw_rows = e.get("raw_rows")
+        outcome = str(e.get("outcome") or "")
+        rows = e.get("rows")
+        if outcome == "rows":
+            if isinstance(rows, list):
+                # 原始候选行 + 原始响应哈希，均由 oracle 自己重新分类/复算。
+                out = {
+                    "outcome": "rows", "raw_rows": len(rows),
+                    "raw_sha256": raw_sha, "rows": rows,
+                }
+                if "raw_response" in e and e.get("raw_response") is not None:
+                    out["raw_response"] = e["raw_response"]
+                return out
+            return _reported(e)
+        if outcome == "empty":
+            if raw_rows in (0, None) and not rows:
+                out = {"outcome": "empty", "raw_sha256": raw_sha, "raw_rows": 0}
+                if "raw_response" in e and e.get("raw_response") is not None:
+                    out["raw_response"] = e["raw_response"]
+                return out
+            if isinstance(rows, list) and rows:
+                out = {
+                    "outcome": "rows", "raw_rows": len(rows),
+                    "raw_sha256": raw_sha, "rows": rows,
+                }
+                if "raw_response" in e and e.get("raw_response") is not None:
+                    out["raw_response"] = e["raw_response"]
+                return out
+            return _reported(e)
+        if outcome == "no_data":
+            return {"outcome": "no_data", "raw_sha256": raw_sha, "raw_rows": 0}
+        if outcome == "error":
+            return {"outcome": "error", "error_detail": detail}
+        if outcome == "reported_state":
+            return _reported(e)
+        # 兼容没有 outcome 但已经冻结了 rows 的 ledger 行：仍只按原始行重判。
+        if not outcome and isinstance(rows, list) and rows:
+            out = {
+                "outcome": "rows", "raw_rows": len(rows),
+                "raw_sha256": raw_sha, "rows": rows,
+            }
+            if "raw_response" in e and e.get("raw_response") is not None:
+                out["raw_response"] = e["raw_response"]
+            return out
+        # v464 及以前的 ledger 没有 outcome/rows：保留旧的降级路径。
+        if state in ("E", "H") and (raw_rows in (0, None)):
+            out = "no_data" if "无数据" in detail else "empty"
+            return {
+                "outcome": out, "raw_sha256": raw_sha,
+                "raw_rows": 0 if raw_rows is None else int(raw_rows),
+            }
+        if state == "D":
+            return {"outcome": "error", "error_detail": detail}
+        return _reported(e)
+
     observations: dict[str, dict[str, Any]] = {}
     first = None
     for per in order:
         e = latest[per]
         if first is None:
             first = e
-        state = str(e.get("state") or "")
-        detail = str(e.get("detail") or "")
-        raw_rows = e.get("raw_rows")
-        if state in ("E", "H") and (raw_rows in (0, None)):
-            outcome = "no_data" if "无数据" in detail else "empty"
-            observations[per] = {
-                "outcome": outcome,
-                "raw_sha256": str(e.get("raw_sha256") or ""),
-                "raw_rows": 0 if raw_rows is None else int(raw_rows),
-            }
-        elif state == "D":
-            observations[per] = {"outcome": "error", "error_detail": detail}
-        else:
-            observations[per] = {
-                "outcome": "reported_state", "reported_state": state,
-                "detail": detail, "raw_sha256": str(e.get("raw_sha256") or ""),
-                "raw_rows": raw_rows,
-            }
+        observations[per] = _observation(e)
     request: dict[str, Any] = {}
     if first is not None:
+        request_metrics = list(GAP_QUERY_METRICS)
+        for per in order:
+            mm = latest[per].get("metrics")
+            if (isinstance(mm, list) and mm
+                    and all(isinstance(x, str) for x in mm)):
+                request_metrics = list(mm)
+                break
         request = {
             "fs_table_type": str(first.get("subtype") or ""),
-            "metrics": list(GAP_QUERY_METRICS),
+            "metrics": request_metrics,
             "url": str(first.get("url") or ""),
         }
     return observations, request
@@ -2055,9 +2199,11 @@ def build_c6_inputs_from_cache(
 
     原始财务点来自 ``cache/fs``（按 normalize_fin 口径归一化，扣掉全空字段点）；
     缺口观测来自 ``cache/fs_gaps/evidence.jsonl`` 中同一 ``as_of`` 的最新一条。
-    ledger 只有状态/哈希、没有原始返回行时（B/C/H/D 或 raw_rows>0），标为
-    ``reported_state``，由 oracle 报 unsupported——生产要冻结这些原始回执行才能
-    独立复算。当前 v463 的 3 个有缺口 E 行均可用 empty 回执完整复算。
+    v465 起 ledger 对非空响应冻结 ``outcome=rows`` + 整包原始 ``rows`` 候选行
+    （以及整包响应对象规范哈希 ``raw_sha256``），这里原样转成 ``gap_observations``，
+    由 oracle 独立重判 B/C/H/D；空响应继续用 ``empty``/``no_data`` 回执。
+    ledger 只有状态/哈希、没有原始返回行时（旧格式或原始行丢失），才标为
+    ``reported_state``，由 oracle 报 unsupported。
     """
     base = pathlib.Path(root) if root is not None else pathlib.Path(__file__).resolve().parent
     screen_rows = _screen_rows_from_cache(base)
@@ -2098,6 +2244,532 @@ def build_c6_inputs_from_cache(
             ]
         indices[key] = entry
     return {"schema": C6_INPUT_SCHEMA, "indices": indices}
+
+
+# ================================================================ C6 evidence ↔ P1a raw 交叉绑定
+def _is_sha256_hex(value: Any) -> bool:
+    return (isinstance(value, str) and len(value) == 64
+            and all(c in "0123456789abcdef" for c in value))
+
+
+def _url_path_of(value: Any) -> str:
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    if "://" in s:
+        from urllib.parse import urlsplit
+        return urlsplit(s).path
+    return s.split("?", 1)[0]
+
+
+def _p1a_receipt_id(receipt: Mapping[str, Any]) -> str:
+    return str(receipt.get("receipt_id") or receipt.get("txn_id") or "")
+
+
+def _p1a_receipt_params(receipt: Mapping[str, Any]) -> Mapping[str, Any]:
+    rp = receipt.get("request_params_redacted")
+    if isinstance(rp, Mapping):
+        for key in ("payload_redacted", "payload"):
+            payload = rp.get(key)
+            if isinstance(payload, Mapping):
+                return payload
+        if any(k in rp for k in ("stockCodes", "stockCode", "startDate", "endDate",
+                                 "metricsList")):
+            return rp
+    payload = receipt.get("request_payload_redacted")
+    if isinstance(payload, Mapping):
+        return payload
+    return {}
+
+
+def _p1a_receipt_path(receipt: Mapping[str, Any]) -> str:
+    for key in ("raw_response_path", "raw_path", "raw_file", "raw_body_path"):
+        v = receipt.get(key)
+        if isinstance(v, str) and v:
+            return v
+    return ""
+
+
+def _p1a_receipt_hashes(receipt: Mapping[str, Any]) -> set[str]:
+    out: set[str] = set()
+    for key in ("canonical_payload_sha256", "raw_response_sha256",
+                "raw_decoded_sha256", "raw_stored_sha256"):
+        v = receipt.get(key)
+        if _is_sha256_hex(v):
+            out.add(str(v))
+    return out
+
+
+def _p1a_request_matches(
+    receipt: Mapping[str, Any], *,
+    area: str, code: str, period: str, start_date: str,
+    endpoint_path: str, metrics: Sequence[str],
+) -> bool:
+    """收据是否对应「该指数、该报告期、该表类型、该 metricsList」这次定向查询。"""
+    if str(receipt.get("domain") or "") not in ("", "index_fs"):
+        return False
+    if receipt.get("area") not in (None, "") and str(receipt.get("area")) != area:
+        return False
+    if receipt.get("success") is False:
+        return False
+    payload = _p1a_receipt_params(receipt)
+    stocks = payload.get("stockCodes")
+    if isinstance(stocks, Sequence) and not isinstance(stocks, (str, bytes)):
+        if code not in [str(x) for x in stocks]:
+            return False
+    elif payload.get("stockCode") not in (None, ""):
+        if str(payload.get("stockCode")) != code:
+            return False
+    else:
+        ik = str(receipt.get("input_key") or "")
+        if ik:
+            if ik not in (code, f"{area}:{code}"):
+                return False
+        elif not (receipt.get("endpoint") or receipt.get("url_path")):
+            return False
+    ik = str(receipt.get("input_key") or "")
+    if ik and ik not in (code, f"{area}:{code}"):
+        return False
+    for field, want in (("startDate", start_date), ("endDate", period)):
+        got = payload.get(field)
+        if got not in (None, "") and str(got)[:10] != want:
+            return False
+    ml = payload.get("metricsList")
+    if ml is not None:
+        if not isinstance(ml, Sequence) or isinstance(ml, (str, bytes)):
+            return False
+        if sorted(str(x) for x in ml) != sorted(str(x) for x in metrics):
+            return False
+    got_path = _url_path_of(receipt.get("endpoint") or receipt.get("url_path")
+                            or receipt.get("url"))
+    if endpoint_path:
+        if got_path and got_path.rstrip("/") != endpoint_path.rstrip("/"):
+            return False
+    elif got_path and "/index/fs/" not in got_path:
+        return False
+    return True
+
+
+def _p1a_load_receipts(
+    receipts_or_ledger: Any,
+    *,
+    root: pathlib.Path | None,
+    trace_dir: pathlib.Path | None,
+) -> dict[str, Any]:
+    """把 refs（ledger/ receipts 列表/trace 目录/索引文件）读成统一 receipt 列表。"""
+    explicit_dirs: list[pathlib.Path] = []
+    for d in (trace_dir, os.environ.get("IIA_P1A_TRACE_DIR", "").strip()):
+        if d:
+            p = pathlib.Path(d)
+            if p.is_dir():
+                explicit_dirs.append(p.resolve())
+    meta: Mapping[str, Any] = {}
+    loaded_path: pathlib.Path | None = None
+
+    def _trace_rows(td: pathlib.Path) -> list[dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        idx = td / "p1a_transactions.json"
+        if idx.is_file():
+            try:
+                idx_obj = json.loads(idx.read_text(encoding="utf-8"))
+                for r in (idx_obj.get("transactions") or []):
+                    if isinstance(r, Mapping):
+                        rid = _p1a_receipt_id(r) or str(len(out))
+                        out[rid] = dict(r)
+            except (OSError, ValueError):
+                out = {}
+        if not out:
+            for fp in sorted(td.glob("transactions-*.jsonl")):
+                try:
+                    lines = fp.read_text(encoding="utf-8",
+                                         errors="replace").splitlines()
+                except OSError:
+                    continue
+                for line in lines:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(r, Mapping):
+                        rid = _p1a_receipt_id(r) or str(len(out))
+                        out[rid] = dict(r)
+        return list(out.values())
+
+    receipts: list[dict[str, Any]] = []
+    arg = receipts_or_ledger
+    if isinstance(arg, (str, pathlib.Path)):
+        p = pathlib.Path(arg)
+        if p.is_dir():
+            loaded_path = p.resolve()
+            explicit_dirs.insert(0, loaded_path)
+            receipts = _trace_rows(loaded_path)
+            arg = None
+        elif p.is_file():
+            loaded_path = p.resolve()
+            if p.suffix.lower() == ".jsonl":
+                for line in p.read_text(encoding="utf-8",
+                                        errors="replace").splitlines():
+                    if line.strip():
+                        try:
+                            o = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(o, Mapping):
+                            receipts.append(dict(o))
+                arg = None
+            else:
+                obj = json.loads(p.read_text(encoding="utf-8"))
+                arg = obj
+        else:
+            raise FileNotFoundError(f"P1a tree/ledger 不存在：{p}")
+    if isinstance(arg, Mapping):
+        if isinstance(arg.get("receipts"), list):
+            receipts = [dict(x) for x in arg["receipts"] if isinstance(x, Mapping)]
+            meta = arg
+        elif isinstance(arg.get("transactions"), list):
+            receipts = [dict(x) for x in arg["transactions"] if isinstance(x, Mapping)]
+            meta = arg
+        elif any(k in arg for k in ("receipt_id", "txn_id", "raw_response_sha256")):
+            receipts = [dict(arg)]
+            meta = arg
+        elif not receipts:
+            meta = arg
+    elif isinstance(arg, (list, tuple)):
+        receipts = [dict(x) for x in arg if isinstance(x, Mapping)]
+    elif arg is None:
+        if not receipts:
+            for d in explicit_dirs[:1]:
+                receipts = _trace_rows(d)
+    elif arg is not None:
+        raise OracleInputError(f"receipts_or_ledger 类型不支持：{type(arg).__name__}")
+
+    # raw 回执归档目录：显式 trace_dir/env、ledger.archive_rel、以及 ledger 文件所在目录
+    archive_dirs: list[pathlib.Path] = []
+
+    def _add_dir(candidate: Any) -> None:
+        try:
+            cp = pathlib.Path(str(candidate)).expanduser()
+        except (TypeError, ValueError):
+            return
+        try:
+            if cp.is_dir():
+                rp = cp.resolve()
+                if rp not in archive_dirs:
+                    archive_dirs.append(rp)
+        except OSError:
+            return
+
+    for d in explicit_dirs:
+        _add_dir(d)
+    if isinstance(meta, Mapping):
+        for key in ("archive_dir", "trace_dir", "archive_path"):
+            v = meta.get(key)
+            if v:
+                _add_dir(v)
+        archive_rel = meta.get("archive_rel")
+        if isinstance(archive_rel, str) and archive_rel:
+            ar = pathlib.Path(archive_rel)
+            if ar.is_absolute():
+                _add_dir(ar)
+            else:
+                bases: list[pathlib.Path] = []
+                if root is not None:
+                    bases.append(pathlib.Path(root))
+                bases.append(pathlib.Path(__file__).resolve().parent)
+                bases.append(pathlib.Path.cwd())
+                if loaded_path is not None:
+                    bases.extend([loaded_path.parent, *loaded_path.parents])
+                for base in bases:
+                    _add_dir(base / ar)
+    if loaded_path is not None:
+        _add_dir(loaded_path if loaded_path.is_dir() else loaded_path.parent)
+
+    return {
+        "receipts": receipts,
+        "archive_dirs": archive_dirs,
+        "loaded_path": loaded_path,
+        "available": bool(receipts),
+    }
+
+
+def _p1a_raw_candidates(
+    receipt: Mapping[str, Any], archive_dirs: Sequence[pathlib.Path],
+    discovery_dirs: Sequence[pathlib.Path],
+) -> list[pathlib.Path]:
+    rel = _p1a_receipt_path(receipt)
+    if not rel:
+        return []
+    rp = pathlib.Path(rel)
+    out: list[pathlib.Path] = []
+    if rp.is_absolute():
+        out.append(rp)
+    else:
+        for d in list(archive_dirs) + list(discovery_dirs):
+            for cand in (d / rp, d / "raw" / rp.name):
+                if cand not in out:
+                    out.append(cand)
+    return out
+
+
+def _p1a_receipt_against_hash(
+    receipt: Mapping[str, Any], raw_sha: str,
+    *, archive_dirs: Sequence[pathlib.Path],
+    discovery_dirs: Sequence[pathlib.Path],
+    obs: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """验证一条同查询 txn 的原始响应是否等于 c6 evidence 的 raw_sha256。
+
+    evidence.raw_sha256 是生产 fs_gaps 对完整 JSON 响应对象的规范哈希
+    ``sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True))``；P1a receipt
+    记录的是 wire/decoded 原字节哈希。这里优先从归档 raw 字节重算「解码 JSON →
+    规范对象哈希」并与 evidence 对齐，同时校验 receipt 的 wire/decoded/stored 哈希；
+    如果传入的 refs 只含哈希没有 raw 归档，则只接受与 receipt 哈希的直接相等。
+    """
+    hashes = _p1a_receipt_hashes(receipt)
+    direct = raw_sha in hashes
+    file_bytes: bytes | None = None
+    used_path = ""
+    for cand in _p1a_raw_candidates(receipt, archive_dirs, discovery_dirs):
+        try:
+            if cand.is_file():
+                file_bytes = cand.read_bytes()
+                used_path = str(cand)
+                break
+        except OSError:
+            continue
+    if file_bytes is None:
+        for key in ("raw_body", "raw_body_text", "raw_response_text"):
+            v = receipt.get(key)
+            if isinstance(v, (bytes, bytearray)):
+                file_bytes = bytes(v)
+                break
+            if isinstance(v, str):
+                file_bytes = v.encode("utf-8")
+                break
+    if file_bytes is None and isinstance(receipt.get("raw_response"), Mapping):
+        canon = hashlib.sha256(json.dumps(
+            receipt["raw_response"], ensure_ascii=False,
+            sort_keys=True).encode("utf-8")).hexdigest()
+        if canon == raw_sha or direct:
+            return {"ok": True, "match": "raw_response_object",
+                    "canonical_object_sha256": canon,
+                    "raw_response_sha256": str(receipt.get("raw_response_sha256") or ""),
+                    "canonical_payload_sha256": str(
+                        receipt.get("canonical_payload_sha256")
+                        or receipt.get("raw_decoded_sha256") or "")}
+        return {"ok": False, "reason": "receipt.raw_response 规范哈希与 evidence.raw_sha256 不一致"}
+    if file_bytes is None:
+        if direct:
+            return {"ok": True, "match": "direct_hash",
+                    "canonical_object_sha256": "",
+                    "raw_response_sha256": str(receipt.get("raw_response_sha256") or ""),
+                    "canonical_payload_sha256": str(
+                        receipt.get("canonical_payload_sha256")
+                        or receipt.get("raw_decoded_sha256") or "")}
+        return {"ok": False, "reason": "raw 响应正文字节不可得，且 receipt 哈希与 evidence.raw_sha256 不匹配"}
+
+    file_sha = hashlib.sha256(file_bytes).hexdigest()
+    stored_exp = str(receipt.get("raw_stored_sha256") or "")
+    wire_exp = str(receipt.get("raw_response_sha256") or "")
+    if _is_sha256_hex(stored_exp):
+        if file_sha != stored_exp:
+            return {"ok": False, "reason": "raw 归档文件 sha 与 receipt.raw_stored_sha256 不一致"}
+    if _is_sha256_hex(wire_exp) and not receipt.get("raw_redacted"):
+        if file_sha != wire_exp:
+            return {"ok": False, "reason": "raw 归档文件 sha 与 receipt.raw_response_sha256 不一致"}
+    if receipt.get("raw_redacted") and not _is_sha256_hex(stored_exp):
+        return {"ok": False, "reason": "redacted raw 缺少 raw_stored_sha256，无法验证归档字节"}
+    if not _is_sha256_hex(stored_exp) and not _is_sha256_hex(wire_exp):
+        return {"ok": False, "reason": "receipt 缺少 raw 响应哈希，无法验证 raw 字节"}
+    try:
+        decoded = gzip.decompress(file_bytes) if file_bytes[:2] == b"\x1f\x8b" else file_bytes
+        decoded_sha = hashlib.sha256(decoded).hexdigest()
+        obj = json.loads(decoded.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return {"ok": False, "reason": f"raw 正文不可解码为 JSON：{type(exc).__name__}"}
+    canon_sha = hashlib.sha256(json.dumps(
+        obj, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+    if (obs is not None and isinstance(obs.get("rows"), list)
+            and isinstance(obj, Mapping)):
+        raw_data = obj.get("data") or []
+        if isinstance(raw_data, dict):
+            raw_data = [raw_data]
+        if not isinstance(raw_data, list) or obs["rows"] != raw_data:
+            return {"ok": False,
+                    "reason": "evidence.rows 与 P1a raw 正文 data 不一致"}
+    raw_dec_exp = str(receipt.get("raw_decoded_sha256") or "")
+    if _is_sha256_hex(raw_dec_exp) and decoded_sha != raw_dec_exp:
+        return {"ok": False, "reason": "raw 解码字节 sha 与 receipt.raw_decoded_sha256 不一致"}
+    canon_exp = str(receipt.get("canonical_payload_sha256") or "")
+    if _is_sha256_hex(canon_exp) and canon_exp not in (decoded_sha, canon_sha, file_sha):
+        return {"ok": False, "reason": "receipt.canonical_payload_sha256 与 raw 正文/规范对象不一致"}
+    if canon_sha != raw_sha and not direct:
+        return {"ok": False, "reason": "raw 正文规范哈希与 evidence.raw_sha256 不一致"}
+    return {
+        "ok": True,
+        "match": ("raw_body_canonical_json" if canon_sha == raw_sha
+                  else "raw_body_direct_hash"),
+        "canonical_object_sha256": canon_sha,
+        "raw_response_sha256": wire_exp,
+        "raw_stored_sha256": stored_exp or file_sha,
+        "decoded_bytes_sha256": decoded_sha,
+        "canonical_payload_sha256": canon_exp or decoded_sha,
+        "raw_file": used_path,
+    }
+
+
+def bind_c6_to_p1a(
+    c6_inputs: Mapping[str, Any],
+    receipts_or_ledger: Any = None,
+    *,
+    root: str | pathlib.Path | None = None,
+    trace_dir: str | pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """C6 evidence.raw_sha256 ↔ P1a raw 响应回执交叉绑定（v465）。
+
+    ``receipts_or_ledger`` 可为：p1a_raw_receipts ledger 对象或 JSON 路径、receipts
+    列表、trace 目录（含 p1a_transactions.json / transactions-*.jsonl + raw/）、
+    trace 索引对象；None 时只尝试环境变量 ``IIA_P1A_TRACE_DIR``。对 C6 中每条带
+    ``raw_sha256`` 的 gap observation，按 area/code/period 找到对应 index_fs 查询
+    的 txn（request stockCodes/startDate/endDate/metricsList/endpoint 全部核对），
+    再用归档 raw 字节重算规范化 JSON 对象哈希并与 evidence.raw_sha256 对齐，同时
+    校验 wire/decoded/stored 哈希。篡改 evidence 哈希、receipt 哈希或 raw 正文都会
+    使该条绑定失败。
+
+    返回 ``{"ok","available","bad","bindings","checked","bound","skipped","detail"}``；
+    ``ok=False`` 表示存在不匹配/漏绑定，不是异常；ledger 完全不可用时
+    ``available=False, ok=True``（调用方应结合 available 披露覆盖范围）。
+    """
+    if not isinstance(c6_inputs, Mapping):
+        raise OracleInputError("c6_inputs 必须是 Mapping")
+    indices = c6_inputs.get("indices")
+    if not isinstance(indices, Mapping):
+        raise OracleInputError("c6_inputs.indices 必须是对象")
+    if trace_dir is not None and not pathlib.Path(trace_dir).is_dir():
+        raise FileNotFoundError(f"trace_dir 不存在：{trace_dir}")
+    root_p = pathlib.Path(root) if root is not None else None
+    loaded = _p1a_load_receipts(
+        receipts_or_ledger, root=root_p,
+        trace_dir=pathlib.Path(trace_dir) if trace_dir is not None else None,
+    )
+    receipts: list[dict[str, Any]] = loaded["receipts"]
+    archive_dirs: list[pathlib.Path] = loaded["archive_dirs"]
+    result: dict[str, Any] = {
+        "ok": True, "available": bool(receipts), "bad": [], "bindings": {},
+        "checked": 0, "bound": 0, "skipped": [], "detail": "",
+    }
+    if not receipts:
+        result["detail"] = "P1a raw ledger/trace 不可用（未提供且 IIA_P1A_TRACE_DIR 未命中），跳过交叉绑定"
+        return result
+
+    discovery_dirs: list[pathlib.Path] = list(archive_dirs)
+    bases: list[pathlib.Path] = []
+    if root_p is not None:
+        bases.append(root_p)
+    bases.extend([pathlib.Path(__file__).resolve().parent, pathlib.Path.cwd()])
+    for base in bases:
+        td = base / ".iia_traces"
+        try:
+            if td.is_dir():
+                for child in td.iterdir():
+                    if child.is_dir() and child not in discovery_dirs:
+                        discovery_dirs.append(child)
+        except OSError:
+            continue
+
+    bad: list[str] = result["bad"]
+    skipped: list[str] = result["skipped"]
+    checked = bound = 0
+    for key in sorted(indices, key=str):
+        entry = indices[key]
+        if not isinstance(entry, Mapping):
+            bad.append(f"{key}: c6 entry 不是对象")
+            continue
+        raw_obs = entry.get("gap_observations")
+        if not isinstance(raw_obs, Mapping) or not raw_obs:
+            continue
+        area = str(entry.get("area") or str(key).split(":", 1)[0])
+        code = str(entry.get("code") or (str(key).split(":", 1)[1]
+                                         if ":" in str(key) else str(key)))
+        req = entry.get("gap_request")
+        req = req if isinstance(req, Mapping) else {}
+        endpoint_path = _url_path_of(req.get("url"))
+        metrics = req.get("metrics")
+        if not isinstance(metrics, Sequence) or isinstance(metrics, (str, bytes)):
+            metrics = list(GAP_QUERY_METRICS)
+        for iso in sorted(raw_obs, key=str):
+            obs = raw_obs[iso]
+            raw_sha = str(obs.get("raw_sha256") or "") if isinstance(obs, Mapping) else ""
+            if not raw_sha:
+                outcome = str(obs.get("outcome") or "") if isinstance(obs, Mapping) else ""
+                if outcome in ("rows", "empty"):
+                    bad.append(
+                        f"{key}:{iso}: outcome={outcome} 缺 raw_sha256，无法与 P1a raw 回执绑定")
+                else:
+                    skipped.append(f"{key}:{iso}:no_raw_sha256")
+                continue
+            checked += 1
+            period = _try_date(iso)
+            if period is None:
+                bad.append(f"{key}:{iso}: gap period 非法，无法定位 P1a txn")
+                continue
+            start_date = dt.date(period.year, period.month - 2, 1).isoformat()
+            candidates = [
+                r for r in receipts
+                if _p1a_request_matches(
+                    r, area=area, code=code, period=period.isoformat(),
+                    start_date=start_date, endpoint_path=endpoint_path,
+                    metrics=metrics)
+            ]
+            if not candidates:
+                bad.append(
+                    f"{key}:{iso}: 未找到对应 P1a index_fs txn"
+                    f"（code={code} startDate={start_date} endDate={period.isoformat()}）")
+                continue
+            matched: list[tuple[dict[str, Any], dict[str, Any]]] = []
+            failures: list[str] = []
+            for receipt in candidates:
+                m = _p1a_receipt_against_hash(
+                    receipt, raw_sha, archive_dirs=archive_dirs,
+                    discovery_dirs=discovery_dirs,
+                    obs=obs if isinstance(obs, Mapping) else None)
+                if m.get("ok"):
+                    matched.append((receipt, m))
+                else:
+                    failures.append(
+                        f"{_p1a_receipt_id(receipt) or '?'}:{m.get('reason') or 'mismatch'}")
+            if not matched:
+                bad.append(
+                    f"{key}:{iso}: raw_sha256={raw_sha} 与对应 P1a txn 的 raw 响应不匹配"
+                    f"（候选 {len(candidates)} 条：{'；'.join(failures[:4])}）")
+                continue
+            matched.sort(key=lambda rm: (
+                str(rm[0].get("fetch_started_at") or rm[0].get("started_at") or ""),
+                _p1a_receipt_id(rm[0])))
+            receipt, match = matched[0]
+            binding: dict[str, Any] = {
+                "receipt_id": _p1a_receipt_id(receipt),
+                "txn_ids": sorted({_p1a_receipt_id(r) for r, _m in matched if _p1a_receipt_id(r)}),
+                "raw_sha256": raw_sha,
+                "canonical_object_sha256": match.get("canonical_object_sha256") or "",
+                "p1a_raw_response_sha256": match.get("raw_response_sha256") or "",
+                "p1a_canonical_payload_sha256": match.get("canonical_payload_sha256") or "",
+                "p1a_decoded_bytes_sha256": match.get("decoded_bytes_sha256") or "",
+                "match": match.get("match") or "",
+                "raw_file": match.get("raw_file") or "",
+            }
+            result["bindings"].setdefault(key, {})[iso] = binding
+            bound += 1
+    result["checked"] = checked
+    result["bound"] = bound
+    result["ok"] = not bad
+    result["detail"] = (
+        f"P1a raw 交叉绑定：checked={checked} bound={bound} bad={len(bad)} "
+        f"skipped={len(skipped)} available={result['available']}")
+    return result
 
 
 def build_oracle_inputs_from_cache(

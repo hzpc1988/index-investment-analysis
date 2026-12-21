@@ -1,0 +1,1792 @@
+# -*- coding: utf-8 -*-
+"""v465 P1a-calendar：官方交易日历的原始来源回执 + 确定性重建/校验。
+
+背景：v450 起 `market_calendar.json` 是本地静态派生文件（沪深 2026-2027 逐日
+sessions），p1a_raw_receipts 只能给它一个 `static_file` receipt，无法回答
+“这份日历到底来自哪一版官方页面、该页面当前是否仍是同一内容”。
+
+本模块做三件事（只依赖标准库 + 既有 p1a_trace 记录器）：
+
+1. ``capture_calendar_sources``：用 ``urllib.request.urlopen`` 真实抓取
+   ``market_calendar.json["markets"][area]["source_urls"]`` 的每一页；保存 HTTP
+   状态 / 最终 URL / Content-Type / Content-Encoding / wire bytes 长度与
+   SHA-256 / 原始 wire bytes 归档 / 可提取文本 / 错误；当进程里装有
+   ``p1a_trace`` 记录器（或显式传 ``trace_dir``）时，把每个源绑定到落盘的
+   trace 事务（txn_id、raw_path、raw_response_sha256）。失败如实记录，不伪造。
+2. ``build_calendar_provenance``：从归档的原始 bytes 确定性解析
+   - 上交所“年度休市安排”页（2026 全年休市安排，逐节日区间/周末休市/开市日）；
+   - 深交所休市通知（当前 URL 只覆盖 2026 年中秋节、国庆节，作为交叉核对）；
+   - 中国政府网国务院办公厅节假日安排通知（当前 URL 为 2027 年，作为 2027 年
+     休市日期的推导依据）；
+   再按显式规则（``DERIVATION_SPEC``，规则版本 ``RULE_VERSION``）推出
+   2026-01-01..2027-12-31 全部 730 天的 is_open/session_type，与
+   ``market_calendar.json`` 逐日比对，输出 ``calendar_provenance_report``：
+   源 URL/抓取状态/raw hash、解析结果与原文摘录、规则版本、生成日历 canonical
+   hash、与 market_calendar 的差异、证据边界（哪些年有交易所年度公告、哪些年
+   只能用国务院节假日通知 + 显式规则推导）。
+3. ``verify_calendar_provenance``：不联网的 fail-closed 复核。校验报告自哈希、
+   规则/解析器版本、calendar 文件与 sessions canonical hash、每个源 raw hash 与
+   报告 pin 一致（给了 ``trace_dir`` 时必须找到该 URL 的最新 trace 事务且其
+   wire hash == pin、raw 文件存在且哈希一致；否则用报告旁的归档 raw 文件）、
+   重新解析/重新推导并与报告及当前 ``market_calendar.json`` 比对。抓取失败、
+   hash 变化、解析失败、差异、归档缺失、报告被改都返回 verified=False。
+
+证据边界（如实披露，不冒充）：
+* 抓取时上交所年度休市安排页只列 2026 年；2027 年在源清单里没有交易所年度休市
+  公告。2027 开市日由国务院办公厅 2027 年节假日安排通知 + 显式交换规则
+  （周末休市；节假日“放假”区间休市；周末调休“上班”日仍休市）推导，不能称为
+  “交易所 2027 年休市公告已逐条核验”。报告中 ``evidence`` 与 warnings 会明确
+  标出；``exchange_annual_notice_covers_claimed_years`` 为 False。
+* 深交所当前 URL 只是 2026 年中秋节、国庆节通知（部分节日），只用于交叉核对
+  其休市/开市日期，不作为全年推导依据。2027 年没有深交所公告。
+* 页面是静态 HTML，直接解析；若站点改版/动态渲染则解析失败 → fail-closed。
+* 本模块不替代 p1a_raw_receipts 的 ledger；它只产出一个可独立复核的
+  ``calendar_provenance_report.json`` + 官方页面 raw 归档，供 lead 接入 ledger/
+  audit。
+
+接入建议（由 lead 决定是否实施；本模块不改 p1a_raw_receipts.py）：
+* atlas 在 ``p1a_trace.finalize_trace`` 之后、``p1a_raw_receipts.build`` 之前：
+  ``capture_calendar_sources(trace_dir=...)`` → ``build_calendar_provenance``
+  写到 ``<out>/calendar_provenance_report.json``（同时镜像 calendar_sources/ 归档）。
+* p1a_raw_receipts.build：把这 3 个源各自的 trace 成功事务登记为 calendar 源回执
+  （domain 如 ``official_calendar_source``，保留 endpoint/http_status/raw hash/
+  raw path/attempt），再登记一个派生回执绑定 report 文件 sha256、
+  ``calendar_file_sha256``、``calendar_canonical_sha256`` 与 3 个源 receipt_id；
+  ``p1a_complete`` 从“静态文件 hash”升级为“provenance verified”。
+* report_audit：审核子进程对 out 里的 report 调 ``verify_calendar_provenance``
+  （离线用 report 旁 calendar_sources/ 归档即可），失败或 evidence 边界字段
+  缺失即 audit fail；报告/归档随 out 快照一起入 manifest。
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import gzip
+import hashlib
+import html
+import json
+import os
+import pathlib
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
+from typing import Any, Iterable, Iterator, Mapping
+
+SCHEMA = "iia-calendar-provenance-report/1"
+CAPTURE_SCHEMA = "iia-calendar-source-capture/1"
+VERIFY_SCHEMA = "iia-calendar-provenance-verification/1"
+RULE_VERSION = "iia-cn-calendar-derivation/1"
+PARSER_VERSION = "iia-calendar-html-parser/1"
+REPORT_FILENAME = "calendar_provenance_report.json"
+ARCHIVE_DIRNAME = "calendar_sources"
+RAW_DIRNAME = "raw"
+TEXT_DIRNAME = "text"
+CAPTURE_FILENAME = "capture.json"
+DEFAULT_TIMEOUT = 20.0
+MAX_DIFFERENCES = 200
+DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+)
+
+#: 显式、可审计的推导规则（版本随规则变更递增；报告内嵌一份，便于离线审计）。
+DERIVATION_SPEC: dict[str, Any] = {
+    "version": RULE_VERSION,
+    "rules": {
+        "weekend_closed": {
+            "id": "weekend_closed",
+            "text": "周六、周日一律休市；国务院通知里的周末“上班”（调休）不改变交易所周末休市。",
+        },
+        "exchange_notice": {
+            "id": "exchange_closure_notice_full_year",
+            "text": "若抓到的交易所年度休市安排覆盖某年（上交所“年度休市安排”页），该年休市日 = 周末 ∪ 公告所列休市日期（含“另外…为周末休市”的日期）；其余工作日开市；公告“起照常开市”的日期必须开市。",
+        },
+        "state_council_fallback": {
+            "id": "state_council_holiday_schedule_plus_weekend",
+            "text": "若某年没有交易所年度休市公告，则用国务院办公厅该年部分节假日安排通知：休市日 = 周末 ∪ 通知所列“放假”日期范围（含调休放假日）；其余工作日开市；周末调休“上班”日仍按周末休市。该年属于规则推导，不能称为交易所休市公告逐条核验。",
+        },
+        "partial_exchange_notice": {
+            "id": "partial_exchange_notice_crosscheck_only",
+            "text": "只覆盖个别节日的交易所公告（如深交所 2026 年中秋节、国庆节通知）只作交叉核对，不作为全年推导来源；其公告休市日期必须休市、“起照常开市”日期必须开市、“另外…为周末休市”日期必须休市。",
+        },
+        "open_definition": {
+            "id": "open_iff_weekday_and_not_closed",
+            "text": "is_open = 该日是工作日 且 不在该年休市集合；session_type = 开市取 full，休市取 closed。",
+        },
+    },
+}
+
+
+# ---------------------------------------------------------------------------
+# 小工具
+# ---------------------------------------------------------------------------
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _canon(obj: Any) -> bytes:
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _utc_now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def _atomic_write(path: pathlib.Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def _write_json(path: pathlib.Path, obj: Any) -> None:
+    _atomic_write(path, json.dumps(obj, ensure_ascii=False, indent=1, sort_keys=True).encode("utf-8") + b"\n")
+
+
+def _add_unique(items: list[str], message: str) -> None:
+    if message not in items:
+        items.append(message)
+
+
+def _base_dir() -> pathlib.Path:
+    return pathlib.Path(__file__).resolve().parent
+
+
+def _default_calendar_path() -> pathlib.Path:
+    try:
+        import official_calendar
+        return pathlib.Path(official_calendar.calendar_path())
+    except Exception:  # noqa: BLE001 - 独立使用时退回同目录默认文件名
+        return _base_dir() / "market_calendar.json"
+
+
+def _resolve_calendar_path(calendar_path: Any) -> pathlib.Path:
+    if calendar_path is None:
+        return _default_calendar_path()
+    return pathlib.Path(calendar_path).expanduser().resolve()
+
+
+def _calendar_label(path: pathlib.Path) -> str:
+    try:
+        return path.resolve().relative_to(_base_dir()).as_posix()
+    except Exception:  # noqa: BLE001
+        return str(path)
+
+
+def _date_iter(start: dt.date, end: dt.date) -> Iterator[dt.date]:
+    d = start
+    while d <= end:
+        yield d
+        d += dt.timedelta(days=1)
+
+
+def _strip_ws(text: str) -> str:
+    return re.sub(r"\s+", "", text)
+
+
+# ---------------------------------------------------------------------------
+# HTML → 文本（保留块级换行；去掉 script/style；实体反转义）
+# ---------------------------------------------------------------------------
+
+_BLOCK_TAGS = frozenset({
+    "p", "div", "br", "tr", "li", "ul", "ol", "table", "h1", "h2", "h3", "h4",
+    "h5", "h6", "section", "article", "header", "footer", "td", "th", "dd", "dt", "dl",
+})
+
+
+def html_to_text(raw_html: str) -> str:
+    """确定性 HTML→文本：块级标签成行，行内标签直接拼接（如 <span>202</span>6）。"""
+    s = re.sub(r"(?s)<!--.*?-->", " ", raw_html)
+    s = re.sub(r"(?is)<(script|style|noscript)\b[^>]*>.*?</\1\s*>", "\n", s)
+
+    def _repl(m: re.Match[str]) -> str:
+        tag = m.group(1).lower()
+        return "\n" if tag in _BLOCK_TAGS else ""
+
+    s = re.sub(r"(?i)</?([a-zA-Z][\w:.-]*)\b[^>]*>", _repl, s)
+    s = html.unescape(s)
+    out: list[str] = []
+    for line in s.splitlines():
+        line = line.replace("\xa0", " ").replace("\u3000", " ")
+        line = re.sub(r"[ \t\r\f\v]+", " ", line).strip()
+        if line:
+            out.append(line)
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------
+# 原始 wire bytes → 文本
+# ---------------------------------------------------------------------------
+
+_META_CHARSET_RE = re.compile(rb"charset\s*=\s*[\"']?\s*([A-Za-z0-9._-]+)", re.I)
+
+
+def _charset_from_content_type(content_type: str) -> str:
+    m = re.search(r"charset\s*=\s*[\"']?\s*([A-Za-z0-9._-]+)", content_type or "", re.I)
+    return m.group(1).strip().lower() if m else ""
+
+
+def _decode_transfer(raw: bytes, content_encoding: str) -> tuple[bytes | None, str | None]:
+    enc = (content_encoding or "").strip().lower()
+    if enc in ("", "identity"):
+        return raw, None
+    if enc == "gzip":
+        try:
+            return gzip.decompress(raw), None
+        except Exception as exc:  # noqa: BLE001
+            return None, f"content_encoding_decode_failed:gzip:{type(exc).__name__}"
+    if enc == "deflate":
+        for fn in (zlib.decompress, lambda b: zlib.decompress(b, -zlib.MAX_WBITS)):
+            try:
+                return fn(raw), None
+            except Exception:  # noqa: BLE001
+                continue
+        return None, "content_encoding_decode_failed:deflate"
+    return None, f"unsupported_content_encoding:{enc}"
+
+
+def _wire_to_text(raw: bytes, content_encoding: str, content_type: str) -> tuple[str | None, str | None]:
+    """返回 (html_to_text 后的文本, error)。error 非空时文本不可用（fail-closed）。"""
+    data, err = _decode_transfer(raw, content_encoding)
+    if err or data is None:
+        return None, err or "content_encoding_decode_failed"
+    charset = _charset_from_content_type(content_type)
+    if not charset:
+        m = _META_CHARSET_RE.search(data[:8192])
+        if m:
+            try:
+                charset = m.group(1).decode("ascii").strip().lower()
+            except Exception:  # noqa: BLE001
+                charset = ""
+    candidates = [charset] if charset else []
+    for alt in ("utf-8", "gb18030"):
+        if alt not in candidates:
+            candidates.append(alt)
+    text = None
+    for enc in candidates:
+        try:
+            text = data.decode(enc)
+            break
+        except (UnicodeDecodeError, LookupError):
+            continue
+    if text is None:
+        return None, "text_decode_failed"
+    return html_to_text(text), None
+
+
+# ---------------------------------------------------------------------------
+# 来源分类 / 抓取
+# ---------------------------------------------------------------------------
+
+def _kind_from_url(url: str) -> str:
+    try:
+        parts = urllib.parse.urlsplit(str(url))
+    except Exception:  # noqa: BLE001
+        return "unsupported"
+    host = (parts.hostname or "").lower()
+    path = (parts.path or "").lower()
+    # 官方域名优先；离线镜像/mock 用同形状路径（/sse/、/szse/、/gov/）时按路径归类。
+    if host.endswith("sse.com.cn") or "/sse/" in path or "dealinstruc/closed" in path:
+        return "sse_annual_schedule"
+    if host.endswith("szse.cn") or "/szse/" in path:
+        return "szse_closure_notice"
+    if host.endswith("gov.cn") or "/gov/" in path or "zhengce" in path:
+        return "state_council_holiday_notice"
+    return "unsupported"
+
+
+_ROLE_BY_KIND = {
+    "sse_annual_schedule": "sse_annual_closures",
+    "szse_closure_notice": "szse_closure_notice",
+    "state_council_holiday_notice": "govcn_holiday_notice",
+    "unsupported": "unsupported_source",
+}
+
+_EXCHANGE_HEADERS = {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    "Accept-Encoding": "identity",
+    "Connection": "close",
+    "Cache-Control": "no-cache",
+}
+
+
+def _header_subset(headers: Any) -> dict[str, str]:
+    names = ("content-type", "content-encoding", "content-length", "etag", "last-modified", "date", "server")
+    out: dict[str, str] = {}
+    if headers is None:
+        return out
+    for name in names:
+        try:
+            val = headers.get(name)
+        except Exception:  # noqa: BLE001
+            val = None
+        if val:
+            out[name] = str(val)[:300]
+    return out
+
+
+def _fetch_calendar_url(url: str, *, timeout: float, user_agent: str) -> tuple[dict[str, Any], bytes, str | None, str | None]:
+    """抓取单个源。永远不抛异常；返回 (fetch_meta, wire_bytes, extracted_text, text_error)。"""
+    started_at = _utc_now()
+    t0 = time.monotonic()
+    fetch: dict[str, Any] = {
+        "ok": False, "http_status": None, "final_url": url,
+        "content_type": "", "content_encoding": "", "http_headers": {},
+        "wire_bytes": 0, "raw_sha256": _sha(b""), "decoded_bytes": None, "decoded_sha256": None,
+        "text_chars": None, "text_sha256": None, "text_error": None,
+        "fetched_at": started_at, "elapsed_ms": 0.0, "error": None,
+    }
+    raw = b""
+    err: dict[str, str] | None = None
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": user_agent, **_EXCHANGE_HEADERS}, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", None)
+            if status is None:
+                try:
+                    status = resp.getcode()
+                except Exception:  # noqa: BLE001
+                    status = None
+            fetch["http_status"] = int(status) if status is not None else None
+            try:
+                fetch["final_url"] = str(resp.geturl())
+            except Exception:  # noqa: BLE001
+                pass
+            hdrs = getattr(resp, "headers", None)
+            if hdrs is None:
+                try:
+                    hdrs = resp.info()
+                except Exception:  # noqa: BLE001
+                    hdrs = None
+            fetch["http_headers"] = _header_subset(hdrs)
+            fetch["content_type"] = fetch["http_headers"].get("content-type", "")
+            fetch["content_encoding"] = fetch["http_headers"].get("content-encoding", "")
+            raw = resp.read()
+    except urllib.error.HTTPError as exc:
+        fetch["http_status"] = int(getattr(exc, "code", 0) or 0) or None
+        try:
+            fetch["final_url"] = str(exc.geturl() or url)
+        except Exception:  # noqa: BLE001
+            pass
+        fetch["http_headers"] = _header_subset(getattr(exc, "headers", None) or getattr(exc, "hdrs", None))
+        fetch["content_type"] = fetch["http_headers"].get("content-type", "")
+        fetch["content_encoding"] = fetch["http_headers"].get("content-encoding", "")
+        try:
+            body = exc.read()
+            raw = body if isinstance(body, (bytes, bytearray)) else b""
+            raw = bytes(raw)
+        except Exception:  # noqa: BLE001
+            raw = b""
+        err = {"type": "HTTPError", "message": f"HTTP {fetch['http_status']}: {getattr(exc, 'reason', '')}"[:400]}
+    except Exception as exc:  # noqa: BLE001 - 网络/超时/TLS/读中断：如实记录
+        err = {"type": type(exc).__name__, "message": str(exc)[:400]}
+    elapsed = round((time.monotonic() - t0) * 1000.0, 3)
+    raw = bytes(raw) if isinstance(raw, (bytes, bytearray)) else b""
+    fetch["elapsed_ms"] = elapsed
+    fetch["wire_bytes"] = len(raw)
+    fetch["raw_sha256"] = _sha(raw)
+    decoded, dec_err = _decode_transfer(raw, fetch["content_encoding"])
+    text: str | None = None
+    text_err: str | None = None
+    if decoded is not None:
+        fetch["decoded_bytes"] = len(decoded)
+        fetch["decoded_sha256"] = _sha(decoded)
+        text, text_err = _wire_to_text(raw, fetch["content_encoding"], fetch["content_type"])
+    else:
+        text_err = dec_err
+    if text is not None:
+        fetch["text_chars"] = len(text)
+        fetch["text_sha256"] = _sha(text.encode("utf-8"))
+    else:
+        fetch["text_error"] = text_err or "text_unavailable"
+    fetch["ok"] = bool(
+        err is None and isinstance(fetch["http_status"], int)
+        and 200 <= fetch["http_status"] < 300 and len(raw) > 0
+    )
+    fetch["error"] = err
+    return fetch, raw, text, text_err
+
+
+def _trace_txn_files(trace_dir: Any) -> list[pathlib.Path]:
+    try:
+        return sorted(p for p in pathlib.Path(trace_dir).glob("transactions-*.jsonl") if p.is_file())
+    except OSError:
+        return []
+
+
+def _read_trace_transactions(trace_dir: Any, *, include_index: bool = True) -> list[dict[str, Any]]:
+    txs: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for path in _trace_txn_files(trace_dir):
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(obj, dict):
+                txs.append(obj)
+                tid = str(obj.get("txn_id") or "")
+                if tid:
+                    seen.add(tid)
+    if include_index:
+        # finalize_trace 之后仍保留 jsonl；若只剩合并索引（p1a_transactions.json）也认。
+        idx_path = pathlib.Path(trace_dir) / "p1a_transactions.json"
+        if idx_path.is_file():
+            try:
+                idx = json.loads(idx_path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                idx = {}
+            rows = idx.get("transactions") if isinstance(idx, dict) else None
+            if isinstance(rows, list):
+                for obj in rows:
+                    if not isinstance(obj, dict):
+                        continue
+                    tid = str(obj.get("txn_id") or "")
+                    if tid and tid in seen:
+                        continue
+                    txs.append(obj)
+                    if tid:
+                        seen.add(tid)
+    return txs
+
+
+def _norm_url(url: Any) -> str:
+    return str(url or "").strip().rstrip("/")
+
+
+def _txn_sort_key(tx: Mapping[str, Any]) -> tuple[str, str]:
+    return (str(tx.get("started_at") or tx.get("ts_utc") or ""), str(tx.get("txn_id") or ""))
+
+
+def _txns_for_url(txs: Iterable[dict[str, Any]], url: str) -> list[dict[str, Any]]:
+    target = _norm_url(url)
+    found = [t for t in txs if _norm_url(t.get("endpoint")) == target]
+    found.sort(key=_txn_sort_key)
+    return found
+
+
+def _txn_ok(tx: Mapping[str, Any]) -> bool:
+    status = tx.get("http_status")
+    return bool(isinstance(status, int) and 200 <= status < 300 and not tx.get("error_type"))
+
+
+def _trace_summary(tx: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "txn_id": tx.get("txn_id"),
+        "http_status": tx.get("http_status"),
+        "business_status": tx.get("business_status"),
+        "error_type": tx.get("error_type") or "",
+        "raw_response_sha256": tx.get("raw_response_sha256"),
+        "raw_response_bytes": tx.get("raw_response_bytes"),
+        "raw_path": tx.get("raw_path"),
+        "raw_redacted": bool(tx.get("raw_redacted")),
+        "started_at": tx.get("started_at") or tx.get("ts_utc"),
+        "attempt_index": tx.get("attempt_index"),
+    }
+
+
+@contextlib.contextmanager
+def _trace_context(trace_dir: Any) -> Iterator[str | None]:
+    """显式 trace_dir 时临时把 p1a_trace 配置到该目录执行抓取，结束后恢复原状态。
+
+    trace_dir=None 时不动环境：若调用方已通过 IIA_P1A_TRACE_DIR 安装了记录器，
+    urllib 请求仍会被自动记录。
+    """
+    if trace_dir is None:
+        yield os.environ.get("IIA_P1A_TRACE_DIR", "").strip() or None
+        return
+    try:
+        import p1a_trace
+    except Exception:  # noqa: BLE001 - 无记录器时仍可抓取，只是没有 trace 绑定
+        yield None
+        return
+    old = os.environ.get(p1a_trace.TRACE_ENV)
+    path = str(pathlib.Path(trace_dir).expanduser().resolve())
+    os.environ[p1a_trace.TRACE_ENV] = path
+    try:
+        try:
+            p1a_trace.install_from_env()
+        except Exception:  # noqa: BLE001
+            pass
+        yield path
+    finally:
+        if old is None:
+            os.environ.pop(p1a_trace.TRACE_ENV, None)
+        else:
+            os.environ[p1a_trace.TRACE_ENV] = old
+        try:
+            p1a_trace.install_from_env()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def capture_calendar_sources(
+    trace_dir: Any = None,
+    timeout: float = DEFAULT_TIMEOUT,
+    calendar_path: Any = None,
+    *,
+    area: str = "cn",
+    archive_dir: Any = None,
+    source_urls: Iterable[str] | None = None,
+    user_agent: str | None = None,
+) -> dict[str, Any]:
+    """真实抓取 calendar 的官方 source_urls，落盘原始 wire bytes + 文本 + 抓取元数据。
+
+    * ``trace_dir``：若给出，临时把 p1a_trace 记录器配置到该目录（请求由 urllib
+      发出、被记录器透明落盘到 ``transactions-<pid>.jsonl`` 与 ``raw/<txn>.bin``），
+      并在每个源记录 ``fetch.trace``（txn_id / raw_path / raw_response_sha256 等）。
+      未给出时依赖调用方已设置的 ``IIA_P1A_TRACE_DIR``（有则同样绑定）。
+    * ``archive_dir``：原始 bytes 归档目录；缺省为 ``<trace_dir>/calendar_sources``。
+    * 返回 capture manifest（同时写到 ``<archive_dir>/capture.json``）。
+      任何单个源失败都如实写入 ``fetch.ok=False``、``fetch.error`` 与已收到的
+      wire bytes；不会伪造 200/内容，也不会把失败吞成成功。
+    """
+    cal_path = _resolve_calendar_path(calendar_path)
+    try:
+        cal_bytes = cal_path.read_bytes()
+        cal_obj = json.loads(cal_bytes.decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        cal_bytes, cal_obj = b"", {}
+    spec = ((cal_obj.get("markets") or {}).get(area) or {}) if isinstance(cal_obj, dict) else {}
+    urls = [str(u) for u in source_urls] if source_urls is not None else [str(u) for u in (spec.get("source_urls") or [])]
+    if not urls:
+        raise ValueError(f"no source_urls for area {area!r} in {cal_path}")
+    if archive_dir is None:
+        if trace_dir is None:
+            raise ValueError("capture_calendar_sources requires trace_dir or archive_dir")
+        archive_dir = pathlib.Path(trace_dir) / ARCHIVE_DIRNAME
+    arc = pathlib.Path(archive_dir).expanduser().resolve()
+    raw_dir = arc / RAW_DIRNAME
+    text_dir = arc / TEXT_DIRNAME
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    text_dir.mkdir(parents=True, exist_ok=True)
+
+    entries: list[dict[str, Any]] = []
+    effective_trace: str | None = None
+    with _trace_context(trace_dir) as td:
+        effective_trace = td
+        used_roles: set[str] = set()
+        for idx, url in enumerate(urls):
+            kind = _kind_from_url(url)
+            role = _ROLE_BY_KIND.get(kind, "unsupported_source")
+            if role in used_roles:
+                role = f"{role}-{idx + 1}"
+            used_roles.add(role)
+            fetch, raw, text, _text_err = _fetch_calendar_url(
+                url, timeout=float(timeout), user_agent=user_agent or DEFAULT_USER_AGENT)
+            sha = fetch["raw_sha256"]
+            stem = f"{role}-{sha[:16]}"
+            raw_file: dict[str, Any] | None = None
+            text_file: dict[str, Any] | None = None
+            if raw:
+                name = f"{stem}.bin"
+                _atomic_write(raw_dir / name, raw)
+                raw_file = {"name": name, "sha256": sha, "bytes": len(raw)}
+            if text is not None:
+                tname = f"{stem}.txt"
+                tbytes = text.encode("utf-8")
+                _atomic_write(text_dir / tname, tbytes)
+                text_file = {"name": tname, "sha256": _sha(tbytes), "chars": len(text)}
+            if effective_trace:
+                txs = _txns_for_url(_read_trace_transactions(effective_trace, include_index=False), url)
+                if txs:
+                    latest = txs[-1]
+                    summary = _trace_summary(latest)
+                    summary["hash_matches_capture"] = bool(latest.get("raw_response_sha256") == sha)
+                    fetch["trace"] = summary
+            entries.append({
+                "role": role, "kind": kind, "url": url, "fetch": fetch,
+                "raw_file": raw_file, "text_file": text_file,
+            })
+    manifest: dict[str, Any] = {
+        "schema": CAPTURE_SCHEMA,
+        "captured_at": _utc_now(),
+        "area": area,
+        "calendar_path": _calendar_label(cal_path),
+        "calendar_file_sha256": _sha(cal_bytes),
+        "source_urls": urls,
+        "trace_dir": str(pathlib.Path(effective_trace).resolve()) if effective_trace else None,
+        "archive_dir": str(arc),
+        "timeout_seconds": float(timeout),
+        "user_agent": user_agent or DEFAULT_USER_AGENT,
+        "sources": entries,
+    }
+    _write_json(arc / CAPTURE_FILENAME, manifest)
+    return manifest
+
+
+# ---------------------------------------------------------------------------
+# 解析：三份官方页面 → 结构化事实（全部是原始字节的纯函数）
+# ---------------------------------------------------------------------------
+
+class _ParseError(ValueError):
+    pass
+
+
+_CN_WEEKDAY = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
+_WD = "一二三四五六日天"
+_RANGE_RE = re.compile(
+    r"(\d{1,2})月(\d{1,2})日(?:[（(]星期[" + _WD + r"][）)])?至"
+    r"(?:(\d{1,2})月)?(\d{1,2})日(?:[（(]星期[" + _WD + r"][）)])?休市"
+)
+_RESUME_RE = re.compile(
+    r"(\d{1,2})月(\d{1,2})日(?:[（(]星期[" + _WD + r"][）)])?起?照常开市"
+)
+_EXTRA_WEEKEND_RE = re.compile(r"另外[，,]([^。；]*)为周末休市")
+_MONTH_DAY_RE = re.compile(r"(\d{1,2})月(\d{1,2})日")
+_WEEKDAY_PAREN_RE = re.compile(r"(\d{1,2})月(\d{1,2})日[（(]星期([" + _WD + r"])[）)]")
+_GOV_WEEKDAY_PAREN_RE = re.compile(r"(\d{1,2})月(\d{1,2})日[（(][^）)]*?周([" + _WD + r"])[）)]")
+
+
+def _date_range(year: int, m1: int, d1: int, m2: int | None, d2: int) -> tuple[dt.date, dt.date]:
+    try:
+        start = dt.date(year, m1, d1)
+        if m2 is not None and m2 < m1:
+            end = dt.date(year + 1, m2, d2)
+        else:
+            end = dt.date(year, m2 if m2 is not None else m1, d2)
+    except ValueError as exc:
+        raise _ParseError(f"invalid date: {exc}") from exc
+    if end < start:
+        raise _ParseError(f"date range end before start: {start}..{end}")
+    return start, end
+
+
+def _check_exchange_weekdays(compact: str, year: int) -> int:
+    checked = 0
+    for m in _WEEKDAY_PAREN_RE.finditer(compact):
+        try:
+            d = dt.date(year, int(m.group(1)), int(m.group(2)))
+        except ValueError as exc:
+            raise _ParseError(f"invalid weekday date: {exc}") from exc
+        if _CN_WEEKDAY[m.group(3)] != d.weekday():
+            raise _ParseError(f"weekday mismatch: {d.isoformat()} is not 星期{m.group(3)}")
+        checked += 1
+    return checked
+
+
+def _parse_exchange_block(name: str, year: int, body: str) -> dict[str, Any]:
+    """解析一段交易所休市安排的正文（上交所年度表行 / 深交所通知“一、休市安排”）。"""
+    compact = _strip_ws(body)
+    ranges: list[dict[str, str]] = []
+    for m in _RANGE_RE.finditer(compact):
+        start, end = _date_range(year, int(m.group(1)), int(m.group(2)),
+                                 int(m.group(3)) if m.group(3) else None, int(m.group(4)))
+        ranges.append({"start": start.isoformat(), "end": end.isoformat(), "reason": name})
+    if not ranges:
+        raise _ParseError(f"{name}: no 休市 date range found")
+    weekday_checked = _check_exchange_weekdays(compact, year)
+    extras: list[str] = []
+    for em in _EXTRA_WEEKEND_RE.finditer(compact):
+        for md in _MONTH_DAY_RE.finditer(em.group(1)):
+            d = dt.date(year, int(md.group(1)), int(md.group(2)))
+            if d.weekday() < 5:
+                raise _ParseError(f"{name}: '周末休市' date {d.isoformat()} is not a weekend")
+            extras.append(d.isoformat())
+    resume: list[str] = []
+    for rm in _RESUME_RE.finditer(compact):
+        d = dt.date(year, int(rm.group(1)), int(rm.group(2)))
+        resume.append(d.isoformat())
+    return {
+        "name": name,
+        "year": year,
+        "closure_ranges": ranges,
+        "extra_weekend_closures": sorted(set(extras)),
+        "resume_dates": sorted(set(resume)),
+        "weekday_consistency_checked": weekday_checked,
+    }
+
+
+def _parse_sse_annual(text: str) -> dict[str, Any]:
+    """上交所“年度休市安排”页：按 ``<year>年休市安排`` 分节 + 表格行 ``节日：/正文``。"""
+    heads = list(re.finditer(r"(?m)^\s*(\d{4})年休市安排\s*$", text))
+    if not heads:
+        raise _ParseError("no '<year>年休市安排' heading found")
+    sections: list[dict[str, Any]] = []
+    for i, m in enumerate(heads):
+        year = int(m.group(1))
+        chunk = text[m.end(): heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+        cut = re.search(r"(?m)^\s*(相关公告|相关链接)\s*$", chunk)
+        if cut:
+            chunk = chunk[:cut.start()]
+        lines = [ln.strip() for ln in chunk.splitlines() if ln.strip()]
+        holidays: list[dict[str, Any]] = []
+        j = 0
+        while j < len(lines):
+            hm = re.match(r"^([\u4e00-\u9fff]{2,6})：$", lines[j])
+            if hm and j + 1 < len(lines):
+                name = hm.group(1)
+                parts = [lines[j + 1]]
+                k = j + 2
+                while k < len(lines) and not re.match(r"^([\u4e00-\u9fff]{2,6})：$", lines[k]):
+                    parts.append(lines[k])
+                    k += 1
+                body = "".join(parts)
+                if "休市" in body:
+                    rec = _parse_exchange_block(name, year, body)
+                    rec["excerpt"] = body
+                    rec["excerpt_sha256"] = _sha(body.encode("utf-8"))
+                    holidays.append(rec)
+                j = k
+            else:
+                j += 1
+        if not holidays:
+            raise _ParseError(f"no holiday rows parsed in {year}年休市安排")
+        sections.append({"year": year, "holidays": holidays})
+    return {
+        "ok": True, "kind": "sse_annual_schedule", "error": None,
+        "sections": sections, "years": [s["year"] for s in sections], "warnings": [],
+    }
+
+
+def _parse_szse_notice(text: str) -> dict[str, Any]:
+    """深交所休市通知：标题取年份与节日范围，“一、休市安排”段取区间/开市日/周末休市。"""
+    compact = _strip_ws(text)
+    tm = re.search(r"关于(\d{4})年(.+?)休市安排的通知", compact)
+    if not tm:
+        raise _ParseError("no '关于<year>年...休市安排的通知' title found")
+    year = int(tm.group(1))
+    scope = tm.group(2)
+    bm = re.search(r"一、休市安排(.+?)(?:二、|$)", compact)
+    body = bm.group(1) if bm else compact
+    rec = _parse_exchange_block(scope, year, body)
+    rec["excerpt"] = body[:600]
+    rec["excerpt_sha256"] = _sha(body[:600].encode("utf-8"))
+    return {
+        "ok": True, "kind": "szse_closure_notice", "error": None,
+        "year": year, "scope": scope, "holidays": [rec], "warnings": [],
+    }
+
+
+def _parse_gov_holiday(name: str, year: int, body: str) -> dict[str, Any]:
+    """解析国务院通知里单个节日的正文（已去空白）。"""
+    ranges: list[dict[str, str]] = []
+    date_set: set[dt.date] = set()
+    for m in re.finditer(
+        r"(\d{1,2})月(\d{1,2})日(?:[（(][^）)]*[）)])?至(?:(\d{1,2})月)?(\d{1,2})日(?:[（(][^）)]*[）)])?放假",
+        body,
+    ):
+        start, end = _date_range(year, int(m.group(1)), int(m.group(2)),
+                                 int(m.group(3)) if m.group(3) else None, int(m.group(4)))
+        ranges.append({"start": start.isoformat(), "end": end.isoformat(), "reason": name})
+        date_set.update(_date_iter(start, end))
+    for m in re.finditer(r"(\d{1,2})月(\d{1,2})日(?:[（(][^）)]*[）)])?放假", body):
+        d = dt.date(year, int(m.group(1)), int(m.group(2)))
+        date_set.add(d)
+        iso = d.isoformat()
+        if not any(r["start"] <= iso <= r["end"] for r in ranges):
+            ranges.append({"start": iso, "end": iso, "reason": name})
+    if not ranges:
+        raise _ParseError(f"{name}: no 放假 date found")
+    # 个位数/中文星期一致性校验：X月Y日（...周Z）
+    wd_checked = 0
+    for m in _GOV_WEEKDAY_PAREN_RE.finditer(body):
+        try:
+            d = dt.date(year, int(m.group(1)), int(m.group(2)))
+        except ValueError as exc:
+            raise _ParseError(f"invalid weekday date: {exc}") from exc
+        if _CN_WEEKDAY[m.group(3)] != d.weekday():
+            raise _ParseError(f"weekday mismatch: {d.isoformat()} is not 周{m.group(3)}")
+        wd_checked += 1
+    makeup: list[str] = []
+    for sentence in re.split(r"[。；]", body):
+        if "上班" not in sentence:
+            continue
+        for md in _MONTH_DAY_RE.finditer(sentence):
+            try:
+                makeup.append(dt.date(year, int(md.group(1)), int(md.group(2))).isoformat())
+            except ValueError as exc:
+                raise _ParseError(f"invalid makeup workday: {exc}") from exc
+    stated = None
+    sm = re.search(r"共(\d+)天", body)
+    if sm:
+        stated = int(sm.group(1))
+        if stated != len(date_set):
+            raise _ParseError(f"{name}: stated 共{stated}天 but parsed {len(date_set)} dates")
+    return {
+        "name": name, "year": year,
+        "holiday_ranges": ranges,
+        "makeup_workdays": sorted(set(makeup)),
+        "stated_days": stated,
+        "computed_days": len(date_set),
+        "days_consistent": (stated == len(date_set)) if stated is not None else None,
+        "weekday_consistency_checked": wd_checked,
+        "excerpt": body,
+        "excerpt_sha256": _sha(body.encode("utf-8")),
+    }
+
+
+def _parse_govcn_notice(text: str) -> dict[str, Any]:
+    """国务院办公厅“关于YYYY年部分节假日安排的通知”：逐节日解析放假区间与调休上班日。"""
+    compact_all = _strip_ws(text)
+    tm = re.search(r"关于(\d{4})年部分节假日安排的通知", compact_all)
+    if not tm:
+        raise _ParseError("no '关于<year>年部分节假日安排的通知' title found")
+    year = int(tm.group(1))
+    holidays: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for line in text.splitlines():
+        c = _strip_ws(line)
+        m = re.match(r"^[一二三四五六七八九十]+、([\u4e00-\u9fff]{2,4})：(.+)$", c)
+        if not m or "放假" not in c:
+            continue
+        name, body = m.group(1), m.group(2)
+        if name in seen:
+            raise _ParseError(f"duplicate holiday row: {name}")
+        seen.add(name)
+        holidays.append(_parse_gov_holiday(name, year, body))
+    if len(holidays) < 5:
+        raise _ParseError(f"only {len(holidays)} holiday rows parsed in {year} notice")
+    return {
+        "ok": True, "kind": "state_council_holiday_notice", "error": None,
+        "year": year, "holidays": holidays, "warnings": [],
+    }
+
+
+def _parse_source(kind: str, text: str) -> dict[str, Any]:
+    try:
+        if kind == "sse_annual_schedule":
+            return _parse_sse_annual(text)
+        if kind == "szse_closure_notice":
+            return _parse_szse_notice(text)
+        if kind == "state_council_holiday_notice":
+            return _parse_govcn_notice(text)
+        return {"ok": False, "kind": kind, "error": "unsupported_source_kind"}
+    except _ParseError as exc:
+        return {"ok": False, "kind": kind, "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - 解析失败必须 fail-closed 而非崩溃/冒充成功
+        return {"ok": False, "kind": kind, "error": f"{type(exc).__name__}: {exc}"}
+
+
+# ---------------------------------------------------------------------------
+# 逐日推导（显式规则） + 与 market_calendar 比对
+# ---------------------------------------------------------------------------
+
+def canonical_sessions_sha256(sessions: Iterable[Mapping[str, Any]]) -> str:
+    """生成日历 canonical hash：按日期排序的 ``date\\topen|closed\\tsession_type``。"""
+    rows: list[tuple[str, bool, str]] = []
+    for s in sessions:
+        if not isinstance(s, Mapping):
+            continue
+        rows.append((str(s.get("date") or "")[:10], s.get("is_open") is True, str(s.get("session_type") or "")))
+    rows.sort(key=lambda r: r[0])
+    payload = "\n".join(f"{d}\t{'open' if o else 'closed'}\t{t}" for d, o, t in rows) + "\n"
+    return _sha(payload.encode("utf-8"))
+
+
+def _calendar_sessions(cal_obj: Any, area: str) -> tuple[list[dict[str, Any]] | None, dict[str, Any]]:
+    spec = ((cal_obj.get("markets") or {}).get(area) if isinstance(cal_obj, dict) else None) or {}
+    if not isinstance(spec, dict):
+        return None, {}
+    sessions = spec.get("sessions")
+    if not isinstance(sessions, list) or not sessions:
+        return None, spec
+    out: list[dict[str, Any]] = []
+    for s in sessions:
+        if not isinstance(s, dict) or not s.get("date"):
+            return None, spec
+        out.append({
+            "date": str(s.get("date"))[:10],
+            "is_open": s.get("is_open") is True,
+            "session_type": str(s.get("session_type") or ""),
+        })
+    return out, spec
+
+
+def _year_signature(section: Mapping[str, Any]) -> str:
+    """用于重复年度公告一致性比较：只留日期事实，不含摘录文本。"""
+    rows: list[tuple[str, tuple[str, str]]] = []
+    for h in section.get("holidays") or []:
+        rows.append((str(h.get("name") or ""), tuple(sorted(
+            (str(r.get("start")), str(r.get("end"))) for r in (h.get("closure_ranges") or [])))))
+    return json.dumps(sorted(rows), ensure_ascii=False)
+
+
+def _ints(value: Any) -> list[int]:
+    out: list[int] = []
+    if isinstance(value, (list, tuple)):
+        for v in value:
+            try:
+                out.append(int(v))
+            except Exception:  # noqa: BLE001
+                continue
+    return out
+
+
+def _derive(parsed_sources: list[dict[str, Any]], coverage_start: dt.date, coverage_end: dt.date) -> dict[str, Any]:
+    """按显式规则从已解析的官方事实推出 sessions；返回 derivation + failures + warnings。"""
+    failures: list[str] = []
+    warnings: list[str] = []
+    exchange_annual: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
+    state_council: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
+    partial: list[dict[str, Any]] = []
+    for src in parsed_sources:
+        role = src["role"]
+        p = src.get("parse") or {}
+        if not p.get("ok"):
+            _add_unique(failures, f"parse_failed:{role}")
+            continue
+        kind = p.get("kind")
+        if kind == "sse_annual_schedule":
+            for section in p.get("sections") or []:
+                y = int(section["year"])
+                if y in exchange_annual:
+                    if _year_signature(exchange_annual[y][1]) != _year_signature(section):
+                        _add_unique(failures, f"conflicting_exchange_annual_schedule:{y}")
+                    continue
+                exchange_annual[y] = (src, section)
+        elif kind == "szse_closure_notice":
+            partial.append(src)
+        elif kind == "state_council_holiday_notice":
+            y = int(p["year"])
+            if y in state_council:
+                if _canon(state_council[y][1]) != _canon(p):
+                    _add_unique(failures, f"conflicting_state_council_notice:{y}")
+                continue
+            state_council[y] = (src, p)
+        else:
+            _add_unique(warnings, f"source_not_used_by_derivation:{role}:{kind}")
+
+    years_needed = list(range(coverage_start.year, coverage_end.year + 1))
+    basis: dict[int, dict[str, Any]] = {}
+    years_out: dict[str, Any] = {}
+    for y in years_needed:
+        entry: dict[str, Any] | None = None
+        if y in exchange_annual:
+            src, section = exchange_annual[y]
+            closure_dates: set[dt.date] = set()
+            reasons: dict[dt.date, str] = {}
+            closure_ranges: list[dict[str, str]] = []
+            extras: list[str] = []
+            resume: list[str] = []
+            for h in section.get("holidays") or []:
+                for rg in h.get("closure_ranges") or []:
+                    closure_ranges.append({"start": str(rg["start"]), "end": str(rg["end"]), "reason": str(rg.get("reason") or h.get("name"))})
+                    try:
+                        rs, re_ = dt.date.fromisoformat(str(rg["start"])), dt.date.fromisoformat(str(rg["end"]))
+                    except ValueError:
+                        _add_unique(failures, f"bad_closure_range:{y}:{rg}")
+                        continue
+                    for d in _date_iter(rs, re_):
+                        closure_dates.add(d)
+                        reasons.setdefault(d, str(h.get("name") or ""))
+                extras.extend(str(x) for x in (h.get("extra_weekend_closures") or []))
+                resume.extend(str(x) for x in (h.get("resume_dates") or []))
+            for iso in resume:
+                try:
+                    d = dt.date.fromisoformat(iso)
+                except ValueError:
+                    _add_unique(failures, f"bad_resume_date:{y}:{iso}")
+                    continue
+                if d.weekday() >= 5 or d in closure_dates:
+                    _add_unique(failures, f"exchange_resume_date_not_open:{iso}")
+            method = "exchange_annual_closure_schedule"
+            rule_id = "exchange_closure_notice_full_year"
+            evidence_grade = "exchange_official_closure_schedule"
+            entry = {
+                "year": y, "method": method, "rule_id": rule_id,
+                "used_sources": [src["role"]],
+                "evidence_grade": evidence_grade,
+                "closure_ranges": closure_ranges,
+                "extra_weekend_closures": sorted(set(extras)),
+                "resume_dates": sorted(set(resume)),
+                "weekday_closures": [
+                    {"date": d.isoformat(), "reason": reasons.get(d, "")}
+                    for d in sorted(closure_dates) if d.weekday() < 5
+                ],
+                "closure_source_dates": len(closure_dates),
+            }
+            basis[y] = {"closure_dates": closure_dates, "reasons": reasons, "method": method,
+                        "used_sources": [src["role"]], "rule_id": rule_id}
+        elif y in state_council:
+            src, p = state_council[y]
+            closure_dates = set()
+            reasons = {}
+            closure_ranges = []
+            makeup: list[str] = []
+            for h in p.get("holidays") or []:
+                for rg in h.get("holiday_ranges") or []:
+                    closure_ranges.append({"start": str(rg["start"]), "end": str(rg["end"]), "reason": str(rg.get("reason") or h.get("name"))})
+                    try:
+                        rs, re_ = dt.date.fromisoformat(str(rg["start"])), dt.date.fromisoformat(str(rg["end"]))
+                    except ValueError:
+                        _add_unique(failures, f"bad_holiday_range:{y}:{rg}")
+                        continue
+                    for d in _date_iter(rs, re_):
+                        closure_dates.add(d)
+                        reasons.setdefault(d, str(h.get("name") or ""))
+                makeup.extend(str(x) for x in (h.get("makeup_workdays") or []))
+            for iso in makeup:
+                try:
+                    d = dt.date.fromisoformat(iso)
+                except ValueError:
+                    _add_unique(failures, f"bad_makeup_workday:{y}:{iso}")
+                    continue
+                if d in closure_dates:
+                    _add_unique(failures, f"makeup_workday_inside_holiday:{iso}")
+            method = "state_council_holiday_schedule_plus_exchange_weekend_rule"
+            rule_id = "state_council_holiday_schedule_plus_weekend"
+            evidence_grade = "state_council_official_holidays_plus_declared_exchange_rule"
+            entry = {
+                "year": y, "method": method, "rule_id": rule_id,
+                "used_sources": [src["role"]],
+                "evidence_grade": evidence_grade,
+                "closure_ranges": closure_ranges,
+                "extra_weekend_closures": [],
+                "resume_dates": [],
+                "makeup_workdays": sorted(set(makeup)),
+                "makeup_workdays_remain_closed": sorted({x for x in makeup if dt.date.fromisoformat(x).weekday() >= 5}),
+                "weekday_closures": [
+                    {"date": d.isoformat(), "reason": reasons.get(d, "")}
+                    for d in sorted(closure_dates) if d.weekday() < 5
+                ],
+                "closure_source_dates": len(closure_dates),
+            }
+            basis[y] = {"closure_dates": closure_dates, "reasons": reasons, "method": method,
+                        "used_sources": [src["role"]], "rule_id": rule_id}
+        else:
+            _add_unique(failures, f"no_official_source_for_year:{y}")
+        if entry is not None:
+            years_out[str(y)] = entry
+
+    # 若同一年既有交易所年度公告又有国务院通知，额外核对国务院“放假”日期均被交易所公告关闭。
+    for y, (src, p) in state_council.items():
+        if y not in basis or basis[y]["method"] != "exchange_annual_closure_schedule":
+            continue
+        mism: list[str] = []
+        for h in p.get("holidays") or []:
+            for rg in h.get("holiday_ranges") or []:
+                for d in _date_iter(dt.date.fromisoformat(rg["start"]), dt.date.fromisoformat(rg["end"])):
+                    if d.weekday() < 5 and d not in basis[y]["closure_dates"]:
+                        mism.append(d.isoformat())
+        if mism:
+            for iso in mism:
+                _add_unique(failures, f"state_council_holiday_not_closed_by_exchange:{iso}")
+        years_out[str(y)].setdefault("cross_checks", []).append({
+            "source": src["role"], "type": "state_council_holidays_subset_of_exchange_closures",
+            "checked": sum(1 for h in (p.get("holidays") or []) for rg in (h.get("holiday_ranges") or [])),
+            "mismatches": mism, "ok": not mism,
+        })
+
+    # 部分年度交易所通知（深交所）只做交叉核对
+    for src in partial:
+        p = src["parse"]
+        if not p.get("ok"):
+            continue
+        y = int(p.get("year") or 0)
+        role = src["role"]
+        scope = p.get("scope") or ""
+        _add_unique(warnings, f"partial_exchange_notice_crosscheck_only:{role}:{y}年{scope}")
+        if y not in basis:
+            _add_unique(failures, f"partial_notice_year_not_derived:{role}:{y}")
+            continue
+        b = basis[y]
+        mismatches: list[str] = []
+        checked = 0
+        for h in p.get("holidays") or []:
+            for rg in h.get("closure_ranges") or []:
+                for d in _date_iter(dt.date.fromisoformat(rg["start"]), dt.date.fromisoformat(rg["end"])):
+                    checked += 1
+                    if d.weekday() < 5 and d not in b["closure_dates"]:
+                        mismatches.append(d.isoformat())
+            for iso in h.get("extra_weekend_closures") or []:
+                checked += 1
+                d = dt.date.fromisoformat(iso)
+                if d.weekday() < 5 and d not in b["closure_dates"]:
+                    mismatches.append(iso)
+            for iso in h.get("resume_dates") or []:
+                checked += 1
+                d = dt.date.fromisoformat(iso)
+                if d.weekday() >= 5 or d in b["closure_dates"]:
+                    mismatches.append(iso)
+        mismatches = sorted(set(mismatches))
+        for iso in mismatches:
+            _add_unique(failures, f"partial_notice_conflict:{role}:{iso}")
+        years_out.setdefault(str(y), {}).setdefault("cross_checks", []).append({
+            "source": role, "type": "partial_exchange_notice_dates",
+            "scope": scope, "checked": checked, "mismatches": mismatches, "ok": not mismatches,
+        })
+
+    derived_sessions: list[dict[str, Any]] = []
+    missing_years: set[int] = set()
+    for d in _date_iter(coverage_start, coverage_end):
+        y = d.year
+        b = basis.get(y)
+        if b is None:
+            if y not in missing_years:
+                missing_years.add(y)
+                _add_unique(failures, f"no_official_source_for_year:{y}")
+            is_open = False
+        else:
+            is_open = d.weekday() < 5 and d not in b["closure_dates"]
+        derived_sessions.append({
+            "date": d.isoformat(), "is_open": is_open,
+            "session_type": "full" if is_open else "closed",
+        })
+
+    for y in years_needed:
+        key = str(y)
+        if key not in years_out:
+            continue
+        days = [s for s in derived_sessions if s["date"].startswith(f"{y}-")]
+        years_out[key]["days_in_coverage"] = len(days)
+        years_out[key]["open_days"] = sum(1 for s in days if s["is_open"])
+        years_out[key]["closed_days"] = sum(1 for s in days if not s["is_open"])
+        if years_out[key]["method"] == "state_council_holiday_schedule_plus_exchange_weekend_rule":
+            _add_unique(warnings, f"state_council_rule_derived:{y}:no exchange annual closure notice in captured sources; derived from State Council holiday notice under declared exchange weekend/makeup rule")
+
+    open_dates = [s["date"] for s in derived_sessions if s["is_open"]]
+    derivation: dict[str, Any] = {
+        "rule_version": RULE_VERSION,
+        "rules_ref": "derivation_spec.rules",
+        "years": years_out,
+        "derived_sessions_count": len(derived_sessions),
+        "derived_open_days": len(open_dates),
+        "derived_closed_days": len(derived_sessions) - len(open_dates),
+        "derived_canonical_sha256": canonical_sessions_sha256(derived_sessions),
+        "derived_open_dates_sha256": _sha(("\n".join(open_dates) + "\n").encode("utf-8")),
+    }
+    return {
+        "derivation": derivation, "derived_sessions": derived_sessions,
+        "failures": failures, "warnings": warnings,
+    }
+
+
+def _analyze(
+    area: str, cal_bytes: bytes, cal_obj: Any, raw_sources: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """核心确定性函数：原始 bytes + 当前 calendar → 源解析/推导/逐日差异/证据边界。"""
+    failures: list[str] = []
+    warnings: list[str] = []
+    cal_sessions, spec = _calendar_sessions(cal_obj, area)
+    if cal_sessions is None:
+        _add_unique(failures, "calendar_sessions_invalid")
+        cal_sessions = []
+    try:
+        coverage_start = dt.date.fromisoformat(str(spec.get("coverage_start"))[:10])
+        coverage_end = dt.date.fromisoformat(str(spec.get("coverage_end"))[:10])
+    except Exception:  # noqa: BLE001
+        coverage_start = dt.date.fromisoformat(cal_sessions[0]["date"]) if cal_sessions else dt.date(2026, 1, 1)
+        coverage_end = dt.date.fromisoformat(cal_sessions[-1]["date"]) if cal_sessions else dt.date(2027, 12, 31)
+        _add_unique(failures, "calendar_coverage_invalid")
+    if coverage_start > coverage_end:
+        _add_unique(failures, "calendar_coverage_invalid")
+    declared_urls = [str(u) for u in (spec.get("source_urls") or [])]
+    captured_urls = [str(s.get("url") or "") for s in raw_sources]
+    urls_match = (len(declared_urls) == len(captured_urls)
+                  and len(set(declared_urls)) == len(declared_urls)
+                  and set(declared_urls) == set(captured_urls))
+    if not urls_match:
+        _add_unique(failures, "calendar_source_urls_mismatch")
+
+    sources_out: list[dict[str, Any]] = []
+    parsed_for_derive: list[dict[str, Any]] = []
+    for i, item in enumerate(raw_sources):
+        url = str(item.get("url") or "")
+        kind = str(item.get("kind") or _kind_from_url(url))
+        role = str(item.get("role") or f"source_{i}")
+        fetch = dict(item.get("fetch") or {})
+        raw = item.get("raw_bytes") or b""
+        if not isinstance(raw, (bytes, bytearray)):
+            raw = b""
+        raw = bytes(raw)
+        parse: dict[str, Any]
+        if not fetch.get("ok"):
+            _add_unique(failures, f"source_fetch_failed:{role}")
+            parse = {"ok": False, "kind": kind, "error": "fetch_failed"}
+        elif not raw:
+            _add_unique(failures, f"source_empty_body:{role}")
+            parse = {"ok": False, "kind": kind, "error": "empty_body"}
+        elif _sha(raw) != fetch.get("raw_sha256"):
+            _add_unique(failures, f"raw_hash_mismatch:{role}")
+            parse = {"ok": False, "kind": kind, "error": "raw_hash_mismatch"}
+        else:
+            text, text_err = _wire_to_text(raw, str(fetch.get("content_encoding") or ""),
+                                           str(fetch.get("content_type") or ""))
+            if text is None:
+                _add_unique(failures, f"text_decode_failed:{role}:{text_err}")
+                parse = {"ok": False, "kind": kind, "error": text_err or "text_decode_failed"}
+            else:
+                parse = _parse_source(kind, text)
+                if not parse.get("ok"):
+                    _add_unique(failures, f"parse_failed:{role}:{parse.get('error')}")
+        out_src = {
+            "role": role, "kind": kind, "url": url,
+            "fetch": fetch, "raw_file": dict(item.get("raw_file") or {}),
+            "parse": parse,
+        }
+        sources_out.append(out_src)
+        parsed_for_derive.append(out_src)
+
+    derived = _derive(parsed_for_derive, coverage_start, coverage_end)
+    for f in derived["failures"]:
+        _add_unique(failures, f)
+    for w in derived["warnings"]:
+        _add_unique(warnings, w)
+    derived_sessions = derived["derived_sessions"]
+
+    # 逐日比对 market_calendar
+    cal_map = {s["date"]: s for s in cal_sessions}
+    der_map = {s["date"]: s for s in derived_sessions}
+    diffs: list[dict[str, Any]] = []
+    for d in sorted(set(cal_map) | set(der_map)):
+        c = cal_map.get(d)
+        x = der_map.get(d)
+        if c is None:
+            diffs.append({"date": d, "type": "missing_in_calendar", "derived_is_open": x["is_open"]})
+        elif x is None:
+            diffs.append({"date": d, "type": "missing_in_derivation", "calendar_is_open": c["is_open"]})
+        elif bool(c["is_open"]) != bool(x["is_open"]) or c["session_type"] != x["session_type"]:
+            diffs.append({
+                "date": d, "type": "state_mismatch",
+                "calendar_is_open": c["is_open"], "derived_is_open": x["is_open"],
+                "calendar_session_type": c["session_type"], "derived_session_type": x["session_type"],
+            })
+    if cal_sessions and (cal_sessions[0]["date"] != coverage_start.isoformat()
+                         or cal_sessions[-1]["date"] != coverage_end.isoformat()):
+        _add_unique(failures, "calendar_coverage_mismatch")
+    cal_canon = canonical_sessions_sha256(cal_sessions)
+    der_canon = derived["derivation"]["derived_canonical_sha256"]
+    match = (len(diffs) == 0 and len(cal_sessions) == len(derived_sessions))
+    if not match:
+        _add_unique(failures, f"calendar_differs_from_derivation:{len(diffs)}")
+    comparison: dict[str, Any] = {
+        "coverage_start": coverage_start.isoformat(),
+        "coverage_end": coverage_end.isoformat(),
+        "calendar_session_count": len(cal_sessions),
+        "derived_session_count": len(derived_sessions),
+        "match": match,
+        "difference_count": len(diffs),
+        "differences": diffs[:MAX_DIFFERENCES],
+        "differences_truncated": len(diffs) > MAX_DIFFERENCES,
+        "calendar_canonical_sha256": cal_canon,
+        "derived_canonical_sha256": der_canon,
+        "calendar_generated_at": cal_obj.get("generated_at") if isinstance(cal_obj, dict) else None,
+        "calendar_source": spec.get("source"),
+        "calendar_source_urls": declared_urls,
+        "calendar_official_verified_years": _ints(spec.get("official_verified_years")),
+        "calendar_description": cal_obj.get("description") if isinstance(cal_obj, dict) else None,
+    }
+
+    years_out = derived["derivation"]["years"]
+    exchange_years = sorted(int(y) for y, v in years_out.items()
+                            if v.get("method") == "exchange_annual_closure_schedule")
+    state_years = sorted(int(y) for y, v in years_out.items()
+                         if v.get("method") == "state_council_holiday_schedule_plus_exchange_weekend_rule")
+    partial_years = sorted({int(s["parse"]["year"]) for s in sources_out
+                            if s["parse"].get("ok") and s["parse"].get("kind") == "szse_closure_notice"
+                            and s["parse"].get("year")})
+    claimed = _ints(spec.get("official_verified_years"))
+    missing_exchange = [y for y in claimed if y not in exchange_years]
+    for y in missing_exchange:
+        _add_unique(warnings, f"exchange_annual_notice_missing_for_claimed_year:{y}:{years_out.get(str(y), {}).get('method', 'no_basis')}")
+    evidence: dict[str, Any] = {
+        "claimed_official_verified_years": claimed,
+        "exchange_annual_notice_years": exchange_years,
+        "state_council_rule_derived_years": state_years,
+        "exchange_partial_notice_years": partial_years,
+        "exchange_annual_notice_covers_claimed_years": len(missing_exchange) == 0,
+        "missing_exchange_annual_notice_for_claimed_years": missing_exchange,
+        "disclosure": (
+            "交易所年度休市公告逐条覆盖的年份见 exchange_annual_notice_years；其余年份由国务院办公厅"
+            "节假日安排通知 + 显式周末/调休规则推导（state_council_rule_derived_years），"
+            "不能称为“交易所休市公告已逐条核验”。深交所当前来源只覆盖 2026 年中秋节、国庆节，仅作交叉核对。"
+        ),
+    }
+    return {
+        "sources": sources_out,
+        "derivation": derived["derivation"],
+        "comparison": comparison,
+        "evidence": evidence,
+        "failures": failures,
+        "warnings": warnings,
+    }
+
+
+# ---------------------------------------------------------------------------
+# build：从 capture 归档生成 report + 报告旁 raw 归档
+# ---------------------------------------------------------------------------
+
+def _copy_bundle(src_arc: pathlib.Path, dst_arc: pathlib.Path, capture: Mapping[str, Any],
+                 raw_sources: list[dict[str, Any]]) -> None:
+    dst_arc.mkdir(parents=True, exist_ok=True)
+    (dst_arc / RAW_DIRNAME).mkdir(parents=True, exist_ok=True)
+    (dst_arc / TEXT_DIRNAME).mkdir(parents=True, exist_ok=True)
+    try:
+        if (src_arc / CAPTURE_FILENAME).is_file() and (src_arc / CAPTURE_FILENAME).resolve() != (dst_arc / CAPTURE_FILENAME).resolve():
+            _atomic_write(dst_arc / CAPTURE_FILENAME, (src_arc / CAPTURE_FILENAME).read_bytes())
+    except OSError:
+        pass
+    for item in raw_sources:
+        name = str((item.get("raw_file") or {}).get("name") or "")
+        raw = item.get("raw_bytes") or b""
+        if name and raw:
+            target = dst_arc / RAW_DIRNAME / name
+            if not target.is_file() or target.read_bytes() != raw:
+                _atomic_write(target, raw)
+    for s in capture.get("sources") or []:
+        tf = s.get("text_file")
+        if isinstance(tf, dict) and tf.get("name"):
+            sp = src_arc / TEXT_DIRNAME / str(tf["name"])
+            dp = dst_arc / TEXT_DIRNAME / str(tf["name"])
+            if sp.is_file() and not dp.is_file():
+                _atomic_write(dp, sp.read_bytes())
+
+
+def build_calendar_provenance(
+    calendar_path: Any = None,
+    report_path: Any = None,
+    trace_dir: Any = None,
+    *,
+    area: str = "cn",
+    archive_dir: Any = None,
+    capture: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """从 capture 归档（默认 ``<trace_dir>/calendar_sources``）生成 provenance report。
+
+    不联网；若给了 ``report_path`` 则写报告并把 raw/文本归档镜像到
+    ``<report_dir>/calendar_sources``，使离线 ``verify_calendar_provenance`` 可复核。
+    """
+    cal_path = _resolve_calendar_path(calendar_path)
+    cal_bytes = cal_path.read_bytes()
+    cal_obj = json.loads(cal_bytes.decode("utf-8"))
+    if capture is None:
+        if archive_dir is None:
+            if trace_dir is None:
+                raise ValueError("build_calendar_provenance requires archive_dir, trace_dir or capture")
+            archive_dir = pathlib.Path(trace_dir) / ARCHIVE_DIRNAME
+        arc = pathlib.Path(archive_dir).expanduser().resolve()
+        cap_path = arc / CAPTURE_FILENAME
+        if not cap_path.is_file():
+            raise FileNotFoundError(f"capture manifest not found: {cap_path}")
+        capture = json.loads(cap_path.read_text(encoding="utf-8"))
+    else:
+        arc = pathlib.Path(archive_dir).expanduser().resolve() if archive_dir is not None else None
+        if arc is None and capture.get("archive_dir"):
+            arc = pathlib.Path(str(capture["archive_dir"])).expanduser().resolve()
+
+    raw_sources: list[dict[str, Any]] = []
+    for item in capture.get("sources") or []:
+        rf = dict(item.get("raw_file") or {})
+        name = str(rf.get("name") or "")
+        raw = b""
+        if arc is not None and name:
+            rp = arc / RAW_DIRNAME / name
+            if rp.is_file():
+                raw = rp.read_bytes()
+        raw_sources.append({
+            "role": item.get("role"), "kind": item.get("kind"), "url": item.get("url"),
+            "fetch": item.get("fetch"), "raw_file": rf, "raw_bytes": raw,
+        })
+    analysis = _analyze(area, cal_bytes, cal_obj, raw_sources)
+    failures = list(analysis["failures"])
+    warnings = list(analysis["warnings"])
+    if arc is None:
+        _add_unique(failures, "archive_dir_unresolved")
+    else:
+        for s in raw_sources:
+            rf = s.get("raw_file") or {}
+            if not rf:
+                continue
+            if not s.get("raw_bytes"):
+                _add_unique(failures, f"archive_missing:{s['role']}")
+            elif _sha(s["raw_bytes"]) != rf.get("sha256"):
+                _add_unique(failures, f"archive_hash_mismatch:{s['role']}")
+        if capture.get("calendar_file_sha256") and capture["calendar_file_sha256"] != _sha(cal_bytes):
+            _add_unique(failures, "capture_calendar_changed_since_capture")
+
+    comp = analysis["comparison"]
+    report: dict[str, Any] = {
+        "schema": SCHEMA,
+        "report_kind": "official_calendar_provenance",
+        "generated_at": _utc_now(),
+        "area": area,
+        "rule_version": RULE_VERSION,
+        "parser_version": PARSER_VERSION,
+        "calendar_path": _calendar_label(cal_path),
+        "calendar_file_sha256": _sha(cal_bytes),
+        "calendar_canonical_sha256": comp["calendar_canonical_sha256"],
+        "calendar_generated_at": comp["calendar_generated_at"],
+        "calendar_source": comp["calendar_source"],
+        "calendar_source_urls": comp["calendar_source_urls"],
+        "calendar_official_verified_years": comp["calendar_official_verified_years"],
+        "sources": analysis["sources"],
+        "derivation_spec": DERIVATION_SPEC,
+        "derivation": analysis["derivation"],
+        "comparison": comp,
+        "evidence": analysis["evidence"],
+        "verification": {
+            "verified": not failures,
+            "failures": failures,
+            "warnings": warnings,
+            "verified_at": _utc_now(),
+        },
+        "archive": {
+            "dir": ARCHIVE_DIRNAME, "raw_dir": RAW_DIRNAME,
+            "text_dir": TEXT_DIRNAME, "capture": CAPTURE_FILENAME,
+        },
+        "capture": {
+            "captured_at": capture.get("captured_at"),
+            "trace_dir": capture.get("trace_dir"),
+            "timeout_seconds": capture.get("timeout_seconds"),
+            "source_urls": capture.get("source_urls"),
+        },
+    }
+    if report_path is not None:
+        report_path = pathlib.Path(report_path).expanduser().resolve()
+        bundle = report_path.parent / ARCHIVE_DIRNAME
+        if arc is not None:
+            _copy_bundle(arc, bundle, capture, raw_sources)
+        else:
+            bundle.mkdir(parents=True, exist_ok=True)
+        report["archive"]["dir"] = ARCHIVE_DIRNAME
+    else:
+        report["archive"]["dir"] = str(arc) if arc is not None else ""
+    report["canonical_payload_sha256"] = _sha(_canon(report))
+    if report_path is not None:
+        _write_json(report_path, report)
+    return report
+
+
+# ---------------------------------------------------------------------------
+# verify：离线 fail-closed 复核
+# ---------------------------------------------------------------------------
+
+def _report_bundle_dir(report: Mapping[str, Any], report_path: pathlib.Path) -> pathlib.Path | None:
+    arc = report.get("archive") if isinstance(report.get("archive"), Mapping) else {}
+    d = str(arc.get("dir") or ARCHIVE_DIRNAME)
+    if not d:
+        return None
+    p = pathlib.Path(d)
+    return p if p.is_absolute() else (report_path.parent / p)
+
+
+def _trace_binding_check(txs: list[dict[str, Any]], trace_dir: pathlib.Path, src: Mapping[str, Any],
+                         fetched_raw_sha: str) -> tuple[list[str], dict[str, Any]]:
+    """核对报告 pin 的源在 trace 中的最新事务；返回 (failures, binding summary)。"""
+    fails: list[str] = []
+    role = str(src.get("role") or "")
+    url = str(src.get("url") or "")
+    matches = _txns_for_url(txs, url)
+    binding: dict[str, Any] = {"role": role, "url": url, "total_transactions": len(matches), "found": bool(matches)}
+    if not matches:
+        fails.append(f"trace_binding_missing:{role}")
+        return fails, binding
+    latest = matches[-1]
+    binding.update(_trace_summary(latest))
+    binding["attempt_index"] = latest.get("attempt_index")
+    if not _txn_ok(latest):
+        fails.append(f"trace_latest_fetch_failed:{role}:http_status={latest.get('http_status')}")
+    elif latest.get("raw_response_sha256") != fetched_raw_sha:
+        fails.append(f"trace_hash_changed:{role}")
+    elif not latest.get("raw_path"):
+        fails.append(f"trace_raw_missing:{role}")
+    else:
+        rp = trace_dir / str(latest["raw_path"])
+        if not rp.is_file():
+            fails.append(f"trace_raw_missing:{role}")
+        else:
+            stored = rp.read_bytes()
+            stored_sha = _sha(stored)
+            if latest.get("raw_redacted"):
+                expect = str(latest.get("raw_stored_sha256") or "")
+                if expect and stored_sha != expect:
+                    fails.append(f"trace_raw_hash_mismatch:{role}")
+                elif stored_sha != fetched_raw_sha and not expect:
+                    fails.append(f"trace_raw_hash_mismatch:{role}")
+            elif stored_sha != fetched_raw_sha:
+                fails.append(f"trace_raw_hash_mismatch:{role}")
+    return fails, binding
+
+
+def verify_calendar_provenance(
+    calendar_path: Any = None,
+    report_path: Any = None,
+    trace_dir: Any = None,
+    *,
+    area: str | None = None,
+) -> dict[str, Any]:
+    """不联网复核 calendar ↔ provenance report ↔ 原始源归档/trace。
+
+    返回 verification 结果 dict：``verified``（bool）、``failures``、``warnings``、
+    差异、canonical hash、trace 绑定、以及完整 ``report``。任何异常证据都只会让
+    verified=False（fail-closed），不会把失败当成功。
+    """
+    checked_at = _utc_now()
+    cal_path = _resolve_calendar_path(calendar_path)
+    if report_path is None:
+        report_path = cal_path.parent / REPORT_FILENAME
+    report_path = pathlib.Path(report_path).expanduser().resolve()
+    failures: list[str] = []
+    warnings: list[str] = []
+    result: dict[str, Any] = {
+        "schema": VERIFY_SCHEMA,
+        "checked_at": checked_at,
+        "verified": False,
+        "status": "unverified",
+        "failures": failures,
+        "warnings": warnings,
+        "report_path": str(report_path),
+        "trace_dir": str(pathlib.Path(trace_dir).expanduser().resolve()) if trace_dir is not None else None,
+        "calendar_path": str(cal_path),
+        "report": None,
+    }
+
+    def _finish() -> dict[str, Any]:
+        for w in warnings:
+            _add_unique(result["warnings"], w)
+        result["verified"] = not failures
+        result["status"] = "verified" if result["verified"] else "unverified"
+        return result
+
+    if not report_path.is_file():
+        _add_unique(failures, "report_missing")
+        return _finish()
+    report_bytes = report_path.read_bytes()
+    result["report_file_sha256"] = _sha(report_bytes)
+    try:
+        report = json.loads(report_bytes.decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        _add_unique(failures, "report_invalid_json")
+        return _finish()
+    if not isinstance(report, dict):
+        _add_unique(failures, "report_not_object")
+        return _finish()
+    result["report"] = report
+    if report.get("schema") != SCHEMA:
+        _add_unique(failures, "report_schema_mismatch")
+        return _finish()
+    body = {k: v for k, v in report.items() if k != "canonical_payload_sha256"}
+    if report.get("canonical_payload_sha256") != _sha(_canon(body)):
+        _add_unique(failures, "report_hash_mismatch")
+    if report.get("rule_version") != RULE_VERSION:
+        _add_unique(failures, "rule_version_mismatch")
+    if report.get("parser_version") != PARSER_VERSION:
+        _add_unique(failures, "parser_version_mismatch")
+    if failures:
+        # 版本不确定/报告被改时不强行用当前解析器解释旧报告。
+        return _finish()
+
+    stored_v = report.get("verification") if isinstance(report.get("verification"), Mapping) else {}
+    stored_failures = [str(x) for x in (stored_v.get("failures") or [])]
+    for f in stored_failures:
+        _add_unique(failures, f)
+    if stored_v.get("verified") is not True and not stored_failures:
+        _add_unique(failures, "report_build_not_verified")
+    for w in stored_v.get("warnings") or []:
+        _add_unique(warnings, str(w))
+
+    if not cal_path.is_file():
+        _add_unique(failures, "calendar_missing")
+        return _finish()
+    cal_bytes = cal_path.read_bytes()
+    result["calendar_file_sha256"] = _sha(cal_bytes)
+    if _sha(cal_bytes) != report.get("calendar_file_sha256"):
+        _add_unique(failures, "calendar_file_changed")
+    try:
+        cal_obj = json.loads(cal_bytes.decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        _add_unique(failures, "calendar_invalid_json")
+        return _finish()
+    use_area = area or str(report.get("area") or "cn")
+    cal_sessions, _spec = _calendar_sessions(cal_obj, use_area)
+    if cal_sessions is None:
+        _add_unique(failures, "calendar_sessions_invalid")
+        return _finish()
+    cur_canon = canonical_sessions_sha256(cal_sessions)
+    result["calendar_canonical_sha256"] = cur_canon
+    if cur_canon != report.get("calendar_canonical_sha256"):
+        _add_unique(failures, "calendar_sessions_changed")
+
+    report_sources = report.get("sources") if isinstance(report.get("sources"), list) else []
+    if not report_sources:
+        _add_unique(failures, "report_sources_missing")
+        return _finish()
+    txs: list[dict[str, Any]] = []
+    trace_path: pathlib.Path | None = None
+    if trace_dir is not None:
+        trace_path = pathlib.Path(trace_dir).expanduser().resolve()
+        txs = _read_trace_transactions(trace_path)
+    bundle = _report_bundle_dir(report, report_path)
+    raw_sources: list[dict[str, Any]] = []
+    bindings: list[dict[str, Any]] = []
+    src_summaries: list[dict[str, Any]] = []
+    for item in report_sources:
+        if not isinstance(item, dict):
+            _add_unique(failures, "report_source_not_object")
+            continue
+        role = str(item.get("role") or "")
+        url = str(item.get("url") or "")
+        fetch = item.get("fetch") if isinstance(item.get("fetch"), Mapping) else {}
+        fetched_sha = str(fetch.get("raw_sha256") or "")
+        rf = item.get("raw_file") if isinstance(item.get("raw_file"), Mapping) else {}
+        name = str(rf.get("name") or "")
+        if not fetch.get("ok"):
+            _add_unique(failures, f"source_fetch_failed:{role}")
+        raw = b""
+        raw_from = ""
+        arch_raw = b""
+        if bundle is not None and name:
+            ap = bundle / RAW_DIRNAME / name
+            if ap.is_file():
+                arch_raw = ap.read_bytes()
+        if trace_path is not None:
+            tfails, binding = _trace_binding_check(txs, trace_path, item, fetched_sha)
+            for f in tfails:
+                _add_unique(failures, f)
+            bindings.append(binding)
+            # trace 最新成功且 hash==pin 时可用 trace raw 做重新解析；否则退回归档（仅用于诊断，verified 已 False）
+            latest_path = binding.get("raw_path")
+            use_trace_raw = (binding.get("found") and _txn_ok(binding) and binding.get("raw_response_sha256") == fetched_sha
+                             and not binding.get("raw_redacted") and latest_path)
+            if use_trace_raw:
+                tp = trace_path / str(latest_path)
+                if tp.is_file():
+                    raw = tp.read_bytes()
+                    raw_from = "trace"
+                    if _sha(raw) != fetched_sha:
+                        _add_unique(failures, f"trace_raw_hash_mismatch:{role}")
+            if not raw and arch_raw:
+                raw = arch_raw
+                raw_from = "archive"
+                if _sha(raw) != fetched_sha:
+                    _add_unique(failures, f"raw_hash_mismatch:{role}")
+            if arch_raw and _sha(arch_raw) != fetched_sha:
+                _add_unique(failures, f"archive_hash_mismatch:{role}")
+        else:
+            if not arch_raw:
+                _add_unique(failures, f"archive_missing:{role}")
+            else:
+                raw = arch_raw
+                raw_from = "archive"
+                if _sha(raw) != fetched_sha:
+                    _add_unique(failures, f"raw_hash_mismatch:{role}")
+        if not fetched_sha:
+            _add_unique(failures, f"source_raw_sha_missing:{role}")
+        raw_sources.append({
+            "role": role, "kind": item.get("kind"), "url": url,
+            "fetch": dict(fetch), "raw_file": dict(rf), "raw_bytes": raw,
+        })
+        src_summaries.append({
+            "role": role, "url": url, "fetch_ok": bool(fetch.get("ok")),
+            "http_status": fetch.get("http_status"), "raw_sha256": fetched_sha,
+            "wire_bytes": fetch.get("wire_bytes"), "raw_source": raw_from,
+        })
+
+    rebuilt = _analyze(use_area, cal_bytes, cal_obj, raw_sources)
+    for f in rebuilt["failures"]:
+        _add_unique(failures, f)
+    for w in rebuilt["warnings"]:
+        _add_unique(warnings, w)
+    comp = rebuilt["comparison"]
+    result["derived_canonical_sha256"] = rebuilt["derivation"]["derived_canonical_sha256"]
+    result["derived_open_dates_sha256"] = rebuilt["derivation"]["derived_open_dates_sha256"]
+    result["difference_count"] = comp["difference_count"]
+    result["differences"] = comp["differences"]
+    result["evidence"] = rebuilt["evidence"]
+    result["sources"] = src_summaries
+    result["trace_bindings"] = bindings
+    if trace_path is not None:
+        result["trace_transaction_count"] = len(txs)
+
+    stored_sources = report.get("sources") or []
+    for i, src in enumerate(rebuilt["sources"]):
+        stored = stored_sources[i] if i < len(stored_sources) and isinstance(stored_sources[i], dict) else {}
+        if _canon(src.get("parse")) != _canon(stored.get("parse")):
+            _add_unique(failures, f"report_parse_mismatch:{src.get('role')}")
+    if _canon(rebuilt["derivation"]) != _canon(report.get("derivation")):
+        _add_unique(failures, "report_derivation_mismatch")
+    if _canon(rebuilt["comparison"]) != _canon(report.get("comparison")):
+        _add_unique(failures, "report_comparison_mismatch")
+    if _canon(rebuilt["evidence"]) != _canon(report.get("evidence")):
+        _add_unique(failures, "report_evidence_mismatch")
+    if not comp.get("match"):
+        _add_unique(failures, f"calendar_differs_from_derivation:{comp.get('difference_count')}")
+    if comp.get("calendar_canonical_sha256") != report.get("calendar_canonical_sha256") or cur_canon != comp.get("calendar_canonical_sha256"):
+        _add_unique(failures, "calendar_canonical_hash_mismatch")
+    if (report.get("derivation") or {}).get("derived_canonical_sha256") != report.get("calendar_canonical_sha256"):
+        _add_unique(failures, "report_hash_chain_mismatch")
+    return _finish()
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def _main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="v465 official calendar provenance: capture / build / verify")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_cap = sub.add_parser("capture", help="真实抓取 calendar source_urls 并落盘 raw")
+    p_cap.add_argument("--calendar", default=None)
+    p_cap.add_argument("--trace-dir", default=None)
+    p_cap.add_argument("--archive-dir", default=None)
+    p_cap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
+
+    p_build = sub.add_parser("build", help="从 capture 归档生成 provenance report")
+    p_build.add_argument("--calendar", default=None)
+    p_build.add_argument("--trace-dir", default=None)
+    p_build.add_argument("--archive-dir", default=None)
+    p_build.add_argument("--report", required=True)
+
+    p_verify = sub.add_parser("verify", help="离线核验 report ↔ calendar ↔ raw/trace")
+    p_verify.add_argument("--calendar", default=None)
+    p_verify.add_argument("--report", default=None)
+    p_verify.add_argument("--trace-dir", default=None)
+
+    args = parser.parse_args(argv)
+    if args.cmd == "capture":
+        cap = capture_calendar_sources(trace_dir=args.trace_dir, timeout=args.timeout,
+                                       calendar_path=args.calendar, archive_dir=args.archive_dir)
+        ok = all(bool((s.get("fetch") or {}).get("ok")) for s in cap.get("sources") or [])
+        print(json.dumps({"schema": cap["schema"], "archive_dir": cap["archive_dir"],
+                          "sources": [{"role": s["role"], "url": s["url"],
+                                       "ok": (s.get("fetch") or {}).get("ok"),
+                                       "http_status": (s.get("fetch") or {}).get("http_status"),
+                                       "raw_sha256": (s.get("fetch") or {}).get("raw_sha256"),
+                                       "wire_bytes": (s.get("fetch") or {}).get("wire_bytes"),
+                                       "error": (s.get("fetch") or {}).get("error")}
+                                      for s in cap.get("sources") or []]},
+                         ensure_ascii=False, indent=1))
+        return 0 if ok else 2
+    if args.cmd == "build":
+        rep = build_calendar_provenance(calendar_path=args.calendar, report_path=args.report,
+                                        trace_dir=args.trace_dir, archive_dir=args.archive_dir)
+        print(json.dumps({"schema": rep["schema"], "verified": rep["verification"]["verified"],
+                          "failures": rep["verification"]["failures"],
+                          "warnings": rep["verification"]["warnings"],
+                          "calendar_canonical_sha256": rep["calendar_canonical_sha256"],
+                          "derived_canonical_sha256": rep["derivation"]["derived_canonical_sha256"],
+                          "difference_count": rep["comparison"]["difference_count"],
+                          "report": str(pathlib.Path(args.report).resolve())},
+                         ensure_ascii=False, indent=1))
+        return 0 if rep["verification"]["verified"] else 2
+    if args.cmd == "verify":
+        res = verify_calendar_provenance(calendar_path=args.calendar, report_path=args.report,
+                                         trace_dir=args.trace_dir)
+        out = {k: v for k, v in res.items() if k != "report"}
+        print(json.dumps(out, ensure_ascii=False, indent=1))
+        return 0 if res.get("verified") else 2
+    return 1
+
+
+if __name__ == "__main__":
+    try:
+        import config as _config
+        _config.ensure_utf8_stdio()
+    except Exception:  # noqa: BLE001
+        pass
+    raise SystemExit(_main())

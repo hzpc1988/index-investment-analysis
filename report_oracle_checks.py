@@ -463,6 +463,35 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
                     "unsupported": _rres.get("unsupported"),
                     "scope": "independent C4/C5 returns, a_speed, and C6 financial oracle from frozen raw inputs",
                 }
+                if int((root / "VERSION").read_text(encoding="utf-8").strip()) >= 465:
+                    try:
+                        _pr_ent = next((a for a in (manifest.get("artifacts") or [])
+                                        if a.get("role") == "atlas/p1a_raw_receipts.json"), None)
+                        _pr_ledger = None
+                        if _pr_ent:
+                            _rel = str(_pr_ent.get("path") or "")
+                            _pb = blobs.get(_rel)
+                            if _pb is None and _rel and (root / _rel).is_file():
+                                _pb = (root / _rel).read_bytes()
+                            if _pb:
+                                _pr_ledger = json.loads(_pb.decode("utf-8"))
+                        if not _pr_ledger:
+                            _check(checks, "oracle.c6_p1a_raw_bind", False, error="p1a raw ledger missing")
+                        else:
+                            import p1a_raw_receipts as _PR
+                            _tdir = _PR.resolve_archive_dir(root, _pr_ledger.get("archive_rel"))
+                            _bind = AOR.bind_c6_to_p1a(_c6i, _pr_ledger, root=root, trace_dir=_tdir)
+                            _bind_ok = bool(_bind.get("available") and _bind.get("ok"))
+                            _check(checks, "oracle.c6_p1a_raw_bind", _bind_ok,
+                                   **({"bad": (_bind.get("bad") or [])[:20],
+                                       "detail": _bind.get("detail")} if not _bind_ok else {}))
+                            coverage["c6_p1a_raw_binding"] = {
+                                "available": bool(_bind.get("available")), "ok": bool(_bind.get("ok")),
+                                "checked": _bind.get("checked"), "bound": _bind.get("bound"),
+                                "skipped": _bind.get("skipped"), "detail": _bind.get("detail"),
+                            }
+                    except Exception as exc:  # noqa: BLE001
+                        _check(checks, "oracle.c6_p1a_raw_bind", False, error=f"{type(exc).__name__}: {exc}")
         except Exception as exc:  # noqa: BLE001
             _check(checks, "oracle.returns_fin.available", False, error=f"{type(exc).__name__}: {exc}")
     return checks, coverage

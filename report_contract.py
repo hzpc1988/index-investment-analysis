@@ -49,6 +49,7 @@ CHECKER_FILES: tuple[str, ...] = (
     "audit_oracle_ext.py",
     "distribution_oracle.py",
     "audit_oracle_returns.py",
+    "calendar_provenance.py",
 )
 PLAN_RELPATH = "docs/unified_plan_v3.0.md"
 
@@ -71,6 +72,8 @@ REQUIRED_ROLES: tuple[str, ...] = (
     "distribution/history_manifest.json",
 )
 OPTIONAL_ROLES: tuple[str, ...] = (
+    # v465：P1a raw 归档清单（VERSION>=465 时由 report_audit 强制并要求进入 seal）。
+    "atlas/p1a_raw_archive_manifest.json",
     "screen/size_unknown.csv",
     "screen/build_info.json",
     "screen/birth_certificates.json",

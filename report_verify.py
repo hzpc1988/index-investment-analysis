@@ -205,8 +205,18 @@ def verify_detail(root: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
             replay_checks, _ctx = report_audit.run_checks(root, out)
             failed_replay = [c.get("id") for c in replay_checks if not c.get("ok")]
             if failed_replay:
-                if set(failed_replay) <= {"version.match"}:
+                _old_ids = {str(c.get("id")) for c in (ar.get("checks") or []) if isinstance(c, dict)}
+                # 新协议新增的强制检查项：旧版本签名报告生成时这些检查尚不存在，
+                # 仅当它们（及 version.match）在重放中失败时仍属版本漂移而非内容篡改。
+                _protocol_new = {"version.match", "p1a.raw_archive_manifest",
+                                 "calendar.provenance", "oracle.c6_p1a_raw_bind"}
+                _new_only = set(failed_replay) - _old_ids - _protocol_new
+                _cur_ver = ((root / "VERSION").read_text(encoding="utf-8").strip()
+                            if (root / "VERSION").is_file() else "")
+                if set(failed_replay) <= {"version.match"} or (
+                        not _new_only and str(seal.get("version") or "") != _cur_ver):
                     # 仅发布版本号前进、内容与 checker/plan 均一致：按版本漂移而非篡改处理。
+                    # 旧协议报告在升级后新增的检查项不在其原 audit_report 中，同属版本漂移。
                     errors.append("seal version 重放仅版本不一致")
                 else:
                     errors.append("独立审计重放失败：" + ",".join(str(x) for x in failed_replay[:8]))

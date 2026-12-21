@@ -3,6 +3,27 @@
 
 只认 trace 中实际收到的 wire bytes；HTTPError/URLError 也登记为失败尝试，不冒充成功。
 规范化缓存摘要仍由 source_receipts.py 管；本模块是原始事务层，二者分开、互不冒充。
+
+v465 起 ``build`` 额外写同目录 ``p1a_raw_archive_manifest.json``（不内嵌 raw body）：
+
+* ``archive_rel`` 与 ``p1a_raw_receipts.json`` 一致，并以 ``archive_rel`` 为基准解析
+  每个 receipt 的 ``raw_response_path``；
+* ``entries`` 为每个 receipt 的 raw 文件记录存盘字节的 sha256（以 ``raw_stored_sha256``
+  为准；静态日历等缺该字段时回退 ``raw_response_sha256``）与 ``bytes``（实际落盘大小），
+  并按 ``(raw_response_path, sha256, bytes)`` 升序排序；
+* ``merkle_root`` 按排序后的 ``(raw_response_path, sha256)`` 叶计算：
+
+    leaf = sha256(canonical_json(["iia-p1a-raw-leaf/1", raw_response_path, sha256_hex]))
+    node = sha256(canonical_json(["iia-p1a-raw-node/1", left_hex, right_hex]))
+
+  奇数层末尾节点原样晋级（不复制），空树根为 sha256(b"")；
+* ``canonical_payload_sha256`` 是去掉该字段后的规范 JSON（键排序、UTF-8、紧凑分隔符）
+  的 sha256；manifest 以 ``ledger_canonical_payload_sha256`` 绑定
+  ``p1a_raw_receipts.json`` 的 ``canonical_payload_sha256``，并绑定 trace canonical hash
+  与 transaction/receipt 计数。
+
+独立校验入口为 ``verify_archive_manifest(root, ledger, manifest)``；审计器在
+VERSION>=465 时强制要求该 manifest 且必须作为受管工件进入 generation manifest/seal。
 """
 from __future__ import annotations
 
@@ -14,12 +35,17 @@ import pathlib
 import re
 import shutil
 import stat
-from typing import Any
+from typing import Any, Iterable, Mapping
 
 SCHEMA = "iia-p1a-raw-receipts/1"
 TRACE_SCHEMA = "iia-p1a-http-trace/1"
 CANON_VERSION = "iia-p1a-raw-canonical/1"
 ARCHIVE_DIRNAME = ".iia_traces"
+ARCHIVE_MANIFEST_NAME = "p1a_raw_archive_manifest.json"
+ARCHIVE_SCHEMA = "iia-p1a-raw-archive-manifest/1"
+ARCHIVE_MERKLE_ALGORITHM = "iia-p1a-raw-merkle/1"
+ARCHIVE_MERKLE_LEAF_DOMAIN = "iia-p1a-raw-leaf/1"
+ARCHIVE_MERKLE_NODE_DOMAIN = "iia-p1a-raw-node/1"
 
 REQUIRED_SUCCESS_FIELDS = (
     "receipt_id", "domain", "input_key", "source", "endpoint", "method",
@@ -48,6 +74,281 @@ def _canonical_bytes(obj: Any) -> bytes:
 
 def _is_hash(v: Any) -> bool:
     return isinstance(v, str) and len(v) == 64 and all(c in "0123456789abcdef" for c in v)
+
+
+def _is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _stored_sha256(receipt: dict[str, Any]) -> str:
+    """存盘 raw 字节的 sha256：以 raw_stored_sha256 为准；缺该字段（静态日历）回退 raw_response_sha256。"""
+    return str(receipt.get("raw_stored_sha256") or receipt.get("raw_response_sha256") or "")
+
+
+def _valid_archive_rel(archive_rel: Any) -> bool:
+    rel = str(archive_rel or "")
+    return bool(rel) and ".." not in rel and not rel.startswith("/") and ":" not in rel
+
+
+def _is_safe_raw_rel(rel: Any) -> bool:
+    """raw_response_path 必须是归档目录内的规范 POSIX 相对路径。"""
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel or "\x00" in rel or ":" in rel:
+        return False
+    parts = rel.split("/")
+    return all(p not in ("", ".", "..") for p in parts)
+
+
+def _entry_sort_key(entry: dict[str, Any]) -> tuple[str, str, int]:
+    return (str(entry.get("raw_response_path") or ""), str(entry.get("sha256") or ""),
+            int(entry.get("bytes") or 0))
+
+
+def resolve_archive_dir(root: pathlib.Path, archive_rel: Any) -> pathlib.Path | None:
+    """定位 ledger.archive_rel 指向的 raw 归档目录。
+
+    依次在 ``root`` 与最多 6 级父目录下查找（快照审计时归档仍在仓库根下），
+    最后回退环境变量 ``IIA_P1A_TRACE_DIR``（运行期 trace 目录）。
+    """
+    rel = str(archive_rel or "")
+    if not _valid_archive_rel(rel):
+        return None
+    root = pathlib.Path(root).resolve()
+    for _base in [root, *list(root.parents)[:6]]:
+        _cand = _base / rel
+        if _cand.is_dir():
+            return _cand
+    _env = (os.environ.get("IIA_P1A_TRACE_DIR") or "").strip()
+    if _env and pathlib.Path(_env).is_dir():
+        return pathlib.Path(_env)
+    return None
+
+
+def archive_merkle_root(entries: Iterable[Mapping[str, Any]]) -> str:
+    """按排序后的 ``(raw_response_path, sha256)`` 叶重算 Merkle root（算法见模块 docstring）。"""
+    leaves = sorted(
+        [(str(e.get("raw_response_path") or ""), str(e.get("sha256") or "")) for e in entries],
+        key=lambda x: (x[0], x[1]))
+    if not leaves:
+        return _sha_bytes(b"")
+    level = [_sha_bytes(_canonical_bytes([ARCHIVE_MERKLE_LEAF_DOMAIN, path, sha]))
+             for path, sha in leaves]
+    while len(level) > 1:
+        nxt = [_sha_bytes(_canonical_bytes([ARCHIVE_MERKLE_NODE_DOMAIN, level[i], level[i + 1]]))
+               for i in range(0, len(level) - 1, 2)]
+        if len(level) % 2:
+            nxt.append(level[-1])
+        level = nxt
+    return level[0]
+
+
+def build_archive_manifest(ledger: dict[str, Any], archive_dir: pathlib.Path) -> dict[str, Any]:
+    """由已封口的 ledger 与落盘 raw 文件构建 p1a_raw_archive_manifest（纯函数，不写文件）。
+
+    每个 receipt 的 ``raw_response_path`` 必须存在且为归档内文件；缺失时抛
+    ``FileNotFoundError``，路径/哈希非法时抛 ``ValueError``（build 因此不能写出
+    不自洽的清单）。返回对象含 ``canonical_payload_sha256``，写出时再补末尾换行。
+    """
+    archive = pathlib.Path(archive_dir)
+    receipts = ledger.get("receipts") if isinstance(ledger.get("receipts"), list) else []
+    entries: list[dict[str, Any]] = []
+    unarchived: list[str] = []
+    for r in receipts:
+        if not isinstance(r, dict):
+            continue
+        rid = str(r.get("receipt_id") or "")
+        rel = r.get("raw_response_path")
+        if not isinstance(rel, str) or not rel:
+            unarchived.append(rid)
+            continue
+        if not _is_safe_raw_rel(rel):
+            raise ValueError(f"raw_response_path 非法：{rel!r}")
+        sha = _stored_sha256(r)
+        if not _is_hash(sha):
+            raise ValueError(f"receipt raw hash 非法：{rid}")
+        rp = archive.joinpath(*rel.split("/"))
+        if not rp.is_file():
+            raise FileNotFoundError(f"raw 文件缺失：{rel}")
+        entries.append({"raw_response_path": rel, "sha256": sha, "bytes": rp.stat().st_size})
+    entries.sort(key=_entry_sort_key)
+    merkle_root = archive_merkle_root(entries)
+    manifest: dict[str, Any] = {
+        "schema": ARCHIVE_SCHEMA,
+        "archive_rel": str(ledger.get("archive_rel") or ""),
+        "day": ledger.get("day"),
+        "hash_alg": "sha256",
+        "merkle": {
+            "algorithm": ARCHIVE_MERKLE_ALGORITHM,
+            "root": merkle_root,
+            "leaf_count": len(entries),
+            "ordering": "entries sorted by (raw_response_path, sha256, bytes) ascending; leaves take (raw_response_path, sha256) in that order",
+            "leaf": "sha256(canonical_json(['iia-p1a-raw-leaf/1', raw_response_path, stored_sha256_hex]))",
+            "node": "sha256(canonical_json(['iia-p1a-raw-node/1', left_hex, right_hex]))",
+            "odd": "unpaired last node promoted unchanged",
+            "empty": "sha256(empty bytes)",
+        },
+        "merkle_root": merkle_root,
+        "entries": entries,
+        "entry_count": len(entries),
+        "unarchived_receipt_ids": unarchived,
+        "ledger_canonical_payload_sha256": str(ledger.get("canonical_payload_sha256") or ""),
+        "trace_canonical_hash": str(ledger.get("trace_canonical_hash") or ""),
+        "transaction_count": ledger.get("transaction_count"),
+        "receipt_count": ledger.get("receipt_count"),
+    }
+    manifest["canonical_payload_sha256"] = _sha_bytes(_canonical_bytes(
+        {k: v for k, v in manifest.items() if k != "canonical_payload_sha256"}))
+    return manifest
+
+
+def verify_archive_manifest(root: pathlib.Path, ledger: dict[str, Any], manifest: dict[str, Any],
+                            archive_dir: pathlib.Path | None = None) -> list[str]:
+    """独立校验 archive manifest：canonical hash、ledger/trace 绑定、逐 raw 文件存在与哈希、
+    Merkle root 从 ledger receipt raw hash 重算。返回错误码列表（空=通过）。
+
+    仅凭 ledger 与 manifest 即可重算 Merkle root（叶只含路径+存盘哈希）；``bytes`` 用磁盘
+    实际文件大小与 manifest 逐项核对。VERSION>=465 时 report_audit 强制调用。
+    """
+    root = pathlib.Path(root).resolve()
+    bad: list[str] = []
+    if not isinstance(manifest, dict) or manifest.get("schema") != ARCHIVE_SCHEMA:
+        return ["archive_manifest_schema_mismatch"]
+    stored_m = manifest.get("canonical_payload_sha256")
+    m_body = {k: v for k, v in manifest.items() if k != "canonical_payload_sha256"}
+    if not _is_hash(stored_m) or _sha_bytes(_canonical_bytes(m_body)) != stored_m:
+        bad.append("archive_manifest_canonical_hash_mismatch")
+    if not isinstance(ledger, dict) or ledger.get("schema") != SCHEMA:
+        return bad + ["ledger_schema_mismatch"]
+    stored_l = ledger.get("canonical_payload_sha256")
+    l_body = {k: v for k, v in ledger.items() if k != "canonical_payload_sha256"}
+    l_calc = _sha_bytes(_canonical_bytes(l_body))
+    if not _is_hash(stored_l) or l_calc != stored_l:
+        bad.append("ledger_canonical_hash_mismatch")
+    if manifest.get("ledger_canonical_payload_sha256") != stored_l or l_calc != stored_l:
+        bad.append("archive_manifest_ledger_binding_mismatch")
+    l_trace = ledger.get("trace_canonical_hash")
+    m_trace = manifest.get("trace_canonical_hash")
+    if not _is_hash(l_trace) or not _is_hash(m_trace) or m_trace != l_trace:
+        bad.append("archive_manifest_trace_hash_mismatch")
+    l_rel = ledger.get("archive_rel")
+    if not _valid_archive_rel(l_rel) or manifest.get("archive_rel") != l_rel:
+        bad.append("archive_manifest_archive_rel_mismatch")
+    if manifest.get("hash_alg") != "sha256":
+        bad.append("archive_manifest_hash_alg_mismatch")
+    if manifest.get("day") != ledger.get("day"):
+        bad.append("archive_manifest_day_mismatch")
+
+    receipts = ledger.get("receipts") if isinstance(ledger.get("receipts"), list) else []
+    expected_pairs: list[tuple[str, str]] = []
+    expected_entries: list[dict[str, Any]] = []
+    unarchived: list[str] = []
+    raw_missing: list[str] = []
+    raw_hash_bad: list[str] = []
+    unsafe_paths: list[str] = []
+    bad_hashes: list[str] = []
+    archive = pathlib.Path(archive_dir) if archive_dir is not None else resolve_archive_dir(root, l_rel)
+    arch_ok = bool(archive is not None and archive.is_dir())
+    if not arch_ok:
+        bad.append("archive_missing")
+    for r in receipts:
+        if not isinstance(r, dict):
+            bad.append("ledger_receipt_not_object")
+            continue
+        rid = str(r.get("receipt_id") or "")
+        rel = r.get("raw_response_path")
+        if not isinstance(rel, str) or not rel:
+            unarchived.append(rid)
+            continue
+        if not _is_safe_raw_rel(rel):
+            unsafe_paths.append(f"{rid}:{rel}")
+            continue
+        sha = _stored_sha256(r)
+        if not _is_hash(sha):
+            bad_hashes.append(rid)
+            continue
+        expected_pairs.append((rel, sha))
+        if arch_ok:
+            rp = archive.joinpath(*rel.split("/"))
+            try:
+                ok_file = rp.is_file() and not rp.is_symlink()
+            except OSError:
+                ok_file = False
+            if not ok_file:
+                raw_missing.append(rel)
+                continue
+            try:
+                data = rp.read_bytes()
+            except OSError:
+                raw_missing.append(rel)
+                continue
+            if _sha_bytes(data) != sha:
+                raw_hash_bad.append(rel)
+            expected_entries.append({"raw_response_path": rel, "sha256": sha, "bytes": len(data)})
+    if unsafe_paths:
+        bad.extend(f"ledger_raw_path_unsafe:{x}" for x in unsafe_paths[:5])
+        if len(unsafe_paths) > 5:
+            bad.append(f"ledger_raw_path_unsafe_overflow:{len(unsafe_paths) - 5}")
+    if bad_hashes:
+        bad.extend(f"ledger_raw_hash_invalid:{x}" for x in bad_hashes[:5])
+    if raw_missing:
+        bad.extend(f"archive_raw_missing:{x}" for x in raw_missing[:10])
+        if len(raw_missing) > 10:
+            bad.append(f"archive_raw_missing_overflow:{len(raw_missing) - 10}")
+    if raw_hash_bad:
+        bad.extend(f"archive_raw_hash_mismatch:{x}" for x in raw_hash_bad[:10])
+        if len(raw_hash_bad) > 10:
+            bad.append(f"archive_raw_hash_mismatch_overflow:{len(raw_hash_bad) - 10}")
+
+    m_rc, l_rc = manifest.get("receipt_count"), ledger.get("receipt_count")
+    if not (_is_int(m_rc) and _is_int(l_rc) and m_rc == len(receipts) and l_rc == len(receipts)):
+        bad.append("archive_manifest_receipt_count_mismatch")
+    m_tc, l_tc = manifest.get("transaction_count"), ledger.get("transaction_count")
+    if not (_is_int(m_tc) and _is_int(l_tc) and m_tc == l_tc):
+        bad.append("archive_manifest_transaction_count_mismatch")
+    if manifest.get("unarchived_receipt_ids") != unarchived:
+        bad.append("archive_manifest_unarchived_list_mismatch")
+    if unarchived:
+        bad.append("archive_manifest_receipt_unarchived:" + ",".join(unarchived[:5])
+                   + (f"...(+{len(unarchived) - 5})" if len(unarchived) > 5 else ""))
+
+    raw_entries = manifest.get("entries")
+    entries_ok = isinstance(raw_entries, list)
+    entries: list[dict[str, Any]] = []
+    if not entries_ok:
+        bad.append("archive_manifest_entries_invalid")
+    else:
+        for i, e in enumerate(raw_entries):
+            if (not isinstance(e, dict) or set(e.keys()) != {"raw_response_path", "sha256", "bytes"}
+                    or not _is_safe_raw_rel(e.get("raw_response_path"))
+                    or not _is_hash(e.get("sha256"))
+                    or not _is_int(e.get("bytes")) or int(e["bytes"]) < 0):
+                bad.append(f"archive_manifest_entry_invalid:{i}")
+                entries_ok = False
+                break
+            entries.append({"raw_response_path": e["raw_response_path"], "sha256": e["sha256"],
+                            "bytes": int(e["bytes"])})
+        if entries_ok:
+            if entries != sorted(entries, key=_entry_sort_key):
+                bad.append("archive_manifest_entries_unsorted")
+            if manifest.get("entry_count") != len(entries):
+                bad.append("archive_manifest_entry_count_mismatch")
+            m_pairs = sorted((e["raw_response_path"], e["sha256"]) for e in entries)
+            if m_pairs != sorted(expected_pairs):
+                bad.append("archive_manifest_entries_mismatch")
+            elif arch_ok and not raw_missing and not unsafe_paths and not bad_hashes:
+                if entries != sorted(expected_entries, key=_entry_sort_key):
+                    bad.append("archive_manifest_entries_mismatch")
+
+    m_merkle = manifest.get("merkle")
+    if not isinstance(m_merkle, dict) or m_merkle.get("algorithm") != ARCHIVE_MERKLE_ALGORITHM:
+        bad.append("archive_manifest_merkle_algorithm_mismatch")
+    elif m_merkle.get("root") != manifest.get("merkle_root"):
+        bad.append("archive_manifest_merkle_root_field_mismatch")
+    if isinstance(m_merkle, dict) and m_merkle.get("leaf_count") != len(expected_pairs):
+        bad.append("archive_manifest_leaf_count_mismatch")
+    calc_root = archive_merkle_root([{"raw_response_path": p, "sha256": s} for p, s in expected_pairs])
+    if manifest.get("merkle_root") != calc_root:
+        bad.append("archive_manifest_merkle_root_mismatch")
+    return bad
 
 
 def _atomic_write(path: pathlib.Path, data: bytes) -> None:
@@ -257,6 +558,41 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
         })
     doms: dict[str, Any] = {}
 
+    # v465：官方日历不再只是 static_file——真实抓取 3 个官方公告页面并做确定性重建/逐日比对。
+    _cal_prov: dict[str, Any] = {"verified": False, "status": "report_missing", "failures": ["calendar_provenance_report.json missing"]}
+    _cal_src_roles: list[str] = []
+    _cal_rep_path = out_dir / "calendar_provenance_report.json"
+    if _cal_rep_path.is_file():
+        try:
+            import calendar_provenance as _CP
+            _cal_rep = json.loads(_cal_rep_path.read_text(encoding="utf-8"))
+            _cv = _CP.verify_calendar_provenance(root / "market_calendar.json", _cal_rep_path, trace_dir=trace_dir)
+            _cal_prov = {k: _cv.get(k) for k in ("verified", "status", "failures", "warnings", "difference_count")}
+            _cal_prov["report_file_sha256"] = _sha_bytes(_cal_rep_path.read_bytes())
+            _cal_prov["report_canonical_payload_sha256"] = _cal_rep.get("canonical_payload_sha256")
+            _cal_prov["calendar_canonical_sha256"] = _cal_rep.get("calendar_canonical_sha256")
+            _cal_prov["rule_version"] = _cal_rep.get("rule_version")
+            _cal_prov["parser_version"] = _cal_rep.get("parser_version")
+            _cal_prov["evidence"] = _cal_rep.get("evidence")
+            _cal_prov["sources"] = [
+                {"role": s.get("role"), "url": s.get("url"),
+                 "raw_sha256": (s.get("fetch") or {}).get("raw_sha256"),
+                 "http_status": (s.get("fetch") or {}).get("http_status")}
+                for s in (_cal_rep.get("sources") or []) if isinstance(s, dict)]
+            _src_map = {str(s.get("raw_sha256") or ""): str(s.get("role") or "")
+                        for s in _cal_prov.get("sources", []) if _is_hash(str(s.get("raw_sha256") or ""))}
+            for r in receipts:
+                if r.get("domain") in ("other", "unknown") and r.get("raw_response_sha256") in _src_map:
+                    _role = _src_map[str(r["raw_response_sha256"])]
+                    r["domain"] = "official_calendar_source"
+                    r["input_key"] = "cn:" + _role
+                    r["evidence_grade"] = "official_calendar_source_raw"
+                    r["parser_version"] = str(_cal_rep.get("parser_version") or "calendar-provenance/1")
+            _cal_src_roles = ["cn:" + v for v in _src_map.values()]
+        except Exception as _cal_exc:  # noqa: BLE001
+            _cal_prov = {"verified": False, "status": "exception",
+                         "failures": [f"{type(_cal_exc).__name__}: {_cal_exc}"]}
+
     def _cov(name: str, expected: set[str], success_rows: list[dict[str, Any]]) -> None:
         got = {r["input_key"] for r in success_rows}
         missing = sorted(expected - got)
@@ -299,6 +635,10 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
                            "failed_attempts": sum(1 for r in receipts if r["domain"] == "candidate_b" and not r["success"])}
     cal_rows = [r for r in success_receipts if r["domain"] == "official_calendar_static"]
     _cov("official_calendar_static", {"cn"}, cal_rows)
+    _cal_src_rows = [r for r in success_receipts if r["domain"] == "official_calendar_source"]
+    _cov("official_calendar_source", set(_cal_src_roles), _cal_src_rows)
+    doms["official_calendar_source"]["provenance_verified"] = bool(_cal_prov.get("verified"))
+    doms["official_calendar_source"]["failures"] = (_cal_prov.get("failures") or [])[:10]
     # 规范化日历回执若存在，必须与本静态文件同 hash
     cal_bound = False
     sr_path = out_dir / "source_receipts.json"
@@ -313,7 +653,18 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
             cal_bound = False
     doms["official_calendar_static"]["normalized_receipt_bound"] = cal_bound
     total_missing = sum(d["missing_count"] for d in doms.values())
-    p1a_complete = bool(total_missing == 0 and not missing_raw and cal_bound and receipts and b_expected)
+    try:
+        _root_ver = int((root / "VERSION").read_text(encoding="utf-8").strip())
+    except Exception:  # noqa: BLE001
+        _root_ver = 0
+    # v465 报告审计会单独强制 calendar.provenance；这里仅在 provenance 报告已生成时
+    # 把它并入 p1a_complete（合成单测的极小 trace 不含日历来源）。
+    _cal_required = _root_ver >= 465 and _cal_rep_path.is_file()
+    _cal_ok = (not _cal_required) or (
+        _cal_prov.get("verified") is True and len(_cal_src_roles) >= 1
+        and doms["official_calendar_source"].get("covered") == len(_cal_src_roles))
+    p1a_complete = bool(total_missing == 0 and not missing_raw and cal_bound and receipts and b_expected
+                        and _cal_ok)
     sr_sha = _sha_bytes(_canonical_bytes(sr)) if sr_path.is_file() else ""
     ledger: dict[str, Any] = {
         "schema": SCHEMA, "receipt_kind": "p1a-live-http-raw-receipts (wire bytes archived)",
@@ -328,6 +679,7 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
         "normalized_receipts_sha256": sr_sha,
         "required_success_fields": list(REQUIRED_SUCCESS_FIELDS),
         "required_error_fields": list(REQUIRED_ERROR_FIELDS),
+        "calendar_provenance": _cal_prov,
         "domains": doms,
         "coverage": {"p1a_complete": p1a_complete,
                      "all_report_inputs_covered": p1a_complete,
@@ -338,6 +690,8 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
     }
     ledger["canonical_payload_sha256"] = _sha_bytes(_canonical_bytes(ledger))
     _atomic_write(out_dir / "p1a_raw_receipts.json", _canonical_bytes(ledger) + b"\n")
+    archive_manifest = build_archive_manifest(ledger, trace_dir)
+    _atomic_write(out_dir / ARCHIVE_MANIFEST_NAME, _canonical_bytes(archive_manifest) + b"\n")
     return ledger
 
 
@@ -354,20 +708,11 @@ def verify_ledger(root: pathlib.Path, ledger: dict[str, Any], normalized_ledger:
     if not receipts:
         bad.append("receipts_empty")
     archive_rel = str(ledger.get("archive_rel") or "")
-    if not archive_rel or ".." in archive_rel or archive_rel.startswith("/") or ":" in archive_rel:
+    if not _valid_archive_rel(archive_rel):
         bad.append("archive_rel_invalid")
         arch = None
     else:
-        arch = None
-        for _base in [root, *list(root.parents)[:6]]:
-            _cand = _base / archive_rel
-            if _cand.is_dir():
-                arch = _cand
-                break
-        if arch is None:
-            _env = (os.environ.get("IIA_P1A_TRACE_DIR") or "").strip()
-            if _env and pathlib.Path(_env).is_dir():
-                arch = pathlib.Path(_env)
+        arch = resolve_archive_dir(root, archive_rel)
         if arch is None:
             bad.append("archive_missing")
     seen_ids: set[str] = set()
@@ -409,7 +754,9 @@ def verify_ledger(root: pathlib.Path, ledger: dict[str, Any], normalized_ledger:
     for name, d in doms.items():
         if not isinstance(d, dict):
             bad.append(f"domain_invalid:{name}"); continue
-        if int(d.get("missing_count") or 0) != 0 or int(d.get("covered") or 0) != int(d.get("required") or -1):
+        _req = int(d["required"]) if d.get("required") is not None else -1
+        _cov = int(d.get("covered") or 0)
+        if _req < 0 or _cov != _req or int(d.get("missing_count") or 0) != 0:
             bad.append(f"domain_incomplete:{name}")
     if not cov.get("p1a_complete") or not cov.get("all_report_inputs_covered"):
         bad.append("p1a_not_complete")
