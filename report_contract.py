@@ -35,6 +35,11 @@ BUILDING_NAME = ".building"
 #: 独立审计器身份与"检查器"版本摘要覆盖的模块。审计器必须能在新进程只读运行。
 AUDITOR_ID = "report_audit/v446-independent-readonly-issuer"
 AUDIT_VERSION = "report_audit/v446"
+#: v466 单指数交付 profile：与 atlas 共用同一族 manifest/seal/audit schema，
+#: 但拥有独立受管路径、独立审计器身份与独立 checker 摘要（不动 atlas 的常量）。
+SINGLE_PROFILE = "single"
+SINGLE_REPORTS_DIR = "reports_single"
+SINGLE_MANIFEST_ROLE = "single/generation_manifest.json"
 CHECKER_FILES: tuple[str, ...] = (
     "report_audit.py",
     "report_contract.py",
@@ -50,6 +55,15 @@ CHECKER_FILES: tuple[str, ...] = (
     "distribution_oracle.py",
     "audit_oracle_returns.py",
     "calendar_provenance.py",
+)
+#: 单指数交付审计额外覆盖的独立模块；atlas 的 CHECKER_FILES / checker_sha256 保持不变。
+SINGLE_CHECKER_FILES: tuple[str, ...] = CHECKER_FILES + (
+    "single_delivery.py",
+    "single_report_audit.py",
+    "single_oracle_ext.py",
+    "number_display.py",
+    "birth_certificate.py",
+    "facts.py",
 )
 PLAN_RELPATH = "docs/unified_plan_v3.0.md"
 
@@ -195,6 +209,15 @@ def checker_sha256(root: pathlib.Path) -> str:
     return sha256_bytes(canonical_json(entries).encode("utf-8"))
 
 
+def single_checker_sha256(root: pathlib.Path) -> str:
+    """单指数交付 profile 的检查器版本摘要（覆盖 atlas checker + 单指数专属模块）。"""
+    entries: dict[str, str] = {}
+    for name in SINGLE_CHECKER_FILES:
+        p = root / name
+        entries[name] = sha256_file(p) if p.is_file() else "missing"
+    return sha256_bytes(canonical_json(entries).encode("utf-8"))
+
+
 def plan_sha256(root: pathlib.Path) -> str:
     p = root / PLAN_RELPATH
     if not p.is_file():
@@ -251,7 +274,8 @@ def _tokens(value: Any) -> bool:
 
 
 def validate_artifact_entries(root: pathlib.Path,
-                              entries: Iterable[Mapping[str, Any]]) -> list[str]:
+                              entries: Iterable[Mapping[str, Any]],
+                              required_roles: Iterable[str] | None = None) -> list[str]:
     """校验清单条目结构（不读内容）：role/path/bytes/sha256、重复角色与路径。"""
     errors: list[str] = []
     roles: set[str] = set()
@@ -279,7 +303,7 @@ def validate_artifact_entries(root: pathlib.Path,
         if not isinstance(digest, str) or len(digest) != 64 or any(
                 c not in "0123456789abcdef" for c in digest):
             errors.append(f"artifact[{i}] sha256 非法")
-    for role in REQUIRED_ROLES:
+    for role in (REQUIRED_ROLES if required_roles is None else tuple(required_roles)):
         if role not in roles:
             errors.append(f"缺少必需角色：{role}")
     return errors

@@ -291,3 +291,9 @@ def verify_detail(root: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
 def verify_seal(root: pathlib.Path, out: pathlib.Path, *, day: str | None = None) -> tuple[bool, list[str]]:
     detail = verify_detail(root, out)
     return bool(detail.get("ok")), list(detail.get("errors") or [])
+
+
+def verify_single_report(root: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
+    """v466 单指数交付 profile 专用 verify（不读 atlas 专用常量/不改变 verify_detail）。"""
+    import single_delivery
+    return single_delivery.verify_single_report(root, out)

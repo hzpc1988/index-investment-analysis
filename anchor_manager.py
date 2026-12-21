@@ -173,9 +173,15 @@ def verify_current(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any]) 
                     return {"ok": False, "anchor_state": "unavailable", "anchored": False,
                             "delivery_state": "invalid",
                             "errors": ["delivery_state 与当前 seal 不匹配（锚状态不可用）"]}
-                if ds.get("anchor_state") in ("unavailable", "mismatch", "rollback_suspected",
-                                              "revoked", "superseded") or not ds.get("anchored"):
-                    return {"ok": False, "anchor_state": str(ds.get("anchor_state") or "unavailable"),
+                _ds_state = str(ds.get("anchor_state") or "unavailable")
+                # v466：single_audit 签发后、anchor_generation 登记前会写初始
+                # delivery_state(anchor_state=unanchored, anchor_level=none,
+                # anchored=False)；这是"尚未登记锚"而非"锚不可用"。真正的
+                # unavailable/mismatch/... 与其它未锚定状态仍按不可用拒绝。
+                if _ds_state in ("unavailable", "mismatch", "rollback_suspected",
+                                 "revoked", "superseded") or (
+                        not ds.get("anchored") and _ds_state != "unanchored"):
+                    return {"ok": False, "anchor_state": _ds_state,
                             "anchored": False, "delivery_state": "sealed_unanchored",
                             "errors": [str(ds.get("error") or "锚不可用：delivery_state 记录未锚定")]}
         return {"ok": True, "anchor_state": "unanchored", "anchored": False,

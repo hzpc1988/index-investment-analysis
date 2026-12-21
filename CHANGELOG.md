@@ -1,3 +1,29 @@
+## v466 · 2026-12-21
+
+v466 单指数报告统一交付 profile + P0 独立 oracle：单指数冻结原始日频/PIT财务/缺口/回测参数；独立复算历史分位/估值序/XIRR现金流/同起始BH/年化/投资恢复市值盈亏/财务PIT/异常/QoQ/分位；新增 reports_single/<area>/<code>/<day> 与 report_key=single/...，同族 generation_manifest/seal/audit_report/delivery_state，只读快照+原子发布+外部锚；run.py 正式单指数默认复制到 single profile 并封存，失败阻断；birth certificate 重签时序修复；atlas 行为与 checker 保持不变。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `anchor_manager.py`
+- `manifest.json`
+- `report_contract.py`
+- `report_verify.py`
+- `run.py`
+- `single_delivery.py`
+- `single_oracle_ext.py`
+- `single_report_audit.py`
+- `stats/test_v466_single_delivery.py`
+- `stats/test_v466_single_oracle.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v465 · 2026-12-21
 
 v465 边界继续消减：P1a HTTP 记录器加固（重定向链/流式落盘/跨进程 logical id/仅标准库客户端AST门禁）；raw 归档 manifest（Merkle root）纳入 generation manifest/seal 并独立审计；C6 缺口非空候选原始行冻结与独立重分类、raw_sha256 与 P1a raw 响应交叉绑定；官方日历三源真实公告抓取/原文归档/显式规则重建/730日逐日比对与 fail-closed provenance 审计；保留单指数报告路径未统一审计的外部/后续边界。
