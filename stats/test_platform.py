@@ -659,6 +659,23 @@ def test_pull_via_remote_sync_does_not_report_failure_as_success(monkeypatch):
     assert install._pull_via_remote_sync(BASE) is False
 
 
+def test_remote_sync_redirect_allows_only_gitee_raw_cdn():
+    import email.message
+    import urllib.error
+    import urllib.request
+    import remote_sync as rs
+    h = rs._SameOriginHTTPSRedirectHandler()
+    headers = email.message.Message()
+    req = urllib.request.Request("https://gitee.com/rising-of-the-dragon/index-investment-analysis/raw/main/AGENTS.md")
+    target = "https://raw.giteeusercontent.com/rising-of-the-dragon/index-investment-analysis/raw/main/AGENTS.md?signature=x"
+    ok = h.redirect_request(req, None, 302, "Found", headers, target)
+    assert ok.full_url == target
+    for bad in ("https://attacker.example/x", "http://raw.giteeusercontent.com/x",
+                "https://raw.giteeusercontent.com:8443/x"):
+        with pytest.raises(urllib.error.HTTPError):
+            h.redirect_request(req, None, 302, "Found", headers, bad)
+
+
 # ---------------------------------------------------------------- 16. v84：工程化收尾
 
 def test_no_emoji_output_is_ascii_only():
@@ -1451,13 +1468,15 @@ def test_screen_decides_etf_without_network():
 
     unknown = [{"code": "1", "size": 2.16, "tier": "L4", **fresh},
                {"code": "2", "size": None}]
-    # v411：任一候选规模未知就无法证明它是较小者，不得拿已知候选代替最大 ETF。
-    assert screen._decide_etf(unknown)["status"] == "unjudged"
-    assert screen._decide_etf(unknown)["reason"] == "size_fetch_failed"
+    # v420：未知候选不阻断已核实合格候选；入选但标记未证实为最大。
+    dec_unknown = screen._decide_etf(unknown)
+    assert dec_unknown["status"] == "pass"
+    assert dec_unknown["size_max_proven"] is False
+    assert "未证实" in dec_unknown["size_max_label"]
 
     only_unknown = [{"code": "1", "size": None, **fresh}]
     assert screen._decide_etf(only_unknown)["status"] == "unjudged"
-    assert screen._decide_etf(only_unknown)["reason"] == "size_fetch_failed"
+    assert screen._decide_etf(only_unknown)["reason"] == "etf_data_incomplete"
 
     small = [{"code": "1", "size": 1.99, **fresh}, {"code": "2", "size": 0.2, **fresh}]
     assert screen._decide_etf(small)["status"] == "reject"
@@ -1469,7 +1488,7 @@ def test_screen_decides_etf_without_network():
     assert screen._decide_etf(stale)["status"] == "unjudged"
     assert screen._decide_etf(stale)["reason"] == "etf_price_stale"
     no_size = [{"code": "1", "size": None, "_stale": True}]
-    assert screen._decide_etf(no_size)["reason"] == "size_fetch_failed"
+    assert screen._decide_etf(no_size)["reason"] == "etf_price_stale"
 
 
 def test_screen_fast_pct_matches_feature_one():
@@ -2394,6 +2413,11 @@ def test_atlas_main_snapshot_reuse_and_parallel_wiring(tmp, monkeypatch):
     (tmp / "VERSION").write_text("298", encoding="utf-8")
     monkeypatch.setattr(atlas, "_write_combined", lambda *a, **k: None)
     monkeypatch.setattr(atlas, "_write_meta", lambda *a, **k: None)
+    import report_seal
+    monkeypatch.setattr(report_seal, "build_key_values", lambda *a, **k: None)
+    monkeypatch.setattr(report_seal, "write_seal", lambda *a, **k: None)
+    import report_audit
+    monkeypatch.setattr(report_audit, "audit", lambda *a, **k: {"passed": True, "checks": []})
     # 本测试只验证编排接线；R-07 的产物校验由 test_review_screen.py 单独覆盖。
     monkeypatch.setattr(atlas, "_screen_run_problems", lambda *a, **k: [])
     monkeypatch.setattr(atlas, "_distribution_run_problems", lambda *a, **k: [])
@@ -2541,10 +2565,11 @@ def test_v384_auto_cleanup_force_apply_and_protects_user_data(tmp, monkeypatch, 
     assert res["ok"] is True and res["trigger"] == "atlas"
     assert any("已删除 旧报告组" in s for s in res["summary"])
     assert "本地清理（atlas）：清理完成" in capsys.readouterr().out
-    for gone in ("reports_atlas/20260101", "reports_screen/20260101", "reports_atlas/20260102",
+    for gone in ("reports_atlas/20260101", "reports_screen/20260101",
                  "old.log", "__pycache__", ".pytest_tmp", "pytest-cache-files-abc"):
         assert not (repo / gone).exists(), gone
     for kept in ("reports_atlas/20261214", "reports_screen/20261214", "reports_distribution/20261214",
+                 "reports_atlas/20260102",
                  "cache/fundamental/cn/000001.json", "cache/derived/criteria/ok.pkl",
                  ".iia_sync.json", "holdings.json", "_secrets/api_key.txt",
                  "_sync_conflicts/20260101_000000/local/precious.txt"):
@@ -2630,7 +2655,7 @@ def _copy_for_gate(tmp):
     dst = tmp / "gate_copy"
     ignore = shutil.ignore_patterns(
         ".git", "cache", "reports", "reports_*", "__pycache__", ".pytest_tmp",
-        ".test_tmp", ".pytest_cache", "_snapshots", "_sync_conflicts", "*.pyc", "*.log")
+        ".test_tmp", ".pytest_cache", "_snapshots", "_sync_conflicts", ".iia_traces", "*.pyc", "*.log")
     shutil.copytree(BASE, dst, ignore=ignore)
     return dst
 
@@ -2789,7 +2814,7 @@ def test_v395_docs_readme_states_and_arch_sync_with_implementation():
     readme = (BASE / "README.md").read_text(encoding="utf-8")
     assert "{states}" not in readme
     for label in ("可投候选：全部硬条件通过", "否决：有明确失败原因",
-                  "未判定：数据不足，不构成否决"):
+                  "资料不全（未判定）：资料没取全，不构成否决"):
         assert label in readme, label
     plan = (BASE / "架构论证方案.md").read_text(encoding="utf-8")
     for stale in ("块与块不重叠", "正好把重叠切干净", "三套并列表",

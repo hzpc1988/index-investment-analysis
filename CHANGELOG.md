@@ -1,3 +1,1052 @@
+## v469 · 2026-12-21
+
+v469 收口：正式单指数默认（无 --out）或显式 IIA_SINGLE_SEALED=1 才写入受管 reports_single 并封存；自定义 --out 不自动写受管目录，避免测试/临时输出污染 single 生命周期；其余 v468 单指数生命周期、display ambiguous=0/token 级重扫绑定、单指数版本漂移分类保持不变。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `run.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v468 · 2026-12-21
+
+v468 单指数生命周期与显示绑定收尾：hygiene/iia_cleanup 识别 reports_single 封存组，仅最新有效封存组保留、旧组在更新有效组存在时才清理，坏/漂移/构建中/未封存组 fail-closed 阻断；single_delivery 增加纯版本/checker 漂移分类；number_display 修复间隔季度与指数名称列误判，真实 000300 display_manifest ambiguous=0，并新增 token 级重扫与 HTML 绑定强制检查。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `hygiene.py`
+- `iia_cleanup.py`
+- `manifest.json`
+- `number_display.py`
+- `single_delivery.py`
+- `stats/test_v468_lifecycle.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v467 · 2026-12-21
+
+v467 单指数 P1a raw 回执接入：新增 single_raw_receipts.py（单指数域 fundamental/fs/tracking/universe + 官方日历源页面 + 静态日历 hash），run.py 在 IIA_P1A_TRACE_DIR 下生成单指数 raw 回执账本/Merkle 归档清单/source_receipts 并纳入 single bundle；single_delivery 的 p1a.raw_receipts / p1a.raw_archive_manifest 强制检查不再 skip；真实单指数报告 000300 23/23 通过并外部锚定。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_contract.py`
+- `run.py`
+- `single_raw_receipts.py`
+- `stats/test_v467_single_raw.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v466 · 2026-12-21
+
+v466 单指数报告统一交付 profile + P0 独立 oracle：单指数冻结原始日频/PIT财务/缺口/回测参数；独立复算历史分位/估值序/XIRR现金流/同起始BH/年化/投资恢复市值盈亏/财务PIT/异常/QoQ/分位；新增 reports_single/<area>/<code>/<day> 与 report_key=single/...，同族 generation_manifest/seal/audit_report/delivery_state，只读快照+原子发布+外部锚；run.py 正式单指数默认复制到 single profile 并封存，失败阻断；birth certificate 重签时序修复；atlas 行为与 checker 保持不变。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `anchor_manager.py`
+- `manifest.json`
+- `report_contract.py`
+- `report_verify.py`
+- `run.py`
+- `single_delivery.py`
+- `single_oracle_ext.py`
+- `single_report_audit.py`
+- `stats/test_v466_single_delivery.py`
+- `stats/test_v466_single_oracle.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v465 · 2026-12-21
+
+v465 边界继续消减：P1a HTTP 记录器加固（重定向链/流式落盘/跨进程 logical id/仅标准库客户端AST门禁）；raw 归档 manifest（Merkle root）纳入 generation manifest/seal 并独立审计；C6 缺口非空候选原始行冻结与独立重分类、raw_sha256 与 P1a raw 响应交叉绑定；官方日历三源真实公告抓取/原文归档/显式规则重建/730日逐日比对与 fail-closed provenance 审计；保留单指数报告路径未统一审计的外部/后续边界。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `audit_oracle_returns.py`
+- `calendar_provenance.py`
+- `fs_gaps.py`
+- `manifest.json`
+- `p1a_raw_receipts.py`
+- `p1a_trace.py`
+- `report_audit.py`
+- `report_contract.py`
+- `report_delivery.py`
+- `report_oracle_checks.py`
+- `stats/test_v465_archive_seal.py`
+- `stats/test_v465_c6_gap.py`
+- `stats/test_v465_calendar_provenance.py`
+- `stats/test_v465_http_hardening.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v464 · 2026-12-20
+
+v464 P1a-raw 与全量 P0 oracle：新增逐请求 HTTP 事务记录器（原始 wire bytes 归档、脱敏、真实重试/限流头/状态/时间）及 P1a 原始回执账本/独立审计门禁（全被消费输入覆盖：ETF/指数 fundamental/财务/跟踪/指数池/候选B/官方日历静态文件）；分布全历史独立 oracle 冻结全部557指数分位前原始估值并逐日独立复算；C4/C5收益、a_speed、C6财务及ETF全字段独立 oracle 接入；ETL/审计冻结新增输入与测试；保留 normalized receipts 账本分层。
+
+改动文件：
+- `.gitignore`
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `audit_oracle_ext.py`
+- `audit_oracle_returns.py`
+- `config.py`
+- `distribution.py`
+- `distribution_oracle.py`
+- `docs/p1b0_candidate_b_feasibility.json`
+- `manifest.json`
+- `p1a_raw_receipts.py`
+- `p1a_trace.py`
+- `report_audit.py`
+- `report_contract.py`
+- `report_delivery.py`
+- `report_oracle_checks.py`
+- `screen.py`
+- `stats/test_v464_distribution_oracle.py`
+- `stats/test_v464_oracle_ext.py`
+- `stats/test_v464_p1a_trace.py`
+- `stats/test_v464_returns_oracle.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v463 · 2026-12-20
+
+v463 版本升级分类收尾：旧报告因版本号前进导致重放仅 version.match 失败时归为版本漂移（内容完整性仍校验），不再永久触发全局清理阻塞；新增回归测试。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_verify.py`
+- `screen.py`
+- `stats/test_v461_review_fixes.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v462 · 2026-12-20
+
+v462 收尾审查 findings：港股相关指数无 B 候选时保持 hk_etf_out_of_scope、有 B 候选时保留证据；版本漂移分类纳入 seal version，避免升级后旧版本组永久阻断全局清理。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_verify.py`
+- `screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v461 · 2026-12-20
+
+v461 PR#3 审查全量修复：锚失败回滚旧 current；外部锚强制在线当前 run 校验+连续签名账本+签名 record anchor_level 防外层升级；legacy 不自动清理；delivery_state unavailable 不再被当 unanchored；checker 版本漂移与篡改分离并允许有更新有效组时清理旧漂移组；候选 B gate 运行时校验+TTL、refresh 原子写 gate、交易所目录完整性校验、显式负证据、真实 PIT 仅认上市日且历史不声称完整、中证/交易所 indexCode 冲突不重复挂桶；P1a 回执降格为 normalized-scope 并强制冻结 required_fields/真实 coverage/哈希格式，B 不可用不阻断签发；审计子进程从冻结快照运行且 source_receipts 纳入 CHECKER_FILES；HK 范围先查 B；日历逐日完整性校验；EOD 异常不再伪装 missing；空报告 P0 检查合法；跨市场回执按行 data_end 匹配。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `anchor_manager.py`
+- `atlas.py`
+- `candidate_b.py`
+- `docs/p1b0_candidate_b_feasibility.json`
+- `etf_data.py`
+- `etf_shares.py`
+- `external_anchor.py`
+- `hygiene.py`
+- `iia_cleanup.py`
+- `manifest.json`
+- `official_calendar.py`
+- `report_audit.py`
+- `report_contract.py`
+- `report_delivery.py`
+- `report_oracle_checks.py`
+- `report_verify.py`
+- `screen.py`
+- `source_receipts.py`
+- `stats/delivery_fixture.py`
+- `stats/test_external_anchor.py`
+- `stats/test_hygiene.py`
+- `stats/test_p1b_authority.py`
+- `stats/test_v460_protocol_closure.py`
+- `stats/test_v461_review_fixes.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v460 · 2026-12-20
+
+v460 协议缺口补齐：① report_delivery/report_audit 增加只读 generation 快照冻结与原子目录换入，审计只在独立 .iia_generations 只读副本上运行、签发后原子发布 live；② hygiene/iia_cleanup 对锚 unavailable/mismatch/rollback_suspected/revoked/superseded、.building、integrity error 禁止报告清理；③ candidate_b 增加中证指数官网 queryByIndexCode 指数公司产品表（真实 520 指数、1145 ETF 行）与 docs/p1b0_candidate_b_feasibility.json，B 并集/成立日 PIT 覆盖率显式记录；④ source_receipts.py 生成全量输入回执账本 source_receipts.json，audit_oracle/report_oracle_checks 对冻结 oracle 序列全部历史分位逐点独立复算（oracle.history_full）；新增 test_v460_protocol_closure.py。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `audit_oracle.py`
+- `candidate_b.py`
+- `docs/p1b0_candidate_b_feasibility.json`
+- `hygiene.py`
+- `iia_cleanup.py`
+- `manifest.json`
+- `report_audit.py`
+- `report_delivery.py`
+- `report_oracle_checks.py`
+- `screen.py`
+- `source_receipts.py`
+- `stats/delivery_fixture.py`
+- `stats/test_p1b_authority.py`
+- `stats/test_v460_protocol_closure.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v459 · 2026-12-20
+
+v459 证据标签修正：港股相关指数 A 空结果标 candidate_source_status=A_empty_hk_out_of_scope（不再误标 A+B_confirmed_empty，因为 B 未参与港股范围判定）；ETF 结果保留 trade_source/price_source_url/volume_check_calibration 供审计追溯交易所官方 EOD 来源与腾讯手取整校准。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v458 · 2026-12-20
+
+v458 外部 CI 锚恢复 + 产品范围回补：新建公共签名专用仓库 hzpc1988/iia-release-anchor（只含 anchor.yml 签名工作流，无私密源码/报告），公钥加入 docs/anchor_allowed_signers；公共仓库 Actions 免费额度不受私有仓库账单阻断，可用于最终报告 CI 签名回执。screen._tracking_has_etf 对港股相关指数 A 空结果保持 hk_etf_out_of_scope 产品范围否决（不冒充确认无 ETF，也不变成 candidate_unverified）。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `candidate_b.py`
+- `docs/anchor_allowed_signers`
+- `etf_data.py`
+- `manifest.json`
+- `screen.py`
+- `stats/test_etf_data.py`
+- `stats/test_p1b_authority.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v457 · 2026-12-20
+
+v457 修复真实数据源限制：①etf_data 新增交易所官方日行情 EOD（上交所 yunhq dayk / 深交所基金历史行情）作为价格/成交量最高权威单源，可独立支撑入选/否决，同时仍与理杏仁/腾讯同日做价格量化与成交量对账（腾讯按手取整校准 1 手，深圳成交量手×100 统一份额）；理杏仁 403 时不再让全部候选停在资料不全。②candidate_b 新增官方 ETF 目录刷新：上交所 FUND_LIST（fundCode/INDEX_CODE/listingDate）+ 深交所 fund_etf（代码/拟合指数 nhzs），生成仓外快照 cache/candidate_b/cn.json（496 指数/1754 基金/53 unmapped；raw/canonical 双 hash），真实替代缺失候选 B 源并保留 A∪B/PIT/unmapped 闸门。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `candidate_b.py`
+- `etf_data.py`
+- `manifest.json`
+- `stats/test_etf_data.py`
+- `stats/test_p1b_authority.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v456 · 2026-12-20
+
+v456 外部锚降级：当受管 GitHub Actions 因账号账单/额度阻断时，anchor_manager 可在配置 fallback_signing_key 后改用仓外独立 Ed25519 私钥签发 signed_receipt（仍写同一已签名 append-only 账本并回放替代/回滚/撤销，anchor_level=signed_external_key，明确 limitation 不等同受管 CI/可信时间），CI 可用时仍优先 CI；公钥信任根追加到 docs/anchor_allowed_signers（私钥只在仓外 .iia_anchor/）。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `anchor_manager.py`
+- `docs/anchor_allowed_signers`
+- `external_anchor.py`
+- `manifest.json`
+- `stats/test_external_anchor.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v455 · 2026-12-20
+
+v455 Windows Python 3.11 兼容：report_contract.is_link_like 在无 Path.is_junction 时通过 lstat 的 FILE_ATTRIBUTE_REPARSE_POINT 识别 junction，修复 GitHub Actions windows-latest/3.11 故障矩阵 negative.symlink_junction_escape 断言失败。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_contract.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v454 · 2026-12-20
+
+v454 CI 兼容：ci_check/selfcheck 以 pytest -p no:tmpdir 运行，stats/conftest.py 增加等价的自清理 tmp_path fixture，修复新增及 v440 以来依赖内置 tmp_path 的测试在受管 CI 下setup error。所有测试在 no:tmpdir 模式下通过。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `stats/conftest.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v453 · 2026-12-20
+
+v453 数据源配额降级证据诚实化：ETF 新格式 v2 缓存仍直接复用；v445 旧格式同 TTL 缓存不再冒充已双源对账的新快照，只作为理杏仁主源失败（如 HTTP 403 配额耗尽）时的 legacy_cache 主源兜底，仍实时请求腾讯日线/东财净值并做严格量化对账，输出 evidence_grade=snapshot_with_legacy_primary 与 legacy_fallback_fields；写入 canonical v2 缓存记录新证据等级。新增离线回归测试。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `etf_data.py`
+- `manifest.json`
+- `screen.py`
+- `stats/test_p1b_authority.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v452 · 2026-12-20
+
+v452 修复真实交付链两处问题：atlas 收尾把 screen 生成的 claims.json 同字节复制到合并包根（满足清单 atlas/claims.json 必需角色）；GenerationGuard.abort 恢复旧封存包的全部备份文件（此前缩进错误只恢复最后一个附件，失败后旧 seal/报告不完整）。新增回滚回归测试。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `manifest.json`
+- `report_delivery.py`
+- `stats/test_delivery_fault_matrix.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v451 · 2026-12-20
+
+v446–v451 v3.0 剩余六类：①独立审计器成为 seal 唯一签发者（generation_manifest 冻结清单→规范 audit_report→原子 seal；失败只写 audit_failure；.building 暂存/失败回滚；本机账本仅 unanchored）；②受管 CI 外部锚（GitHub Actions 仅用仓库 Secret 的 Ed25519 签 anchor_receipt；ssh-keygen 公钥验签、签名账本回放替代/回滚/撤销、可选在线复核）；③calc_oracle 接管 ETF/C5 生产终态，claims.json 生成并核对 HTML/CSV/MD；④独立 oracle 审计最新分位 rank、C5 全量证据链、全部 ETF 候选/阈值/threat，单指数报告 XIRR/同起始 BH/最新分位独立复算；⑤P1b：沪深2026–2027完整开市日历、NAV/价格双源量化严格对账与冲突降级、single_source 权限、份额/NAV lag、费率生效日台账、候选B闸门/并集/unmapped/PIT、缓存 raw/canonical 双hash/TTL；⑥19项故障注入矩阵+TOCTOU 签发前复核。
+
+改动文件：
+- `.github/workflows/anchor.yml`
+- `.github/workflows/ci.yml`
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `anchor_manager.py`
+- `atlas.py`
+- `audit_oracle.py`
+- `calc_oracle.py`
+- `candidate_b.py`
+- `docs/anchor_allowed_signers`
+- `docs/unified_plan_v3.0.md`
+- `etf_data.py`
+- `etf_shares.py`
+- `external_anchor.py`
+- `hygiene.py`
+- `manifest.json`
+- `market_calendar.json`
+- `official_calendar.py`
+- `report_audit.py`
+- `report_contract.py`
+- `report_delivery.py`
+- `report_fault_matrix.py`
+- `report_oracle_checks.py`
+- `report_seal.py`
+- `report_verify.py`
+- `run.py`
+- `screen.py`
+- `single_report_audit.py`
+- `stats/conftest.py`
+- `stats/delivery_fixture.py`
+- `stats/test_audit_oracle.py`
+- `stats/test_delivery_fault_matrix.py`
+- `stats/test_etf_data.py`
+- `stats/test_external_anchor.py`
+- `stats/test_p1b_authority.py`
+- `stats/test_report_seal.py`
+- `stats/test_review_screen.py`
+- `stats/test_single_report_audit.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v445 · 2026-12-20
+
+v445 锚账本迁出仓库：默认写入工作区 .iia_anchor/atlas_v3_ledger.jsonl（仓库外独立append-only账本），seal标external_ledger；report_audit按同一路径校验并标anchored_external_ledger；不再以仓库内旧ledger作为强制审计项。IIA_ANCHOR_LEDGER仍可指定CI/外部位置。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `report_seal.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v444 · 2026-12-20
+
+v444 外部锚适配入口：IIA_ANCHOR_LEDGER可指定独立append-only账本路径；seal写anchor_level local_ledger/external_ledger；report_audit从同一路径校验record，外部路径且通过时anchor_state=anchored；未配置仍诚实local unanchored。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `report_seal.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v443 · 2026-12-20
+
+v443 report_audit新增claims.html：从合并页内嵌screen HTML解码后提取data-claim计数(total/selected/rejected/unjudged)与results counts独立核对，真实报告passed=true。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v442 · 2026-12-20
+
+v442 将claims.py状态/计数接入真实screen报告：KPI total/selected/rejected/unjudged绑定data-claim/data-claim-value；保留seal/独立审计/本机锚；重建真实报告并将运行claims对账。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v441 · 2026-12-20
+
+v441 接入report_anchor协议：report_seal生成唯一generation_id（含签秒）并在cache/report_anchor/v3_ledger.jsonl签发本机锚记录；report_audit新增anchor.v3_protocol校验当前记录/哈希/状态，仍明确local_ledger非外部可信锚。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `report_seal.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v440 · 2026-12-19
+
+v440 四个实施模块并入：calc_oracle.py（ETF精确/最大合格/等规模未知 + C5真值表独立纯函数oracle）、source_rules.py（NAV/价格量化严格相等、量容差、single_source权限、空值、候选并集/PIT、官方日历覆盖、lag）、claims.py（唯一状态映射+claims/HTML/CSV/MD对账）、report_anchor.py（本机append-only签发/替代/撤销/回滚检测，明确非外部锚）；新增87 tests passed。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `calc_oracle.py`
+- `claims.py`
+- `manifest.json`
+- `report_anchor.py`
+- `source_rules.py`
+- `stats/test_calc_oracle.py`
+- `stats/test_claims.py`
+- `stats/test_report_anchor.py`
+- `stats/test_source_rules.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v439 · 2026-12-19
+
+v439 关键值账本记录所有ETF候选的规模/份额/NAV/verification_state；report_audit独立按(-size,code)重算selected是否最大合格候选、未知候选等规模代码威胁与size_max_proven并断言；真实报告重建审计。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `report_seal.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v438 · 2026-12-19
+
+v438 report_audit新增version.match：seal.version必须等于仓库VERSION；重建真实报告使seal/version对齐并审计通过。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v437 · 2026-12-19
+
+v437 report_audit根CLI main入口启用config.ensure_utf8_stdio，满足根入口UTF-8测试；v436后全量原为1 failed(此UTF-8)其余708通过。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `stats/conftest.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v436 · 2026-12-19
+
+v436 修复atlas强制独立审计与旧mock测试冲突：stats/conftest.py为mock编排测试提供report_audit.audit桩，真实atlas运行仍强制真实审计。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `stats/conftest.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v435 · 2026-12-19
+
+v435 report_audit新增本机append-only锚账本校验：atlas/day当前issued记录的seal_sha256必须等于本次seal文件哈希；真实报告audit passed=true。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v434 · 2026-12-19
+
+v434 atlas生成后强制调用独立只读report_audit：失败即非零不宣布交付；audit_report落盘；保持seal/key_values/单文件；更新编排测试桩。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `manifest.json`
+- `stats/test_platform.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v433 · 2026-12-19
+
+v433 完整行级账本v2：key_values.json覆盖全部557行（row_key/status/a_speed/current_pcts/current_values/C5 passed/ETF规模份额NAV/verification/tier）；report_audit校验行数=counts、状态分区、row_key唯一，并保留selected ETF Decimal复算。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `report_seal.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v432 · 2026-12-19
+
+v432 修复旧ETF缓存无size_yuan/size_exact：screen._etf_judge从shares_raw_value万份×10000×nav现场补算精确规模；使v431 enriched key_values审计可复算。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `report_seal.py`
+- `screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v431 · 2026-12-19
+
+v431 扩展P0关键值摘要：key_values记录入选a_speed/current_pcts/current_values/C5 passed/ETF shares,nav,size_exact等；report_audit独立用Decimal从raw万份×10000×nav复算selected规模、>2亿门槛、C5全通过、当前分位非空、a_speed非空并核对账本哈希。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `report_seal.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v430 · 2026-12-19
+
+v430 新增独立只读report_audit.py：仅标准库重算seal报告/内嵌子文档/24附件哈希、results计数分区、CSV引号内换行正确计行、key_values哈希对账，写audit_report.json；真实v429报告审计passed=true。明确仍缺C5/分位/XIRR oracle、外部锚和数据源P1。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_audit.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v429 · 2026-12-19
+
+v429 单文件封存兼容性：有效seal复用不再重建子HTML；legacy三HTML夹具保留兼容合并；更新旧测试对子HTML存在性的断言；新增report_seal/ETF边界测试在v428/v429。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `etf_data.py`
+- `hygiene.py`
+- `iia_cleanup.py`
+- `manifest.json`
+- `report_seal.py`
+- `screen.py`
+- `stats/test_platform.py`
+- `stats/test_report_seal.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v428 · 2026-12-19
+
+v428 P0部分落地：新增report_seal（最终HTML/内嵌子报告/附件哈希校验、seal.json、key_values.json、本机审计账本）；atlas单文件交付封存、seal复用/校验、README唯一报告；hygiene认seal；cleanup不再按不完整警告自动删旧组并允许seal/key_values；ETF精确Decimal规模、>2亿门槛统一、等规模未知威胁修复；补v428测试。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `etf_data.py`
+- `hygiene.py`
+- `iia_cleanup.py`
+- `manifest.json`
+- `report_seal.py`
+- `screen.py`
+- `stats/test_platform.py`
+- `stats/test_report_seal.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v427 · 2026-12-19
+
+选指报告对外单文件化：atlas合并成功后删除本次两个子报告HTML，只保留并打印唯一《估值分布与选指报告》；README/AGENTS输出契约同步唯一合并页。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `docs_current.py`
+- `manifest.json`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v426 · 2026-12-19
+
+选指报告文字精简：数据完整度后删“不完整：”前缀；底部空计数条删“规模未核实 0”，仅保留必要空项。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v425 · 2026-12-19
+
+删除资料不全悬浮框中的兜底句“均为其他资料缺口或信息未核实”；仅当规模未核实>0时显示子项footer，0时不显示footer。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v424 · 2026-12-19
+
+选指报告资料不全KPI升级：琥珀色渐变卡片、信息图标、整卡悬停/键盘聚焦/点击触摸显示悬浮框（名称代码+原因摘要+规模未核实子项），点击查看明细滚动到资料不全清单；0只时降级为简洁卡片；新增响应式/打印fallback与无障碍aria。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v423 · 2026-12-19
+
+选指报告用户可见标签统一：未判定改资料不全，未判定清单/计数/KPI/报告说明/CSV字段改名；规模未核实作为资料不全子项；AGENTS硬约束同步为不把资料不全塞进否决；旧未判定内部状态码/文件名暂保留兼容。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `manifest.json`
+- `screen.py`
+- `stats/test_stats.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v422 · 2026-12-19
+
+更新test_platform旧无size候选reason断言为etf_price_stale，匹配新资料不全分类。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `stats/test_platform.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v421 · 2026-12-19
+
+更新test_platform旧v411断言：有已核实合格候选时未知候选不阻断，pass并标记未证实最大。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `manifest.json`
+- `screen.py`
+- `stats/test_platform.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v420 · 2026-12-19
+
+选基ETF规则最终版：在资料完整且全部硬条件通过的候选中选规模最大者；更大但明确不合格不阻断；资料不全候选不阻断已能选出的合格ETF，无法证明绝对最大时仍入选并标记“未证实为该指数规模最大的合格 ETF”，未知候选列出；没有合格候选且存在资料不全→未判定/对外资料不全；全部明确不合格才否决。报告/CSV输出规模最大核验，文档README/架构更新并替换旧“只判最大/任一未知未判定”表述；旧测试更新。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `manifest.json`
+- `screen.py`
+- `stats/test_platform.py`
+- `stats/test_review_screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v419 · 2026-12-19
+
+修复WorkBuddy总开关update与git状态脱节：新增workbuddy_update.py，git仓库优先git fetch origin main + merge --ff-only将HEAD/索引/工作树一起对齐；非git才remote_sync。解决remote_sync改工作树不动HEAD导致preflight A1落后origin/HEAD失败、gate反复卡住。测试预期更新。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `stats/test_workbuddy_gate.py`
+- `version_lock.json`
+- `workbuddy_gate.py`
+- `workbuddy_update.py`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v418 · 2026-12-19
+
+ETF候选无缓存全量补取：首轮任何size=None的6位ETF候选自动再进行最多3轮force=True定向重取（刷新官方份额/净值、绕过单只缓存、轮间退避），成功则清失败note，仍失败保留原因与round；避免新容器少量瞬断被放大为大量规模未判定。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `screen.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
+## v417 · 2026-12-19
+
+修复WorkBuddy更新302：Gitee raw 现在302到签名CDN raw.giteeusercontent.com，remote_sync安全重定向仅放行gitee.com→raw.giteeusercontent.com的HTTPS/无凭据/443跳转；新增允许与拒绝回归测试；实际_get(raw)下载验证通过。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `remote_sync.py`
+- `stats/test_platform.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v416 · 2026-12-19
 
 第五轮复审收尾：install非破坏性pull去掉--quiet避免异常被吞成rc0误报成功并补失败测试；D审计精确条数断言；异常期→render_fundamentals集成测试改用detect_financial_anomalies实际结果验证逐期表接线。
@@ -4810,4 +5859,3 @@ bootstrap 补 git 身份兜底（新沙箱缺 user.name/email 会导致 commit �
 - `preflight.py`
 - `release.py`
 - `selfcheck.py`
-

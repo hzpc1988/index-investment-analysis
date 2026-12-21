@@ -570,6 +570,8 @@ def run(
     # 任何在 cutoff 当日尚未披露的记录都不能进入摘要/分位/环比或其它基本面路径。
     # 之前离线分支把 fs 缓存全量交给 fundamentals.build，行情月底而财报次月才披露时
     # 就会把「未来才可见」的年报当成最新值；在线历史 --to 也缺这层兜底。
+    # v466：冻结 as-of 过滤前的规整财务点（含未来才披露记录），供独立 oracle 复核 PIT。
+    _fin_raw = list(fin)
     _fin_total = len(fin)
     fin = [r for r in fin if r.visible_from <= cutoff]
     fin_trimmed = _fin_total - len(fin)
@@ -718,9 +720,10 @@ def run(
     fin_qoq: dict[str, dict[str, Any]] = {}
     fin_points: list[Any] = []
     fin_warn = ""
+    gap_results: dict = {}
     with _guard(degraded, "财务分位与环比"):
         verified_missing: set[dt.date] = set()
-        gap_results: dict = {}
+        gap_results = {}
         anomaly_periods: set[dt.date] = set()
         import fs_gaps
         if fin and not synthetic and not offline:
@@ -878,32 +881,223 @@ def run(
                 except OSError:
                     out.csvs.append(c)
 
-    # 数字血缘清单：报告页头/回测表的关键数字，供 number_audit 与人工复核。
+    # 数字血缘清单 + v466 P0 证据冻结：报告页头/回测表/财务摘要的关键数字，
+    # 供独立 oracle 审计与人工复核。冻结输入只由生成输入构造，不回抄输出值。
+    _audit_failure = ""
     try:
-        (outdir / "number_manifest.json").write_text(json.dumps({
+        import audit_oracle as _ao
+        import gzip as _gzip
+        import single_oracle_ext as _soe
+        import single_report_audit as _sra
+
+        _date_tag = f"{daily[-1].date:%Y%m%d}"
+        _bt_manifest = {}
+        _bt_evidence = {}
+        for m, r in bt_results.items():
+            _flows: list[list[Any]] = []
+            for _row in r.rows:
+                if _row.action == "买入" and _row.amount > 0:
+                    _flows.append([_row.date.isoformat(), -float(_row.amount)])
+                elif _row.action == "卖出" and _row.amount > 0:
+                    _flows.append([_row.date.isoformat(), float(_row.amount)])
+            if r.market_value > 0 and r.rows:
+                _flows.append([r.rows[-1].date.isoformat(), float(r.market_value)])
+            _first_buy = next((_r for _r in r.rows
+                               if _r.action == "买入" and _r.amount > 0), None)
+            _priced = [_r for _r in r.rows if not _r.price_missing and _r.price > 0]
+            _last_price = _priced[-1].price if _priced else None
+            _first_price = _first_buy.price if _first_buy is not None else None
+            _cal_days = ((_priced[-1].date - _first_buy.date).days
+                         if _priced and _first_buy is not None else 0)
+            _ann = _ao.annualized_return(r.bh_same_start, _cal_days)
+            _bt_manifest[m] = {
+                "xirr": r.xirr, "bh_same_start": r.bh_same_start,
+                "annualized_bh": _ann,
+                "peak_net": r.peak_net, "invested": r.invested,
+                "recovered": r.recovered, "market_value": r.market_value,
+                "pnl": r.market_value - (r.invested - r.recovered),
+            }
+            _bt_evidence[m] = {
+                "flows": _flows, "last_price": _last_price,
+                "first_buy_price": _first_price,
+                "first_buy_date": _first_buy.date.isoformat() if _first_buy is not None else None,
+                "last_date": _priced[-1].date.isoformat() if _priced else None,
+                "calendar_days": _cal_days, "annualized_bh": _ann,
+            }
+        _ev_name = ""
+        if bt_results:
+            _ev_obj = {
+                "schema": "iia-single-oracle-evidence/1", "code": code, "area": area,
+                "as_of": daily[-1].date.isoformat() if daily else None,
+                "latest": {
+                    "series": {
+                        "PE": [getattr(p, "pe", None) for p in daily],
+                        "PB": [getattr(p, "pb", None) for p in daily],
+                        "PS": [getattr(p, "ps", None) for p in daily],
+                    },
+                    "cp": latest_cp, "pct": dict(latest_pct or {}),
+                },
+                "backtest": _bt_evidence,
+            }
+            _ev_name = f"single_oracle_evidence_{code_s}_{_date_tag}.json"
+            (outdir / _ev_name).write_text(
+                json.dumps(_ev_obj, ensure_ascii=False, sort_keys=True, indent=1) + "\n",
+                encoding="utf-8")
+
+        # v466：冻结原始输入（完整日频序列 / PIT 财务点与缺口观测 / 策略参数）。
+        _in_name = f"single_oracle_inputs_{code_s}_{_date_tag}.json.gz"
+        _in_obj = _soe.build_inputs(
+            area=area, code=code, name=str(rd.name or ""), as_of=daily[-1].date,
+            cutoff=cutoff, synthetic=bool(synthetic), offline=bool(offline),
+            fs_table_type=fs_table_type,
+            request={"start": start.isoformat() if start is not None else None,
+                     "end": end.isoformat() if end is not None else None},
+            daily=daily, fin_raw=_fin_raw, fin_used=fin,
+            fin_trimmed=fin_trimmed, gap_results=gap_results,
+            backtest={
+                # run.py 无论 --no-backtest 都会计算 bt_results 并写入 manifest；
+                # 该开关只影响 HTML 是否展示回测段，故冻结输入恒为 enabled=True。
+                "enabled": True,
+                "display": bool(backtest),
+                "bounds": [float(x) for x in bt_bounds],
+                "min_days": int(bt_mod.MIN_DAYS),
+                "buy_max": None, "sell_min": None,
+                "metrics": ["PE", "PB", "PS"],
+                "zone_gate": {"warmup": int(pct_mod.WINDOW),
+                              "low": 0.20, "high": 0.80},
+            },
+        )
+        _in_bytes = _gzip.compress(
+            (json.dumps(_in_obj, ensure_ascii=False, sort_keys=True, indent=1) + "\n").encode("utf-8"),
+            mtime=0)
+        (outdir / _in_name).write_bytes(_in_bytes)
+
+        _num_manifest = {
             "feature": "功能三",
             "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
             "data_through": daily[-1].date.isoformat() if daily else None,
             "latest": {"PE": latest_value.get("PE"), "PB": latest_value.get("PB"),
                        "PS": latest_value.get("PS"), "DYR": latest_value.get("DYR"),
                        "cp": latest_cp,
-                       "pct": {k: v for k, v in (latest_pct or {}).items()}},
-            "backtest": {m: {"xirr": r.xirr,
-                             "bh_same_start": r.bh_same_start,
-                             "peak_net": r.peak_net,
-                             "invested": r.invested,
-                             "recovered": r.recovered,
-                             "market_value": r.market_value,
-                             "pnl": r.market_value - (r.invested - r.recovered)}
-                         for m, r in bt_results.items()},
+                       "pct": {k: v for k, v in (latest_pct or {}).items()},
+                       "pct_history_sha256": {
+                           m: _soe.pct_history_digest(pcts.get(m) or [])
+                           for m in ("PE", "PB", "PS")}},
+            "fin": _soe.freeze_fin_summary(fin_summary),
+            "backtest": _bt_manifest,
             "files": [x.name for x in ([out.html] + list(out.csvs or [])) if x],
-        }, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    except Exception:  # noqa: BLE001
-        pass
+            "oracle_evidence": _ev_name,
+            "oracle_inputs": _in_name,
+            "oracle_audit": "single_oracle_audit.json",
+        }
+        (outdir / "number_manifest.json").write_text(
+            json.dumps(_num_manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        # number_manifest 在报告写出后被扩展（fin/oracle_inputs/pct_history_sha256），
+        # report.write 早先按旧清单签发的出生证 number_sha256 会失效 → 按最终清单重签。
+        if (outdir / "display_manifest.json").is_file():
+            import birth_certificate as _birth
+            _birth.write(outdir, "功能三")
+        # v449/v466：单指数报告写完后立即由独立 oracle 审计复核（不写 seal）。
+        _sa = _sra.audit_single(outdir / "number_manifest.json")
+        if not _sa.get("passed"):
+            _bad = ",".join(str(c.get("id")) for c in _sa.get("checks", [])
+                            if not c.get("ok"))
+            _audit_failure = "单指数报告 oracle 审计未通过：" + (_bad or "unknown")
+    except Exception as _exc:  # noqa: BLE001
+        _audit_failure = f"单指数报告 oracle 审计异常：{type(_exc).__name__}: {_exc}"
+    # v466: formal single-index report -> independent single profile (reports_single/...)
+    # unified frozen P0 oracle + read-only snapshot + seal + external anchor.
+    # v469: default formal runs (no --out) seal automatically; custom --out runs
+    # must opt in with IIA_SINGLE_SEALED=1 so tests/temporary outputs do not
+    # pollute the managed reports_single tree.
+    if (not _audit_failure and not synthetic and not offline and out.html is not None
+            and (out_dir is None or os.environ.get("IIA_SINGLE_SEALED", "").strip() == "1")):
+        try:
+            import single_delivery as _sd
+            import shutil as _shutil
+            import stat as _stat
+            _day = f"{daily[-1].date:%Y%m%d}"
+            _root = Path(config.BASE_DIR)
+            _target = _sd.single_out_dir(_root, area, code, _day)
+            _sguard = _sd.begin_single_build(_root, _target) if (_target / "seal.json").exists() else None
+            _target.mkdir(parents=True, exist_ok=True)
+            _names = [out.html.name, *[Path(c).name for c in (out.csvs or [])],
+                      "number_manifest.json", "display_manifest.json", "birth_certificates.json",
+                      "single_oracle_audit.json", _ev_name, _in_name,
+                      f"single_audit_report_{code_s}_{_date_tag}.json"]
+            # v467: optional single-profile P1a raw receipts from an active HTTP trace.
+            _td_env = os.environ.get("IIA_P1A_TRACE_DIR", "").strip()
+            if _td_env:
+                try:
+                    import calendar_provenance as _CP
+                    import p1a_trace as _PT
+                    import single_raw_receipts as _SRR
+                    _td = Path(_td_env)
+                    _CP.capture_calendar_sources(
+                        trace_dir=_td, timeout=20.0,
+                        calendar_path=_root / "market_calendar.json",
+                        archive_dir=outdir / "calendar_sources")
+                    _CP.build_calendar_provenance(
+                        calendar_path=_root / "market_calendar.json",
+                        report_path=outdir / "calendar_provenance_report.json",
+                        trace_dir=_td, archive_dir=outdir / "calendar_sources")
+                    _PT.finalize_trace(_td)
+                    _sraw = _SRR.build(_root, outdir, area, code, _day, _td,
+                                       calendar_report_path=outdir / "calendar_provenance_report.json")
+                    _names += ["p1a_raw_receipts.json", "p1a_raw_archive_manifest.json",
+                               "source_receipts.json", "calendar_provenance_report.json"]
+                    _p1a_complete = bool((_sraw.get("coverage") or {}).get("p1a_complete"))
+                    if not _p1a_complete:
+                        _miss = [k for k, v in (_sraw.get("domains") or {}).items() if (v or {}).get("missing_count")]
+                        raise RuntimeError(f"单指数 P1a raw 覆盖不完整：{_miss}")
+                except Exception as _p1a_exc:  # noqa: BLE001
+                    raise RuntimeError(f"单指数 P1a raw 生成失败：{type(_p1a_exc).__name__}: {_p1a_exc}") from _p1a_exc
+            for _nm in _names:
+                _src = outdir / _nm
+                _dst = _target / _nm
+                if not _src.is_file() or _src.resolve() == _dst.resolve():
+                    continue
+                if _dst.exists():
+                    try:
+                        os.chmod(_dst, _stat.S_IWRITE | _stat.S_IREAD)
+                    except OSError:
+                        pass
+                _shutil.copy2(_src, _dst)
+            # nested official calendar raw archive (when present) is part of the bundle.
+            if (outdir / "calendar_sources").is_dir() and outdir.resolve() != _target.resolve():
+                _calsrc = _target / "calendar_sources"
+                if _calsrc.exists():
+                    _shutil.rmtree(_calsrc)
+                _shutil.copytree(outdir / "calendar_sources", _calsrc)
+            _fin = _sd.finalize_single_report(_root, _target, area, code, _day, guard=_sguard)
+            if not _fin.get("passed"):
+                if _sguard is not None:
+                    _sguard.abort()
+                _audit_failure = "单指数统一交付审计失败：" + ",".join(
+                    str(c.get("id")) for c in ((_fin.get("audit") or {}).get("checks") or [])
+                    if not c.get("ok"))[:300]
+            elif _fin.get("rolled_back"):
+                if _sguard is not None:
+                    _sguard.abort()
+                _audit_failure = "单指数统一交付外部锚定失败，已回滚旧代"
+            else:
+                out.single_seal = str(_target / "seal.json")
+                out.single_delivery_state = _fin.get("delivery_state")
+                out.single_report_key = f"single/{area}/{code}/{_day}"
+        except Exception as _sd_exc:  # noqa: BLE001
+            _audit_failure = f"单指数统一交付异常：{type(_sd_exc).__name__}: {_sd_exc}"
+    if _audit_failure:
+        degraded.append(("独立oracle审计", _audit_failure))
+        print(f"  ⚠️ 独立oracle审计：{_audit_failure}", file=sys.stderr)
 
     out.ok = out.html is not None
     if not out.ok:
         out.reason = "报告生成失败"
+    # v466：正式（非 synthetic/offline）单指数输出审计失败即不可交付；
+    # 离线/合成只做降级标记，保持既有离线测试对返回值的期待。
+    if _audit_failure and not synthetic and not offline:
+        out.ok = False
+        out.reason = _audit_failure
     return out
 
 

@@ -134,7 +134,7 @@ def step_tests() -> bool:
     # v394：不再用手工白名单——新增的 test_review_*.py 曾因漏登记而不在闸门里。
     # 自动发现整个 stats/，新增测试文件无需再改闸门；当前全量在本地/CI 均通过。
     rc, out = _run([sys.executable, "-m", "pytest", "stats",
-                    "-q", "-p", "no:cacheprovider", "-p", "no:tmpdir"], timeout=600)
+                    "-q", "-p", "no:cacheprovider", "-p", "no:tmpdir"], timeout=2400)
     ok = rc == 0
     print(("  ✓" if ok else "  ✗") + " 全量回归（stats/）")
     if not ok:

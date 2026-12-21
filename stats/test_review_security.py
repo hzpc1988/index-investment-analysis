@@ -788,7 +788,7 @@ def test_ci_check_quick_passes_in_isolated_no_git_copy(worktmp):
     copy_dir = worktmp / "copy"
     ignore = _shutil.ignore_patterns(
         ".git", "cache", "reports", "reports_*", "reports_server", "__pycache__",
-        ".pytest_tmp", ".test_tmp", ".pytest_cache", "*.pyc")
+        ".pytest_tmp", ".test_tmp", ".pytest_cache", ".iia_traces", "*.pyc")
     _shutil.copytree(BASE, copy_dir, ignore=ignore)
     assert not (copy_dir / ".git").exists()
     env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(worktmp),

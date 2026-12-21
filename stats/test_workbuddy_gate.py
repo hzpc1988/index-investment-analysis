@@ -15,7 +15,7 @@ def test_gate_runs_full_sequence_and_accepts_preflight_warning():
     assert [s["name"] for s in res["steps"]] == [
         "update", "install", "release_verify", "preflight"]
     assert [c[0] for c in calls] == [
-        "remote_sync.py", "install.py", "release_verify.py", "preflight.py"]
+        "workbuddy_update.py", "install.py", "release_verify.py", "preflight.py"]
     assert calls[1] == ["install.py", "--register-only"]
 
 
@@ -26,7 +26,7 @@ def test_gate_stops_immediately_on_failure_and_returns_nonzero_state():
         return (1, "boom-stdout", "boom-stderr") if args[0] == "install.py" else (0, "", "")
     res = G.run_gate(runner=runner, quiet=True)
     assert res["ok"] is False
-    assert calls == ["remote_sync.py", "install.py"]
+    assert calls == ["workbuddy_update.py", "install.py"]
     assert [s["name"] for s in res["steps"]] == ["update", "install"]
     assert res["steps"][-1]["ok"] is False
 

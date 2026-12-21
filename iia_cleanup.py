@@ -78,7 +78,7 @@ def audit_log_path(repo: str | os.PathLike | None = None) -> pathlib.Path:
 
 #: 官方 v383 报告文件集（只有“最新完整组/当日进行中”的预期文件才算有效报告）
 REPORT_FILES = {
-    "reports_atlas": {".atlas_meta.json", "build_info.json", "README.txt"},
+    "reports_atlas": {".atlas_meta.json", "build_info.json", "README.txt", "seal.json", "key_values.json"},
     "reports_screen": {"birth_certificates.json", "build_info.json", "display_manifest.json",
                        "number_manifest.json", "rejected.csv", "report.md", "results.json",
                        "selected.csv", "size_unknown.csv", "unjudged.csv"},
@@ -342,8 +342,12 @@ def _hygiene(repo: pathlib.Path) -> tuple[dict | None, str]:
               "warnings": list, "errors": list}
     if any(k not in data or not isinstance(data[k], typ) for k, typ in schema.items()):
         return None, "hygiene JSON 缺少约定字段或类型不符（拒绝按不完整结果删报告）"
+    if "single_obsolete_groups" in data and not isinstance(data.get("single_obsolete_groups"), list):
+        return None, "hygiene JSON single_obsolete_groups 类型不符（拒绝按不完整结果删报告）"
     if data.get("errors"):
         return None, "hygiene 报错：" + "; ".join(data["errors"])
+    if "cleanup_allowed" in data and not isinstance(data.get("cleanup_allowed"), bool):
+        return None, "hygiene JSON cleanup_allowed 类型非法（拒绝删报告）"
     return data, ""
 
 
@@ -381,26 +385,42 @@ def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_confli
     drop_days: dict[str, str] = {}
     keep_days: set[str] = set()
     if hygiene:
+        if hygiene.get("cleanup_allowed") is False:
+            # v460：锚 unavailable/mismatch/rollback/revoked/superseded、
+            # .building 或封存完整性错误 → 禁止任何旧报告清理。
+            reasons = "; ".join(str(x) for x in (hygiene.get("cleanup_blockers") or []))[:300]
+            failures.append("清理已阻止（锚/完整性/构建状态不安全）：" + (reasons or "cleanup_allowed=false"))
+            hygiene = {**hygiene, "old_groups": []}
         latest = hygiene.get("latest_group") or ""
         if latest:
             keep_days.add(latest)
-        for day in hygiene.get("old_groups", []):
-            if DATE_RE.match(day):
-                if day != latest:
-                    drop_days[day] = "旧报告组"
-            elif day.lower().endswith(".html"):
-                act("旧报告(单文件)", repo / "reports" / day)
-        for w in hygiene.get("warnings", []):
-            if w.startswith("报告组不完整："):
-                day = w.split("：", 1)[1].strip()
-                if DATE_RE.match(day) and day < today and day != latest:
-                    drop_days[day] = "不完整旧报告组"
-                elif DATE_RE.match(day) and day == today:
-                    keep_days.add(day)
+        _drop_sources = [("旧报告组", hygiene.get("old_groups", []))]
+        if hygiene.get("latest_group") and hygiene.get("complete_groups"):
+            _drop_sources.append(("旧版本漂移报告组", hygiene.get("obsolete_groups", [])))
+        for _reason, _days in _drop_sources:
+            for day in _days:
+                if DATE_RE.match(day):
+                    if day != latest:
+                        drop_days[day] = _reason
+                elif day.lower().endswith(".html") and _reason == "旧报告组":
+                    act("旧报告(单文件)", repo / "reports" / day)
+        # v428：未封存/不完整的旧目录可能仍包含唯一有效报告或证据；
+        # 不再仅凭“不完整”警告自动删除，只对 hygiene 确认的旧完整组清理。
         # 当日不完整组保留；最新完整组保留
         for day, kind in sorted(drop_days.items()):
             for d in REPORT_DIRS:
                 act(kind, repo / d / day)
+        # v468: single-index profile obsolete groups (only when cleanup allowed).
+        if hygiene.get("cleanup_allowed") is not False:
+            _single_base = (repo / "reports_single").resolve()
+            for rel in hygiene.get("single_obsolete_groups", []) or []:
+                parts = str(rel).split("/")
+                if (len(parts) == 3
+                        and all(re.fullmatch(r"[A-Za-z0-9_.-]+", x) for x in parts)
+                        and DATE_RE.match(parts[2])):
+                    target = (_single_base.joinpath(*parts)).resolve()
+                    if _single_base in target.parents and target.is_dir():
+                        act("旧单指数报告组", target)
 
     # 3) 根目录日志
     for f in sorted(repo.glob("*.log")):
