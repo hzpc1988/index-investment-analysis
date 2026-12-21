@@ -1007,7 +1007,11 @@ def run(
         _audit_failure = f"单指数报告 oracle 审计异常：{type(_exc).__name__}: {_exc}"
     # v466: formal single-index report -> independent single profile (reports_single/...)
     # unified frozen P0 oracle + read-only snapshot + seal + external anchor.
-    if (not _audit_failure and not synthetic and not offline and out.html is not None):
+    # v469: default formal runs (no --out) seal automatically; custom --out runs
+    # must opt in with IIA_SINGLE_SEALED=1 so tests/temporary outputs do not
+    # pollute the managed reports_single tree.
+    if (not _audit_failure and not synthetic and not offline and out.html is not None
+            and (out_dir is None or os.environ.get("IIA_SINGLE_SEALED", "").strip() == "1")):
         try:
             import single_delivery as _sd
             import shutil as _shutil

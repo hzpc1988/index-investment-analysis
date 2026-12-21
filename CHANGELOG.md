@@ -1,3 +1,21 @@
+## v469 · 2026-12-21
+
+v469 收口：正式单指数默认（无 --out）或显式 IIA_SINGLE_SEALED=1 才写入受管 reports_single 并封存；自定义 --out 不自动写受管目录，避免测试/临时输出污染 single 生命周期；其余 v468 单指数生命周期、display ambiguous=0/token 级重扫绑定、单指数版本漂移分类保持不变。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `run.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v468 · 2026-12-21
 
 v468 单指数生命周期与显示绑定收尾：hygiene/iia_cleanup 识别 reports_single 封存组，仅最新有效封存组保留、旧组在更新有效组存在时才清理，坏/漂移/构建中/未封存组 fail-closed 阻断；single_delivery 增加纯版本/checker 漂移分类；number_display 修复间隔季度与指数名称列误判，真实 000300 display_manifest ambiguous=0，并新增 token 级重扫与 HTML 绑定强制检查。
