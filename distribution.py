@@ -158,6 +158,11 @@ def load_one(info: index_universe.IndexInfo,
                                              info.code, ttl=float("inf"))
             rows = (cached or {}).get("data") or []
             raw_end = _cached_end(info) or dt.date.today()
+            # v471: an explicit historical target (e.g. fallback to the last
+            # fully-updated trading day) must use an as-of slice even when the
+            # raw cache has already advanced to a later latest trading day.
+            rows = [r for r in rows if isinstance(r, dict)
+                    and (not r.get("date") or str(r.get("date"))[:10] <= raw_end.isoformat())]
             if rows:
                 last = max((str(r.get("date", ""))[:10] for r in rows
                             if r.get("date")), default="")
@@ -170,6 +175,8 @@ def load_one(info: index_universe.IndexInfo,
                             f"降级缓存（早期补数）：{getattr(r2, 'reason', '') or '数据未更新'}")
                     if r2.ok and r2.data:
                         rows = data_source._merge_daily_rows(rows, r2.data)
+                        rows = [r for r in rows if isinstance(r, dict)
+                                and (not r.get("date") or str(r.get("date"))[:10] <= raw_end.isoformat())]
                         data_source._write_cache(
                             "raw_fundamental", info.area, info.code,
                             {"saved": dt.datetime.now().isoformat(), "data": rows})

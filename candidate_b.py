@@ -467,7 +467,7 @@ def _path(area: str) -> pathlib.Path:
     return CACHE_DIR / f"{area}.json"
 
 
-def load(area: str) -> dict[str, Any] | None:
+def load(area: str, *, as_of: Any = None) -> dict[str, Any] | None:
     """读取独立 B 源快照；不存在/不完整返回 None（P1b-0 闸门 fail-closed）。"""
     p = _path(area)
     if not p.is_file():
@@ -501,7 +501,13 @@ def load(area: str) -> dict[str, Any] | None:
             fetched = fetched.replace(tzinfo=dt.timezone.utc)
         age_h = (dt.datetime.now(dt.timezone.utc) - fetched.astimezone(dt.timezone.utc)).total_seconds() / 3600.0
         if age_h > CANDIDATE_B_TTL_HOURS or age_h < -0.25:
-            return None
+            # v471：当前快照过期时仍然拒绝；但若调用方要的是“该快照自身的
+            # as_of 历史日”（如回退到上一交易日），这份快照正是最近可得的
+            # 独立 B 源数据，允许按同 as_of 使用，历史 PIT 仍按原规则标记。
+            _snap_as_of = str((((obj.get("coverage") or {}).get("cn") or {}).get("as_of")) or "")[:10]
+            _cutoff = str(as_of)[:10] if as_of not in (None, "") else None
+            if not (_cutoff and _snap_as_of and _cutoff == _snap_as_of):
+                return None
     except Exception:  # noqa: BLE001
         return None
     try:
@@ -516,9 +522,9 @@ def load(area: str) -> dict[str, Any] | None:
     return obj
 
 
-def rows_for(area: str, index_code: str) -> list[dict[str, Any]] | None:
+def rows_for(area: str, index_code: str, *, as_of: Any = None) -> list[dict[str, Any]] | None:
     """返回该指数的 B 源候选基金记录；B 源不可用返回 None（区别于明确空表 []）。"""
-    obj = load(area)
+    obj = load(area, as_of=as_of)
     if obj is None:
         return None
     val = (obj.get("by_index") or {}).get(str(index_code))
@@ -541,11 +547,11 @@ def candidates(area: str, index_code: str, *, as_of: Any = None) -> dict[str, An
     返回 ``{available, rows, union, confirmed_empty}``。B 不可用时 ``available=False``，
     ``confirmed_empty`` 恒为 False（不得证明无 ETF）。
     """
-    obj = load(area)
-    brows = rows_for(area, index_code)
+    cutoff = str(as_of)[:10] if as_of not in (None, "") else None
+    obj = load(area, as_of=cutoff)
+    brows = rows_for(area, index_code, as_of=cutoff)
     if obj is None or brows is None:
         return {"available": False, "rows": [], "union": None, "confirmed_empty": False}
-    cutoff = str(as_of)[:10] if as_of not in (None, "") else None
     snap_as_of = str((((obj.get("coverage") or {}).get("cn") or {}).get("as_of")) or "")[:10]
     queried = {str(x).upper() for x in (obj.get("queried_indices") or [])}
     historical_complete = cutoff is None or (bool(snap_as_of) and cutoff == snap_as_of)
