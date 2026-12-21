@@ -32,6 +32,13 @@ MULT_RE = re.compile(r"([-+]?\d[\d,]*(?:\.\d+)?)\s*倍")
 COUNT_RE = re.compile(r"([-+]?\d[\d,]*(?:\.\d+)?)\s*(只|笔|天|日|年|季|次|轮|个|手|段|期)")
 PERCENT_RE = re.compile(r"([-+]?\d[\d,]*(?:\.\d+)?)\s*%")
 
+SCAN_MODE_TABLE = "table/1"
+SCAN_MODE_SINGLE = "table+text/1"
+BINDING_FIELDS = (
+    "feature", "html", "html_sha256", "scan_mode", "count", "ambiguous",
+    "numbers", "text_numbers", "cells", "cell_count", "ambiguous_items",
+)
+
 COLUMN_UNITS = (
     ("%", ("%", "分位", "胜率", "收益率", "亏损率", "占比", "概率", "费率", "成本",
            "涨幅", "跌幅", "CI", "年化", "收益", "期望", "分红", "跟踪误差")),
@@ -93,6 +100,24 @@ def _kind_and_unit(text: str, header: str) -> tuple[str, str | None, str | None]
     return "text", None, None
 
 
+def binding_errors(recorded: dict, rescanned: dict) -> list[str]:
+    """比较完整显示绑定（排除 generated_at 时间戳）；供 single_delivery 重放使用。"""
+    errs: list[str] = []
+    for key in BINDING_FIELDS:
+        if (key in ("scan_mode", "text_numbers") and key not in recorded
+                and rescanned.get("scan_mode") == SCAN_MODE_TABLE
+                and rescanned.get("text_numbers") == []):
+            # v469 及更早 manifest 没有这两个新字段；默认恢复 table-only 后语义等价。
+            continue
+        if recorded.get(key) != rescanned.get(key):
+            errs.append(key)
+    return errs
+
+
+def same_display_binding(recorded: dict, rescanned: dict) -> bool:
+    return not binding_errors(recorded, rescanned)
+
+
 class _TableParser(html.parser.HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -129,6 +154,180 @@ class _TableParser(html.parser.HTMLParser):
             self._row = None
         elif tag == "table" and self._stack:
             self.tables.append(self._stack.pop())
+
+
+_TEXT_SKIP_TAGS = frozenset({"head", "script", "style", "title", "svg", "canvas",
+                             "template", "noscript"})
+_TEXT_BLOCK_TAGS = frozenset({
+    "p", "div", "section", "article", "header", "footer", "nav", "main", "aside",
+    "h1", "h2", "h3", "h4", "h5", "h6", "li", "ul", "ol", "dt", "dd", "blockquote",
+    "pre", "figcaption", "figure", "br", "hr", "label", "button", "option",
+    "summary", "details", "dialog",
+})
+_TEXT_NUMBER_RE = re.compile(
+    r"[-+]?\d[\d,]*(?:\.\d+)?\s*(?:%|亿|万|元|倍|只|笔|天|日|年|季|次|轮|个|段|期)?")
+_DATE_MASK_RE = re.compile(
+    r"\d{4}(?:-\d{2}-\d{2}|/\d{2}/\d{2})|\d{4}年\d{1,2}月\d{1,2}日|\d{4}Q[1-4]"
+    r"|\b\d{1,2}:\d{2}(?::\d{2})?\b")
+_RANGE_AFTER_RE = re.compile(
+    r"^\s*[–—~～\-至/／]\s*([-+]?\d[\d,]*(?:\.\d+)?\s*"
+    r"(?:%|亿|万|元|倍|只|笔|天|日|年|季|次|轮|个|段|期))")
+
+
+class _VisibleTextParser(html.parser.HTMLParser):
+    """采集表格外可见文本块；忽略 head/script/style/svg/canvas 与表格。"""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.blocks: list[tuple[str, str]] = []
+        self._buf: list[str] = []
+        self._block_tag = ""
+        self._skip = 0
+        self._table = 0
+
+    def _flush(self) -> None:
+        if self._buf:
+            text = re.sub(r"[ \t\r\n\f\v]+", " ", "".join(self._buf)).strip()
+            if text:
+                self.blocks.append((self._block_tag, text))
+            self._buf = []
+        self._block_tag = ""
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag in _TEXT_SKIP_TAGS:
+            self._skip += 1
+            return
+        if tag == "table":
+            self._table += 1
+            return
+        if self._skip or self._table:
+            return
+        if tag in _TEXT_BLOCK_TAGS:
+            self._flush()
+            if tag not in ("br", "hr"):
+                self._block_tag = tag
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag in _TEXT_SKIP_TAGS:
+            if self._skip:
+                self._skip -= 1
+            return
+        if tag == "table":
+            if self._table:
+                self._table -= 1
+            return
+        if self._skip or self._table:
+            return
+        if tag in _TEXT_BLOCK_TAGS:
+            self._flush()
+
+    def handle_data(self, data):
+        if not self._skip and not self._table and self._buf is not None:
+            self._buf.append(data)
+
+    def close(self):
+        super().close()
+        self._flush()
+
+
+def _mask_dates(text: str) -> str:
+    return _DATE_MASK_RE.sub(lambda m: " " * len(m.group(0)), text)
+
+
+def _text_context(kind: str, unit: str | None, problem: str | None,
+                  text: str, s0: int, s1: int) -> tuple[str, str | None, str | None]:
+    """仅用紧邻上下文给表外裸数字归类；无法可靠归类的仍保持 ambiguous。"""
+    if kind not in ("bare", "number"):
+        return kind, unit, problem
+    before = text[max(0, s0 - 16):s0]
+    after = text[s1:s1 + 24]
+    m = _RANGE_AFTER_RE.match(after)
+    if m:
+        k2, u2, p2 = _kind_and_unit(m.group(1).strip(), "")
+        if p2 is None and k2 not in ("bare", "number", "empty", "text", "year", "code", "date"):
+            return k2, u2, None
+    if re.search(r"(?:点位|指数点位)\s*(?:为|是|=|＝|:|：)?\s*$", before):
+        return "point", "点", None
+    if re.search(r"(?:^|[^A-Za-z])(?:PE|PB|PS)(?:-TTM)?\s*(?:为|是|=|＝|:|：)?\s*$", before):
+        return "multiple", "倍", None
+    if re.search(r"(?:分位|胜率|收益率|亏损率|占比|概率|费率|股息率|涨幅|跌幅)"
+                 r"\s*(?:为|是|=|＝|:|：)?\s*$", before):
+        return "percent", "%", None
+    if re.search(r"(?:样本(?:数|量)?|(?:^|\s)[Nn])\s*(?:=|＝|:|：)\s*$", before):
+        return "count", "个", None
+    if re.search(r"贡献幅度\s*(?:为|是|=|＝|:|：)?\s*$", before):
+        return "log100", "百分点", None
+    if re.search(r"相关系数\s*(?:为|是|=|＝|:|：)?\s*$", before):
+        return "dimensionless", None, None
+    m2 = re.match(r"^\s*(档|份|条|行|名|位)", after)
+    if m2:
+        return "count", m2.group(1), None
+    if re.match(r"^\s*名义份额", after):
+        return "count", "份", None
+    # v470: 表外数据质量计数（total=90、no_report_date=0 等）与公式图例常量
+    # （“买入持有净值 − 1”“不画成 0”）各有明确语义，不是可交易度量。
+    if re.search(r"(?:total|no_report_date|no_period|kept|dup)\s*(?:=|＝)\s*$", before):
+        return "count", "条", None
+    if (re.search(r"(?:净值|收益|收益率)\s*[−-]\s*$", before)
+            or re.search(r"(?:画成|记为|取|等于|视为)\s*$", before)):
+        return "formula_constant", None, None
+    return kind, unit, problem
+
+
+def scan_text_numbers(text: str) -> list[dict]:
+    """表格外可见数字（single-strict）：日期/章节号/指数名按结构识别，其余裸数字仍报歧义。"""
+    p = _VisibleTextParser()
+    try:
+        p.feed(text)
+        p.close()
+    except Exception:  # noqa: BLE001
+        pass
+    out: list[dict] = []
+    for bi, (tag, block) in enumerate(p.blocks, start=1):
+        if tag == "h1":
+            continue  # 页面主标题只承载指数名/代码，不是数据声明
+        work = block
+        if tag in ("h2", "h3", "h4", "h5", "h6"):
+            work = re.sub(r"^\s*\d+(?:\.\d+)*\s*", "", work, count=1)
+        masked = _mask_dates(work)
+        for m in re.finditer(_TEXT_NUMBER_RE, masked):
+            raw = m.group(0).strip()
+            if not raw or not re.search(r"\d", raw):
+                continue
+            s0, s1 = m.start(), m.end()
+            around = masked[max(0, s0 - 8):min(len(masked), s1 + 8)]
+            if re.search(r"[A-Za-z]\d{3,}", around):
+                continue
+            after = masked[s1:s1 + 8]
+            prev = masked[s0 - 1] if s0 else ""
+            before = masked[max(0, s0 - 12):s0]
+            if prev == "×" or re.search(r"版本\s*$", before):
+                continue  # 公式乘数/版本号，不是度量
+            if (raw.count(".") == 1 and raw.replace(".", "").isdigit()
+                    and ("§" in masked[max(0, s0 - 8):s0]
+                         or re.match(r"^\s*" + re.escape(raw) + r"\s+\S", masked))):
+                continue  # 条款号/章节号（§1.1、5.1 表怎么读）
+            if (raw.rstrip(",").lstrip("+").isdigit()
+                    and re.search(r"(?:^|[^A-Za-z])[A-Za-z]$", before)
+                    and re.search(r"[A-Za-z]$", before)):
+                continue  # P50 / P17 / T+1 等公式或口径编号
+            if (raw.isdigit() and prev and "\u4e00" <= prev <= "\u9fff"
+                    and re.match(r"\s*指数", after)):
+                continue  # “沪深300指数”中的名称编号，不是度量
+            kind, unit, problem = _kind_and_unit(raw, "")
+            if kind in ("empty", "text"):
+                continue
+            kind, unit, problem = _text_context(kind, unit, problem, masked, s0, s1)
+            if problem and kind in ("bare", "number"):
+                problem = f"正文裸数字无单位/上下文：{raw}"
+            out.append({
+                "table": 0, "row": bi, "col": len(out) + 1, "row_label": "",
+                "header": "正文", "raw": raw[:160], "kind": kind, "unit": unit,
+                "problem": problem,
+            })
+    return out
 
 
 def _expand_headers(rows: list[dict]) -> tuple[list[list[str]], int]:
@@ -255,24 +454,33 @@ def scan_cells(text: str) -> list[dict]:
     return out
 
 
-def manifest_html(text: str, feature: str, name: str = "report.html") -> dict:
+def manifest_html(text: str, feature: str, name: str = "report.html",
+                  *, strict_text: bool | None = None) -> dict:
+    # 表外严格扫描当前显式 opt-in：真实 000300 仍有少数 KPI 未标单位（如已实现盈亏），
+    # 默认保持原表格口径 ambiguous=0；待报告侧补齐单位后再切默认，不能用规则伪造单位。
+    if strict_text is None:
+        # v470: 单指数（功能三）默认同时绑定表外可见数字；其余报告保持表内口径。
+        strict_text = (feature == "功能三")
     nums = scan_html(text)
-    if not nums:
+    if not nums and not strict_text:
         nums = _scan_text(text)
-    ambiguous = [x for x in nums if x.get("problem")]
+    text_nums = scan_text_numbers(text) if strict_text else []
+    ambiguous = [x for x in (nums + text_nums) if x.get("problem")]
     return {
         "feature": feature,
         "html": name,
         "html_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
         "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "scan_mode": SCAN_MODE_SINGLE if strict_text else SCAN_MODE_TABLE,
         "count": len(nums),
         "ambiguous": len(ambiguous),
         "numbers": nums,
+        "text_numbers": text_nums,
         "cells": (scan_cells(text) or [
             {"table": 0, "row": 0, "col": 0, "row_label": "",
              "header": "文本", "raw": x.get("raw", ""), "header_row": False}
-            for x in nums]),
-        "cell_count": (len(scan_cells(text)) or len(nums)),
+            for x in (nums + text_nums)]),
+        "cell_count": (len(scan_cells(text)) or len(nums + text_nums)),
         "ambiguous_items": ambiguous[:200],
     }
 

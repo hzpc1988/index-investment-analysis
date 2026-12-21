@@ -26,15 +26,18 @@ from types import SimpleNamespace
 import pytest
 
 import audit_oracle_returns as AOR
+import calendar_provenance as cp
 import claims as claims_mod
 import distribution_oracle as DO
 import p1a_raw_receipts as PR
+import p1a_trace
 import report_audit
 import report_contract as C
 import report_delivery
 import report_seal
 import report_verify
 from stats import delivery_fixture as fx
+from stats import test_v465_calendar_provenance as CAL
 
 DAY = fx.DAY
 
@@ -221,8 +224,16 @@ def _make_repo(tmp_path: pathlib.Path, monkeypatch, *, version: int = 465,
                                       encoding="utf-8")
     report_seal.build_key_values(root, out, day=DAY, scr_dir=scr)
 
-    # ---- 官方日历（静态）+ normalized source_receipts 绑定 ----
-    cal_bytes = b'{"markets": {"cn": {"sessions": [{"date": "2026-12-18"}]}}}\n'
+    # ---- 官方日历（真实 730 天日历，source_urls 指向下面的离线官方页面形状来源）----
+    calendar_urls = [
+        "https://calendar-fixture.invalid/sse/closed/",
+        "https://calendar-fixture.invalid/szse/notice.html",
+        "https://calendar-fixture.invalid/gov/content.htm",
+    ]
+    _cal_src = pathlib.Path(__file__).resolve().parents[1] / "market_calendar.json"
+    cal_obj = json.loads(_cal_src.read_text(encoding="utf-8"))
+    cal_obj["markets"]["cn"]["source_urls"] = list(calendar_urls)
+    cal_bytes = (json.dumps(cal_obj, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
     (root / "market_calendar.json").write_bytes(cal_bytes)
     cal_sha = _sha(cal_bytes)
     sr_path = out / "source_receipts.json"
@@ -256,7 +267,7 @@ def _make_repo(tmp_path: pathlib.Path, monkeypatch, *, version: int = 465,
 
     def add_tx(txn_id: str, source: str, url_path: str, input_key: str, body: bytes, *,
                http_status: int = 200, business_status: str = "ok", error_type: str = "",
-               wire_sha: str | None = None) -> None:
+               wire_sha: str | None = None, endpoint: str | None = None) -> None:
         rel = f"raw/{txn_id}.bin"
         (trace_dir / rel).write_bytes(body)
         stored_sha = _sha(body)
@@ -267,7 +278,7 @@ def _make_repo(tmp_path: pathlib.Path, monkeypatch, *, version: int = 465,
             "started_at": f"2026-12-19T09:00:{i:02d}.000Z",
             "ended_at": f"2026-12-19T09:00:{i:02d}.500Z",
             "source": source, "url_path": url_path,
-            "endpoint": "https://example.invalid" + url_path, "method": "GET",
+            "endpoint": endpoint or ("https://example.invalid" + url_path), "method": "GET",
             "input_key": input_key, "http_status": http_status,
             "business_status": business_status, "error_type": error_type,
             "raw_path": rel, "raw_response_sha256": wire_sha or stored_sha,
@@ -298,11 +309,53 @@ def _make_repo(tmp_path: pathlib.Path, monkeypatch, *, version: int = 465,
            b'{"error":"busy"}', http_status=503, business_status="http_503",
            error_type="HTTPError")
 
+    # ---- v470 B2：真实可校验的日历 provenance（官方页面形状 raw + trace 绑定）----
+    cal_arc = trace_dir / "calendar_sources"
+    (cal_arc / "raw").mkdir(parents=True, exist_ok=True)
+    cal_pages = [
+        ("sse_annual_closures", "sse_annual_schedule", calendar_urls[0],
+         "/sse/closed/", CAL.sse_html().encode("utf-8")),
+        ("szse_closure_notice", "szse_closure_notice", calendar_urls[1],
+         "/szse/notice.html", CAL.szse_html().encode("utf-8")),
+        ("govcn_holiday_notice", "state_council_holiday_notice", calendar_urls[2],
+         "/gov/content.htm", CAL.gov_html().encode("utf-8")),
+    ]
+    cal_capture_sources = []
+    for role, kind, url, url_path, raw in cal_pages:
+        sha = _sha(raw)
+        name = f"{role}-{sha[:16]}.bin"
+        (cal_arc / "raw" / name).write_bytes(raw)
+        cal_capture_sources.append({
+            "role": role, "kind": kind, "url": url,
+            "fetch": {
+                "ok": True, "http_status": 200, "final_url": url,
+                "content_type": "text/html", "content_encoding": "",
+                "http_headers": {}, "wire_bytes": len(raw), "raw_sha256": sha,
+                "decoded_bytes": len(raw), "decoded_sha256": sha,
+                "text_error": None, "error": None,
+            },
+            "raw_file": {"name": name, "sha256": sha, "bytes": len(raw)},
+            "text_file": None,
+        })
+        add_tx(f"tx-cal-{role}", "unknown", url_path, "", raw, endpoint=url)
+    cal_capture = {
+        "schema": cp.CAPTURE_SCHEMA, "captured_at": cp._utc_now(), "area": "cn",
+        "calendar_path": cp._calendar_label(root / "market_calendar.json"),
+        "calendar_file_sha256": cal_sha, "source_urls": list(calendar_urls),
+        "trace_dir": None, "archive_dir": str(cal_arc), "sources": cal_capture_sources,
+    }
+    (cal_arc / cp.CAPTURE_FILENAME).write_text(
+        json.dumps(cal_capture, ensure_ascii=False, indent=1), encoding="utf-8")
+    cal_report = cp.build_calendar_provenance(
+        calendar_path=root / "market_calendar.json",
+        report_path=out / cp.REPORT_FILENAME,
+        archive_dir=cal_arc, capture=cal_capture)
+    assert cal_report["verification"]["verified"] is True, cal_report["verification"]
+
     (trace_dir / "transactions-1.jsonl").write_text(
         "\n".join(json.dumps(t, ensure_ascii=False) for t in txns) + "\n", encoding="utf-8")
-    (trace_dir / "p1a_transactions.json").write_text(
-        json.dumps({"canonical_hash": _sha(b"trace-index:v465-live"), "total": len(txns)}),
-        encoding="utf-8")
+    # v470 M3：真实 finalize，使索引 canonical hash 可从日志重算核对。
+    trace_index = p1a_trace.finalize_trace(trace_dir)
 
     ledger = PR.build(root, out, DAY, trace_dir)
     assert ledger["coverage"]["p1a_complete"] is True, ledger.get("coverage")
@@ -313,7 +366,7 @@ def _make_repo(tmp_path: pathlib.Path, monkeypatch, *, version: int = 465,
     manifest = (json.loads(manifest_path.read_text(encoding="utf-8"))
                 if manifest_path.is_file() else None)
     return {"root": root, "out": out, "scr": scr, "trace_dir": trace_dir,
-            "ledger": ledger, "manifest": manifest}
+            "ledger": ledger, "manifest": manifest, "trace_index": trace_index}
 
 
 def _audit_checks(repo: dict) -> dict:
@@ -338,10 +391,11 @@ def test_v465_archive_manifest_build_and_independent_verification(tmp_path, monk
     assert manifest["archive_rel"] == ledger["archive_rel"] == ".iia_traces/v465-live"
     assert manifest["hash_alg"] == "sha256"
     assert manifest["entry_count"] == len(manifest["entries"]) == ledger["receipt_count"]
-    assert manifest["receipt_count"] == ledger["receipt_count"] == 10
-    assert manifest["transaction_count"] == ledger["transaction_count"] == 9
+    assert manifest["receipt_count"] == ledger["receipt_count"] == 13
+    assert manifest["transaction_count"] == ledger["transaction_count"] == 12
     assert manifest["ledger_canonical_payload_sha256"] == ledger["canonical_payload_sha256"]
-    assert manifest["trace_canonical_hash"] == ledger["trace_canonical_hash"] == _sha(b"trace-index:v465-live")
+    assert manifest["trace_canonical_hash"] == ledger["trace_canonical_hash"] == \
+        repo["trace_index"]["canonical_hash"]
     assert manifest["merkle"]["algorithm"] == PR.ARCHIVE_MERKLE_ALGORITHM
     assert manifest["merkle"]["root"] == manifest["merkle_root"]
     assert manifest["merkle"]["leaf_count"] == len(ledger["receipts"])
@@ -569,9 +623,15 @@ def test_v465_audit_passes_and_seal_binds_archive_manifest(tmp_path, monkeypatch
     assert by_id["p1a.raw_receipts"]["ok"] is True
     assert by_id["p1a.raw_archive_manifest"]["ok"] is True
     assert by_id["p1a.raw_archive_manifest"].get("skipped") is not True
+    # v470 B2：v465 的日历 provenance 必须真实通过（不可 skipped），账本 verified 为真。
+    assert by_id["calendar.provenance"]["ok"] is True
+    assert by_id["calendar.provenance"].get("skipped") is not True
+    assert rep["coverage"]["calendar_provenance"]["verified"] is True
+    assert repo["ledger"]["calendar_provenance"]["verified"] is True
+    assert by_id["oracle.c6_p1a_raw_bind"]["ok"] is True
     cov = rep["coverage"]["raw_archive_manifest"]
     assert cov["schema"] == PR.ARCHIVE_SCHEMA
-    assert cov["entry_count"] == 10
+    assert cov["entry_count"] == 13
     assert cov["merkle_root"] == repo["manifest"]["merkle_root"]
 
     out = repo["out"]
@@ -664,8 +724,10 @@ def test_v465_finalize_generation_snapshot_freezes_and_seals_archive_manifest(tm
     root, out, trace_dir = repo["root"], repo["out"], repo["trace_dir"]
     # 走正式默认路径：从只读快照子进程运行独立审计器（非 in-process）
     monkeypatch.delenv("IIA_AUDIT_INPROCESS", raising=False)
-    # 只读 generation 快照在 root.parent/.iia_generations 下，审计期通过 env 定位同一 raw 归档
-    monkeypatch.setenv("IIA_P1A_TRACE_DIR", str(trace_dir))
+    # v470 M3：快照必须自带被 ledger.archive_rel 引用的 trace raw 归档；审计/复核不依赖
+    # live 的 .iia_traces，也不依赖 IIA_P1A_TRACE_DIR。
+    monkeypatch.delenv("IIA_P1A_TRACE_DIR", raising=False)
+    live_raw = (trace_dir / "raw" / "tx-etf.bin").read_bytes()
     seen: dict = {}
     real_freeze = report_delivery.freeze_generation
 
@@ -673,6 +735,9 @@ def test_v465_finalize_generation_snapshot_freezes_and_seals_archive_manifest(tm
         snap = real_freeze(r, o, m)
         sp = snap / "reports_atlas" / DAY / PR.ARCHIVE_MANIFEST_NAME
         seen["snap_manifest"] = sp.read_bytes() if sp.is_file() else None
+        snap_raw = snap / ".iia_traces" / "v465-live" / "raw" / "tx-etf.bin"
+        seen["snap_raw"] = snap_raw.read_bytes() if snap_raw.is_file() else None
+        seen["snap_trace_index"] = (snap / ".iia_traces" / "v465-live" / "p1a_transactions.json").is_file()
         seen["snapshot"] = pathlib.Path(snap)
         return snap
 
@@ -683,6 +748,8 @@ def test_v465_finalize_generation_snapshot_freezes_and_seals_archive_manifest(tm
     original = (out / PR.ARCHIVE_MANIFEST_NAME).read_bytes()
     # 冻结的只读快照确实包含 archive manifest 且逐字节一致（发布前快照根已清理）
     assert seen.get("snap_manifest") == original
+    assert seen.get("snap_raw") == live_raw
+    assert seen.get("snap_trace_index") is True
     assert not seen["snapshot"].exists()
 
     seal = json.loads((out / "seal.json").read_text(encoding="utf-8"))
@@ -701,3 +768,207 @@ def test_v465_finalize_generation_snapshot_freezes_and_seals_archive_manifest(tm
     (out / PR.ARCHIVE_MANIFEST_NAME).write_bytes(original + b" ")
     detail2 = report_verify.verify_detail(root, out)
     assert detail2["integrity_ok"] is False
+
+
+# ---------------------------------------------------------------------------
+# v470 复审修复回归（B1/B2/M3/H2 的审计级正负断言）
+# ---------------------------------------------------------------------------
+
+def _append_trace_txn(trace_dir: pathlib.Path, txn_id: str, *, payload: dict, body: bytes) -> dict:
+    """给合成 trace 追加一条成功的 index_fs 原始事务并重新 finalize 索引。"""
+    rel = f"raw/{txn_id}.bin"
+    (trace_dir / rel).write_bytes(body)
+    sha = _sha(body)
+    rec = {
+        "txn_id": txn_id, "started_at": "2026-12-19T09:10:00.000Z",
+        "ended_at": "2026-12-19T09:10:00.500Z", "process_id": 1, "thread_id": 1,
+        "attempt_index": 1, "is_retry": False, "source": "lixinger_fs", "input_key": "000905",
+        "method": "POST", "endpoint": "https://open.lixinger.com/api/cn/index/fs/non_financial",
+        "url_path": "/api/cn/index/fs/non_financial", "query_redacted": "",
+        "request_payload_redacted": payload,
+        "request_fingerprint_sha256": _sha(("fp:" + txn_id).encode()),
+        "http_status": 200, "business_status": "ok", "error_type": "",
+        "raw_path": rel, "raw_response_sha256": sha, "raw_stored_sha256": sha,
+        "raw_response_bytes": len(body), "raw_redacted": False,
+        "raw_decoded_sha256": sha, "rate_limit_headers": {},
+        "pagination_complete": True, "parser_version": "p1a-trace/1",
+        "unit_currency": "", "page": None,
+    }
+    with (trace_dir / "transactions-1.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return p1a_trace.finalize_trace(trace_dir)
+
+
+def test_v470_missing_or_invalid_version_fails_closed(tmp_path, monkeypatch):
+    """B1：删/坏 VERSION 不得让 _ver=0 关闭 raw/归档/日历/oracle 门禁。"""
+    repo = _make_repo(tmp_path, monkeypatch)
+    root, out, trace_dir = repo["root"], repo["out"], repo["trace_dir"]
+    rep = _audit_checks(repo)
+    assert rep["passed"] is True
+    rec = next(r for r in repo["ledger"]["receipts"] if r["receipt_id"] == "tx-etf")
+    tp = trace_dir / rec["raw_response_path"]
+    tp.write_bytes(tp.read_bytes() + b" ")
+
+    ver = root / "VERSION"
+    orig_ver = ver.read_bytes()
+    ver.unlink()
+    checks2, _ctx = report_audit.run_checks(root, out)
+    by2 = {c["id"]: c for c in checks2}
+    assert by2["version.match"]["ok"] is False
+    assert by2["p1a.raw_receipts"]["ok"] is False
+    assert by2["p1a.raw_archive_manifest"]["ok"] is False
+    assert by2["p1a.raw_archive_manifest"].get("skipped") is not True
+    assert "calendar.provenance" in by2 and by2["calendar.provenance"].get("skipped") is not True
+    assert "oracle.c6_p1a_raw_bind" in by2 and by2["oracle.c6_p1a_raw_bind"].get("ok") is True
+
+    d2 = report_verify.verify_detail(root, out)
+    assert d2["ok"] is False and d2["integrity_ok"] is False
+    assert any("缺少 VERSION" in e for e in d2["errors"])
+    assert d2["version_drift_only"] is False and d2["content_integrity_ok"] is False
+
+    # 非法 VERSION（非整数）同样不得被当作“缺文件即通过”，门禁也不得降级。
+    ver.write_text("not-a-version\n", encoding="utf-8")
+    checks3, _ctx = report_audit.run_checks(root, out)
+    by3 = {c["id"]: c for c in checks3}
+    assert by3["version.match"]["ok"] is False
+    assert by3["p1a.raw_receipts"]["ok"] is False
+    assert by3["p1a.raw_archive_manifest"]["ok"] is False
+    d3 = report_verify.verify_detail(root, out)
+    assert d3["ok"] is False
+    assert any("VERSION" in e and ("非法" in e or "缺少" in e) for e in d3["errors"])
+    ver.write_bytes(orig_ver)
+
+
+def test_v470_calendar_provenance_mandatory_at_465(tmp_path, monkeypatch):
+    """B2：v>=465 缺日历报告（即使清单不含该角色）或账本 verified=False 都必须失败。"""
+    repo = _make_repo(tmp_path, monkeypatch)
+    root, out, trace_dir = repo["root"], repo["out"], repo["trace_dir"]
+    rep = _audit_checks(repo)
+    assert rep["passed"] is True
+    cal_path = out / cp.REPORT_FILENAME
+    orig_cal = cal_path.read_bytes()
+
+    # 2a) 直接删工件并重建清单（不再列出该角色）：不能 skipped ok。
+    C.set_readonly(cal_path, False)
+    cal_path.unlink()
+    rep2 = _audit_checks(repo)
+    failed2 = _failing(rep2)
+    assert rep2["passed"] is False and rep2["seal_issued"] is False
+    assert "calendar.provenance" in failed2
+    assert "calendar_provenance_report_missing" in failed2["calendar.provenance"]["bad"]
+
+    # 2b) 报告恢复但账本 calendar_provenance.verified=False（自洽重哈希 ledger/manifest）：
+    cal_path.write_bytes(orig_cal)
+    led = copy.deepcopy(repo["ledger"])
+    led["calendar_provenance"]["verified"] = False
+    led = _recanon_ledger(led)
+    am = PR.build_archive_manifest(led, trace_dir)
+    _write_json(out / "p1a_raw_receipts.json", led)
+    _write_json(out / PR.ARCHIVE_MANIFEST_NAME, am)
+    rep3 = _audit_checks(repo)
+    failed3 = _failing(rep3)
+    assert rep3["passed"] is False
+    assert "calendar.provenance" in failed3
+    assert "calendar_provenance_ledger_not_verified" in failed3["calendar.provenance"]["bad"]
+
+
+def test_v470_trace_canonical_hash_recomputed_from_index_and_logs(tmp_path, monkeypatch):
+    """M3：trace_canonical_hash 不再只信索引自报，索引/日志重算不一致即审计失败。"""
+    repo = _make_repo(tmp_path, monkeypatch)
+    root, out, trace_dir = repo["root"], repo["out"], repo["trace_dir"]
+    rep = _audit_checks(repo)
+    assert rep["passed"] is True
+
+    # 3a) 自洽伪造 ledger + archive manifest 的 trace hash（原先两套 verify 自比会放行）。
+    bad = copy.deepcopy(repo["ledger"])
+    bad["trace_canonical_hash"] = "1" * 64
+    bad = _recanon_ledger(bad)
+    bad_am = PR.build_archive_manifest(bad, trace_dir)
+    _write_json(out / "p1a_raw_receipts.json", bad)
+    _write_json(out / PR.ARCHIVE_MANIFEST_NAME, bad_am)
+    rep2 = _audit_checks(repo)
+    failed2 = _failing(rep2)
+    assert rep2["passed"] is False
+    assert "p1a.raw_archive_manifest" in failed2
+    bads = failed2["p1a.raw_archive_manifest"]["bad"]
+    assert "trace_canonical_hash_mismatch:index" in bads
+    assert "trace_canonical_hash_mismatch:logs" in bads
+
+    # 3b) 改 transaction 日志但不改 ledger/index：日志重算与索引/ledger 不符。
+    repo_b = _make_repo(tmp_path / "b", monkeypatch)
+    log = repo_b["trace_dir"] / "transactions-1.jsonl"
+    lines = log.read_text(encoding="utf-8").splitlines()
+    first = json.loads(lines[0])
+    first["source"] = "tampered"
+    lines[0] = json.dumps(first, ensure_ascii=False)
+    log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    repb = _audit_checks(repo_b)
+    failedb = _failing(repb)
+    assert repb["passed"] is False
+    assert "p1a.raw_archive_manifest" in failedb
+    badsb = failedb["p1a.raw_archive_manifest"]["bad"]
+    assert "trace_canonical_hash_mismatch:logs" in badsb
+    assert "trace_index_logs_mismatch" in badsb
+
+
+def test_v470_c6_p1a_binding_audit_positive_and_negative(tmp_path, monkeypatch):
+    """H2/C6 审计级：绑定真实同查询回执可过审；无 raw/伪造 hash/无证据 no_data 均失败。"""
+    repo = _make_repo(tmp_path, monkeypatch)
+    root, out, scr, trace_dir = repo["root"], repo["out"], repo["scr"], repo["trace_dir"]
+    c6_path = scr / "c6_oracle_inputs.json.gz"
+    with gzip.open(c6_path, "rt", encoding="utf-8") as fh:
+        c6_inputs = json.load(fh)
+    entry = c6_inputs["indices"]["cn:000905"]
+    gap_iso = "2025-09-30"
+    gap_url = "https://open.lixinger.com/api/cn/index/fs/non_financial"
+    rows = [{"standardDate": gap_iso, "reportDate": "2025-10-28",
+             "reportType": "third_quarterly_report"}]
+    obj = {"code": 1, "message": "ok", "data": rows}
+    raw = json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    raw_sha = _sha(raw)
+    payload = {"stockCodes": ["000905"], "startDate": "2025-07-01",
+               "endDate": gap_iso, "metricsList": list(AOR.GAP_QUERY_METRICS)}
+    _append_trace_txn(trace_dir, "tx-fs-gap-905", payload=payload, body=raw)
+    entry["gap_request"] = {"fs_table_type": "non_financial",
+                            "metrics": list(AOR.GAP_QUERY_METRICS), "url": gap_url}
+    entry["gap_observations"] = {gap_iso: {"outcome": "rows", "raw_rows": len(rows),
+                                            "raw_sha256": raw_sha, "rows": rows}}
+    with gzip.open(c6_path, "wt", encoding="utf-8") as fh:
+        json.dump(c6_inputs, fh, ensure_ascii=False, separators=(",", ":"))
+    repo["ledger"] = PR.build(root, out, DAY, trace_dir)
+    assert repo["ledger"]["coverage"]["p1a_complete"] is True
+
+    rep = _audit_checks(repo)
+    assert rep["passed"] is True, [(c["id"], c.get("bad") or c.get("error"))
+                                   for c in rep["checks"] if not c.get("ok")]
+    by_id = {c["id"]: c for c in rep["checks"]}
+    assert by_id["oracle.c6.financial"]["ok"] is True
+    assert by_id["oracle.c6_p1a_raw_bind"]["ok"] is True
+    cov = rep["coverage"]["c6_p1a_raw_binding"]
+    assert cov["available"] is True and cov["ok"] is True
+    assert cov["checked"] >= 1 and cov["bound"] == cov["checked"]
+    assert cov["skipped"] == []
+
+    # C6 负例 1：同查询 rows 观察但 evidence hash 与 P1a raw 不匹配 → 绑定失败。
+    C.set_readonly(c6_path, False)
+    entry["gap_observations"][gap_iso]["raw_sha256"] = "0" * 64
+    with gzip.open(c6_path, "wt", encoding="utf-8") as fh:
+        json.dump(c6_inputs, fh, ensure_ascii=False, separators=(",", ":"))
+    rep2 = _audit_checks(repo)
+    failed2 = _failing(rep2)
+    assert rep2["passed"] is False and rep2["seal_issued"] is False
+    assert "oracle.c6_p1a_raw_bind" in failed2
+    assert "oracle.c6.financial" not in failed2  # 该观察不影响最新两期比较，失败只来自绑定
+
+    # C6 负例 2：no_data/E 观察没有 raw_sha、也没有 NoData 原始回执 → 必须失败不得 skipped。
+    C.set_readonly(c6_path, False)
+    entry["gap_observations"] = {gap_iso: {"outcome": "no_data", "raw_sha256": "",
+                                            "raw_rows": 0}}
+    with gzip.open(c6_path, "wt", encoding="utf-8") as fh:
+        json.dump(c6_inputs, fh, ensure_ascii=False, separators=(",", ":"))
+    rep3 = _audit_checks(repo)
+    failed3 = _failing(rep3)
+    assert rep3["passed"] is False
+    assert "oracle.c6_p1a_raw_bind" in failed3
+    assert "oracle.c6.financial" not in failed3
+    assert any("no_data" in str(x) for x in failed3["oracle.c6_p1a_raw_bind"].get("bad", []))

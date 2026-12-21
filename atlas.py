@@ -24,7 +24,7 @@ if str(BASE) not in sys.path:
 from triggers import ALL as TRIGGERS
 
 
-def _parse(argv: list[str] | None) -> tuple[str, pathlib.Path, int, bool]:
+def _parse(argv: list[str] | None) -> tuple[str, pathlib.Path, int, bool, str]:
     raw = list(sys.argv[1:] if argv is None else argv)
     trigger = raw[0] if raw and raw[0] in TRIGGERS else "选指"
     if raw and raw[0] in TRIGGERS:
@@ -33,9 +33,20 @@ def _parse(argv: list[str] | None) -> tuple[str, pathlib.Path, int, bool]:
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", default="")
     ap.add_argument("--refresh", action="store_true", help="强制重算，不使用数据指纹快路径")
+    ap.add_argument("--data-end", default="", metavar="YYYY-MM-DD",
+                    help="显式确认的数据截止日（历史快照/收盘后数据源尚未更新时使用；不接受未来日）")
     ns = ap.parse_args(raw)
     out = pathlib.Path(ns.out or (BASE / "reports_atlas" / f"{dt.date.today():%Y%m%d}"))
-    return trigger, out, ns.workers, ns.refresh
+    data_end = str(ns.data_end or "").strip()
+    if data_end:
+        try:
+            _de = dt.date.fromisoformat(data_end)
+        except ValueError as _exc:
+            raise SystemExit(f"--data-end 非法日期：{data_end}（需 YYYY-MM-DD）") from _exc
+        if _de > dt.date.today():
+            raise SystemExit(f"--data-end 不得晚于今天：{data_end}")
+        data_end = _de.isoformat()
+    return trigger, out, ns.workers, ns.refresh, data_end
 
 
 def _cache_fingerprint() -> str:
@@ -509,7 +520,7 @@ _LAST_GUARD = None
 
 
 def _main_impl(argv: list[str] | None = None) -> int:
-    trigger, out, workers, refresh = _parse(argv)
+    trigger, out, workers, refresh, data_end = _parse(argv)
     # R-07：本次运行起始时间；用于校验子报告确实由本次运行重新生成。
     started_ns = time.time_ns()
     date = f"{dt.date.today():%Y%m%d}"
@@ -526,7 +537,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
     except Exception:  # noqa: BLE001
         pass
     try:
-        targets = snapshot.detect_targets()
+        _explicit_end = dt.date.fromisoformat(data_end) if data_end else None
+        targets = (snapshot.detect_targets(end=_explicit_end)
+                   if _explicit_end is not None else snapshot.detect_targets())
     except Exception as e:  # noqa: BLE001
         print(f"⚠️ 目标日探测失败：{type(e).__name__}: {e}", flush=True)
     _unconfirmed = (sorted(getattr(snapshot, "LAST_PROBE_UNCONFIRMED", set()))
@@ -699,6 +712,25 @@ def _main_impl(argv: list[str] | None = None) -> int:
         _restore_env()
         _guard.abort()
         return rc1 if rc1 == 4 else 1
+    # v470: a report with unjudged > 0.5% (screen rc=4) must never be merged,
+    # sealed or allowed to overwrite a previously valid same-date report.
+    if rc1 == 4:
+        _res_path = scr_dir / "results.json"
+        _unjudged = None
+        try:
+            _rr = json.loads(_res_path.read_text(encoding="utf-8")).get("rows") or []
+            _unjudged = sum(1 for _r in _rr if isinstance(_r, dict) and _r.get("status") == "unjudged")
+            _total = len(_rr)
+        except Exception:  # noqa: BLE001
+            _total = None
+        print("❌ 本次选指未判定比例超过 0.5%"
+              + (f"（{_unjudged}/{_total}）" if _unjudged is not None else "")
+              + "，拒绝生成/签发新合并报告；旧报告保持不变。"
+              + (" 数据源尚未更新的收盘后场景可使用 --data-end 指定已确认截止日。" if _unconfirmed else ""),
+              file=sys.stderr, flush=True)
+        _restore_env()
+        _guard.abort()
+        return 4
     # R6：父 meta/build_info/合并页与子报告统一使用预热后固定、传给子进程的
     # _run_fp/_bid；若子进程运行期间又改了 ETF 缓存，磁盘当前指纹与 meta 不符，
     # 下次复用会整体失效重算，而不是静默拼接不同 build_id 的产物。
@@ -759,6 +791,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
                     raise
                 p1a_trace.finalize_trace(pathlib.Path(_td))
                 _p1a_raw = p1a_raw_receipts.build(BASE, out, date, pathlib.Path(_td))
+                # v470: stop capturing after the raw ledger is frozen; anchor
+                # HTTP calls belong to delivery, not to the archived trace.
+                p1a_trace.uninstall()
                 print(f"P1a-raw：{_p1a_raw.get('success_receipts')} 成功回执 / {_p1a_raw.get('failed_attempts')} 失败尝试；"
                       f"p1a_complete={(_p1a_raw.get('coverage') or {}).get('p1a_complete')}", flush=True)
         except Exception as _p1a_exc:  # noqa: BLE001
@@ -825,6 +860,17 @@ def main(argv: list[str] | None = None) -> int:
 def _cli() -> int:
     """命令行入口壳（v385）：开始前与结束（成功或异常）后各清理一次；清理问题只告警到 stderr，绝不改主流程返回码/报告。"""
     import iia_cleanup
+    # v470: default CLI atlas runs always capture P1a raw receipts; an explicit
+    # IIA_P1A_TRACE_DIR still wins. Set before _main_impl installs the recorder.
+    if not os.environ.get("IIA_P1A_TRACE_DIR", "").strip():
+        # Persistent shared trace: later warm-cache runs still find receipts for
+        # every required input domain; a cold first run records them live.
+        _td = BASE / ".iia_traces" / "atlas-live"
+        try:
+            _td.mkdir(parents=True, exist_ok=True)
+            os.environ["IIA_P1A_TRACE_DIR"] = str(_td)
+        except Exception as _td_exc:  # noqa: BLE001
+            print(f"⚠️ 无法创建默认 P1a trace 目录：{type(_td_exc).__name__}: {_td_exc}", file=sys.stderr)
     return iia_cleanup.run_guarded_cli("atlas", main)
 
 

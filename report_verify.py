@@ -205,16 +205,19 @@ def verify_detail(root: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
             replay_checks, _ctx = report_audit.run_checks(root, out)
             failed_replay = [c.get("id") for c in replay_checks if not c.get("ok")]
             if failed_replay:
-                _old_ids = {str(c.get("id")) for c in (ar.get("checks") or []) if isinstance(c, dict)}
                 # 新协议新增的强制检查项：旧版本签名报告生成时这些检查尚不存在，
-                # 仅当它们（及 version.match）在重放中失败时仍属版本漂移而非内容篡改。
+                # 仅当它们（及 version.match）在重放中失败、且仓库/签章版本均为
+                # 有效且不同的版本号时，才属版本漂移而非内容篡改。旧 audit 已有
+                # 的检查项（raw/哈希/oracle 等）失败一律按内容问题报告。
                 _protocol_new = {"version.match", "p1a.raw_archive_manifest",
                                  "calendar.provenance", "oracle.c6_p1a_raw_bind"}
-                _new_only = set(failed_replay) - _old_ids - _protocol_new
                 _cur_ver = ((root / "VERSION").read_text(encoding="utf-8").strip()
                             if (root / "VERSION").is_file() else "")
-                if set(failed_replay) <= {"version.match"} or (
-                        not _new_only and str(seal.get("version") or "") != _cur_ver):
+                _ver_drift_ctx = (C.parse_version(_cur_ver) is not None
+                                  and C.parse_version(seal.get("version")) is not None
+                                  and str(seal.get("version") or "") != _cur_ver)
+                _only_protocol_fail = set(failed_replay) <= ({"version.match"} | _protocol_new)
+                if _ver_drift_ctx and _only_protocol_fail:
                     # 仅发布版本号前进、内容与 checker/plan 均一致：按版本漂移而非篡改处理。
                     # 旧协议报告在升级后新增的检查项不在其原 audit_report 中，同属版本漂移。
                     errors.append("seal version 重放仅版本不一致")
@@ -224,8 +227,15 @@ def verify_detail(root: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
             errors.append(f"audit_report 校验异常：{type(exc).__name__}: {exc}")
     # 版本/构建/计数基本对账
     ver_path = root / "VERSION"
-    if ver_path.is_file() and seal.get("version") != ver_path.read_text(encoding="utf-8").strip():
-        errors.append("seal version 与仓库 VERSION 不一致")
+    if not ver_path.is_file():
+        # v470 B1：缺 VERSION 必须直接失败，且该错误不归入“仅版本漂移”前缀。
+        errors.append("仓库缺少 VERSION 文件，无法核对 seal 版本")
+    else:
+        _disk_ver = ver_path.read_text(encoding="utf-8").strip()
+        if C.parse_version(_disk_ver) is None or C.parse_version(seal.get("version")) is None:
+            errors.append("仓库 VERSION 或 seal.version 非法，无法核对版本")
+        elif seal.get("version") != _disk_ver:
+            errors.append("seal version 与仓库 VERSION 不一致")
     bp = out / "build_info.json"
     if bp.is_file() and seal.get("build_id") != json.loads(bp.read_text(encoding="utf-8")).get("build_id"):
         errors.append("build_id 与 build_info 不一致")

@@ -35,6 +35,7 @@ import math
 import random
 import os
 import sys
+import tempfile
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -56,6 +57,60 @@ from stats import fundamentals as fund_mod
 from stats import percentile as pct_mod
 from stats import stats_hold
 from stats.tradingcal import TradingCalendar
+
+_AUTO_SINGLE_TRACE_DIRS: set[str] = set()
+
+
+def _formal_single_seal_requested(*, synthetic: bool, offline: bool,
+                                  out_dir: Path | None) -> bool:
+    return (not synthetic and not offline
+            and (out_dir is None or os.environ.get("IIA_SINGLE_SEALED", "").strip() == "1"))
+
+
+def _validate_formal_single_backtest(backtest: bool,
+                                     bt_bounds: Sequence[float] | None) -> None:
+    """v470/B4：正式单指数封存只接受默认回测参数（P0 oracle 按默认策略重放）。"""
+    default_bounds = tuple(float(x) for x in bt_mod.DEFAULT_BOUNDS)
+    bounds = tuple(float(x) for x in (bt_bounds if bt_bounds is not None else default_bounds))
+    if (not backtest) or bounds != default_bounds:
+        raise ValueError(
+            "正式单指数封存只接受默认回测参数：必须启用回测且 --bounds=20,35,65,80；"
+            "不支持 --no-backtest 或自定义 --bounds（synthetic/offline 或自定义 --out 未设 "
+            "IIA_SINGLE_SEALED=1 的未封存测试不受此限）")
+
+
+def _ensure_single_data_trace(*, synthetic: bool, offline: bool,
+                              out_dir: Path | None) -> None:
+    """正式单指数统一交付在取数前自动开启 P1a trace。
+
+    默认输出（out_dir=None）或显式 IIA_SINGLE_SEALED=1 的自定义 --out 走封存；
+    这两种正式路径必须有 P1a raw。未显式设置 IIA_P1A_TRACE_DIR 时，在仓库
+    .iia_traces/ 下创建本次专用目录并在取数前安装记录器。
+    """
+    if synthetic or offline:
+        return
+    if not (out_dir is None or os.environ.get("IIA_SINGLE_SEALED", "").strip() == "1"):
+        return
+    raw = os.environ.get("IIA_P1A_TRACE_DIR", "").strip()
+    _new_auto = False
+    if not raw or raw in _AUTO_SINGLE_TRACE_DIRS:
+        trace_root = Path(config.BASE_DIR) / ".iia_traces"
+        trace_root.mkdir(parents=True, exist_ok=True)
+        td = Path(tempfile.mkdtemp(
+            prefix=f"single-{dt.datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}-",
+            dir=str(trace_root)))
+        os.environ["IIA_P1A_TRACE_DIR"] = str(td)
+        _AUTO_SINGLE_TRACE_DIRS.add(str(td))
+        _new_auto = True
+    import p1a_trace
+    if p1a_trace.install_from_env() is not True:
+        raise RuntimeError("无法安装 P1a HTTP trace 记录器，正式单指数报告拒绝无原始回执签发")
+    if _new_auto:
+        # index_universe has its own cache; refresh live so the universe
+        # metadata receipt exists in the fresh trace for P1a coverage.
+        import index_universe as _iu
+        _iu.get_universe(force=True)
+
 
 # ---------------------------------------------------------------- 指数名 → 代码
 
@@ -382,6 +437,11 @@ def run(
     route = config.route_of(area)
     out = RunOutcome()
     degraded: list[tuple[str, str]] = out.degraded
+    # B4：正式封存报告只接受默认回测参数；未封存/离线/合成保留原自由度。
+    if _formal_single_seal_requested(synthetic=synthetic, offline=offline, out_dir=out_dir):
+        _validate_formal_single_backtest(backtest, bt_bounds)
+    # 正式单指数默认/显式封存路径：取数前确保 P1a trace 已安装（默认自动创建目录）。
+    _ensure_single_data_trace(synthetic=synthetic, offline=offline, out_dir=out_dir)
 
     # v84：指标适用性裁决（04-industry P0-3）。三套指标并列不等于三套都可比：
     # 银行/保险/证券的「营业收入」口径与工商企业不同，PS 基本不可比；
@@ -458,7 +518,15 @@ def run(
         else:
             funds_note = "离线模式：跟踪基金缓存缺失（请先联网跑一次生成缓存）"
     else:
-        ds = data_source.DataSource(token=token, use_cache=True, allow_degraded=True)
+        # v470: a freshly auto-created trace must record raw receipts for every
+        # required single-index input domain; cache hits would leave tracking/
+        # universe receipts absent and fail the P1a completeness gate. Force
+        # live fetches only for this auto trace; explicit reusable trace dirs
+        # keep normal cache behavior.
+        _fresh_auto = (os.environ.get("IIA_P1A_TRACE_DIR", "").strip()
+                       in _AUTO_SINGLE_TRACE_DIRS)
+        ds = data_source.DataSource(token=token, use_cache=not _fresh_auto,
+                                    allow_degraded=True)
         print("② 取日频…")
         s = start or dt.date(2005, 1, 1)
         e = end or dt.date.today()
@@ -1012,6 +1080,8 @@ def run(
     # pollute the managed reports_single tree.
     if (not _audit_failure and not synthetic and not offline and out.html is not None
             and (out_dir is None or os.environ.get("IIA_SINGLE_SEALED", "").strip() == "1")):
+        _sguard = None
+        _sd_success = False
         try:
             import single_delivery as _sd
             import shutil as _shutil
@@ -1019,39 +1089,45 @@ def run(
             _day = f"{daily[-1].date:%Y%m%d}"
             _root = Path(config.BASE_DIR)
             _target = _sd.single_out_dir(_root, area, code, _day)
-            _sguard = _sd.begin_single_build(_root, _target) if (_target / "seal.json").exists() else None
+            # 只要目标目录已有任何旧内容就进入 guard；abort 会整目录恢复，成功才 commit。
+            if _target.exists():
+                _sguard = _sd.begin_single_build(_root, _target)
             _target.mkdir(parents=True, exist_ok=True)
             _names = [out.html.name, *[Path(c).name for c in (out.csvs or [])],
                       "number_manifest.json", "display_manifest.json", "birth_certificates.json",
                       "single_oracle_audit.json", _ev_name, _in_name,
                       f"single_audit_report_{code_s}_{_date_tag}.json"]
-            # v467: optional single-profile P1a raw receipts from an active HTTP trace.
+            # v467/v470: 正式单指数统一交付必须有 P1a raw；run() 入口已默认建 trace。
             _td_env = os.environ.get("IIA_P1A_TRACE_DIR", "").strip()
-            if _td_env:
-                try:
-                    import calendar_provenance as _CP
-                    import p1a_trace as _PT
-                    import single_raw_receipts as _SRR
-                    _td = Path(_td_env)
-                    _CP.capture_calendar_sources(
-                        trace_dir=_td, timeout=20.0,
-                        calendar_path=_root / "market_calendar.json",
-                        archive_dir=outdir / "calendar_sources")
-                    _CP.build_calendar_provenance(
-                        calendar_path=_root / "market_calendar.json",
-                        report_path=outdir / "calendar_provenance_report.json",
-                        trace_dir=_td, archive_dir=outdir / "calendar_sources")
-                    _PT.finalize_trace(_td)
-                    _sraw = _SRR.build(_root, outdir, area, code, _day, _td,
-                                       calendar_report_path=outdir / "calendar_provenance_report.json")
-                    _names += ["p1a_raw_receipts.json", "p1a_raw_archive_manifest.json",
-                               "source_receipts.json", "calendar_provenance_report.json"]
-                    _p1a_complete = bool((_sraw.get("coverage") or {}).get("p1a_complete"))
-                    if not _p1a_complete:
-                        _miss = [k for k, v in (_sraw.get("domains") or {}).items() if (v or {}).get("missing_count")]
-                        raise RuntimeError(f"单指数 P1a raw 覆盖不完整：{_miss}")
-                except Exception as _p1a_exc:  # noqa: BLE001
-                    raise RuntimeError(f"单指数 P1a raw 生成失败：{type(_p1a_exc).__name__}: {_p1a_exc}") from _p1a_exc
+            if not _td_env:
+                raise RuntimeError("单指数统一交付缺少 P1a trace 目录（正式路径应在取数前自动安装）")
+            try:
+                import calendar_provenance as _CP
+                import p1a_trace as _PT
+                import single_raw_receipts as _SRR
+                _td = Path(_td_env)
+                _CP.capture_calendar_sources(
+                    trace_dir=_td, timeout=20.0,
+                    calendar_path=_root / "market_calendar.json",
+                    archive_dir=outdir / "calendar_sources")
+                _CP.build_calendar_provenance(
+                    calendar_path=_root / "market_calendar.json",
+                    report_path=outdir / "calendar_provenance_report.json",
+                    trace_dir=_td, archive_dir=outdir / "calendar_sources")
+                _PT.finalize_trace(_td)
+                _sraw = _SRR.build(_root, outdir, area, code, _day, _td,
+                                   calendar_report_path=outdir / "calendar_provenance_report.json")
+                # v470: ledger is finalized now; later external-anchor HTTP
+                # requests must not append transactions to the archived trace.
+                _PT.uninstall()
+                _names += ["p1a_raw_receipts.json", "p1a_raw_archive_manifest.json",
+                           "source_receipts.json", "calendar_provenance_report.json"]
+                _p1a_complete = bool((_sraw.get("coverage") or {}).get("p1a_complete"))
+                if not _p1a_complete:
+                    _miss = [k for k, v in (_sraw.get("domains") or {}).items() if (v or {}).get("missing_count")]
+                    raise RuntimeError(f"单指数 P1a raw 覆盖不完整：{_miss}")
+            except Exception as _p1a_exc:  # noqa: BLE001
+                raise RuntimeError(f"单指数 P1a raw 生成失败：{type(_p1a_exc).__name__}: {_p1a_exc}") from _p1a_exc
             for _nm in _names:
                 _src = outdir / _nm
                 _dst = _target / _nm
@@ -1071,21 +1147,29 @@ def run(
                 _shutil.copytree(outdir / "calendar_sources", _calsrc)
             _fin = _sd.finalize_single_report(_root, _target, area, code, _day, guard=_sguard)
             if not _fin.get("passed"):
-                if _sguard is not None:
-                    _sguard.abort()
                 _audit_failure = "单指数统一交付审计失败：" + ",".join(
                     str(c.get("id")) for c in ((_fin.get("audit") or {}).get("checks") or [])
                     if not c.get("ok"))[:300]
             elif _fin.get("rolled_back"):
-                if _sguard is not None:
-                    _sguard.abort()
                 _audit_failure = "单指数统一交付外部锚定失败，已回滚旧代"
             else:
                 out.single_seal = str(_target / "seal.json")
                 out.single_delivery_state = _fin.get("delivery_state")
                 out.single_report_key = f"single/{area}/{code}/{_day}"
+                _sd_success = True
         except Exception as _sd_exc:  # noqa: BLE001
             _audit_failure = f"单指数统一交付异常：{type(_sd_exc).__name__}: {_sd_exc}"
+        finally:
+            if _sguard is not None:
+                try:
+                    if _sd_success:
+                        _sd.commit_single_build(_sguard)
+                    else:
+                        _sd.abort_single_build(_sguard)
+                except Exception as _guard_exc:  # noqa: BLE001
+                    _sd_success = False
+                    _gmsg = f"单指数统一交付 guard 收尾异常：{type(_guard_exc).__name__}: {_guard_exc}"
+                    _audit_failure = (_audit_failure + "；" + _gmsg) if _audit_failure else _gmsg
     if _audit_failure:
         degraded.append(("独立oracle审计", _audit_failure))
         print(f"  ⚠️ 独立oracle审计：{_audit_failure}", file=sys.stderr)
@@ -1192,20 +1276,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         os.environ["IIA_NO_EMOJI"] = "1"
     config.ensure_utf8_stdio()
     ap = argparse.ArgumentParser(
-        prog="run.py", description="指数投资分析 · 生成单文件 HTML 报告")
+        prog="run.py", description="指数投资分析 · 生成单文件 HTML 报告",
+        epilog=("正式单指数（非 --synthetic/--offline）默认自动创建 P1a trace"
+                "（.iia_traces/）；也可显式设 IIA_P1A_TRACE_DIR 指定。"
+                "默认无 --out 自动封存到 reports_single/；自定义 --out 需设 "
+                "IIA_SINGLE_SEALED=1 才封存，否则只写普通报告目录。"
+                "正式封存报告只接受默认回测参数（启用回测，bounds=20,35,65,80）。"))
     ap.add_argument("index", help="指数名称或代码，如 沪深300 / 000300 / HSI")
     ap.add_argument("--from", dest="start", help="起始日 YYYY-MM-DD")
     ap.add_argument("--to", dest="end", help="结束日 YYYY-MM-DD")
     ap.add_argument("--synthetic", action="store_true",
                     help="用合成数据（无 token 时验证链路；报告会强制标注）")
     ap.add_argument("--offline", action="store_true", help="只用已落盘缓存")
-    ap.add_argument("--out", help="输出目录（默认 reports/）")
+    ap.add_argument(
+        "--out",
+        help=("输出目录（默认 reports/，且正式单指数会自动封存到 reports_single/；"
+              "自定义 --out 需 IIA_SINGLE_SEALED=1 才封存）"))
     ap.add_argument("--bootstrap", type=int, default=config.RunConfig.bootstrap_rounds,
                     help="block bootstrap 重抽次数（默认 1000）")
     ap.add_argument("--no-backtest", action="store_true",
-                    help="跳过第八段「纪律回测」（数据很短时跑不跑都一样，跳过省时）")
+                    help="跳过第八段「纪律回测」（仅未封存/离线/合成；正式封存报告拒绝）")
     ap.add_argument("--bounds", default=None,
-                    help="回测四档边界，逗号分隔，默认 20,35,65,80")
+                    help="回测四档边界，逗号分隔，默认 20,35,65,80（正式封存只接受默认值）")
     ap.add_argument("--no-emoji", action="store_true",
                     help="输出用 [OK]/[X]/[!] 等 ASCII 标记替代 emoji（老终端/日志采集）")
     args = ap.parse_args(argv)

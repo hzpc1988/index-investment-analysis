@@ -49,6 +49,14 @@ def _pc(x: float | None, d: int = 2) -> str:
     return "—" if x is None else f"{x * 100:.{d}f}%"
 
 
+def _fk(x: float | None, d: int = 2) -> str:
+    """资金卡片金额：万/亿已带单位，小额裸数补“元”，避免表外无单位数字。"""
+    s = _f(x, d)
+    if s == "—" or s.endswith(("万", "亿")):
+        return s
+    return s + "元"
+
+
 # ---------------------------------------------------------------- 净值图
 
 def _polyline(xs: Sequence[dt.date], ys: Sequence[float], *,
@@ -354,16 +362,16 @@ def render_ledger(res: bt.MetricResult) -> str:
     realized, unrealized, open_cost = _ledger_pnl(res)
     total_pnl = res.market_value - last.net
     items = [
-        ("累计买入", _f(res.invested)),
-        ("累计回收", _f(res.recovered)),
+        ("累计买入", _fk(res.invested)),
+        ("累计回收", _fk(res.recovered)),
         ("回收/买入", "—" if ratio is None else f"{ratio * 100:.1f}%"),
-        ("当前净投入", _f(last.net)),
-        ("当前市值", _f(res.market_value)),
-        ("当前持仓成本", "—" if open_cost is None else _f(open_cost)),
-        ("当前浮盈", "—" if unrealized is None else _f(unrealized)),
-        ("已实现盈亏", "—" if realized is None else _f(realized)),
-        ("累计盈亏（已实现+未实现）", _f(total_pnl)),
-        ("峰值净投入", f"{_f(peak)}（{res.rows[peak_i].date.isoformat()}）"),
+        ("当前净投入", _fk(last.net)),
+        ("当前市值", _fk(res.market_value)),
+        ("当前持仓成本", "—" if open_cost is None else _fk(open_cost)),
+        ("当前浮盈", "—" if unrealized is None else _fk(unrealized)),
+        ("已实现盈亏", "—" if realized is None else _fk(realized)),
+        ("累计盈亏（已实现+未实现）", _fk(total_pnl)),
+        ("峰值净投入", f"{_fk(peak)}（{res.rows[peak_i].date.isoformat()}）"),
     ]
     cards = "".join(
         f'<div class="kpi"><div class="k">{_esc(k)}</div>'

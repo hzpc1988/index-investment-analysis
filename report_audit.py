@@ -244,10 +244,22 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
         _check(checks, "snapshot.read", False, error=f"{type(exc).__name__}: {exc}")
         return checks, ctx
 
-    # 版本/构建/计数
+    # 版本/构建/计数（v470 B1：VERSION 必须存在、可解析且与已签 manifest.version 一致；
+    # 缺文件不再视为通过，门禁版本也不能因文件缺失降级为 0。）
     ver_path = root / "VERSION"
-    ver_ok = (not ver_path.is_file()) or (manifest.get("version") == ver_path.read_text(encoding="utf-8").strip())
-    _check(checks, "version.match", ver_ok)
+    manifest_version_raw = manifest.get("version")
+    manifest_version = C.parse_version(manifest_version_raw)
+    manifest_version_text = "" if manifest_version_raw is None else str(manifest_version_raw).strip()
+    disk_version = ""
+    try:
+        disk_version = ver_path.read_text(encoding="utf-8").strip() if ver_path.is_file() else ""
+    except OSError:
+        disk_version = ""
+    ver_ok = (bool(ver_path.is_file()) and manifest_version is not None
+              and disk_version == manifest_version_text)
+    _check(checks, "version.match", ver_ok,
+           **({"error": ("VERSION 缺失" if not ver_path.is_file()
+                         else "manifest.version/VERSION 非法或不一致")} if not ver_ok else {}))
     try:
         build_info = json.loads(blobs.get(str(next((a["path"] for a in manifest.get("artifacts") or []
                                                        if a.get("role") == "atlas/build_info.json"), ""))).decode("utf-8"))
@@ -498,10 +510,8 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
         _check(checks, "p1a.normalized_receipts", False, error=f"{type(exc).__name__}: {exc}")
 
     # v464 P1a-raw：真实逐请求 HTTP 原始回执（wire bytes 归档 + 逐域覆盖）。
-    try:
-        _ver = int((root / "VERSION").read_text(encoding="utf-8").strip())
-    except Exception:  # noqa: BLE001
-        _ver = 0
+    # 门禁版本取自已签 manifest.version（缺失/非法按 GATE_VERSION_MAX），不读可被删除的 VERSION。
+    _ver = C.gate_version(manifest)
     if _ver >= 464:
         try:
             import p1a_raw_receipts as PR
@@ -590,6 +600,15 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
                     am_bad.append(f"raw_receipts_parse_error:{type(exc).__name__}")
             if am_ok and pr_ok:
                 am_bad.extend(PR.verify_archive_manifest(root, pr, am))
+                # v470 M3：trace_canonical_hash 不能只信索引自报。用归档内的
+                # transactions-*.jsonl / p1a_transactions.json 重算 canonical hash
+                # 与事务数，必须与 ledger 一致（否则篡改 trace 索引/日志可躲过审计）。
+                if isinstance(pr, dict) and isinstance(am, dict):
+                    _tr_dir = PR.resolve_archive_dir(root, pr.get("archive_rel"))
+                    if _tr_dir is None:
+                        am_bad.append("trace_archive_missing")
+                    else:
+                        am_bad.extend(PR.verify_trace_canonical(_tr_dir, pr))
             _check(checks, "p1a.raw_archive_manifest", not am_bad,
                    **({"bad": am_bad[:20]} if am_bad else {}))
             if not am_bad:
@@ -615,11 +634,10 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
                              if isinstance(a, dict) and a.get("role") == "atlas/calendar_provenance_report.json"), "")
             _cal_p = C.safe_relpath(root, _cal_rel) if _cal_rel else None
             _cal_bad: list[str] = []
-            _cal_skip = False
+            _cal_rep_obj: dict[str, Any] = {}
             if _cal_p is None or not _cal_p.is_file():
-                # Synthetic/archive-only fixtures without calendar provenance; real atlas
-                # raises before finalize if calendar provenance was not generated.
-                _cal_skip = True
+                # v470 B2：VERSION>=465 必须提供日历 provenance；缺工件即失败，不再 skipped ok。
+                _cal_bad.append("calendar_provenance_report_missing")
             else:
                 _pr_rel = next((str(a.get("path") or "") for a in (manifest.get("artifacts") or [])
                                 if isinstance(a, dict) and a.get("role") == "atlas/p1a_raw_receipts.json"), "")
@@ -634,6 +652,8 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
                     _cal_bad.extend([str(x) for x in (_cv.get("failures") or ["calendar_provenance_not_verified"])][:15])
                 _cal_rep_obj = json.loads(_cal_p.read_text(encoding="utf-8"))
                 _cal_led = _pr_obj.get("calendar_provenance") if isinstance(_pr_obj.get("calendar_provenance"), dict) else {}
+                if _cal_led.get("verified") is not True:
+                    _cal_bad.append("calendar_provenance_ledger_not_verified")
                 if _cal_led.get("report_file_sha256") != C.sha256_file(_cal_p):
                     _cal_bad.append("calendar_provenance_ledger_report_hash_mismatch")
                 if _cal_led.get("report_canonical_payload_sha256") != _cal_rep_obj.get("canonical_payload_sha256"):
@@ -646,13 +666,9 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
                                 for s in (_cal_rep_obj.get("sources") or []) if isinstance(s, dict)]
                 if _cal_led.get("sources") != _led_sources:
                     _cal_bad.append("calendar_provenance_ledger_sources_mismatch")
-            if _cal_skip:
-                _check(checks, "calendar.provenance", True, skipped=True,
-                       reason="calendar provenance artifact absent in synthetic/archive-only fixture")
-            else:
-                _check(checks, "calendar.provenance", not _cal_bad,
-                       **({"bad": _cal_bad[:20]} if _cal_bad else {}))
-            if not _cal_bad and not _cal_skip:
+            _check(checks, "calendar.provenance", not _cal_bad,
+                   **({"bad": _cal_bad[:20]} if _cal_bad else {}))
+            if not _cal_bad:
                 ctx.setdefault("coverage", {})["calendar_provenance"] = {
                     "verified": True, "rule_version": _cal_rep_obj.get("rule_version"),
                     "parser_version": _cal_rep_obj.get("parser_version"),
