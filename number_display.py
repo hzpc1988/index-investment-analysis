@@ -45,6 +45,9 @@ COLUMN_UNITS = (
 
 def _unit_of_header(header: str) -> str | None:
     h = header or ""
+    # v468: single-index detailed quarterly tables use an explicit interval-quarter column.
+    if "间隔季度" in h:
+        return "季"
     for unit, keys in COLUMN_UNITS:
         if any(k in h for k in keys):
             return unit
@@ -184,6 +187,8 @@ def scan_html(text: str) -> list[dict]:
                 # 标识符列（指数代码/名称/否决原因/标注）里的数字是 ID，不是度量。
                 if any(k in header for k in ("名称", "代码", "指数", "否决原因",
                                               "原因", "说明", "标注")):
+                    continue
+                if row_label in ("指数全称", "指数简称", "指数名称") and ci == 1:
                     continue
                 if "p10" in (row_label or "").lower() or "p90" in (row_label or "").lower():
                     continue

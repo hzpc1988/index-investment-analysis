@@ -342,6 +342,8 @@ def _hygiene(repo: pathlib.Path) -> tuple[dict | None, str]:
               "warnings": list, "errors": list}
     if any(k not in data or not isinstance(data[k], typ) for k, typ in schema.items()):
         return None, "hygiene JSON 缺少约定字段或类型不符（拒绝按不完整结果删报告）"
+    if "single_obsolete_groups" in data and not isinstance(data.get("single_obsolete_groups"), list):
+        return None, "hygiene JSON single_obsolete_groups 类型不符（拒绝按不完整结果删报告）"
     if data.get("errors"):
         return None, "hygiene 报错：" + "; ".join(data["errors"])
     if "cleanup_allowed" in data and not isinstance(data.get("cleanup_allowed"), bool):
@@ -408,6 +410,17 @@ def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_confli
         for day, kind in sorted(drop_days.items()):
             for d in REPORT_DIRS:
                 act(kind, repo / d / day)
+        # v468: single-index profile obsolete groups (only when cleanup allowed).
+        if hygiene.get("cleanup_allowed") is not False:
+            _single_base = (repo / "reports_single").resolve()
+            for rel in hygiene.get("single_obsolete_groups", []) or []:
+                parts = str(rel).split("/")
+                if (len(parts) == 3
+                        and all(re.fullmatch(r"[A-Za-z0-9_.-]+", x) for x in parts)
+                        and DATE_RE.match(parts[2])):
+                    target = (_single_base.joinpath(*parts)).resolve()
+                    if _single_base in target.parents and target.is_dir():
+                        act("旧单指数报告组", target)
 
     # 3) 根目录日志
     for f in sorted(repo.glob("*.log")):

@@ -30,6 +30,10 @@ class CheckResult:
     old_groups: list[str] = field(default_factory=list)
     legacy_groups: list[str] = field(default_factory=list)
     obsolete_groups: list[str] = field(default_factory=list)
+    # v468: single-index profile lifecycle (reports_single/<area>/<code>/<day>)
+    single_groups: list[str] = field(default_factory=list)
+    single_latest: dict[str, str] = field(default_factory=dict)
+    single_obsolete_groups: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     cache_mb: float = 0.0
@@ -130,6 +134,88 @@ def _cache_mb(root: pathlib.Path) -> float:
     return round(total / 1024 / 1024, 1)
 
 
+def _check_single(root: pathlib.Path, r: CheckResult) -> None:
+    """v468: single-index profile lifecycle.
+
+    Only independently verified, sealed bundles count as complete. Obsolete
+    older complete bundles for the same (area, code) are cleanup candidates
+    only when a newer complete sealed bundle exists. The latest bundle,
+    unsealed groups, and groups with anchor/integrity problems are never
+    cleanup candidates; bad sealed bundles block cleanup globally (fail-closed).
+    """
+    base = root / "reports_single"
+    if not base.is_dir():
+        return
+    _bad_anchor = {"unavailable", "mismatch", "rollback_suspected", "revoked", "superseded"}
+    groups_by_key: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    drift_by_key: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for area_dir in sorted(base.iterdir()):
+        if not area_dir.is_dir() or not re.fullmatch(r"[A-Za-z0-9_.-]+", area_dir.name):
+            continue
+        for code_dir in sorted(area_dir.iterdir()):
+            if not code_dir.is_dir() or not re.fullmatch(r"[A-Za-z0-9_.-]+", code_dir.name):
+                continue
+            for day_dir in sorted(code_dir.iterdir()):
+                if not day_dir.is_dir() or not _DATE.match(day_dir.name):
+                    continue
+                rel = f"{area_dir.name}/{code_dir.name}/{day_dir.name}"
+                if (day_dir / ".building").exists():
+                    r.cleanup_allowed = False
+                    r.cleanup_blockers.append(f"single:{rel}:building")
+                    r.warnings.append(f"单指数报告组正在构建（.building），禁止清理：{rel}")
+                    continue
+                seal_exists = (day_dir / "seal.json").exists()
+                try:
+                    import single_delivery
+                    vd = single_delivery.verify_single_report(root, day_dir)
+                except Exception:  # noqa: BLE001
+                    if seal_exists:
+                        r.cleanup_allowed = False
+                        r.cleanup_blockers.append(f"single:{rel}:verify_exception")
+                    r.warnings.append(f"单指数报告组校验异常（只读保留）：{rel}")
+                    continue
+                astate = str(vd.get("anchor_state") or "unavailable")
+                drift_only = bool(vd.get("version_drift_only")) and bool(vd.get("content_integrity_ok"))
+                if seal_exists and astate in _bad_anchor:
+                    r.cleanup_allowed = False
+                    r.cleanup_blockers.append(f"single:{rel}:anchor_{astate}")
+                    r.warnings.append(f"单指数锚状态 {astate}，禁止清理：{rel}")
+                if seal_exists and not vd.get("integrity_ok") and not drift_only:
+                    r.cleanup_allowed = False
+                    r.cleanup_blockers.append(f"single:{rel}:integrity_error")
+                    r.warnings.append(f"单指数封存包完整性错误，禁止清理：{rel}")
+                complete = bool(
+                    vd.get("ok") and vd.get("integrity_ok")
+                    and astate in ("anchored", "unanchored")
+                    and vd.get("delivery_state") in ("sealed_anchored", "sealed_unanchored"))
+                key = (area_dir.name, code_dir.name)
+                if complete:
+                    r.single_groups.append(rel)
+                    groups_by_key.setdefault(key, []).append((day_dir.name, rel))
+                elif drift_only:
+                    drift_by_key.setdefault(key, []).append((day_dir.name, rel))
+                    r.warnings.append(f"单指数旧 checker/版本漂移（内容完整）：{rel}")
+                else:
+                    r.warnings.append(f"单指数报告组不完整/未封存（只读保留）：{rel}")
+    obsolete: list[str] = []
+    for key, rows in sorted(groups_by_key.items()):
+        rows.sort()
+        latest_day, latest_rel = rows[-1]
+        r.single_latest[f"{key[0]}/{key[1]}"] = latest_day
+        for day, rel in rows[:-1]:
+            obsolete.append(rel)
+        for day, rel in sorted(drift_by_key.get(key, [])):
+            if day < latest_day:
+                obsolete.append(rel)
+            else:
+                r.warnings.append(f"单指数漂移组不早于最新有效封存组，保守保留：{rel}")
+    for key, rows in sorted(drift_by_key.items()):
+        if key not in groups_by_key:
+            for _day, rel in rows:
+                r.warnings.append(f"单指数漂移组没有更新有效封存组，保守保留：{rel}")
+    r.single_obsolete_groups = sorted(set(obsolete))
+
+
 def check(root: pathlib.Path | None = None, *, quiet: bool = False) -> CheckResult:
     root = (root or BASE).resolve()
     r = CheckResult(root=str(root))
@@ -203,6 +289,7 @@ def check(root: pathlib.Path | None = None, *, quiet: bool = False) -> CheckResu
     else:
         r.warnings.append("没有完整的三份报告组")
     _check_feature3(root, r)
+    _check_single(root, r)
     # 只看 cache 体积，不读取内容、不删除。
     r.cache_mb = _cache_mb(root)
     for name in (".test_tmp", "pytest-cache-files-0ot1o4wr", "pytest-cache-files-ncfglwmb"):
@@ -245,6 +332,8 @@ def main(argv=None) -> int:
             "root": r.root, "latest_group": r.latest_group,
             "complete_groups": r.complete_groups, "old_groups": r.old_groups,
             "legacy_groups": r.legacy_groups, "obsolete_groups": r.obsolete_groups,
+            "single_groups": r.single_groups, "single_latest": r.single_latest,
+            "single_obsolete_groups": r.single_obsolete_groups,
             "warnings": r.warnings, "errors": r.errors,
             "cache_mb": r.cache_mb, "temp_dirs": r.temp_dirs,
             "sensitive": r.sensitive, "exit_code": r.exit_code,

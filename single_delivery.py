@@ -1043,6 +1043,23 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
                 cc = dm.get("cell_count")
                 if cc is not None and (not isinstance(cc, int) or isinstance(cc, bool) or cc <= 0):
                     dm_bad.append("cell_count 非正整数")
+                if isinstance(amb, int) and not isinstance(amb, bool) and amb != 0:
+                    dm_bad.append(f"ambiguous 非零：{amb}")
+                # v468 token-level display binding: independently re-scan the final HTML
+                # and require the frozen display manifest numbers/counts to be identical.
+                if not dm_bad:
+                    try:
+                        import number_display as _nd
+                        _html_text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+                        _re_dm = _nd.manifest_html(_html_text, str(dm.get("feature") or ""),
+                                                   str(dm.get("html") or report_name))
+                        if (_re_dm.get("count") != dm.get("count")
+                                or _re_dm.get("ambiguous") != dm.get("ambiguous")
+                                or _re_dm.get("numbers") != dm.get("numbers")
+                                or _re_dm.get("cell_count") != dm.get("cell_count")):
+                            dm_bad.append("token级重扫与 display_manifest 不一致")
+                    except Exception as _dm_exc:  # noqa: BLE001
+                        dm_bad.append(f"token级重扫失败：{type(_dm_exc).__name__}: {_dm_exc}")
             except Exception as exc:  # noqa: BLE001
                 dm_bad.append(f"不可解析：{type(exc).__name__}")
         _add_check(checks, "single.display_manifest", not dm_bad,
@@ -1814,6 +1831,13 @@ def verify_single_report(root: pathlib.Path, out_dir: pathlib.Path) -> dict[str,
         delivery_state = "invalid"
         ok = False
 
+    # v468: pure release-version / checker-digest drift (content & replay otherwise
+    # intact) is classified honestly instead of being indistinguishable from tamper.
+    _version_prefixes = ("checker_sha256", "plan_sha256", "seal version")
+    _version_drift_only = bool(
+        errors and not ds_anchor_errors and all(
+            str(e).startswith(_version_prefixes) or str(e) == "独立审计重放失败：version.match"
+            for e in errors))
     base.update({
         "ok": bool(ok and integrity_ok),
         "integrity_ok": bool(integrity_ok),
@@ -1825,8 +1849,8 @@ def verify_single_report(root: pathlib.Path, out_dir: pathlib.Path) -> dict[str,
         "legacy": False,
         "errors": all_errors,
         "checks": replay_checks,
-        "version_drift_only": False,
-        "content_integrity_ok": bool(integrity_ok),
+        "version_drift_only": bool(_version_drift_only),
+        "content_integrity_ok": bool(integrity_ok or _version_drift_only),
         "seal_sha256": C.sha256_bytes(seal_bytes),
     })
     return base

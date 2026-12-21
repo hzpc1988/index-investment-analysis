@@ -1,3 +1,25 @@
+## v468 · 2026-12-21
+
+v468 单指数生命周期与显示绑定收尾：hygiene/iia_cleanup 识别 reports_single 封存组，仅最新有效封存组保留、旧组在更新有效组存在时才清理，坏/漂移/构建中/未封存组 fail-closed 阻断；single_delivery 增加纯版本/checker 漂移分类；number_display 修复间隔季度与指数名称列误判，真实 000300 display_manifest ambiguous=0，并新增 token 级重扫与 HTML 绑定强制检查。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `hygiene.py`
+- `iia_cleanup.py`
+- `manifest.json`
+- `number_display.py`
+- `single_delivery.py`
+- `stats/test_v468_lifecycle.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v467 · 2026-12-21
 
 v467 单指数 P1a raw 回执接入：新增 single_raw_receipts.py（单指数域 fundamental/fs/tracking/universe + 官方日历源页面 + 静态日历 hash），run.py 在 IIA_P1A_TRACE_DIR 下生成单指数 raw 回执账本/Merkle 归档清单/source_receipts 并纳入 single bundle；single_delivery 的 p1a.raw_receipts / p1a.raw_archive_manifest 强制检查不再 skip；真实单指数报告 000300 23/23 通过并外部锚定。

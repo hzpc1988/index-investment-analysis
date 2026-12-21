@@ -50,7 +50,8 @@ def _write_bundle(root: pathlib.Path, out: pathlib.Path, *, display: bool = True
     ev_name = f"single_oracle_evidence_000300_{DAY}.json"
     html_text = (
         "<!doctype html><html><head><meta charset='utf-8'><title>沪深300</title></head>"
-        "<body><h1>单指数分析报告</h1><p>合成夹具，仅用于交付协议测试。</p></body></html>"
+        "<body><h1>单指数分析报告</h1><p>合成夹具，仅用于交付协议测试。</p>"
+        "<table><tr><th>PE分位</th></tr><tr><td>0.0%</td></tr></table></body></html>"
     )
     (out / html_name).write_text(html_text, encoding="utf-8", newline="\n")
     (out / csv_name).write_text("指标,区,季度\nPE,低估,2026Q3\n", encoding="utf-8-sig")
@@ -83,22 +84,18 @@ def _write_bundle(root: pathlib.Path, out: pathlib.Path, *, display: bool = True
     mp = out / "number_manifest.json"
     mp.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
     if display:
-        dm = {
-            "feature": "功能三", "html": html_name,
-            "html_sha256": C.sha256_text(html_text),
-            "count": 1, "ambiguous": 0,
-            "numbers": [{"table": 1, "row": 1, "col": 0, "raw": "0.0", "unit": "%",
-                         "header": "PE分位", "row_label": "PE分位", "kind": "number"}],
-            "cells": [{"table": 1, "row": 1, "col": 0, "raw": "0.0"}],
-            "cell_count": 1,
-        }
+        # v468: generate the manifest from the final HTML with the real scanner so
+        # the independent token-level re-scan is identical.
+        import number_display as _nd
+        dm = _nd.manifest_html(html_text, "功能三", html_name)
         (out / "display_manifest.json").write_text(json.dumps(dm, ensure_ascii=False), encoding="utf-8")
         version = (root / "VERSION").read_text(encoding="utf-8").strip()
         cert = {
             "feature": "功能三", "version": version,
             "display_sha256": C.sha256_file(out / "display_manifest.json"),
             "number_sha256": C.sha256_file(mp),
-            "count": 1, "certs": [{"id": "功能三-000001"}],
+            "count": dm["count"],
+            "certs": [{"id": f"功能三-{i:06d}"} for i in range(1, dm["count"] + 1)],
         }
         (out / "birth_certificates.json").write_text(json.dumps(cert, ensure_ascii=False), encoding="utf-8")
     rep = single_report_audit.audit_single(mp)
@@ -309,9 +306,8 @@ def test_v466_single_display_manifest_semantic_gate(tmp_path, monkeypatch):
     assert "single.birth_certificates" not in {c["id"] for c in rep["checks"] if not c["ok"]}
     assert not (out / "seal.json").exists()
 
-    # 2) 真实 run.py 输出在 Windows 上为 CRLF，display_manifest 记录规范化文本哈希且
-    #    ambiguous 可 >0（number_display 旧扫描口径，见交付说明）；哈希绑定仍应通过，
-    #    且 ambiguous 数进入审计 coverage 供后续 P0 显示数字治理。
+    # 2) 真实 run.py 输出在 Windows 上为 CRLF，display_manifest 记录规范化文本哈希；
+    #    v468 要求 ambiguous==0 且 token 级重扫一致，规范化哈希绑定仍通过。
     root2 = tmp_path / "crlf" / "repo"
     _copy_modules(root2)
     out2 = root2 / "reports_single" / AREA / CODE / DAY
@@ -322,7 +318,6 @@ def test_v466_single_display_manifest_semantic_gate(tmp_path, monkeypatch):
     html.write_bytes(crlf_bytes)
     dm2 = json.loads((out2 / "display_manifest.json").read_text(encoding="utf-8"))
     dm2["html_sha256"] = C.sha256_text(crlf_bytes.decode("utf-8").replace("\r\n", "\n"))
-    dm2["ambiguous"] = 66
     (out2 / "display_manifest.json").write_text(json.dumps(dm2, ensure_ascii=False), encoding="utf-8")
     bc2 = json.loads((out2 / "birth_certificates.json").read_text(encoding="utf-8"))
     bc2["display_sha256"] = C.sha256_file(out2 / "display_manifest.json")
@@ -332,7 +327,18 @@ def test_v466_single_display_manifest_semantic_gate(tmp_path, monkeypatch):
     assert rep2["passed"] is True, [(c["id"], c.get("bad") or c.get("error"))
                                     for c in rep2["checks"] if not c["ok"]]
     assert rep2["coverage"]["display_manifest"]["html_sha256_match"] == "newline_normalized"
-    assert rep2["coverage"]["display_manifest"]["ambiguous"] == 66
+    assert rep2["coverage"]["display_manifest"]["ambiguous"] == 0
+    # ambiguous 非零（旧口径残留）现在必须阻断签发。
+    dm2["ambiguous"] = 1
+    C.set_readonly(out2 / "display_manifest.json", False)
+    (out2 / "display_manifest.json").write_text(json.dumps(dm2, ensure_ascii=False), encoding="utf-8")
+    bc2["display_sha256"] = C.sha256_file(out2 / "display_manifest.json")
+    C.set_readonly(out2 / "birth_certificates.json", False)
+    (out2 / "birth_certificates.json").write_text(json.dumps(bc2, ensure_ascii=False), encoding="utf-8")
+    single_delivery.build_single_manifest(root2, out2, AREA, CODE, DAY)
+    rep3 = single_delivery.single_audit(root2, out2)
+    assert rep3["passed"] is False and rep3["seal_issued"] is False
+    assert "single.display_manifest" in {c["id"] for c in rep3["checks"] if not c["ok"]}
 
 
 def test_v466_single_p0_oracle_audit_gate_fail_closed(tmp_path, monkeypatch):
