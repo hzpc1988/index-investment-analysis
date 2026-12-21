@@ -37,6 +37,8 @@ import shutil
 import stat
 from typing import Any, Iterable, Mapping
 
+import report_contract as C
+
 SCHEMA = "iia-p1a-raw-receipts/1"
 TRACE_SCHEMA = "iia-p1a-http-trace/1"
 CANON_VERSION = "iia-p1a-raw-canonical/1"
@@ -139,6 +141,35 @@ def archive_merkle_root(entries: Iterable[Mapping[str, Any]]) -> str:
             nxt.append(level[-1])
         level = nxt
     return level[0]
+
+
+def normalize_trace_archive(root: pathlib.Path, trace_dir: pathlib.Path
+                            ) -> tuple[pathlib.Path, str]:
+    """v470：让 ledger.archive_rel 相对 root 可解析，封存快照自包含。
+
+    trace 在仓库内则保留其 root 相对路径；在仓库外（合法显式
+    IIA_P1A_TRACE_DIR）则先复制到 ``<root>/.iia_traces/<name>-<hash8>``，
+    使审计不依赖环境变量或外部目录。返回 (可读取的 trace_dir, archive_rel)。
+    """
+    root = pathlib.Path(root).resolve()
+    td = pathlib.Path(trace_dir).resolve()
+    if not td.is_dir():
+        raise FileNotFoundError(f"trace_dir 不存在：{td}")
+    try:
+        rel = td.relative_to(root)
+        if not rel.parts or ".." in rel.parts or rel.parts[0] == ARCHIVE_DIRNAME:
+            if not rel.parts:
+                raise ValueError("trace_dir 不能等于 root")
+            return td, rel.as_posix()
+        if rel.parts:
+            return td, rel.as_posix()
+    except ValueError:
+        pass
+    tag = hashlib.sha256(str(td).encode("utf-8")).hexdigest()[:10]
+    dest = root / ARCHIVE_DIRNAME / f"{td.name}-{tag}"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(td, dest, dirs_exist_ok=True)
+    return dest, f"{ARCHIVE_DIRNAME}/{dest.name}"
 
 
 def build_archive_manifest(ledger: dict[str, Any], archive_dir: pathlib.Path) -> dict[str, Any]:
@@ -245,7 +276,16 @@ def verify_archive_manifest(root: pathlib.Path, ledger: dict[str, Any], manifest
     raw_hash_bad: list[str] = []
     unsafe_paths: list[str] = []
     bad_hashes: list[str] = []
-    archive = pathlib.Path(archive_dir) if archive_dir is not None else resolve_archive_dir(root, l_rel)
+    if archive_dir is not None:
+        archive = pathlib.Path(archive_dir)
+    elif _valid_archive_rel(l_rel):
+        # v470: archive resolution for verification is rooted in the audited
+        # tree only. Never fall back to live IIA_P1A_TRACE_DIR: a deleted
+        # archive must report archive_missing, not silently pass via env.
+        _cand = pathlib.Path(root).resolve() / l_rel
+        archive = _cand if _cand.is_dir() else None
+    else:
+        archive = None
     arch_ok = bool(archive is not None and archive.is_dir())
     if not arch_ok:
         bad.append("archive_missing")
@@ -348,6 +388,82 @@ def verify_archive_manifest(root: pathlib.Path, ledger: dict[str, Any], manifest
     calc_root = archive_merkle_root([{"raw_response_path": p, "sha256": s} for p, s in expected_pairs])
     if manifest.get("merkle_root") != calc_root:
         bad.append("archive_manifest_merkle_root_mismatch")
+    return bad
+
+
+def verify_trace_canonical(trace_dir: Any, ledger: Mapping[str, Any]) -> list[str]:
+    """v470 M3：独立重算 trace canonical hash / 事务数，核对 ledger 的自报值。
+
+    ``ledger["trace_canonical_hash"]`` 原先直接抄 ``p1a_transactions.json`` 的
+    ``canonical_hash``，而 ``verify_archive_manifest`` 只做 ledger↔manifest 自比，
+    伪造 trace 索引不会被发现。这里改为：从索引的 ``transactions`` 列表（若在）
+    与 ``transactions-*.jsonl``（若在）分别重算规范哈希并计数，均须等于 ledger；
+    两者同时存在时还必须互相一致。索引里自报的 ``canonical_hash``/``total``
+    也须等于重算值。返回错误码列表（空=通过）。
+    """
+    bad: list[str] = []
+    if not isinstance(ledger, Mapping):
+        return ["trace_ledger_not_object"]
+    try:
+        import p1a_trace as PT
+    except Exception as exc:  # noqa: BLE001
+        return [f"trace_verify_import_failed:{type(exc).__name__}"]
+    tdir = pathlib.Path(trace_dir)
+    expected = str(ledger.get("trace_canonical_hash") or "")
+    if not _is_hash(expected):
+        bad.append("trace_canonical_hash_missing")
+    try:
+        expected_count = int(ledger.get("transaction_count"))
+    except Exception:  # noqa: BLE001
+        expected_count = -1
+    if expected_count <= 0:
+        bad.append("trace_transaction_count_invalid")
+
+    idx_path = tdir / "p1a_transactions.json"
+    idx_obj: Any = None
+    idx_rows: list[dict[str, Any]] | None = None
+    idx_hash = ""
+    if idx_path.is_file():
+        try:
+            idx_obj = json.loads(idx_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            bad.append("trace_index_unreadable")
+        else:
+            if isinstance(idx_obj, dict) and isinstance(idx_obj.get("transactions"), list) \
+                    and all(isinstance(r, dict) for r in idx_obj["transactions"]):
+                idx_rows = [dict(r) for r in idx_obj["transactions"]]
+                idx_hash = PT._canonical_hash(idx_rows)
+    if idx_rows is not None:
+        if _is_hash(expected) and idx_hash != expected:
+            bad.append("trace_canonical_hash_mismatch:index")
+        if expected_count > 0 and len(idx_rows) != expected_count:
+            bad.append("trace_transaction_count_mismatch:index")
+        stated_hash = idx_obj.get("canonical_hash") if isinstance(idx_obj, dict) else None
+        if isinstance(stated_hash, str) and stated_hash and stated_hash != idx_hash:
+            bad.append("trace_index_canonical_field_mismatch")
+        stated_total = idx_obj.get("total") if isinstance(idx_obj, dict) else None
+        if isinstance(stated_total, int) and not isinstance(stated_total, bool) \
+                and stated_total != len(idx_rows):
+            bad.append("trace_index_total_mismatch")
+
+    try:
+        log_rows, malformed, log_files = PT._read_transaction_logs(tdir)
+    except Exception:  # noqa: BLE001
+        log_rows, malformed, log_files = [], [], []
+        bad.append("trace_logs_unreadable")
+    if malformed:
+        bad.append("trace_logs_malformed")
+    if log_files:
+        log_rows = sorted(log_rows, key=PT._transaction_sort_key)
+        log_hash = PT._canonical_hash(log_rows)
+        if _is_hash(expected) and log_hash != expected:
+            bad.append("trace_canonical_hash_mismatch:logs")
+        if expected_count > 0 and len(log_rows) != expected_count:
+            bad.append("trace_transaction_count_mismatch:logs")
+        if idx_rows is not None and log_hash != idx_hash:
+            bad.append("trace_index_logs_mismatch")
+    elif idx_rows is None:
+        bad.append("trace_transactions_unavailable")
     return bad
 
 
@@ -460,6 +576,7 @@ def _prepare_expected(root: pathlib.Path, out_dir: pathlib.Path, day: str) -> di
 
 def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathlib.Path) -> dict[str, Any]:
     root, out_dir, trace_dir = pathlib.Path(root).resolve(), pathlib.Path(out_dir).resolve(), pathlib.Path(trace_dir).resolve()
+    trace_dir, _archive_rel = normalize_trace_archive(root, trace_dir)
     txs, idx = _read_trace(trace_dir)
     exp = _prepare_expected(root, out_dir, day)
     prepared: list[dict[str, Any]] = []
@@ -654,12 +771,13 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
     doms["official_calendar_static"]["normalized_receipt_bound"] = cal_bound
     total_missing = sum(d["missing_count"] for d in doms.values())
     try:
-        _root_ver = int((root / "VERSION").read_text(encoding="utf-8").strip())
-    except Exception:  # noqa: BLE001
-        _root_ver = 0
-    # v465 报告审计会单独强制 calendar.provenance；这里仅在 provenance 报告已生成时
-    # 把它并入 p1a_complete（合成单测的极小 trace 不含日历来源）。
-    _cal_required = _root_ver >= 465 and _cal_rep_path.is_file()
+        _ver_text = (root / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        _ver_text = ""
+    # v470 B2：VERSION>=465（或 VERSION 缺失/非法，按最严门禁）必须把已验证的日历
+    # provenance 并入 p1a_complete；报告缺失/verified=false 时 p1a_complete 必为 False。
+    _root_ver = C.gate_version({"version": _ver_text})
+    _cal_required = _root_ver >= 465
     _cal_ok = (not _cal_required) or (
         _cal_prov.get("verified") is True and len(_cal_src_roles) >= 1
         and doms["official_calendar_source"].get("covered") == len(_cal_src_roles))
@@ -669,7 +787,7 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
     ledger: dict[str, Any] = {
         "schema": SCHEMA, "receipt_kind": "p1a-live-http-raw-receipts (wire bytes archived)",
         "generated_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "day": day,
-        "archive_rel": f"{ARCHIVE_DIRNAME}/{trace_dir.name}",
+        "archive_rel": _archive_rel,
         "trace_canonical_hash": idx.get("canonical_hash") or "",
         "trace_total_transactions": int(idx.get("total") or len(txs)),
         "transaction_count": len(txs), "receipt_count": len(receipts),

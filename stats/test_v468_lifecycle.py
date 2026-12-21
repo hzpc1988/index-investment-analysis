@@ -40,6 +40,7 @@ def test_v468_single_groups_latest_and_obsolete_cleanup(tmp_path, monkeypatch):
     hd = {"cleanup_allowed": h.cleanup_allowed, "cleanup_blockers": h.cleanup_blockers,
           "latest_group": h.latest_group, "complete_groups": h.complete_groups,
           "old_groups": h.old_groups, "obsolete_groups": h.obsolete_groups,
+          "single_groups": h.single_groups, "single_latest": h.single_latest,
           "single_obsolete_groups": h.single_obsolete_groups,
           "legacy_groups": h.legacy_groups, "warnings": h.warnings, "errors": h.errors}
     iia_cleanup._collect(root, hd, True, False)
@@ -72,6 +73,7 @@ def test_v468_single_drift_obsolete_only_with_newer_valid_and_bad_anchor_blocks(
     hd = {"cleanup_allowed": False, "cleanup_blockers": h2.cleanup_blockers,
           "latest_group": "", "complete_groups": [], "old_groups": [],
           "obsolete_groups": [], "single_obsolete_groups": h2.single_obsolete_groups,
+          "single_groups": h2.single_groups, "single_latest": h2.single_latest,
           "legacy_groups": [], "warnings": h2.warnings, "errors": h2.errors}
     iia_cleanup._collect(root, hd, True, False)
     assert old.exists() and new.exists()

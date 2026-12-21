@@ -2518,8 +2518,13 @@ def _cleanup_fixture(root, *, cache_mode="ok"):
         "else:\n"
         "    print('清扫完成：1.0 MB -> 1.0 MB（回收 0.0 MB）')\n",
         encoding="utf-8")
-    payload = {"latest_group": "20261214", "complete_groups": ["20260101", "20261214"],
-               "old_groups": ["20260101"], "warnings": ["报告组不完整：20260102"], "errors": []}
+    payload = {"root": str(root), "latest_group": "20261214",
+               "complete_groups": ["20260101", "20261214"],
+               "old_groups": ["20260101"], "legacy_groups": [], "obsolete_groups": [],
+               "single_groups": [], "single_latest": {}, "single_obsolete_groups": [],
+               "warnings": ["报告组不完整：20260102"], "errors": [],
+               "exit_code": 0, "cache_mb": 0.0, "temp_dirs": [], "sensitive": [],
+               "cleanup_allowed": True, "cleanup_blockers": []}
     (root / "hygiene.py").write_text(
         "import json\nprint(" + repr(_json.dumps(payload, ensure_ascii=False)) + ")\n", encoding="utf-8")
     (root / ".iia_sync.json").write_text(_json.dumps(

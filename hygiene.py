@@ -63,12 +63,53 @@ def _inside(root: pathlib.Path, p: pathlib.Path) -> bool:
         return False
 
 
+def _is_link(p: pathlib.Path) -> bool:
+    """symlink / junction / Windows reparse point；不跟随链接。"""
+    try:
+        if p.is_symlink():
+            return True
+        is_junction = getattr(os.path, "isjunction", None)
+        if callable(is_junction) and is_junction(p):
+            return True
+        st = os.lstat(p)
+        attrs = getattr(st, "st_file_attributes", 0)
+        return bool(attrs & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+    except OSError:
+        return False
+
+
+def _first_link(p: pathlib.Path) -> pathlib.Path | None:
+    """返回目录树内首个链接/重解析点（不跟随）；无则 None。"""
+    if _is_link(p):
+        return p
+    stack = [p]
+    while stack:
+        cur = stack.pop()
+        try:
+            entries = list(os.scandir(cur))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                q = pathlib.Path(entry.path)
+            except (OSError, ValueError):
+                continue
+            if _is_link(q):
+                return q
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(q)
+            except OSError:
+                continue
+    return None
+
+
 def _safe_dir(root: pathlib.Path, p: pathlib.Path, errors: list[str]) -> bool:
     if not _inside(root, p):
         errors.append(f"路径越界：{p}")
         return False
-    if p.is_symlink():
-        errors.append(f"拒绝 symlink：{p}")
+    if _is_link(p):
+        errors.append(f"拒绝 symlink/junction：{p}")
         return False
     return True
 
@@ -144,21 +185,55 @@ def _check_single(root: pathlib.Path, r: CheckResult) -> None:
     cleanup candidates; bad sealed bundles block cleanup globally (fail-closed).
     """
     base = root / "reports_single"
+    if not os.path.lexists(base):
+        return
+
+    def block(blocker: str, message: str) -> None:
+        r.cleanup_allowed = False
+        if blocker not in r.cleanup_blockers:
+            r.cleanup_blockers.append(blocker)
+        r.warnings.append(message)
+
+    # v47x：受管单指数树逐级拒绝链接/联接；任意一级异常都只读保留且
+    # 全局 fail-closed，绝不把链接别名当封存组或旧组。
+    if _is_link(base):
+        block("single:reports_single:link", "单指数根目录是链接/重解析点，禁止清理：reports_single")
+        return
     if not base.is_dir():
+        block("single:reports_single:unexpected_path", "单指数根路径不是目录，禁止清理：reports_single")
         return
     _bad_anchor = {"unavailable", "mismatch", "rollback_suspected", "revoked", "superseded"}
     groups_by_key: dict[tuple[str, str], list[tuple[str, str]]] = {}
     drift_by_key: dict[tuple[str, str], list[tuple[str, str]]] = {}
-    for area_dir in sorted(base.iterdir()):
-        if not area_dir.is_dir() or not re.fullmatch(r"[A-Za-z0-9_.-]+", area_dir.name):
+    for area_dir in sorted(base.iterdir(), key=lambda p: p.name):
+        if _is_link(area_dir):
+            block(f"single:{area_dir.name}:link", f"单指数区域目录是链接/重解析点，禁止清理：{area_dir.name}")
             continue
-        for code_dir in sorted(area_dir.iterdir()):
-            if not code_dir.is_dir() or not re.fullmatch(r"[A-Za-z0-9_.-]+", code_dir.name):
+        if (not area_dir.is_dir() or not re.fullmatch(r"[A-Za-z0-9_.-]+", area_dir.name)
+                or area_dir.name in (".", "..")):
+            block(f"single:{area_dir.name}:unexpected_path", f"单指数根下存在意外路径，禁止清理：{area_dir.name}")
+            continue
+        for code_dir in sorted(area_dir.iterdir(), key=lambda p: p.name):
+            arel = f"{area_dir.name}/{code_dir.name}"
+            if _is_link(code_dir):
+                block(f"single:{arel}:link", f"单指数代码目录是链接/重解析点，禁止清理：{arel}")
                 continue
-            for day_dir in sorted(code_dir.iterdir()):
-                if not day_dir.is_dir() or not _DATE.match(day_dir.name):
+            if (not code_dir.is_dir() or not re.fullmatch(r"[A-Za-z0-9_.-]+", code_dir.name)
+                    or code_dir.name in (".", "..")):
+                block(f"single:{arel}:unexpected_path", f"单指数区域下存在意外路径，禁止清理：{arel}")
+                continue
+            for day_dir in sorted(code_dir.iterdir(), key=lambda p: p.name):
+                rel = f"{arel}/{day_dir.name}"
+                if _is_link(day_dir):
+                    block(f"single:{rel}:link", f"单指数日期目录是链接/重解析点，禁止清理：{rel}")
                     continue
-                rel = f"{area_dir.name}/{code_dir.name}/{day_dir.name}"
+                if not day_dir.is_dir() or not _DATE.match(day_dir.name):
+                    block(f"single:{rel}:unexpected_path", f"单指数代码下存在意外路径，禁止清理：{rel}")
+                    continue
+                linked = _first_link(day_dir)
+                if linked is not None:
+                    block(f"single:{rel}:link", f"单指数报告组内存在链接/重解析点，禁止清理：{rel}")
+                    continue
                 if (day_dir / ".building").exists():
                     r.cleanup_allowed = False
                     r.cleanup_blockers.append(f"single:{rel}:building")
@@ -301,10 +376,10 @@ def check(root: pathlib.Path | None = None, *, quiet: bool = False) -> CheckResu
         if p.exists():
             r.sensitive.append(name)
     # 报告目录出现 symlink 是安全问题；只检查，不跟随。
-    for name in ("reports_screen", "reports_distribution", "reports_atlas"):
+    for name in ("reports_screen", "reports_distribution", "reports_atlas", "reports_single"):
         d = root / name
-        if d.is_symlink():
-            r.errors.append(f"报告目录是 symlink：{name}")
+        if _is_link(d):
+            r.errors.append(f"报告目录是 symlink/junction：{name}")
     if not quiet:
         print(f"仓库：{root}")
         print(f"最新完整组：{r.latest_group or '（无）'}")

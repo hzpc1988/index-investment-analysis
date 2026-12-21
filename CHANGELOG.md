@@ -1,3 +1,50 @@
+## v470 · 2026-12-21
+
+v470 修复 PR#3 合并后独立审查全部发现：VERSION/日历/P1a 门禁 fail-closed；单指数 v>=466/467 强制 P0/冻结/display/birth/P1a/archive/calendar 证据，默认运行自动创建 trace；单指数 oracle 固定生产参数、独立校验 B 类回填原始响应/类型/哈希与最早披露、三项估值非空、coverage 由断言决定、零值门槛对齐；单指数 raw 重算域/切片/坐标系、严格 verify、archive 自包含；锚回执缺失 fail-closed、子进程 rc/seal 校验、异常整目录回滚；hygiene/cleanup 拒链接与不可信 JSON、blocked 不删任何组；display 完整字段绑定并默认严格扫表外、真实单指数 ambiguous=0；atlas 新增 --data-end、默认自动 trace、rc=4 高未判定拒绝覆盖/签发并回滚旧报告；文档同步。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `anchor_manager.py`
+- `atlas.py`
+- `audit_oracle_returns.py`
+- `docs_current.py`
+- `fs_gaps.py`
+- `hygiene.py`
+- `iia_cleanup.py`
+- `manifest.json`
+- `number_display.py`
+- `p1a_raw_receipts.py`
+- `report_audit.py`
+- `report_backtest.py`
+- `report_contract.py`
+- `report_delivery.py`
+- `report_oracle_checks.py`
+- `report_verify.py`
+- `run.py`
+- `single_delivery.py`
+- `single_oracle_ext.py`
+- `single_raw_receipts.py`
+- `stats/test_review_screen.py`
+- `stats/test_v465_archive_seal.py`
+- `stats/test_v465_c6_gap.py`
+- `stats/test_v466_single_delivery.py`
+- `stats/test_v466_single_oracle.py`
+- `stats/test_v467_single_raw.py`
+- `stats/test_v468_lifecycle.py`
+- `stats/test_v469_delivery_fix.py`
+- `stats/test_v470_runtime.py`
+- `stats/test_v47x_lifecycle_hardening.py`
+- `stats/test_v47x_oracle_fixes.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v469 · 2026-12-21
 
 v469 收口：正式单指数默认（无 --out）或显式 IIA_SINGLE_SEALED=1 才写入受管 reports_single 并封存；自定义 --out 不自动写受管目录，避免测试/临时输出污染 single 生命周期；其余 v468 单指数生命周期、display ambiguous=0/token 级重扫绑定、单指数版本漂移分类保持不变。

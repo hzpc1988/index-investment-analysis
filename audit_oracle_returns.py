@@ -1543,7 +1543,12 @@ def compare_c6_index(
         return ["c6: 生产缺少 c6 对象"]
     p = _mask_b_usable_rows(prod)
     e = _mask_b_usable_rows(expected)
-    _compare_values(p, e, "c6", bad, abs_tol=abs_tol, rel_tol=rel_tol)
+    # v470: production verification gap rows may carry the frozen raw_response
+    # input added for the single-index B-gap oracle; it is an input envelope,
+    # not a production verdict field. Independent c6 validation checks it in
+    # c6_oracle_inputs; comparison ignores this extra field only.
+    _compare_values(p, e, "c6", bad, abs_tol=abs_tol, rel_tol=rel_tol,
+                    skip_fields=frozenset({"raw_response"}))
     if "c6_metrics" in row:
         got = row.get("c6_metrics")
         want = expected.get("metrics")
@@ -2304,13 +2309,14 @@ def _p1a_request_matches(
     receipt: Mapping[str, Any], *,
     area: str, code: str, period: str, start_date: str,
     endpoint_path: str, metrics: Sequence[str],
+    allow_unsuccessful: bool = False,
 ) -> bool:
     """收据是否对应「该指数、该报告期、该表类型、该 metricsList」这次定向查询。"""
     if str(receipt.get("domain") or "") not in ("", "index_fs"):
         return False
     if receipt.get("area") not in (None, "") and str(receipt.get("area")) != area:
         return False
-    if receipt.get("success") is False:
+    if receipt.get("success") is False and not allow_unsuccessful:
         return False
     payload = _p1a_receipt_params(receipt)
     stocks = payload.get("stockCodes")
@@ -2600,6 +2606,16 @@ def _p1a_receipt_against_hash(
         if not isinstance(raw_data, list) or obs["rows"] != raw_data:
             return {"ok": False,
                     "reason": "evidence.rows 与 P1a raw 正文 data 不一致"}
+    elif (obs is not None and obs.get("outcome") == "empty"
+            and isinstance(obj, Mapping)):
+        # v470 H2 邻接加固：outcome=empty(E/H) 的 raw 正文 data 必须为空，
+        # 否则“空回执未披露”可借任意非空响应的 hash 绑定冒充 E。
+        raw_data = obj.get("data") or []
+        if isinstance(raw_data, dict):
+            raw_data = [raw_data]
+        if raw_data:
+            return {"ok": False,
+                    "reason": "outcome=empty 但 P1a raw 正文 data 非空"}
     raw_dec_exp = str(receipt.get("raw_decoded_sha256") or "")
     if _is_sha256_hex(raw_dec_exp) and decoded_sha != raw_dec_exp:
         return {"ok": False, "reason": "raw 解码字节 sha 与 receipt.raw_decoded_sha256 不一致"}
@@ -2619,6 +2635,78 @@ def _p1a_receipt_against_hash(
         "canonical_payload_sha256": canon_exp or decoded_sha,
         "raw_file": used_path,
     }
+
+
+def _p1a_verified_raw_bytes(
+    receipt: Mapping[str, Any], *, archive_dirs: Sequence[pathlib.Path],
+    discovery_dirs: Sequence[pathlib.Path],
+) -> tuple[bytes | None, str]:
+    """读 receipt 指向的 raw 字节并核对 receipt 自报哈希；失败返回 (None, 原因)。"""
+    file_bytes: bytes | None = None
+    used_path = ""
+    for cand in _p1a_raw_candidates(receipt, archive_dirs, discovery_dirs):
+        try:
+            if cand.is_file():
+                file_bytes = cand.read_bytes()
+                used_path = str(cand)
+                break
+        except OSError:
+            continue
+    if file_bytes is None:
+        for key in ("raw_body", "raw_body_text", "raw_response_text"):
+            v = receipt.get(key)
+            if isinstance(v, (bytes, bytearray)):
+                file_bytes = bytes(v)
+                break
+            if isinstance(v, str):
+                file_bytes = v.encode("utf-8")
+                break
+    if file_bytes is None:
+        return None, "raw 响应正文字节不可得"
+    file_sha = hashlib.sha256(file_bytes).hexdigest()
+    stored_exp = str(receipt.get("raw_stored_sha256") or "")
+    wire_exp = str(receipt.get("raw_response_sha256") or "")
+    if _is_sha256_hex(stored_exp) and file_sha != stored_exp:
+        return None, "raw 归档文件 sha 与 receipt.raw_stored_sha256 不一致"
+    if _is_sha256_hex(wire_exp) and not receipt.get("raw_redacted"):
+        if file_sha != wire_exp:
+            return None, "raw 归档文件 sha 与 receipt.raw_response_sha256 不一致"
+    if receipt.get("raw_redacted") and not _is_sha256_hex(stored_exp):
+        return None, "redacted raw 缺少 raw_stored_sha256，无法验证归档字节"
+    if not _is_sha256_hex(stored_exp) and not _is_sha256_hex(wire_exp):
+        return None, "receipt 缺少 raw 响应哈希，无法验证 raw 字节"
+    return file_bytes, used_path
+
+
+def _p1a_receipt_is_no_data(
+    receipt: Mapping[str, Any], *, archive_dirs: Sequence[pathlib.Path],
+    discovery_dirs: Sequence[pathlib.Path],
+) -> tuple[bool, str]:
+    """v470 H2：核验同查询回执的原始响应确为理杏仁 NoData 业务错误。
+
+    ``outcome=no_data`` 由生产侧捕获 ``data_source._NoData`` 产生：HTTP 200 且 JSON
+    ``error.name`` 含 ``NoData`` 或 ``error.message`` 含 ``no data``。必须从归档 raw
+    正文重新验证，不能凭生产自报把任意响应当作 E（未披露）而放行 C6。
+    """
+    raw, why = _p1a_verified_raw_bytes(receipt, archive_dirs=archive_dirs,
+                                       discovery_dirs=discovery_dirs)
+    if raw is None:
+        return False, why or "raw 回执不可读"
+    try:
+        decoded = gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw
+        obj = json.loads(decoded.decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        return False, f"raw 正文不可解码为 JSON：{type(exc).__name__}"
+    if not isinstance(obj, Mapping):
+        return False, "raw 正文不是 JSON 对象"
+    err = obj.get("error")
+    if not isinstance(err, Mapping):
+        return False, "raw 响应不含 error 对象，不是 NoData"
+    name = str(err.get("name") or "")
+    msg = str(err.get("message") or "")
+    if "NoData" in name or "no data" in msg.lower():
+        return True, ""
+    return False, f"raw 响应不是 NoData 业务错误（name={name[:60]!r}）"
 
 
 def bind_c6_to_p1a(
@@ -2703,8 +2791,74 @@ def bind_c6_to_p1a(
         for iso in sorted(raw_obs, key=str):
             obs = raw_obs[iso]
             raw_sha = str(obs.get("raw_sha256") or "") if isinstance(obs, Mapping) else ""
+            outcome = str(obs.get("outcome") or "") if isinstance(obs, Mapping) else ""
+            if outcome == "no_data":
+                # v470 H2：E(未披露) 的 no_data 观察没有 raw_sha256，也必须绑定到
+                # 同查询的 P1a 原始回执，并从归档 raw 正文重新确认是 NoData 业务错误；
+                # 既不能 skipped ok，也不能凭 raw_sha 指向任意普通响应就放行。
+                checked += 1
+                period = _try_date(iso)
+                if period is None:
+                    bad.append(f"{key}:{iso}: gap period 非法，无法定位 P1a txn")
+                    continue
+                start_date = dt.date(period.year, period.month - 2, 1).isoformat()
+                candidates = [
+                    r for r in receipts
+                    if _p1a_request_matches(
+                        r, area=area, code=code, period=period.isoformat(),
+                        start_date=start_date, endpoint_path=endpoint_path,
+                        metrics=metrics, allow_unsuccessful=True)
+                ]
+                if not candidates:
+                    bad.append(
+                        f"{key}:{iso}: outcome=no_data 未找到对应 P1a index_fs txn"
+                        f"（code={code} startDate={start_date} endDate={period.isoformat()}）")
+                    continue
+                matched_nd: list[tuple[dict[str, Any], dict[str, Any]]] = []
+                failures: list[str] = []
+                for receipt in candidates:
+                    m: dict[str, Any] = {"ok": True}
+                    if raw_sha:
+                        m = _p1a_receipt_against_hash(
+                            receipt, raw_sha, archive_dirs=archive_dirs,
+                            discovery_dirs=discovery_dirs, obs=None)
+                        if not m.get("ok"):
+                            failures.append(
+                                f"{_p1a_receipt_id(receipt) or '?'}:{m.get('reason') or 'mismatch'}")
+                            continue
+                    ok_nd, why_nd = _p1a_receipt_is_no_data(
+                        receipt, archive_dirs=archive_dirs, discovery_dirs=discovery_dirs)
+                    if not ok_nd:
+                        failures.append(
+                            f"{_p1a_receipt_id(receipt) or '?'}:{why_nd or 'not_no_data'}")
+                        continue
+                    matched_nd.append((receipt, m))
+                if not matched_nd:
+                    bad.append(
+                        f"{key}:{iso}: outcome=no_data 未找到对应的 P1a NoData 原始回执"
+                        f"（候选 {len(candidates)} 条：{'；'.join(failures[:4])}）")
+                    continue
+                matched_nd.sort(key=lambda rm: (
+                    str(rm[0].get("fetch_started_at") or rm[0].get("started_at") or ""),
+                    _p1a_receipt_id(rm[0])))
+                receipt, m = matched_nd[0]
+                binding = {
+                    "receipt_id": _p1a_receipt_id(receipt),
+                    "txn_ids": sorted({_p1a_receipt_id(r) for r, _m in matched_nd if _p1a_receipt_id(r)}),
+                    "raw_sha256": raw_sha,
+                    "canonical_object_sha256": m.get("canonical_object_sha256") or "",
+                    "p1a_raw_response_sha256": str(
+                        receipt.get("raw_response_sha256") or m.get("raw_response_sha256") or ""),
+                    "p1a_canonical_payload_sha256": str(
+                        receipt.get("canonical_payload_sha256") or m.get("canonical_payload_sha256") or ""),
+                    "p1a_decoded_bytes_sha256": m.get("decoded_bytes_sha256") or "",
+                    "match": "raw_body_no_data_error",
+                    "raw_file": m.get("raw_file") or "",
+                }
+                result["bindings"].setdefault(key, {})[iso] = binding
+                bound += 1
+                continue
             if not raw_sha:
-                outcome = str(obs.get("outcome") or "") if isinstance(obs, Mapping) else ""
                 if outcome in ("rows", "empty"):
                     bad.append(
                         f"{key}:{iso}: outcome={outcome} 缺 raw_sha256，无法与 P1a raw 回执绑定")

@@ -1,7 +1,7 @@
-<!-- 本文件由 docs_current.py 生成；版本：469 -->
+<!-- 本文件由 docs_current.py 生成；版本：470 -->
 # 指数投资分析
 
-当前版本：**v469**
+当前版本：**v470**
 
 唯一入口：
 
@@ -20,6 +20,8 @@ reports_atlas/<日期>/估值分布与选指报告_<日期>.html
 Windows DSH：`setup.ps1` 是零 Python 引导器。先自动发现可用的 Python >=3.9（不改已有环境）；找不到才把官方 python.org 的 3.13.1 embeddable 包按固定 SHA-256 校验后解压到 DSH 可读的私有 `.iia_runtime\python313`（不改 PATH/注册表），随后由它调用仓库官方 `remote_sync.py install` 从 Gitee 逐文件校验安装。可选 `-LixingerTokenFile` 只从本机私有文件导入理杏仁 token，不接受命令行明文、绝不进仓库。Linux/macOS 用 `setup.sh`，支持发现 `python3/python3.13/3.12/3.11/3.10/3.9/python`，仍要求系统已有 Python（不擅自改系统）。Gitee 写令牌只在需要发布代码的机器配置；只读使用终端不需要。
 
 合并报告默认是**单文件**，不依赖旁边的子报告。
+
+正式运行的封存与回执：atlas 默认自动创建 P1a trace 并签发封存报告；单指数正式运行默认写入 `reports_single/<area>/<code>/<day>/` 并封存。自定义 `--out` 的单指数报告需显式设置 `IIA_SINGLE_SEALED=1` 才进入受管单指数封存；`IIA_P1A_TRACE_DIR` 可指定或复用 trace 目录（atlas 默认自动创建）。收盘后数据源尚未更新时，atlas 不会用超过 0.5% 未判定的退化报告覆盖已签发报告，可用 `python atlas.py 选指 --data-end YYYY-MM-DD` 指定已确认截止日。
 
 ## 当前口径
 

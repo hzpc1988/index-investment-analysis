@@ -68,6 +68,35 @@ SINGLE_CHECKER_FILES: tuple[str, ...] = CHECKER_FILES + (
 )
 PLAN_RELPATH = "docs/unified_plan_v3.0.md"
 
+#: 当前已知的最新协议门禁版本（v464 raw 回执 / v465 归档清单+日历 provenance）。
+#: 审计门禁遇到缺失/非法的 manifest.version 时按该上限执行（fail-closed，绝不降级）。
+GATE_VERSION_MAX = 465
+
+
+def parse_version(value: Any) -> int | None:
+    """严格解析十进制版本号；非字符串/非纯数字/布尔一律返回 None。"""
+    if value is None or isinstance(value, bool):
+        return None
+    s = str(value).strip()
+    if not s or not s.isdigit():
+        return None
+    try:
+        return int(s)
+    except ValueError:  # pragma: no cover - isdigit 后理论上不可达
+        return None
+
+
+def gate_version(manifest: Mapping[str, Any]) -> int:
+    """审计门禁使用的版本：只信已进入 manifest（随后被 seal 哈希闭包）的 version。
+
+    缺失/非法时返回 GATE_VERSION_MAX，按最严门禁执行；绝不因 VERSION 文件缺失/损坏
+    把 ``_ver`` 降为 0 而跳过检查。``version.match`` 另行要求 VERSION 文件存在且
+    与 manifest.version 一致。
+    """
+    v = parse_version(manifest.get("version")) if isinstance(manifest, Mapping) else None
+    return GATE_VERSION_MAX if v is None else v
+
+
 #: 正式签发必须具备的语义角色。生产器与审计器都按该清单逐项核对；未登记文件
 #: 不作为交付依据。角色必须唯一。
 REQUIRED_ROLES: tuple[str, ...] = (

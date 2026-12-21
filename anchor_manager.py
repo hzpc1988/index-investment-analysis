@@ -146,8 +146,16 @@ def anchor_generation(root: pathlib.Path, out: pathlib.Path, *, guard: Any = Non
         return {"ok": False, **state}
 
 
-def verify_current(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any]) -> dict[str, Any]:
-    """只按锚当前序号/回执判断；不拿本地 seal 自证当前。"""
+def verify_current(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any],
+                   *, allow_unregistered_initial: bool = False) -> dict[str, Any]:
+    """只按锚当前序号/回执判断；不拿本地 seal 自证当前。
+
+    缺锚回执默认 fail-closed。唯一的例外是调用方显式声明“处于初始签发
+    尚未登记锚”阶段（``allow_unregistered_initial=True``）且本地
+    delivery_state 仍是 single_audit 写出的初始未锚状态；最终 verify/清理
+    入口不得打开该开关，避免删除回执并把 delivery_state 改回 unanchored
+    就把已封存包降级成可验收未锚包。
+    """
     root, out = pathlib.Path(root).resolve(), pathlib.Path(out).resolve()
     seal_path = out / C.SEAL_NAME
     try:
@@ -157,37 +165,45 @@ def verify_current(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any]) 
                 "delivery_state": "invalid", "errors": ["seal 不可读"]}
     receipt = out / C.ANCHOR_RECEIPT_NAME
     if not receipt.is_file():
-        # v461：锚失败时可能只写了 delivery_state(unavailable) 而没有 receipt；
-        # 不能把这种失败当作“未配置锚的普通 unanchored”。清理/交付闸门必须看到 unavailable。
+        # 缺回执不能默认当作普通 unanchored：那允许攻击者删除外部锚回执并把
+        # 本地未签 state 重写成初始态来洗掉锚定。仅显式初始签发阶段允许初始态。
         ds_path = _delivery_state_path(out)
+        ds: dict[str, Any] = {}
         if ds_path.is_file():
             try:
-                ds = json.loads(ds_path.read_text(encoding="utf-8"))
+                parsed = json.loads(ds_path.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    ds = parsed
             except Exception:  # noqa: BLE001
                 ds = {}
-            if isinstance(ds, dict) and ds:
-                bound = (ds.get("seal_sha256") == seal_sha
-                         and str(ds.get("report_key") or "") == str(seal.get("report_key") or "")
-                         and str(ds.get("generation_id") or "") == str(seal.get("generation_id") or ""))
-                if not bound:
-                    return {"ok": False, "anchor_state": "unavailable", "anchored": False,
-                            "delivery_state": "invalid",
-                            "errors": ["delivery_state 与当前 seal 不匹配（锚状态不可用）"]}
-                _ds_state = str(ds.get("anchor_state") or "unavailable")
-                # v466：single_audit 签发后、anchor_generation 登记前会写初始
-                # delivery_state(anchor_state=unanchored, anchor_level=none,
-                # anchored=False)；这是"尚未登记锚"而非"锚不可用"。真正的
-                # unavailable/mismatch/... 与其它未锚定状态仍按不可用拒绝。
-                if _ds_state in ("unavailable", "mismatch", "rollback_suspected",
-                                 "revoked", "superseded") or (
-                        not ds.get("anchored") and _ds_state != "unanchored"):
-                    return {"ok": False, "anchor_state": _ds_state,
-                            "anchored": False, "delivery_state": "sealed_unanchored",
-                            "errors": [str(ds.get("error") or "锚不可用：delivery_state 记录未锚定")]}
-        return {"ok": True, "anchor_state": "unanchored", "anchored": False,
-                "anchor_level": "none", "delivery_state": "sealed_unanchored",
-                "external_trusted": False,
-                "limitation": "无锚回执：自洽未锚定。"}
+        if not ds:
+            return {"ok": False, "anchor_state": "unavailable", "anchored": False,
+                    "delivery_state": "invalid",
+                    "errors": ["缺少锚回执与 delivery_state（锚状态不可用）"]}
+        bound = (ds.get("seal_sha256") == seal_sha
+                 and str(ds.get("report_key") or "") == str(seal.get("report_key") or "")
+                 and str(ds.get("generation_id") or "") == str(seal.get("generation_id") or ""))
+        if not bound:
+            return {"ok": False, "anchor_state": "unavailable", "anchored": False,
+                    "delivery_state": "invalid",
+                    "errors": ["delivery_state 与当前 seal 不匹配（锚状态不可用）"]}
+        _ds_state = str(ds.get("anchor_state") or "unavailable")
+        initial_unanchored = (
+            allow_unregistered_initial
+            and _ds_state == "unanchored"
+            and ds.get("anchored") is False
+            and str(ds.get("anchor_level") or "") == "none"
+            and ds.get("delivery_state") == "sealed_unanchored"
+        )
+        if initial_unanchored:
+            return {"ok": True, "anchor_state": "unanchored", "anchored": False,
+                    "anchor_level": "none", "delivery_state": "sealed_unanchored",
+                    "external_trusted": False, "initial_unregistered": True,
+                    "limitation": "初始签发阶段：尚未登记锚。"}
+        err = str(ds.get("error") or "缺少锚回执：最终验证拒绝未锚/已降级状态")
+        return {"ok": False, "anchor_state": "unavailable",
+                "anchored": False, "delivery_state": "sealed_unanchored",
+                "errors": [err]}
     try:
         # v447：若回执为 CI 签名回执，走外部信任根验证。
         raw = json.loads(receipt.read_text(encoding="utf-8"))

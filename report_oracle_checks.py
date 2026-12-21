@@ -15,6 +15,7 @@ from typing import Any
 
 import audit_oracle as AO
 import calc_oracle as CO
+import report_contract as C
 
 
 def _check(checks: list[dict[str, Any]], cid: str, ok: bool, **extra: Any) -> None:
@@ -385,10 +386,9 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
         _check(checks, "oracle.ext_available", False, error=f"{type(exc).__name__}: {exc}")
 
     # v464：分布全历史独立 oracle（冻结原始 PE/PB/PS 序列 → 独立复算五区/中位/中位分位）。
-    try:
-        _ver = int((root / "VERSION").read_text(encoding="utf-8").strip())
-    except Exception:  # noqa: BLE001
-        _ver = 0
+    # v470 B1：门禁版本取自已签 manifest.version；缺失/非法按最严上限，不因 VERSION
+    # 文件被删除/损坏而跳过 oracle 与 C6 绑定检查。
+    _ver = C.gate_version(manifest)
     if _ver >= 464:
         try:
             import distribution_oracle as DO
@@ -463,7 +463,7 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
                     "unsupported": _rres.get("unsupported"),
                     "scope": "independent C4/C5 returns, a_speed, and C6 financial oracle from frozen raw inputs",
                 }
-                if int((root / "VERSION").read_text(encoding="utf-8").strip()) >= 465:
+                if _ver >= 465:
                     try:
                         _pr_ent = next((a for a in (manifest.get("artifacts") or [])
                                         if a.get("role") == "atlas/p1a_raw_receipts.json"), None)

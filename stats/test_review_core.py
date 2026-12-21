@@ -726,10 +726,10 @@ def test_l01_ledger_current_profit_only_open_position_cost():
                 _bt_trade(closed=False, bought=100.0, sold=0.0, shares=1.2, day=d1)],
         shares=1.2, invested=250.0, recovered=200.0, market_value=120.0)
     cards = _ledger_cards(bt_view.render_ledger(res))
-    assert cards["当前持仓成本"] == "100.00"
-    assert cards["当前浮盈"] == "20.00"
-    assert cards["已实现盈亏"] == "50.00"
-    assert cards["累计盈亏（已实现+未实现）"] == "70.00"
+    assert cards["当前持仓成本"] == "100.00元"
+    assert cards["当前浮盈"] == "20.00元"
+    assert cards["已实现盈亏"] == "50.00元"
+    assert cards["累计盈亏（已实现+未实现）"] == "70.00元"
     assert cards["当前浮盈"] != cards["累计盈亏（已实现+未实现）"]
 
 
@@ -746,10 +746,10 @@ def test_l01_ledger_closed_loss_plus_open_profit():
                 _bt_trade(closed=False, bought=100.0, sold=0.0, shares=1.2, day=d1)],
         shares=1.2, invested=300.0, recovered=150.0, market_value=120.0)
     cards = _ledger_cards(bt_view.render_ledger(res))
-    assert cards["当前持仓成本"] == "100.00"
-    assert cards["当前浮盈"] == "20.00"
-    assert cards["已实现盈亏"] == "-50.00"
-    assert cards["累计盈亏（已实现+未实现）"] == "-30.00"
+    assert cards["当前持仓成本"] == "100.00元"
+    assert cards["当前浮盈"] == "20.00元"
+    assert cards["已实现盈亏"] == "-50.00元"
+    assert cards["累计盈亏（已实现+未实现）"] == "-30.00元"
 
 
 def test_l01_real_backtest_rows_ledger_separates_realized_and_unrealized():
@@ -788,9 +788,9 @@ def test_l01_real_backtest_rows_ledger_separates_realized_and_unrealized():
     unrealized = total - realized
     assert abs(unrealized) > 1.0 and abs(total - unrealized) > 1.0
     cards = _ledger_cards(bt_view.render_ledger(res))
-    assert cards["已实现盈亏"] == bt_view._f(realized)
-    assert cards["当前浮盈"] == bt_view._f(unrealized)
-    assert cards["累计盈亏（已实现+未实现）"] == bt_view._f(total)
+    assert cards["已实现盈亏"] == bt_view._fk(realized)
+    assert cards["当前浮盈"] == bt_view._fk(unrealized)
+    assert cards["累计盈亏（已实现+未实现）"] == bt_view._fk(total)
     assert cards["当前浮盈"] != cards["累计盈亏（已实现+未实现）"]
 
 
@@ -814,7 +814,7 @@ def test_l01_legacy_partial_sell_open_trade_is_not_split_with_fake_cost():
     assert cards["当前浮盈"] == "—"
     assert cards["已实现盈亏"] == "—"
     # 累计盈亏仍可由 期末市值 − 当前净投入 得出（10 + 10 = 20），但不能冒充当前浮盈。
-    assert cards["累计盈亏（已实现+未实现）"] == "20.00"
+    assert cards["累计盈亏（已实现+未实现）"] == "20.00元"
     assert "不可分拆" in html
     assert "不用累计值冒充当前浮盈" in html
 
@@ -831,6 +831,6 @@ def test_l01_legacy_closed_only_result_keeps_honest_fallback():
         shares=0.0, invested=150.0, recovered=200.0, market_value=0.0)
     assert bt_view._ledger_pnl(res) == (50.0, 0.0, 0.0)
     cards = _ledger_cards(bt_view.render_ledger(res))
-    assert cards["已实现盈亏"] == "50.00"
-    assert cards["当前浮盈"] == "0.00"
-    assert cards["累计盈亏（已实现+未实现）"] == "50.00"
+    assert cards["已实现盈亏"] == "50.00元"
+    assert cards["当前浮盈"] == "0.00元"
+    assert cards["累计盈亏（已实现+未实现）"] == "50.00元"

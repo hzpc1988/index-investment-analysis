@@ -836,10 +836,8 @@ def test_r07_parallel_rc4_with_fresh_complete_reports_writes_and_propagates(monk
     rc = atlas.main(["选指", "--out", str(out), "--refresh"])
     assert rc == 4
     combined = out / f"估值分布与选指报告_{iso}.html"
-    assert combined.is_file()
-    html = combined.read_text(encoding="utf-8")
-    assert "本次选指报告" in html and "本次估值分布" in html
-    assert "报告缺失" not in html
+    # v470/H4: rc=4（未判定>0.5%）必须拒绝合并/签发并回滚本次暂存，不再写出合并页。
+    assert not combined.exists()
 
 
 def test_r07_parallel_rc3_propagates_and_rc0_still_zero(monkeypatch, tmp):

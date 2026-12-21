@@ -14,7 +14,8 @@
      声明），做 fail-closed 校验：schema、passed/ok、全部 checks、无
      unsupported/uncovered、manifest/inputs/oracle 哈希与当前字节绑定；
   4. 若存在冻结输入 ``single_oracle_inputs_*.json.gz``，校验 gzip/JSON/schema/绑定；
-  5. 若存在 display_manifest/birth_certificates/P1a raw ledger，一并校验并绑定；
+  5. v>=466 强制 display_manifest/birth_certificates；v>=467 再强制 P1a raw
+     ledger、archive manifest 与官方 calendar provenance（更旧版本才允许显式 skip）；
   6. 全部通过才写 ``audit_report.json``、``seal.json`` 与初始
      ``delivery_state.json``；任一失败只写 ``audit_failure.json`` 并移除旧 seal。
 
@@ -67,6 +68,11 @@ SCHEMA_SINGLE_ORACLE_AUDIT = "iia-single-oracle-audit/1"
 SCHEMA_SINGLE_ORACLE_EVIDENCE = "iia-single-oracle-evidence/1"
 SCHEMA_SINGLE_ORACLE_INPUTS = "iia-single-oracle-inputs/1"
 SCHEMA_SINGLE_AUDIT_REPORT = "iia-single-audit-report/1"
+TEST_INPROCESS_ENV = "IIA_SINGLE_AUDIT_INPROCESS_FOR_TESTS"
+#: 旧 profile 兼容上限；显式版本门槛，不能用“缺文件就 skip”替代。
+LEGACY_SINGLE_VERSION_MAX = 465
+P0_REQUIRED_FROM = 466
+P1A_REQUIRED_FROM = 467
 
 PROTOCOL_NAMES = frozenset({
     C.SEAL_NAME, C.AUDIT_NAME, C.AUDIT_FAILURE_NAME, C.MANIFEST_NAME,
@@ -77,6 +83,23 @@ SKIP_DIRS = frozenset({"__pycache__"})
 _AREA_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _CODE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _DAY_RE = re.compile(r"^\d{8}$")
+
+
+def _manifest_version_number(manifest: Mapping[str, Any]) -> int | None:
+    """只接受纯数字（可带点后缀）的 manifest.version；未知值按新版 fail-closed。"""
+    raw = manifest.get("version")
+    if not isinstance(raw, str):
+        return None
+    m = re.match(r"^\s*(\d+)(?:\.\d+)*\s*$", raw)
+    return int(m.group(1)) if m else None
+
+
+def _version_at_least(manifest: Mapping[str, Any], minimum: int) -> bool:
+    """未知/异常版本按最新版要求全套证据；只有明确数字且低于门槛才走旧兼容。"""
+    ver = _manifest_version_number(manifest)
+    if ver is None:
+        return True
+    return ver >= minimum
 
 
 # ---------------------------------------------------------------------------
@@ -569,6 +592,10 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
               f"single/{manifest.get('area')}/{manifest.get('code')}/{manifest.get('report_date')}")
     _add_check(checks, "manifest.report_key", key_ok,
                **({} if key_ok else {"error": f"report_key 应为 {rk}"}))
+    # 版本门槛：真正旧版（<=465）保留 legacy；新版本（>=466/467）缺证据是失败，
+    # 不允许通过“文件不存在则 skipped=True”把新证据降级成可选。
+    _need_p0 = _version_at_least(manifest, P0_REQUIRED_FROM)
+    _need_p1a = _version_at_least(manifest, P1A_REQUIRED_FROM)
 
     report_rel = str((manifest.get("report") or {}).get("path") or "")
     rp = C.safe_relpath(root, report_rel)
@@ -885,15 +912,17 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
     oa_rel = prefix + "single_oracle_audit.json"
     oa_bytes = blobs.get(oa_rel)
     declared_oa = nm.get("oracle_audit")
-    if oa_bytes is None and declared_oa in (None, ""):
+    if oa_bytes is None and declared_oa in (None, "") and not _need_p0:
         _add_check(checks, "single.p0.oracle_audit", True, skipped=True,
                    reason="旧 bundle 无 single_oracle_audit.json；仅走 single_report_audit 旧路径")
         ctx["coverage"]["oracle_audit"] = "absent"
     else:
         oa_bad: list[str] = []
+        if _need_p0 and declared_oa != "single_oracle_audit.json":
+            oa_bad.append("版本>=466 必须声明 number_manifest.oracle_audit=single_oracle_audit.json")
         if oa_bytes is None:
             oa_bad.append("single_oracle_audit.json 缺失或未入清单")
-        if declared_oa not in (None, "", "single_oracle_audit.json"):
+        elif declared_oa not in (None, "", "single_oracle_audit.json"):
             oa_bad.append("number_manifest.oracle_audit 必须为 single_oracle_audit.json")
         oa: dict[str, Any] = {}
         if oa_bytes is not None:
@@ -969,7 +998,7 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
         rel for rel in blobs
         if rel.startswith(prefix + "single_oracle_inputs_") and rel.endswith(".json.gz")
         and "/" not in rel[len(prefix):])
-    if oi_name in (None, "") and not present_oi:
+    if oi_name in (None, "") and not present_oi and not _need_p0:
         _add_check(checks, "single.frozen_inputs", True, skipped=True,
                    reason="旧 bundle 未提供冻结输入 single_oracle_inputs_*.json.gz")
         ctx["coverage"]["frozen_inputs"] = "absent"
@@ -999,10 +1028,10 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
                    **({"bad": fi_bad[:12]} if fi_bad else {}))
         ctx["coverage"]["frozen_inputs"] = {"present": True, "file": oi_name}
 
-    # ---- 可选 display_manifest / birth_certificates（存在即校验绑定）
+    # ---- display_manifest / birth_certificates（新版强制；旧版存在即校验绑定）
     dm_rel, bc_rel = prefix + "display_manifest.json", prefix + "birth_certificates.json"
     dm_bytes, bc_bytes = blobs.get(dm_rel), blobs.get(bc_rel)
-    if dm_bytes is None and bc_bytes is None:
+    if dm_bytes is None and bc_bytes is None and not _need_p0:
         _add_check(checks, "single.display_manifest", True, skipped=True, reason="display_manifest.json 未提供")
         _add_check(checks, "single.birth_certificates", True, skipped=True, reason="birth_certificates.json 未提供")
     else:
@@ -1045,19 +1074,17 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
                     dm_bad.append("cell_count 非正整数")
                 if isinstance(amb, int) and not isinstance(amb, bool) and amb != 0:
                     dm_bad.append(f"ambiguous 非零：{amb}")
-                # v468 token-level display binding: independently re-scan the final HTML
-                # and require the frozen display manifest numbers/counts to be identical.
+                # v470 token-level display binding: 用 number_display 的完整绑定比较
+                # （feature/html/scan_mode/count/numbers/text_numbers/cells/...，排除 generated_at）。
                 if not dm_bad:
                     try:
                         import number_display as _nd
                         _html_text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
                         _re_dm = _nd.manifest_html(_html_text, str(dm.get("feature") or ""),
                                                    str(dm.get("html") or report_name))
-                        if (_re_dm.get("count") != dm.get("count")
-                                or _re_dm.get("ambiguous") != dm.get("ambiguous")
-                                or _re_dm.get("numbers") != dm.get("numbers")
-                                or _re_dm.get("cell_count") != dm.get("cell_count")):
-                            dm_bad.append("token级重扫与 display_manifest 不一致")
+                        _bind_diff = _nd.binding_errors(dm, _re_dm)
+                        if _bind_diff:
+                            dm_bad.append("display 完整绑定不一致：" + ",".join(_bind_diff))
                     except Exception as _dm_exc:  # noqa: BLE001
                         dm_bad.append(f"token级重扫失败：{type(_dm_exc).__name__}: {_dm_exc}")
             except Exception as exc:  # noqa: BLE001
@@ -1095,12 +1122,12 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
         _add_check(checks, "single.birth_certificates", not bc_bad,
                    **({"bad": bc_bad[:12]} if bc_bad else {}))
 
-    # ---- 可选 P1a raw ledger（存在即要求 archive manifest + 完整校验）
+    # ---- P1a raw ledger（新版强制；旧版存在即要求 archive manifest + 完整校验）
     pr_rel = prefix + "p1a_raw_receipts.json"
     am_rel = prefix + "p1a_raw_archive_manifest.json"
     sr_rel = prefix + "source_receipts.json"
     pr_bytes, am_bytes = blobs.get(pr_rel), blobs.get(am_rel)
-    if pr_bytes is None and am_bytes is None:
+    if pr_bytes is None and am_bytes is None and not _need_p1a:
         _add_check(checks, "p1a.raw_receipts", True, skipped=True, reason="未提供 p1a_raw_receipts.json")
         _add_check(checks, "p1a.raw_archive_manifest", True, skipped=True, reason="未提供 p1a_raw_archive_manifest.json")
     else:
@@ -1130,7 +1157,23 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
                 pr_bad.append(f"source_receipts 不可解析：{type(exc).__name__}")
         if pr_obj is not None:
             try:
-                pr_bad.extend(str(x) for x in PR.verify_ledger(root, pr_obj, sr_obj)[:20])
+                if _need_p1a:
+                    if not isinstance(pr_obj, dict):
+                        pr_bad.append("p1a_raw_receipts 顶层不是对象")
+                    else:
+                        if pr_obj.get("profile") != C.SINGLE_PROFILE:
+                            pr_bad.append("p1a_raw_receipts.profile 不是 single")
+                        if pr_obj.get("area") != area:
+                            pr_bad.append("p1a_raw_receipts.area 与 manifest 不一致")
+                        if pr_obj.get("code") != code:
+                            pr_bad.append("p1a_raw_receipts.code 与 manifest 不一致")
+                        if str(pr_obj.get("day") or "") != day:
+                            pr_bad.append("p1a_raw_receipts.day 与 manifest 不一致")
+                if isinstance(pr_obj, dict) and pr_obj.get("profile") == C.SINGLE_PROFILE:
+                    import single_raw_receipts as _SRR
+                    pr_bad.extend(str(x) for x in _SRR.verify_single_ledger(root, pr_obj, sr_obj)[:20])
+                else:
+                    pr_bad.extend(str(x) for x in PR.verify_ledger(root, pr_obj, sr_obj)[:20])
             except Exception as exc:  # noqa: BLE001
                 pr_bad.append(f"verify_ledger 异常：{type(exc).__name__}: {exc}")
         if pr_obj is not None and am_obj is not None:
@@ -1143,6 +1186,37 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
         _add_check(checks, "p1a.raw_archive_manifest", not am_bad,
                    **({"bad": am_bad[:20]} if am_bad else {}))
         ctx["coverage"]["p1a_raw"] = {"present": True}
+
+    # ---- v467 官方日历 provenance：新版强制；旧版仅在存在时复核
+    cal_bad: list[str] = []
+    cal_rel = prefix + "calendar_provenance_report.json"
+    cal_bytes = blobs.get(cal_rel)
+    if cal_bytes is None and not _need_p1a:
+        _add_check(checks, "calendar.provenance", True, skipped=True,
+                   reason="旧 bundle 未提供 calendar_provenance_report.json")
+        ctx["coverage"]["calendar_provenance"] = "absent"
+    else:
+        if cal_bytes is None:
+            cal_bad.append("calendar_provenance_report.json 缺失或未入清单")
+        if _need_p1a and (prefix + "calendar_sources/capture.json") not in blobs:
+            cal_bad.append("calendar_sources/capture.json 缺失或未入清单")
+        if cal_bytes is not None:
+            try:
+                import calendar_provenance as _CP
+                cv = _CP.verify_calendar_provenance(
+                    calendar_path=root / "market_calendar.json",
+                    report_path=out / "calendar_provenance_report.json",
+                    trace_dir=None,
+                    area=area,
+                )
+                if cv.get("verified") is not True or cv.get("status") != "verified":
+                    fails = [str(x) for x in (cv.get("failures") or []) if x]
+                    cal_bad.append("verify_calendar_provenance: " + (",".join(fails[:8]) or "unverified"))
+            except Exception as exc:  # noqa: BLE001
+                cal_bad.append(f"verify_calendar_provenance 异常：{type(exc).__name__}: {exc}")
+        _add_check(checks, "calendar.provenance", not cal_bad,
+                   **({"bad": cal_bad[:12]} if cal_bad else {}))
+        ctx["coverage"]["calendar_provenance"] = {"present": True, "verified": not cal_bad}
 
     # ---- 落盘签发前：磁盘实际字节仍等于受审快照（TOCTOU 兜底）
     changed_final: list[str] = []
@@ -1307,9 +1381,102 @@ def single_audit(root: pathlib.Path, out_dir: pathlib.Path) -> dict[str, Any]:
 # 只读快照 / 原子发布 / 收尾
 # ---------------------------------------------------------------------------
 
+class _SingleGenerationGuard(report_delivery.GenerationGuard):
+    """在 atlas 的逐文件备份之外再整目录备份，abort 可清掉新代新增的任意文件。
+
+    report_delivery.GenerationGuard.abort 只还原旧 manifest 列出的文件，不会删除
+    新代新增的非协议文件；那会让旧包因 bundle.closure 失败。本类在 begin 前
+    原样复制整个 live 目录，abort 时整目录换回；成功 commit 才清理两份备份。
+    """
+
+    def __init__(self, root: pathlib.Path, out_dir: pathlib.Path):
+        super().__init__(root, out_dir)
+        self._single_backup: pathlib.Path | None = None
+        self._single_had_live = False
+        self._single_active = False
+        self._single_done = False
+
+    def begin(self) -> "_SingleGenerationGuard":
+        if self.out.exists():
+            backup = pathlib.Path(tempfile.mkdtemp(
+                prefix=f"iia-single-rollback-{self.out.name}-"))
+            try:
+                shutil.copytree(self.out, backup / "live", symlinks=True)
+            except Exception:
+                report_delivery._remove_tree_force(backup)
+                raise
+            self._single_backup = backup
+            self._single_had_live = True
+        self._single_active = True
+        try:
+            super().begin()
+        except Exception:
+            self._restore_single_dir()
+            self._single_done = True
+            raise
+        return self
+
+    def _restore_single_dir(self) -> None:
+        if not self._single_active:
+            return
+        try:
+            report_delivery._remove_tree_force(self.out)
+            if (self._single_had_live and self._single_backup is not None
+                    and (self._single_backup / "live").is_dir()):
+                shutil.copytree(self._single_backup / "live", self.out, symlinks=True)
+        finally:
+            if self._single_backup is not None:
+                report_delivery._remove_tree_force(self._single_backup)
+                self._single_backup = None
+            self._single_active = False
+
+    def abort(self) -> None:
+        if self._single_done:
+            return
+        try:
+            super().abort()
+        finally:
+            self._restore_single_dir()
+            self._single_done = True
+
+    def commit(self) -> None:
+        if self._single_done:
+            return
+        try:
+            super().commit()
+        finally:
+            if self._single_backup is not None:
+                report_delivery._remove_tree_force(self._single_backup)
+                self._single_backup = None
+            self._single_active = False
+            self._single_done = True
+
+
 def begin_single_build(root: pathlib.Path, out_dir: pathlib.Path) -> "report_delivery.GenerationGuard":
-    """为单指数交付开启暂存/回滚上下文（复用 atlas 的 GenerationGuard）。"""
-    return report_delivery.begin_build(root, out_dir)
+    """为单指数交付开启整目录暂存/回滚上下文（复用 GenerationGuard 协议）。"""
+    return _SingleGenerationGuard(root, out_dir).begin()
+
+
+def abort_single_build(guard: Any) -> None:
+    """幂等 abort（finalize 异常与 run finally 可各调用一次）。"""
+    if guard is None or getattr(guard, "_single_build_aborted", False):
+        return
+    guard.abort()
+    try:
+        setattr(guard, "_single_build_aborted", True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def commit_single_build(guard: Any) -> None:
+    """幂等 commit：清理 guard 备份，仅新代完整签发/锚定成功后调用。"""
+    if guard is None or getattr(guard, "_single_build_committed", False):
+        return
+    guard.commit()
+    try:
+        setattr(guard, "_single_build_committed", True)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _copy_referenced_trace(root: pathlib.Path, out: pathlib.Path, base: pathlib.Path) -> None:
@@ -1459,6 +1626,96 @@ def _restore_old_manifest_if_needed(guard: Any, old_manifest_bytes: bytes | None
         C.set_readonly(mp, True)
 
 
+def _validate_issued_single_snapshot(snap_root: pathlib.Path, snap_out: pathlib.Path,
+                                     manifest: Mapping[str, Any], audit: Any,
+                                     *, returncode: int) -> list[str]:
+    """发布前校验独立子进程真的完成了 seal，而不只是留下 passed 报告。"""
+    issues: list[str] = []
+    if returncode != 0:
+        issues.append(f"审计子进程 returncode={returncode}")
+    if not isinstance(audit, dict):
+        return issues + ["审计结果不是对象"]
+    if audit.get("passed") is not True:
+        issues.append("audit.passed 非 True")
+    if audit.get("seal_issued") is not True:
+        issues.append("audit.seal_issued 非 True")
+    ap = snap_out / C.AUDIT_NAME
+    audit_obj: dict[str, Any] = {}
+    if not ap.is_file():
+        issues.append("audit_report.json 不存在")
+    else:
+        try:
+            parsed = json.loads(ap.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                audit_obj = parsed
+            else:
+                issues.append("audit_report.json 非对象")
+        except Exception as exc:  # noqa: BLE001
+            issues.append(f"audit_report.json 不可解析：{type(exc).__name__}")
+    if audit_obj:
+        if audit_obj.get("passed") is not True:
+            issues.append("audit_report.passed 非 True")
+        if audit_obj.get("auditor") != SINGLE_AUDITOR_ID:
+            issues.append("audit_report.auditor 非单指数签发者")
+        if audit_obj.get("profile") != C.SINGLE_PROFILE:
+            issues.append("audit_report.profile 非 single")
+        ac = audit_obj.get("checks")
+        if not isinstance(ac, list) or not ac or any(
+                not isinstance(c, dict) or c.get("ok") is not True for c in ac):
+            issues.append("audit_report.checks 为空或含失败项")
+    sp = snap_out / C.SEAL_NAME
+    seal_obj: dict[str, Any] = {}
+    seal_bytes = b""
+    if not sp.is_file():
+        issues.append("封存快照缺少 seal.json")
+    else:
+        try:
+            seal_bytes = sp.read_bytes()
+            parsed = json.loads(seal_bytes.decode("utf-8"))
+            if isinstance(parsed, dict):
+                seal_obj = parsed
+            else:
+                issues.append("seal.json 非对象")
+        except Exception as exc:  # noqa: BLE001
+            issues.append(f"seal.json 不可解析：{type(exc).__name__}")
+    if seal_obj:
+        if seal_obj.get("schema") != C.SCHEMA_SEAL:
+            issues.append("seal.schema 非法")
+        if seal_obj.get("status") != "complete" or seal_obj.get("audit_passed") is not True:
+            issues.append("seal.status/audit_passed 非法")
+        if seal_obj.get("hash_alg") != "sha256" or seal_obj.get("profile") != C.SINGLE_PROFILE:
+            issues.append("seal.hash_alg/profile 非法")
+        if seal_obj.get("bundle_root") != ".":
+            issues.append("seal.bundle_root 非 .")
+        for key in ("report_key", "area", "code", "report_date", "generation_id", "build_id"):
+            if seal_obj.get(key) != manifest.get(key):
+                issues.append(f"seal.{key} 与 manifest 不一致")
+        if seal_obj.get("report") != manifest.get("report"):
+            issues.append("seal.report 与 manifest 不一致")
+        if ap.is_file() and seal_obj.get("audit_report_sha256") != C.sha256_file(ap):
+            issues.append("seal.audit_report_sha256 与 audit_report 不符")
+        mp_snap = snap_out / C.MANIFEST_NAME
+        if not mp_snap.is_file() or seal_obj.get("manifest_sha256") != C.sha256_file(mp_snap):
+            issues.append("seal.manifest_sha256 与 generation_manifest 不符")
+        if seal_obj.get("checker_sha256") != C.single_checker_sha256(snap_root):
+            issues.append("seal.checker_sha256 与快照 checker 不符")
+        if seal_obj.get("plan_sha256") != C.plan_sha256(snap_root):
+            issues.append("seal.plan_sha256 与快照 plan 不符")
+        if seal_obj.get("audit_report_sha256") is None or seal_obj.get("manifest_sha256") is None:
+            issues.append("seal 缺少审计/清单绑定")
+        # delivery_state 初始态也必须绑定同一 seal / generation。
+        try:
+            ds_obj = json.loads((snap_out / C.DELIVERY_STATE_NAME).read_text(encoding="utf-8"))
+            if (not isinstance(ds_obj, dict)
+                    or ds_obj.get("seal_sha256") != C.sha256_bytes(seal_bytes)
+                    or ds_obj.get("generation_id") != seal_obj.get("generation_id")
+                    or ds_obj.get("report_key") != seal_obj.get("report_key")):
+                issues.append("初始 delivery_state 与 seal 不匹配")
+        except Exception as exc:  # noqa: BLE001
+            issues.append(f"初始 delivery_state 不可读：{type(exc).__name__}")
+    return issues
+
+
 def finalize_single_report(root: pathlib.Path, out_dir: pathlib.Path,
                            area: str, code: str, day: str, *,
                            guard: "report_delivery.GenerationGuard | None" = None) -> dict[str, Any]:
@@ -1473,20 +1730,26 @@ def finalize_single_report(root: pathlib.Path, out_dir: pathlib.Path,
     mp = out / C.MANIFEST_NAME
     old_manifest_bytes = (mp.read_bytes()
                           if mp.is_file() and not C.is_link_like(mp) else None)
-    try:
-        manifest = build_single_manifest(root, out, area, code, day, guard=guard)
-    except Exception:
-        _restore_old_manifest_if_needed(guard, old_manifest_bytes, mp)
-        raise
     snap_root: pathlib.Path | None = None
     try:
+        try:
+            manifest = build_single_manifest(root, out, area, code, day, guard=guard)
+        except Exception:
+            _restore_old_manifest_if_needed(guard, old_manifest_bytes, mp)
+            raise
         try:
             snap_root = freeze_single_generation(root, out, manifest, area, code, day)
         except Exception:
             _restore_old_manifest_if_needed(guard, old_manifest_bytes, mp)
             raise
         snap_out = snap_root / C.SINGLE_REPORTS_DIR / area / code / day
-        if os.environ.get("IIA_AUDIT_INPROCESS", "").strip() == "1":
+        # 生产不得用 IIA_AUDIT_INPROCESS 绕过独立子进程；测试需额外显式允许开关。
+        _allow_test_inprocess = (
+            os.environ.get(TEST_INPROCESS_ENV, "").strip() == "1"
+            and os.environ.get("IIA_AUDIT_INPROCESS", "").strip() == "1"
+        )
+        _returncode = 0
+        if _allow_test_inprocess:
             audit = single_audit(snap_root, snap_out)
         else:
             env = dict(os.environ)
@@ -1497,6 +1760,7 @@ def finalize_single_report(root: pathlib.Path, out_dir: pathlib.Path,
                  str(snap_root), str(snap_out), "--issue"],
                 cwd=str(snap_root), env=env, capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=600)
+            _returncode = int(proc.returncode)
             audit = {}
             for fname in (C.AUDIT_NAME, C.AUDIT_FAILURE_NAME):
                 ap = snap_out / fname
@@ -1511,15 +1775,25 @@ def finalize_single_report(root: pathlib.Path, out_dir: pathlib.Path,
                          "error": f"independent single auditor subprocess failed rc={proc.returncode}: "
                                   f"{(proc.stderr or proc.stdout)[-500:]}"}
             audit["seal_issued"] = bool((snap_out / C.SEAL_NAME).is_file())
+        issued_issues = _validate_issued_single_snapshot(
+            snap_root, snap_out, manifest, audit, returncode=_returncode)
         result: dict[str, Any] = {
-            "passed": bool(audit.get("passed")),
-            "audit": audit,
+            "passed": bool(isinstance(audit, dict) and audit.get("passed") is True
+                           and not issued_issues),
+            "audit": audit if isinstance(audit, dict) else {},
             "manifest": manifest,
             "delivery_state": "invalid",
             "snapshot": {"mode": "readonly-generation-copy", "frozen": True,
                          "generation_id": manifest.get("generation_id"),
                          "report_key": manifest.get("report_key")},
         }
+        if issued_issues:
+            result["audit"]["passed"] = False
+            result["audit"]["seal_issued"] = False
+            result["audit"]["error"] = "；".join(issued_issues[:8])
+            result["audit"].setdefault("checks", []).append({
+                "id": "single.delivery.issued", "ok": False,
+                "issues": issued_issues[:12]})
         if not result["passed"]:
             _restore_old_manifest_if_needed(guard, old_manifest_bytes, mp)
             return result
@@ -1552,6 +1826,15 @@ def finalize_single_report(root: pathlib.Path, out_dir: pathlib.Path,
         if guard is not None:
             guard.building = False
         return result
+    except Exception:
+        # 任何异常都不把旧代留在半失效状态；与 run.py finally 的幂等 abort 配合。
+        try:
+            abort_single_build(guard)
+        except Exception:  # noqa: BLE001
+            pass
+        if guard is None:
+            _restore_old_manifest_if_needed(guard, old_manifest_bytes, mp)
+        raise
     finally:
         if snap_root is not None and snap_root.exists():
             report_delivery._remove_tree_force(snap_root)
