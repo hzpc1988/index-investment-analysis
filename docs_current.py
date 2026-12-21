@@ -39,7 +39,7 @@ Windows DSH：`setup.ps1` 是零 Python 引导器。先自动发现可用的 Pyt
 
 合并报告默认是**单文件**，不依赖旁边的子报告。
 
-正式运行的封存与回执：atlas 默认自动创建 P1a trace 并签发封存报告；单指数正式运行默认写入 `reports_single/<area>/<code>/<day>/` 并封存。自定义 `--out` 的单指数报告需显式设置 `IIA_SINGLE_SEALED=1` 才进入受管单指数封存；`IIA_P1A_TRACE_DIR` 可指定或复用 trace 目录（atlas 默认自动创建）。收盘后数据源尚未更新时，atlas 不会用超过 0.5% 未判定的退化报告覆盖已签发报告，可用 `python atlas.py 选指 --data-end YYYY-MM-DD` 指定已确认截止日。
+正式运行的封存与回执：atlas 默认自动创建 P1a trace 并签发封存报告；单指数正式运行默认写入 `reports_single/<area>/<code>/<day>/` 并封存。自定义 `--out` 的单指数报告需显式设置 `IIA_SINGLE_SEALED=1` 才进入受管单指数封存；`IIA_P1A_TRACE_DIR` 可指定或复用 trace 目录（atlas 默认自动创建）。数据日期实事求是：当日完整更新则用当日；当日未完整更新会自动回退使用最近完整交易日的已签发报告（上一交易日仍不完整则继续回退最近最新完整交易日；无旧报告时按交易日历回退重算），绝不用超过 0.5% 未判定的退化数据覆盖已签发报告。也可用 `python atlas.py 选指 --data-end YYYY-MM-DD` 显式指定已确认截止日。
 
 ## 当前口径
 

@@ -23,6 +23,11 @@ if str(BASE) not in sys.path:
 
 from triggers import ALL as TRIGGERS
 
+# v471: targets used by the most recent _main_impl attempt, for automatic
+# previous-trading-day fallback when the newest day is not fully updated.
+_LAST_ATTEMPT_TARGETS: dict[str, dt.date] = {}
+_AUTO_ATTEMPT_TRACE_DIR: pathlib.Path | None = None
+
 
 def _parse(argv: list[str] | None) -> tuple[str, pathlib.Path, int, bool, str]:
     raw = list(sys.argv[1:] if argv is None else argv)
@@ -99,6 +104,20 @@ def _cache_fingerprint() -> str:
                 st = f.stat()
                 h.update(f"{rel}|etf|raw:{st.st_size}|{st.st_mtime_ns}".encode())
     return h.hexdigest()
+
+
+def _previous_trading_day_before(area: str, base: dt.date) -> dt.date | None:
+    """Calendar-correct previous trading day strictly before *base*."""
+    try:
+        import etf_data
+        probe_day = base - dt.timedelta(days=1)
+        if probe_day < dt.date(2000, 1, 1):
+            return None
+        _now = dt.datetime.combine(probe_day, dt.time(23, 59), tzinfo=dt.timezone.utc)
+        d = etf_data.resolve_target_date(area, None, today=probe_day, now=_now)
+        return d if isinstance(d, dt.date) and d < base else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _etf_metrics_expired(targets: dict | None = None) -> bool:
@@ -520,6 +539,7 @@ _LAST_GUARD = None
 
 
 def _main_impl(argv: list[str] | None = None) -> int:
+    global _LAST_ATTEMPT_TARGETS
     trigger, out, workers, refresh, data_end = _parse(argv)
     # R-07：本次运行起始时间；用于校验子报告确实由本次运行重新生成。
     started_ns = time.time_ns()
@@ -544,6 +564,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         print(f"⚠️ 目标日探测失败：{type(e).__name__}: {e}", flush=True)
     _unconfirmed = (sorted(getattr(snapshot, "LAST_PROBE_UNCONFIRMED", set()))
                     if targets is not None else [])
+    _LAST_ATTEMPT_TARGETS = dict(targets or {})
     _bid = build_id.compute(targets, _cache_fingerprint())
     # 数据快照未变且报告已覆盖目标日时，才复用。
     # N4/R1：未确认最新时禁用旧报告复用，强制重算子报告并传播告警，防止旧
@@ -845,8 +866,39 @@ def main(argv: list[str] | None = None) -> int:
     """CLI/main 入口壳：异常时回滚尚未签发的暂存代，绝不留下半成品 PASS。"""
     global _LAST_GUARD
     _LAST_GUARD = None
+    raw = list(argv if argv is not None else sys.argv[1:])
+    explicit_data_end = any(a == "--data-end" or a.startswith("--data-end=") for a in raw)
+    work = list(raw)
+    attempts = 0
     try:
-        return _main_impl(argv)
+        while True:
+            rc = _main_impl(work)
+            if rc != 4 or explicit_data_end or attempts >= 12:
+                return rc
+            # v471：先看是否已有“最近完整交易日”的有效已签发报告（例如
+            # 2026-12-18）。有则直接复用它并如实返回其未判定状态，不再用
+            # 不完整的最新日覆盖，也不必重算历史日。
+            _out = _out_from_raw(raw)
+            _old = _existing_valid_report(_out)
+            if _old is not None:
+                _cut, _uj, _seq = _old
+                print(f"✅ 最新日数据尚未完整更新；按规则使用最近完整交易日 "
+                      f"{_cut} 的已签发报告（anchor_seq={_seq}，未判定 {_uj}）；"
+                      f"本次不覆盖、不重签。", flush=True)
+                _cleanup_auto_attempt_trace()
+                return 3 if _uj else 0
+            # v471：当日数据未完整更新（未判定>0.5%）→按交易日历回退上一交易日；
+            # 上一日仍不完整则继续回退，直到最近一个完整更新的交易日。
+            _tg = dict(_LAST_ATTEMPT_TARGETS or {})
+            _base = max(_tg.values()) if _tg else dt.date.today()
+            _prev = _previous_trading_day_before("cn", _base)
+            if _prev is None:
+                return rc
+            print(f"⚠️ 目标日 {_base} 数据尚未完整更新（未判定>0.5%）；"
+                  f"按规则回退到上一交易日 {_prev} 重算（旧报告在回退期间保持）。",
+                  flush=True)
+            work = list(raw) + ["--data-end", _prev.isoformat()]
+            attempts += 1
     except Exception:
         if _LAST_GUARD is not None:
             try:
@@ -857,20 +909,74 @@ def main(argv: list[str] | None = None) -> int:
         raise
 
 
+def _out_from_raw(raw: list[str]) -> pathlib.Path:
+    out_s = ""
+    for i, a in enumerate(raw):
+        if a == "--out" and i + 1 < len(raw):
+            out_s = raw[i + 1]
+        elif a.startswith("--out="):
+            out_s = a.split("=", 1)[1]
+    return pathlib.Path(out_s).resolve() if out_s else (BASE / "reports_atlas" / f"{dt.date.today():%Y%m%d}").resolve()
+
+
+def _existing_valid_report(out: pathlib.Path) -> tuple[str, int, int] | None:
+    """Return (data_cutoff, unjudged, anchor_seq) for a still-valid sealed report."""
+    try:
+        if not (out / "seal.json").is_file():
+            return None
+        import report_verify
+        v = report_verify.verify_detail(BASE, out)
+        if not (v.get("ok") and v.get("integrity_ok")):
+            return None
+        seal = json.loads((out / "seal.json").read_text(encoding="utf-8"))
+        c = seal.get("counts") if isinstance(seal.get("counts"), dict) else {}
+        cutoff = str(c.get("data_cutoff") or "")
+        if not cutoff or int(c.get("total") or 0) <= 0:
+            return None
+        ds = json.loads((out / "delivery_state.json").read_text(encoding="utf-8"))
+        return cutoff, int(c.get("unjudged") or 0), int(ds.get("anchor_seq") or 0)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _cleanup_auto_attempt_trace() -> None:
+    global _AUTO_ATTEMPT_TRACE_DIR
+    td = _AUTO_ATTEMPT_TRACE_DIR
+    _AUTO_ATTEMPT_TRACE_DIR = None
+    if td is not None:
+        try:
+            import shutil
+            shutil.rmtree(td, ignore_errors=True)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            os.environ.pop("IIA_P1A_TRACE_DIR", None)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _cli() -> int:
     """命令行入口壳（v385）：开始前与结束（成功或异常）后各清理一次；清理问题只告警到 stderr，绝不改主流程返回码/报告。"""
     import iia_cleanup
     # v470: default CLI atlas runs always capture P1a raw receipts; an explicit
     # IIA_P1A_TRACE_DIR still wins. Set before _main_impl installs the recorder.
+    global _AUTO_ATTEMPT_TRACE_DIR
     if not os.environ.get("IIA_P1A_TRACE_DIR", "").strip():
-        # Persistent shared trace: later warm-cache runs still find receipts for
-        # every required input domain; a cold first run records them live.
-        _td = BASE / ".iia_traces" / "atlas-live"
+        # v471: each CLI attempt starts from a private copy of the accumulated
+        # atlas trace. A failed rc=4 attempt / fallback therefore never mutates
+        # the raw archive referenced by the previous valid sealed report.
         try:
-            _td.mkdir(parents=True, exist_ok=True)
+            import shutil
+            _base_td = BASE / ".iia_traces" / "atlas-live"
+            _td = BASE / ".iia_traces" / f"atlas-attempt-{dt.datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}"
+            if _base_td.is_dir():
+                shutil.copytree(_base_td, _td)
+            else:
+                _td.mkdir(parents=True, exist_ok=True)
+            _AUTO_ATTEMPT_TRACE_DIR = _td
             os.environ["IIA_P1A_TRACE_DIR"] = str(_td)
         except Exception as _td_exc:  # noqa: BLE001
-            print(f"⚠️ 无法创建默认 P1a trace 目录：{type(_td_exc).__name__}: {_td_exc}", file=sys.stderr)
+            print(f"⚠️ 无法创建本次 P1a trace 副本：{type(_td_exc).__name__}: {_td_exc}", file=sys.stderr)
     return iia_cleanup.run_guarded_cli("atlas", main)
 
 

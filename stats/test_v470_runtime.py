@@ -48,3 +48,69 @@ def test_v470_atlas_refuses_rc4_unjudged_and_aborts_guard(tmp_path, monkeypatch)
     assert rc == 4
     assert calls.get("abort", 0) == 1 and "commit" not in calls
     assert "combined" not in calls
+
+
+def test_v471_atlas_auto_falls_back_previous_trading_day_then_succeeds(tmp_path, monkeypatch):
+    seen = []
+
+    def fake_impl(argv):
+        seen.append(list(argv))
+        if len(seen) == 1:
+            atlas._LAST_ATTEMPT_TARGETS = {"cn": dt.date(2026, 12, 21),
+                                           "hk": dt.date(2026, 12, 21),
+                                           "us": dt.date(2026, 12, 18)}
+            return 4
+        return 0
+
+    monkeypatch.setattr(atlas, "_main_impl", fake_impl)
+    assert atlas.main(["选指", "--workers", "2", "--out", str(tmp_path / "no-old-report")]) == 0
+    assert len(seen) == 2
+    assert "--data-end" in seen[1] and "2026-12-18" in seen[1]
+    assert "--workers" in seen[1] and "2" in seen[1]
+
+
+def test_v471_atlas_reuses_recent_valid_report_when_new_day_incomplete(tmp_path, monkeypatch):
+    seen = []
+
+    def fake_impl(argv):
+        seen.append(list(argv))
+        atlas._LAST_ATTEMPT_TARGETS = {"cn": dt.date(2026, 12, 21)}
+        return 4
+
+    monkeypatch.setattr(atlas, "_main_impl", fake_impl)
+    monkeypatch.setattr(atlas, "_existing_valid_report", lambda out: ("2026-12-18", 2, 38))
+    rc = atlas.main(["选指", "--out", str(tmp_path / "out")])
+    assert rc == 3 and len(seen) == 1
+
+
+def test_v471_candidate_b_stale_snapshot_allowed_only_for_its_own_as_of(monkeypatch, tmp_path):
+    import candidate_b
+    import datetime as _dt
+    now = _dt.datetime.now().astimezone()
+    obj = {
+        "schema": candidate_b.SCHEMA, "source": "test", "fetched_at": (now - _dt.timedelta(hours=25)).isoformat(timespec="seconds"),
+        "by_index": {"000300": []}, "coverage": {"cn": {"as_of": "2026-12-18"}},
+        "queried_indices": ["000300"], "exchange_master": [], "unmapped": [],
+    }
+    obj["canonical_payload_sha256"] = candidate_b._canonical_hash({k: v for k, v in obj.items() if k != "canonical_payload_sha256"})
+    monkeypatch.setattr(candidate_b, "CACHE_DIR", tmp_path)
+    (tmp_path / "cn.json").write_text(__import__("json").dumps(obj, ensure_ascii=False), encoding="utf-8")
+    gate = candidate_b.build_feasibility_gate(obj)
+    monkeypatch.setattr(candidate_b, "GATE_PATH", tmp_path / "gate.json")
+    (tmp_path / "gate.json").write_text(__import__("json").dumps(gate, ensure_ascii=False), encoding="utf-8")
+    assert candidate_b.load("cn") is None  # current-day TTL remains fail-closed
+    assert candidate_b.load("cn", as_of="2026-12-18") is not None  # own as_of historical fallback allowed
+    assert candidate_b.load("cn", as_of="2026-12-21") is None
+
+
+def test_v471_atlas_explicit_data_end_never_silently_falls_back(monkeypatch):
+    seen = []
+
+    def fake_impl(argv):
+        seen.append(list(argv))
+        atlas._LAST_ATTEMPT_TARGETS = {"cn": dt.date(2026, 12, 21)}
+        return 4
+
+    monkeypatch.setattr(atlas, "_main_impl", fake_impl)
+    assert atlas.main(["选指", "--data-end", "2026-12-18"]) == 4
+    assert len(seen) == 1
