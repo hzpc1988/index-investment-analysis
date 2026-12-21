@@ -1,3 +1,24 @@
+## v467 · 2026-12-21
+
+v467 单指数 P1a raw 回执接入：新增 single_raw_receipts.py（单指数域 fundamental/fs/tracking/universe + 官方日历源页面 + 静态日历 hash），run.py 在 IIA_P1A_TRACE_DIR 下生成单指数 raw 回执账本/Merkle 归档清单/source_receipts 并纳入 single bundle；single_delivery 的 p1a.raw_receipts / p1a.raw_archive_manifest 强制检查不再 skip；真实单指数报告 000300 23/23 通过并外部锚定。
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `report_contract.py`
+- `run.py`
+- `single_raw_receipts.py`
+- `stats/test_v467_single_raw.py`
+- `version_lock.json`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v466 · 2026-12-21
 
 v466 单指数报告统一交付 profile + P0 独立 oracle：单指数冻结原始日频/PIT财务/缺口/回测参数；独立复算历史分位/估值序/XIRR现金流/同起始BH/年化/投资恢复市值盈亏/财务PIT/异常/QoQ/分位；新增 reports_single/<area>/<code>/<day> 与 report_key=single/...，同族 generation_manifest/seal/audit_report/delivery_state，只读快照+原子发布+外部锚；run.py 正式单指数默认复制到 single profile 并封存，失败阻断；birth certificate 重签时序修复；atlas 行为与 checker 保持不变。

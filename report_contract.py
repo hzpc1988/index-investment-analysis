@@ -61,6 +61,7 @@ SINGLE_CHECKER_FILES: tuple[str, ...] = CHECKER_FILES + (
     "single_delivery.py",
     "single_report_audit.py",
     "single_oracle_ext.py",
+    "single_raw_receipts.py",
     "number_display.py",
     "birth_certificate.py",
     "facts.py",

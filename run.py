@@ -1021,6 +1021,33 @@ def run(
                       "number_manifest.json", "display_manifest.json", "birth_certificates.json",
                       "single_oracle_audit.json", _ev_name, _in_name,
                       f"single_audit_report_{code_s}_{_date_tag}.json"]
+            # v467: optional single-profile P1a raw receipts from an active HTTP trace.
+            _td_env = os.environ.get("IIA_P1A_TRACE_DIR", "").strip()
+            if _td_env:
+                try:
+                    import calendar_provenance as _CP
+                    import p1a_trace as _PT
+                    import single_raw_receipts as _SRR
+                    _td = Path(_td_env)
+                    _CP.capture_calendar_sources(
+                        trace_dir=_td, timeout=20.0,
+                        calendar_path=_root / "market_calendar.json",
+                        archive_dir=outdir / "calendar_sources")
+                    _CP.build_calendar_provenance(
+                        calendar_path=_root / "market_calendar.json",
+                        report_path=outdir / "calendar_provenance_report.json",
+                        trace_dir=_td, archive_dir=outdir / "calendar_sources")
+                    _PT.finalize_trace(_td)
+                    _sraw = _SRR.build(_root, outdir, area, code, _day, _td,
+                                       calendar_report_path=outdir / "calendar_provenance_report.json")
+                    _names += ["p1a_raw_receipts.json", "p1a_raw_archive_manifest.json",
+                               "source_receipts.json", "calendar_provenance_report.json"]
+                    _p1a_complete = bool((_sraw.get("coverage") or {}).get("p1a_complete"))
+                    if not _p1a_complete:
+                        _miss = [k for k, v in (_sraw.get("domains") or {}).items() if (v or {}).get("missing_count")]
+                        raise RuntimeError(f"单指数 P1a raw 覆盖不完整：{_miss}")
+                except Exception as _p1a_exc:  # noqa: BLE001
+                    raise RuntimeError(f"单指数 P1a raw 生成失败：{type(_p1a_exc).__name__}: {_p1a_exc}") from _p1a_exc
             for _nm in _names:
                 _src = outdir / _nm
                 _dst = _target / _nm
@@ -1032,6 +1059,12 @@ def run(
                     except OSError:
                         pass
                 _shutil.copy2(_src, _dst)
+            # nested official calendar raw archive (when present) is part of the bundle.
+            if (outdir / "calendar_sources").is_dir() and outdir.resolve() != _target.resolve():
+                _calsrc = _target / "calendar_sources"
+                if _calsrc.exists():
+                    _shutil.rmtree(_calsrc)
+                _shutil.copytree(outdir / "calendar_sources", _calsrc)
             _fin = _sd.finalize_single_report(_root, _target, area, code, _day, guard=_sguard)
             if not _fin.get("passed"):
                 if _sguard is not None:
