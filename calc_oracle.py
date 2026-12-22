@@ -15,7 +15,9 @@ ETF 真值表（v3.0 P0）：
 * 无 qualified 但有 unknown → unjudged；全部明确不合格 → reject。
 
 C5 真值表（v3.0 P0）：
-* G 异常最优先；
+* 财务报告不足两期最优先（直接标“财务报告不足两期”，不比较）；
+* A股/港股缺归母净资产直接标“缺归母净资产”，不比较、不通过；美股仅在确实无归母净资产时允许已用总权益归一化后的值；
+* 其余情形 G 异常先于缺口与下降判断；
 * 季度距离 >4（至少缺 4 个季度）先于所有缺口状态和端点下降判断；
 * H 优先于其它缺口状态；存在任一非 C/E 状态 → 资料不全（未核实）；
 * 可评估路径（正常、纯 C、纯 E）先看任一指标已确认下降/持平 → rejected；
@@ -47,6 +49,7 @@ __all__ = [
     "C5_REASON_DECLINE",
     "C5_REASON_RECORD_UNUSABLE",
     "C5_REASON_FIELD_MISSING",
+    "C5_REASON_MISSING_PARENT_EQUITY",
     "C5_REASON_INSUFFICIENT_PERIODS",
     "C5_REASON_GAP_PENDING",
     "etf_size_yuan",
@@ -86,6 +89,7 @@ C5_REASON_GAP_UNVERIFIED = "季度数据缺失未核实"
 C5_REASON_DECLINE = "c5_financial_decline"
 C5_REASON_RECORD_UNUSABLE = "理杏仁季度记录字段缺失/不可用"
 C5_REASON_FIELD_MISSING = "财务字段缺失"
+C5_REASON_MISSING_PARENT_EQUITY = "缺归母净资产"
 C5_REASON_INSUFFICIENT_PERIODS = "财务报告不足两期"
 C5_REASON_GAP_PENDING = "季度缺口待核查"
 
@@ -307,6 +311,7 @@ class C5State:
         其它非 C/E 状态分别落入核心期不可得、季度缺失未核实。
     confirmed_decline：任一当前低分位财务指标已确认“不大于上期”（含持平）。
     missing_fields：任一当前低分位财务指标至少一端缺值。
+    missing_parent_equity：A股/港股当前低分位指标需要归母净资产但确实缺失。
     """
 
     g_anomaly: bool = False
@@ -316,10 +321,11 @@ class C5State:
     gap_states: tuple[str, ...] = ()
     confirmed_decline: bool = False
     missing_fields: bool = False
+    missing_parent_equity: bool = False
 
     def __post_init__(self) -> None:
         for name in ("g_anomaly", "insufficient_periods", "gap_pending",
-                     "confirmed_decline", "missing_fields"):
+                    "confirmed_decline", "missing_fields", "missing_parent_equity"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} 必须是 bool")
         if (not isinstance(self.quarter_gap, int)
@@ -353,7 +359,11 @@ def evaluate_c5(state: C5State) -> C5Expectation:
     if state.insufficient_periods:
         return C5Expectation(STATUS_UNJUDGED, C5_REASON_INSUFFICIENT_PERIODS)
 
-    # 1) G 异常最先；即使同时 >12 月、C/H 或已确认下降也先待核。
+    # 0b) A股/港股真正缺归母净资产：直接标记，不计算、不比较、不通过。
+    if state.missing_parent_equity:
+        return C5Expectation(STATUS_UNJUDGED, C5_REASON_MISSING_PARENT_EQUITY)
+
+    # 1) 在排除不足两期/缺归母净资产后，G 异常先于缺口与下降判断。
     if state.g_anomaly:
         return C5Expectation(STATUS_UNJUDGED, C5_REASON_ANOMALY)
 

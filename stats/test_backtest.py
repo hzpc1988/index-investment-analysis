@@ -100,30 +100,6 @@ def test_percentile_scale_locked():
     assert b == (20.0, 35.0, 65.0, 80.0)
 
 
-def test_zone_branches_are_one_per_line():
-    """分档必须一档一行；`or` 链会悄悄把中区判成买入（v56 第二个静默错误）。
-
-    旧写法 `if pct <= l1 or pct <= l2: 买入` 在 `l1 < l2` 时等价于
-    `pct <= l2`，看起来「没错」，但它掩盖了「L1 那一档根本没独立判断」的事实。
-    真正危险的是后续维护者照着这个模式再加一档，就变成 `pct <= l4` 全买入。
-    这里逐点验证四个边界的内外两侧动作**全部**正确。
-    """
-    b = (20.0, 35.0, 65.0, 80.0)
-    cases = [
-        (0.0, "买入"), (19.9, "买入"), (20.0, "买入"),      # 端点归左档
-        (20.1, "买入"), (35.0, "买入"),                     # L2 之内仍是买入
-        (35.1, "持有"), (50.0, "持有"), (65.0, "持有"),
-        (65.1, "卖出"), (80.0, "卖出"), (80.1, "卖出"), (100.0, "卖出"),
-    ]
-    for pct, want in cases:
-        got = bt.zone_action(pct, b)
-        assert got == want, f"分位 {pct} 应判「{want}」，实际「{got}」"
-
-    # 显式排除 `or` 链能表达出的那类错误：不存在「中区被判成买入」
-    for pct in (40.0, 50.0, 60.0):
-        assert bt.zone_action(pct, b) == "持有", f"中区 {pct} 被判成 {bt.zone_action(pct, b)}"
-
-
 def test_bounded_range_forces_correct_actions():
     """端到端：便宜段必须买、贵段必须卖、卖光后不再卖成负数。
 

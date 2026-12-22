@@ -59,7 +59,7 @@ def _date_ok(v, as_of) -> dt.date | None:
     return d
 
 
-def _usable_point(row, period: dt.date, as_of: dt.date | None, code: str):
+def _usable_point(row, period: dt.date, as_of: dt.date | None, code: str, area: str = ""):
     """返回(valid FinPoint|None, 原因)。只用原始定期报告、reportDate≤cutoff、最早可见版本。"""
     import contracts
     if _period_of_row(row) != period.isoformat():
@@ -75,7 +75,7 @@ def _usable_point(row, period: dt.date, as_of: dt.date | None, code: str):
     rd = _date_ok(row.get("reportDate"), as_of)
     if rd is None:
         return None, "reportDate非法或晚于数据截止日"
-    pts, _ = contracts.normalize_fin([row], code=code, allow_total_equity_fallback=True)
+    pts, _ = contracts.normalize_fin([row], code=code, allow_us_fallback=(area == "us"))
     pts = [p for p in pts if p.period == period]
     if not pts or not any(getattr(pts[0], f) is not None for f in ("np_ttm", "equity", "revenue_ttm")):
         return None, "理杏仁有记录但所需财务字段缺失/不可用"
@@ -140,7 +140,7 @@ def verify_missing_quarters(ds, code: str, area: str, missing_periods,
                     # 同一报告期多版本：仅在可见且为正式期报的版本中取 reportDate 最早者。
                     cand = []
                     for r in hits:
-                        pt, why = _usable_point(r, p, asof, code)
+                        pt, why = _usable_point(r, p, asof, code, area=area)
                         cand.append((r, pt, why))
                     usable = [(r, pt) for r, pt, why in cand if pt is not None]
                     if usable:
@@ -227,7 +227,7 @@ def resolve_financial_gaps(ds, code: str, area: str, fin_points,
             if r["state"] == "B" and r.get("usable_rows") and dt.date.fromisoformat(iso) not in existing:
                 for row in r["usable_rows"]:
                     newpts, _ = contracts.normalize_fin([row], code=code,
-                                                        allow_total_equity_fallback=True)
+                                                        allow_us_fallback=(area == "us"))
                     for np in newpts:
                         if np.period == dt.date.fromisoformat(iso) and (as_of is None or np.visible_from <= as_of):
                             added.append(np)

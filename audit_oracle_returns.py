@@ -924,7 +924,7 @@ def _detect_financial_anomalies(
     return flagged
 
 
-def _candidate_row(row: Any) -> dict[str, Any] | None:
+def _candidate_row(row: Any, *, allow_total_equity: bool = False) -> dict[str, Any] | None:
     """把缺口观测返回的候选行（原始 q.* 行或已归一化点）解析成统一形状。"""
     if not isinstance(row, Mapping):
         return None
@@ -934,7 +934,7 @@ def _candidate_row(row: Any) -> dict[str, Any] | None:
             return _raw_num(_dig(q, path))
         np_ttm = fin("ps.npatshaoehopc.ttm")
         equity = fin("bs.tetshaoehopc.t")
-        if equity is None:
+        if equity is None and allow_total_equity:
             equity = fin("bs.toe.t")
         revenue = fin("ps.toi.ttm")
         period_raw = next((row.get(k) for k in ("standardDate", "date", "period")
@@ -1062,7 +1062,7 @@ def _derive_gap_result(
             if list(rows) != list(data):
                 raise OracleInputError(
                     f"gap_observations[{iso}].rows 与 raw_response.data 不一致")
-        candidates = [c for c in (_candidate_row(r) for r in rows)
+        candidates = [c for c in (_candidate_row(r, allow_total_equity=(area == "us")) for r in rows)
                       if c is not None]
         hits = [c for c in candidates if c["period"] == period]
         res["raw_sha256"] = raw_sha
@@ -1174,7 +1174,7 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
                 if gres.get("state") != "B":
                     continue
                 for raw_row in gres.get("usable_rows") or []:
-                    cand = _candidate_row(raw_row)
+                    cand = _candidate_row(raw_row, allow_total_equity=(area == "us"))
                     if (cand is None or cand["period"] is None
                             or cand["report_date"] is None
                             or cand["report_date"] > as_of):
@@ -1208,8 +1208,9 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
             })
 
     def oi(*, g_anomaly=False, insufficient=False, gap=1, states=(),
-           decline=False, missing=False, pending=False) -> dict[str, Any]:
-        return {
+           decline=False, missing=False, pending=False,
+           missing_equity=False) -> dict[str, Any]:
+        out = {
             "g_anomaly": bool(g_anomaly),
             "insufficient_periods": bool(insufficient),
             "gap_pending": bool(pending),
@@ -1218,6 +1219,9 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
             "confirmed_decline": bool(decline),
             "missing_fields": bool(missing),
         }
+        if missing_equity:
+            out["missing_parent_equity"] = True
+        return out
 
     def decide(oi_dict: Mapping[str, Any]):
         state = CO.C5State(
@@ -1228,6 +1232,7 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
             gap_states=tuple(oi_dict["gap_states"]),
             confirmed_decline=bool(oi_dict["confirmed_decline"]),
             missing_fields=bool(oi_dict["missing_fields"]),
+            missing_parent_equity=bool(oi_dict.get("missing_parent_equity", False)),
         )
         return CO.evaluate_c5(state)
 
@@ -1248,6 +1253,16 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
         }, oi_dict)
     latest, prev = eligible[-1], eligible[-2]
     lp, pp = latest["period"], prev["period"]
+    if area in ("cn", "hk") and "PB" in low_metrics and (
+            prev.get("equity") is None or latest.get("equity") is None):
+        oi_dict = oi(missing=True, missing_equity=True)
+        exp = decide(oi_dict)
+        return attach({
+            "passed": False, "status": exp.status, "reason": exp.reason,
+            "detail": "缺归母净资产：条件5不计算、不比较、不通过",
+            "metrics": low_metrics, "parts": {"PB": "缺归母净资产"},
+            "streaks": {"PB": 0}, "periods": [str(pp), str(lp)], "marker": "",
+        }, oi_dict)
     gap_all = _quarter_index(lp) - _quarter_index(pp)
     missing_all = [d.isoformat() for d in _missing_quarter_ends(pp, lp)]
     states_all = [str(((gap_results or {}).get(p) or {}).get("state") or "D")
@@ -1333,19 +1348,7 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
                 ("E" if p in verified else "D") for p in missing]
         base_out["verification"] = verification
 
-    def equity_of(point: Mapping[str, Any]) -> float | None:
-        eq = point["equity"]
-        if eq is not None:
-            return eq
-        for d in daily:
-            if (d["date"] >= point["visible_from"]
-                    and d["mc"] and d["pb"]):
-                return d["mc"] / d["pb"]
-        return None
-
     def value_of(point: Mapping[str, Any], fld: str) -> float | None:
-        if fld == "equity":
-            return equity_of(point)
         return point[fld]
 
     def fin_streak(fld: str) -> int:
@@ -1418,7 +1421,7 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
                 "不计算跨期：" + ",".join(missing)),
             "parts": parts, "streaks": streaks, **base_out,
         }, oi_dict)
-    if exp.reason == CO.C5_REASON_FIELD_MISSING:
+    if exp.reason in (CO.C5_REASON_FIELD_MISSING, CO.C5_REASON_MISSING_PARENT_EQUITY):
         return attach({
             "passed": False, "status": exp.status, "reason": exp.reason,
             "detail": detail, "parts": parts, "streaks": streaks, **base_out,

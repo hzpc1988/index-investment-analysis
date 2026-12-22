@@ -14,8 +14,8 @@
   "_bundle修订_at": "2026-10-21",
   "docs_v68_file_id": {
     "_说明": "四份交付文档在网盘的对象 ID（overwrite 语义：同名对象 ID 不变，内容被替换）。落库核对用 download+sha256，不用 dir_list 的 size（E81 会滞后）。",
-    "架构论证方案.md": "QHVthfwftKPI",
-    "架构论证方案.html": "QEQwjLaWEDvZ",
+    "指数投资分析Skill方案.md": "QHVthfwftKPI",
+    "指数投资分析Skill方案.html": "QEQwjLaWEDvZ",
     "论证过程记录.md": "QbxGvtElTPPO",
     "论证过程记录.html": "QRYwHZezzJuA"
   },
@@ -25,14 +25,14 @@
     "method": "file_download → curl → cmp/sha256 与本地逐字节比对",
     "result": "4/4 相同",
     "sizes": {
-      "架构论证方案.md": 138570,
-      "架构论证方案.html": 185158,
+      "指数投资分析Skill方案.md": 138570,
+      "指数投资分析Skill方案.html": 185158,
       "论证过程记录.md": 170273,
       "论证过程记录.html": 227867
     },
     "sha256": {
-      "架构论证方案.md": "6473dea6d4eee2bec3a6366f3c1575498c64ac8ac8f834f518765b1dcbdd9591",
-      "架构论证方案.html": "1d7f95e07e113c6c9fccc87a6cbc270d202e286f37e5fd090ceb054c89b7dc34",
+      "指数投资分析Skill方案.md": "6473dea6d4eee2bec3a6366f3c1575498c64ac8ac8f834f518765b1dcbdd9591",
+      "指数投资分析Skill方案.html": "1d7f95e07e113c6c9fccc87a6cbc270d202e286f37e5fd090ceb054c89b7dc34",
       "论证过程记录.md": "cc75e386daa8ec4d7a22c4071733ebd5728ffd90277d050423dabb2c88599136",
       "论证过程记录.html": "b20d92431e034ae4ac6358bd46418c1d0657fee57387fd74767fb3e5789a2c0b"
     },
@@ -45,15 +45,15 @@
   },
   "docs_v70_file_id": {
     "_说明": "v70 四份交付文档的网盘对象 ID（新对象，未复用 v69）。核对用 download+sha256，不用 dir_list 的 size（E81 滞后）与 dir_list 页数（E80 total_num=97 分页拿不全）。",
-    "架构论证方案.md": "QeiPHAWSFlzU",
-    "架构论证方案.html": "QbMIZDBqfVDk",
+    "指数投资分析Skill方案.md": "QeiPHAWSFlzU",
+    "指数投资分析Skill方案.html": "QbMIZDBqfVDk",
     "论证过程记录.md": "QdNluSvfNQbc",
     "论证过程记录.html": "QEQwviyosZtA"
   },
   "docs_v71_file_id": {
-    "_说明": "v71 四份交付文档的网盘对象 ID。**注意**：v71 首次上传（10:52–10:54）之后我又修了 E91（核对报告把 4 份印成 8 份），架构论证方案 md/html 因此重传，file_id 不变（同名对象覆盖）但对象存储键换了；论证过程记录 md/html 未再变动。核对一律走 download+sha256，不用 dir_list 的 size（E81 会滞后：本次两格至今仍显示旧值 137138 / 183497）。",
-    "架构论证方案.md": "QnBcUIkXoBCp",
-    "架构论证方案.html": "QCnckBPFsNey",
+    "_说明": "v71 四份交付文档的网盘对象 ID。**注意**：v71 首次上传（10:52–10:54）之后我又修了 E91（核对报告把 4 份印成 8 份），指数投资分析Skill方案 md/html 因此重传，file_id 不变（同名对象覆盖）但对象存储键换了；论证过程记录 md/html 未再变动。核对一律走 download+sha256，不用 dir_list 的 size（E81 会滞后：本次两格至今仍显示旧值 137138 / 183497）。",
+    "指数投资分析Skill方案.md": "QnBcUIkXoBCp",
+    "指数投资分析Skill方案.html": "QCnckBPFsNey",
     "论证过程记录.md": "QGZSnsQjCxER",
     "论证过程记录.html": "QAnINNshlljE"
   }

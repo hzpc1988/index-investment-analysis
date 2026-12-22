@@ -53,12 +53,12 @@ Windows DSH：`setup.ps1` 是零 Python 引导器。先自动发现可用的 Pyt
 
 ```text
 SKILL.md                 技能触发与输出约束
-架构论证方案.md          口径唯一权威源
-数字口径与数字审计.md    数字定义与审计规则
+口径规约.md              业务口径唯一权威源（定义·判定·证据链·应用·自动验收·变更治理）
+指数投资分析Skill方案.md 系统组织、实现与运行方案
 AGENTS.md                AI 开工须知
 AUTO.md                  自动化/发布/回归
 CHANGELOG.md             历史版本记录
-论证过程记录.md          历史论证记录
+论证过程记录.md          历史论证与旧文档原文档案
 ```
 
 README、AGENTS、AUTO、TOKEN 由 `docs_current.py` 自动生成；  
@@ -117,7 +117,7 @@ python atlas.py 选指
 ## 文档
 
 ```text
-口径看 架构论证方案.md
+业务口径看 口径规约.md；系统实现与运行看 指数投资分析Skill方案.md
 技能看 SKILL.md
 版本演进看 CHANGELOG.md / 论证过程记录.md
 ```
@@ -184,7 +184,7 @@ WorkBuddy / 千问等平台是否可用，取决于平台是否提供执行入�
 
 ```text
 SKILL.md 触发词块 ← triggers.py 的唯一清单，docs_current.py --write 自动重写
-架构论证方案.md 运行事实块 ← stats/criteria.py、stats/percentile.py、screen.py、atlas.py、run.py
+指数投资分析Skill方案.md 运行事实块 ← stats/criteria.py、stats/percentile.py、screen.py、atlas.py、run.py
 docs_current.py --check → 生成文档、自动块、版本日期、旧口径/旧文件名残留一并校验
 release.sync_version() → 真实升版时同步刷新方案首尾注与记录版本行的日期；同版本重复同步保持字节幂等
 ```
@@ -232,7 +232,7 @@ CHANGELOG.md
 
 1. 只认本项目仓库；不存在时用 `setup.ps1`（Windows）或 `setup.sh`（Linux/macOS）/`remote_sync.py install` 安装。
 2. 每次先运行固定总开关：`python workbuddy_gate.py`；若已从项目网盘下载私有 token 临时文件，则用 `python workbuddy_gate.py --token-file <路径>`。若 `python` 不存在改用 `python3`；Windows 由 `setup.ps1` 安装的私有解释器在仓库父目录，用 `..\\.iia_runtime\\python313\\python.exe workbuddy_gate.py`。它顺序执行更新、刷新技能副本、发布校验、可选token恢复、预检；**返回0才可继续，非0立即停止并报告原始错误**。不要绕过总开关只跑其中一步；不要用 `git reset --hard`，不要在 Windows 上要求 `curl | bash`。
-3. 读取本文件、`SKILL.md`、`VERSION`、`架构论证方案.md`；版本号由仓库自动维护，不写死旧门槛。
+3. 读取本文件、`SKILL.md`、`VERSION`、`口径规约.md`、`指数投资分析Skill方案.md`；版本号由仓库自动维护，不写死旧门槛。
 4. 只做当前触发的功能；功能三未触发时，“最新分位与有效N”写“不适用（本次未运行功能三）”，不得编造。
 5. 运行 `atlas.py` 或分析港股前，再运行 `python token_probe.py --area hk`（或总开关 `--hk`）；403 就明确报“当前 token 无港股日频额度”并停止港股计算，不用旧缓存冒充实时。
 
@@ -243,7 +243,7 @@ CHANGELOG.md
 - 未判定不得混入否决；旧缓存不得冒充实时；不得编造数据；校验失败不得运行残缺版本。
 - 与另一执行端比较时须核对：同一仓库、同一 VERSION、同一数据截止日、同一 token 权限范围、同一报告日期；不一致就说明差异。
 
-口径最终以 `架构论证方案.md` 为准，技能路由最终以 `SKILL.md` 和 `triggers.py` 为准。
+业务口径最终以 `口径规约.md` 为准，系统实现与运行以 `指数投资分析Skill方案.md` 为准，技能路由以 `SKILL.md` 和 `triggers.py` 为准。
 """,
     "TOKEN-恢复指引.md": """{stamp}
 # Token 恢复指引
@@ -342,6 +342,7 @@ def runtime_facts_block() -> str:
         RUNTIME_BLOCK_START,
         "> **自动同步的运行事实**（由 `docs_current.py` 从现行代码读取，勿手改）",
         ">",
+        "> - 业务口径唯一真源：`口径规约.md`（自动关联；本方案只写系统组织、实现与运行，不重复定义）。",
         f"> - 条件三窄窗：当前分位 `p` 单边半宽 `w={width_text}`，即 {pp_text} 个百分点；样本仍须在低区（上界 20%）。",
         f"> - ETF 规模门槛：严格大于 {threshold_text} 亿元。",
         f"> - 功能三买入区间：最新估值分位上下浮动 {pp_text} 个百分点（分位点差，不是估值数值百分比）。",
@@ -356,7 +357,7 @@ def runtime_facts_block() -> str:
 def _auto_blocks() -> dict[str, tuple[str, str, str]]:
     return {
         "SKILL.md": (TRIGGER_BLOCK_START, TRIGGER_BLOCK_END, trigger_block()),
-        "架构论证方案.md": (RUNTIME_BLOCK_START, RUNTIME_BLOCK_END, runtime_facts_block()),
+        "指数投资分析Skill方案.md": (RUNTIME_BLOCK_START, RUNTIME_BLOCK_END, runtime_facts_block()),
     }
 
 
@@ -369,69 +370,44 @@ def _replace_auto_block(text: str, start: str, end: str, rendered: str, name: st
 
 
 def critical_doc_errors() -> list[str]:
-    """检查手工正文中可由现行代码判定、历史上实际漂移过的关键事实。"""
+    """v471：只校验三份主文档的版本锚点、旧文档退出与真源声明。"""
     errors: list[str] = []
     skill = (BASE / "SKILL.md").read_text(encoding="utf-8")
-    plan = (BASE / "架构论证方案.md").read_text(encoding="utf-8")
-    record = (BASE / "论证过程记录.md").read_text(encoding="utf-8")
+    domain = (BASE / "口径规约.md")
+    plan = (BASE / "指数投资分析Skill方案.md")
+    record = (BASE / "论证过程记录.md")
     manifest = json.loads((BASE / "manifest.json").read_text(encoding="utf-8"))
     version = _version()
     m = re.search(r"(?m)^version:\s*(\d+)\s*$", skill.split("---", 2)[1])
     if not m or int(m.group(1)) != version:
         errors.append("SKILL.md frontmatter version 与 VERSION 不一致")
-
     anchors = {
-        "架构论证方案首行": re.search(r"(?m)^\*\*版本\s*(\d+)\*\*（(\d{4}-\d{2}-\d{2})）\s*$", plan),
-        "架构论证方案尾注": re.search(r"(?m)^\*版本\s*\*\*(\d+)\*\*（(\d{4}-\d{2}-\d{2})）。", plan),
-        "论证过程记录版本行": re.search(r"(?m)^>\s*\*\*版本\s*(\d+)\*\*（(\d{4}-\d{2}-\d{2})）\s*$", record),
+        "口径规约版本行": (domain, r"(?m)^\*\*版本\s*(\d+)\*\*（(\d{4}-\d{2}-\d{2})）\s*$"),
+        "Skill方案版本行": (plan, r"(?m)^\*\*版本\s*(\d+)\*\*（(\d{4}-\d{2}-\d{2})）\s*$"),
+        "论证过程记录版本行": (record, r"(?m)^>\s*\*\*版本\s*(\d+)\*\*（(\d{4}-\d{2}-\d{2})）\s*$"),
     }
-    for label, match in anchors.items():
+    for label, (path, pat) in anchors.items():
+        if not path.is_file():
+            errors.append(f"{label}缺失：{path.name}")
+            continue
+        match = re.search(pat, path.read_text(encoding="utf-8"))
         if not match:
             errors.append(f"{label}缺失或格式无法识别")
         elif int(match.group(1)) != version or match.group(2) != str(manifest.get("date", "")):
             errors.append(f"{label}与 VERSION/manifest 日期不一致")
-
-    from stats import criteria
-    width = float(criteria.CURRENT_WINDOW)
-    allowed_widths = {f"{width:g}", f"{width * 100:g}"}
-    seen_widths = re.findall(r"\bw\s*=\s*([0-9]+(?:\.[0-9]+)?)", plan)
-    stale_widths = sorted({v for v in seen_widths if v not in allowed_widths})
-    if stale_widths:
-        errors.append(f"架构论证方案中的 w= 数值与代码不一致：{', '.join(stale_widths)}")
-    seen_pcts = re.findall(r"(?:上下浮动|±)\s*([0-9]+(?:\.[0-9]+)?)\s*%", plan)
-    expected_pct = f"{width * 100:g}"
-    bad_pcts = sorted({v for v in seen_pcts if v != expected_pct})
-    if bad_pcts:
-        errors.append(f"架构论证方案中的百分比窗口与代码不一致：{', '.join(bad_pcts)}%")
-    for stale in (
-        "reports_atlas/<日期>/report.html",
-        "  - `report.html`",
-        "reports/<代码>_<日期>.html",
-        "功能三、二、三互不改入口",
-    ):
-        if stale in plan:
-            errors.append(f"架构论证方案仍含过时表述：{stale!r}")
-    # v395（M-18）：旧版把 block bootstrap 写成「不重叠切块」，与现行
-    # circular moving block（等长块、独立随机起点、可回绕可重叠）相反；
-    # 归因也已改为 PE/PB/PS 各自分位独立样本、分指标成表。
-    for stale in (
-        "块与块不重叠",
-        "正好把重叠切干净",
-        "三套并列表",
-        "[4,8)>8%",
-        "P50/当日估值；>65% 卖出",
-    ):
-        if stale in plan:
-            errors.append(f"架构论证方案仍含与现行实现矛盾的旧表述：{stale!r}")
-    for need in ("[4%,8%]", "倒数式", "缺价日不成交",
-                 "不降低长期高水位", "fail-closed 副作用", "覆盖缩减已记录"):
-        if need not in plan:
-            errors.append(f"架构论证方案缺少现行口径说明：{need!r}")
+    if (BASE / "docs" / "unified_plan_v3.0.md").exists():
+        errors.append("旧 docs/unified_plan_v3.0.md 应已退出独立文件（原文只留历史归档）")
+    if not (BASE / "docs" / "history" / "unified_plan_v3.0.frozen.txt").is_file():
+        errors.append("旧协议逐字节历史归档缺失，旧报告将无法复核")
+    for retired in ("数字口径与数字审计.md",):
+        if (BASE / retired).exists():
+            errors.append(f"旧文档 {retired} 应已并入三份主文档并退出")
+    if manifest.get("source_of_truth") != "口径规约.md":
+        errors.append("manifest.source_of_truth 必须指向 口径规约.md")
     readme = BASE / "README.md"
     if readme.is_file() and "{states}" in readme.read_text(encoding="utf-8"):
         errors.append("README.md 仍残留未渲染占位符 {states}")
     return errors
-
 
 def _version() -> int:
     return int((BASE / "VERSION").read_text(encoding="utf-8").strip())

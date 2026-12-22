@@ -89,6 +89,15 @@ PARAMS: dict[str, Any] = {
     "require_c5_fin_growth": True,
     "rule_version": "src-" + SCREEN_SOURCE_HASH,
 }
+# 方案条件名称是唯一对外口径；以下旧技术键只作程序内部兼容字段，不用于报告或解释。
+# c4_ev_not_positive → 方案条件3（当前低区＋窄窗净期望为正）
+# c5_ev_not_positive → 方案条件4（全历史低区净期望为正）
+# c5_financial_decline → 方案条件5（财务最新报告期上升）
+CONDITION_TECH_ALIASES: dict[str, str] = {
+    "c4_ev_not_positive": "条件3",
+    "c5_ev_not_positive": "条件4",
+    "c5_financial_decline": "条件5",
+}
 PARAMS_HASH = hashlib.sha256(
     json.dumps(PARAMS, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
@@ -198,7 +207,7 @@ def _fin_visible_by_period(fin, as_of: dt.date | None = None):
 
 def c5_financial_growth(fin, low_metrics: list[str], daily=None,
                         as_of: dt.date | None = None, *, verify_missing=None,
-                        gap_results=None) -> dict[str, Any]:
+                        gap_results=None, area: str = "cn") -> dict[str, Any]:
     """条件5：最新实际报告期值必须严格高于上一实际报告期值。
 
     正常相邻季度直接比较，不加标记。最新实际报告期与上一实际报告期之间缺季度时，
@@ -216,15 +225,20 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
             gap_pending=bool(oi.get("gap_pending", False)),
             quarter_gap=int(oi["period_gap"]), gap_states=tuple(oi["gap_states"]),
             confirmed_decline=bool(oi["confirmed_decline"]),
-            missing_fields=bool(oi["missing_fields"]))
+            missing_fields=bool(oi["missing_fields"]),
+            missing_parent_equity=bool(oi.get("missing_parent_equity", False)))
         return _co.evaluate_c5(state)
 
     def _oi(*, g_anomaly=False, insufficient=False, gap=1, states=(),
-            decline=False, missing=False, pending=False) -> dict[str, Any]:
-        return {"g_anomaly": bool(g_anomaly), "insufficient_periods": bool(insufficient),
-                "gap_pending": bool(pending), "period_gap": max(1, int(gap)),
-                "gap_states": [str(x) for x in states], "confirmed_decline": bool(decline),
-                "missing_fields": bool(missing)}
+            decline=False, missing=False, pending=False,
+            missing_equity=False) -> dict[str, Any]:
+        out = {"g_anomaly": bool(g_anomaly), "insufficient_periods": bool(insufficient),
+               "gap_pending": bool(pending), "period_gap": max(1, int(gap)),
+               "gap_states": [str(x) for x in states], "confirmed_decline": bool(decline),
+               "missing_fields": bool(missing)}
+        if missing_equity:
+            out["missing_parent_equity"] = True
+        return out
 
     def _attach(out: dict[str, Any], oi: dict[str, Any], exp) -> dict[str, Any]:
         out["oracle_inputs"] = oi
@@ -234,16 +248,6 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
               "PB": ("equity", "净资产"),
               "PS": ("revenue_ttm", "营业总收入TTM")}
 
-    def equity_of(point):
-        eq = getattr(point, "equity", None)
-        if eq is not None:
-            return eq
-        if not daily:
-            return None
-        for d in daily:
-            if d.date >= point.visible_from and d.mc and d.pb:
-                return d.mc / d.pb
-        return None
     if as_of is None and daily:
         as_of = daily[-1].date
     eligible = _fin_visible_by_period(fin, as_of)
@@ -254,6 +258,16 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
                         "detail": "财务数据不足（按可见日截断）", "metrics": list(low_metrics),
                         "parts": {}, "streaks": {}}, oi, exp)
     latest, prev = eligible[-1], eligible[-2]
+    # A股/港股缺归母净资产：直接标记，不比较、不看异常/缺口。
+    if area in ("cn", "hk") and "PB" in low_metrics and (
+            getattr(prev, "equity", None) is None or getattr(latest, "equity", None) is None):
+        oi = _oi(missing=True, missing_equity=True)
+        exp = _exp(oi)
+        return _attach({"passed": False, "status": exp.status, "reason": exp.reason,
+                        "detail": "缺归母净资产：条件5不计算、不比较、不通过",
+                        "metrics": list(low_metrics), "parts": {"PB": "缺归母净资产"},
+                        "streaks": {"PB": 0}, "periods": [str(prev.period), str(latest.period)],
+                        "marker": ""}, oi, exp)
     _gap_all = _quarter_idx(latest.period) - _quarter_idx(prev.period)
     _missing_all = [d.isoformat() for d in fs_gaps.missing_quarter_ends(prev.period, latest.period)]
     _states_all = [str(((gap_results or {}).get(p) or {}).get("state") or "D") for p in _missing_all]
@@ -340,19 +354,20 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
                 ("E" if p in verified else "D") for p in missing]
         base_out["verification"] = verification or {"verified": sorted(verified)}
     parts, streaks, bad, missing_fields = {}, {}, [], []
+    missing_parent_equity = False
     metric_pairs: dict[str, dict[str, Any]] = {}
     for m in low_metrics:
         fld, label = fields[m]
-        if fld == "equity":
-            a = equity_of(prev)
-            b = equity_of(latest)
-        else:
-            a, b = getattr(prev, fld, None), getattr(latest, fld, None)
+        a, b = getattr(prev, fld, None), getattr(latest, fld, None)
         if a is None or b is None:
             metric_pairs[m] = {"prev": None if a is None else float(a),
                                "current": None if b is None else float(b)}
             missing_fields.append(m)
-            parts[m] = f"{label}：缺数据"
+            if fld == "equity" and area in ("cn", "hk"):
+                missing_parent_equity = True
+                parts[m] = "缺归母净资产"
+            else:
+                parts[m] = f"{label}：缺数据"
             streaks[m] = 0
             continue
         metric_pairs[m] = {"prev": float(a), "current": float(b)}
@@ -372,7 +387,7 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
                     if missing else [])
     base_out["metric_pairs"] = metric_pairs
     oi = _oi(gap=gap, states=states_final, decline=bool(bad),
-             missing=bool(missing_fields))
+             missing=bool(missing_fields), missing_equity=missing_parent_equity)
     exp = _exp(oi)
     if exp.status == _co.STATUS_REJECTED:
         return _attach({"passed": False, "status": exp.status, "reason": exp.reason,
@@ -381,7 +396,7 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
         return _attach({"passed": False, "status": exp.status, "reason": exp.reason,
                         "detail": "理杏仁有报告期记录但所需财务字段缺失/不可用（非未披露），不计算跨期：" + ",".join(missing),
                         "parts": parts, "streaks": streaks, **base_out}, oi, exp)
-    if exp.reason == _co.C5_REASON_FIELD_MISSING:
+    if exp.reason in (_co.C5_REASON_FIELD_MISSING, _co.C5_REASON_MISSING_PARENT_EQUITY):
         return _attach({"passed": False, "status": exp.status, "reason": exp.reason,
                         "detail": detail, "parts": parts, "streaks": streaks, **base_out}, oi, exp)
     if exp.status == _co.STATUS_PASS:
@@ -1726,7 +1741,7 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
                     f"日频截止 {row.data_end}，不使用过时披露替代")
         return row
     fin_points, _ = contracts.normalize_fin(
-        fr.data, code=info.code, allow_total_equity_fallback=True)
+        fr.data, code=info.code, allow_us_fallback=(info.area == "us"))
     _as_of = None
     try:
         _as_of = dt.date.fromisoformat(str(row.data_end)[:10]) if row.data_end else None
@@ -1741,10 +1756,15 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     except Exception:  # noqa: BLE001 - 核查失败留待 c5 按未核实处理
         gap_results = {}
     c5f = c5_financial_growth(fin_points, low_metrics, daily, as_of=_as_of,
-                              gap_results=gap_results)
+                              gap_results=gap_results, area=info.area)
     row.c6 = c5f
     if c5f["status"] == "unjudged":
-        row.status, row.fail_reason = "unjudged", "c5财务字段缺失：" + c5f["reason"]
+        row.status = "unjudged"
+        if c5f["reason"] == "缺归母净资产":
+            row.fail_reason = "缺归母净资产"
+            row.note = "条件5：" + c5f["detail"]
+        else:
+            row.fail_reason = "c5财务字段缺失：" + c5f["reason"]
         return row
     if not c5f["passed"]:
         row.status, row.fail_reason = "rejected", "c5_financial_decline"

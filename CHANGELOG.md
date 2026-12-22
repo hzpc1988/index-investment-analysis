@@ -1,3 +1,78 @@
+## v471 · 2026-12-22
+
+v471 统一口径与文档归位：数据日期与单指数回退标记；条件名称统一方案1–5；财务报告不足两期先停；A股/港股缺归母净资产直接标记、仅美股无归母可用总权益且禁止倒推；删除旧回测区间；百分比最大余数配平；新建业务口径唯一真源《口径规约》、精简《指数投资分析Skill方案》、归并《论证过程记录》；旧数字审计与旧协议原文归位，旧协议逐字节历史封存供旧报告复核
+
+改动文件：
+- `.tdrive.json`
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `audit_oracle.py`
+- `audit_oracle_returns.py`
+- `build_html.py`
+- `bump_version.py`
+- `calc_oracle.py`
+- `ci_check.py`
+- `contracts.py`
+- `docs/VERSIONING.md`
+- `docs/history/unified_plan_v3.0.frozen.txt`
+- `docs/unified_plan_v3.0.md`
+- `docs_current.py`
+- `docs_sync.py`
+- `fs_gaps.py`
+- `gsync.py`
+- `manifest.json`
+- `mk_ticket.py`
+- `precommit_check.py`
+- `precompute.py`
+- `release.py`
+- `release_verify.py`
+- `report.py`
+- `report_contract.py`
+- `report_delivery.py`
+- `report_fault_matrix.py`
+- `report_verify.py`
+- `run.py`
+- `screen.py`
+- `selfcheck.py`
+- `setup.sh`
+- `single_delivery.py`
+- `stats/attribution.py`
+- `stats/backtest.py`
+- `stats/correlation.py`
+- `stats/delivery_fixture.py`
+- `stats/fundamentals.py`
+- `stats/percentile.py`
+- `stats/stats_hold.py`
+- `stats/test_backtest.py`
+- `stats/test_platform.py`
+- `stats/test_publish.py`
+- `stats/test_review_platform.py`
+- `stats/test_review_screen.py`
+- `stats/test_stats.py`
+- `stats/test_v464_returns_oracle.py`
+- `stats/test_v465_c6_gap.py`
+- `stats/test_v466_single_delivery.py`
+- `stats/test_v466_single_oracle.py`
+- `stats/test_v469_delivery_fix.py`
+- `stats/test_v470_runtime.py`
+- `stats/tradingcal.py`
+- `sync.py`
+- `verify_remote.py`
+- `version_consistency.py`
+- `version_lock.json`
+- `口径规约.md`
+- `指数投资分析Skill方案.html`
+- `指数投资分析Skill方案.md`
+- `数字口径与数字审计.md`
+- `架构论证方案.md`
+- `论证过程记录.md`
+
 ## v470 · 2026-12-21
 
 v470 修复 PR#3 合并后独立审查全部发现：VERSION/日历/P1a 门禁 fail-closed；单指数 v>=466/467 强制 P0/冻结/display/birth/P1a/archive/calendar 证据，默认运行自动创建 trace；单指数 oracle 固定生产参数、独立校验 B 类回填原始响应/类型/哈希与最早披露、三项估值非空、coverage 由断言决定、零值门槛对齐；单指数 raw 重算域/切片/坐标系、严格 verify、archive 自包含；锚回执缺失 fail-closed、子进程 rc/seal 校验、异常整目录回滚；hygiene/cleanup 拒链接与不可信 JSON、blocked 不删任何组；display 完整字段绑定并默认严格扫表外、真实单指数 ambiguous=0；atlas 新增 --data-end、默认自动 trace、rc=4 高未判定拒绝覆盖/签发并回滚旧报告；文档同步。

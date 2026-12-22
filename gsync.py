@@ -39,7 +39,7 @@ MANIFEST = BASE / "manifest.json"
 # 需要纳入版本控制的路径（其余如 .sync_state.json、__pycache__ 不入库）
 TRACK = [
     "manifest.json",
-    "架构论证方案.md",
+    "指数投资分析Skill方案.md",
     "论证过程记录.md",
     "sync.py",
     "build_html.py",
@@ -218,7 +218,7 @@ def cmd_pull(args):
         return 1
 
     print("\n提示：若 manifest.version 有变化，本地方案已更新；")
-    print("      请重新读取 架构论证方案.md 再执行分析（不要用记忆里的旧口径）。")
+    print("      请重新读取 指数投资分析Skill方案.md 再执行分析（不要用记忆里的旧口径）。")
     return 0
 
 
@@ -242,7 +242,7 @@ def cmd_handoff(args):
     print("新对话开场必须做的三件事：")
     print("  1. python3 gsync.py pull        # 取最新，别用记忆里的口径")
     print("  2. python3 selfcheck.py         # 确认拉下来的是好的")
-    print("  3. 读 架构论证方案.md 再动手     # 口径只在文档里")
+    print("  3. 读 指数投资分析Skill方案.md 再动手     # 口径只在文档里")
     print()
     print("不变量（代码必须服从，见 manifest.invariants）：")
     for inv in mf["invariants"]:

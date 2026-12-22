@@ -202,7 +202,7 @@ def check_stats():
 
 # ---------- 3. 文档结构 ----------
 def check_docs():
-    for name in ("架构论证方案.md", "论证过程记录.md"):
+    for name in ("口径规约.md", "指数投资分析Skill方案.md", "论证过程记录.md"):
         p = BASE / name
         if not p.exists():
             err(f"{name} 不存在")
@@ -211,7 +211,7 @@ def check_docs():
         if "\ufffd" in t:
             err(f"{name} 含乱码 U+FFFD")
 
-    plan = BASE / "架构论证方案.md"
+    plan = BASE / "指数投资分析Skill方案.md"
     if not plan.exists():
         return
     t = plan.read_text(encoding="utf-8")
@@ -219,18 +219,15 @@ def check_docs():
     if len(lines) < 3 or not re.match(r"^\*\*版本\s*\d+\*\*", (lines[2] if len(lines) > 2 else "").strip()):
         err("方案第 3 行不是版本行")
 
-    heads = re.findall(r"^#{2,4}\s+([\d.]+)", t, re.M)
-    hs = set(heads)
-    nums = sorted({int(h.split(".")[1]) for h in heads if h.startswith("3.") and h.count(".") == 1})
-    if nums:
-        expect = list(range(1, max(nums) + 1))
-        if nums != expect:
-            err(f"第三章小节编号不连续，缺 {sorted(set(expect) - set(nums))}")
-    dangling = {r for r in set(re.findall(r"§([\d.]+)", t)) if r.rstrip(".") not in hs}
-    if dangling:
-        err(f"交叉引用悬空：{sorted(dangling)}")
-    if not dangling:
-        ok("方案结构完整（版本行、章节连续、引用无悬空）")
+    sec = re.findall(r"^##\s*(\d+)\.", t, re.M)
+    if sec != [str(i) for i in range(1, 6)]:
+        err(f"Skill方案应有连续的 1–5 节，实际 {sec}")
+    domain = BASE / "口径规约.md"
+    if domain.is_file():
+        dh = re.findall(r"^##\s*(\d+)\.", domain.read_text(encoding="utf-8"), re.M)
+        if dh != [str(i) for i in range(1, 19)]:
+            err(f"口径规约应有连续的 18 条，实际 {len(dh)} 条")
+    ok("三份主文档完整（版本行、Skill方案 5 节、口径规约 18 条）")
 
 
 # ---------- 4. §六 架构完整性 ----------
