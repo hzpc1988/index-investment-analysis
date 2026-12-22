@@ -194,15 +194,17 @@ class Checker:
         #
         #    现分三类，每类语义不同：
         primary = {
-            "q.ps.npatshaoehopc.ttm",   # PE 分母（归母净利润 TTM）
-            "q.bs.tetshaoehopc.t",      # PB 分母（归母净资产时点）
+            "q.ps.npatoshopc.ttm",      # A/港 PE：归母普通股净利润 TTM
+            "q.bs.tetoshopc.t",         # A 股 PB：归母普通股权益合计（时点）
+            "q.bs.tetshaoehopc.t",      # 港股 PB 宽口径（实测暂选待核）/ 美股既有候选
+            "q.ps.npatshaoehopc.ttm",   # 美股 PE 维持旧口径
             "q.ps.toi.ttm",             # PS 分母（营业总收入 TTM）
         }
-        # 受控例外：仅在**方案明确规定的场景**下可用，且必须标注待确认。
-        # · `toe.t`：E35 实测美股 `.INX` 无 `tetshaoehopc`，只能退到权益合计
-        #   （与归母差 2.6%），Q34 已写明「美股暂用 toe.t 并标待确认」。
+        # 受控例外：仅在美股既有规则下可用，且必须标注待确认。
+        # · `toe.t`：E35 实测美股 `.INX` 无 tetshaoehopc，只能退到权益合计
+        #   （与归母口径差 2.6%），Q34 已写明「美股暂用 toe.t 并标待确认」。
         controlled = {
-            "q.bs.toe.t": "美股无归母净资产字段时的退路（E35 / Q34，须标待确认）",
+            "q.bs.toe.t": "美股无归母口径权益字段时的受控退路（E35 / Q34，须标待确认）",
         }
         # 已否决：出现在方案里只作为**反例**（E29 对齐率 0.944，明确 ❌）。
         rejected = {

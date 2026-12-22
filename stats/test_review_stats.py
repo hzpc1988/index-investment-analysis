@@ -746,14 +746,15 @@ def test_fin_real_cache_natural_quarter_skeleton_and_qoq_readonly():
                 (fs_dir / f"{code}.json").read_text(encoding="utf-8"))
             rows = payload.get("data", payload) if isinstance(payload, dict) else payload
             fin, _stats = contracts.normalize_fin(
-                rows, code=code, allow_us_fallback=True)
+                rows, code=code, area="cn")
             return fin
 
         for code, (n_records, start, n_skeleton, first_period, n_pct) in cases.items():
             fin = _load(code)
             # 本机缓存会随回填/新披露增长；只有仍与内嵌快照同形时才做只读逐项核对，
             # 否则由上一段内嵌 fixture 保证断言（避免把外部缓存规模写成永久测试前提）。
-            if len(fin) != n_records or (fin and fin[0].period != start):
+            if (len(fin) != n_records or (fin and fin[0].period != start)
+                    or not any(r.np_ttm is not None for r in fin)):
                 continue
             pts = F.build(fin)
             _check(code, pts, n_skeleton, first_period, n_pct)
@@ -761,19 +762,21 @@ def test_fin_real_cache_natural_quarter_skeleton_and_qoq_readonly():
         p827 = fs_dir / "000827.json"
         if p827.is_file():
             fin = _load("000827")
-            cutoff = dt.date(2020, 4, 30)
-            pts = F.build([r for r in fin if r.visible_from <= cutoff])
-            placeholder = [p for p in pts if p.period == dt.date(2019, 12, 31)]
-            assert len(placeholder) == 1
-            for fld, _ in F.FIN_FIELDS:
-                assert placeholder[0].values.get(fld) is None
-                assert pts[-1].qoq.get(fld) is None
-                assert pts[-1].base_sign.get(fld, 0) == 0
-            assert pts[-1].period == dt.date(2020, 3, 31)
-            s = next(x for x in F.summarize(pts) if x.field == "np_ttm")
-            assert s.latest_qoq is None and s.latest_base_sign == 0
-            assert F.qoq_bins(pts, "np_ttm")["n"] == 24
-            assert F.qoq_distribution(pts, "np_ttm")["正基数"]["count"] == 24
+            # 仅当本机缓存仍与内嵌快照同形（旧口径缓存缺新字段时长度为 0）才核对。
+            if len(fin) == 57 and any(r.np_ttm is not None for r in fin):
+                cutoff = dt.date(2020, 4, 30)
+                pts = F.build([r for r in fin if r.visible_from <= cutoff])
+                placeholder = [p for p in pts if p.period == dt.date(2019, 12, 31)]
+                assert len(placeholder) == 1
+                for fld, _ in F.FIN_FIELDS:
+                    assert placeholder[0].values.get(fld) is None
+                    assert pts[-1].qoq.get(fld) is None
+                    assert pts[-1].base_sign.get(fld, 0) == 0
+                assert pts[-1].period == dt.date(2020, 3, 31)
+                s = next(x for x in F.summarize(pts) if x.field == "np_ttm")
+                assert s.latest_qoq is None and s.latest_base_sign == 0
+                assert F.qoq_bins(pts, "np_ttm")["n"] == 24
+                assert F.qoq_distribution(pts, "np_ttm")["正基数"]["count"] == 24
 
 
 def test_l01_review_tests_not_recollected_by_test_backtest():
@@ -845,32 +848,36 @@ def test_qoq_bins_na_note_excludes_skeleton_placeholders():
                 (fs_dir / f"{code}.json").read_text(encoding="utf-8"))
             rows = payload.get("data", payload) if isinstance(payload, dict) else payload
             fin, _stats = contracts.normalize_fin(
-                rows, code=code, allow_us_fallback=True)
+                rows, code=code, area="cn")
             return fin
 
-        pts3 = F.build(_load("930604"))
-        qb3 = F.qoq_bins(pts3, "np_ttm")
-        assert qb3["n"] == 0
-        assert "22 期上期缺失记 N/A" in qb3["note"], qb3["note"]
-        assert "1 期首期无上期记 N/A" in qb3["note"], qb3["note"]
-        assert "45 期" not in qb3["note"]
+        fin930 = _load("930604")
+        if len(fin930) == 23 and any(r.np_ttm is not None for r in fin930):
+            pts3 = F.build(fin930)
+            qb3 = F.qoq_bins(pts3, "np_ttm")
+            assert qb3["n"] == 0
+            assert "22 期上期缺失记 N/A" in qb3["note"], qb3["note"]
+            assert "1 期首期无上期记 N/A" in qb3["note"], qb3["note"]
+            assert "45 期" not in qb3["note"]
 
-        if (fs_dir / "000827.json").is_file():
-            cutoff = dt.date(2020, 4, 30)
-            pts4 = F.build([r for r in _load("000827")
-                            if r.visible_from <= cutoff])
-            qb4 = F.qoq_bins(pts4, "np_ttm")
-            actual_na = sum(
-                1 for p in pts4
-                if not p.placeholder and p.qoq.get("np_ttm") is None
-                and p.base_sign.get("np_ttm", 0) == 0)
-            assert actual_na == 6
-            # 具体原因是本期缺失/上期缺失混合；总数 6 必须由分项相加得到（无占位）
-            assert sum(int(tok.split(" 期")[0])
-                       for tok in qb4["note"].split("；")
-                       if " 期" in tok and "负基数" not in tok) == 6
-            assert "本期缺失记 N/A" in qb4["note"], qb4["note"]
-            assert "上期缺失记 N/A" in qb4["note"], qb4["note"]
+            if (fs_dir / "000827.json").is_file():
+                fin827 = _load("000827")
+                if len(fin827) == 57 and any(r.np_ttm is not None for r in fin827):
+                    cutoff = dt.date(2020, 4, 30)
+                    pts4 = F.build([r for r in fin827
+                                    if r.visible_from <= cutoff])
+                    qb4 = F.qoq_bins(pts4, "np_ttm")
+                    actual_na = sum(
+                        1 for p in pts4
+                        if not p.placeholder and p.qoq.get("np_ttm") is None
+                        and p.base_sign.get("np_ttm", 0) == 0)
+                    assert actual_na == 6
+                    # 具体原因是本期缺失/上期缺失混合；总数 6 必须由分项相加得到（无占位）
+                    assert sum(int(tok.split(" 期")[0])
+                               for tok in qb4["note"].split("；")
+                               if " 期" in tok and "负基数" not in tok) == 6
+                    assert "本期缺失记 N/A" in qb4["note"], qb4["note"]
+                    assert "上期缺失记 N/A" in qb4["note"], qb4["note"]
 
 
 def _work_tmp(name: str) -> pathlib.Path:

@@ -201,7 +201,7 @@ def test_v469_default_run_auto_trace_and_full_sealed_evidence(tmp_path, monkeypa
     fx._copy_modules(root)  # 当前 VERSION（469）
     daily_rows, fin_rows, cutoff = oracle_fx._offline_fixture(300)
     daily = contracts.normalize_daily(daily_rows, code=CODE)
-    fin, fin_stats = contracts.normalize_fin(fin_rows, code=CODE)
+    fin, fin_stats = contracts.normalize_fin(fin_rows, code=CODE, area=AREA)
 
     with _local_calendar_and_data_site() as (srv, base):
         cal_fx._make_calendar(root, base)  # root/market_calendar.json -> local URLs

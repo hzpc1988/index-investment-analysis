@@ -9,9 +9,14 @@
 
 三套恒等式，**并行，不合成**（Q8 / Q35）：
 
-    ① PE 套  Δln(cp) = Δln(PE_ttm) + Δln(E)      E ≡ cp / PE_ttm   → 归母净利润 TTM
-    ② PB 套  Δln(cp) = Δln(PB)     + Δln(B)      B ≡ cp / PB       → 归母净资产（时点）
+    ① PE 套  Δln(cp) = Δln(PE_ttm) + Δln(E)      E ≡ cp / PE_ttm   → 财报净利润 TTM
+    ② PB 套  Δln(cp) = Δln(PB)     + Δln(B)      B ≡ cp / PB       → 财报权益（时点）
     ③ PS 套  Δln(cp) = Δln(PS_ttm) + Δln(S)      S ≡ cp / PS_ttm   → 营业总收入 TTM
+
+    原始财报口径按 area 由 financial_fields 映射：A 股 PE=归母普通股净利润TTM、
+    PB=归母普通股权益合计（时点）；港股 PE 同 A 股、PB=归母股东及其他权益持有者
+    权益合计（时点，宽口径，实测暂选，原因待核）；美股未验证，维持既有规则与
+    受控 toe 回退。
 
 三条红线：
 
@@ -343,7 +348,7 @@ def _average_sets(items: Sequence[AttributionSet], *, zone: str, quarters: int,
 # 不是经验发现，更不是「模型很准」的证据（Q32）。
 #
 # v27～v32 期间我在方案之外自造过一条「反推 E vs 账本 E」的交叉核对，
-# 拿 `npatshaoehopc.ttm` 独立复算 Δln(E) 去和反推值比，差了几百个百分点，
+# 拿财报净利润 TTM 原值独立复算 Δln(E) 去和反推值比，差了几百个百分点，
 # 然后把它登记成待裁定的疑问项。这是错的：
 #
 #   · 方案要求的是**按点位归因**，`E ≡ cp/PE` 就是方案本意，它不需要第二个来源背书；

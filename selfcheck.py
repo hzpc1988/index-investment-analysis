@@ -236,6 +236,7 @@ ARCH_REQUIRED = {
     "SKILL.md": "技能说明入口",
     "config.py": "① 配置层：token/限流/路由表/超时/重试",
     "contracts.py": "② 契约层：schema 校验 + 字段白名单(只暴露 reportDate) + 降级",
+    "financial_fields.py": "①′ 财务原始字段按市场唯一映射（生产/独立复核共用）",
     "data_source.py": "③ 数据层：令牌桶(36/2s) + 10年分片 + 429退避 + 401降级",
     "index_universe.py": "③′ 指数清单：名称/简称/代码 → (area, code)",
     "precompute.py": "④ 预计算层：全量落 Parquet + 断点续传",

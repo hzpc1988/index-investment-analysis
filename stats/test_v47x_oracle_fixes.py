@@ -18,13 +18,13 @@ import pytest
 
 import audit_oracle as AO
 import fs_gaps
+import financial_fields
 import single_oracle_ext as A
 from stats import backtest as bt_mod
 from stats import percentile as pct_mod
 
 
-GAP_METRICS = ("q.ps.npatshaoehopc.ttm", "q.bs.tetshaoehopc.t",
-               "q.ps.toi.ttm", "q.bs.toe.t")
+GAP_METRICS = financial_fields.fin_metrics("cn")
 
 
 def _business_days(n: int) -> list[str]:
@@ -118,9 +118,9 @@ def _gap_row(report_type: str = "third_quarterly_report") -> dict:
     return {
         "standardDate": "2019-09-30", "reportDate": "2019-10-30",
         "reportType": report_type,
-        "q": {"ps": {"npatshaoehopc": {"ttm": 120.0},
+        "q": {"ps": {"npatoshopc": {"ttm": 120.0},
                      "toi": {"ttm": 220.0}},
-              "bs": {"tetshaoehopc": {"t": 540.0}}},
+              "bs": {"tetoshopc": {"t": 540.0}}},
     }
 
 
@@ -263,8 +263,8 @@ def _row_for_type(period: str, report_type: str) -> dict:
         "standardDate": period,
         "reportDate": (p + dt.timedelta(days=35)).isoformat(),
         "reportType": report_type,
-        "q": {"ps": {"npatshaoehopc": {"ttm": 120.0}, "toi": {"ttm": 220.0}},
-              "bs": {"tetshaoehopc": {"t": 540.0}}},
+        "q": {"ps": {"npatoshopc": {"ttm": 120.0}, "toi": {"ttm": 220.0}},
+              "bs": {"tetoshopc": {"t": 540.0}}},
     }
 
 

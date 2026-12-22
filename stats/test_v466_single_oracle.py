@@ -26,6 +26,7 @@ import audit_oracle as AO
 import contracts
 import data_source
 import fs_gaps
+import financial_fields
 import index_universe
 import run as run_mod
 import single_oracle_ext as A
@@ -116,8 +117,8 @@ def _offline_fixture(n_days: int = 300, *, last_cp_missing: bool = False):
             "reportDate": disclosed.isoformat(),
             "reportType": {3: "first_quarterly_report", 6: "interim_report",
                            9: "third_quarterly_report", 12: "annual_report"}[month],
-            "q": {"ps": {"npatshaoehopc": {"ttm": np_ttm}, "toi": {"ttm": revenue}},
-                  "bs": {"tetshaoehopc": {"t": equity}}},
+            "q": {"ps": {"npatoshopc": {"ttm": np_ttm}, "toi": {"ttm": revenue}},
+                  "bs": {"tetoshopc": {"t": equity}}},
         })
     return daily_rows, fin_rows, cutoff
 
@@ -353,8 +354,7 @@ def _fp(period: str, visible: str, np: float, eq: float, rev: float,
 
 def _gap_evidence_id(*, area: str, code: str, subtype: str, iso: str,
                      cutoff: str, state: str, raw_sha256: str) -> str:
-    metrics = ("q.ps.npatshaoehopc.ttm", "q.bs.tetshaoehopc.t",
-               "q.ps.toi.ttm", "q.bs.toe.t")
+    metrics = financial_fields.fin_metrics(area)
     key = (code, area, subtype, iso, metrics, cutoff)
     return hashlib.sha256(
         f"{key}|{state}|{raw_sha256}".encode("utf-8")).hexdigest()[:16]
@@ -482,8 +482,8 @@ def test_v466_fin_pit_gap_backfill_and_tamper():
     gap_raw_row = {
         "standardDate": "2019-09-30", "reportDate": "2019-10-30",
         "reportType": "third_quarterly_report",
-        "q": {"ps": {"npatshaoehopc": {"ttm": 120.0}, "toi": {"ttm": 220.0}},
-              "bs": {"tetshaoehopc": {"t": 540.0}}},
+        "q": {"ps": {"npatoshopc": {"ttm": 120.0}, "toi": {"ttm": 220.0}},
+              "bs": {"tetoshopc": {"t": 540.0}}},
     }
     gap_raw_response = {"code": 1, "message": "ok", "data": [gap_raw_row]}
     gap_raw_sha = hashlib.sha256(json.dumps(
@@ -738,7 +738,7 @@ def test_v466_formal_audit_failure_blocks_success_and_cli_nonzero(monkeypatch, t
     daily_rows, fin_rows, cutoff = _offline_fixture(270)
     daily_rows[-1]["cp"] = None       # 最后有效 cp 在更早交易日 → 报告 latest.cp=None 被抓
     daily = contracts.normalize_daily(daily_rows, code="000300")
-    fin, fin_stats = contracts.normalize_fin(fin_rows, code="000300")
+    fin, fin_stats = contracts.normalize_fin(fin_rows, code="000300", area="cn")
     out = tmp_path / "formal-fail"
     _patch_online(monkeypatch, daily, fin, fin_stats, cutoff)
     res = run_mod.run("000300", out_dir=out, bootstrap_rounds=5,

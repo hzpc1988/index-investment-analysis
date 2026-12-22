@@ -47,9 +47,11 @@ import config
 import contracts
 import data_source
 import etf_data
+import financial_fields
 import fs_gaps
 import fund_enrich
 import index_universe
+import calc_oracle
 import valuation_window as _vw
 from stats import criteria, percentile
 
@@ -67,7 +69,8 @@ AREA_LABEL = {"cn": "A股", "hk": "港股", "us": "美股"}
 def _screen_source_hash() -> str:
     from logic_hash import logic_hash_file
     h = hashlib.sha256(logic_hash_file(pathlib.Path(__file__)).encode("utf-8"))
-    for rel in ("contracts.py", "config.py", "data_source.py", "etf_shares.py", "stats/percentile.py",
+    for rel in ("contracts.py", "config.py", "data_source.py", "etf_shares.py",
+                "financial_fields.py", "stats/percentile.py",
                 "stats/market_data.py", "stats/criteria.py", "stats/stats_hold.py"):
         fp = BASE / rel
         if fp.is_file():
@@ -128,14 +131,17 @@ def _quarter_idx(d) -> int:
     return d.year * 4 + (d.month - 1) // 3
 
 
-def _fin_streak(fin, fld: str, daily=None) -> int:
-    """连续多少个报告期的 TTM/时点值环比上升（严格大于，且报告期连续）。"""
+def _fin_streak(fin, fld: str, daily=None, area: str = "cn") -> int:
+    """连续多少个报告期的 TTM/时点值环比上升（严格大于，且报告期连续）。
+
+    财报原值优先；仅美股保留既有 mc/pb 反推例外（A/港不得用 PB 倒推替代）。
+    """
     def value_of(point):
         if fld == "equity":
             eq = getattr(point, "equity", None)
             if eq is not None:
                 return eq
-            if daily:
+            if daily and area == "us":
                 for d in daily:
                     if d.date >= point.visible_from and d.mc and d.pb:
                         return d.mc / d.pb
@@ -236,9 +242,11 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
         out["oracle_inputs"] = oi
         out["oracle_expected"] = {"status": exp.status, "reason": exp.reason}
         return out
-    fields = {"PE": ("np_ttm", "归母净利润TTM"),
-              "PB": ("equity", "净资产"),
-              "PS": ("revenue_ttm", "营业总收入TTM")}
+    fields = {
+        metric: (financial_fields.INTERNAL_FIELDS[metric],
+                 financial_fields.METRIC_LABELS[metric])
+        for metric in financial_fields.METRICS
+    }
 
     if as_of is None and daily:
         as_of = daily[-1].date
@@ -250,7 +258,7 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
                         "detail": "财务数据不足（按可见日截断）", "metrics": list(low_metrics),
                         "parts": {}, "streaks": {}}, oi, exp)
     latest, prev = eligible[-1], eligible[-2]
-    # A股/港股缺归母净资产：直接标记，不比较、不看异常/缺口。
+    # A股/港股缺财报权益字段：直接标记，不比较、不看异常/缺口。
     if area in ("cn", "hk") and "PB" in low_metrics and (
             getattr(prev, "equity", None) is None or getattr(latest, "equity", None) is None):
         _gap_early = _quarter_idx(latest.period) - _quarter_idx(prev.period)
@@ -259,8 +267,10 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
         oi = _oi(gap=_gap_early, states=_states_early, missing=True, missing_equity=True)
         exp = _exp(oi)
         return _attach({"passed": False, "status": exp.status, "reason": exp.reason,
-                        "detail": "缺归母净资产：条件5不计算、不比较、不通过",
-                        "metrics": list(low_metrics), "parts": {"PB": "缺归母净资产"},
+                        "detail": calc_oracle.C5_REASON_MISSING_PARENT_EQUITY
+                                  + "：条件5不计算、不比较、不通过",
+                        "metrics": list(low_metrics),
+                        "parts": {"PB": calc_oracle.C5_REASON_MISSING_PARENT_EQUITY},
                         "streaks": {"PB": 0}, "periods": [str(prev.period), str(latest.period)],
                         "interval_quarters": _gap_early, "missing_quarters": _missing_early,
                         "gap_states": _states_early,
@@ -365,13 +375,13 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
             missing_fields.append(m)
             if fld == "equity" and area in ("cn", "hk"):
                 missing_parent_equity = True
-                parts[m] = "缺归母净资产"
+                parts[m] = calc_oracle.C5_REASON_MISSING_PARENT_EQUITY
             else:
                 parts[m] = f"{label}：缺数据"
             streaks[m] = 0
             continue
         metric_pairs[m] = {"prev": float(a), "current": float(b)}
-        streaks[m] = _fin_streak(eligible, fld, daily) if not missing else 0
+        streaks[m] = _fin_streak(eligible, fld, daily, area=area) if not missing else 0
         chg = (b - a) / abs(a) * 100.0 if a != 0 else None
         if b <= a:
             bad.append(m)
@@ -1797,7 +1807,7 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     # 条件5：当前低分位指标不论 2 个还是 3 个，对应财务都必须严格上升。
     # 三个分位均 ≤20% 不再直接通过；缺财报/不足两期记未判定。
     try:
-        fin_metrics = list(config.FIN_METRICS) + ["q.bs.toe.t"]
+        fin_metrics = list(financial_fields.fin_metrics(info.area))
         fr = _retry(lambda: ds.fetch_fs(
             info.code, _fetch_start(info), _cached_end(info),
             area=info.area, metrics=fin_metrics))
@@ -1814,7 +1824,7 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
                            f"日频截止 {row.data_end}，不使用过时披露替代")
         return row
     fin_points, _ = contracts.normalize_fin(
-        fr.data, code=info.code, allow_us_fallback=(info.area == "us"))
+        fr.data, code=info.code, area=info.area)
     # C5 财务可见日与本次采用的估值数据日期保持一致（取各指标采用日的最早者），
     # 避免采用 T-1/T-2 估值却引入随后才披露的财务。
     _fin_as_of = row.financial_as_of or (str(row.data_end)[:10] if row.data_end else "")
@@ -1835,8 +1845,8 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     row.c6 = c5f
     if c5f["status"] == "unjudged":
         row.status = "unjudged"
-        if c5f["reason"] == "缺归母净资产":
-            row.fail_reason = "缺归母净资产"
+        if c5f["reason"] == calc_oracle.C5_REASON_MISSING_PARENT_EQUITY:
+            row.fail_reason = calc_oracle.C5_REASON_MISSING_PARENT_EQUITY
             _set_row_note(row, "条件5：" + c5f["detail"])
         else:
             row.fail_reason = "c5财务字段缺失：" + c5f["reason"]

@@ -4,8 +4,9 @@
 
 本模块是独立复核模块，**不导入** ``screen``、``stats.criteria``、
 ``stats.stats_hold``、``stats.percentile``、``fs_gaps``、``contracts`` 等生产
-计算/取数模块；C6 终态只复用同样独立的真值表 :mod:`calc_oracle`。纯函数层
-不做 IO；``build_*_from_cache`` 只是把已冻结的原始缓存适配成显式输入。
+计算/取数模块；只共用纯字段映射表 :mod:`financial_fields`（无生产计算逻辑），
+C6 终态只复用同样独立的真值表 :mod:`calc_oracle`。纯函数层不做 IO；
+``build_*_from_cache`` 只是把已冻结的原始缓存适配成显式输入。
 
 一、C4 / C5 收益明细（``return_oracle_inputs``）
 --------------------------------------------------
@@ -66,8 +67,8 @@
           ],
           "gap_request": {                        # 有缺口查询时必需
             "fs_table_type": "non_financial",
-            "metrics": ["q.ps.npatshaoehopc.ttm", "q.bs.tetshaoehopc.t",
-                        "q.ps.toi.ttm", "q.bs.toe.t"],
+            "metrics": ["q.ps.npatoshopc.ttm", "q.bs.tetoshopc.t",
+                        "q.ps.toi.ttm"],
             "url": "https://open.lixinger.com/api/cn/index/fs/non_financial"
           },
           "gap_observations": {                   # 键=缺失季度 iso；不存在该键=没有做过定向核查
@@ -140,12 +141,14 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 import calc_oracle as CO
+import financial_fields
 
 __all__ = [
     "RETURN_INPUT_SCHEMA",
     "C6_INPUT_SCHEMA",
     "DEFAULT_RETURN_PARAMS",
     "GAP_QUERY_METRICS",
+    "gap_query_metrics",
     "GAP_MARKER",
     "DATA_ANOMALY_LABEL",
     "OracleInputError",
@@ -177,18 +180,18 @@ DEFAULT_RETURN_PARAMS: dict[str, Any] = {
     "min_low_metrics": 2,
 }
 
-#: screen.py 调 resolve_financial_gaps 时实际传入的 metricsList（4 项）。
-GAP_QUERY_METRICS: tuple[str, ...] = (
-    "q.ps.npatshaoehopc.ttm",
-    "q.bs.tetshaoehopc.t",
-    "q.ps.toi.ttm",
-    "q.bs.toe.t",
-)
+#: 按 area 的财务请求字段（与生产 financial_fields.fin_metrics 同源）。
+GAP_QUERY_METRICS: tuple[str, ...] = financial_fields.fin_metrics("cn")
+
+
+def gap_query_metrics(area: str) -> tuple[str, ...]:
+    """定向缺口查询的 metricsList（CN/HK/US 不同，顺序与生产一致）。"""
+    return financial_fields.fin_metrics(area)
 
 GAP_MARKER = "核查理杏仁季度数据未披露。系最新报告期日期较上一期报告期日期环比"
 DATA_ANOMALY_LABEL = "数据异常待核/口径断点"
 ANOMALY_REASON = (
-    "相邻实际报告期营收TTM、净资产、归母净利润TTM同时下滑>50%，疑似样本/口径/单位断点"
+    "相邻实际报告期营收TTM、净资产、净利润TTM同时下滑>50%，疑似样本/口径/单位断点"
 )
 
 ABS_TOL = 1e-12
@@ -196,9 +199,9 @@ REL_TOL = 1e-12
 
 _C4C5_METRICS = ("PE", "PB", "PS")
 _C6_FIELDS = {
-    "PE": ("np_ttm", "归母净利润TTM"),
-    "PB": ("equity", "净资产"),
-    "PS": ("revenue_ttm", "营业总收入TTM"),
+    metric: (financial_fields.INTERNAL_FIELDS[metric],
+             financial_fields.METRIC_LABELS[metric])
+    for metric in _C4C5_METRICS
 }
 _FUND_FIELDS = frozenset({
     "fund_contrib_mean", "residual_mean", "price_contrib_mean", "actual_price_mean",
@@ -924,19 +927,27 @@ def _detect_financial_anomalies(
     return flagged
 
 
-def _candidate_row(row: Any, *, allow_total_equity: bool = False) -> dict[str, Any] | None:
-    """把缺口观测返回的候选行（原始 q.* 行或已归一化点）解析成统一形状。"""
+def _candidate_row(row: Any, *, area: str = "cn") -> dict[str, Any] | None:
+    """把缺口观测返回的候选行（原始 q.* 行或已归一化点）按 area 解析成统一形状。"""
     if not isinstance(row, Mapping):
         return None
     if isinstance(row.get("q"), Mapping):
         q = row["q"]
-        def fin(path: str) -> float | None:
-            return _raw_num(_dig(q, path))
-        np_ttm = fin("ps.npatshaoehopc.ttm")
-        equity = fin("bs.tetshaoehopc.t")
-        if equity is None and allow_total_equity:
-            equity = fin("bs.toe.t")
-        revenue = fin("ps.toi.ttm")
+        paths = {
+            metric: financial_fields.paths_for(area, metric)
+            for metric in financial_fields.METRICS
+        }
+
+        def fin(metric: str) -> float | None:
+            for path in paths[metric]:
+                value = _raw_num(_dig(q, path[2:] if path.startswith("q.") else path))
+                if value is not None:
+                    return value
+            return None
+
+        np_ttm = fin("PE")
+        equity = fin("PB")
+        revenue = fin("PS")
         period_raw = next((row.get(k) for k in ("standardDate", "date", "period")
                            if row.get(k)), None)
         report_raw = row.get("reportDate", row.get("report_date"))
@@ -1062,7 +1073,7 @@ def _derive_gap_result(
             if list(rows) != list(data):
                 raise OracleInputError(
                     f"gap_observations[{iso}].rows 与 raw_response.data 不一致")
-        candidates = [c for c in (_candidate_row(r, allow_total_equity=(area == "us")) for r in rows)
+        candidates = [c for c in (_candidate_row(r, area=area) for r in rows)
                       if c is not None]
         hits = [c for c in candidates if c["period"] == period]
         res["raw_sha256"] = raw_sha
@@ -1134,7 +1145,7 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
     observations: Mapping[str, Any] | None = None
     gap_results: dict[str, dict[str, Any]] | None = None
     subtype = ""
-    metrics: list[str] = list(GAP_QUERY_METRICS)
+    metrics: list[str] = list(gap_query_metrics(area))
     url = ""
     req = entry.get("gap_request")
     if req is not None:
@@ -1174,7 +1185,7 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
                 if gres.get("state") != "B":
                     continue
                 for raw_row in gres.get("usable_rows") or []:
-                    cand = _candidate_row(raw_row, allow_total_equity=(area == "us"))
+                    cand = _candidate_row(raw_row, area=area)
                     if (cand is None or cand["period"] is None
                             or cand["report_date"] is None
                             or cand["report_date"] > as_of):
@@ -1262,8 +1273,10 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
         exp = decide(oi_dict)
         return attach({
             "passed": False, "status": exp.status, "reason": exp.reason,
-            "detail": "缺归母净资产：条件5不计算、不比较、不通过",
-            "metrics": low_metrics, "parts": {"PB": "缺归母净资产"},
+            "detail": CO.C5_REASON_MISSING_PARENT_EQUITY
+                      + "：条件5不计算、不比较、不通过",
+            "metrics": low_metrics,
+            "parts": {"PB": CO.C5_REASON_MISSING_PARENT_EQUITY},
             "streaks": {"PB": 0}, "periods": [str(pp), str(lp)], "marker": "",
             "interval_quarters": _gap_early, "missing_quarters": _missing_early,
             "gap_states": _states_early,
@@ -1987,11 +2000,21 @@ def _normalize_fs_rows(root: pathlib.Path, area: str, code: str) -> list[dict[st
         if visible is None or period is None:
             continue
         q = row.get("q") if isinstance(row.get("q"), Mapping) else {}
-        np_ttm = _raw_num(_dig(q, "ps.npatshaoehopc.ttm"))
-        equity = _raw_num(_dig(q, "bs.tetshaoehopc.t"))
-        if equity is None and area == "us":
-            equity = _raw_num(_dig(q, "bs.toe.t"))
-        revenue = _raw_num(_dig(q, "ps.toi.ttm"))
+        paths = {
+            metric: financial_fields.paths_for(area, metric)
+            for metric in financial_fields.METRICS
+        }
+
+        def fin(metric: str) -> float | None:
+            for path in paths[metric]:
+                value = _raw_num(_dig(q, path[2:] if path.startswith("q.") else path))
+                if value is not None:
+                    return value
+            return None
+
+        np_ttm = fin("PE")
+        equity = fin("PB")
+        revenue = fin("PS")
         if np_ttm is None and equity is None and revenue is None:
             continue
         dedup[(visible, period)] = {
@@ -2189,7 +2212,7 @@ def _ledger_observations(
         observations[per] = _observation(e)
     request: dict[str, Any] = {}
     if first is not None:
-        request_metrics = list(GAP_QUERY_METRICS)
+        request_metrics = list(gap_query_metrics(area))
         for per in order:
             mm = latest[per].get("metrics")
             if (isinstance(mm, list) and mm
@@ -2788,7 +2811,7 @@ def bind_c6_to_p1a(
         endpoint_path = _url_path_of(req.get("url"))
         metrics = req.get("metrics")
         if not isinstance(metrics, Sequence) or isinstance(metrics, (str, bytes)):
-            metrics = list(GAP_QUERY_METRICS)
+            metrics = list(gap_query_metrics(area))
         for iso in sorted(raw_obs, key=str):
             obs = raw_obs[iso]
             raw_sha = str(obs.get("raw_sha256") or "") if isinstance(obs, Mapping) else ""

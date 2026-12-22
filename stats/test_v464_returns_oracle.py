@@ -402,7 +402,7 @@ class TestSyntheticFinancialOracle(unittest.TestCase):
         self.assertTrue(r["passed"])
         self.assertEqual((r["status"], r["reason"]), ("pass", ""))
         self.assertEqual(r["parts"], {
-            "PE": "归母净利润TTM：+20.00%", "PB": "净资产：+10.00%",
+            "PE": "净利润TTM：+20.00%", "PB": "净资产：+10.00%",
             "PS": "营业总收入TTM：+10.00%"})
         self.assertEqual(r["streaks"], {"PE": 1, "PB": 1, "PS": 1})
         self.assertEqual(r["metric_pairs"]["PE"], {"prev": 100.0, "current": 120.0})
@@ -426,8 +426,8 @@ class TestSyntheticFinancialOracle(unittest.TestCase):
         self.assertEqual((r["status"], r["reason"]),
                          ("rejected", "条件5_财务未上升"))
         self.assertTrue(r["oracle_inputs"]["confirmed_decline"])
-        self.assertEqual(r["parts"]["PE"], "归母净利润TTM：-10.00%")
-        self.assertIn("归母净利润TTM：-10.00%（连涨0季）", r["detail"])
+        self.assertEqual(r["parts"]["PE"], "净利润TTM：-10.00%")
+        self.assertIn("净利润TTM：-10.00%（连涨0季）", r["detail"])
 
     def test_missing_field(self):
         q2 = dict(self.Q2, revenue_ttm=None)
@@ -632,8 +632,8 @@ class TestSyntheticFinancialOracle(unittest.TestCase):
                  {"date": "2026-08-25", "mc": 1200.0, "pb": 2.0}]
         r = AO.recompute_c6_index(_c6_entry([q1, q2], daily=daily))
         self.assertFalse(r["passed"])
-        self.assertEqual((r["status"], r["reason"]), ("unjudged", "缺归母净资产"))
-        self.assertEqual(r["parts"], {"PB": "缺归母净资产"})
+        self.assertEqual((r["status"], r["reason"]), ("unjudged", "缺财报权益字段"))
+        self.assertEqual(r["parts"], {"PB": "缺财报权益字段"})
         self.assertEqual(r["metric_pairs"], {"PB": {"prev": None, "current": None}})
 
     def test_aggregate_c6_pass_tamper_and_unsupported(self):
@@ -650,7 +650,7 @@ class TestSyntheticFinancialOracle(unittest.TestCase):
         self.assertEqual(out["unsupported"], [])
 
         tampered_fields = [
-            ("parts", lambda t: t["parts"].__setitem__("PE", "归母净利润TTM：+999.00%")),
+            ("parts", lambda t: t["parts"].__setitem__("PE", "净利润TTM：+999.00%")),
             ("status", lambda t: t.__setitem__("status", "rejected")),
             ("passed", lambda t: t.__setitem__("passed", False)),
             ("metric_pairs", lambda t: t["metric_pairs"]["PE"].__setitem__("current", 120.01)),

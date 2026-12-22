@@ -2176,7 +2176,7 @@ def _render_fin_periods(d: ReportData) -> str:
         "record_field_missing": "理杏仁有记录但所需财务字段缺失/不可用",
         "missing_quarter_unverified": "缺季度未核实", "span_over_12m": "跨报告期超过12个月不可比",
     }
-    labels = {"np_ttm": "净利润TTM", "equity": "净资产", "revenue_ttm": "营业总收入TTM"}
+    labels = dict(fund_mod.FIN_FIELDS)
     rows_html = ""
     for fld, label in labels.items():
         for p in d.fin_points:
@@ -2221,9 +2221,7 @@ def render_fin_distribution(d: ReportData) -> str:
         return ""
 
     blocks = []
-    for fld, label, tno in (("np_ttm", "净利润TTM", 1),
-                           ("equity", "净资产", 3),
-                           ("revenue_ttm", "营业总收入TTM", 5)):
+    for (fld, label), tno in zip(fund_mod.FIN_FIELDS, (1, 3, 5)):
         pdist = fund_mod.pct_distribution(d.fin_points, fld)
         qdist = fund_mod.qoq_bins(d.fin_points, fld)
 

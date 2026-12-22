@@ -383,7 +383,7 @@ def check_token_pool():
 # ---------- F ----------
 #: 方案 §五 要求的全部模块（缺一个就报出来，不自欺）
 REQUIRED_MODULES = (
-    "config.py", "contracts.py", "data_source.py", "precompute.py",
+    "config.py", "contracts.py", "financial_fields.py", "data_source.py", "precompute.py",
     "stats/percentile.py", "stats/tradingcal.py", "stats/stats_hold.py",
     "stats/attribution.py", "stats/correlation.py", "stats/fundamentals.py",
     "report.py", "run.py", "analyze.py", "SKILL.md",
