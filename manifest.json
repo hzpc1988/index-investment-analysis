@@ -244,7 +244,7 @@
     "P2：Gitee Go 流水线需在仓库「流水线」页启用一次；GitHub Actions 需镜像仓",
     "待有效 token：E34 字段复核、跟踪基金字段实测、港美股 r_cp 三项仍为「未测出」"
   ],
-  "docs_sha256": "74ec14c9f9cd4234efac53f4c4c7e04402a6df92b5e1a20090a783d024c8e6ed",
+  "docs_sha256": "3574476ae35bbb451a64976a5e2145043f0f5055073384bd44a9249560139502",
   "_docs_sha256_说明": "两份交付文档（顺序：方案md/记录md；名字与字节一起进 hash）的合并 sha256。v78 起 HTML 不入库、不计入指纹（由 build_html.py 本地生成）。用途见 precommit_check.py 第①道闸门：指纹一致 = 本次只动了工具，允许同版本重提交。",
   "security_notes_v78": [
     "已删除 vault/lixinger.enc 与公开常量兜底：v67–v77 的设计可被任何人解出 token（2026-10-22 三组复现）。",

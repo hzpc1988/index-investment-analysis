@@ -840,6 +840,7 @@ def _version_files():
     paths = [pathlib.Path(VERSION_FILE), pathlib.Path(MANIFEST), pathlib.Path(PLAN),
              pathlib.Path(RECORD), pathlib.Path(CHANGELOG)]
     names = ["SKILL.md", "指数投资分析Skill方案.html", "论证过程记录.html",
+             "docs/release_reviews.jsonl",
              *_GENERATED_DOC_NAMES]
     try:
         import docs_current
@@ -1156,6 +1157,19 @@ def finalize_version_lock() -> bool:
     return verify_version_lock()
 
 
+def gate_release_governance(files: list[str], old: int, new: int,
+                            reviewed_by: str = "", reviewed_note: str = "") -> tuple[bool, dict]:
+    """发布治理闸门（v480）：人工审阅签字 + 行为/规则改动的文档与新报告证据。"""
+    import release_gates
+    return release_gates.preflight(BASE, files, old, new, reviewed_by, reviewed_note)
+
+
+def record_release_review(version: int, info: dict) -> bool:
+    """把本次人工审阅签字写入发布记录（由 release.main 在事务备份后调用）。"""
+    import release_gates
+    return release_gates.record_review(BASE, version, info)
+
+
 def main():
     ap = argparse.ArgumentParser(description="唯一发布入口")
     ap.add_argument("note", nargs="?", default="", help="一句话修订说明")
@@ -1165,6 +1179,8 @@ def main():
     ap.add_argument("--already-uploaded", action="store_true",
                     help="四份文档已上传并 confirm，只做落库核对（v52，用于分步发布）")
     ap.add_argument("--no-push", action="store_true", help="只提交不推送")
+    ap.add_argument("--reviewed-by", default="", help="人工审阅人姓名（正式发布必填，且不能是 git 作者本人）")
+    ap.add_argument("--review-note", default="", help="人工审阅结论/核对说明（正式发布必填）")
     ap.add_argument("--listing", action="store_true",
                     help="只取网盘四份文档所在目录的全量清单，输出到 /tmp/_tdrive_list.json")
     args = ap.parse_args()
@@ -1222,6 +1238,7 @@ def main():
     print(f"检测到 {len(files0)} 个文件改动")
 
     old = read_ver()
+    new = args.ver or (old + 1)
 
     # ⚠️ 版本号跳号修复（v24→v26 漏掉 v25 的教训）：
     # 原实现是先 sync_version(new) 把 VERSION 写成 new，再做自检/文档闸门；
@@ -1231,6 +1248,11 @@ def main():
     # 现在的顺序：**所有只读前置检查（自检、闸门）全部通过之后，才动版本号**。
     # 这样任何中途失败都不会留下半成品版本。
     print("\n── ③ 前置检查（只读，不改任何文件）──")
+    gov_ok, gov_info = gate_release_governance(
+        files0, old, new, args.reviewed_by, args.review_note)
+    if not gov_ok:
+        print("\n发布治理闸门未通过，未改动任何文件。修好后重跑。")
+        return 5
     if not gate_selfcheck(allow_version_drift=True):
         print("\n自检未通过，未改动任何文件。修好后重跑。")
         return 1
@@ -1238,7 +1260,6 @@ def main():
         print("\n文档闸门预检未通过，未改动任何文件。")
         return 2
 
-    new = args.ver or (old + 1)
     note = args.note or "（未填写说明）"
     print(f"\n版本：v{old} → v{new}")
 
@@ -1251,6 +1272,11 @@ def main():
         print(f"\n  ✗ 版本事务备份失败，未改动任何文件：{type(e).__name__}: {e}")
         return 1
     reg_backup: dict | None = None
+
+    if not record_release_review(new, gov_info):
+        ok_restore = _restore(backup)
+        print("  ✗ 写人工审阅记录失败" + ("，已回滚" if ok_restore else "，回滚未完成"))
+        return 5
 
     # ④ 版本同步（此时才有写操作；且先备份，失败可回滚）
     #
