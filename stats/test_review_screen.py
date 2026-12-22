@@ -1316,7 +1316,7 @@ def test_c5_unverified_gap_is_unjudged_not_quarterly_qoq():
     assert got["marker"] == ""
 
 
-def test_c5_known_decline_beats_other_missing_field():
+def test_c5_missing_parent_equity_is_marked_without_comparison():
     import screen
     fin = [
         SimpleNamespace(period=dt.date(2025, 12, 31), visible_from=dt.date(2026, 4, 25),
@@ -1325,7 +1325,8 @@ def test_c5_known_decline_beats_other_missing_field():
                         np_ttm=90.0, equity=None, revenue_ttm=330.0),
     ]
     got = screen.c5_financial_growth(fin, ["PE", "PB"], as_of=dt.date(2026, 12, 17))
-    assert got["status"] == "rejected" and got["reason"] == "c5_financial_decline"
+    assert got["status"] == "unjudged" and got["reason"] == "缺归母净资产"
+    assert got["parts"] == {"PB": "缺归母净资产"}
 
 
 # ====================================================================== M-05

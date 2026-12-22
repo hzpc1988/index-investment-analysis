@@ -59,7 +59,7 @@ def _bind_release(root: pathlib.Path, monkeypatch):
     monkeypatch.setattr(release, "BASE", root)
     monkeypatch.setattr(release, "VERSION_FILE", root / "VERSION")
     monkeypatch.setattr(release, "MANIFEST", root / "manifest.json")
-    monkeypatch.setattr(release, "PLAN", root / "架构论证方案.md")
+    monkeypatch.setattr(release, "PLAN", root / "指数投资分析Skill方案.md")
     monkeypatch.setattr(release, "RECORD", root / "论证过程记录.md")
     monkeypatch.setattr(release, "CHANGELOG", root / "CHANGELOG.md")
     monkeypatch.setattr(docs_current, "BASE", root)
@@ -832,9 +832,9 @@ def test_r01_code_hash_ignores_ignored_local_files_and_detects_changes(
 
 # ---------------------------------------------------------------- R-01 发布锁/事务
 _REQUIRED_VERSION_FILES = {
-    "VERSION", "manifest.json", "SKILL.md", "架构论证方案.md", "论证过程记录.md",
+    "VERSION", "manifest.json", "SKILL.md", "指数投资分析Skill方案.md", "论证过程记录.md",
     "CHANGELOG.md", "README.md", "AGENTS.md", "AUTO.md", "WORKBUDDY.md",
-    "TOKEN-恢复指引.md", "version_lock.json", "架构论证方案.html", "论证过程记录.html",
+    "TOKEN-恢复指引.md", "version_lock.json", "指数投资分析Skill方案.html", "论证过程记录.html",
 }
 
 
@@ -952,7 +952,7 @@ def test_r01_main_final_lock_failure_rolls_back_html_and_changelog(tmp, monkeypa
     release, _docs_current, vc = _bind_release(root, monkeypatch)
     import install
 
-    plan_html = root / "架构论证方案.html"
+    plan_html = root / "指数投资分析Skill方案.html"
     record_html = root / "论证过程记录.html"
     plan_html.write_text("<html>old plan</html>", encoding="utf-8")
     record_html.write_text("<html>old record</html>", encoding="utf-8")
@@ -1021,7 +1021,7 @@ def test_r01_stale_ticket_rolls_back_repo_and_external_registration(tmp, monkeyp
     monkeypatch.setattr(release, "changed_files", lambda: ["release.py"])
     monkeypatch.setattr(release, "gate_selfcheck", lambda *, allow_version_drift=False: True)
     monkeypatch.setattr(release, "gate_docs", lambda **kw: True)
-    monkeypatch.setattr(release, "stale_tickets", lambda: ["架构论证方案.md（模拟票据过期）"])
+    monkeypatch.setattr(release, "stale_tickets", lambda: ["指数投资分析Skill方案.md（模拟票据过期）"])
     monkeypatch.setattr(sys, "argv", ["release.py", "票券失败回滚回归",
                                       "--ver", str(old + 1), "--no-push"])
     rc = release.main()
@@ -1058,7 +1058,7 @@ def test_r01_record_fingerprint_exceptions_restore_manifest_and_lock(tmp, monkey
     """manifest 写异常 / lock_before 之外异常必须返回 False 且不留下半状态。"""
     root = _copy_repo(tmp)
     release, _docs_current, vc = _bind_release(root, monkeypatch)
-    plan = root / "架构论证方案.md"
+    plan = root / "指数投资分析Skill方案.md"
     plan.write_text(plan.read_text(encoding="utf-8") + "\n<!-- fingerprint change -->\n",
                     encoding="utf-8")
     man_before = (root / "manifest.json").read_bytes()
@@ -1155,7 +1155,7 @@ def test_l03_same_version_cross_day_idempotent_and_upgrade_refreshes_dates(tmp, 
     manifest0 = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
     old_date = manifest0["date"]
     tracked = [root / n for n in (
-        "VERSION", "manifest.json", "SKILL.md", "架构论证方案.md", "论证过程记录.md",
+        "VERSION", "manifest.json", "SKILL.md", "指数投资分析Skill方案.md", "论证过程记录.md",
         "README.md", "AGENTS.md", "AUTO.md", "WORKBUDDY.md", "TOKEN-恢复指引.md",
         "version_lock.json")]
 
@@ -1174,7 +1174,7 @@ def test_l03_same_version_cross_day_idempotent_and_upgrade_refreshes_dates(tmp, 
     _freeze_release_date(monkeypatch, 2027, 1, 5)
     release.sync_version(old + 1)
     assert json.loads((root / "manifest.json").read_text(encoding="utf-8"))["date"] == "2027-01-05"
-    plan = (root / "架构论证方案.md").read_text(encoding="utf-8")
+    plan = (root / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
     record = (root / "论证过程记录.md").read_text(encoding="utf-8")
     assert f"**版本 {old + 1}**（2027-01-05）" in plan
     assert f"*版本 **{old + 1}**（2027-01-05）。" in plan
@@ -1388,7 +1388,7 @@ def test_m16_missing_carrier_or_docs_sha_fails_write_and_check(tmp, monkeypatch,
         p.write_text(_re.sub(r"(?m)^version:\s*\d+\s*$\n?", "", p.read_text(encoding="utf-8"),
                              count=1), encoding="utf-8")
     elif mutation == "plan_version":
-        p = root / "架构论证方案.md"
+        p = root / "指数投资分析Skill方案.md"
         p.write_text(_re.sub(r"\*\*版本\s*\d+\*\*", "**版本**",
                              p.read_text(encoding="utf-8")), encoding="utf-8")
     elif mutation == "record_version":

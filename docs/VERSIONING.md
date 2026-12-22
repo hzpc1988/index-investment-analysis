@@ -14,7 +14,7 @@
 | `VERSION` | 整数版本 |
 | `manifest.json` | `version` |
 | `SKILL.md` | frontmatter `version:` |
-| `架构论证方案.md` | `**版本 N**` |
+| `指数投资分析Skill方案.md` | `**版本 N**` |
 | `论证过程记录.md` | `**版本 N**` |
 
 `manifest.docs_sha256` 还必须等于当前两份文档的合并指纹。

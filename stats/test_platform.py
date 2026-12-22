@@ -224,21 +224,21 @@ def test_version_bump_refreshes_all_release_dates(tmp, monkeypatch):
     import docs_current
     import version_consistency
 
-    for name in ("VERSION", "manifest.json", "SKILL.md", "架构论证方案.md", "论证过程记录.md"):
+    for name in ("VERSION", "manifest.json", "SKILL.md", "指数投资分析Skill方案.md", "论证过程记录.md"):
         shutil.copy2(BASE / name, tmp / name)
     old = int((tmp / "VERSION").read_text(encoding="utf-8").strip())
     new = old + 1
     monkeypatch.setattr(release, "BASE", tmp)
     monkeypatch.setattr(release, "VERSION_FILE", tmp / "VERSION")
     monkeypatch.setattr(release, "MANIFEST", tmp / "manifest.json")
-    monkeypatch.setattr(release, "PLAN", tmp / "架构论证方案.md")
+    monkeypatch.setattr(release, "PLAN", tmp / "指数投资分析Skill方案.md")
     monkeypatch.setattr(release, "RECORD", tmp / "论证过程记录.md")
     monkeypatch.setattr(docs_current, "write_all", lambda: None)
     monkeypatch.setattr(version_consistency, "write_lock", lambda: None)
 
     release.sync_version(new)
     today = dt.date.today().isoformat()
-    plan = (tmp / "架构论证方案.md").read_text(encoding="utf-8")
+    plan = (tmp / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
     record = (tmp / "论证过程记录.md").read_text(encoding="utf-8")
     assert f"**版本 {new}**（{today}）" in plan.splitlines()[2]
     assert f"*版本 **{new}**（{today}）。" in plan.splitlines()[-1]
@@ -246,7 +246,7 @@ def test_version_bump_refreshes_all_release_dates(tmp, monkeypatch):
     assert json.loads((tmp / "manifest.json").read_text(encoding="utf-8"))["version"] == new
 
     snapshot = {name: (tmp / name).read_bytes() for name in
-                ("VERSION", "manifest.json", "SKILL.md", "架构论证方案.md", "论证过程记录.md")}
+                ("VERSION", "manifest.json", "SKILL.md", "指数投资分析Skill方案.md", "论证过程记录.md")}
     release.sync_version(new)  # 同版本重复同步不得改写任一交付文档的字节
     for name, expected in snapshot.items():
         assert (tmp / name).read_bytes() == expected, name
@@ -348,7 +348,7 @@ def test_gitless_install_fallback_wired():
 
 def test_text_files_use_lf_and_release_preserves_lf():
     """同一版本在不同平台必须产出相同字节（文档指纹/版本号依赖字节）。"""
-    for name in ("VERSION", "manifest.json", "SKILL.md", "架构论证方案.md", "论证过程记录.md"):
+    for name in ("VERSION", "manifest.json", "SKILL.md", "指数投资分析Skill方案.md", "论证过程记录.md"):
         raw = (BASE / name).read_bytes()
         assert b"\r\n" not in raw, f"{name} 含 CRLF：Windows/Linux 会产出不同指纹"
     ver = (BASE / "VERSION").read_bytes()
@@ -800,7 +800,7 @@ def test_docs_sync_help():
     assert r.returncode == 0 and "docs_sync" in r.stdout
     assert "--pull" in r.stdout and "--build" in r.stdout
     import docs_sync as _ds
-    assert "架构论证方案" in (_ds.__doc__ or "") and "Gitee" in (_ds.__doc__ or "")
+    assert "指数投资分析Skill方案" in (_ds.__doc__ or "") and "Gitee" in (_ds.__doc__ or "")
 
 
 def test_docs_sync_pull_writes_and_backs_up(tmp, monkeypatch):
@@ -808,12 +808,12 @@ def test_docs_sync_pull_writes_and_backs_up(tmp, monkeypatch):
     monkeypatch.setattr(ds, "BASE", tmp)
     monkeypatch.setattr(ds, "_fetch",
                         lambda name, **kw: "# new doc **版本 88**".encode("utf-8"))
-    (tmp / "架构论证方案.md").write_text("# old **版本 77**", encoding="utf-8")
+    (tmp / "指数投资分析Skill方案.md").write_text("# old **版本 77**", encoding="utf-8")
     (tmp / "VERSION").write_text("88\n", encoding="utf-8")
     rc = ds.cmd_pull()
     assert rc == 0
-    assert "版本 88" in (tmp / "架构论证方案.md").read_text(encoding="utf-8")
-    assert (tmp / "架构论证方案.md.bak_v88").is_file(), "旧文档必须先备份"
+    assert "版本 88" in (tmp / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
+    assert (tmp / "指数投资分析Skill方案.md.bak_v88").is_file(), "旧文档必须先备份"
 
 
 def test_session_start_version_check_flag():
@@ -2814,23 +2814,21 @@ def test_v395_selfcheck_emits_failure_line_on_unexpected_exception(monkeypatch, 
 
 
 def test_v395_docs_readme_states_and_arch_sync_with_implementation():
-    """L-02 与 M-18：README 无 {states} 残留；权威方案与现行统计/归因实现一致。"""
+    """v471：入口文档无占位残留；三份主文档真源分离，业务规则归口径规约。"""
     import docs_current
     readme = (BASE / "README.md").read_text(encoding="utf-8")
     assert "{states}" not in readme
     for label in ("可投候选：全部硬条件通过", "否决：有明确失败原因",
                   "资料不全（未判定）：资料没取全，不构成否决"):
         assert label in readme, label
-    plan = (BASE / "架构论证方案.md").read_text(encoding="utf-8")
-    for stale in ("块与块不重叠", "正好把重叠切干净", "三套并列表",
-                  "[4,8)>8%", "P50/当日估值；>65% 卖出"):
-        assert stale not in plan, stale
-    for need in ("circular moving block", "回绕", "可重叠", "floor(n/H)", "ceil(n/H)",
-                 "4.2.1", "4.2.2", "4.2.3", "自身分位", "落窗交易日",
-                 "[4%,8%]", "倒数式", "v_now / P50", "min(P50 / v_now, 持仓)",
-                 "缺价日不成交", "上一有效收盘价", "is_comparable",
-                 "不降低长期高水位", "fail-closed 副作用", "覆盖缩减已记录"):
-        assert need in plan, need
+    plan = (BASE / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
+    domain = (BASE / "口径规约.md").read_text(encoding="utf-8")
+    assert "业务口径唯一真源" in plan and "口径规约.md" in plan
+    assert not (BASE / "数字口径与数字审计.md").exists()
+    assert not (BASE / "docs" / "unified_plan_v3.0.md").exists()
+    for need in ("最大余数法", "缺归母净资产", "财务报告不足两期",
+                 "倒数式", "缺价顺延", "定义-判定-应用-验证"):
+        assert need in domain, need
     assert not docs_current.critical_doc_errors()
     assert not docs_current.check()
     ci_src = (BASE / "ci_check.py").read_text(encoding="utf-8")
@@ -3056,7 +3054,7 @@ def _mini_gate_repo(tmp, *, stub_selfcheck=True):
     root.mkdir()
     for rel in ("precommit_check.py", "version_consistency.py", "check_no_secret.py",
                 "config.py", "VERSION", "manifest.json", "SKILL.md",
-                "架构论证方案.md", "论证过程记录.md",
+                "指数投资分析Skill方案.md", "论证过程记录.md",
                 "githooks/pre-push", "githooks/pre-commit"):
         dst = root / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -3180,7 +3178,7 @@ def test_v396_docs_fingerprint_normalizes_crlf_and_quick_gate(tmp):
     copy_dir = _refresh_copy_state(_copy_for_gate(tmp))
     env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp),
            "PYTHONDONTWRITEBYTECODE": "1"}
-    docs = ("架构论证方案.md", "论证过程记录.md")
+    docs = ("指数投资分析Skill方案.md", "论证过程记录.md")
     for name in docs:
         p = copy_dir / name
         p.write_bytes(p.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
@@ -3195,7 +3193,7 @@ def test_v396_docs_fingerprint_normalizes_crlf_and_quick_gate(tmp):
     assert q.returncode == 0, qout[-1500:]
     assert "版本一致性 v" in qout and "版本/文档/代码锁" in qout
     # 改文档内容但不更新 manifest 指纹/锁 → quick 必须非零（含 --check 的版本/文档指纹）
-    plan = copy_dir / "架构论证方案.md"
+    plan = copy_dir / "指数投资分析Skill方案.md"
     plan.write_bytes(plan.read_bytes() + " ".encode("utf-8"))
     q2 = subprocess.run([sys.executable, str(copy_dir / "ci_check.py"), "--quick"],
                         cwd=str(copy_dir), env=env, capture_output=True, text=True,

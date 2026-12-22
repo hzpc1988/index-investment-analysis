@@ -35,7 +35,7 @@ TICKET_DIR = pathlib.Path("/tmp")
 
 #: 文档名 → 本地文件名（与 sync.py 的 DOCS 一致）
 DOCS = {
-    "架构论证方案": {"md": "架构论证方案.md", "html": "架构论证方案.html"},
+    "指数投资分析Skill方案": {"md": "指数投资分析Skill方案.md", "html": "指数投资分析Skill方案.html"},
     "论证过程记录": {"md": "论证过程记录.md", "html": "论证过程记录.html"},
 }
 

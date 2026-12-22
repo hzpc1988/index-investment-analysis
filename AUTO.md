@@ -1,7 +1,7 @@
-<!-- 本文件由 docs_current.py 生成；版本：470 -->
+<!-- 本文件由 docs_current.py 生成；版本：471 -->
 # 自动化与发布
 
-当前版本：**v470**
+当前版本：**v471**
 
 ## 常跑
 
@@ -58,7 +58,7 @@ WorkBuddy / 千问等平台是否可用，取决于平台是否提供执行入�
 
 ```text
 SKILL.md 触发词块 ← triggers.py 的唯一清单，docs_current.py --write 自动重写
-架构论证方案.md 运行事实块 ← stats/criteria.py、stats/percentile.py、screen.py、atlas.py、run.py
+指数投资分析Skill方案.md 运行事实块 ← stats/criteria.py、stats/percentile.py、screen.py、atlas.py、run.py
 docs_current.py --check → 生成文档、自动块、版本日期、旧口径/旧文件名残留一并校验
 release.sync_version() → 真实升版时同步刷新方案首尾注与记录版本行的日期；同版本重复同步保持字节幂等
 ```

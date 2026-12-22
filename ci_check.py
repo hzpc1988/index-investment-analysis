@@ -9,7 +9,7 @@ Gitee Go / GitHub Actions 可以跑，但**本机中文 Windows 没有 git 也�
 检查项：
   ① 语法：`compileall`（全仓库）
   ② 版本一致性：VERSION / manifest.version / SKILL.md version 三者相等；
-     且两份交付文档（架构论证方案.md / 论证过程记录.md）的指纹与
+     且两份交付文档（指数投资分析Skill方案.md / 论证过程记录.md）的指纹与
      manifest.docs_sha256 一致（防止「改了文档没升版」）。
   ③ 生成文档版本/路径（docs_current.py --check，quick / 完整模式都跑）
   ④ 版本/文档/代码锁：version_consistency.py --check（**quick 也跑**；

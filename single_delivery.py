@@ -1529,6 +1529,7 @@ def freeze_single_generation(root: pathlib.Path, out_dir: pathlib.Path,
         shutil.copytree(src_day, dst_day,
                         ignore=shutil.ignore_patterns(*_snapshot_ignore_patterns()))
         for name in ("VERSION", "market_calendar.json", C.PLAN_RELPATH,
+                     C.LEGACY_PLAN_RELPATH,
                      *C.CHECKER_FILES, *C.SINGLE_CHECKER_FILES):
             src = root / name
             if src.is_file():
@@ -1699,7 +1700,7 @@ def _validate_issued_single_snapshot(snap_root: pathlib.Path, snap_out: pathlib.
             issues.append("seal.manifest_sha256 与 generation_manifest 不符")
         if seal_obj.get("checker_sha256") != C.single_checker_sha256(snap_root):
             issues.append("seal.checker_sha256 与快照 checker 不符")
-        if seal_obj.get("plan_sha256") != C.plan_sha256(snap_root):
+        if seal_obj.get("plan_sha256") != C.plan_sha256(snap_root, version=seal_obj.get("version")):
             issues.append("seal.plan_sha256 与快照 plan 不符")
         if seal_obj.get("audit_report_sha256") is None or seal_obj.get("manifest_sha256") is None:
             issues.append("seal 缺少审计/清单绑定")
@@ -1891,7 +1892,7 @@ def verify_single_report(root: pathlib.Path, out_dir: pathlib.Path) -> dict[str,
         errors.append("seal area/code/report_date 与受管路径不一致")
     if seal.get("checker_sha256") != C.single_checker_sha256(root):
         errors.append("checker_sha256 与当前接受单指数审计检查器不一致")
-    if seal.get("plan_sha256") != C.plan_sha256(root):
+    if seal.get("plan_sha256") != C.plan_sha256(root, version=seal.get("version")):
         errors.append("plan_sha256 与冻结统一规划不一致")
     if not isinstance(seal.get("build_id"), str) or not seal.get("build_id"):
         errors.append("seal.build_id 缺失")

@@ -623,7 +623,7 @@ class TestSyntheticFinancialOracle(unittest.TestCase):
         self.assertEqual(r["parts"], {})
         self.assertEqual(r["streaks"], {})
 
-    def test_equity_fallback_uses_daily_mc_over_pb(self):
+    def test_missing_parent_equity_is_marked_not_backfilled(self):
         q1 = _fin_point("2026-03-31", "2026-04-30", np_ttm=100.0, equity=None,
                         revenue_ttm=200.0, report_type="first_quarterly_report")
         q2 = _fin_point("2026-06-30", "2026-08-25", np_ttm=120.0, equity=None,
@@ -631,9 +631,10 @@ class TestSyntheticFinancialOracle(unittest.TestCase):
         daily = [{"date": "2026-04-30", "mc": 1000.0, "pb": 2.0},
                  {"date": "2026-08-25", "mc": 1200.0, "pb": 2.0}]
         r = AO.recompute_c6_index(_c6_entry([q1, q2], daily=daily))
-        self.assertTrue(r["passed"])
-        self.assertEqual(r["metric_pairs"]["PB"], {"prev": 500.0, "current": 600.0})
-        self.assertEqual(r["parts"]["PB"], "净资产：+20.00%")
+        self.assertFalse(r["passed"])
+        self.assertEqual((r["status"], r["reason"]), ("unjudged", "缺归母净资产"))
+        self.assertEqual(r["parts"], {"PB": "缺归母净资产"})
+        self.assertNotIn("metric_pairs", r)
 
     def test_aggregate_c6_pass_tamper_and_unsupported(self):
         expected = AO.recompute_c6_index(_c6_entry([self.Q1, self.Q2]))

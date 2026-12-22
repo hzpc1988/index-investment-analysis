@@ -202,7 +202,6 @@ def normalize_fin(
     *,
     code: str = "",
     allow_us_fallback: bool = False,
-    allow_total_equity_fallback: bool = False,
 ) -> tuple[list[FinPoint], dict[str, int]]:
     """规整财务记录，按 `reportDate` 升序。
 
@@ -216,7 +215,7 @@ def normalize_fin(
     out: dict[tuple[dt.date, dt.date], FinPoint] = {}
     allowed = ALLOWED_FIN | (
         ALLOWED_FIN_US_EXTRA
-        if (allow_us_fallback or allow_total_equity_fallback)
+        if allow_us_fallback
         else frozenset()
     )
 
@@ -252,7 +251,7 @@ def normalize_fin(
 
         np_ttm = fin("q.ps.npatshaoehopc.ttm")
         equity = fin("q.bs.tetshaoehopc.t")
-        if equity is None and (allow_us_fallback or allow_total_equity_fallback):
+        if equity is None and allow_us_fallback:
             equity = fin("q.bs.toe.t")
         revenue = fin("q.ps.toi.ttm")
 

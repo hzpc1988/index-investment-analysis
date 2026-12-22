@@ -66,7 +66,10 @@ SINGLE_CHECKER_FILES: tuple[str, ...] = CHECKER_FILES + (
     "birth_certificate.py",
     "facts.py",
 )
-PLAN_RELPATH = "docs/unified_plan_v3.0.md"
+PLAN_RELPATH = "口径规约.md"
+# v471：旧协议原文退出独立文档，只保留逐字节归档供 v470 及更早报告复核。
+LEGACY_PLAN_RELPATH = "docs/history/unified_plan_v3.0.frozen.txt"
+LEGACY_PLAN_MAX_VERSION = 470
 
 #: 当前已知的最新协议门禁版本（v464 raw 回执 / v465 归档清单+日历 provenance）。
 #: 审计门禁遇到缺失/非法的 manifest.version 时按该上限执行（fail-closed，绝不降级）。
@@ -248,8 +251,21 @@ def single_checker_sha256(root: pathlib.Path) -> str:
     return sha256_bytes(canonical_json(entries).encode("utf-8"))
 
 
-def plan_sha256(root: pathlib.Path) -> str:
-    p = root / PLAN_RELPATH
+def plan_sha256(root: pathlib.Path, version: Any = None) -> str:
+    if version is None:
+        # 新签发时按仓库当前版本选择：v471+ 用新口径规约；旧版本夹具/旧代用冻结原文。
+        try:
+            version = int((root / "VERSION").read_text(encoding="utf-8").strip())
+        except (OSError, TypeError, ValueError):
+            version = None
+    rel = PLAN_RELPATH
+    if version is not None:
+        try:
+            if int(version) <= LEGACY_PLAN_MAX_VERSION:
+                rel = LEGACY_PLAN_RELPATH
+        except (TypeError, ValueError):
+            pass
+    p = root / rel
     if not p.is_file():
         return "missing"
     return sha256_file(p)

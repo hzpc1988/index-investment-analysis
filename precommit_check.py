@@ -35,8 +35,8 @@ VERSION_ONLY = {
     "CHANGELOG.md",
     "manifest.json",
     "论证过程记录.md",
-    "架构论证方案.md",
-    "架构论证方案.html",
+    "指数投资分析Skill方案.md",
+    "指数投资分析Skill方案.html",
     "论证过程记录.html",
 }
 
@@ -105,7 +105,7 @@ def staged_version_bumped() -> bool:
 #: 由 build_html.py 在发布时本地生成）。若继续把 HTML 放进指纹，仓库里没有它时
 #: `docs_fingerprint()` 会返回 None，闸门会把任何一次提交都误判成「内容文件有改动」。
 DOC_FILES = (
-    "架构论证方案.md",
+    "指数投资分析Skill方案.md",
     "论证过程记录.md",
 )
 

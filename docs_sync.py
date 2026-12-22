@@ -4,7 +4,7 @@
 
 ## 背景（WorkBuddy 现场问题）
 
-WorkBuddy 的项目网盘里存着 v77 的《架构论证方案》《论证过程记录》四份文档。
+WorkBuddy 的项目网盘里存着 v77 的《指数投资分析Skill方案》《论证过程记录》四份文档。
 它不知道 Gitee 地址、也没有持久凭证，于是「只会读网盘老版本」。
 但本项目的**唯一真源是 Gitee `main`**：网盘只能当镜像/备份，不能当真源。
 
@@ -40,7 +40,7 @@ import urllib.request
 BASE = pathlib.Path(__file__).resolve().parent
 REPO = "rising-of-the-dragon/index-investment-analysis"
 RAW = f"https://gitee.com/{REPO}/raw/main"
-DOCS = ("架构论证方案.md", "论证过程记录.md")
+DOCS = ("指数投资分析Skill方案.md", "论证过程记录.md")
 
 
 def _fetch(name: str, timeout: float = 20.0, retries: int = 3) -> bytes | None:
@@ -123,7 +123,7 @@ def cmd_pull() -> int:
         changed += 1
         print(f"  ✓ 已更新 {name}（{len(remote)}B，版本行 v{_ver(remote.decode('utf-8', 'replace'))}）")
     print(f"✓ 文档同步完成：更新 {changed} 份")
-    print("下一步：用私有网盘工具把 架构论证方案.md / 论证过程记录.md（及 build 出的 html）"
+    print("下一步：用私有网盘工具把 指数投资分析Skill方案.md / 论证过程记录.md（及 build 出的 html）"
           "上传到原目录替换旧版；旧版先改名 _backup。")
     return 0
 

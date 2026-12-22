@@ -178,7 +178,7 @@ def test_complete_listing_is_accepted():
     """反向：真·全量清单必须放行。只测「该拒的拒了」，就会奖励「一律拒绝」。"""
     import verify_remote as vr
 
-    good = _listing([_entry("架构论证方案", "md", 124982),
+    good = _listing([_entry("指数投资分析Skill方案", "md", 124982),
                      _entry("论证过程记录", "html", 186514),
                      _entry("资产库使用指南", "pdf", 898312)])
     ok, why = vr.listing_is_complete(good)
@@ -241,10 +241,10 @@ def test_stale_size_with_matching_body_passes():
     import verify_remote as vr
 
     tmp = pathlib.Path(_tmpdir())
-    (tmp / "架构论证方案.md").write_text("正文" * 100, encoding="utf-8")
-    remote = {"架构论证方案_v66.md": 124982}      # 落后的旧值
-    local = {"架构论证方案.md": (tmp / "架构论证方案.md").stat().st_size}
-    body = {"架构论证方案_v66.md": "正文" * 100}
+    (tmp / "指数投资分析Skill方案.md").write_text("正文" * 100, encoding="utf-8")
+    remote = {"指数投资分析Skill方案_v66.md": 124982}      # 落后的旧值
+    local = {"指数投资分析Skill方案.md": (tmp / "指数投资分析Skill方案.md").stat().st_size}
+    body = {"指数投资分析Skill方案_v66.md": "正文" * 100}
 
     ok, rows = vr.compare(remote, local, 66, bodies=body, base=tmp)
     assert ok, f"正文能读到却仍判失败：{rows}"
@@ -318,12 +318,12 @@ def test_body_naming_agrees_between_loader_and_compare():
     真事故：v70 发布时四份 PUT 全 200、四份 confirm 全拿到 file_id、
     `dir_list` 尺寸四份全对，但核对四份全红：
 
-        缺 /tmp/_tdrive_bodies/架构论证方案_v70.md（下载丢了），无法以正文为准
+        缺 /tmp/_tdrive_bodies/指数投资分析Skill方案_v70.md（下载丢了），无法以正文为准
 
     于是我把四份原文重下了三遍、换了三种命名（带 `_v70` / 不带 / 两种都留），
     **每一次都是同一句话**。真相是：`load_bodies()` 只登记不带版本号的键
-    （`架构论证方案.md`），而 `compare()` 用 `want = f"{stem}_v{ver}.{ext}"` 查
-    带版本号的键（`架构论证方案_v70.md`）。两边对文件名的理解相反，
+    （`指数投资分析Skill方案.md`），而 `compare()` 用 `want = f"{stem}_v{ver}.{ext}"` 查
+    带版本号的键（`指数投资分析Skill方案_v70.md`）。两边对文件名的理解相反，
     **无论存成哪种名字都必有一边对不上**。
 
     所以这条测试不测「读得到文件」，测的是**两个函数的命名约定一致**：
@@ -340,18 +340,18 @@ def test_body_naming_agrees_between_loader_and_compare():
     ver = int((pathlib.Path(vr.BASE) / "VERSION").read_text(encoding="utf-8").strip())
     tmp = pathlib.Path(_tmpdir())
     # 只放一份文件、叫网盘对象的名字，另一个名字**故意不放**
-    (tmp / f"架构论证方案_v{ver}.md").write_text("正文", encoding="utf-8")
+    (tmp / f"指数投资分析Skill方案_v{ver}.md").write_text("正文", encoding="utf-8")
 
     bodies, bad = vr.load_bodies(str(tmp))
     assert not bad, f"不该有读不出来的：{bad}"
-    want = f"架构论证方案_v{ver}.md"          # compare() 实际会查的名字
+    want = f"指数投资分析Skill方案_v{ver}.md"          # compare() 实际会查的名字
     assert want in bodies, (
         f"load_bodies 没交出 compare 要查的键 {want!r}；"
         f"实际交出 {sorted(bodies)} —— 两边命名约定不一致（E90）")
 
     # 反向：只放不带版本号的文件，compare 也得能查到
     tmp2 = pathlib.Path(_tmpdir())
-    (tmp2 / "架构论证方案.md").write_text("正文", encoding="utf-8")
+    (tmp2 / "指数投资分析Skill方案.md").write_text("正文", encoding="utf-8")
     bodies2, _ = vr.load_bodies(str(tmp2))
     assert want in bodies2, (
         f"只有不带版本号的文件时，也应能对上 {want!r}；实际 {sorted(bodies2)}")
