@@ -1074,6 +1074,8 @@ def evaluate_c6_parts_derived(results: Mapping[str, Any]) -> dict[str, Any]:
                         decline_any = True
                 try:
                     want = _c6_part_text(metric, prev, cur)
+                    if metric == "PB" and (prev is None or cur is None) and oi.get("missing_parent_equity"):
+                        want = "缺归母净资产"
                 except Exception as exc:  # noqa: BLE001
                     issues.append(f"parts.{metric} 无法重算：{type(exc).__name__}: {exc}")
                     row_parts_ok = False

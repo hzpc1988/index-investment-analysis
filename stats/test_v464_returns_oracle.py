@@ -424,7 +424,7 @@ class TestSyntheticFinancialOracle(unittest.TestCase):
         r = AO.recompute_c6_index(_c6_entry([self.Q1, q2]))
         self.assertFalse(r["passed"])
         self.assertEqual((r["status"], r["reason"]),
-                         ("rejected", "c5_financial_decline"))
+                         ("rejected", "条件5_财务未上升"))
         self.assertTrue(r["oracle_inputs"]["confirmed_decline"])
         self.assertEqual(r["parts"]["PE"], "归母净利润TTM：-10.00%")
         self.assertIn("归母净利润TTM：-10.00%（连涨0季）", r["detail"])
@@ -634,7 +634,7 @@ class TestSyntheticFinancialOracle(unittest.TestCase):
         self.assertFalse(r["passed"])
         self.assertEqual((r["status"], r["reason"]), ("unjudged", "缺归母净资产"))
         self.assertEqual(r["parts"], {"PB": "缺归母净资产"})
-        self.assertNotIn("metric_pairs", r)
+        self.assertEqual(r["metric_pairs"], {"PB": {"prev": None, "current": None}})
 
     def test_aggregate_c6_pass_tamper_and_unsupported(self):
         expected = AO.recompute_c6_index(_c6_entry([self.Q1, self.Q2]))
