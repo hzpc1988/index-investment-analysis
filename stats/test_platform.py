@@ -2823,7 +2823,8 @@ def test_v395_docs_readme_states_and_arch_sync_with_implementation():
         assert label in readme, label
     plan = (BASE / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
     domain = (BASE / "口径规约.md").read_text(encoding="utf-8")
-    assert "业务口径唯一真源" in plan and "口径规约.md" in plan
+    assert "这个技能能帮你做什么" in plan and "口径规约.md" in plan
+    assert "选指" in plan and "估值分布" in plan and "单指数" in plan
     assert not (BASE / "数字口径与数字审计.md").exists()
     assert not (BASE / "docs" / "unified_plan_v3.0.md").exists()
     for need in ("最大余数法", "缺归母净资产", "财务报告不足两期",

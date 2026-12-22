@@ -357,7 +357,6 @@ def runtime_facts_block() -> str:
 def _auto_blocks() -> dict[str, tuple[str, str, str]]:
     return {
         "SKILL.md": (TRIGGER_BLOCK_START, TRIGGER_BLOCK_END, trigger_block()),
-        "指数投资分析Skill方案.md": (RUNTIME_BLOCK_START, RUNTIME_BLOCK_END, runtime_facts_block()),
     }
 
 
