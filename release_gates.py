@@ -8,8 +8,8 @@
 1. 仅当本次正式发布对《指数投资分析Skill方案.md》有版本行/尾注以外的实质修改时，
    才必须有一名审阅人签字（姓名 + 审阅结论），且不能与 git 作者同名；
    签字写入 docs/release_reviews.jsonl，版本 + 结论 + 证据报告可追溯。
-   默认审阅人就是用户（仓库所有者）；只有用户明确授权他人或独立审阅代理代签时，
-   才可用被授权的审阅人。没有授权时不得换人。
+   默认且当前唯一接受的审阅人就是用户（仓库所有者）。未经用户明确指令登记授权，
+   代码不接受任何其他审阅人或代理代签。
    仅改代码/工具/报告版本（本方案没有实质改版）不要求本方案审阅签字。
 2. 如果本次改了“会影响技能实际做法”的代码或规则正文：
    - 生产代码 .py：除发布/文档/测试工具和测试文件外的所有 .py 都算（哪怕只改注释也按改动算，宁可多拦）；
@@ -196,6 +196,9 @@ def choose_review(root: pathlib.Path, version: int, reviewed_by: str = "",
             return None, "必须填写审阅人姓名（--reviewed-by）"
         if not reviewed_note:
             return None, "必须填写审阅结论（--review-note）"
+        if reviewed_by != DEFAULT_REVIEWER:
+            return None, (f"审阅人必须是 {DEFAULT_REVIEWER}；未经用户明确授权，不接受其他人或代理代签"
+                          f"（收到：{reviewed_by}）")
         if author and reviewed_by == author:
             return None, "审阅人不能与 git 作者同名：人工审阅必须由另一人完成"
         return {
@@ -207,12 +210,12 @@ def choose_review(root: pathlib.Path, version: int, reviewed_by: str = "",
         }, ""
     for obj in reversed(read_reviews(root)):
         try:
-            if int(obj.get("version", -1)) == int(version) and obj.get("reviewed_by") \
+            if int(obj.get("version", -1)) == int(version) and obj.get("reviewed_by") == DEFAULT_REVIEWER \
                     and obj.get("note"):
                 return obj, ""
         except Exception:
             continue
-    return None, ("缺少人工审阅签字：默认审阅人是 用户（仓库所有者）；只有用户明确授权他人代签时才可换人。"
+    return None, ("缺少人工审阅签字：审阅人是 用户（仓库所有者）；未经用户明确授权不接受其他人代签。"
                   "发布必须带 --reviewed-by 姓名 --review-note 审阅结论，且不能由作者自己签")
 
 

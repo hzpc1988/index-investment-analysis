@@ -81,17 +81,21 @@ def test_gate_plan_change_requires_review(tmp_path, monkeypatch, capsys):
     ok, info = rg.preflight(tmp_path, [rg.PLAN_REL], 479, 480, "", "")
     assert not ok and "缺少人工审阅签字" in capsys.readouterr().out
     ok, info = rg.preflight(tmp_path, [rg.PLAN_REL], 479, 480, "作者甲", "核对")
+    assert not ok and "审阅人必须是" in capsys.readouterr().out
+    monkeypatch.setattr(rg, "_author", lambda root: rg.DEFAULT_REVIEWER)
+    ok, info = rg.preflight(tmp_path, [rg.PLAN_REL], 479, 480, rg.DEFAULT_REVIEWER, "核对")
     assert not ok and "不能与 git 作者同名" in capsys.readouterr().out
-    ok, info = rg.preflight(tmp_path, [rg.PLAN_REL], 479, 480, "审阅人乙", "已核对文字")
+    monkeypatch.setattr(rg, "_author", lambda root: "作者甲")
+    ok, info = rg.preflight(tmp_path, [rg.PLAN_REL], 479, 480, rg.DEFAULT_REVIEWER, "已核对文字")
     assert ok and info["behavior_change"] is False
-    assert info["review"]["reviewed_by"] == "审阅人乙"
+    assert info["review"]["reviewed_by"] == rg.DEFAULT_REVIEWER
 
 
 def test_gate_rule_doc_version_line_only_is_not_rule_change(tmp_path, monkeypatch):
     monkeypatch.setattr(rg, "_author", lambda root: "作者甲")
     monkeypatch.setattr(rg, "substantive_doc_change", lambda root, rel: (False, "只有版本行"))
     ok, info = rg.preflight(tmp_path, ["指数投资分析口径规约：定义-判定-应用-验证.md"],
-                            479, 480, "审阅人乙", "已核对")
+                            479, 480, rg.DEFAULT_REVIEWER, "已核对")
     assert ok and info["behavior_change"] is False
 
 
@@ -99,14 +103,14 @@ def test_gate_preflight_behavior_requires_docs_and_new_report(tmp_path, monkeypa
     monkeypatch.setattr(rg, "_author", lambda root: "作者甲")
     monkeypatch.setattr(rg, "substantive_plan_change", lambda root: (False, "只有版本行"))
     monkeypatch.setattr(rg, "find_new_report_evidence", lambda root, ver: [])
-    ok, _ = rg.preflight(tmp_path, ["atlas.py"], 479, 480, "审阅人乙", "核对")
+    ok, _ = rg.preflight(tmp_path, ["atlas.py"], 479, 480, rg.DEFAULT_REVIEWER, "核对")
     out = capsys.readouterr().out
     assert not ok and "必须同次实质修改" in out and "必须带版本v480的新报告证据" in out
 
     monkeypatch.setattr(rg, "substantive_plan_change", lambda root: (True, ""))
     monkeypatch.setattr(rg, "find_new_report_evidence",
                         lambda root, ver: ["reports_atlas/x/seal.json"])
-    ok, info = rg.preflight(tmp_path, ["atlas.py", rg.PLAN_REL], 479, 480, "审阅人乙", "核对")
+    ok, info = rg.preflight(tmp_path, ["atlas.py", rg.PLAN_REL], 479, 480, rg.DEFAULT_REVIEWER, "核对")
     assert ok and info["behavior_change"] is True
     assert info["reports"] == ["reports_atlas/x/seal.json"]
 
@@ -114,12 +118,12 @@ def test_gate_preflight_behavior_requires_docs_and_new_report(tmp_path, monkeypa
 def test_gate_record_review_is_idempotent(tmp_path, monkeypatch):
     monkeypatch.setattr(rg, "_author", lambda root: "作者甲")
     info = {"behavior_change": False, "reports": [],
-            "review": {"reviewed_by": "审阅人乙", "reviewed_at": "2026-12-22",
+            "review": {"reviewed_by": rg.DEFAULT_REVIEWER, "reviewed_at": "2026-12-22",
                        "note": "核对无误", "author": "作者甲"}}
     assert rg.record_review(tmp_path, 480, info)
     assert rg.record_review(tmp_path, 480, info)
     rows = rg.read_reviews(tmp_path)
-    assert len(rows) == 1 and rows[0]["version"] == 480 and rows[0]["reviewed_by"] == "审阅人乙"
+    assert len(rows) == 1 and rows[0]["version"] == 480 and rows[0]["reviewed_by"] == rg.DEFAULT_REVIEWER
     assert rows[0]["note"] == "核对无误"
 
 
