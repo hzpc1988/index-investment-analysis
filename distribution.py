@@ -41,6 +41,7 @@ import contracts
 import data_source
 import etf_data
 import index_universe
+import valuation_window as _vw
 from stats import percentile
 
 BASE = pathlib.Path(__file__).resolve().parent
@@ -49,6 +50,44 @@ from triggers import ALL as ALL_TRIGGERS, FEATURE1 as TRIGGERS
 METRICS = (("PE", "pe"), ("PB", "pb"), ("PS", "ps"))
 ZONES = ("低估", "次低", "中", "次高", "高估")
 DEFAULT_OUT = BASE / "reports_distribution"
+AREA_NAMES = {"cn": "A股", "hk": "港股", "us": "美股"}
+
+
+def _window_error(last: Any, target: dt.date, window: list[dt.date]) -> str:
+    """窗口外日频的失败原因；保留“数据未达目标日”旧前缀便于审计检索。"""
+    if last is None:
+        return (f"数据未达目标日：末个交易日缺失，目标 {target}，"
+                f"仅允许回退至 {window[-1] if window else target}")
+    try:
+        ld = dt.date.fromisoformat(str(last)[:10])
+    except ValueError:
+        ld = None
+    if ld is not None and ld > target:
+        return f"数据晚于目标日：末个交易日 {ld}，目标 {target}"
+    return (f"数据未达目标日：末个交易日 {last}，目标 {target}，"
+            f"仅允许回退至 {window[-1] if window else target}（T/T-1/T-2窗口）")
+
+
+def _fallback_desc(x: dict[str, Any]) -> str:
+    area = AREA_NAMES.get(str(x.get("area") or ""), str(x.get("area") or ""))
+    s = (f"{area} {x.get('code', '')} {x.get('name', '')}：末个交易日 "
+         f"{x.get('last_date', '')}（{x.get('label', '')}；目标 {x.get('target', '')}）")
+    earlier = x.get("metrics_earlier") or []
+    if earlier:
+        mdates = x.get("metric_dates") or {}
+        s += "；" + "、".join(f"{m}最近有效日 {mdates.get(m) or '缺失'}" for m in earlier)
+        s += "（按实际日期计入，不回填）"
+    missing = x.get("metrics_missing") or []
+    if missing:
+        s += "；窗口内无有效值：" + "、".join(missing) + f"（{_vw.EMPTY_REASON}）"
+    return s
+
+
+def _gap_desc(x: dict[str, Any]) -> str:
+    area = AREA_NAMES.get(str(x.get("area") or ""), str(x.get("area") or ""))
+    return (f"{area} {x.get('code', '')} {x.get('name', '')}：{x.get('metric', '')} "
+            f"不计入（{x.get('reason', '')}；目标 {x.get('target', '')}；"
+            f"末个交易日 {x.get('last_date', '')}）")
 
 
 def _focus_of(argv: list[str]) -> str:
@@ -142,9 +181,10 @@ def load_one(info: index_universe.IndexInfo,
     if _hit is not None:
         _end_hit = _cached_end(info) or dt.date.today()
         _dates_hit = _hit[0] if _hit else []
-        if _dates_hit and _dates_hit[-1] == _end_hit:
+        _window_hit = _vw.trading_window(info.area, _end_hit, code=info.code)
+        if _dates_hit and _vw.window_offset(_dates_hit[-1], _window_hit) is not None:
             return _hit
-        # 旧主基准/旧缓存只到更早日期：不得当本次成功结果，忽略缓存重新取数。
+        # 旧主基准/旧缓存超出 T/T-1/T-2 窗口：不得当本次成功结果，忽略缓存重新取数。
 
     def _ret(value):
         distribution_cache.save(info.area, info.code, _sig, value)
@@ -158,6 +198,7 @@ def load_one(info: index_universe.IndexInfo,
                                              info.code, ttl=float("inf"))
             rows = (cached or {}).get("data") or []
             raw_end = _cached_end(info) or dt.date.today()
+            raw_window = _vw.trading_window(info.area, raw_end, code=info.code)
             # v471: an explicit historical target (e.g. fallback to the last
             # fully-updated trading day) must use an as-of slice even when the
             # raw cache has already advanced to a later latest trading day.
@@ -182,10 +223,9 @@ def load_one(info: index_universe.IndexInfo,
                             {"saved": dt.datetime.now().isoformat(), "data": rows})
                 daily = contracts.normalize_daily(rows, code=info.code)
                 dates = [p.date for p in daily]
-                if not dates or dates[-1] != raw_end:
-                    raise RuntimeError(
-                        f"数据未达目标日：末个交易日 {dates[-1] if dates else '缺失'}，"
-                        f"目标 {raw_end}")
+                if not dates or _vw.window_offset(dates[-1], raw_window) is None:
+                    raise RuntimeError(_window_error(dates[-1] if dates else None,
+                                                     raw_end, raw_window))
                 pcts, masks = _pcts(daily, f"{info.area}_{info.code}")
                 return _ret((dates, pcts, masks, _metric_values(daily)))
             r = raw_ds.fetch_fundamental(info.code, launch, raw_end,
@@ -195,10 +235,9 @@ def load_one(info: index_universe.IndexInfo,
                     f"降级缓存（早期补数）：{getattr(r, 'reason', '') or '数据未更新'}")
             if r.ok and r.daily:
                 dates = [p.date for p in r.daily]
-                if not dates or dates[-1] != raw_end:
-                    raise RuntimeError(
-                        f"数据未达目标日：末个交易日 {dates[-1] if dates else '缺失'}，"
-                        f"目标 {raw_end}")
+                if not dates or _vw.window_offset(dates[-1], raw_window) is None:
+                    raise RuntimeError(_window_error(dates[-1] if dates else None,
+                                                     raw_end, raw_window))
                 data_source._write_cache("raw_fundamental", info.area, info.code,
                                          {"saved": dt.datetime.now().isoformat(),
                                           "data": r.data})
@@ -217,9 +256,9 @@ def load_one(info: index_universe.IndexInfo,
         raise RuntimeError(
             f"降级缓存：{getattr(r, 'reason', '') or '数据源返回降级缓存'}")
     dates = [p.date for p in r.daily]
-    if not dates or dates[-1] != end:
-        raise RuntimeError(
-            f"数据未达目标日：末个交易日 {dates[-1] if dates else '缺失'}，目标 {end}")
+    window = _vw.trading_window(info.area, end, code=info.code)
+    if not dates or _vw.window_offset(dates[-1], window) is None:
+        raise RuntimeError(_window_error(dates[-1] if dates else None, end, window))
     pcts, masks = _pcts(r.daily, f"{info.area}_{info.code}")
     return _ret((dates, pcts, masks, _metric_values(r.daily)))
 
@@ -953,6 +992,25 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
             "font-weight:700'>⚠️ 目标日未确认最新："
             + html.escape("、".join(_labels.get(a, a) for a in _unconf))
             + "。探测未确认最新交易日，本报告不能视为已确认最新。</div>")
+    _fb = meta.get("fallback_indices") or []
+    _mg = meta.get("metric_gaps") or []
+    _fb_html = ""
+    if _fb or _mg:
+        _fb_items: list[str] = []
+        if _fb:
+            _fb_items.append("<b>回退取数（按实际日期计入，不回填至目标日）：</b>")
+            _fb_items += [html.escape(_fallback_desc(x)) for x in _fb[:80]]
+            if len(_fb) > 80:
+                _fb_items.append(html.escape(f"……等 {len(_fb)} 只"))
+        if _mg:
+            _fb_items.append("<b>指标窗口缺口（不计入）：</b>")
+            _fb_items += [html.escape(_gap_desc(x)) for x in _mg[:80]]
+            if len(_mg) > 80:
+                _fb_items.append(html.escape(f"……等 {len(_mg)} 条"))
+        _fb_html = (
+            "<div style='margin:10px 0;padding:9px 12px;border:1px solid #c9d3df;"
+            "background:#f6f8fb;color:#32475b;border-radius:9px;font-size:12px;"
+            "line-height:1.7'>" + "<br>".join(_fb_items) + "</div>")
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>估值分布 {_report_date}</title><style>{css}</style></head><body>
@@ -964,6 +1022,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     </div>
   </div>
   {_unc_html}
+  {_fb_html}
   <div class="meta">
     <div class="card"><b>指数总数</b><span>{meta["total"]}</span></div>
     <div class="card"><b>成功取数</b><span>{meta["loaded"]}</span></div>
@@ -1003,6 +1062,20 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
              (f"- 已剔除尾部未完全更新日期：{'、'.join(meta['partial_dates'])}"
               if meta.get("partial_dates") else ""),
              f"- 参数：{meta['params']}", ""]
+    if _fb:
+        lines += ["- 回退取数指数（按实际日期计入，不回填至目标日）：" +
+                  "；".join(_fallback_desc(x) for x in _fb[:80]) +
+                  (f"；等 {len(_fb)} 只" if len(_fb) > 80 else ""), ""]
+    if _mg:
+        lines += ["- 指标窗口缺口（不计入）：" +
+                  "；".join(_gap_desc(x) for x in _mg[:80]) +
+                  (f"；等 {len(_mg)} 条" if len(_mg) > 80 else ""), ""]
+    if meta.get("failures"):
+        lines += ["- 未计入指数（取数失败/超出窗口）：" + "；".join(
+            f"{_labels.get(str(x.get('area') or ''), str(x.get('area') or ''))} "
+            f"{x.get('code', '')} {x.get('name', '')}：{x.get('reason', '')}"
+            for x in meta["failures"][:40]) +
+            (f"；等 {len(meta['failures'])} 只" if len(meta["failures"]) > 40 else ""), ""]
     for label, _ in METRICS:
         rows = rows_by_metric.get(label) or []
         lines += [f"## {label}-TTM", ""]
@@ -1115,6 +1188,9 @@ def main(argv: list[str] | None = None) -> int:
     primary_cn_dates: set[dt.date] = set()
     all_dates: set[dt.date] = set()
     failures: list[dict[str, str]] = []
+    fallback_indices: list[dict[str, Any]] = []
+    metric_gaps: list[dict[str, Any]] = []
+    window_by_area: dict[str, list[str]] = {}
     t0 = time.time()
 
     def _load(info: index_universe.IndexInfo):
@@ -1133,17 +1209,70 @@ def main(argv: list[str] | None = None) -> int:
                       file=sys.stderr)
                 continue
             dates, pcts, masks, values = loaded
-            # H-04：即使 load_one 被替换/缓存命中，也要再次核对数据集末日达到目标日，
-            # 旧主基准/旧缓存不得进入成功数据集并主导日期轴。
+            # H-04：即使 load_one 被替换/缓存命中，也要再次核对数据集末日落在
+            # [T,T-1,T-2]（该市场交易日历）；超窗/旧主基准/前视不得进入成功数据集。
             _end_info = _cached_end(info) or dt.date.today()
-            if not dates or dates[-1] < _end_info:
-                err = (f"数据未达目标日：末个交易日 "
-                       f"{dates[-1] if dates else '缺失'}，目标 {_end_info}")
+            _win_info = _vw.trading_window(info.area, _end_info, code=info.code)
+            window_by_area[info.area] = [d.isoformat() for d in _win_info]
+            _off = _vw.window_offset(dates[-1] if dates else None, _win_info)
+            if not dates or _off is None:
+                err = _window_error(dates[-1] if dates else None, _end_info, _win_info)
                 failures.append({"area": info.area, "code": info.code,
                                  "name": info.name, "reason": err})
                 print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  跳过：{err}",
                       file=sys.stderr)
                 continue
+            # 逐指标检查窗口内是否有有效数值；只在实际日期计入，不回填到 T。
+            _pos = {d: j for j, d in enumerate(dates)}
+            _last_iso = dates[-1].isoformat()
+            _metric_latest: dict[str, str | None] = {}
+            _metric_missing: list[str] = []
+            for _label, _ in METRICS:
+                _vals = values.get(_label) or []
+                _seq = pcts.get(_label) or []
+                _gates = masks.get(_label) or []
+                _picked = None
+                for _o, _day in enumerate(_win_info):
+                    _j = _pos.get(_day)
+                    if _j is None:
+                        continue
+                    _v = _vals[_j] if _j < len(_vals) else None
+                    _p = _seq[_j] if _j < len(_seq) else None
+                    _ok = _gates[_j] if _j < len(_gates) else False
+                    if _vw.valid_number(_v) and _p is not None and _ok:
+                        _picked = _day
+                        break
+                _latest_d, _latest_i, _latest_off = _vw.latest_valid_in_window(
+                    dates, _vals, _win_info)
+                _metric_latest[_label] = _latest_d.isoformat() if _latest_d else None
+                if _picked is None:
+                    if _latest_d is None:
+                        _gap_reason = _vw.EMPTY_REASON
+                    else:
+                        _gap_reason = (f"窗口内有有效值但无可用分位/未进入估值分区"
+                                       f"（最近有效值日 {_latest_d.isoformat()}）")
+                    if _latest_d is None:
+                        _metric_missing.append(_label)
+                    metric_gaps.append({
+                        "area": info.area, "code": info.code, "name": info.name,
+                        "metric": _label, "target": _win_info[0].isoformat(),
+                        "last_date": _last_iso, "reason": _gap_reason,
+                        "latest_valid_date": (_latest_d.isoformat() if _latest_d else None),
+                    })
+            _metric_earlier = [
+                _label for _label in _metric_latest
+                if _metric_latest.get(_label) not in (None, _last_iso)]
+            if _off > 0 or _metric_missing or _metric_earlier:
+                fallback_indices.append({
+                    "area": info.area, "code": info.code, "name": info.name,
+                    "target": _win_info[0].isoformat(),
+                    "last_date": _last_iso, "offset": _off,
+                    "label": (_vw.FALLBACK_LABELS[_off] if _off < len(_vw.FALLBACK_LABELS)
+                              else f"T-{_off}回退"),
+                    "metric_dates": dict(_metric_latest),
+                    "metrics_earlier": _metric_earlier,
+                    "metrics_missing": _metric_missing,
+                })
             if info.area == "cn":
                 cn_dates.update(dates)
                 if info.code == "000001":
@@ -1239,6 +1368,9 @@ def main(argv: list[str] | None = None) -> int:
         "partial_dates": sorted(set(partial_dates)),
         "data_end_by_area": area_end,
         "raw_data_end_by_area": raw_area_end,
+        "window_by_area": window_by_area,
+        "fallback_indices": fallback_indices,
+        "metric_gaps": metric_gaps,
         "counts_by_area": area_count,
         "target_unconfirmed": _unconf,
         "target_confirmed": not _unconf,
@@ -1269,6 +1401,9 @@ def main(argv: list[str] | None = None) -> int:
         "target_confirmed": not _unconf,
         "total": meta["total"], "loaded": meta["loaded"],
         "failures": meta["failures"],
+        "window_by_area": window_by_area,
+        "fallback_indices": fallback_indices,
+        "metric_gaps": metric_gaps,
         "metrics": {
             label: {
                 "denom": (rows_by_metric[label][-1]["计入指数数"]

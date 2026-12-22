@@ -1611,8 +1611,8 @@ def test_h04_load_one_rejects_degraded_and_stale(monkeypatch):
     old_daily = [SimpleNamespace(date=dt.date(2026, 6, 1) + dt.timedelta(days=i),
                                  pe=10 + i * 0.01, pb=1 + i * 0.001,
                                  ps=2 + i * 0.001) for i in range(191)]
-    # 旧日频末日到 12-08（< 目标 12-10）
-    old_daily = [p for p in old_daily if p.date <= dt.date(2026, 12, 8)]
+    # 旧日频末日到 12-04（超出目标 12-10 的 T/T-1/T-2 窗口）
+    old_daily = [p for p in old_daily if p.date <= dt.date(2026, 12, 5)]
     info = IndexInfo(area="cn", code="000001", name="上证指数")
 
     class DS:
