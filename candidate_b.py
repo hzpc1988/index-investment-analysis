@@ -387,13 +387,19 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
     cs_codes = sorted({str(r["stockCode"]) for v in csindex_by_index.values() for r in v})
     for idx in list(by_index):
         by_index[idx].sort(key=lambda x: x["stockCode"])
+    try:
+        import etf_data as _etf_data
+        _coverage_asof = _etf_data.resolve_target_date(
+            "cn", today=now.date(), now=now).isoformat()
+    except Exception:  # noqa: BLE001
+        _coverage_asof = now.date().isoformat()
     core = {
         "schema": SCHEMA,
         "source": "official_exchange_etf_catalog:SSE_FUND_LIST+SZSE_fund_etf+SZSE_fund_list_1000_lf+csindex:queryByIndexCode",
         "fetched_at": now.isoformat(timespec="seconds"),
         "coverage": {"cn": {
             "sse_rows": len(sse_rows), "szse_rows": szse_rows_total,
-            "page_count": len(szse_pages), "as_of": meta.get("subname") or now.date().isoformat(),
+            "page_count": len(szse_pages), "as_of": _coverage_asof,
             "szse_listing_page_count": len(szse_listing_pages),
             "szse_listing_rows": szse_listing_total,
             "szse_listing_dated": len(szse_listing_map),

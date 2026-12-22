@@ -1255,13 +1255,19 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
     lp, pp = latest["period"], prev["period"]
     if area in ("cn", "hk") and "PB" in low_metrics and (
             prev.get("equity") is None or latest.get("equity") is None):
-        oi_dict = oi(missing=True, missing_equity=True)
+        _gap_early = _quarter_index(lp) - _quarter_index(pp)
+        _missing_early = [d.isoformat() for d in _missing_quarter_ends(pp, lp)]
+        _states_early = [str(((gap_results or {}).get(p) or {}).get("state") or "D") for p in _missing_early]
+        oi_dict = oi(gap=_gap_early, states=_states_early, missing=True, missing_equity=True)
         exp = decide(oi_dict)
         return attach({
             "passed": False, "status": exp.status, "reason": exp.reason,
             "detail": "缺归母净资产：条件5不计算、不比较、不通过",
             "metrics": low_metrics, "parts": {"PB": "缺归母净资产"},
             "streaks": {"PB": 0}, "periods": [str(pp), str(lp)], "marker": "",
+            "interval_quarters": _gap_early, "missing_quarters": _missing_early,
+            "gap_states": _states_early,
+            "metric_pairs": {"PB": {"prev": prev.get("equity"), "current": latest.get("equity")}},
         }, oi_dict)
     gap_all = _quarter_index(lp) - _quarter_index(pp)
     missing_all = [d.isoformat() for d in _missing_quarter_ends(pp, lp)]
@@ -1983,7 +1989,7 @@ def _normalize_fs_rows(root: pathlib.Path, area: str, code: str) -> list[dict[st
         q = row.get("q") if isinstance(row.get("q"), Mapping) else {}
         np_ttm = _raw_num(_dig(q, "ps.npatshaoehopc.ttm"))
         equity = _raw_num(_dig(q, "bs.tetshaoehopc.t"))
-        if equity is None:
+        if equity is None and area == "us":
             equity = _raw_num(_dig(q, "bs.toe.t"))
         revenue = _raw_num(_dig(q, "ps.toi.ttm"))
         if np_ttm is None and equity is None and revenue is None:
@@ -2242,14 +2248,6 @@ def build_c6_inputs_from_cache(
         if observations:
             entry["gap_observations"] = observations
             entry["gap_request"] = request
-        # 仅当有 fin point 缺 equity 时才需要 daily 的 mc/pb 回退（当前 v463 全部有值）
-        if any(p.get("equity") is None for p in fin):
-            daily = _load_daily_arrays(base, area, code)
-            entry["daily"] = [
-                {"date": d, "mc": mc, "pb": pb}
-                for d, mc, pb in zip(daily["dates"], daily["_mc"], daily["_pb"])
-                if mc and pb
-            ]
         indices[key] = entry
     return {"schema": C6_INPUT_SCHEMA, "indices": indices}
 

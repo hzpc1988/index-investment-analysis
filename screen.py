@@ -89,15 +89,6 @@ PARAMS: dict[str, Any] = {
     "require_c5_fin_growth": True,
     "rule_version": "src-" + SCREEN_SOURCE_HASH,
 }
-# 方案条件名称是唯一对外口径；以下旧技术键只作程序内部兼容字段，不用于报告或解释。
-# c4_ev_not_positive → 方案条件3（当前低区＋窄窗净期望为正）
-# c5_ev_not_positive → 方案条件4（全历史低区净期望为正）
-# c5_financial_decline → 方案条件5（财务最新报告期上升）
-CONDITION_TECH_ALIASES: dict[str, str] = {
-    "c4_ev_not_positive": "条件3",
-    "c5_ev_not_positive": "条件4",
-    "c5_financial_decline": "条件5",
-}
 PARAMS_HASH = hashlib.sha256(
     json.dumps(PARAMS, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
@@ -261,12 +252,20 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
     # A股/港股缺归母净资产：直接标记，不比较、不看异常/缺口。
     if area in ("cn", "hk") and "PB" in low_metrics and (
             getattr(prev, "equity", None) is None or getattr(latest, "equity", None) is None):
-        oi = _oi(missing=True, missing_equity=True)
+        _gap_early = _quarter_idx(latest.period) - _quarter_idx(prev.period)
+        _missing_early = [d.isoformat() for d in fs_gaps.missing_quarter_ends(prev.period, latest.period)]
+        _states_early = [str(((gap_results or {}).get(p) or {}).get("state") or "D") for p in _missing_early]
+        oi = _oi(gap=_gap_early, states=_states_early, missing=True, missing_equity=True)
         exp = _exp(oi)
         return _attach({"passed": False, "status": exp.status, "reason": exp.reason,
                         "detail": "缺归母净资产：条件5不计算、不比较、不通过",
                         "metrics": list(low_metrics), "parts": {"PB": "缺归母净资产"},
                         "streaks": {"PB": 0}, "periods": [str(prev.period), str(latest.period)],
+                        "interval_quarters": _gap_early, "missing_quarters": _missing_early,
+                        "gap_states": _states_early,
+                        "metric_pairs": {"PB": {
+                            "prev": None if getattr(prev, "equity", None) is None else float(prev.equity),
+                            "current": None if getattr(latest, "equity", None) is None else float(latest.equity)}},
                         "marker": ""}, oi, exp)
     _gap_all = _quarter_idx(latest.period) - _quarter_idx(prev.period)
     _missing_all = [d.isoformat() for d in fs_gaps.missing_quarter_ends(prev.period, latest.period)]
@@ -1706,7 +1705,7 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     row.c4 = {m: tests[m]["c4"] for m in ("PE", "PB", "PS")}
     c5_passed = [m for m in ("PE", "PB", "PS") if tests[m]["_c5"].passed]
     if not c5_all_ok(c5_passed):
-        row.status, row.fail_reason = "rejected", "c5_ev_not_positive"
+        row.status, row.fail_reason = "rejected", "条件4_全低区净期望不通过"
         row.note = ("条件4：PE/PB/PS 三个指标须全部通过全低区净期望；"
                     f"当前通过 {('、'.join(c5_passed) or '无')}")
         return row
@@ -1714,7 +1713,7 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     c4_passed = [m for m in low_metrics
                  if tests[m]["_c4"] is not None and tests[m]["_c4"].passed]
     if not c4_all_ok(low_metrics, c4_passed):
-        row.status, row.fail_reason = "rejected", "c4_ev_not_positive"
+        row.status, row.fail_reason = "rejected", "条件3_当前低区净期望不通过"
         row.note = ("条件3：所有当前 ≤20% 的指标都须通过窄窗净期望；"
                     f"当前低区 {('、'.join(low_metrics) or '无')}，"
                     f"通过 {('、'.join(c4_passed) or '无')}")
@@ -1767,7 +1766,7 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
             row.fail_reason = "c5财务字段缺失：" + c5f["reason"]
         return row
     if not c5f["passed"]:
-        row.status, row.fail_reason = "rejected", "c5_financial_decline"
+        row.status, row.fail_reason = "rejected", "条件5_财务未上升"
         row.note = "条件5：" + c5f["detail"]
         return row
     _refresh_actual_attribution(row, daily, pcts, masks, current, annual_fee, fin_points)
