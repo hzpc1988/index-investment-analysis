@@ -1,3 +1,32 @@
+## v473 · 2026-12-22
+
+v473 业务口径规约文件更名为全称《指数投资分析口径规约：定义-判定-应用-验证》.md；代码、文档、发布校验与测试引用同步更新，内容口径不变；版本各载体统一473
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `manifest.json`
+- `release.py`
+- `report_contract.py`
+- `report_fault_matrix.py`
+- `selfcheck.py`
+- `stats/delivery_fixture.py`
+- `stats/test_platform.py`
+- `stats/test_v466_single_delivery.py`
+- `sync.py`
+- `version_lock.json`
+- `口径规约.md`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
 ## v472 · 2026-12-22
 
 v472 Skill方案改为能力说明：这个技能能做什么、拿什么、不会做什么、如何读结果；删除Skill方案中自动抄业务阈值的事实块，避免第二处业务口径；计算口径以口径规约为准；VERSION/文档/记录/锁统一472
@@ -13,7 +42,7 @@ v472 Skill方案改为能力说明：这个技能能做什么、拿什么、不�
 - `docs_current.py`
 - `manifest.json`
 - `version_lock.json`
-- `口径规约.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
 - `指数投资分析Skill方案.md`
 - `论证过程记录.md`
 
@@ -85,7 +114,7 @@ v471 统一口径与文档归位：数据日期与单指数回退标记；条件
 - `verify_remote.py`
 - `version_consistency.py`
 - `version_lock.json`
-- `口径规约.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
 - `指数投资分析Skill方案.html`
 - `指数投资分析Skill方案.md`
 - `数字口径与数字审计.md`

@@ -519,13 +519,13 @@ def _sync_version_unsafe(new: int) -> None:
             p.write_text(txt, encoding="utf-8", newline="")
 
     # v471：业务口径规约也是版本载体；只同步标题下的首版本行。
-    domain = BASE / "口径规约.md"
+    domain = BASE / "指数投资分析口径规约：定义-判定-应用-验证.md"
     if domain.is_file():
         _d_old = domain.read_text(encoding="utf-8")
         _d_pat = r"^(\*\*版本\s*)(\d+)(\*\*（(\d{4}-\d{2}-\d{2})）)"
         _m = re.search(_d_pat, _d_old, flags=re.M)
         if not _m:
-            raise RuntimeError("口径规约.md 缺首版本行：**版本 N**（YYYY-MM-DD）")
+            raise RuntimeError("指数投资分析口径规约：定义-判定-应用-验证.md 缺首版本行：**版本 N**（YYYY-MM-DD）")
         _d_new = re.sub(
             _d_pat,
             lambda m: f"{m.group(1)}{new}{m.group(3)}" if release_date is None

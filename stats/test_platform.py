@@ -2822,8 +2822,8 @@ def test_v395_docs_readme_states_and_arch_sync_with_implementation():
                   "资料不全（未判定）：资料没取全，不构成否决"):
         assert label in readme, label
     plan = (BASE / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
-    domain = (BASE / "口径规约.md").read_text(encoding="utf-8")
-    assert "这个技能能帮你做什么" in plan and "口径规约.md" in plan
+    domain = (BASE / "指数投资分析口径规约：定义-判定-应用-验证.md").read_text(encoding="utf-8")
+    assert "这个技能能帮你做什么" in plan and "指数投资分析口径规约：定义-判定-应用-验证.md" in plan
     assert "选指" in plan and "估值分布" in plan and "单指数" in plan
     assert not (BASE / "数字口径与数字审计.md").exists()
     assert not (BASE / "docs" / "unified_plan_v3.0.md").exists()

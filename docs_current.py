@@ -53,7 +53,7 @@ Windows DSH：`setup.ps1` 是零 Python 引导器。先自动发现可用的 Pyt
 
 ```text
 SKILL.md                 技能触发与输出约束
-口径规约.md              业务口径唯一权威源（定义·判定·证据链·应用·自动验收·变更治理）
+指数投资分析口径规约：定义-判定-应用-验证.md              业务口径唯一权威源（定义·判定·证据链·应用·自动验收·变更治理）
 指数投资分析Skill方案.md 系统组织、实现与运行方案
 AGENTS.md                AI 开工须知
 AUTO.md                  自动化/发布/回归
@@ -117,7 +117,7 @@ python atlas.py 选指
 ## 文档
 
 ```text
-业务口径看 口径规约.md；系统实现与运行看 指数投资分析Skill方案.md
+业务口径看 指数投资分析口径规约：定义-判定-应用-验证.md；系统实现与运行看 指数投资分析Skill方案.md
 技能看 SKILL.md
 版本演进看 CHANGELOG.md / 论证过程记录.md
 ```
@@ -232,7 +232,7 @@ CHANGELOG.md
 
 1. 只认本项目仓库；不存在时用 `setup.ps1`（Windows）或 `setup.sh`（Linux/macOS）/`remote_sync.py install` 安装。
 2. 每次先运行固定总开关：`python workbuddy_gate.py`；若已从项目网盘下载私有 token 临时文件，则用 `python workbuddy_gate.py --token-file <路径>`。若 `python` 不存在改用 `python3`；Windows 由 `setup.ps1` 安装的私有解释器在仓库父目录，用 `..\\.iia_runtime\\python313\\python.exe workbuddy_gate.py`。它顺序执行更新、刷新技能副本、发布校验、可选token恢复、预检；**返回0才可继续，非0立即停止并报告原始错误**。不要绕过总开关只跑其中一步；不要用 `git reset --hard`，不要在 Windows 上要求 `curl | bash`。
-3. 读取本文件、`SKILL.md`、`VERSION`、`口径规约.md`、`指数投资分析Skill方案.md`；版本号由仓库自动维护，不写死旧门槛。
+3. 读取本文件、`SKILL.md`、`VERSION`、`指数投资分析口径规约：定义-判定-应用-验证.md`、`指数投资分析Skill方案.md`；版本号由仓库自动维护，不写死旧门槛。
 4. 只做当前触发的功能；功能三未触发时，“最新分位与有效N”写“不适用（本次未运行功能三）”，不得编造。
 5. 运行 `atlas.py` 或分析港股前，再运行 `python token_probe.py --area hk`（或总开关 `--hk`）；403 就明确报“当前 token 无港股日频额度”并停止港股计算，不用旧缓存冒充实时。
 
@@ -243,7 +243,7 @@ CHANGELOG.md
 - 未判定不得混入否决；旧缓存不得冒充实时；不得编造数据；校验失败不得运行残缺版本。
 - 与另一执行端比较时须核对：同一仓库、同一 VERSION、同一数据截止日、同一 token 权限范围、同一报告日期；不一致就说明差异。
 
-业务口径最终以 `口径规约.md` 为准，系统实现与运行以 `指数投资分析Skill方案.md` 为准，技能路由以 `SKILL.md` 和 `triggers.py` 为准。
+业务口径最终以 `指数投资分析口径规约：定义-判定-应用-验证.md` 为准，系统实现与运行以 `指数投资分析Skill方案.md` 为准，技能路由以 `SKILL.md` 和 `triggers.py` 为准。
 """,
     "TOKEN-恢复指引.md": """{stamp}
 # Token 恢复指引
@@ -342,7 +342,7 @@ def runtime_facts_block() -> str:
         RUNTIME_BLOCK_START,
         "> **自动同步的运行事实**（由 `docs_current.py` 从现行代码读取，勿手改）",
         ">",
-        "> - 业务口径唯一真源：`口径规约.md`（自动关联；本方案只写系统组织、实现与运行，不重复定义）。",
+        "> - 业务口径唯一真源：`指数投资分析口径规约：定义-判定-应用-验证.md`（自动关联；本方案只写系统组织、实现与运行，不重复定义）。",
         f"> - 条件三窄窗：当前分位 `p` 单边半宽 `w={width_text}`，即 {pp_text} 个百分点；样本仍须在低区（上界 20%）。",
         f"> - ETF 规模门槛：严格大于 {threshold_text} 亿元。",
         f"> - 功能三买入区间：最新估值分位上下浮动 {pp_text} 个百分点（分位点差，不是估值数值百分比）。",
@@ -372,7 +372,7 @@ def critical_doc_errors() -> list[str]:
     """v471：只校验三份主文档的版本锚点、旧文档退出与真源声明。"""
     errors: list[str] = []
     skill = (BASE / "SKILL.md").read_text(encoding="utf-8")
-    domain = (BASE / "口径规约.md")
+    domain = (BASE / "指数投资分析口径规约：定义-判定-应用-验证.md")
     plan = (BASE / "指数投资分析Skill方案.md")
     record = (BASE / "论证过程记录.md")
     manifest = json.loads((BASE / "manifest.json").read_text(encoding="utf-8"))
@@ -401,8 +401,8 @@ def critical_doc_errors() -> list[str]:
     for retired in ("数字口径与数字审计.md",):
         if (BASE / retired).exists():
             errors.append(f"旧文档 {retired} 应已并入三份主文档并退出")
-    if manifest.get("source_of_truth") != "口径规约.md":
-        errors.append("manifest.source_of_truth 必须指向 口径规约.md")
+    if manifest.get("source_of_truth") != "指数投资分析口径规约：定义-判定-应用-验证.md":
+        errors.append("manifest.source_of_truth 必须指向 指数投资分析口径规约：定义-判定-应用-验证.md")
     readme = BASE / "README.md"
     if readme.is_file() and "{states}" in readme.read_text(encoding="utf-8"):
         errors.append("README.md 仍残留未渲染占位符 {states}")

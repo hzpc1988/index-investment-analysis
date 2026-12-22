@@ -202,7 +202,7 @@ def check_stats():
 
 # ---------- 3. 文档结构 ----------
 def check_docs():
-    for name in ("口径规约.md", "指数投资分析Skill方案.md", "论证过程记录.md"):
+    for name in ("指数投资分析口径规约：定义-判定-应用-验证.md", "指数投资分析Skill方案.md", "论证过程记录.md"):
         p = BASE / name
         if not p.exists():
             err(f"{name} 不存在")
@@ -222,7 +222,7 @@ def check_docs():
     sec = re.findall(r"^##\s*(\d+)\.", t, re.M)
     if sec != [str(i) for i in range(1, 6)]:
         err(f"Skill方案应有连续的 1–5 节，实际 {sec}")
-    domain = BASE / "口径规约.md"
+    domain = BASE / "指数投资分析口径规约：定义-判定-应用-验证.md"
     if domain.is_file():
         dh = re.findall(r"^##\s*(\d+)\.", domain.read_text(encoding="utf-8"), re.M)
         if dh != [str(i) for i in range(1, 19)]:

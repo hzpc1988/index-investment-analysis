@@ -136,11 +136,11 @@ class Checker:
     def check_structure(self):
         plan = (BASE / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
 
-        # v471：Skill方案为系统实现/运行，五节连续；业务规约另见口径规约.md。
+        # v471：Skill方案为系统实现/运行，五节连续；业务规约另见指数投资分析口径规约：定义-判定-应用-验证.md。
         secs = re.findall(r"^##\s*(\d+)\.", plan, re.M)
         if secs != [str(i) for i in range(1, 6)]:
             self.err(f"Skill方案章节编号不连续或不为 1–5：{secs}")
-        domain = BASE / "口径规约.md"
+        domain = BASE / "指数投资分析口径规约：定义-判定-应用-验证.md"
         if domain.is_file():
             dsecs = re.findall(r"^##\s*(\d+)\.", domain.read_text(encoding="utf-8"), re.M)
             if dsecs != [str(i) for i in range(1, 19)]:
