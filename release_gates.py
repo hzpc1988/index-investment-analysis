@@ -8,7 +8,8 @@
 1. 仅当本次正式发布对《指数投资分析Skill方案.md》有版本行/尾注以外的实质修改时，
    才必须有一名审阅人签字（姓名 + 审阅结论），且不能与 git 作者同名；
    签字写入 docs/release_reviews.jsonl，版本 + 结论 + 证据报告可追溯。
-   审阅人由独立审阅人、作者之外的人或独立审阅代理担任，不要求仓库所有者本人。
+   默认审阅人就是用户（仓库所有者）；只有用户明确授权他人或独立审阅代理代签时，
+   才可用被授权的审阅人。没有授权时不得换人。
    仅改代码/工具/报告版本（本方案没有实质改版）不要求本方案审阅签字。
 2. 如果本次改了“会影响技能实际做法”的代码或规则正文：
    - 生产代码 .py：除发布/文档/测试工具和测试文件外的所有 .py 都算（哪怕只改注释也按改动算，宁可多拦）；
@@ -35,6 +36,7 @@ import subprocess
 
 REVIEW_LOG_REL = "docs/release_reviews.jsonl"
 PLAN_REL = "指数投资分析Skill方案.md"
+DEFAULT_REVIEWER = "用户（仓库所有者）"
 RULE_DOCS = frozenset({
     "指数投资分析口径规约：定义-判定-应用-验证.md",
 })
@@ -210,7 +212,8 @@ def choose_review(root: pathlib.Path, version: int, reviewed_by: str = "",
                 return obj, ""
         except Exception:
             continue
-    return None, "缺少人工审阅签字：发布必须带 --reviewed-by 姓名 --review-note 审阅结论，且不能由作者自己签"
+    return None, ("缺少人工审阅签字：默认审阅人是 用户（仓库所有者）；只有用户明确授权他人代签时才可换人。"
+                  "发布必须带 --reviewed-by 姓名 --review-note 审阅结论，且不能由作者自己签")
 
 
 def preflight(root: pathlib.Path, files: list[str], old: int, new: int,
