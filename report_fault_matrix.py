@@ -125,8 +125,12 @@ def run_matrix(base: pathlib.Path | None = None) -> list[dict[str, Any]]:
 
     def tamper_plan():
         fx = _fresh(base, "t_plan")
-        p = fx["root"] / "docs" / "unified_plan_v3.0.md"
-        _unlock_write(p, "\n修改统一规划\n")
+        # 新旧版本分别以 口径规约.md / 历史冻结旧文 为 plan 预映像；两处都篡改，
+        # 确保无论夹具版本号指向哪一份都能测到 plan_sha256 拒绝。
+        for rel in ("口径规约.md", "docs/history/unified_plan_v3.0.frozen.txt"):
+            p = fx["root"] / rel
+            if p.is_file():
+                _unlock_write(p, "\n修改统一规划\n")
         return _expect_invalid(fx, "plan")
     case("negative.tamper_plan", "统一规划被改后 plan_sha256 拒绝", tamper_plan)
 

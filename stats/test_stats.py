@@ -1070,7 +1070,7 @@ def test_version_anchor_preserves_bold_markers():
         "记录首行": r"^(>\s*\*\*版本\s*)(\d+)(\*\*（\d{4}-\d{2}-\d{2}）)",
     }
     # (文件, 该文件里**必须**命中的锚点)。方案只有首行+尾注，记录只有首行。
-    targets = [("架构论证方案.md", ("方案首行", "方案尾注")),
+    targets = [("指数投资分析Skill方案.md", ("方案首行", "方案尾注")),
                ("论证过程记录.md", ("记录首行",))]
 
     for fname, keys in targets:
@@ -1621,7 +1621,7 @@ def test_release_detects_stale_tickets_before_upload():
 
     # ② stale_tickets 用本地实际大小判定：造一个「票据写着别的数字」的假票据
     #   注意 stale_tickets() 用模块级 BASE 找本地文件，所以 BASE 也要一起打桩，
-    #   否则它读的还是真的架构论证方案.md（46124 字节），测的就不是判断逻辑了。
+    #   否则它读的还是真的指数投资分析Skill方案.md（46124 字节），测的就不是判断逻辑了。
     orig_dir = rel._ticket_path
     orig_base = rel.BASE
     with _tf.TemporaryDirectory() as td:
@@ -2077,12 +2077,12 @@ def test_verify_remote_matches_by_name_not_order():
     """
     import verify_remote as V
 
-    local = {"架构论证方案.md": 100, "论证过程记录.html": 200}
+    local = {"指数投资分析Skill方案.md": 100, "论证过程记录.html": 200}
     # 故意打乱顺序，并插一个无关文件
     listing = [
         {"file_name": "说明.txt", "file_size": 9},
         {"file_name": "论证过程记录_v50.html", "file_size": 200},
-        {"file_name": "架构论证方案_v50.md", "file_size": 100},
+        {"file_name": "指数投资分析Skill方案_v50.md", "file_size": 100},
     ]
     ok, rows = V.compare(V.remote_sizes(listing), local, 50)
     assert ok, f"按名匹配应当通过，实际判失败：{rows}"
@@ -2092,7 +2092,7 @@ def test_verify_remote_matches_by_name_not_order():
     ok, rows = V.compare(V.remote_sizes(listing), local, 50)
     assert not ok, "尺寸差 1 字节却判通过 —— 核对形同虚设"
     bad = [r for r in rows if not r[4]]
-    assert len(bad) == 1 and bad[0][0] == "架构论证方案.md", bad
+    assert len(bad) == 1 and bad[0][0] == "指数投资分析Skill方案.md", bad
 
     # 负向：版本号对不上（网盘还是旧版）必须判失败
     ok, _ = V.compare(V.remote_sizes(listing), local, 51)
@@ -2134,15 +2134,15 @@ def test_verify_remote_parses_real_dir_list_shape():
     real = {"entries": [
         {"name": "论证过程记录_v50", "ext": "html", "size": "76648"},
         {"name": "论证过程记录_v50", "ext": "md", "size": "56578"},
-        {"name": "架构论证方案_v50", "ext": "html", "size": "95530"},
-        {"name": "架构论证方案_v50", "ext": "md", "size": "66360"},
+        {"name": "指数投资分析Skill方案_v50", "ext": "html", "size": "95530"},
+        {"name": "指数投资分析Skill方案_v50", "ext": "md", "size": "66360"},
     ]}
     got = V.remote_sizes(real)
     assert got == {
         "论证过程记录_v50.html": 76648,
         "论证过程记录_v50.md": 56578,
-        "架构论证方案_v50.html": 95530,
-        "架构论证方案_v50.md": 66360,
+        "指数投资分析Skill方案_v50.html": 95530,
+        "指数投资分析Skill方案_v50.md": 66360,
     }, f"解析真实 dir_list 形状失败：{got}"
 
     # 另外两种常见形状也要兜住，否则换个调用方就哑了
@@ -2155,7 +2155,7 @@ def test_sync_version_is_idempotent_and_does_not_blame_the_regex():
 
     真事故：`VERSION=65` 时调 `sync_version(65)`，它抛
 
-        RuntimeError: 架构论证方案.md 版本锚点未命中 1 个（正则已与文档格式脱节）
+        RuntimeError: 指数投资分析Skill方案.md 版本锚点未命中 1 个（正则已与文档格式脱节）
 
     而我第一反应真是去改正则——连改两次，越改越复杂，问题一点没动。
     真相是判据写错了：原代码用 `new_line == txt` 判「没命中」，
@@ -2214,7 +2214,7 @@ def test_sync_version_is_idempotent_and_does_not_blame_the_regex():
     try:
         release.VERSION_FILE = td / "VERSION"
         release.MANIFEST = td / "manifest.json"
-        release.PLAN = td / "架构论证方案.md"
+        release.PLAN = td / "指数投资分析Skill方案.md"
         release.RECORD = td / "论证过程记录.md"
         release.sync_version(cur)          # 不许抛异常
     finally:

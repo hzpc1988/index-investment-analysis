@@ -110,7 +110,7 @@ def verify_detail(root: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
     # 当前接受的 checker/plan 版本摘要
     if seal.get("checker_sha256") != C.checker_sha256(root):
         errors.append("checker_sha256 与当前接受审计检查器不一致")
-    if seal.get("plan_sha256") != C.plan_sha256(root):
+    if seal.get("plan_sha256") != C.plan_sha256(root, version=seal.get("version")):
         errors.append("plan_sha256 与冻结统一规划不一致")
     # 附件路径/角色/哈希
     entries = seal.get("artifacts") or []

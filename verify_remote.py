@@ -32,7 +32,7 @@ import sys
 BASE = pathlib.Path(__file__).resolve().parent
 
 #: 与原方案一致的四份交付文档（sync.py 里的 DOCS 也是这四个）
-DOCS = ("架构论证方案", "论证过程记录")
+DOCS = ("指数投资分析Skill方案", "论证过程记录")
 EXTS = ("md", "html")
 
 #: 核对时默认读取的清单文件。`release.py --listing` 会先校验它，再交给本脚本。
@@ -225,8 +225,8 @@ def load_bodies(body_dir=None):
     返回 `(bodies, bad)`，`bad` 是 `{文件名: 原因}`。
 
     ⚠️ v70（E90）：**两种键名都要登记**。
-    这里原来只登记 `架构论证方案.md`（不带版本号），而 `compare()` 查的是
-    `架构论证方案_v70.md`（带版本号，因为 `want = f"{stem}_v{ver}.{ext}"`）。
+    这里原来只登记 `指数投资分析Skill方案.md`（不带版本号），而 `compare()` 查的是
+    `指数投资分析Skill方案_v70.md`（带版本号，因为 `want = f"{stem}_v{ver}.{ext}"`）。
     两个函数对「文件名」的理解相反，于是**无论下载时存成哪种名字都必有一边对不上**：
     存不带版本号 → `compare` 说「缺 …_v70.md（下载丢了）」；
     存带版本号   → `load_bodies` 压根不读它，`compare` 还是说缺。

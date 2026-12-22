@@ -48,8 +48,8 @@ DRIVE_DIR_ID = "QSJBnVwQCagz"
 # ---------- 文件清单 ----------
 DOCS = [
     {
-        "md": "架构论证方案.md",
-        "html": "架构论证方案.html",
+        "md": "指数投资分析Skill方案.md",
+        "html": "指数投资分析Skill方案.html",
         "title": "指数投资分析技能 · 架构方案",
         "sub": "架构方案",
     },
@@ -103,7 +103,7 @@ class Checker:
 
     # 1. 版本一致性
     def check_version(self):
-        plan = (BASE / "架构论证方案.md").read_text(encoding="utf-8")
+        plan = (BASE / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
         rec = (BASE / "论证过程记录.md").read_text(encoding="utf-8")
 
         vp, vr = version_of(plan), version_of(rec)
@@ -134,32 +134,17 @@ class Checker:
 
     # 2. 结构：章节编号连续 + 交叉引用无悬空
     def check_structure(self):
-        plan = (BASE / "架构论证方案.md").read_text(encoding="utf-8")
+        plan = (BASE / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
 
-        heads = re.findall(r"^#{2,4}\s+([\d.]+)", plan, re.M)
-        heads_set = set(heads)
-
-        # 二级章节下的 3.x 必须从 1 连续
-        nums = sorted({int(h.split(".")[1]) for h in heads if h.startswith("3.")})
-        if nums:
-            expect = list(range(1, max(nums) + 1))
-            if nums != expect:
-                missing = set(expect) - set(nums)
-                self.err(f"第三章小节编号不连续，缺：{sorted(missing)}")
-
-        # §x.y 引用必须指向存在的标题
-        refs = set(re.findall(r"§([\d.]+)", plan))
-        dangling = {r for r in refs if r.rstrip(".") not in heads_set}
-        if dangling:
-            self.err(f"交叉引用悬空：{sorted(dangling)}")
-
-        # E 台账 / Q 清单：引用不悬空
-        e_def = set(re.findall(r"^\|\s*\*{0,2}(E\d+)\*{0,2}\s*\|", plan, re.M))
-        e_ref = set(re.findall(r"\bE(\d{1,2})\b", plan))
-        # 只校验带字母 E 明确写法
-        e_missing = {f"E{n}" for n in e_ref if f"E{n}" not in e_def and int(n) <= 60}
-        if e_missing:
-            self.warn(f"疑似 E 编号引用但台账无此条：{sorted(e_missing)[:8]}")
+        # v471：Skill方案为系统实现/运行，五节连续；业务规约另见口径规约.md。
+        secs = re.findall(r"^##\s*(\d+)\.", plan, re.M)
+        if secs != [str(i) for i in range(1, 6)]:
+            self.err(f"Skill方案章节编号不连续或不为 1–5：{secs}")
+        domain = BASE / "口径规约.md"
+        if domain.is_file():
+            dsecs = re.findall(r"^##\s*(\d+)\.", domain.read_text(encoding="utf-8"), re.M)
+            if dsecs != [str(i) for i in range(1, 19)]:
+                self.err(f"口径规约应有连续的 18 条，实际 {dsecs}")
 
         # 乱码检测（历史上出过一次 U+FFFD）
         if "\ufffd" in plan:
@@ -168,7 +153,7 @@ class Checker:
 
     # 3. 重复度：同一长句不得在第三章之后重复抄第一章
     def check_duplication(self):
-        plan = (BASE / "架构论证方案.md").read_text(encoding="utf-8")
+        plan = (BASE / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
         lines = [l.strip() for l in plan.split("\n")]
 
         # 非空、非表格、非代码的正文句子，长度 > 30 才比较
@@ -185,7 +170,7 @@ class Checker:
 
     # 4. 关键口径不得出现在互相矛盾的表述里
     def check_invariants(self):
-        plan = (BASE / "架构论证方案.md").read_text(encoding="utf-8")
+        plan = (BASE / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
 
         rules = [
             # 左端必须是 cp，出现「左端用 mc」即错

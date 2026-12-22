@@ -3,7 +3,7 @@
 """把 Markdown 渲染为单文件 HTML（自包含样式 + 左侧目录导航）
 
 用法：
-  python3 build_html.py            # 渲染 架构论证方案.md -> .html
+  python3 build_html.py            # 渲染 指数投资分析Skill方案.md -> .html
   python3 build_html.py <src.md> <out.html> <标题> <副标题>
 """
 import re, sys, pathlib, markdown
@@ -18,7 +18,7 @@ except Exception:  # noqa: BLE001
 # ⚠️ 默认目录必须是「本脚本所在目录」，不能写死一个绝对路径。
 # v72 之前这里写死 `/workspace/指数投资分析技能`，于是在任何别的检出位置
 # （/tmp/iia、CI 的 worktree、别人克隆下来的路径）直接跑就是
-# `FileNotFoundError: '/workspace/指数投资分析技能/架构论证方案.md'`。
+# `FileNotFoundError: '/workspace/指数投资分析技能/指数投资分析Skill方案.md'`。
 # 而 release.py 的第②步就是调这个脚本 —— 也就是说发布链在非默认路径下**第一步就死**，
 # 报的还是一个与人无关的「文件不存在」。
 # 写死绝对路径这个错和 E94 同类：**同一个事实存了两份，其中一份会过期**。
@@ -27,8 +27,8 @@ if len(sys.argv) >= 5:
     src = pathlib.Path(sys.argv[1]); out = pathlib.Path(sys.argv[2])
     doc_title, doc_sub = sys.argv[3], sys.argv[4]
 else:
-    src = BASE / "架构论证方案.md"
-    out = BASE / "架构论证方案.html"
+    src = BASE / "指数投资分析Skill方案.md"
+    out = BASE / "指数投资分析Skill方案.html"
     doc_title = "指数投资分析技能 · 架构方案"
     doc_sub = None
 md = src.read_text(encoding="utf-8")

@@ -45,7 +45,7 @@ _ORIGINAL_SUBPROCESS_RUN = subprocess.run
 VERSION_FILE = BASE / "VERSION"
 MANIFEST = BASE / "manifest.json"
 RECORD = BASE / "论证过程记录.md"
-PLAN = BASE / "架构论证方案.md"
+PLAN = BASE / "指数投资分析Skill方案.md"
 CHANGELOG = BASE / "CHANGELOG.md"
 _RECORD_PLACEHOLDER = "（版本同步占位，release 发布时更新）"
 
@@ -142,7 +142,7 @@ def read_ver() -> int:
 
 #: 与 sync.py 的 DOCS 保持一致（doc 名 → 文件名）。两处都改才算数，
 #: 所以 selfcheck 里有一条断言：本表必须能从 sync.py 的 DOCS 推导出来。
-DOC_NAMES = ["架构论证方案", "论证过程记录"]
+DOC_NAMES = ["指数投资分析Skill方案", "论证过程记录"]
 
 
 def _ticket_path(doc: str, ext: str) -> pathlib.Path:
@@ -518,6 +518,22 @@ def _sync_version_unsafe(new: int) -> None:
         if txt != orig_txt:
             p.write_text(txt, encoding="utf-8", newline="")
 
+    # v471：业务口径规约也是版本载体；只同步标题下的首版本行。
+    domain = BASE / "口径规约.md"
+    if domain.is_file():
+        _d_old = domain.read_text(encoding="utf-8")
+        _d_pat = r"^(\*\*版本\s*)(\d+)(\*\*（(\d{4}-\d{2}-\d{2})）)"
+        _m = re.search(_d_pat, _d_old, flags=re.M)
+        if not _m:
+            raise RuntimeError("口径规约.md 缺首版本行：**版本 N**（YYYY-MM-DD）")
+        _d_new = re.sub(
+            _d_pat,
+            lambda m: f"{m.group(1)}{new}{m.group(3)}" if release_date is None
+            else f"{m.group(1)}{new}**（{release_date}）",
+            _d_old, count=1, flags=re.M)
+        if _d_new != _d_old:
+            domain.write_text(_d_new, encoding="utf-8", newline="")
+
 
 def append_record(new: int, note: str) -> None:
     """记录版本表追加一行；同版本幂等，占位行可被 release 正式说明更新。"""
@@ -823,7 +839,7 @@ def _version_files():
     base = pathlib.Path(BASE)
     paths = [pathlib.Path(VERSION_FILE), pathlib.Path(MANIFEST), pathlib.Path(PLAN),
              pathlib.Path(RECORD), pathlib.Path(CHANGELOG)]
-    names = ["SKILL.md", "架构论证方案.html", "论证过程记录.html",
+    names = ["SKILL.md", "指数投资分析Skill方案.html", "论证过程记录.html",
              *_GENERATED_DOC_NAMES]
     try:
         import docs_current

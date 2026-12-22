@@ -26,10 +26,13 @@ def _copy_checker_files(root: pathlib.Path) -> None:
     for src in REPO.glob("*.py"):
         if not (root / src.name).exists():
             shutil.copy2(src, root / src.name)
-    plan = REPO / "docs" / "unified_plan_v3.0.md"
+    plan = REPO / "口径规约.md"
     if plan.is_file():
-        (root / "docs").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(plan, root / "docs" / "unified_plan_v3.0.md")
+        shutil.copy2(plan, root / "口径规约.md")
+    legacy_plan = REPO / "docs" / "history" / "unified_plan_v3.0.frozen.txt"
+    if legacy_plan.is_file():
+        (root / "docs" / "history").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(legacy_plan, root / "docs" / "history" / "unified_plan_v3.0.frozen.txt")
     (root / "VERSION").write_text("446\n", encoding="utf-8")
 
 

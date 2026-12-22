@@ -18,7 +18,7 @@
   **所以给一条合法的窄路**，而不是让人去走违规的歪路。
 
 **关键设计：不自己实现同步逻辑。**
-  版本号要落到 `VERSION` / `manifest.json` / 架构论证方案 / 论证过程记录 四处，
+  版本号要落到 `VERSION` / `manifest.json` / 指数投资分析Skill方案 / 论证过程记录 四处，
   `release.py` 里已经有 `sync_version()`（带备份与整体回滚）。本脚本直接 import 它。
   另写一份就是「第二个来源」——v59 那次自检七项全绿、注册副本却停在 v57，
   正是同一个病。**同步逻辑只能有一处。**
@@ -57,7 +57,7 @@ def describe() -> list[str]:
     except Exception as e:  # noqa: BLE001
         rows.append(f"  manifest.json          : 读取失败 {type(e).__name__}")
 
-    for name in ("架构论证方案.md", "论证过程记录.md"):
+    for name in ("指数投资分析Skill方案.md", "论证过程记录.md"):
         p = BASE / name
         if not p.is_file():
             rows.append(f"  {name:<22} : 文件不存在")
@@ -102,7 +102,7 @@ def main() -> int:
 
     print(f"\n版本：v{old} → v{new}")
     if a.dry_run:
-        print("  （--dry-run：将改动 VERSION / manifest.json / 架构论证方案.md / 论证过程记录.md，此处未落盘）")
+        print("  （--dry-run：将改动 VERSION / manifest.json / 指数投资分析Skill方案.md / 论证过程记录.md，此处未落盘）")
         return 0
 
     # ⚠️ 复用 release.py 的同步函数：它自带「四处全改或全不改」的回滚。

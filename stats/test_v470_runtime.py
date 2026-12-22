@@ -120,6 +120,40 @@ def test_v471_combined_heading_has_no_report_date_but_filename_keeps_it(tmp_path
     assert "<h1>估值分布与选指报告 2026" not in html
 
 
+def test_v471_financial_condition_insufficient_periods_stops_before_anomaly():
+    import calc_oracle as co
+    assert co.evaluate_c5(co.C5State(insufficient_periods=True, g_anomaly=True)) == co.C5Expectation(
+        co.STATUS_UNJUDGED, co.C5_REASON_INSUFFICIENT_PERIODS)
+
+
+def test_v471_financial_condition_missing_parent_equity_is_explicit_unjudged():
+    import calc_oracle as co
+    got = co.evaluate_c5(co.C5State(missing_parent_equity=True, g_anomaly=True,
+                                     confirmed_decline=True))
+    assert got == co.C5Expectation(co.STATUS_UNJUDGED, co.C5_REASON_MISSING_PARENT_EQUITY)
+    assert got.reason == "缺归母净资产"
+
+
+def test_v471_total_equity_fallback_only_for_us_not_cn_hk():
+    import contracts
+    rows = [{"standardDate": "2025-12-31", "reportDate": "2026-04-01",
+             "q": {"ps": {"npatshaoehopc": {"ttm": 1.0}, "toi": {"ttm": 2.0}},
+                   "bs": {"toe": {"t": 10.0}}}}]
+    cn, _ = contracts.normalize_fin(rows, code="000300")
+    hk, _ = contracts.normalize_fin(rows, code="HSI")
+    us, _ = contracts.normalize_fin(rows, code=".INX", allow_us_fallback=True)
+    assert cn[0].equity is None and hk[0].equity is None
+    assert us[0].equity == 10.0
+
+
+def test_v471_legacy_zone_action_removed():
+    from stats import backtest as bt
+    assert not hasattr(bt, "zone_action")
+    assert bt.strategy_action(20.0) == "买入"
+    assert bt.strategy_action(50.0) == "持有"
+    assert bt.strategy_action(80.1) == "卖出"
+
+
 def test_v471_atlas_explicit_data_end_never_silently_falls_back(monkeypatch):
     seen = []
 

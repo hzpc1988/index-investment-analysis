@@ -926,7 +926,10 @@ def _existing_valid_report(out: pathlib.Path) -> tuple[str, int, int] | None:
             return None
         import report_verify
         v = report_verify.verify_detail(BASE, out)
-        if not (v.get("ok") and v.get("integrity_ok")):
+        _valid = bool(v.get("ok") and v.get("integrity_ok"))
+        # v471：旧版本封存报告保留原版本/原证据；若仅版本/检查器摘要漂移而内容完整，
+        # 仍可作为最近完整交易日的“上一份有效报告”复用，不重签、不冒充新版本。
+        if not _valid and not (v.get("version_drift_only") and v.get("content_integrity_ok")):
             return None
         seal = json.loads((out / "seal.json").read_text(encoding="utf-8"))
         c = seal.get("counts") if isinstance(seal.get("counts"), dict) else {}

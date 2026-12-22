@@ -9,7 +9,7 @@
 # 现在安装逻辑只有一处（install.py），本脚本只是路标。
 #
 # 想装到别处：INDEX_SKILL_DIR=/path/to/dir bash setup.sh
-# 口径：架构论证方案.md §4.3 L9。
+# 口径：指数投资分析Skill方案.md §4.3 L9。
 set -u
 
 REPO="index-investment-analysis"

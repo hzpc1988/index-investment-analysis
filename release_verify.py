@@ -47,7 +47,7 @@ def _skill_ver(text: str) -> str:
 
 def _docs_hash(arch: str, record: str) -> str:
     h = hashlib.sha256()
-    for name, text in (("架构论证方案.md", arch), ("论证过程记录.md", record)):
+    for name, text in (("指数投资分析Skill方案.md", arch), ("论证过程记录.md", record)):
         h.update(name.encode("utf-8"))
         h.update(text.encode("utf-8"))
     return h.hexdigest()
@@ -60,7 +60,7 @@ def verify_remote(expected: str | None = None) -> list[str]:
     try:
         ver = _remote_text("VERSION").strip()
         manifest = json.loads(_remote_text("manifest.json"))
-        arch = _remote_text("架构论证方案.md")
+        arch = _remote_text("指数投资分析Skill方案.md")
         record = _remote_text("论证过程记录.md")
         skill = _remote_text("SKILL.md")
     except Exception as e:  # noqa: BLE001

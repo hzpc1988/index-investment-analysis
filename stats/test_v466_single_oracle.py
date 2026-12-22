@@ -738,8 +738,7 @@ def test_v466_formal_audit_failure_blocks_success_and_cli_nonzero(monkeypatch, t
     daily_rows, fin_rows, cutoff = _offline_fixture(270)
     daily_rows[-1]["cp"] = None       # 最后有效 cp 在更早交易日 → 报告 latest.cp=None 被抓
     daily = contracts.normalize_daily(daily_rows, code="000300")
-    fin, fin_stats = contracts.normalize_fin(
-        fin_rows, code="000300", allow_total_equity_fallback=True)
+    fin, fin_stats = contracts.normalize_fin(fin_rows, code="000300")
     out = tmp_path / "formal-fail"
     _patch_online(monkeypatch, daily, fin, fin_stats, cutoff)
     res = run_mod.run("000300", out_dir=out, bootstrap_rounds=5,

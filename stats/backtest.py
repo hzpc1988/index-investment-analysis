@@ -281,23 +281,6 @@ def p50_csv_note(inverted: bool, p50: float | None) -> str:
     return "；".join(parts)
 
 
-def zone_action(pct: float, bounds: Sequence[float]) -> str:
-    """按分位给动作。端点归左档（与 `percentile.zone_index` 一致）。"""
-    l1, l2, l3, l4 = bounds
-    # 第一版我写成 `pct <= l1 or pct <= l2`，那个 `or` 是漏的——
-    # 它把「中区下半段」也判成买入，而 L1<L2 时后一条已经包含前一条，
-    # 这个写法永远不会报错、只会悄悄多买。**分档必须一档一行。**
-    if pct <= l1:
-        return "买入"
-    if pct <= l2:
-        return "买入"
-    if pct <= l3:
-        return "持有"
-    if pct <= l4:
-        return "卖出"
-    return "卖出"
-
-
 def _xirr(flows: list[tuple[dt.date, float]], guess: float = 0.1) -> float | None:
     """二分法求 XIRR（年化内部收益率）。
 

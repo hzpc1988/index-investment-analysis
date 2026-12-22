@@ -37,7 +37,7 @@ EXCLUDE_DIRS = {".git", "cache", "__pycache__", ".test_tmp", ".pytest_tmp",
 #:     在干净 clone（没有 HTML）上必然校验失败；
 #:   · 凭据/同步状态永不提交，也不该让本机锁与远端/克隆树不一致或把秘密哈希带进锁。
 EXCLUDE_FILES = {".gitee_credential", "version_lock.json",
-                 "架构论证方案.html", "论证过程记录.html"}
+                 "指数投资分析Skill方案.html", "论证过程记录.html"}
 EXCLUDE_FILE_PATTERNS = ("gitee_credential.txt", "*_credential.txt", "*_credentials.txt",
                          "*.token", "*_token.txt", "lixinger_token.txt", ".env", ".env.*",
                          "*.key", "*.pem", "*.p12", "*.pfx")
@@ -72,7 +72,7 @@ def carriers() -> dict[str, int | None]:
     except Exception:
         out["SKILL"] = None
     for name, path, pat in (
-        ("架构方案", BASE / "架构论证方案.md", r"\*\*版本\s*(\d+)\*\*"),
+        ("架构方案", BASE / "指数投资分析Skill方案.md", r"\*\*版本\s*(\d+)\*\*"),
         ("论证记录", BASE / "论证过程记录.md", r"\*\*版本\s*(\d+)\*\*"),
     ):
         try:

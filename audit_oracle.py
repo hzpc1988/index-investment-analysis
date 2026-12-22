@@ -371,7 +371,10 @@ def derive_c5_oracle_state(c6: Mapping[str, Any]) -> dict[str, Any]:
     gap_pending = evidence.get("gap_pending", False)
     if not isinstance(gap_pending, bool):
         raise ValueError("c6.oracle_inputs.gap_pending 必须是 bool")
-    return {
+    missing_equity = evidence.get("missing_parent_equity", False)
+    if not isinstance(missing_equity, bool):
+        raise ValueError("c6.oracle_inputs.missing_parent_equity 必须是 bool")
+    out = {
         "g_anomaly": evidence["g_anomaly"],
         "insufficient_periods": evidence["insufficient_periods"],
         "gap_pending": gap_pending,
@@ -380,6 +383,9 @@ def derive_c5_oracle_state(c6: Mapping[str, Any]) -> dict[str, Any]:
         "confirmed_decline": evidence["confirmed_decline"],
         "missing_fields": evidence["missing_fields"],
     }
+    if missing_equity:
+        out["missing_parent_equity"] = True
+    return out
 
 
 def evaluate_c5_from_evidence(c6: Mapping[str, Any]) -> calc_oracle.C5Expectation:

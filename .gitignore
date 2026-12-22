@@ -7,6 +7,8 @@ pytest-cache-files-*/
 .DS_Store
 reports/
 # 文档 HTML 由 build_html.py 本地生成（v78 移出入库）
+指数投资分析Skill方案.html
+口径规约.html
 架构论证方案.html
 论证过程记录.html
 # 运行产物：缓存/报告不入库（v78 瘦身：cache/ 曾占提交体积 80%）
