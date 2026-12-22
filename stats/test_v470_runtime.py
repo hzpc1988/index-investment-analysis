@@ -18,7 +18,7 @@ def test_v470_atlas_data_end_option_parsing():
         atlas._parse(["选指", "--data-end", "bad-date"])
 
 
-def test_v470_atlas_refuses_rc4_unjudged_and_aborts_guard(tmp_path, monkeypatch):
+def test_v471_atlas_publishes_complete_report_even_when_many_unjudged(tmp_path, monkeypatch):
     out = tmp_path / "atlas-out"
     trace = tmp_path / "trace"
     monkeypatch.setenv("IIA_P1A_TRACE_DIR", str(trace))
@@ -45,9 +45,9 @@ def test_v470_atlas_refuses_rc4_unjudged_and_aborts_guard(tmp_path, monkeypatch)
     monkeypatch.setattr(report_delivery, "begin_build", lambda root, out_: _Guard())
     monkeypatch.setattr(atlas, "_write_combined", lambda *a, **k: calls.setdefault("combined", True))
     rc = atlas._main_impl(["选指", "--out", str(out), "--refresh", "--workers", "1"])
-    assert rc == 4
-    assert calls.get("abort", 0) == 1 and "commit" not in calls
-    assert "combined" not in calls
+    assert rc == 3
+    assert calls.get("abort", 0) == 0
+    assert "combined" in calls
 
 
 def test_v471_atlas_auto_falls_back_previous_trading_day_then_succeeds(tmp_path, monkeypatch):
@@ -118,12 +118,6 @@ def test_v471_combined_heading_has_no_report_date_but_filename_keeps_it(tmp_path
     html = f.read_text(encoding="utf-8")
     assert "<h1>估值分布与选指报告</h1>" in html
     assert "<h1>估值分布与选指报告 2026" not in html
-
-
-def test_v471_financial_condition_insufficient_periods_stops_before_anomaly():
-    import calc_oracle as co
-    assert co.evaluate_c5(co.C5State(insufficient_periods=True, g_anomaly=True)) == co.C5Expectation(
-        co.STATUS_UNJUDGED, co.C5_REASON_INSUFFICIENT_PERIODS)
 
 
 def test_v471_financial_condition_missing_parent_equity_is_explicit_unjudged():

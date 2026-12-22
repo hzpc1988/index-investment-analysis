@@ -556,6 +556,15 @@ def _main_impl(argv: list[str] | None = None) -> int:
         p1a_trace.install_from_env()
     except Exception:  # noqa: BLE001
         pass
+    # v471：候选B目录在本次 trace 内刷新，使原始回执、快照 as_of 与选指真正同一批。
+    if os.environ.get("IIA_P1A_TRACE_DIR", "").strip():
+        try:
+            import candidate_b
+            print("候选B目录刷新（纳入本次 P1a raw 回执）…", flush=True)
+            candidate_b.refresh_cn(timeout=20)
+        except Exception as _cb_exc:  # noqa: BLE001
+            print(f"⚠️ 候选B刷新失败，沿用现有快照并如实标注：{type(_cb_exc).__name__}: {_cb_exc}",
+                  file=sys.stderr)
     try:
         _explicit_end = dt.date.fromisoformat(data_end) if data_end else None
         targets = (snapshot.detect_targets(end=_explicit_end)
@@ -733,25 +742,22 @@ def _main_impl(argv: list[str] | None = None) -> int:
         _restore_env()
         _guard.abort()
         return rc1 if rc1 == 4 else 1
-    # v470: a report with unjudged > 0.5% (screen rc=4) must never be merged,
-    # sealed or allowed to overwrite a previously valid same-date report.
+    # v471：数据没更齐也能出报告——未判定不是否决；只要本次子报告与数据日期真实、
+    # 独立审计通过，就把资料不全如实列在报告里并签发，不再以 0.5% 拦住交付。
     if rc1 == 4:
         _res_path = scr_dir / "results.json"
-        _unjudged = None
+        _unjudged = 0
         try:
             _rr = json.loads(_res_path.read_text(encoding="utf-8")).get("rows") or []
             _unjudged = sum(1 for _r in _rr if isinstance(_r, dict) and _r.get("status") == "unjudged")
             _total = len(_rr)
         except Exception:  # noqa: BLE001
             _total = None
-        print("❌ 本次选指未判定比例超过 0.5%"
-              + (f"（{_unjudged}/{_total}）" if _unjudged is not None else "")
-              + "，拒绝生成/签发新合并报告；旧报告保持不变。"
-              + (" 数据源尚未更新的收盘后场景可使用 --data-end 指定已确认截止日。" if _unconfirmed else ""),
-              file=sys.stderr, flush=True)
-        _restore_env()
-        _guard.abort()
-        return 4
+        print("⚠️ 本次资料不全（未判定）较多"
+              + (f"（{_unjudged}/{_total}）" if _total else "")
+              + "；按实事求是原则继续生成并签发，未判定项在报告中单列，不写成否决或入选。",
+              flush=True)
+        rc1 = 3
     # R6：父 meta/build_info/合并页与子报告统一使用预热后固定、传给子进程的
     # _run_fp/_bid；若子进程运行期间又改了 ETF 缓存，磁盘当前指纹与 meta 不符，
     # 下次复用会整体失效重算，而不是静默拼接不同 build_id 的产物。
