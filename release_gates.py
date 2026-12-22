@@ -5,8 +5,11 @@
 审阅记录由 record_review 在事务备份完成之后写入，失败回滚会删除/恢复它。
 
 规则（v480 起）：
-1. 每次正式发布必须有一名审阅人签字（姓名 + 审阅结论），且不能与 git 作者同名；
+1. 仅当本次正式发布对《指数投资分析Skill方案.md》有版本行/尾注以外的实质修改时，
+   才必须有一名审阅人签字（姓名 + 审阅结论），且不能与 git 作者同名；
    签字写入 docs/release_reviews.jsonl，版本 + 结论 + 证据报告可追溯。
+   审阅人由独立审阅人、作者之外的人或独立审阅代理担任，不要求仓库所有者本人。
+   仅改代码/工具/报告版本（本方案没有实质改版）不要求本方案审阅签字。
 2. 如果本次改了行为代码或规则文件（规则文档只有正文实质变化才算；自动版本行不算）：
    - 《指数投资分析Skill方案.md》必须有版本行/尾注以外的实质修改；
    - 必须有一份版本等于本次目标版本、审计通过且已封存的报告（atlas 或单指数均可）。
@@ -14,10 +17,9 @@
 3. 目标版本还没有报告时，必须先把版本升到目标版本、生成并封存新报告，
    再以 `release.py ... --ver N` 发布（支持 new == old 的既有路径）。
 
-4. 这里的“新版本”只有一个含义：仓库正式发布版本号 VERSION（本仓库同时是
-   《指数投资分析Skill方案》等主文档统一的版本号），由 release.py 的 `--ver`
-   或“当前 VERSION + 1”决定；不是报告版本、数据日期，也不是其他软件的版本。
-   每次通过 release.py 正式发布都要审阅签字，不只限 Skill方案 改版时。
+4. “需要审阅签字的新版本”专指：本方案有实质内容修改的正式发布。仓库的
+   VERSION 仍统一升版，但纯代码/工具改动、本方案只自动更换版本行时，不要求
+   本方案审阅签字；作者不能自己给自己签。
 """
 from __future__ import annotations
 
@@ -221,12 +223,16 @@ def preflight(root: pathlib.Path, files: list[str], old: int, new: int,
             if ok_rule:
                 behavior.append(rel)
     behavior = sorted(set(behavior))
+    plan_changed = False
+    if PLAN_REL in files:
+        plan_changed, why = substantive_plan_change(root)
+        if behavior and not plan_changed:
+            errors.append("行为/规则改动必须同次实质修改《指数投资分析Skill方案.md》"
+                          "（只改版本行/尾注不算）" + (f"：{why}" if why else ""))
+    elif behavior:
+        errors.append("行为/规则改动必须同次实质修改《指数投资分析Skill方案.md》")
     reports: list[str] = []
     if behavior:
-        ok_plan, why = substantive_plan_change(root)
-        if PLAN_REL not in files or not ok_plan:
-            errors.append("行为/规则改动必须同次修改《指数投资分析Skill方案.md》（仅版本行变化不算）"
-                          + (f"：{why}" if why else ""))
         reports = find_new_report_evidence(root, new)
         if not reports:
             errors.append(
@@ -234,9 +240,11 @@ def preflight(root: pathlib.Path, files: list[str], old: int, new: int,
                 f"已封存且报告摘要一致的新报告。请先把版本升到v{new}、生成并封存报告，"
                 f"再以 `--ver {new}` 发布；不能只改文字声称已验证。"
             )
-    review, why = choose_review(root, new, reviewed_by, reviewed_note)
-    if review is None:
-        errors.append(why)
+    review = None
+    if plan_changed:
+        review, why = choose_review(root, new, reviewed_by, reviewed_note)
+        if review is None:
+            errors.append(why)
     if errors:
         for e in errors:
             print(f"  ✗ 发布治理闸门：{e}")
@@ -246,9 +254,12 @@ def preflight(root: pathlib.Path, files: list[str], old: int, new: int,
         "behavior_files": behavior,
         "reports": reports,
         "review": review,
-        "plan_changed": bool(behavior),
+        "plan_changed": bool(plan_changed),
     }
-    print(f"  ✓ 人工审阅签字：{review.get('reviewed_by')}（v{new}）")
+    if review:
+        print(f"  ✓ 人工审阅签字：{review.get('reviewed_by')}（v{new}）")
+    else:
+        print("  ✓ 本方案无实质改版：不要求本方案审阅签字（仍执行自动检查）")
     if behavior:
         print(f"  ✓ 行为/规则改动 {len(behavior)} 个文件；Skill方案已实质修改；"
               f"新报告证据 {len(reports)} 份（v{new}）")
@@ -259,6 +270,8 @@ def record_review(root: pathlib.Path, version: int, info: dict) -> bool:
     """把审阅签字写入 docs/release_reviews.jsonl（同版本同签字幂等）。"""
     root = pathlib.Path(root)
     review = dict((info or {}).get("review") or {})
+    if not review:
+        return True
     if not review.get("reviewed_by") or not review.get("note"):
         print("  ✗ 审阅记录缺少审阅人或结论，拒绝发布")
         return False

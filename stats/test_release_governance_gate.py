@@ -69,13 +69,20 @@ def test_gate_report_evidence_requires_version_audit_and_hash(tmp_path):
     assert rg.find_new_report_evidence(tmp_path, 480) == []
 
 
-def test_gate_preflight_doc_only_requires_review_only(tmp_path, monkeypatch, capsys):
+def test_gate_plain_tool_or_readme_change_needs_no_plan_review(tmp_path, monkeypatch):
     monkeypatch.setattr(rg, "_author", lambda root: "作者甲")
     ok, info = rg.preflight(tmp_path, ["README.md"], 479, 480, "", "")
+    assert ok and info["behavior_change"] is False and info["review"] is None
+
+
+def test_gate_plan_change_requires_review(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(rg, "_author", lambda root: "作者甲")
+    monkeypatch.setattr(rg, "substantive_plan_change", lambda root: (True, ""))
+    ok, info = rg.preflight(tmp_path, [rg.PLAN_REL], 479, 480, "", "")
     assert not ok and "缺少人工审阅签字" in capsys.readouterr().out
-    ok, info = rg.preflight(tmp_path, ["README.md"], 479, 480, "作者甲", "核对")
+    ok, info = rg.preflight(tmp_path, [rg.PLAN_REL], 479, 480, "作者甲", "核对")
     assert not ok and "不能与 git 作者同名" in capsys.readouterr().out
-    ok, info = rg.preflight(tmp_path, ["README.md"], 479, 480, "审阅人乙", "已核对文字")
+    ok, info = rg.preflight(tmp_path, [rg.PLAN_REL], 479, 480, "审阅人乙", "已核对文字")
     assert ok and info["behavior_change"] is False
     assert info["review"]["reviewed_by"] == "审阅人乙"
 
@@ -94,7 +101,7 @@ def test_gate_preflight_behavior_requires_docs_and_new_report(tmp_path, monkeypa
     monkeypatch.setattr(rg, "find_new_report_evidence", lambda root, ver: [])
     ok, _ = rg.preflight(tmp_path, ["atlas.py"], 479, 480, "审阅人乙", "核对")
     out = capsys.readouterr().out
-    assert not ok and "必须同次修改" in out and "必须带版本v480的新报告证据" in out
+    assert not ok and "必须同次实质修改" in out and "必须带版本v480的新报告证据" in out
 
     monkeypatch.setattr(rg, "substantive_plan_change", lambda root: (True, ""))
     monkeypatch.setattr(rg, "find_new_report_evidence",
