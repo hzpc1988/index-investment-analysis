@@ -1179,8 +1179,8 @@ def main():
     ap.add_argument("--already-uploaded", action="store_true",
                     help="四份文档已上传并 confirm，只做落库核对（v52，用于分步发布）")
     ap.add_argument("--no-push", action="store_true", help="只提交不推送")
-    ap.add_argument("--reviewed-by", default="", help="人工审阅人姓名（正式发布必填，且不能是 git 作者本人）")
-    ap.add_argument("--review-note", default="", help="人工审阅结论/核对说明（正式发布必填）")
+    ap.add_argument("--reviewed-by", default="", help="人工审阅人姓名（每次正式仓库发布必填，且不能是 git 作者本人）")
+    ap.add_argument("--review-note", default="", help="人工审阅结论/核对说明（每次正式仓库发布必填）")
     ap.add_argument("--listing", action="store_true",
                     help="只取网盘四份文档所在目录的全量清单，输出到 /tmp/_tdrive_list.json")
     args = ap.parse_args()

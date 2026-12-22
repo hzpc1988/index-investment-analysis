@@ -38,11 +38,11 @@ def _fake_report(root: pathlib.Path, version: int = 480, state: str = "sealed_an
 
 
 def test_gate_behavior_classification():
-    for p in ("atlas.py", "screen.py", "stats/attribution.py", "triggers.py",
-              "指数投资分析口径规约：定义-判定-应用-验证.md"):
+    for p in ("atlas.py", "screen.py", "stats/attribution.py", "triggers.py"):
         assert rg.is_behavior_change(p), p
     for p in ("README.md", "stats/test_platform.py", "release.py", "release_gates.py",
-              "ci_check.py", "docs/release_reviews.jsonl", rg.PLAN_REL, "SKILL.md"):
+              "ci_check.py", "docs/release_reviews.jsonl", rg.PLAN_REL, "SKILL.md",
+              "指数投资分析口径规约：定义-判定-应用-验证.md"):
         assert not rg.is_behavior_change(p), p
 
 
@@ -78,6 +78,14 @@ def test_gate_preflight_doc_only_requires_review_only(tmp_path, monkeypatch, cap
     ok, info = rg.preflight(tmp_path, ["README.md"], 479, 480, "审阅人乙", "已核对文字")
     assert ok and info["behavior_change"] is False
     assert info["review"]["reviewed_by"] == "审阅人乙"
+
+
+def test_gate_rule_doc_version_line_only_is_not_rule_change(tmp_path, monkeypatch):
+    monkeypatch.setattr(rg, "_author", lambda root: "作者甲")
+    monkeypatch.setattr(rg, "substantive_doc_change", lambda root, rel: (False, "只有版本行"))
+    ok, info = rg.preflight(tmp_path, ["指数投资分析口径规约：定义-判定-应用-验证.md"],
+                            479, 480, "审阅人乙", "已核对")
+    assert ok and info["behavior_change"] is False
 
 
 def test_gate_preflight_behavior_requires_docs_and_new_report(tmp_path, monkeypatch, capsys):

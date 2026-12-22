@@ -7,12 +7,17 @@
 规则（v480 起）：
 1. 每次正式发布必须有一名审阅人签字（姓名 + 审阅结论），且不能与 git 作者同名；
    签字写入 docs/release_reviews.jsonl，版本 + 结论 + 证据报告可追溯。
-2. 如果本次改了行为代码或规则文件：
+2. 如果本次改了行为代码或规则文件（规则文档只有正文实质变化才算；自动版本行不算）：
    - 《指数投资分析Skill方案.md》必须有版本行/尾注以外的实质修改；
    - 必须有一份版本等于本次目标版本、审计通过且已封存的报告（atlas 或单指数均可）。
    纯文档、测试、发布工具改动不触发该要求。
 3. 目标版本还没有报告时，必须先把版本升到目标版本、生成并封存新报告，
    再以 `release.py ... --ver N` 发布（支持 new == old 的既有路径）。
+
+4. 这里的“新版本”只有一个含义：仓库正式发布版本号 VERSION（本仓库同时是
+   《指数投资分析Skill方案》等主文档统一的版本号），由 release.py 的 `--ver`
+   或“当前 VERSION + 1”决定；不是报告版本、数据日期，也不是其他软件的版本。
+   每次通过 release.py 正式发布都要审阅签字，不只限 Skill方案 改版时。
 """
 from __future__ import annotations
 
@@ -25,9 +30,8 @@ import subprocess
 
 REVIEW_LOG_REL = "docs/release_reviews.jsonl"
 PLAN_REL = "指数投资分析Skill方案.md"
-RULE_FILES = frozenset({
+RULE_DOCS = frozenset({
     "指数投资分析口径规约：定义-判定-应用-验证.md",
-    "triggers.py",
 })
 # 只影响发布/文档/测试工具的文件：改了它们不视为技能行为或业务规则变化。
 NON_BEHAVIOR_PY = frozenset({
@@ -66,8 +70,6 @@ def _author(root: pathlib.Path) -> str:
 def is_behavior_change(rel: str) -> bool:
     """是否是用户可见行为代码或规则文件的改动。"""
     rel = rel.replace("\\", "/").lstrip("./")
-    if rel in RULE_FILES:
-        return True
     if not rel.endswith(".py"):
         return False
     if rel in NON_BEHAVIOR_PY or rel.startswith("tests/"):
@@ -94,18 +96,23 @@ def _substantive_diff_lines(diff_text: str) -> list[str]:
     return out
 
 
-def substantive_plan_change(root: pathlib.Path) -> tuple[bool, str]:
-    """Skill方案 相对 HEAD 是否有版本/尾注以外的实质改动。"""
+def substantive_doc_change(root: pathlib.Path, rel: str) -> tuple[bool, str]:
+    """某个文档相对 HEAD 是否有版本行/尾注以外的实质改动。"""
     try:
-        r = _git(root, "diff", "-U0", "HEAD", "--", PLAN_REL)
+        r = _git(root, "diff", "-U0", "HEAD", "--", rel)
     except OSError as exc:
         return False, f"无法执行 git diff：{exc}"
     if r.returncode != 0:
-        return False, f"无法读取 Skill方案改动：{r.stderr.strip()[:200]}"
+        return False, f"无法读取 {rel} 改动：{r.stderr.strip()[:200]}"
     lines = _substantive_diff_lines(r.stdout)
     if not lines:
-        return False, "Skill方案 只有版本行/尾注变化（或无改动），没有实质修改"
+        return False, f"{rel} 只有版本行/尾注变化（或无改动），没有实质修改"
     return True, ""
+
+
+def substantive_plan_change(root: pathlib.Path) -> tuple[bool, str]:
+    """Skill方案 相对 HEAD 是否有版本行/尾注以外的实质改动。"""
+    return substantive_doc_change(root, PLAN_REL)
 
 
 def find_new_report_evidence(root: pathlib.Path, version: int) -> list[str]:
@@ -207,6 +214,13 @@ def preflight(root: pathlib.Path, files: list[str], old: int, new: int,
     root = pathlib.Path(root)
     errors: list[str] = []
     behavior = sorted({f for f in files if is_behavior_change(f)})
+    # 规则文档的自动版本行变化不算规则改动；只有正文实质变化才触发。
+    for rel in sorted(RULE_DOCS):
+        if rel in files and rel not in behavior:
+            ok_rule, _why = substantive_doc_change(root, rel)
+            if ok_rule:
+                behavior.append(rel)
+    behavior = sorted(set(behavior))
     reports: list[str] = []
     if behavior:
         ok_plan, why = substantive_plan_change(root)
