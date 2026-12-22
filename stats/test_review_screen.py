@@ -817,7 +817,7 @@ def test_r07_parallel_rc4_without_fresh_report_refuses_old_reports(monkeypatch, 
     assert "合并报告：" not in printed.out
 
 
-def test_r07_parallel_rc4_with_fresh_complete_reports_writes_and_propagates(monkeypatch, tmp):
+def test_r07_parallel_rc3_with_unjudged_fresh_reports_writes_and_propagates(monkeypatch, tmp):
     import datetime as _dt
     atlas, bid = _atlas_env(monkeypatch, tmp)
     today = _dt.date.today()
@@ -829,15 +829,15 @@ def test_r07_parallel_rc4_with_fresh_complete_reports_writes_and_propagates(monk
     def fake_parallel(*a, **k):
         _write_screen_run(scr_dir, os.environ["IIA_BUILD_ID"], iso)
         _write_dist_run(dist_dir, os.environ["IIA_BUILD_ID"], iso)
-        return (4, 0)
+        return (3, 0)
 
     monkeypatch.setattr(atlas, "_run_parallel", fake_parallel)
     out = tmp / "out-par-fresh"
     rc = atlas.main(["选指", "--out", str(out), "--refresh"])
-    assert rc == 4
+    assert rc == 3
     combined = out / f"估值分布与选指报告_{iso}.html"
-    # v470/H4: rc=4（未判定>0.5%）必须拒绝合并/签发并回滚本次暂存，不再写出合并页。
-    assert not combined.exists()
+    # v471：有资料不全仍照常写合并页；资料不全单列，不按比例拒发。
+    assert combined.exists()
 
 
 def test_r07_parallel_rc3_propagates_and_rc0_still_zero(monkeypatch, tmp):

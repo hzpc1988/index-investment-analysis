@@ -27,7 +27,7 @@ def test_v471_atlas_publishes_complete_report_even_when_many_unjudged(tmp_path, 
     monkeypatch.setattr(snapshot, "warm_daily", lambda *a, **k: None)
     monkeypatch.setattr(atlas, "_cache_fingerprint", lambda: "fp")
     monkeypatch.setattr(atlas.build_id, "compute", lambda *a, **k: "bid")
-    monkeypatch.setattr(atlas, "_run_parallel", lambda *a, **k: (4, 0))
+    monkeypatch.setattr(atlas, "_run_parallel", lambda *a, **k: (3, 0))
     monkeypatch.setattr(atlas, "_screen_run_problems", lambda *a, **k: [])
     monkeypatch.setattr(atlas, "_distribution_run_problems", lambda *a, **k: [])
     calls = {}
