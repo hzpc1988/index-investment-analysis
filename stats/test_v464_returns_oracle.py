@@ -77,8 +77,13 @@ def _c6_entry(fin_points: list[dict], **extra) -> dict:
 
 
 def _lookup(points: list[dict], field: str):
+    by_period: dict[str, dict] = {}
+    for point in points:
+        cur = by_period.get(point["period"])
+        if cur is None or point["visible_from"] < cur["visible_from"]:
+            by_period[point["period"]] = point
     pairs = sorted((dt.date.fromisoformat(p["visible_from"]), p[field])
-                   for p in points if p.get(field) is not None)
+                   for p in by_period.values() if p.get(field) is not None)
     dates = [x[0] for x in pairs]
     values = [x[1] for x in pairs]
 
@@ -135,6 +140,15 @@ def _make_synthetic_returns_case():
                 "visible_from": report_date.isoformat(), "reportType": "interim_report",
                 "np_ttm": 100.0 * k, "equity": 1000.0 * k, "revenue_ttm": 200.0 * k,
             })
+    # 2018-03-31 初版在 2018-05-05 已可见；2018-12-01 又出现同报告期重述，
+    # 且数值放大 100 倍。按新口径不得用 12 月的重述覆盖 5 月初版或更新报告期。
+    restated = dict(fin_points[8])
+    restated["reportDate"] = "2018-12-01"
+    restated["visible_from"] = restated["reportDate"]
+    restated["np_ttm"] *= 100.0
+    restated["equity"] *= 100.0
+    restated["revenue_ttm"] *= 100.0
+    fin_points.append(restated)
     entry = {
         "area": "cn", "code": "SYN", "dates": [d.isoformat() for d in dates],
         "cp": cp, "r_cp": r_cp, "pe": pe, "pb": pb, "ps": ps,
@@ -266,6 +280,14 @@ class TestSyntheticReturnsOracle(unittest.TestCase):
             q["fund_contrib_mean"] is not None
             for m in self.expected["low_metrics"]
             for q in (self.expected["c4"].get(m) or {}).get("quarters", [])))
+
+    def test_restatement_never_overrides_earliest_original_in_attribution(self):
+        parsed = AO._parse_return_entry(self.entry)
+        after_restatement = dt.date(2018, 12, 31)
+        # 正确值来自 2018-09-30 原版（k=11），不是 12-01 重述的旧报告期值×100。
+        assert parsed["lookups"]["PE"](after_restatement) == 1100.0
+        assert parsed["lookups"]["PB"](after_restatement) == 11000.0
+        assert parsed["lookups"]["PS"](after_restatement) == 2200.0
 
     def test_aggregate_passes_synthetic_then_tamper_fails(self):
         out = AO.evaluate_returns_fin_oracles({"rows": [self.row]}, self.inputs)

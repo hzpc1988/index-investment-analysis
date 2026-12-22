@@ -297,13 +297,22 @@ def visible_as_of(records: Sequence[FinPoint], as_of: dt.date) -> FinPoint | Non
     判据是 `visible_from <= as_of`，**不是** `period <= as_of`。
     二者可能差 4 个月（年报次年 4 月底才披露）。
 
+    同一报告期存在原版与后续重述/修订时，先在各报告期内取最早披露的原版，
+    再在截至 `as_of` 可见的原版中取最新一期；后来重述不能覆盖初版。
+
     这就是「所有财务取值必须走的唯一入口」——绕过它即引入前视偏差。
     """
-    best: FinPoint | None = None
+    by_period: dict[dt.date, FinPoint] = {}
     for r in records:
-        if r.visible_from <= as_of:
-            if best is None or (r.visible_from, r.period) > (best.visible_from, best.period):
-                best = r
+        if r.visible_from > as_of:
+            continue
+        cur = by_period.get(r.period)
+        if cur is None or r.visible_from < cur.visible_from:
+            by_period[r.period] = r
+    best: FinPoint | None = None
+    for r in by_period.values():
+        if best is None or (r.visible_from, r.period) > (best.visible_from, best.period):
+            best = r
     return best
 
 

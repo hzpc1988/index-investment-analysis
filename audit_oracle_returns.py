@@ -414,8 +414,12 @@ def zone_gate_mask(
 
 # ================================================================ C4/C5 收益
 def _fundamental_lookup(pairs: Sequence[tuple[dt.date, float]]):
-    """日期 -> 当时可见最新值（reportDate <= date）。pairs 按 (日, 值) 排序。"""
-    ordered = sorted(pairs)
+    """日期 -> 当时可见最新值（reportDate <= date）。
+
+    ``pairs`` 已按报告期预先收敛为最早披露原版；同一天有多个报告期原版时
+    保持传入顺序，和生产的期间排序一致。
+    """
+    ordered = sorted(pairs, key=lambda x: x[0])
     dates = [x[0] for x in ordered]
     vals = [x[1] for x in ordered]
 
@@ -492,16 +496,31 @@ def _parse_return_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
         raw_pts = entry.get("fin_points")
         if not isinstance(raw_pts, Sequence) or isinstance(raw_pts, (str, bytes)):
             raise OracleInputError("return entry.fin_points 必须是列表")
-        pairs: dict[str, list[tuple[dt.date, float]]] = {
-            "PE": [], "PB": [], "PS": [],
-        }
+        # 同一报告期可能同时冻结初版与后续重述：独立复算必须先按报告期取
+        # reportDate 最早的版本，再按日期查询，不能直接对所有点排序取末值。
+        earliest: dict[Any, tuple[dt.date, dt.date, int, dict[str, float | None]]] = {}
         for i, p in enumerate(raw_pts):
             if not isinstance(p, Mapping):
                 raise OracleInputError(f"fin_points[{i}] 必须是对象")
+            period_raw = p.get("period")
+            period = (_parse_date(period_raw, name=f"fin_points[{i}].period")
+                      if period_raw is not None else None)
             vf_raw = p.get("visible_from", p.get("reportDate", p.get("report_date")))
             vf = _parse_date(vf_raw, name=f"fin_points[{i}].visible_from")
-            for m, (fld, _label) in _C6_FIELDS.items():
-                val = _opt_float(p.get(fld), name=f"fin_points[{i}].{fld}")
+            vals = {
+                m: _opt_float(p.get(fld), name=f"fin_points[{i}].{fld}")
+                for m, (fld, _label) in _C6_FIELDS.items()
+            }
+            key: Any = period if period is not None else ("__missing_period__", i)
+            cur = earliest.get(key)
+            if cur is None or vf < cur[0]:
+                earliest[key] = (vf, period or dt.date.min, i, vals)
+        pairs: dict[str, list[tuple[dt.date, float]]] = {
+            "PE": [], "PB": [], "PS": [],
+        }
+        for vf, _period, _i, vals in sorted(
+                earliest.values(), key=lambda x: (x[1], x[2])):
+            for m, val in vals.items():
                 if val is not None:
                     pairs[m].append((vf, val))
         lookups = {m: _fundamental_lookup(pairs[m]) for m in _C4C5_METRICS}

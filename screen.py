@@ -1507,9 +1507,17 @@ def _tracking_has_etf(info: index_universe.IndexInfo,
 
 
 def _fund_lookup(points, field):
-    """日期 -> 当时可见的最新财报值（reportDate <= date）。"""
-    pairs = sorted((p.visible_from, getattr(p, field, None)) for p in points
-                   if getattr(p, field, None) is not None)
+    """日期 -> 当时可见的财报值：同一报告期只认最早披露原版，不取重述。
+
+    先把每个报告期收敛为最早可见版本（与 C5、财务季度序列同口径），再按
+    ``visible_from`` 排序做 bisect；原版该字段缺失时不得用后来的重述补值。
+    """
+    points = _fin_visible_by_period(points)
+    pairs = sorted(
+        ((p.visible_from, getattr(p, field, None)) for p in points
+         if getattr(p, field, None) is not None),
+        key=lambda x: x[0],
+    )
     dates = [x[0] for x in pairs]
     vals = [x[1] for x in pairs]
 

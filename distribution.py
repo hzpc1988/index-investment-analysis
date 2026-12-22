@@ -34,6 +34,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict
+from fractions import Fraction
 from typing import Any
 
 import config
@@ -357,22 +358,49 @@ def _pct(v: float) -> str:
 
 
 def _pct_row(values: list[float]) -> list[str]:
-    """把五分区占比四舍五入到两位小数，并保证显示值严格加总 100.00%。"""
-    bps = [v * 10000 for v in values]
-    rounded = [int(round(x)) for x in bps]
-    diff = 10000 - sum(rounded)
-    if diff:
-        # 最大余数法：差几 bp 就补/扣在余数最大的那一项
-        order = sorted(range(5), key=lambda i: (bps[i] - int(bps[i])), reverse=diff > 0)
-        for i in order[:abs(diff)]:
-            rounded[i] += 1 if diff > 0 else -1
-    return [f"{x / 100:.2f}%" for x in rounded]
+    """五分区显示占比：最大余数法，严格加总 100.00%，不产生负值。
+
+    ``values`` 可以是各区只数 ``k_i``，也可以是原始占比 ``k_i / N``；统一按
+    总量还原为 ``k_i / N``，以精确有理数计算 ``k_i / N × 10000`` 的整数基点。
+    每区先向下取整，剩余基点按小数余数从大到小逐区补 1；余数并列时固定按
+    ``低估→次低→中→次高→高估``（即 ``ZONES`` 顺序）分配。这里只决定显示值，
+    不改写 ``build_rows`` 的原始只数/原始占比。
+    """
+    weights = [Fraction(str(v)) for v in values]
+    if len(weights) != len(ZONES):
+        raise ValueError(f"五分区占比需要 {len(ZONES)} 个值，收到 {len(values)} 个")
+    if any(v < 0 for v in weights):
+        raise ValueError("五分区只数/占比不得为负")
+    total = sum(weights)
+    if total <= 0:
+        raise ValueError("五分区只数/占比合计必须大于零")
+
+    exact_bps = [w * 10000 / total for w in weights]
+    # 非负有理数可取 int() 作为向下取整；小数余数仅在并列比较时做容差归一，
+    # 避免调用方传入浮点占比时把严格相等的余数误判成有先后。
+    bps = [int(x) for x in exact_bps]
+    remainders = [x - f for x, f in zip(exact_bps, bps)]
+    left = 10000 - sum(bps)
+    order = sorted(
+        range(len(bps)),
+        key=lambda i: (-round(float(remainders[i]), 9), i),
+    )
+    for i in order[:left]:
+        bps[i] += 1
+    return [f"{x / 100:.2f}%" for x in bps]
 
 
 def _fmt_row(r: dict[str, Any]) -> dict[str, Any]:
     out = {"日期": r["日期"], "计入指数数": r["计入指数数"],
            "中位数": "" if r.get("中位数") is None else f"{r['中位数']:.4f}"}
-    for z, pct in zip(ZONES, _pct_row([r[z] for z in ZONES])):
+    values = [r[z] for z in ZONES]
+    denom = r.get("计入指数数")
+    if isinstance(denom, int) and not isinstance(denom, bool) and denom > 0:
+        counts = [int(round(v * denom)) for v in values]
+        # build_rows 中 k_i/N 的浮点值还原为整数只数，用整数 k_i/N 精确配平。
+        if all(c >= 0 for c in counts) and sum(counts) == denom:
+            values = counts
+    for z, pct in zip(ZONES, _pct_row(values)):
         out[f"{z}占比"] = pct
     return out
 
