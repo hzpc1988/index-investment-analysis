@@ -278,6 +278,26 @@ def test_v47x_display_strict_text_context_classification():
     assert not any(x["raw"] in ("2005", "300") for x in m["text_numbers"])
 
 
+def test_v47x_display_correlation_interval_bounds_are_dimensionless():
+    html = (
+        "<html><body><table><tr><th>PE分位</th></tr><tr><td>12.3%</td></tr></table>"
+        "<p>再对 r 作 Fisher 变换取区间并映回 [-1, 1]。这是启发式参考区间，不作统计推断。"
+        "这里的自相关指标准化乘积序列自身的滞后相关，不是持有期收益样本之间的自相关；"
+        "区间跨 0 仅表示未显示稳定方向。</p>"
+        "<p>普通阈值 2 未标单位。</p></body></html>"
+    )
+    m = ND.manifest_html(html, "功能三", "x.html", strict_text=True)
+    by_raw = {}
+    for x in m["text_numbers"]:
+        by_raw.setdefault(x["raw"], []).append(x)
+    for raw in ("-1,", "1", "0"):
+        assert raw in by_raw, (raw, m["text_numbers"])
+        assert all(x["kind"] == "dimensionless" and x["problem"] is None for x in by_raw[raw])
+    # 规则只限相关系数区间语句：无关的普通裸数字仍保持 ambiguous。
+    assert [x["raw"] for x in m["ambiguous_items"]] == ["2"]
+    assert m["ambiguous"] == 1
+
+
 def test_v47x_real_display_rescan_keeps_zero_ambiguous():
     root = pathlib.Path(__file__).resolve().parents[1]
     out = root / "reports_single" / "cn" / "000300" / "20261218"

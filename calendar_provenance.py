@@ -413,6 +413,22 @@ def _fetch_calendar_url(url: str, *, timeout: float, user_agent: str) -> tuple[d
     return fetch, raw, text, text_err
 
 
+_RETRYABLE_HTTP_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+
+def _retryable_calendar_fetch(fetch: Mapping[str, Any]) -> bool:
+    """仅临时性失败可重试：网络/超时（无 HTTP 状态）或 408/425/429/5xx。
+
+    4xx 等确定性拒绝不重试；每次重试都是真实 HTTP 请求，原失败尝试仍由 trace 保留。
+    """
+    if fetch.get("ok") is True:
+        return False
+    status = fetch.get("http_status")
+    if status is None:
+        return True
+    return isinstance(status, int) and status in _RETRYABLE_HTTP_STATUS
+
+
 def _trace_txn_files(trace_dir: Any) -> list[pathlib.Path]:
     try:
         return sorted(p for p in pathlib.Path(trace_dir).glob("transactions-*.jsonl") if p.is_file())
@@ -542,6 +558,8 @@ def capture_calendar_sources(
     archive_dir: Any = None,
     source_urls: Iterable[str] | None = None,
     user_agent: str | None = None,
+    retries: int = 0,
+    retry_delay: float = 1.0,
 ) -> dict[str, Any]:
     """真实抓取 calendar 的官方 source_urls，落盘原始 wire bytes + 文本 + 抓取元数据。
 
@@ -550,6 +568,9 @@ def capture_calendar_sources(
       并在每个源记录 ``fetch.trace``（txn_id / raw_path / raw_response_sha256 等）。
       未给出时依赖调用方已设置的 ``IIA_P1A_TRACE_DIR``（有则同样绑定）。
     * ``archive_dir``：原始 bytes 归档目录；缺省为 ``<trace_dir>/calendar_sources``。
+    * ``retries``：临时性失败（网络断开/超时、408/425/429/5xx）后的真实重试次数，
+      默认 0（不重试）。每次尝试都会经过 urllib 并由 p1a_trace 如实记录成败；
+      最终 ``fetch`` 是最后一次尝试，``attempts`` 保留每次尝试摘要。
     * 返回 capture manifest（同时写到 ``<archive_dir>/capture.json``）。
       任何单个源失败都如实写入 ``fetch.ok=False``、``fetch.error`` 与已收到的
       wire bytes；不会伪造 200/内容，也不会把失败吞成成功。
@@ -574,6 +595,8 @@ def capture_calendar_sources(
     raw_dir.mkdir(parents=True, exist_ok=True)
     text_dir.mkdir(parents=True, exist_ok=True)
 
+    max_attempts = max(1, int(retries) + 1)
+    delay = max(0.0, float(retry_delay))
     entries: list[dict[str, Any]] = []
     effective_trace: str | None = None
     with _trace_context(trace_dir) as td:
@@ -585,8 +608,24 @@ def capture_calendar_sources(
             if role in used_roles:
                 role = f"{role}-{idx + 1}"
             used_roles.add(role)
-            fetch, raw, text, _text_err = _fetch_calendar_url(
-                url, timeout=float(timeout), user_agent=user_agent or DEFAULT_USER_AGENT)
+            attempts: list[dict[str, Any]] = []
+            for attempt in range(max_attempts):
+                fetch, raw, text, _text_err = _fetch_calendar_url(
+                    url, timeout=float(timeout), user_agent=user_agent or DEFAULT_USER_AGENT)
+                attempts.append({
+                    "attempt": attempt + 1, "ok": fetch.get("ok"),
+                    "http_status": fetch.get("http_status"),
+                    "error_type": (fetch.get("error") or {}).get("type"),
+                    "error": (fetch.get("error") or {}).get("message"),
+                    "wire_bytes": fetch.get("wire_bytes"),
+                    "raw_sha256": fetch.get("raw_sha256"),
+                    "elapsed_ms": fetch.get("elapsed_ms"),
+                })
+                if (fetch.get("ok") is True or attempt + 1 >= max_attempts
+                        or not _retryable_calendar_fetch(fetch)):
+                    break
+                if delay > 0:
+                    time.sleep(delay * (2 ** attempt))
             sha = fetch["raw_sha256"]
             stem = f"{role}-{sha[:16]}"
             raw_file: dict[str, Any] | None = None
@@ -610,6 +649,7 @@ def capture_calendar_sources(
             entries.append({
                 "role": role, "kind": kind, "url": url, "fetch": fetch,
                 "raw_file": raw_file, "text_file": text_file,
+                "attempts": attempts,
             })
     manifest: dict[str, Any] = {
         "schema": CAPTURE_SCHEMA,

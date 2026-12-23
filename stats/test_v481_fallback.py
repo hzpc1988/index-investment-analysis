@@ -304,5 +304,7 @@ def test_distribution_main_counts_actual_dates_and_reports_fallback(monkeypatch,
     md = (out / "report.md").read_text(encoding="utf-8")
     assert "回退取数指数" in md and "000300" in md and "T-1回退" in md
     assert "000905" in md and "T-2回退" in md and "000906" in md
+    assert "指标窗口缺口（不计入）" not in md
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
     assert "回退取数" in html and "T-1回退" in html and "T-2回退" in html
+    assert "指标窗口缺口（不计入）" not in html
