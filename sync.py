@@ -108,10 +108,16 @@ class Checker:
 
         vp, vr = version_of(plan), version_of(rec)
 
-        # 方案第 3 行必须就是版本行（打开即见）
+        # 版本行必须在标题之后、第一条引用/正文二级标题之前（打开即见）；
+        # v480 方案在版本行前加入了效力/留档/旧报告不追溯三段说明。
         lines = plan.split("\n")
-        if len(lines) < 3 or not re.match(r"^\*\*版本\s*\d+\*\*", lines[2].strip()):
-            self.err("方案第 3 行不是版本行（用户要求打开即可见版本号）")
+        head: list[str] = []
+        for ln in lines[1:]:
+            if ln.startswith(">") or ln.startswith("##"):
+                break
+            head.append(ln)
+        if not any(re.match(r"^\*\*版本\s*\d+\*\*", ln.strip()) for ln in head):
+            self.err("方案标题后、正文前缺少版本行（用户要求打开即可见版本号）")
 
         if vp is None:
             self.err("方案正文找不到『**版本 N**』")

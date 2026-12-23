@@ -1123,7 +1123,8 @@ def run(
                 _CP.capture_calendar_sources(
                     trace_dir=_td, timeout=20.0,
                     calendar_path=_root / "market_calendar.json",
-                    archive_dir=outdir / "calendar_sources")
+                    archive_dir=outdir / "calendar_sources",
+                    retries=4, retry_delay=2.0)
                 _CP.build_calendar_provenance(
                     calendar_path=_root / "market_calendar.json",
                     report_path=outdir / "calendar_provenance_report.json",

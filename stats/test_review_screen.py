@@ -1129,6 +1129,7 @@ def test_r08_targeted_single_index_still_uses_fallback(monkeypatch, tmp):
     import distribution
     import index_universe as iu
     import data_source
+    import etf_data
     fallback = iu.Universe(
         [iu.IndexInfo(area=a, code=c, name=n) for n, (a, c) in iu.CORE_FALLBACK.items()],
         "fallback", area_status={"cn": "missing", "hk": "missing", "us": "missing"})
@@ -1154,6 +1155,9 @@ def test_r08_targeted_single_index_still_uses_fallback(monkeypatch, tmp):
 
     # 估值分布单指数/调试查询同样可用退回清单（--codes 跑通并输出报告）。
     today = dt.date.today()
+    clock = dt.datetime.combine(today, dt.time(16, 30))
+    monkeypatch.setattr(etf_data, "_clock", lambda: clock)
+    _pin_trading_days(monkeypatch, {"cn": _weekdays(today - dt.timedelta(days=40), today)})
 
     def fake_load_one(info, ds, raw_ds=None):
         return ([today], {"PE": [0.1], "PB": [0.2], "PS": [0.5]},
@@ -1891,7 +1895,8 @@ def _setup_reuse_case(monkeypatch, tmp, *, total, unjudged, bid="bid-reuse"):
 
 
 @pytest.mark.parametrize("total,unjudged,expected_rc", [
-    (100, 10, 4), (100, 1, 4), (1000, 5, 3), (1000, 6, 4), (100, 0, 0)])
+    # v471：取消按未判定比例拒发；有未判定即 3、全部判定才 0。
+    (100, 10, 3), (100, 1, 3), (1000, 5, 3), (1000, 6, 3), (100, 0, 0)])
 def test_m03_cache_reuse_propagates_screen_rc(monkeypatch, tmp, total, unjudged, expected_rc):
     atlas, out = _setup_reuse_case(monkeypatch, tmp, total=total, unjudged=unjudged)
     rc = atlas.main(["选指", "--out", str(out)])  # 不带 --refresh：走复用分支
@@ -3178,11 +3183,11 @@ def test_m05_distribution_area_end_uses_effective_trimmed_dates(monkeypatch, tmp
     md = (out / "report.md").read_text(encoding="utf-8")
     assert "A股 2026-12-10" in md
     assert "A股 2026-12-16" not in md
-    assert "目标日未确认最新" in md
+    assert "目标日未确认最新" not in md
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
     assert "A股（2） 2026-12-10" in html
     assert "A股（2） 2026-12-16" not in html
-    assert "目标日未确认最新" in html
+    assert "目标日未确认最新" not in html
 
 
 def test_low15_old_version_etf_cache_orphan_does_not_block_reuse(monkeypatch, tmp):
@@ -3496,7 +3501,8 @@ def test_n4_direct_screen_probe_unconfirmed_and_lag_propagate(monkeypatch, tmp, 
         out = tmp / f"out_direct_{mode}"
         capsys.readouterr()
         rc = screen.main(["--screen-only", "--codes", "000300", "--out", str(out)])
-        assert rc == 4, mode
+        # v471：探针未确认只传播警告/未判定，不按比例中止；本用例 1 只未判定 → 3。
+        assert rc == 3, mode
         assert seen_target["target"] == target
         res = json.loads((out / "results.json").read_text(encoding="utf-8"))
         assert res["target_unconfirmed"] == ["cn"], (mode, res.get("target_unconfirmed"))
@@ -3569,9 +3575,9 @@ def test_n4_direct_distribution_probe_unconfirmed_propagates(monkeypatch, tmp, c
     bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
     assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
     md = (out / "report.md").read_text(encoding="utf-8")
-    assert "目标日未确认最新" in md
+    assert "目标日未确认最新" not in md
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
-    assert "目标日未确认最新" in html
+    assert "目标日未确认最新" not in html
     assert "目标日未确认最新" in capsys.readouterr().out
 
 

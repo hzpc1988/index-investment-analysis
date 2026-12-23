@@ -440,6 +440,37 @@ def test_v465_capture_network_error_recorded_not_fabricated(tmp_path, monkeypatc
     assert len(txns) == 1 and txns[0]["http_status"] is None and txns[0]["error_type"]
 
 
+def test_v465_capture_retries_transient_failure_and_keeps_failed_attempts(tmp_path, monkeypatch, site):
+    calls = {"n": 0}
+
+    def flaky_gov(_path):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            return 503, {"Content-Type": "text/plain"}, b"try later"
+        return 200, {"Content-Type": "text/html"}, gov_html().encode("utf-8")
+
+    pages = default_pages()
+    pages["/gov/content.htm"] = (200, {}, flaky_gov)
+    srv, base = site(pages)
+    cal = _make_calendar(tmp_path, base)
+    trace = tmp_path / "trace"
+    _install_trace(monkeypatch, trace)
+    cap = cp.capture_calendar_sources(
+        trace_dir=trace, calendar_path=cal, timeout=5, retries=2, retry_delay=0.01)
+    by_role = {s["role"]: s for s in cap["sources"]}
+    gov = by_role["govcn_holiday_notice"]
+    assert gov["fetch"]["ok"] is True and gov["fetch"]["http_status"] == 200
+    assert [a["http_status"] for a in gov["attempts"]] == [503, 503, 200]
+    assert srv.requests.count("/gov/content.htm") == 3
+    gov_tx = [t for t in _txns(trace) if t["endpoint"] == base + "/gov/content.htm"]
+    assert len(gov_tx) == 3
+    assert sorted(t["http_status"] for t in gov_tx) == [200, 503, 503]
+    # 最终成功的真实抓取才能生成 verified 报告；早先失败仍是 trace 中的真实回执。
+    report_path = tmp_path / "report" / REPORT_NAME
+    rep = cp.build_calendar_provenance(calendar_path=cal, report_path=report_path, trace_dir=trace)
+    assert rep["verification"]["verified"] is True, rep["verification"]["failures"]
+
+
 # ---------------------------------------------------------------------------
 # 4) 篡改 / hash 变化 / 版本不符
 # ---------------------------------------------------------------------------

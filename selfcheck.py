@@ -216,8 +216,15 @@ def check_docs():
         return
     t = plan.read_text(encoding="utf-8")
     lines = t.split("\n")
-    if len(lines) < 3 or not re.match(r"^\*\*版本\s*\d+\*\*", (lines[2] if len(lines) > 2 else "").strip()):
-        err("方案第 3 行不是版本行")
+    # v480 方案改为「标题 → 效力/留档说明 → 版本行 → 正文」，与 release.sync_version
+    # 的锚点一致：版本行必须在标题之后、第一条引用或正文二级标题之前，仍须打开即可见。
+    head: list[str] = []
+    for ln in lines[1:]:
+        if ln.startswith(">") or ln.startswith("##"):
+            break
+        head.append(ln)
+    if not any(re.match(r"^\*\*版本\s*\d+\*\*", ln.strip()) for ln in head):
+        err("方案标题后、正文前缺少版本行")
 
     sec = re.findall(r"^##\s*(\d+)\.", t, re.M)
     if sec != [str(i) for i in range(1, 6)]:

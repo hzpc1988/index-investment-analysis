@@ -19,8 +19,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import financial_fields
-
 # ---------------------------------------------------------------- 路径
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -200,6 +198,7 @@ class AreaRoute:
 
     @property
     def fin_metrics(self) -> tuple[str, ...]:
+        import financial_fields
         return financial_fields.fin_metrics(self.area)
 
     @property
