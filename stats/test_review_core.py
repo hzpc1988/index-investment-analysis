@@ -481,9 +481,9 @@ def _offline_fixture():
         fin_rows.append({
             "date": period.isoformat(), "standardDate": period.isoformat(),
             "reportDate": disclosed.isoformat(),
-            "q": {"ps": {"npatshaoehopc": {"ttm": np_ttm},
+            "q": {"ps": {"npatoshopc": {"ttm": np_ttm},
                          "toi": {"ttm": revenue}},
-                  "bs": {"tetshaoehopc": {"t": equity}}},
+                  "bs": {"tetoshopc": {"t": equity}}},
         })
     return daily_rows, fin_rows, cutoff
 
@@ -583,7 +583,7 @@ def test_m07_online_historical_to_filters_returned_daily_and_fin(monkeypatch, wo
     """在线入口历史 --to：即使数据层返回更晚行情/财务，run 也必须裁到 as-of。"""
     daily_rows, fin_rows, cutoff = _offline_fixture()
     daily = contracts.normalize_daily(daily_rows, code="000300")
-    fin, fin_stats = contracts.normalize_fin(fin_rows, code="000300")
+    fin, fin_stats = contracts.normalize_fin(fin_rows, code="000300", area="cn")
     import data_source
     days = [p.date for p in daily]
     end = days[-61]

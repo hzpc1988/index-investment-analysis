@@ -90,6 +90,9 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
 from typing import Any
 
+from calc_oracle import C5_REASON_MISSING_PARENT_EQUITY
+import financial_fields
+
 __all__ = [
     "SCHEMA",
     "ETF_MIN_YUAN",
@@ -118,11 +121,7 @@ DEFAULT_TRADE_COST = 0.001
 VALUATION_WINDOW = 100
 SIZE_MAX_UNPROVEN_LABEL = "未证实为该指数规模最大的合格 ETF"
 
-C6_LABELS: dict[str, str] = {
-    "PE": "归母净利润TTM",
-    "PB": "净资产",
-    "PS": "营业总收入TTM",
-}
+C6_LABELS: dict[str, str] = dict(financial_fields.METRIC_LABELS)
 
 _ETF_STATUSES = ("pass", "reject", "unjudged")
 
@@ -1075,7 +1074,7 @@ def evaluate_c6_parts_derived(results: Mapping[str, Any]) -> dict[str, Any]:
                 try:
                     want = _c6_part_text(metric, prev, cur)
                     if metric == "PB" and (prev is None or cur is None) and oi.get("missing_parent_equity"):
-                        want = "缺归母净资产"
+                        want = C5_REASON_MISSING_PARENT_EQUITY
                 except Exception as exc:  # noqa: BLE001
                     issues.append(f"parts.{metric} 无法重算：{type(exc).__name__}: {exc}")
                     row_parts_ok = False

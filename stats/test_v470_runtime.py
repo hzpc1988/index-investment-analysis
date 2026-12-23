@@ -27,7 +27,7 @@ def test_v471_atlas_publishes_complete_report_even_when_many_unjudged(tmp_path, 
     monkeypatch.setattr(snapshot, "warm_daily", lambda *a, **k: None)
     monkeypatch.setattr(atlas, "_cache_fingerprint", lambda: "fp")
     monkeypatch.setattr(atlas.build_id, "compute", lambda *a, **k: "bid")
-    monkeypatch.setattr(atlas, "_run_parallel", lambda *a, **k: (4, 0))
+    monkeypatch.setattr(atlas, "_run_parallel", lambda *a, **k: (3, 0))
     monkeypatch.setattr(atlas, "_screen_run_problems", lambda *a, **k: [])
     monkeypatch.setattr(atlas, "_distribution_run_problems", lambda *a, **k: [])
     calls = {}
@@ -125,17 +125,17 @@ def test_v471_financial_condition_missing_parent_equity_is_explicit_unjudged():
     got = co.evaluate_c5(co.C5State(missing_parent_equity=True, g_anomaly=True,
                                      confirmed_decline=True))
     assert got == co.C5Expectation(co.STATUS_UNJUDGED, co.C5_REASON_MISSING_PARENT_EQUITY)
-    assert got.reason == "缺归母净资产"
+    assert got.reason == "缺财报权益字段"
 
 
 def test_v471_total_equity_fallback_only_for_us_not_cn_hk():
     import contracts
     rows = [{"standardDate": "2025-12-31", "reportDate": "2026-04-01",
-             "q": {"ps": {"npatshaoehopc": {"ttm": 1.0}, "toi": {"ttm": 2.0}},
+             "q": {"ps": {"npatoshopc": {"ttm": 1.0}, "toi": {"ttm": 2.0}},
                    "bs": {"toe": {"t": 10.0}}}}]
-    cn, _ = contracts.normalize_fin(rows, code="000300")
-    hk, _ = contracts.normalize_fin(rows, code="HSI")
-    us, _ = contracts.normalize_fin(rows, code=".INX", allow_us_fallback=True)
+    cn, _ = contracts.normalize_fin(rows, code="000300", area="cn")
+    hk, _ = contracts.normalize_fin(rows, code="HSI", area="hk")
+    us, _ = contracts.normalize_fin(rows, code=".INX", area="us")
     assert cn[0].equity is None and hk[0].equity is None
     assert us[0].equity == 10.0
 

@@ -169,8 +169,6 @@ def _reuse_screen_rc(scr_dir: pathlib.Path) -> int | None:
                            - int(counts.get("size_unknown") or 0))
         if isinstance(rows, list) and rows and total != len(rows):
             return None
-        if unjudged / total > 0.005:
-            return 4
         return 3 if unjudged else 0
     except Exception:  # noqa: BLE001
         return None
@@ -599,7 +597,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                     print(f"❌ 复用合并报告失败：{e}", file=sys.stderr)
                     return 1
             print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}（数据快照未变，复用）")
-            # M-03：复用也传播 screen 的未判定状态（>0.5% → 4，有未判定且≤0.5% → 3）。
+            # 复用也传播 screen 的真实状态：有未判定→3（资料不全单列，不再按比例拒发）。
             return _reuse_rc
         print("⚠️ 缓存 results 校验失败，重新生成。", flush=True)
     print(f"=== 单快照预取（{date}）===", flush=True)
@@ -699,7 +697,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             _restore_env()
             _guard.abort()
             return rc1
-        # R-07：rc=4 可能是“未判定>0.5%但已写完整报告”，也可能是 FeeUnavailable 中止
+        # R-07：rc=4 只表示中止（如费用必需数据取不到）
         # （未写报告）。先校验本次选指产物，缺失则不跑 distribution、不写合并页。
         _scr_problems = _screen_run_problems(scr_dir, _bid, started_ns)
         if _scr_problems:
@@ -742,22 +740,12 @@ def _main_impl(argv: list[str] | None = None) -> int:
         _restore_env()
         _guard.abort()
         return rc1 if rc1 == 4 else 1
-    # v471：数据没更齐也能出报告——未判定不是否决；只要本次子报告与数据日期真实、
-    # 独立审计通过，就把资料不全如实列在报告里并签发，不再以 0.5% 拦住交付。
+    # v471：未判定不是否决，也不再按比例拒发。screen 有未判定时返回3；只有中止才返回4。
     if rc1 == 4:
-        _res_path = scr_dir / "results.json"
-        _unjudged = 0
-        try:
-            _rr = json.loads(_res_path.read_text(encoding="utf-8")).get("rows") or []
-            _unjudged = sum(1 for _r in _rr if isinstance(_r, dict) and _r.get("status") == "unjudged")
-            _total = len(_rr)
-        except Exception:  # noqa: BLE001
-            _total = None
-        print("⚠️ 本次资料不全（未判定）较多"
-              + (f"（{_unjudged}/{_total}）" if _total else "")
-              + "；按实事求是原则继续生成并签发，未判定项在报告中单列，不写成否决或入选。",
-              flush=True)
-        rc1 = 3
+        print("❌ 选指中止（必需数据取不到）；不生成/签发合并报告。", file=sys.stderr, flush=True)
+        _restore_env()
+        _guard.abort()
+        return 4
     # R6：父 meta/build_info/合并页与子报告统一使用预热后固定、传给子进程的
     # _run_fp/_bid；若子进程运行期间又改了 ETF 缓存，磁盘当前指纹与 meta 不符，
     # 下次复用会整体失效重算，而不是静默拼接不同 build_id 的产物。
@@ -826,7 +814,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         except Exception as _p1a_exc:  # noqa: BLE001
             print(f"⚠️ P1a-raw 原始回执账本生成失败：{type(_p1a_exc).__name__}: {_p1a_exc}", file=sys.stderr)
         report_seal.build_key_values(BASE, out, day=date, scr_dir=scr_dir)
-        _fin = report_delivery.finalize_generation(BASE, out, day=date, guard=_guard)
+        _fin = report_delivery.finalize_generation_snapshot(BASE, out, day=date, guard=_guard)
         if not _fin.get("passed"):
             _audit = _fin.get("audit") or {}
             print("❌ 独立只读交付审计失败（未签发 seal）：" + "；".join(
@@ -840,7 +828,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 _guard.abort()
             finally:
                 _LAST_GUARD = None
-            print("❌ 外部锚定失败：已回滚到旧 current，新代未交付（旧报告/回执保留）。", file=sys.stderr)
+            print("❌ 外部锚定未完成/降级：已回滚到旧 current，新代未交付（旧报告/回执保留）。",
+                  file=sys.stderr)
             return 1
         _guard.commit()
         _LAST_GUARD = None
@@ -893,14 +882,14 @@ def main(argv: list[str] | None = None) -> int:
                       f"本次不覆盖、不重签。", flush=True)
                 _cleanup_auto_attempt_trace()
                 return 3 if _uj else 0
-            # v471：当日数据未完整更新（未判定>0.5%）→按交易日历回退上一交易日；
+            # v471：只有发生中止（rc=4）才按交易日历回退上一交易日；
             # 上一日仍不完整则继续回退，直到最近一个完整更新的交易日。
             _tg = dict(_LAST_ATTEMPT_TARGETS or {})
             _base = max(_tg.values()) if _tg else dt.date.today()
             _prev = _previous_trading_day_before("cn", _base)
             if _prev is None:
                 return rc
-            print(f"⚠️ 目标日 {_base} 数据尚未完整更新（未判定>0.5%）；"
+            print(f"⚠️ 目标日 {_base} 运行中止（rc=4，必需数据未取到）；"
                   f"按规则回退到上一交易日 {_prev} 重算（旧报告在回退期间保持）。",
                   flush=True)
             work = list(raw) + ["--data-end", _prev.isoformat()]

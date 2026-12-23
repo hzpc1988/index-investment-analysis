@@ -209,9 +209,9 @@ FREQ_MONTHLY = "月"
 FREQ_QUARTERLY = "季"
 FREQUENCIES = (FREQ_DAILY, FREQ_WEEKLY, FREQ_MONTHLY, FREQ_QUARTERLY)
 
-#: §3.9：变化率相关性的 Newey-West 滞后阶 = 该频率下「一次持有期」的长度
+#: §13：变化率相关性的启发式自相关调整最大滞后阶 = 该频率下「一次持有期」的长度
 #: 日频 ≈ 252（1 年交易日）、周 ≈ 52、月 ≈ 12、季 ≈ 1
-NW_LAGS = {FREQ_DAILY: 252, FREQ_WEEKLY: 52, FREQ_MONTHLY: 12, FREQ_QUARTERLY: 1}
+CORR_MAX_LAGS = {FREQ_DAILY: 252, FREQ_WEEKLY: 52, FREQ_MONTHLY: 12, FREQ_QUARTERLY: 1}
 
 
 def resample_last(days: Sequence[dt.date], freq: str) -> list[dt.date]:

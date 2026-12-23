@@ -738,7 +738,7 @@ class DataSource:
                     f"类型={fs_table_type or route.fs_subtype}）")
 
         res.fin, res.fin_stats = normalize_fin(
-            rows, code=code, allow_us_fallback=not route.has_parent_equity)
+            rows, code=code, area=route.area)
         if not res.fin:
             return res.fail(f"财务记录全部因缺 reportDate 被丢弃：{res.fin_stats}")
 
@@ -967,7 +967,7 @@ class DataSource:
             elif kind == "fs":
                 route = config.route_of(area)
                 res.fin, res.fin_stats = normalize_fin(
-                    rows, code=code, allow_us_fallback=not route.has_parent_equity)
+                    rows, code=code, area=route.area)
             res.data = list(rows)
         except ContractError as e:
             return res.fail(f"{reason}；缓存也不合规：{e}")

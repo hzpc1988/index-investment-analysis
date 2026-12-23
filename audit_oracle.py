@@ -14,7 +14,7 @@
 * :func:`xirr` —— ``stats/backtest.py::_xirr`` 的区间二分法；
 * :func:`same_start_buy_hold` —— ``stats/backtest.py`` 的 ``bh_same_start``；
 * :func:`annualized_return` —— ``report_backtest.annualized_return``
-  （365.25 日/年）；
+  （365 日/年）；
 * :func:`close_enough` —— 方案 §8.3 的数值容差比较；
 * :func:`quarter_index` —— 自然季度序号；
 * C5 / ETF 适配器 —— 只校验证据结构并交给 ``calc_oracle``，不重复业务判断。
@@ -265,15 +265,15 @@ def same_start_buy_hold(
 
 
 def annualized_return(cum: float | None, calendar_days: int) -> float | None:
-    """累计收益 → 年化收益（365.25 日/年），语义同 ``report_backtest.annualized_return``。
+    """累计收益 → 年化收益（365 日/年），语义同 ``report_backtest.annualized_return``。
 
     ``calendar_days`` 必须是自然日跨度（不是交易日数）。累计收益 ``cum``
     缺失、``calendar_days <= 0`` 或 ``cum <= -1.0`` 返回 ``None``；否则
-    ``(1 + cum) ** (365.25 / calendar_days) - 1``。
+    ``(1 + cum) ** (365.0 / calendar_days) - 1``。
     """
     if cum is None or calendar_days <= 0 or cum <= -1.0:
         return None
-    return (1.0 + cum) ** (365.25 / calendar_days) - 1.0
+    return (1.0 + cum) ** (365.0 / calendar_days) - 1.0
 
 
 def close_enough(

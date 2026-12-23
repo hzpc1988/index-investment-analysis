@@ -59,6 +59,11 @@ GENERATED_IGNORE = frozenset({
     "delivery_state.json.tmp", "seal.json.tmp", "audit_report.json.tmp",
 })
 
+#: 仅测试使用的显式开关：必须同时设置 IIA_AUDIT_INPROCESS=1 才能让 atlas
+#: 交付审计在本进程内运行。生产/正式路径只接受冻结快照上的独立子进程审计；
+#: 单独设置旧变量 IIA_AUDIT_INPROCESS 不再能够绕过子进程隔离。
+TEST_INPROCESS_ENV = "IIA_ATLAS_AUDIT_INPROCESS_FOR_TESTS"
+
 
 def artifact_paths(root: pathlib.Path, out_dir: pathlib.Path, day: str) -> list[pathlib.Path]:
     """受管工件集合：根 atlas 元数据 + screen/distribution 下的文本证据。"""
@@ -323,43 +328,6 @@ def begin_build(root: pathlib.Path, out_dir: pathlib.Path) -> GenerationGuard:
     return GenerationGuard(root, out_dir).begin()
 
 
-def finalize_generation(root: pathlib.Path, out_dir: pathlib.Path, *,
-                        day: str | None = None,
-                        guard: GenerationGuard | None = None) -> dict[str, Any]:
-    """生产器收尾：冻结清单 → 独立审计器签发 → 发布/锚管理器锚定。"""
-    root, out_dir = pathlib.Path(root).resolve(), pathlib.Path(out_dir).resolve()
-    manifest = build_manifest(root, out_dir, day=day, guard=guard)
-    import report_audit
-    audit = report_audit.audit(root, out_dir)  # 唯一签发入口；通过才会产生 seal
-    result: dict[str, Any] = {"passed": bool(audit.get("passed")), "audit": audit,
-                              "manifest": manifest,
-                              "delivery_state": "invalid"}
-    if not result["passed"]:
-        return result
-    try:
-        import anchor_manager
-        anch = anchor_manager.anchor_generation(root, out_dir, guard=guard)
-        result["anchor"] = anch
-        result["delivery_state"] = anch.get("delivery_state", "sealed_unanchored")
-    except Exception as exc:  # noqa: BLE001 - 锚不可用允许 sealed_unanchored，不伪装已锚定
-        result["anchor"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-        result["delivery_state"] = "sealed_unanchored"
-    # 审计/签发成功；锚失败不撤销 seal，但只允许标 sealed_unanchored。
-    bp = out_dir / C.BUILDING_NAME
-    if bp.exists():
-        C.set_readonly(bp, False)
-        try:
-            bp.unlink()
-        except OSError:
-            pass
-    if guard is not None:
-        guard.building = False
-    return result
-
-
-_ORIGINAL_FINALIZE = finalize_generation
-
-
 # ---------------------------------------------------------------------------
 # v460：规划 §3.2 的冻结协议 —— 只读 generation 快照 + 原子发布
 # ---------------------------------------------------------------------------
@@ -542,6 +510,162 @@ def _quarantine_new_live(root: pathlib.Path, snapshot_root: pathlib.Path,
             os.replace(live, dst)
 
 
+def _validate_issued_snapshot(snap_root: pathlib.Path, snap_out: pathlib.Path,
+                              manifest: dict[str, Any], audit: Any,
+                              *, returncode: int) -> list[str]:
+    """发布前校验独立子进程真的完成了 seal，而不只是留下 passed 审计报告。
+
+    与 single_delivery 同类的硬校验：子进程退出码、audit_report 与 seal 的
+    互相绑定、seal 与 generation_manifest 的字段一致性缺一不可。审计通过
+    但签发前崩溃/未写 seal 的快照不得发布。
+    """
+    issues: list[str] = []
+    if returncode != 0:
+        issues.append(f"审计子进程 returncode={returncode}")
+    if not isinstance(audit, dict):
+        return issues + ["审计结果不是对象"]
+    if audit.get("passed") is not True:
+        issues.append("audit.passed 非 True")
+    if audit.get("seal_issued") is not True:
+        issues.append("audit.seal_issued 非 True")
+    mp = snap_out / C.MANIFEST_NAME
+    try:
+        manifest_bytes = mp.read_bytes()
+    except OSError:
+        manifest_bytes = b""
+        issues.append("快照缺少 generation_manifest.json")
+    manifest_sha = C.sha256_bytes(manifest_bytes)
+    try:
+        manifest_rel = mp.resolve().relative_to(snap_root.resolve()).as_posix()
+    except ValueError:
+        manifest_rel = ""
+        issues.append("generation_manifest 不在快照根内")
+
+    ap = snap_out / C.AUDIT_NAME
+    audit_bytes = b""
+    audit_obj: dict[str, Any] = {}
+    if not ap.is_file():
+        issues.append("audit_report.json 不存在")
+    else:
+        try:
+            audit_bytes = ap.read_bytes()
+            parsed = json.loads(audit_bytes.decode("utf-8"))
+            if isinstance(parsed, dict):
+                audit_obj = parsed
+            else:
+                issues.append("audit_report.json 非对象")
+        except Exception as exc:  # noqa: BLE001
+            issues.append(f"audit_report.json 不可解析：{type(exc).__name__}")
+    if audit_obj:
+        if audit_obj.get("schema") != C.SCHEMA_AUDIT:
+            issues.append("audit_report.schema 非法")
+        if audit_obj.get("auditor") != C.AUDITOR_ID:
+            issues.append("audit_report.auditor 非独立审计器")
+        if audit_obj.get("audit_version") != C.AUDIT_VERSION:
+            issues.append("audit_report.audit_version 非法")
+        if audit_obj.get("passed") is not True:
+            issues.append("audit_report.passed 非 True")
+        ac = audit_obj.get("checks")
+        if not isinstance(ac, list) or not ac or any(
+                not isinstance(c, dict) or c.get("ok") is not True for c in ac):
+            issues.append("audit_report.checks 为空或含失败项")
+        inp = audit_obj.get("inputs") if isinstance(audit_obj.get("inputs"), dict) else {}
+        expected_inputs = {
+            "manifest_path": manifest_rel,
+            "manifest_sha256": manifest_sha,
+            "report_sha256": (manifest.get("report") or {}).get("sha256"),
+            "artifact_count": len(manifest.get("artifacts") or []),
+            "input_snapshot_root_sha256": manifest.get("input_snapshot_root_sha256"),
+            "version": manifest.get("version"),
+            "build_id": manifest.get("build_id"),
+            "generation_id": manifest.get("generation_id"),
+        }
+        for key, want in expected_inputs.items():
+            if inp.get(key) != want:
+                issues.append(f"audit_report.inputs.{key} 与 manifest 不一致")
+
+    sp = snap_out / C.SEAL_NAME
+    seal_obj: dict[str, Any] = {}
+    if not sp.is_file():
+        issues.append("封存快照缺少 seal.json")
+    else:
+        try:
+            parsed = json.loads(sp.read_bytes().decode("utf-8"))
+            if isinstance(parsed, dict):
+                seal_obj = parsed
+            else:
+                issues.append("seal.json 非对象")
+        except Exception as exc:  # noqa: BLE001
+            issues.append(f"seal.json 不可解析：{type(exc).__name__}")
+    if seal_obj:
+        if seal_obj.get("schema") != C.SCHEMA_SEAL:
+            issues.append("seal.schema 非法")
+        if seal_obj.get("status") != "complete" or seal_obj.get("audit_passed") is not True:
+            issues.append("seal.status/audit_passed 非法")
+        if seal_obj.get("hash_alg") != "sha256":
+            issues.append("seal.hash_alg 非法")
+        if seal_obj.get("bundle_root") != ".":
+            issues.append("seal.bundle_root 非 .")
+        for key in ("generation_id", "report_key", "build_id", "version", "report_date",
+                    "data_cutoff", "targets", "params_hash", "input_snapshot_root_sha256",
+                    "report", "embedded", "counts", "supersedes_seal_sha256"):
+            if seal_obj.get(key) != manifest.get(key):
+                issues.append(f"seal.{key} 与 manifest 不一致")
+        audit_sha = C.sha256_bytes(audit_bytes)
+        if seal_obj.get("audit_report_sha256") != audit_sha:
+            issues.append("seal.audit_report_sha256 与 audit_report 不符")
+        issuer = seal_obj.get("issuer") if isinstance(seal_obj.get("issuer"), dict) else {}
+        if issuer.get("audit_report_sha256") != audit_sha:
+            issues.append("seal.issuer.audit_report_sha256 与 audit_report 不符")
+        if audit_obj:
+            if audit_obj.get("checker_sha256") != seal_obj.get("checker_sha256"):
+                issues.append("audit_report.checker_sha256 与 seal 不一致")
+            if audit_obj.get("plan_sha256") != seal_obj.get("plan_sha256"):
+                issues.append("audit_report.plan_sha256 与 seal 不一致")
+        if seal_obj.get("checker_sha256") != C.checker_sha256(snap_root):
+            issues.append("seal.checker_sha256 与快照 checker 不符")
+        if seal_obj.get("plan_sha256") != C.plan_sha256(snap_root, version=seal_obj.get("version")):
+            issues.append("seal.plan_sha256 与快照 plan 不符")
+        expected_artifacts = list(manifest.get("artifacts") or [])
+        expected_artifacts.append({
+            "role": "atlas/generation_manifest.json",
+            "path": manifest_rel,
+            "bytes": len(manifest_bytes),
+            "sha256": manifest_sha,
+        })
+        expected_artifacts.sort(key=lambda a: str(a.get("role")))
+        if seal_obj.get("artifacts") != expected_artifacts:
+            issues.append("seal.artifacts 与 manifest 闭包不一致")
+    return issues
+
+
+def _old_delivery_was_anchored(guard: "GenerationGuard | None") -> bool:
+    """旧代是否由合格外部锚定为当前代（只看备份里与旧 seal 绑定的状态）。"""
+    if guard is None or not getattr(guard, "backed", None):
+        return False
+    try:
+        out_rel = guard.out.resolve().relative_to(guard.root).as_posix()
+    except ValueError:
+        return False
+    ds_bytes = guard.backed.get(f"{out_rel}/{C.DELIVERY_STATE_NAME}")
+    seal_bytes = guard.backed.get(f"{out_rel}/{C.SEAL_NAME}")
+    if not ds_bytes or not seal_bytes:
+        return False
+    try:
+        ds = json.loads(ds_bytes.decode("utf-8"))
+        seal = json.loads(seal_bytes.decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return False
+    if not isinstance(ds, dict) or not isinstance(seal, dict):
+        return False
+    return bool(ds.get("anchored") is True
+                and ds.get("anchor_state") == "anchored"
+                and ds.get("delivery_state") == "sealed_anchored"
+                and ds.get("seal_sha256") == C.sha256_bytes(seal_bytes)
+                and ds.get("generation_id") == seal.get("generation_id")
+                and ds.get("report_key") == seal.get("report_key"))
+
+
 def finalize_generation_snapshot(root: pathlib.Path, out_dir: pathlib.Path, *,
                                  day: str | None = None,
                                  guard: GenerationGuard | None = None) -> dict[str, Any]:
@@ -553,7 +677,13 @@ def finalize_generation_snapshot(root: pathlib.Path, out_dir: pathlib.Path, *,
     try:
         snap_root = freeze_generation(root, out_dir, manifest)
         snap_out = snap_root / out_dir.relative_to(root)
-        if os.environ.get("IIA_AUDIT_INPROCESS", "").strip() == "1":
+        # 生产不得用 IIA_AUDIT_INPROCESS 绕过独立子进程；测试需额外显式允许开关。
+        _allow_test_inprocess = (
+            os.environ.get(TEST_INPROCESS_ENV, "").strip() == "1"
+            and os.environ.get("IIA_AUDIT_INPROCESS", "").strip() == "1"
+        )
+        _returncode = 0
+        if _allow_test_inprocess:
             import report_audit
             audit = report_audit.audit(snap_root, snap_out)
         else:
@@ -567,6 +697,7 @@ def finalize_generation_snapshot(root: pathlib.Path, out_dir: pathlib.Path, *,
                  str(snap_root), str(snap_out), "--issue"],
                 cwd=str(snap_root), env=env, capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=600)
+            _returncode = int(proc.returncode)
             audit = {}
             for fname in ("audit_report.json", "audit_failure.json"):
                 ap = snap_out / fname
@@ -581,22 +712,40 @@ def finalize_generation_snapshot(root: pathlib.Path, out_dir: pathlib.Path, *,
                          "error": f"independent auditor subprocess failed rc={proc.returncode}: "
                                   f"{(proc.stderr or proc.stdout)[-500:]}"}
             audit["seal_issued"] = bool((snap_out / C.SEAL_NAME).is_file())
-        result: dict[str, Any] = {"passed": bool(audit.get("passed")), "audit": audit,
+        _issued_issues = (_validate_issued_snapshot(
+            snap_root, snap_out, manifest, audit, returncode=_returncode)
+            if isinstance(audit, dict) and audit.get("passed") is True else [])
+        result: dict[str, Any] = {"passed": bool(isinstance(audit, dict)
+                                                and audit.get("passed") is True
+                                                and not _issued_issues),
+                                  "audit": audit if isinstance(audit, dict) else {},
                                   "manifest": manifest, "delivery_state": "invalid",
                                   "snapshot": {"mode": "readonly-generation-copy",
                                                "frozen": True,
                                                "generation_id": manifest.get("generation_id")}}
+        if _issued_issues:
+            result["audit"]["passed"] = False
+            result["audit"]["seal_issued"] = False
+            result["audit"]["error"] = "；".join(_issued_issues[:8])
+            result["audit"].setdefault("checks", []).append({
+                "id": "delivery.issued", "ok": False, "issues": _issued_issues[:12]})
         if not result["passed"]:
             return result
         result["publication"] = publish_snapshot(root, out_dir, snap_root)
         anchor_ok = False
+        old_anchored = _old_delivery_was_anchored(guard)
         try:
             import anchor_manager
             anch = anchor_manager.anchor_generation(root, out_dir, guard=guard)
             result["anchor"] = anch
             result["delivery_state"] = anch.get("delivery_state", "sealed_unanchored")
-            anchor_ok = bool(isinstance(anch, dict) and anch.get("ok") is True
-                             and anch.get("anchored") is True)
+            # 本机账本登记成功（ok=True）是如实完成的 unanchored 交付；只有锚流程
+            # 报错（ok=False）才视为失败并回滚。但若旧代已由合格外部锚锚定，
+            # 新代没有取得外部锚时不得用未锚定新代覆盖旧 current。
+            anchor_ok = bool(isinstance(anch, dict) and anch.get("ok") is True)
+            if anchor_ok and old_anchored and anch.get("anchored") is not True:
+                anchor_ok = False
+                result["anchor_downgrade"] = True
         except Exception as exc:  # noqa: BLE001
             result["anchor"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             result["delivery_state"] = "sealed_unanchored"
@@ -625,5 +774,6 @@ def finalize_generation_snapshot(root: pathlib.Path, out_dir: pathlib.Path, *,
             _remove_tree_force(snap_root)
 
 
-# v460：生产正式入口转用快照协议；旧函数保留为兼容别名（测试/直接调用）。
+# v460：生产正式入口转用快照协议；兼容旧函数名（测试/直接调用都走同一实现）。
 finalize_generation = finalize_generation_snapshot
+_ORIGINAL_FINALIZE = finalize_generation_snapshot

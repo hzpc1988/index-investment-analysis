@@ -1,6 +1,186 @@
+## v480 · 2026-12-23
+
+v480 按用户裁定切换财报字段（A股PE npatoshopc/PB tetoshopc/PS toi；港股PB tetshaoehopc宽口径暂选；美股未验证）；实现T/T-1/T-2回退；365日年化/最大余数法/最早原版/相关性参考区间/atlas快照独立审计隔离；业务规则重写15条×四段、Skill方案同步；新v480合并报告生成并封存锚定
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs/p1b0_candidate_b_feasibility.json`
+- `manifest.json`
+- `selfcheck.py`
+- `stats/test_v480_financial_fields.py`
+- `sync.py`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
+## v479 · 2026-12-22
+
+v479 在不改变规则/事实/缺口前提下整理Skill方案：压缩重复说明与表格措辞，状态/限制/验证资料各归一处；A.3技术字段与B≡cp/PB说明并入附录C已知问题以免重复；补一句通用结构说明；正文由约20.3KB降至约19.5KB；四轮白话写法保留
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
+## v478 · 2026-12-22
+
+v478 Skill方案第三章重写为真实合并HTML读法：按顶部“估值分布/选指报告”两页签说明三张五分区表、有效分母、切换范围、扫描/入选/否决/资料不全四数、资料不全原因、入选/否决清单点击展开；单指数报告一句话；删减重复解释，状态表压成三行；依据实际v471报告HTML核对
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
+## v477 · 2026-12-22
+
+v477 修正Skill方案残留的v475字样为当前文档版本；持有期示例改为实际的1至8个季度；修表格空格式；版本载体统一477
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
+## v476 · 2026-12-22
+
+v476 Skill方案彻底去黑话：能力卡/触发词/路由/读盘/鉴权/复核/封存/锚定/回执/哈希/回滚/降级/证据矩阵/台账/GAP等改为白话；外部登记与已锚定在首次出现处解释；版本行按自检要求置标题下；口径与规则内容不变
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
+## v475 · 2026-12-22
+
+v475 《指数投资分析Skill方案》去除“30秒能力卡/最小成功例/冻结样例/证据矩阵”等黑话与套话，改为直白章节（先说清楚/能做什么/怎么用交付/结果怎么读/出错怎么办/规则验收版本）；从24KB压缩，重复内容归并到一处；保留v471样例、验证证据和GAP台账，如实标注尚未自算与未对齐；版本统一475
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `stats/test_platform.py`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
+## v474 · 2026-12-22
+
+v474 《指数投资分析Skill方案》按通用最优模板重写：30秒能力卡+5章必备（定位边界、触发交付、结果状态、运行失败安全、真源验收版本）+附录A口径技术边界/B运行手册/C证据矩阵；如实列出原方案自算未实现、字段口径与理杏仁算法未闭合、v474未重签报告；版本载体统一474
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `manifest.json`
+- `stats/test_platform.py`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
+## v473 · 2026-12-22
+
+v473 业务口径规约文件更名为全称《指数投资分析口径规约：定义-判定-应用-验证》.md；代码、文档、发布校验与测试引用同步更新，内容口径不变；版本各载体统一473
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `manifest.json`
+- `release.py`
+- `report_contract.py`
+- `report_fault_matrix.py`
+- `selfcheck.py`
+- `stats/delivery_fixture.py`
+- `stats/test_platform.py`
+- `stats/test_v466_single_delivery.py`
+- `sync.py`
+- `version_lock.json`
+- `口径规约.md`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
+## v472 · 2026-12-22
+
+v472 Skill方案改为能力说明：这个技能能做什么、拿什么、不会做什么、如何读结果；删除Skill方案中自动抄业务阈值的事实块，避免第二处业务口径；计算口径以口径规约为准；VERSION/文档/记录/锁统一472
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs_current.py`
+- `manifest.json`
+- `version_lock.json`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `指数投资分析Skill方案.md`
+- `论证过程记录.md`
+
 ## v471 · 2026-12-22
 
-v471 统一口径与文档归位：数据日期与单指数回退标记；条件名称统一方案1–5；财务报告不足两期先停；A股/港股缺归母净资产直接标记、仅美股无归母可用总权益且禁止倒推；删除旧回测区间；百分比最大余数配平；新建业务口径唯一真源《口径规约》、精简《指数投资分析Skill方案》、归并《论证过程记录》；旧数字审计与旧协议原文归位，旧协议逐字节历史封存供旧报告复核
+v471 统一口径与文档归位：数据日期与单指数回退标记；条件名称统一方案1–5；财务报告不足两期先停；A股/港股缺归母净资产直接标记、仅美股无归母可用总权益且禁止倒推；删除旧回测区间；百分比最大余数配平；新建业务口径唯一真源《口径规约》、精简《指数投资分析Skill方案》、归并《论证过程记录》；旧数字审计与旧协议原文归位，旧协议逐字节历史封存供旧报告复核；取消0.5%未判定比例拒发门禁（有未判定照常生成并签发，资料不全单列）
 
 改动文件：
 - `.tdrive.json`
@@ -66,7 +246,7 @@ v471 统一口径与文档归位：数据日期与单指数回退标记；条件
 - `verify_remote.py`
 - `version_consistency.py`
 - `version_lock.json`
-- `口径规约.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
 - `指数投资分析Skill方案.html`
 - `指数投资分析Skill方案.md`
 - `数字口径与数字审计.md`

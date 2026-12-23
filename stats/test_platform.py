@@ -2822,8 +2822,13 @@ def test_v395_docs_readme_states_and_arch_sync_with_implementation():
                   "资料不全（未判定）：资料没取全，不构成否决"):
         assert label in readme, label
     plan = (BASE / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
-    domain = (BASE / "口径规约.md").read_text(encoding="utf-8")
-    assert "业务口径唯一真源" in plan and "口径规约.md" in plan
+    domain = (BASE / "指数投资分析口径规约：定义-判定-应用-验证.md").read_text(encoding="utf-8")
+    assert "先说清楚" in plan and "指数投资分析口径规约：定义-判定-应用-验证.md" in plan
+    for heading in ("这个技能能做什么", "怎么用、交付什么", "结果怎么读",
+                    "运行条件、出错怎么办、安全边界", "规则依据、验收与版本"):
+        assert heading in plan, heading
+    assert "选指" in plan and "估值分布" in plan and "单指数" in plan
+    assert "尚未自算" in plan and "尚未完全对齐" in plan
     assert not (BASE / "数字口径与数字审计.md").exists()
     assert not (BASE / "docs" / "unified_plan_v3.0.md").exists()
     for need in ("最大余数法", "缺归母净资产", "财务报告不足两期",

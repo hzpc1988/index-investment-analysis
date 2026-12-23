@@ -51,8 +51,8 @@ def _valid_row(period="2026-03-31", report_type="first_quarterly_report"):
     return {"stockCode": "T1", "date": period + "T00:00:00+08:00",
             "standardDate": period + "T00:00:00+08:00",
             "reportDate": "2026-04-30T00:00:00+08:00", "reportType": report_type,
-            "q": {"ps": {"npatshaoehopc": {"ttm": 110.0}, "toi": {"ttm": 330.0}},
-                  "bs": {"tetshaoehopc": {"t": 210.0}}}}
+             "q": {"ps": {"npatoshopc": {"ttm": 110.0}, "toi": {"ttm": 330.0}},
+                  "bs": {"tetoshopc": {"t": 210.0}}}}
 
 
 def test_b_valid_record_is_backfilled_and_recomputed():
@@ -76,7 +76,7 @@ def test_b_valid_record_is_backfilled_and_recomputed():
     ds = DS2()
     merged, results = fs_gaps.resolve_financial_gaps(
         ds, "T1", "cn", fin, fs_table_type="hybrid",
-        metrics=["q.ps.npatshaoehopc.ttm", "q.bs.tetshaoehopc.t", "q.ps.toi.ttm"],
+        metrics=["q.ps.npatoshopc.ttm", "q.bs.tetoshopc.t", "q.ps.toi.ttm"],
         as_of=dt.date(2026, 12, 17))
     assert [p.period for p in merged] == [dt.date(2025, 12, 31), dt.date(2026, 3, 31),
                                          dt.date(2026, 6, 30)]

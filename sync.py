@@ -136,15 +136,15 @@ class Checker:
     def check_structure(self):
         plan = (BASE / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
 
-        # v471：Skill方案为系统实现/运行，五节连续；业务规约另见口径规约.md。
+        # v471：Skill方案为系统实现/运行，五节连续；业务规约另见指数投资分析口径规约：定义-判定-应用-验证.md。
         secs = re.findall(r"^##\s*(\d+)\.", plan, re.M)
         if secs != [str(i) for i in range(1, 6)]:
             self.err(f"Skill方案章节编号不连续或不为 1–5：{secs}")
-        domain = BASE / "口径规约.md"
+        domain = BASE / "指数投资分析口径规约：定义-判定-应用-验证.md"
         if domain.is_file():
             dsecs = re.findall(r"^##\s*(\d+)\.", domain.read_text(encoding="utf-8"), re.M)
-            if dsecs != [str(i) for i in range(1, 19)]:
-                self.err(f"口径规约应有连续的 18 条，实际 {dsecs}")
+            if dsecs != [str(i) for i in range(1, 16)]:
+                self.err(f"口径规约应有连续的 15 条，实际 {dsecs}")
 
         # 乱码检测（历史上出过一次 U+FFFD）
         if "\ufffd" in plan:
@@ -194,15 +194,17 @@ class Checker:
         #
         #    现分三类，每类语义不同：
         primary = {
-            "q.ps.npatshaoehopc.ttm",   # PE 分母（归母净利润 TTM）
-            "q.bs.tetshaoehopc.t",      # PB 分母（归母净资产时点）
+            "q.ps.npatoshopc.ttm",      # A/港 PE：归母普通股净利润 TTM
+            "q.bs.tetoshopc.t",         # A 股 PB：归母普通股权益合计（时点）
+            "q.bs.tetshaoehopc.t",      # 港股 PB 宽口径（实测暂选待核）/ 美股既有候选
+            "q.ps.npatshaoehopc.ttm",   # 美股 PE 维持旧口径
             "q.ps.toi.ttm",             # PS 分母（营业总收入 TTM）
         }
-        # 受控例外：仅在**方案明确规定的场景**下可用，且必须标注待确认。
-        # · `toe.t`：E35 实测美股 `.INX` 无 `tetshaoehopc`，只能退到权益合计
-        #   （与归母差 2.6%），Q34 已写明「美股暂用 toe.t 并标待确认」。
+        # 受控例外：仅在美股既有规则下可用，且必须标注待确认。
+        # · `toe.t`：E35 实测美股 `.INX` 无 tetshaoehopc，只能退到权益合计
+        #   （与归母口径差 2.6%），Q34 已写明「美股暂用 toe.t 并标待确认」。
         controlled = {
-            "q.bs.toe.t": "美股无归母净资产字段时的退路（E35 / Q34，须标待确认）",
+            "q.bs.toe.t": "美股无归母口径权益字段时的受控退路（E35 / Q34，须标待确认）",
         }
         # 已否决：出现在方案里只作为**反例**（E29 对齐率 0.944，明确 ❌）。
         rejected = {

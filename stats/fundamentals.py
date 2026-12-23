@@ -4,13 +4,14 @@
 
 口径来源：指数投资分析Skill方案.md §3.6 §3.7 §3.8、Q10 Q11 Q12 Q13 Q29、§3.14 功能 3-（6）
 
-三个指标（§3.6，全篇只用这三个，归因与财务分位共用）：
+三个指标（§3.6，财务分位/环比与归因共用）；字段按 area 由
+``financial_fields`` 唯一映射（A/港/美口径不同，不得写死一个旧字段）：
 
-| 指标 | 字段 | 性质 |
-|---|---|---|
-| 归母净利润 TTM | `q.ps.npatshaoehopc.ttm` | 流量，TTM |
-| 归母净资产 | `q.bs.tetshaoehopc.t` | **时点值，没有 TTM 这回事**（Q11） |
-| 营业总收入 TTM | `q.ps.toi.ttm` | 流量，TTM |
+| 指标 | cn（A股） | hk（港股） | us（美股，未验证，沿用既有规则） | 性质 |
+|---|---|---|---|---|
+| 净利润 TTM | `q.ps.npatoshopc.ttm`（归母普通股净利润TTM） | 同 cn | `q.ps.npatshaoehopc.ttm` | 流量，TTM |
+| 权益（时点） | `q.bs.tetoshopc.t`（归母普通股权益合计） | `q.bs.tetshaoehopc.t`（归母股东及其他权益持有者权益合计，宽口径，实测暂选，原因待核） | `q.bs.tetshaoehopc.t`，缺则受控回退 `q.bs.toe.t` | **时点值，没有 TTM 这回事**（Q11） |
+| 营业总收入 TTM | `q.ps.toi.ttm` | 同 cn | 同 cn | 流量，TTM |
 
 四条红线：
 
@@ -35,6 +36,7 @@ from dataclasses import dataclass, field
 from typing import Sequence
 
 from contracts import FinPoint, visible_as_of
+from financial_fields import METRIC_LABELS
 from stats.percentile import avg_rank, mean, median
 
 #: §3.8：暖机 20 季，第 21 季起出分位
@@ -42,9 +44,9 @@ WARMUP_QUARTERS = 20
 
 #: 三个指标的定义（字段名 → 展示名）。Q34：全篇唯一财务取数
 FIN_FIELDS: tuple[tuple[str, str], ...] = (
-    ("np_ttm", "净利润TTM"),
-    ("equity", "净资产"),
-    ("revenue_ttm", "营业总收入TTM"),
+    ("np_ttm", METRIC_LABELS["PE"]),
+    ("equity", METRIC_LABELS["PB"]),
+    ("revenue_ttm", METRIC_LABELS["PS"]),
 )
 
 

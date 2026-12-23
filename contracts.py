@@ -23,6 +23,8 @@ import datetime as dt
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
+import financial_fields
+
 # ---------------------------------------------------------------- 异常
 
 class ContractError(RuntimeError):
@@ -45,14 +47,10 @@ ALLOWED_OTHER = frozenset({"dyr.mcw", "mc"})
 
 ALLOWED_DAILY = ALLOWED_VALUATION | ALLOWED_PRICE | ALLOWED_TOTAL_RETURN | ALLOWED_OTHER
 
-#: §3.6 / Q9 / Q34：全篇唯一财务取数，三个字段，一个都不能多
-ALLOWED_FIN = frozenset({
-    "q.ps.npatshaoehopc.ttm",   # 归母净利润 TTM
-    "q.bs.tetshaoehopc.t",      # 归母净资产（时点）
-    "q.ps.toi.ttm",             # 营业总收入 TTM
-})
-#: E35：美股无归母净资产，按 §3.5.2 暂用 toe.t 并标注待确认
-ALLOWED_FIN_US_EXTRA = frozenset({"q.bs.toe.t"})
+#: 财务字段白名单按 area 唯一决定（见 financial_fields）；旧 A/港字段不在其中。
+ALLOWED_FIN_BY_AREA = {
+    area: financial_fields.allowed_fin_paths(area) for area in financial_fields.AREAS
+}
 
 
 def parse_date(value: Any) -> dt.date | None:
@@ -177,9 +175,13 @@ class FinPoint:
 
     period: dt.date            # 报告期（standardDate），仅用于展示「这是哪一期」
     visible_from: dt.date      # 实际披露日（reportDate），**唯一可见性判据**
-    np_ttm: float | None = None        # 归母净利润 TTM
-    equity: float | None = None        # 归母净资产（时点）
-    revenue_ttm: float | None = None   # 营业总收入 TTM
+    #: 财报净利润 TTM 原值：按 area 映射（A/港为归母普通股净利润TTM，见 financial_fields）
+    np_ttm: float | None = None
+    #: 财报权益时点原值：按 area 映射（A=归母普通股权益合计；HK=归母股东及其他
+    #: 权益持有者权益合计，宽口径待核；US 维持既有规则/受控 toe 回退）
+    equity: float | None = None
+    #: 营业总收入 TTM 原值
+    revenue_ttm: float | None = None
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False)
     report_type: str | None = None     # 原始披露报告类型（annual_report/interim_report 等）
 
@@ -188,7 +190,7 @@ class FinPoint:
 
 
 def _dig(obj: Any, path: Sequence[str]) -> Any:
-    """按 `q.ps.npatshaoehopc.ttm` 这种点分路径取值。"""
+    """按 financial_fields 给出的点分路径取值（如 `q.ps.toi.ttm`）。"""
     cur = obj
     for seg in path:
         if not isinstance(cur, Mapping) or seg not in cur:
@@ -201,7 +203,7 @@ def normalize_fin(
     rows: Iterable[Mapping[str, Any]],
     *,
     code: str = "",
-    allow_us_fallback: bool = False,
+    area: str,
 ) -> tuple[list[FinPoint], dict[str, int]]:
     """规整财务记录，按 `reportDate` 升序。
 
@@ -209,15 +211,17 @@ def normalize_fin(
 
     关键动作（§3.7 / Q13）：
       · 只用 `reportDate` 作为可见性；`date` == `standardDate` 是报告期，绝不可用
-      · 取 `t` 不取 `t_r`；本函数只按白名单路径取值，`_r` 变体物理上取不到
+      · 取 `t` 不取 `t_r`；本函数只按 financial_fields 的 area 映射取值，
+        `_r` 变体与旧 A/港字段物理上取不到
     """
+    area = financial_fields.normalize_area(area)
+    paths = {
+        metric: financial_fields.paths_for(area, metric)
+        for metric in financial_fields.METRICS
+    }
+    allowed = financial_fields.allowed_fin_paths(area)
     stats = {"total": 0, "no_report_date": 0, "no_period": 0, "kept": 0, "dup": 0}
     out: dict[tuple[dt.date, dt.date], FinPoint] = {}
-    allowed = ALLOWED_FIN | (
-        ALLOWED_FIN_US_EXTRA
-        if allow_us_fallback
-        else frozenset()
-    )
 
     for row in rows:
         if not isinstance(row, Mapping):
@@ -234,8 +238,8 @@ def normalize_fin(
             stats["no_period"] += 1
             continue
 
-        # ② 收入、净利润走 q.ps；净资产走 q.bs。按白名单逐个取，取不到即 None
-        def fin(key: str) -> float | None:
+        # ② 按 area 的字段白名单与优先级逐个取，取不到即 None
+        def fin_path(key: str) -> float | None:
             if not any(key == a for a in allowed):
                 return None
             v = _dig(row, key.split("."))
@@ -249,11 +253,16 @@ def normalize_fin(
                 return None
             return f
 
-        np_ttm = fin("q.ps.npatshaoehopc.ttm")
-        equity = fin("q.bs.tetshaoehopc.t")
-        if equity is None and allow_us_fallback:
-            equity = fin("q.bs.toe.t")
-        revenue = fin("q.ps.toi.ttm")
+        def fin(metric: str) -> tuple[float | None, str | None]:
+            for path in paths[metric]:
+                value = fin_path(path)
+                if value is not None:
+                    return value, path
+            return None, None
+
+        np_ttm, np_path = fin("PE")
+        equity, equity_path = fin("PB")
+        revenue, revenue_path = fin("PS")
 
         if np_ttm is None and equity is None and revenue is None:
             continue
@@ -261,11 +270,18 @@ def normalize_fin(
         k = (visible, period)
         if k in out:
             stats["dup"] += 1
+        raw: dict[str, Any] = {
+            "area": area,
+            "np_ttm_field": np_path,
+            "equity_field": equity_path,
+            "revenue_ttm_field": revenue_path,
+            "has_us_fallback": (area == "us" and equity_path == "q.bs.toe.t"),
+        }
         out[k] = FinPoint(
             period=period, visible_from=visible,
             np_ttm=np_ttm, equity=equity, revenue_ttm=revenue,
             report_type=str(row.get("reportType") or row.get("report_type") or "") or None,
-            raw={"has_us_fallback": equity is not None and fin("q.bs.tetshaoehopc.t") is None},
+            raw=raw,
         )
 
     records = [out[k] for k in sorted(out, key=lambda x: (x[0], x[1]))]
@@ -281,13 +297,22 @@ def visible_as_of(records: Sequence[FinPoint], as_of: dt.date) -> FinPoint | Non
     判据是 `visible_from <= as_of`，**不是** `period <= as_of`。
     二者可能差 4 个月（年报次年 4 月底才披露）。
 
+    同一报告期存在原版与后续重述/修订时，先在各报告期内取最早披露的原版，
+    再在截至 `as_of` 可见的原版中取最新一期；后来重述不能覆盖初版。
+
     这就是「所有财务取值必须走的唯一入口」——绕过它即引入前视偏差。
     """
-    best: FinPoint | None = None
+    by_period: dict[dt.date, FinPoint] = {}
     for r in records:
-        if r.visible_from <= as_of:
-            if best is None or (r.visible_from, r.period) > (best.visible_from, best.period):
-                best = r
+        if r.visible_from > as_of:
+            continue
+        cur = by_period.get(r.period)
+        if cur is None or r.visible_from < cur.visible_from:
+            by_period[r.period] = r
+    best: FinPoint | None = None
+    for r in by_period.values():
+        if best is None or (r.visible_from, r.period) > (best.visible_from, best.period):
+            best = r
     return best
 
 

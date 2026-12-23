@@ -64,7 +64,8 @@ class QuarterStat:
     val_contrib_mean: float | None = None
     #: 估值对数变化 / 价格对数收益；仅展示，不参与判定
     val_contrib_share: float | None = None
-    #: 真实财报基本面对数变化均值：归母净利润TTM / 归母净资产 / 营业总收入TTM
+    #: 真实财报基本面对数变化均值：净利润TTM / 权益（时点）/ 营业总收入TTM
+    #: （具体原始字段按 area 由 financial_fields 映射）
     fund_contrib_mean: float | None = None
     #: 真实价格对数收益 − 估值贡献 − 真实基本面贡献
     residual_mean: float | None = None
