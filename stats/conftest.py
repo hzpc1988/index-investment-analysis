@@ -28,9 +28,22 @@ def tmp_path():
 
 
 @pytest.fixture(autouse=True)
-def _stub_delivery_audit_for_mocked_atlas(monkeypatch):
+def _stub_delivery_audit_for_mocked_atlas(monkeypatch, request):
     import report_delivery
     import report_contract as C
+
+    # 这些模块直接测试真实的冻结/独立审计/发布路径，不能桩掉 finalize。
+    _real_finalize_modules = {
+        "test_v460_protocol_closure.py",
+        "test_v461_review_fixes.py",
+        "test_v465_archive_seal.py",
+        "test_v480_atlas_delivery_isolation.py",
+    }
+    try:
+        if request.node.path.name in _real_finalize_modules:
+            return
+    except AttributeError:
+        pass
 
     def _fake_finalize(*a, **k):
         # 旧编排测试未产出完整 v3 证据包；为保持"第二次运行复用"语义，写一个
@@ -98,6 +111,7 @@ def _stub_delivery_audit_for_mocked_atlas(monkeypatch):
                 "delivery_state": "sealed_unanchored"}
 
     monkeypatch.setattr(report_delivery, "finalize_generation", _fake_finalize)
+    monkeypatch.setattr(report_delivery, "finalize_generation_snapshot", _fake_finalize)
 
 
 @pytest.fixture(autouse=True)

@@ -102,7 +102,7 @@ def anchor_generation(root: pathlib.Path, out: pathlib.Path, *, guard: Any = Non
             "report_key": report_key, "generation_id": generation_id,
             "seal_sha256": seal_sha, "anchor_level": "ci_signed",
             "anchor_state": "unavailable", "anchored": False,
-            "external_trusted": True, "delivery_state": "sealed_unanchored",
+            "external_trusted": False, "delivery_state": "sealed_unanchored",
             "error": _ci_err or "外部锚不可用",
             "recorded_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         }

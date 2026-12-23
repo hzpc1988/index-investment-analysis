@@ -15,7 +15,7 @@
 | 4 最新分位买入区间 | `20% → [17.5%, 22.5%]`，落窗交易日数 + 持有 1~12 季指标表 + 3-(4) 窗口归因 | 独立样本 < 30 打降级标 |
 | 5 五档 × 12 期主表 | 3 指标 × 5 区 × 12 期 × 均值/中位 = 360 格 | **唯一一张大表，不拆不复制** |
 | 6 归因 | PE/PB/PS 各按自身分位分区独立取样、分指标成表；除数项单独成行 | 残差 >2% 自动报警 |
-| 7 相关性与财务分位 | 四频率相关性表 + 三指标分位图与环比 | 水平值不报显著性 |
+| 7 相关性与财务分位 | 四频率相关性表 + 三指标分位图与环比 | 水平值只报 r 与样本数；变化率给启发式参考区间 |
 
 **失败降级**（§六）：任一段数据缺失 → 该段显示「数据不足 + 原因」，其余段照常输出，
 **不整份失败**。
@@ -2021,7 +2021,11 @@ def _corr_summary(d: ReportData) -> str:
 
 
 def render_correlation(d: ReportData) -> str:
-    """§3.9：四频率 × 三倍数 × 两口径。**水平值不报显著性。**"""
+    """§13：四频率 × 三倍数 × 两口径。
+
+    水平值只报 r 与样本数；变化率另给启发式自相关调整参考区间。
+    区间跨 0 仅表示未显示稳定方向。
+    """
     if not d.corr_cells:
         return _missing("相关性未计算（缺少 cp 或估值序列）")
 
@@ -2040,29 +2044,38 @@ def render_correlation(d: ReportData) -> str:
                      + f"<td>{n}</td></tr>")
         if not rows:
             return ""
-        return f'<h3>{measure}</h3><table>{head}{rows}</table>'
+        tail = ('<p class="sub">水平值仅报相关系数 r 与样本数。</p>'
+                if measure == "水平值" else "")
+        return f'<h3>{measure}</h3><table>{head}{rows}</table>{tail}'
 
-    def sig_table() -> str:
+    def reference_table() -> str:
         rows = ""
         for c in d.corr_cells:
             if c.measure != "变化率" or c.r is None:
                 continue
-            ci = (f"[{c.ci_low:+.3f}, {c.ci_high:+.3f}]"
-                  if c.ci_low is not None else "—")
-            cross = ("是" if (c.ci_low is not None and c.ci_low <= 0 <= c.ci_high) else "")
+            ref = (f"[{c.ref_low:+.3f}, {c.ref_high:+.3f}]"
+                   if c.ref_low is not None else "—")
+            cross = ("是（未显示稳定方向）"
+                     if (c.ref_low is not None and c.ref_high is not None
+                         and c.ref_low <= 0 <= c.ref_high) else "")
             rows += (f"<tr><td>{c.freq}</td><td>{c.multiple}</td><td>{ratio(c.r)}</td>"
-                     f"<td>{c.n}</td><td>{c.nw_lags}</td><td>{ci}</td><td>{cross}</td></tr>")
+                     f"<td>{c.n}</td><td>{c.max_lag}</td><td>{ref}</td><td>{cross}</td></tr>")
         if not rows:
             return ""
-        return ('<h3>变化率口径的显著性（Newey-West 95% 区间）</h3>'
+        return ('<h3>变化率口径的启发式自相关调整参考区间（95%）</h3>'
+                '<p class="sub">按该频率设定的最大滞后阶，对两序列标准化乘积序列的'
+                '自相关平方作加权放大，再对 r 作 Fisher 变换取区间并映回 [-1, 1]。'
+                '这是启发式参考区间，不作统计推断。这里的自相关指标准化乘积序列'
+                '自身的滞后相关，不是持有期收益样本之间的自相关；'
+                '区间跨 0 仅表示未显示稳定方向。</p>'
                 '<div class="scroll"><table><tr><th>频率</th><th>倍数</th><th>r</th>'
-                '<th>样本</th><th>NW滞后</th><th>95%CI</th><th>跨0</th></tr>'
+                '<th>样本</th><th>最大滞后阶</th><th>95%参考区间</th><th>是否跨0</th></tr>'
                 f'{rows}</table></div>')
 
     def pb_vs_pe() -> str:
         """P17 形式：同频率下 PB 相关性 vs PE 相关性，逐格比大小。
 
-        《投资历程回顾及经验分享》P17 的结论是：点位与 PB 的相关性显著高于与 PE
+        《投资历程回顾及经验分享》P17 的结论是：点位与 PB 的相关性高于与 PE
         （日频 Δln 中位 92.1% vs 78.3%，PB 领先 +13.8），并在 512 只里 415 只
         （81.1%）成立。P17 用的是 512 只指数的**横截面**；本节是**这一只**的时序。
         分母不同，**不可拿单指数的数去对 P17 的中位数**——但「PB 是否也高于 PE」
@@ -2111,7 +2124,7 @@ def render_correlation(d: ReportData) -> str:
                 '<th>cp~PB</th><th>cp~PE</th><th>PB−PE（百分点）</th><th>PB 更高</th></tr>'
                 f'{rows}</table></div>')
 
-    return _corr_summary(d) + grid("水平值") + grid("变化率") + sig_table() + pb_vs_pe()
+    return _corr_summary(d) + grid("水平值") + grid("变化率") + reference_table() + pb_vs_pe()
 
 
 def render_fundamentals(d: ReportData) -> str:

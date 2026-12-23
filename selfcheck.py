@@ -261,7 +261,7 @@ ARCH_ANCHORS = {
     "stats/percentile.py": ("valuation_avg_rank", "valuation_key", "WINDOW", "DOMAIN"),
     "stats/stats_hold.py": ("block_bootstrap_ci", "MIN_INDEPENDENT_N"),
     "stats/attribution.py": ("RESIDUAL_ALERT", "divisor_term"),
-    "stats/correlation.py": ("newey_west_se",),
+    "stats/correlation.py": ("heuristic_autocorr_scale",),
     "stats/fundamentals.py": ("WARMUP_QUARTERS",),
     "stats/tradingcal.py": ("add_months", "TradingCalendar"),
 }
