@@ -719,11 +719,94 @@ def _candidate_b_lookup(info: index_universe.IndexInfo, as_of: Any = None) -> di
     return out
 
 
+def _set_candidate_b_meta(row: "Row", cb: dict[str, Any]) -> None:
+    """记录候选 B 快照实际日期与回退标记（取到 T-1/T-2 不得冒充 T）。"""
+    snap = str(cb.get("snapshot_as_of") or "")[:10]
+    if snap:
+        row.candidate_b_date = snap
+        row.candidate_b_fallback = bool(cb.get("fallback"))
+        row.candidate_b_fallback_label = str(cb.get("fallback_label") or ("T" if not cb.get("fallback") else ""))
+        if row.candidate_b_fallback:
+            _set_row_note(row, f"候选B快照实际日期 {snap}（{row.candidate_b_fallback_label}，"
+                               f"目标 T={row.target_date or _cached_end_date_text(row.area)}）")
+    elif cb.get("checked_window"):
+        row.candidate_b_fallback_label = "未覆盖"
+
+
+def _cached_end_date_text(area: str) -> str:
+    try:
+        if RUN_END is not None:
+            return RUN_END.isoformat()
+        raw = (os.environ.get(f"IIA_DATA_END_{area.upper()}")
+               or os.environ.get("IIA_DATA_END") or "")
+        if raw:
+            return raw[:10]
+        return etf_data.resolve_target_date(area, None).isoformat()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _candidate_unverified_text(info: index_universe.IndexInfo, cb: dict[str, Any]) -> str:
+    t = _cached_end_date_text(info.area) or "目标日"
+    try:
+        win = _vw.trading_window(info.area, dt.date.fromisoformat(t), code=info.code)
+        win_txt = "/".join(d.isoformat() for d in win)
+    except Exception:  # noqa: BLE001
+        win_txt = t
+    if cb.get("available"):
+        checked = "、".join(cb.get("checked_snapshots") or []) or "无"
+        return (f"资料不全：候选 A 未列出场内 ETF；独立候选 B 在 T/T-1/T-2 窗口 {win_txt} 内"
+                f"已核对快照 {checked}，未覆盖该指数（无候选行也无明确查询结果），"
+                f"不能确认是否无 ETF，目标 {t} 暂不判定")
+    return (f"资料不全：候选 A 未列出场内 ETF；独立候选 B 在 T/T-1/T-2 窗口 {win_txt} 内"
+            f"没有可用且快照哈希与可行性闸门一致的快照（仅检查 T/T-1/T-2，不向更早或未来借用），"
+            f"无法确认目标 {t} 是否无 ETF")
+
+
+def _humanize_fresh_reason(text: str) -> str:
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    s = s.replace("ETF数据不完整或日期不符：", "")
+    s = s.replace("trade_date=", "收盘价日期 ")
+    s = s.replace("shares_date=", "正式份额日期 ")
+    s = s.replace("nav_date=", "官方单位净值日期 ")
+    s = s.replace("price_source=tencent_single_source（腾讯价格单源无硬决策权限）",
+                  "收盘价仅腾讯日线单源（无硬决策权限）")
+    return s
+
+
+def _etf_failure_text(x: dict[str, Any]) -> str:
+    detail = str(x.get("fresh_detail") or "").strip()
+    if detail:
+        return detail
+    return _humanize_fresh_reason(str(x.get("fresh_reason") or x.get("verification_reason") or "")) \
+        or "收盘价/份额/净值日期或交易数据未核实"
+
+
+def _etf_unjudged_reason_text(unknown: list[dict[str, Any]], *, stale_only: bool) -> str:
+    head = ("资料不全：ETF 收盘价/交易日期未能核实，暂无资料完整且达标的候选，暂时不能判定"
+            if stale_only else
+            "资料不全：ETF 候选的交易/份额/净值/规模资料不完整，暂无资料完整且达标的候选，暂时不能判定")
+    parts = []
+    for x in unknown[:3]:
+        code = str(x.get("code") or "?")
+        parts.append(f"{code}：{_etf_failure_text(x)}")
+    if len(unknown) > 3:
+        parts.append(f"另有 {len(unknown) - 3} 只候选同类未核实")
+    if not parts:
+        return head
+    return head + "（" + "；".join(parts) + "）"
+
+
 def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> dict[str, Any]:
     """条件2：每指数只看按（官方日度份额×最新官方单位净值）估算规模最大的 ETF。"""
     r = _retry(lambda: ds.fetch_tracking_funds(info.code, area=info.area))
     if getattr(r, "degraded", False):
         return {"status": "unjudged", "reason": "tracking_degraded",
+                "reason_text": ("资料不全：跟踪基金关系来自降级缓存（"
+                                f"{getattr(r, 'reason', '') or '数据未更新'}），"
+                                "不是目标交易日有效关系，不能判定 ETF"),
                 "etf": None, "etfs": [],
                 "note": f"跟踪基金关系来自降级缓存：{getattr(r, 'reason', '') or '数据未更新'}"}
     if not r.ok:
@@ -732,6 +815,8 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
             a_confirmed_empty = True
         else:
             return {"status": "unjudged", "reason": f"跟踪基金取数失败：{r.reason or '未知'}",
+                    "reason_text": (f"资料不全：跟踪基金取数失败（{r.reason or '无返回'}），"
+                                    "无法确认场内 ETF"),
                     "etf": None, "etfs": []}
     else:
         a_rows = [x for x in (r.data or []) if isinstance(x, dict)]
@@ -789,7 +874,11 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                           "price_sources", "price_observations", "nav_observations", "price_source_error",
                           "nav_source_error", "shares_freshness", "nav_freshness",
                           "evidence_grade", "legacy_cache_fallback", "legacy_fallback_fields",
-                          "data_fresh", "fresh_reason", "expected_trade_date", "tier"):
+                          "data_fresh", "fresh_reason", "fresh_detail",
+                          "price_target_date", "price_actual_date", "price_fallback",
+                          "price_fallback_label", "price_fallback_reason",
+                          "price_fallback_source", "price_fallback_snapshot",
+                          "price_fallback_observed", "expected_trade_date", "tier"):
                     if k in m:
                         rec[k] = m[k]
                 rec["size"] = m.get("size_yi")
@@ -900,7 +989,11 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                           "price_sources", "price_observations", "nav_observations", "price_source_error",
                           "nav_source_error", "shares_freshness", "nav_freshness",
                           "evidence_grade", "legacy_cache_fallback", "legacy_fallback_fields",
-                          "data_fresh", "fresh_reason", "expected_trade_date", "tier"):
+                          "data_fresh", "fresh_reason", "fresh_detail",
+                          "price_target_date", "price_actual_date", "price_fallback",
+                          "price_fallback_label", "price_fallback_reason",
+                          "price_fallback_source", "price_fallback_snapshot",
+                          "price_fallback_observed", "expected_trade_date", "tier"):
                     if k in m:
                         rec[k] = m[k]
                 rec["size"] = m.get("size_yi")
@@ -970,6 +1063,8 @@ def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
     min_size = PARAMS["etf_size_min_yi"]
     if not etfs:
         return {"status": "unjudged", "reason": "size_fetch_failed", "etf": None, "etfs": [],
+                "reason_text": ("资料不全：跟踪基金关系未返回可用的场内 ETF 候选"
+                                "（候选 A/B 均无可用候选行），无法判定"),
                 "note": "没有有效场内 ETF 候选"}
     # v448：真实候选具备原始万份份额时，最终阈值/最大候选/同规模威胁/终态全部由
     # 独立 calc_oracle 真值表给出；旧测试夹具（仅有已舍入 size_yuan）走兼容路径。
@@ -1027,6 +1122,8 @@ def _decide_etf_oracle(etfs: list[dict[str, Any]],
         return {"status": "unjudged", "reason": "etf_data_incomplete", "etf": etfs[0],
                 "etfs": etfs, "qualified_candidates": [], "unknown_candidates": [],
                 "size_max_proven": False, "size_max_label": "",
+                "reason_text": (f"资料不全：ETF 原始份额/净值输入无法由独立 oracle "
+                                f"安全解释（{type(exc).__name__}），不判定"),
                 "note": f"资料不全：ETF 输入无法由独立 oracle 安全解释（{type(exc).__name__}）"}
     for c in cands:
         x = by_code[c["code"]]
@@ -1084,11 +1181,12 @@ def _decide_etf_oracle(etfs: list[dict[str, Any]],
         stale_only = all((("日期" in str(x.get("verification_reason") or ""))
                           or ("未核实" in str(x.get("verification_reason") or "")))
                          for x in unknown)
-        first_why = str(unknown[0].get("fresh_reason") or unknown[0].get("verification_reason") or "").strip() if unknown else ""
+        first_why = _etf_failure_text(unknown[0]) if unknown else ""
         reason = "etf_data_incomplete"
         if stale_only:
             reason = "etf_price_stale"
         return {"status": "unjudged", "reason": reason,
+                "reason_text": _etf_unjudged_reason_text(unknown, stale_only=stale_only),
                 "etf": unknown[0] if unknown else None, "etfs": etfs,
                 "qualified_candidates": list(dec.qualified_codes),
                 "unknown_candidates": list(dec.unknown_codes),
@@ -1158,9 +1256,10 @@ def _decide_etf_legacy(etfs: list[dict[str, Any]],
         stale_only = all((("日期" in str(x.get("verification_reason") or ""))
                           or ("未核实" in str(x.get("verification_reason") or "")))
                          for x in unknown)
-        first_why = str(unknown[0].get("fresh_reason") or unknown[0].get("verification_reason") or "").strip()
-        return {"status": "unjudged", "reason": "etf_data_incomplete",
-                **({"reason": "etf_price_stale"} if stale_only else {}),
+        first_why = _etf_failure_text(unknown[0])
+        return {"status": "unjudged",
+                **({"reason": "etf_price_stale"} if stale_only else {"reason": "etf_data_incomplete"}),
+                "reason_text": _etf_unjudged_reason_text(unknown, stale_only=stale_only),
                 "etf": unknown[0], "etfs": etfs,
                 "qualified_candidates": [], "unknown_candidates": [x.get("code") for x in unknown],
                 "size_max_proven": False, "size_max_label": "",
@@ -1207,6 +1306,7 @@ class Row:
     name: str
     status: str = "unjudged"          # selected / rejected / unjudged / size_unknown
     fail_reason: str = ""
+    fail_reason_code: str = ""        # 内部归类码（仅审计/排障用，不当作对外原因展示）
     note: str = ""
     current_pcts: dict[str, float | None] = field(default_factory=dict)
     current_values: dict[str, float | None] = field(default_factory=dict)
@@ -1236,6 +1336,9 @@ class Row:
     candidate_source_status: str = ""
     candidate_unverified: bool = False
     candidate_historical_pit_complete: bool = True
+    candidate_b_date: str = ""          # 实际采用的候选 B 快照日期
+    candidate_b_fallback: bool = False
+    candidate_b_fallback_label: str = ""
     a_speed: float = 0.0                 # 入选清单排序用；不展示计算过程
     # v446/v449：仅用于冻结的独立 oracle 输入快照（写入独立 .json.gz，不进 results.json）。
     oracle_inputs: dict[str, Any] | None = None
@@ -1577,6 +1680,10 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     row = Row(area=info.area, code=info.code, name=info.name)
     # 条件2 的无 ETF 分支先判：没有场内 ETF 的指数不必再取日频/算分位。
     has_etf = _tracking_has_etf(info, ds)
+    try:
+        _cb_now = _candidate_b_lookup(info, _cached_end(info).isoformat())
+    except Exception:  # noqa: BLE001
+        _cb_now = {"available": False, "rows": [], "confirmed_empty": False}
     if has_etf is False:
         row.status = "rejected"
         if index_universe.is_hk_related(info):
@@ -1587,20 +1694,22 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
             row.fail_reason = "no_etf_listed"
             row.note = "跟踪基金接口未返回沪深场内 ETF"
             row.candidate_source_status = "A+B_confirmed_empty"
+            _set_candidate_b_meta(row, _cb_now)
         return row
     if has_etf == "candidate_unverified":
-        row.status, row.fail_reason = "unjudged", "candidate_unverified"
+        row.status = "unjudged"
+        row.fail_reason = _candidate_unverified_text(info, _cb_now)
+        row.fail_reason_code = "candidate_unverified"
         row.candidate_unverified = True
         row.candidate_source_status = "A_confirmed_empty_B_unavailable"
         row.note = ("候选 A 单源返回空；独立候选 B 源不可用/未确认，"
                     "不得判 no_etf_listed，按 v3.0 记资料不全")
+        _set_candidate_b_meta(row, _cb_now)
         return row
     if has_etf is None:
         row.status, row.fail_reason = "unjudged", "跟踪基金取数失败"
         return row
     try:
-        import candidate_b
-        _cb_now = _candidate_b_lookup(info, _cached_end(info).isoformat())
         _has_b_rows = bool(_cb_now.get("available") and _cb_now.get("rows"))
         _hist_ok = bool(_cb_now.get("historical_complete", True))
         row.candidate_historical_pit_complete = _hist_ok
@@ -1608,6 +1717,8 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         if not _hist_ok:
             row.candidate_source_status = "A+B_historical_pit_partial"
         row.candidate_unverified = (not _has_b_rows) or (not _hist_ok)
+        if _cb_now.get("available"):
+            _set_candidate_b_meta(row, _cb_now)
     except Exception:  # noqa: BLE001
         row.candidate_source_status = "A_single_source_nonempty"
         row.candidate_unverified = True
@@ -1688,9 +1799,13 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     row.current_pcts = current
     row.current_values = {m: picks[m]["value"] for m in _vw.METRICS}
     _fallback_note = _vw.fallback_summary(picks, end)
-    row.fallback_note = _fallback_note
     if _fallback_note:
-        row.note = _fallback_note
+        _prev_note = row.note or ""
+        row.fallback_note = (_fallback_note if not _prev_note or _prev_note == _fallback_note
+                             else f"{_fallback_note}；{_prev_note}")
+        row.note = row.fallback_note
+    else:
+        row.fallback_note = row.note or ""
     _adopted = [dt.date.fromisoformat(picks[m]["date"]) for m in _vw.METRICS
                 if picks[m]["date"]]
     row.financial_as_of = min(_adopted).isoformat() if _adopted else ""
@@ -1739,8 +1854,20 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         return row
     row.etf = ej.get("etf")
     row.etfs = ej.get("etfs") or []
+    _fb_txt = ""
+    if isinstance(row.etf, dict) and row.etf.get("price_fallback"):
+        _fb_txt = (f"ETF {row.etf.get('code', '')} 收盘价实际日期 "
+                   f"{row.etf.get('trade_date', '')}（{row.etf.get('price_fallback_label') or ''}，"
+                   f"目标 T={row.target_date}），来源 "
+                   f"{row.etf.get('price_fallback_source') or row.etf.get('trade_source') or ''}")
+        if _fb_txt not in (row.fallback_note or ""):
+            row.fallback_note = (f"{row.fallback_note}；{_fb_txt}"
+                                 if row.fallback_note else _fb_txt)
+        if _fb_txt not in (row.note or ""):
+            row.note = f"{row.note}；{_fb_txt}" if row.note else _fb_txt
     row.etf_decision = {
         "status": ej.get("status"), "reason": ej.get("reason"),
+        "reason_text": ej.get("reason_text"),
         "qualified_candidates": list(ej.get("qualified_candidates") or []),
         "unknown_candidates": list(ej.get("unknown_candidates") or []),
         "qualified_count": len(ej.get("qualified_candidates") or []),
@@ -1754,6 +1881,7 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     st = ej.get("status")
     if st == "reject":
         row.status, row.fail_reason = "rejected", ej.get("reason") or "no_etf_listed"
+        row.fail_reason_code = str(ej.get("reason") or "")
         _set_row_note(row, ej.get("note") or "")
         return row
     if st != "pass":
@@ -1768,7 +1896,12 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
             raise FeeUnavailable(
                 f"{info.area}/{info.code} {info.name} 的最大规模 ETF "
                 f"{_best_check.get('code', '')} 管理费/托管费不完整；整批中止")
-        row.status, row.fail_reason = "unjudged", ej.get("reason") or "ETF 未判定"
+        row.status = "unjudged"
+        if ej.get("reason_text"):
+            row.fail_reason = str(ej.get("reason_text"))
+            row.fail_reason_code = str(ej.get("reason") or "")
+        else:
+            row.fail_reason = ej.get("reason") or "ETF 未判定"
         _set_row_note(row, ej.get("note") or "")
         return row
     if ej.get("size_max_label"):
@@ -1940,8 +2073,22 @@ def _row_cache_fresh(info: index_universe.IndexInfo, row: dict[str, Any],
                 exp = etf_data.expected_trade_date(info.area, target).isoformat()
             except Exception:  # noqa: BLE001
                 return False
-        if str(etf.get("trade_date") or "")[:10] != exp:
+        try:
+            _win = _vw.trading_window(info.area, target, code=info.code)
+            _off = _vw.window_offset(etf.get("trade_date"), _win)
+        except Exception:  # noqa: BLE001
             return False
+        if _off is None:
+            return False
+        if _off > 0:
+            # 合法价格回退必须带实际日期与 T-1/T-2 标记，且来源仍具硬决策权限。
+            if etf.get("price_fallback") is not True or etf.get("price_authority_ok") is not True:
+                return False
+            _want = _vw.FALLBACK_LABELS[_off] if _off < len(_vw.FALLBACK_LABELS) else f"T-{_off}回退"
+            if str(etf.get("price_fallback_label") or "") != _want:
+                return False
+            if str(etf.get("price_actual_date") or "")[:10] != str(etf.get("trade_date") or "")[:10]:
+                return False
         shares_date = str(etf.get("shares_date") or "")[:10]
         if not shares_date or shares_date > exp:
             return False
@@ -2250,13 +2397,16 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
         r.current_values = _current_values(r)
         etf_code = str(etf.get("code", "") or "")
         etf_name = _etf_short(etf.get("name", "") or "")
+        price_date = str(etf.get("trade_date") or "")
+        if etf.get("price_fallback") and etf.get("price_fallback_label"):
+            price_date = f"{price_date}（{etf.get('price_fallback_label')}）"
         out.append({
             "区域": r.area,
             "指数/ETF/规模": (f"{r.name} {r.code}\n{etf_code} {etf_name}\n"
                               f"{_fmt_size(etf.get('size'))}"),
             "最新正式份额日期": str(etf.get("shares_date") or ""),
             "最新官方净值日期": str(etf.get("nav_date") or ""),
-            "最新收盘价日期": str(etf.get("trade_date") or ""),
+            "最新收盘价日期": price_date,
             "持有": (holdings.get(r.code, {}) or {}).get("etf", "已持有") if r.code in holdings else "",
             "A 综合/季": _pct2(r.a_speed or _a_speed(r)),
             "当下估值/分位": _valuation_text(r),
