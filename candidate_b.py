@@ -40,6 +40,93 @@ GATE_SCHEMA = "iia-p1b0-candidate-b-feasibility/1"
 CANDIDATE_B_TTL_HOURS = 24
 
 
+def _history_dir() -> pathlib.Path:
+    return CACHE_DIR / "history"
+
+
+def _gate_matches(obj: dict[str, Any], gate: Any) -> bool:
+    """gate 必须与这份快照的规范哈希和抓取时间对齐（历史归档也同样校验）。"""
+    stored = obj.get("canonical_payload_sha256")
+    return (isinstance(gate, dict) and gate.get("schema") == GATE_SCHEMA
+            and gate.get("market") == "cn" and gate.get("status") == "approved"
+            and gate.get("canonical_payload_sha256") == stored
+            and gate.get("snapshot_fetched_at") == obj.get("fetched_at"))
+
+
+def _snapshot_valid(obj: Any) -> bool:
+    if not isinstance(obj, dict) or obj.get("schema") != SCHEMA:
+        return False
+    for k in ("source", "fetched_at", "by_index", "coverage"):
+        if not obj.get(k):
+            return False
+    if not isinstance(obj.get("by_index"), dict):
+        return False
+    if (not isinstance(obj.get("queried_indices"), list)
+            or not isinstance(obj.get("exchange_master"), list)
+            or not isinstance(obj.get("unmapped"), list)):
+        return False
+    stored = obj.get("canonical_payload_sha256")
+    if not stored:
+        return False
+    body = {k: v for k, v in obj.items() if k != "canonical_payload_sha256"}
+    return _canonical_hash(body) == stored
+
+
+def _archive_current_snapshot(area: str = "cn") -> None:
+    """刷新前把当前快照与其 gate 一并归档，供后续目标日按 T-1/T-2 逐指数回退。"""
+    p = _path(area)
+    try:
+        if not p.is_file() or not GATE_PATH.is_file():
+            return
+        old_bytes = p.read_bytes()
+        gate_bytes = GATE_PATH.read_bytes()
+        old = json.loads(old_bytes.decode("utf-8"))
+        gate = json.loads(gate_bytes.decode("utf-8"))
+        if not _snapshot_valid(old) or not _gate_matches(old, gate):
+            return
+        snap_as_of = str((((old.get("coverage") or {}).get("cn") or {}).get("as_of")) or "")[:10]
+        if not snap_as_of:
+            return
+        hd = _history_dir()
+        hd.mkdir(parents=True, exist_ok=True)
+        snap_target = hd / f"{area}_{snap_as_of}.json"
+        gate_target = hd / f"{area}_{snap_as_of}.gate.json"
+        if snap_target.is_file():
+            try:
+                if snap_target.read_bytes() == old_bytes:
+                    return
+            except Exception:  # noqa: BLE001
+                pass
+        for target, data in ((snap_target, old_bytes), (gate_target, gate_bytes)):
+            tmp = target.with_name(target.name + ".tmp")
+            tmp.write_bytes(data)
+            tmp.replace(target)
+    except Exception:  # noqa: BLE001
+        return
+
+
+def _snapshot_for_day(area: str, day_iso: str) -> dict[str, Any] | None:
+    """取覆盖日期恰为 day_iso 的快照：优先当前快照，其次刷新时归档的历史快照。"""
+    candidates = [( _path(area), GATE_PATH)]
+    hd = _history_dir()
+    candidates.append((hd / f"{area}_{day_iso}.json", hd / f"{area}_{day_iso}.gate.json"))
+    for sp, gp in candidates:
+        try:
+            if not sp.is_file() or not gp.is_file():
+                continue
+            obj = json.loads(sp.read_text(encoding="utf-8"))
+            gate = json.loads(gp.read_text(encoding="utf-8"))
+            if not _snapshot_valid(obj) or not _gate_matches(obj, gate):
+                continue
+            snap_as_of = str((((obj.get("coverage") or {}).get("cn") or {}).get("as_of")) or "")[:10]
+            if snap_as_of != day_iso:
+                continue
+            return obj
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
 def _atomic_json(path: pathlib.Path, obj: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -460,6 +547,8 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
         json.dumps(szse_listing_pages, ensure_ascii=False), encoding="utf-8")
     with gzip.open(CACHE_DIR / "raw_cn_csindex_products.json.gz", "wt", encoding="utf-8") as f:
         json.dump(csindex_raw_text, f, ensure_ascii=False)
+    # 新快照落盘前保留上一份快照+gate，后续目标日可按 T-1/T-2 逐指数回退。
+    _archive_current_snapshot("cn")
     dst = _path("cn")
     tmp = dst.with_name(dst.name + ".tmp")
     tmp.write_text(json.dumps(core, ensure_ascii=False, sort_keys=True, indent=1) + "\n", encoding="utf-8")
@@ -547,12 +636,8 @@ def rows_for(area: str, index_code: str, *, as_of: Any = None) -> list[dict[str,
     return []
 
 
-def candidates(area: str, index_code: str, *, as_of: Any = None) -> dict[str, Any]:
-    """把 A/B 记录并集并做（可选）PIT 过滤。
-
-    返回 ``{available, rows, union, confirmed_empty}``。B 不可用时 ``available=False``，
-    ``confirmed_empty`` 恒为 False（不得证明无 ETF）。
-    """
+def _legacy_candidates(area: str, index_code: str, *, as_of: Any = None) -> dict[str, Any]:
+    """旧版按单一当前快照做 PIT 同 as_of 查询（窗口内没有快照时保留原兼容行为）。"""
     cutoff = str(as_of)[:10] if as_of not in (None, "") else None
     obj = load(area, as_of=cutoff)
     brows = rows_for(area, index_code, as_of=cutoff)
@@ -581,6 +666,72 @@ def candidates(area: str, index_code: str, *, as_of: Any = None) -> dict[str, An
     return {"available": True, "rows": rows, "union": u,
             "confirmed_empty": confirmed_empty, "historical_complete": historical_complete,
             "snapshot_as_of": snap_as_of, "pit_unverified_codes": pit_unverified}
+
+
+def _candidates_from_snapshot(obj: dict[str, Any], index_code: str, day_iso: str,
+                              offset: int) -> dict[str, Any] | None:
+    """单份快照内按指数取候选；既不在 by_index 也无显式查询负证据时返回 None（未覆盖）。"""
+    val = (obj.get("by_index") or {}).get(str(index_code))
+    queried = {str(x).upper() for x in (obj.get("queried_indices") or [])}
+    if val is None and str(index_code).upper() not in queried:
+        return None
+    brows: list[dict[str, Any]] = []
+    if isinstance(val, list):
+        for x in val:
+            if isinstance(x, dict) and x.get("stockCode"):
+                brows.append(x)
+            elif isinstance(x, str) and x:
+                brows.append({"stockCode": x, "name": x, "shortName": x, "exchange": ""})
+    b_codes = [{"code": r.get("stockCode"), **{k: r.get(k) for k in
+                ("listing_date", "delist_date", "tracking_valid_from", "tracking_valid_to")}}
+               for r in brows if r.get("stockCode")]
+    u = source_rules.candidate_union([], b_codes, as_of=None)
+    rows = [r for r in brows
+            if not r.get("listing_date") or str(r.get("listing_date"))[:10] <= day_iso]
+    confirmed_empty = (not brows and str(index_code).upper() in queried)
+    label = "T" if offset == 0 else f"T-{offset}回退"
+    return {"available": True, "rows": rows, "union": u,
+            "confirmed_empty": confirmed_empty, "historical_complete": True,
+            "snapshot_as_of": day_iso, "fallback": offset > 0,
+            "fallback_label": label, "fallback_offset": offset,
+            "pit_unverified_codes": ()}
+
+
+def candidates(area: str, index_code: str, *, as_of: Any = None) -> dict[str, Any]:
+    """把 A/B 记录并集并做 PIT 过滤；候选 B 快照按 T/T-1/T-2 逐指数回退。
+
+    返回 ``{available, rows, union, confirmed_empty, snapshot_as_of, fallback_label}``。
+    B 不可用时 ``available=False``，``confirmed_empty`` 恒为 False（不得证明无 ETF）。
+    窗口内有快照时只使用 T→T-1→T-2 的实际覆盖快照；取到旧日期时显式标
+    ``fallback=True`` / ``fallback_label``，不冒充 T。T-2 仍无覆盖才返回未确认。
+    """
+    cutoff = str(as_of)[:10] if as_of not in (None, "") else None
+    if cutoff:
+        window: list[dt.date] = []
+        try:
+            import valuation_window as _vw
+            target = dt.date.fromisoformat(cutoff)
+            window = list(_vw.trading_window(area, target)) if area == "cn" else [target]
+        except Exception:  # noqa: BLE001
+            window = []
+        snaps = [(i, d, _snapshot_for_day(area, d.isoformat()))
+                 for i, d in enumerate(window)]
+        if any(x[2] is not None for x in snaps):
+            available_dates = [d.isoformat() for _, d, o in snaps if o is not None]
+            for offset, day, obj in snaps:
+                if obj is None:
+                    continue
+                got = _candidates_from_snapshot(obj, index_code, day.isoformat(), offset)
+                if got is not None:
+                    got["checked_snapshots"] = available_dates[:offset + 1]
+                    return got
+            return {"available": True, "rows": [], "union": None,
+                    "confirmed_empty": False, "historical_complete": True,
+                    "snapshot_as_of": "", "fallback": False, "fallback_label": "",
+                    "fallback_offset": None, "pit_unverified_codes": (),
+                    "checked_snapshots": available_dates,
+                    "checked_window": [d.isoformat() for d in window]}
+    return _legacy_candidates(area, index_code, as_of=as_of)
 
 
 def exchange_master(area: str) -> list[str]:

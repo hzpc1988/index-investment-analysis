@@ -31,7 +31,7 @@ def _gap(area: str, code: str, name: str, metric: str, category: str,
 
 def _fold_bodies(html: str) -> dict[str, str]:
     found = re.findall(
-        r'<details class="gap-fold" data-metric="([^"]+)" id="gaps-[^"]+">'
+        r'<details class="gap-fold(?: kpi-fold)?" data-metric="([^"]+)" id="gaps-[^"]+">'
         r'(.*?)</details>', html, re.S)
     assert [label for label, _ in found] == ["PE", "PB", "PS"]
     return dict(found)
@@ -80,8 +80,8 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
     md = (tmp_path / "report.md").read_text(encoding="utf-8")
 
     # 每个指标一个独立折叠卡；旧顶部聚合列表与未确认警告不再出现。
-    assert html.count('<details class="gap-fold"') == 3
-    assert not re.search(r'<details class="gap-fold"[^>]*\bopen\b', html)
+    assert html.count('<details class="gap-fold') == 3
+    assert not re.search(r'<details class="gap-fold[^"]*"[^>]*\bopen\b', html)
     folds = _fold_bodies(html)
     assert "指标窗口缺口（不计入）" not in html
     assert "指标窗口缺口（不计入）" not in md
@@ -89,14 +89,24 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
     assert "目标日未确认最新" not in md
     assert "无可用分位/未进入估值分区" not in html
     assert "无可用分位/未进入估值分区" not in md
-    # 箭头紧跟指标标题、与 30px 标题垂直居中；旧空心圆角按钮和 ▸ 伪元素已移除。
+    # v482：标题旁不再放箭头；箭头+浮层移到“计入指数 [▾] 539”的标签与数字之间。
     for label in ("PE", "PB", "PS"):
-        assert (f'<div class="panel-title"><h2>{label}-TTM 五分区占比</h2>'
-                f'<details class="gap-fold" data-metric="{label}"') in html
-    assert ".panel-title{display:flex;align-items:center;gap:2px}" in html
+        assert f'<div class="panel-title"><h2>{label}-TTM 五分区占比</h2></div>' in html
+        assert (f'<div class="kpi kpi--denom"><div class="kpi-label"><b>计入指数</b>'
+                f'<details class="gap-fold kpi-fold" data-metric="{label}" '
+                f'id="gaps-{label.lower()}">') in html
+        assert f'</details></div><span>3</span></div>' in html
+    assert (f'<div class="panel-title"><h2>PE-TTM 五分区占比</h2><details') not in html
     assert "justify-content:center;width:30px;height:30px;padding:0;border:0;border-radius:50%" in html
     assert ".gap-chevron{display:block;width:15px;height:15px;fill:none;stroke:currentColor" in html
     assert "details.gap-fold[open]>summary .gap-chevron{transform:rotate(90deg)}" in html
+    assert ".kpis{overflow:visible}" in html
+    assert ".kpi--denom{position:relative;align-items:center!important}" in html
+    assert ".kpi-label{display:inline-flex;align-items:center;gap:1px;min-width:0}" in html
+    assert "details.gap-fold.kpi-fold>summary{width:24px;height:24px;min-width:24px;border-radius:50%" in html
+    assert ".kpi-fold .gap-chevron{width:12px;height:12px;stroke-width:2.4}" in html
+    assert ".kpi-fold .gap-body{left:auto;right:0;top:calc(100% + 10px)" in html
+    assert ".kpi-fold .gap-body{left:auto;right:0;width:min(640px,calc(100vw - 44px));" in html
     assert 'summary::after{content:"▸"' not in html
     assert 'summary::after{content:"▾"' not in html
     summaries = re.findall(

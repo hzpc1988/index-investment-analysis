@@ -521,12 +521,18 @@ def _no_decision_row_issues(row: Mapping[str, Any]) -> tuple[list[str], bool]:
         else:
             expected_fail = _EMPTY_CANDIDATE_FAIL_REASON.get(cs)
             fail_reason = str(row.get("fail_reason") or "")
+            fail_code = str(row.get("fail_reason_code") or "")
             if expected_fail is not None:
-                if fail_reason != expected_fail:
+                effective = fail_code or fail_reason
+                if effective != expected_fail:
                     issues.append(
                         f"candidate_source_status={cs} 与 fail_reason={fail_reason!r} 不匹配"
                     )
-            elif fail_reason in _NON_EMPTY_CONFLICT_REASONS:
+                elif fail_code and (not fail_reason.strip() or fail_reason == expected_fail):
+                    issues.append(
+                        f"candidate_source_status={cs} 的对外 fail_reason 仍是内部原因码"
+                    )
+            elif (fail_code or fail_reason) in _NON_EMPTY_CONFLICT_REASONS:
                 issues.append(
                     f"candidate_source_status={cs} 但 fail_reason={fail_reason!r}"
                 )
@@ -609,8 +615,9 @@ def _decision_row_issues(
     counts[status] += 1
     row_status = row.get("status")
     fail_reason = str(row.get("fail_reason") or "")
+    fail_code = str(row.get("fail_reason_code") or "")
     row_etf = row.get("etf")
-    is_etf_fail = fail_reason in _ETF_FAIL_REASONS
+    is_etf_fail = fail_reason in _ETF_FAIL_REASONS or fail_code in _ETF_FAIL_REASONS
 
     if status == "pass":
         if not qualified:
@@ -737,7 +744,15 @@ def _decision_row_issues(
         expected_etf = unknown_raw[0] if unknown_raw else None
         if row_etf != expected_etf:
             issues.append("unjudged 时 row.etf 不是原始顺序首个 unknown 候选")
-        if row_status != "unjudged" or fail_reason != dec.get("reason"):
+        reason_text = dec.get("reason_text")
+        if isinstance(reason_text, str) and reason_text.strip():
+            if (row_status != "unjudged" or fail_reason != reason_text
+                    or (fail_code or str(dec.get("reason") or "")) != dec.get("reason")):
+                issues.append(
+                    f"unjudged 行终态不一致：row={row_status}/{fail_reason!r} "
+                    f"dec={status}/{dec.get('reason')!r}/{reason_text!r}"
+                )
+        elif row_status != "unjudged" or fail_reason != dec.get("reason"):
             issues.append(
                 f"unjudged 行终态不一致：row={row_status}/{fail_reason!r} "
                 f"dec={status}/{dec.get('reason')!r}"

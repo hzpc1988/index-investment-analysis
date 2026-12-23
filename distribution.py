@@ -192,14 +192,15 @@ def _gap_item_html(x: dict[str, Any]) -> str:
     )
 
 
-def _gap_fold_html(label: str, gaps: list[dict[str, Any]]) -> str:
+def _gap_fold_html(label: str, gaps: list[dict[str, Any]], *, inline: bool = False) -> str:
     items = "".join(_gap_item_html(x) for x in gaps)
     body = (f'<ul class="gap-list">{items}</ul>' if items
             else '<p class="gap-empty">该指标没有未计入指数。</p>')
     count = len(gaps)
     esc_label = html.escape(label)
+    cls = "gap-fold kpi-fold" if inline else "gap-fold"
     return (
-        f'<details class="gap-fold" data-metric="{esc_label}" '
+        f'<details class="{cls}" data-metric="{esc_label}" '
         f'id="gaps-{label.lower()}">'
         f'<summary aria-label="{esc_label} 未计入明细">'
         '<svg class="gap-chevron" viewBox="0 0 16 16" aria-hidden="true" focusable="false">'
@@ -798,9 +799,24 @@ details.gap-fold>summary:focus-visible{outline:2px solid #2f5d8a;outline-offset:
   line-height:1.5;font-variant-numeric:tabular-nums;white-space:nowrap}
 .gap-date time{color:#5f7365;font-weight:650}
 .gap-empty{margin:0;padding:24px 18px;color:#617468;font-size:12.5px;line-height:1.6;text-align:center}
+/* v482: 绿色箭头+未计入浮层移到“计入指数 [▾] 539”的标签与数字之间；垂直居中、读得清。 */
+.kpis{overflow:visible}
+.kpi--denom{position:relative;align-items:center!important}
+.kpi-label{display:inline-flex;align-items:center;gap:1px;min-width:0}
+.kpi-label b{line-height:1.2}
+details.gap-fold.kpi-fold{position:static;align-self:center;font-size:12px;line-height:1.2;
+  margin:0;padding:0}
+details.gap-fold.kpi-fold>summary{width:24px;height:24px;min-width:24px;border-radius:50%;
+  margin:0;vertical-align:middle}
+.kpi-fold .gap-chevron{width:12px;height:12px;stroke-width:2.4}
+.kpi-fold .gap-body{left:auto;right:0;top:calc(100% + 10px);
+  width:min(640px,calc(100vw - 44px));max-width:calc(100vw - 44px)}
+.kpi-fold .gap-body .gap-popover{border-top-width:3px}
 @media(max-width:1100px){
   details.gap-fold{position:static}
   .gap-body{left:0;width:100%;max-width:min(640px,100%)}
+  .kpi-fold .gap-body{left:auto;right:0;width:min(640px,calc(100vw - 44px));
+    max-width:calc(100vw - 44px)}
 }
 @media(max-width:520px){
   .panel-head h2{font-size:24px;letter-spacing:-.3px}
@@ -819,6 +835,10 @@ details.gap-fold>summary:focus-visible{outline:2px solid #2f5d8a;outline-offset:
     border-radius:8px;box-shadow:none;background:#fff}
   .gap-list{overflow:visible;max-height:none}
   .gap-item{break-inside:avoid;box-shadow:none}
+  .kpi--denom{display:block!important}
+  details.gap-fold.kpi-fold{display:block;position:static;width:100%;font-size:12px}
+  .kpi-fold .gap-body{position:static;left:auto;right:auto;top:auto;width:auto;
+    max-width:100%;margin-top:8px}
 }
 """
 
@@ -1208,7 +1228,8 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     sections = []
     for label, _ in METRICS:
         rows = rows_by_metric.get(label) or []
-        gap_fold = _gap_fold_html(label, _metric_gaps_for(label, metric_gaps))
+        gaps_for = _metric_gaps_for(label, metric_gaps)
+        gap_fold_title = _gap_fold_html(label, gaps_for)
         latest = rows[-1] if rows else None
         if latest:
             cards.append(
@@ -1217,19 +1238,22 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         if not rows:
             sections.append(
                 f'<section class="panel" id="{label.lower()}">'
-                f'<div class="panel-head"><div class="panel-title"><h2>{label}-TTM</h2>{gap_fold}</div></div>'
+                f'<div class="panel-head"><div class="panel-title"><h2>{label}-TTM</h2>{gap_fold_title}</div></div>'
                 f'<p class="note">（无数据）</p></section>')
             continue
         l = latest
+        gap_fold = _gap_fold_html(label, gaps_for, inline=True)
         kpis = []
         for z, color in zip(ZONES, ("#2E7D4F","#A7CDB0","#E6C46C","#E8A79E","#C6534C")):
             kpis.append(f'<div class="kpi"><b><i class="sw" style="background:{color}"></i>{z}</b>'
                         f'<span>{l[z]*100:.2f}%</span></div>')
-        kpis.append(f'<div class="kpi"><b>计入指数</b><span>{l["计入指数数"]}</span></div>')
+        kpis.append(
+            f'<div class="kpi kpi--denom"><div class="kpi-label"><b>计入指数</b>{gap_fold}</div>'
+            f'<span>{l["计入指数数"]}</span></div>')
         sections.append(f'''
 <section class="panel" id="{label.lower()}">
   <div class="panel-head">
-    <div class="panel-title"><h2>{label}-TTM 五分区占比</h2>{gap_fold}</div>
+    <div class="panel-title"><h2>{label}-TTM 五分区占比</h2></div>
   </div>
   <div class="kpis">{"".join(kpis)}</div>
   <div class="chart-card">

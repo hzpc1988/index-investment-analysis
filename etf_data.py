@@ -72,7 +72,12 @@ def _official_shares_map(target_iso: str, *, force: bool = False) -> dict:
         try:
             rows = etf_shares.load_official_shares(target_iso, force=force) or {}
         except Exception:
-            rows = {}
+            # 目标日接口失败/尚未披露：同日过期但哈希完整的缓存仍可按真实日期使用；
+            # 没有同日缓存时再往下按 T-1/T-2 逐日回退（每条记录保留自己的 shares_date）。
+            try:
+                rows = etf_shares.load_cached_official_shares(target_iso) or {}
+            except Exception:
+                rows = {}
         d0 = dt.date.fromisoformat(target_iso)
         # 先合并目标日（优先），再用之前已披露日补齐目标日尚未公布/分页缺失的代码；
         # 日期保留每条记录自己的 shares_date，不把旧日份额标成目标日。
@@ -87,7 +92,9 @@ def _official_shares_map(target_iso: str, *, force: bool = False) -> dict:
             except Exception:  # noqa: BLE001
                 pass
             try:
-                prev = etf_shares.load_official_shares(dp.isoformat()) or {}
+                prev = etf_shares.load_cached_official_shares(dp.isoformat()) or {}
+                if not prev:
+                    prev = etf_shares.load_official_shares(dp.isoformat()) or {}
             except Exception:
                 prev = {}
             added = 0
@@ -615,21 +622,103 @@ def _fallback_lag_days(area: str, data_date: dt.date, expected: dt.date) -> int:
     return n
 
 
+def _price_window(area: str, expected: dt.date, code: str) -> list[dt.date]:
+    """价格的 T/T-1/T-2 市场交易日窗口；任何异常都只保留 T，绝不扩窗。"""
+    try:
+        import valuation_window as _vw
+        win = _vw.trading_window(area, expected, code=code)
+        if win:
+            return list(win)
+    except Exception:  # noqa: BLE001
+        pass
+    return [expected]
+
+
+def _source_state_text(obs: dict | None, key: str, label: str) -> str:
+    o = (obs or {}).get(key) or {}
+    state = str(o.get("state") or "missing")
+    if state == "ok":
+        return f"{label} {o.get('date') or '日期缺失'}"
+    if state == "error":
+        return f"{label}请求失败"
+    return f"{label}无返回"
+
+
+def _etf_sources_text(out: dict) -> str:
+    po = out.get("price_observations") or {}
+    no = out.get("nav_observations") or {}
+    return "来源状态：" + "；".join([
+        _source_state_text(po, "exchange_eod", "交易所官方日行情"),
+        _source_state_text(po, "lixinger_price", "理杏仁日线"),
+        _source_state_text(po, "tencent_price", "腾讯日线"),
+        _source_state_text(no, "lixinger_net_value", "理杏仁净值"),
+        _source_state_text(no, "eastmoney_lsjz", "东方财富净值"),
+    ])
+
+
+def _nav_sources_text(out: dict) -> str:
+    no = out.get("nav_observations") or {}
+    return "净值来源状态：" + "；".join([
+        _source_state_text(no, "lixinger_net_value", "理杏仁净值"),
+        _source_state_text(no, "eastmoney_lsjz", "东方财富净值"),
+    ])
+
+
+def _refresh_premium(out: dict, end_iso: str) -> None:
+    close, nav = out.get("close"), out.get("nav")
+    trade_date = str(out.get("trade_date") or "")[:10]
+    nav_date = str(out.get("nav_date") or "")[:10]
+    if close and nav and trade_date and nav_date and nav_date <= end_iso:
+        out["premium_pct"] = (close / nav - 1.0) * 100.0
+        out["premium_reason"] = "official_nav"
+        out["premium_basis"] = ("official_nav_same_day" if trade_date == nav_date
+                                else "official_nav_lagged")
+        out["nav_is_target_day"] = (nav_date == trade_date)
+    else:
+        out["premium_pct"] = None
+        out["premium_reason"] = "nav_missing"
+        out["premium_basis"] = None
+
+
 def _apply_freshness(out: dict, target: dt.date, *, area: str,
                      code: str, is_qdii: bool = False) -> dict:
-    """v450 P1b：价格 lag=0、份额≤1交易日、净值境内≤1/QDII≤2；双源冲突必须降级。"""
+    """价格 T/T-1/T-2 最近权威已完成收盘（标实际日期与回退），
+    份额≤1交易日、净值境内≤1/QDII≤2；双源冲突或腾讯单源一律降级。"""
     try:
         expected = expected_trade_date(area, target, code=code)
     except Exception:  # noqa: BLE001
         expected = target
     expected_iso = expected.isoformat()
+    window = _price_window(area, expected, code)
+    window_iso = [d.isoformat() for d in window]
+    try:
+        import valuation_window as _vw
+        price_offset = _vw.window_offset(str(out.get("trade_date") or "")[:10], window) \
+            if out.get("trade_date") else None
+        labels = tuple(_vw.FALLBACK_LABELS)
+    except Exception:  # noqa: BLE001
+        price_offset = 0 if str(out.get("trade_date") or "")[:10] == expected_iso else None
+        labels = ("T", "T-1回退", "T-2回退")
     trade_date = str(out.get("trade_date") or "")[:10]
     nav_date = str(out.get("nav_date") or "")[:10]
     shares_date = str(out.get("shares_date") or "")[:10]
     bad: list[str] = []
-    # 价格只接受目标日已完成收盘；旧价格不能参与规模/折溢价否决。
-    if trade_date != expected_iso:
-        bad.append(f"trade_date={trade_date or '缺失'}")
+    details: list[str] = []
+    # 价格：T 优先；T 无权威已完成收盘时只允许回退到 T-1/T-2，且必须仍是权威源。
+    if not trade_date:
+        bad.append("trade_date=缺失")
+        details.append(f"缺少收盘价日期（目标 T={expected_iso}，窗口 {window_iso}）")
+    elif price_offset is None:
+        bad.append(f"trade_date={trade_date}")
+        details.append(
+            f"收盘价实际日期 {trade_date} 不在目标窗口 T={expected_iso}、"
+            f"T-1/T-2 {window_iso[1:]} 内（{_etf_sources_text(out)}）")
+    elif price_offset > 0 and out.get("price_authority_ok") is not True:
+        bad.append(f"trade_date={trade_date}")
+        details.append(
+            f"最近可取收盘价为 {trade_date}，但仅有腾讯日线单源（无硬决策权限）；"
+            f"目标 T={expected_iso} 与 T-1/T-2 {window_iso[1:]} 均无可用的权威已完成收盘价"
+            f"（{_etf_sources_text(out)}）")
     try:
         import official_calendar as _ocal
         _has_official = _ocal.load(area) is not None
@@ -638,6 +727,11 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
     # 份额：交易所正式披露；最多回退 1 个交易日（不能用很旧的份额冒充新鲜）。
     if not shares_date or shares_date > expected_iso:
         bad.append(f"shares_date={shares_date or '缺失'}")
+        details.append(
+            f"缺少目标 T={expected_iso} 及之前的正式份额日期"
+            "（交易所官方日度份额接口未取得该代码的正式披露记录）"
+            if not shares_date else
+            f"正式份额日期 {shares_date} 晚于目标 T={expected_iso}")
     else:
         sd = dt.date.fromisoformat(shares_date)
         lag = None
@@ -649,16 +743,30 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
                 lag = 0 if sd == expected else 1
             elif fs == "stale":
                 bad.append(f"shares_date={shares_date} 超过1个交易日lag")
+                details.append(
+                    f"正式份额日期 {shares_date} 超过允许的 1 个交易日滞后"
+                    f"（目标 T={expected_iso}，允许最近 T-1={window_iso[1] if len(window_iso) > 1 else expected_iso}；"
+                    "来源：交易所官方日度份额）")
             elif fs != "calendar_unverified":
                 bad.append(f"shares_date={shares_date} {fs}")
+                details.append(f"正式份额日期 {shares_date} 无法按官方日历确认（{fs}）")
         if lag is None and not _has_official:
             _lag = _fallback_lag_days(area, sd, expected)
             out["shares_lag_days"] = _lag
             if _lag < 0 or _lag > 1:
                 bad.append(f"shares_date={shares_date} 超过1个交易日lag")
+                details.append(
+                    f"正式份额日期 {shares_date} 超过允许的 1 个交易日滞后"
+                    f"（目标 T={expected_iso}，允许最近 T-1={window_iso[1] if len(window_iso) > 1 else expected_iso}；"
+                    "来源：交易所官方日度份额）")
     # 净值：官方/镜像；境内最多 lag=1，QDII 最多 lag=2。
     if not nav_date or nav_date > expected_iso:
         bad.append(f"nav_date={nav_date or '缺失'}")
+        details.append(
+            f"缺少目标 T={expected_iso} 及之前的官方单位净值日期"
+            f"（{_nav_sources_text(out)}）"
+            if not nav_date else
+            f"官方单位净值日期 {nav_date} 晚于目标 T={expected_iso}")
     else:
         nd = dt.date.fromisoformat(nav_date)
         nav_max = 2 if is_qdii else 1
@@ -668,23 +776,55 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
             out["nav_freshness"] = fs
             if fs == "stale":
                 bad.append(f"nav_date={nav_date} 超过{nav_max}个交易日lag")
+                details.append(
+                    f"官方单位净值日期 {nav_date} 超过允许的 {nav_max} 个交易日滞后"
+                    f"（{'QDII ' if is_qdii else ''}目标 T={expected_iso}；{_nav_sources_text(out)}）")
             elif fs not in ("fresh", "calendar_unverified"):
                 bad.append(f"nav_date={nav_date} {fs}")
+                details.append(f"官方单位净值日期 {nav_date} 无法按官方日历确认（{fs}）")
         else:
             _lag = _fallback_lag_days(area, nd, expected)
             out["nav_lag_trading_days"] = _lag
             if _lag < 0 or _lag > nav_max:
                 bad.append(f"nav_date={nav_date} 超过{nav_max}个交易日lag")
+                details.append(
+                    f"官方单位净值日期 {nav_date} 超过允许的 {nav_max} 个交易日滞后"
+                    f"（{'QDII ' if is_qdii else ''}目标 T={expected_iso}；{_nav_sources_text(out)}）")
     # P1b 双源/单源权限结果：冲突或低权限单源不能支撑入选/否决。
     if out.get("price_conflict"):
         bad.append("price_conflict（同日双源价格量化后不相等）")
+        details.append("同一交易日交易所官方日行情与另一价格源量化后不相等，价格冲突")
     if out.get("volume_conflict"):
         bad.append("volume_conflict（同日双源成交量统一单位后超1最小单位）")
+        details.append("同一交易日双源成交量统一单位后超出容差，成交量冲突")
     if out.get("nav_conflict"):
         bad.append("nav_conflict（同日双源净值量化后不相等）")
+        details.append("同一交易日理杏仁与东方财富官方单位净值量化后不相等，净值冲突")
     if out.get("price_authority_ok") is False:
         bad.append("price_source=tencent_single_source（腾讯价格单源无硬决策权限）")
+        details.append(
+            f"收盘价仅有腾讯日线单源（实际 {trade_date or '缺失'}），腾讯单源无硬决策权限"
+            f"（{_etf_sources_text(out)}）")
     out["expected_trade_date"] = expected_iso
+    out["price_target_date"] = expected_iso
+    out["price_actual_date"] = trade_date or None
+    _price_ok = bool(trade_date) and price_offset is not None and (
+        (price_offset == 0 and out.get("price_authority_ok") is not False)
+        or (price_offset > 0 and out.get("price_authority_ok") is True))
+    out["price_fallback"] = bool(_price_ok and price_offset and price_offset > 0)
+    if _price_ok:
+        out["price_fallback_label"] = (
+            labels[price_offset] if price_offset < len(labels) else f"T-{price_offset}回退")
+        if out["price_fallback"]:
+            out["price_fallback_reason"] = (
+                f"目标交易日 T={expected_iso} 无可用权威收盘价，回退使用 "
+                f"{trade_date}（{out['price_fallback_label']}）已完成收盘价")
+        else:
+            out.pop("price_fallback_reason", None)
+    else:
+        out["price_fallback"] = False
+        out["price_fallback_label"] = "未取得"
+        out.pop("price_fallback_reason", None)
     out["data_fresh"] = not bad
     if nav_date and nav_date <= expected_iso:
         out["nav_date_relation"] = "same_day" if nav_date == expected_iso else "lagged"
@@ -695,10 +835,90 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
         out.pop("nav_lag_days", None)
     if bad:
         out["fresh_reason"] = "ETF数据不完整或日期不符：" + "；".join(bad)
+        out["fresh_detail"] = "；".join(details) if details else out["fresh_reason"]
     else:
         out.pop("fresh_reason", None)
+        out.pop("fresh_detail", None)
     out["tier"] = tier(out)
     return out
+
+
+def _metric_snapshot_for_day(code: str, day: dt.date) -> tuple[dict, dict] | tuple[None, None]:
+    """读取并校验此前为某交易日实际抓取的 ETF 指标快照（仅接受有规范哈希的 v2 快照）。"""
+    p = _path(code, day.isoformat())
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        data = raw.get("data") if isinstance(raw, dict) else None
+        if not isinstance(data, dict):
+            return None, None
+        stored = raw.get("canonical_payload_sha256")
+        if (raw.get("canonicalization_version") != "iia-etf-metrics/2"
+                or not isinstance(stored, str) or not stored
+                or _canonical_hash(data) != stored):
+            return None, None
+        return data, raw
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
+def _apply_cached_price_fallback(out: dict, *, end_date: dt.date, area: str,
+                                 code: str) -> bool:
+    """T 日无权威收盘价时，逐 ETF 回退至 T-1、T-2 的已完成权威收盘快照。
+
+    只取历史快照里的价格/成交量字段（用它的真实 trade_date 与来源），
+    份额、官方净值仍用本次目标日口径，不把旧价格冒充 T。只接受
+    exchange-eod / lixinger 等有硬决策权限且哈希校验通过的 v2 快照。
+    """
+    try:
+        expected = expected_trade_date(area, end_date, code=code)
+    except Exception:  # noqa: BLE001
+        expected = end_date
+    try:
+        import valuation_window as _vw
+        window = _vw.trading_window(area, expected, code=code)
+        labels = tuple(_vw.FALLBACK_LABELS)
+    except Exception:  # noqa: BLE001
+        return False
+    current_date = str(out.get("trade_date") or "")[:10]
+    if current_date == expected.isoformat() and out.get("price_authority_ok") is not False:
+        return False
+    for offset, day in enumerate(window[1:], start=1):
+        data, raw = _metric_snapshot_for_day(code, day)
+        if not data:
+            continue
+        if data.get("price_conflict") or data.get("volume_conflict"):
+            continue
+        if data.get("price_authority_ok") is not True:
+            continue
+        if str(data.get("trade_date") or "")[:10] != day.isoformat():
+            continue
+        if data.get("close") is None or data.get("volume") is None:
+            continue
+        src = str(data.get("trade_source") or "")
+        if not src or src.startswith("tencent"):
+            continue
+        for k in ("trade_date", "close", "volume", "amount", "trade_source",
+                  "price_authority_ok", "price_sources", "price_source_url",
+                  "price_check_status", "volume_check_calibration",
+                  "price_conflict", "volume_conflict"):
+            if k in data:
+                out[k] = data[k]
+        out["price_authority_ok"] = True
+        out["price_conflict"] = False
+        out["volume_conflict"] = False
+        out["price_fallback_source"] = src
+        out["price_fallback_snapshot"] = {
+            "saved_at": raw.get("saved_at") or raw.get("saved"),
+            "source_as_of": day.isoformat(),
+            "canonical_payload_sha256": raw.get("canonical_payload_sha256"),
+            "raw_response_sha256": raw.get("raw_response_sha256"),
+            "evidence_grade": raw.get("evidence_grade"),
+        }
+        out["price_fallback_observed"] = data.get("price_observations")
+        out["price_fallback_label"] = (
+            labels[offset] if offset < len(labels) else f"T-{offset}回退")
+        return True
+    return False
 
 
 def metric_cache_state(codes: list[str]) -> str:
@@ -1264,19 +1484,28 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
     mf, cf = out.get("manage_fee"), out.get("custody_fee")
     out["fee_complete"] = mf is not None and cf is not None
     out["sales_fee"] = None
-    close, nav = out.get("close"), out.get("nav")
-    trade_date, nav_date = str(out.get("trade_date") or "")[:10], str(out.get("nav_date") or "")[:10]
-    if close and nav and trade_date and nav_date and nav_date <= end_iso:
-        out["premium_pct"] = (close / nav - 1.0) * 100.0
-        out["premium_reason"] = "official_nav"
-        out["premium_basis"] = ("official_nav_same_day" if trade_date == nav_date
-                                else "official_nav_lagged")
-        out["nav_is_target_day"] = (nav_date == trade_date)
-    else:
-        out["premium_pct"] = None
-        out["premium_reason"] = "nav_missing"
-        out["premium_basis"] = None
+    _refresh_premium(out, end_iso)
     _apply_freshness(out, end_date, area=area, code=code, is_qdii=is_qdii)
+    # T 日没有权威已完成收盘价时，逐 ETF 只回退到 T-1/T-2 的已抓取权威收盘快照；
+    # 份额/官方净值仍按目标日口径，不用旧价格冒充 T，也不放宽价格权限。
+    if out.get("data_fresh") is not True and (
+            out.get("price_authority_ok") is False
+            or out.get("price_fallback_label") != "T"):
+        if _apply_cached_price_fallback(out, end_date=end_date, area=area, code=code):
+            _refresh_premium(out, end_iso)
+            _apply_freshness(out, end_date, area=area, code=code, is_qdii=is_qdii)
+        else:
+            try:
+                import valuation_window as _vw
+                _win = _vw.trading_window(area, expected_trade_date(area, end_date, code=code),
+                                          code=code)
+                _extra = (f"已检查 T-1/T-2 {[d.isoformat() for d in _win[1:]]}，"
+                          "均无可用且哈希校验通过的权威收盘价快照")
+            except Exception:  # noqa: BLE001
+                _extra = "已检查 T-1/T-2，均无可用且哈希校验通过的权威收盘价快照"
+            _fd = str(out.get("fresh_detail") or out.get("fresh_reason") or "").strip()
+            if _extra not in _fd:
+                out["fresh_detail"] = f"{_fd}；{_extra}" if _fd else _extra
     out["evidence_grade"] = ("snapshot_with_legacy_primary"
                              if out.get("legacy_cache_fallback") else "normalized_snapshot")
     try:
