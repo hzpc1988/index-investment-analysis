@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import financial_fields
+
 # ---------------------------------------------------------------- 路径
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -134,19 +136,8 @@ MARKET_CAP_METRICS = ("mc",)
 DAILY_METRICS = (*PRICE_METRICS, *TOTAL_RETURN_METRICS, *VALUATION_METRICS,
                  *DIVIDEND_METRICS, *MARKET_CAP_METRICS)
 
-#: §3.6 / Q9 / Q34：全篇唯一财务取数，三个字段，不得替换
-FIN_METRICS = (
-    "q.ps.npatshaoehopc.ttm",  # 归母净利润 TTM（PE 分母，实测比值 1.005）
-    "q.bs.tetshaoehopc.t",     # 归母净资产 时点（PB 分母，实测 0.935，E36 待查）
-    "q.ps.toi.ttm",            # 营业总收入 TTM（PS 分母，实测 0.989）
-)
-
-#: E35：美股无 tetshaoehopc，按 §3.5.2 暂用 toe.t 并标注待确认
-FIN_METRICS_US = (
-    "q.ps.npatshaoehopc.ttm",
-    "q.bs.toe.t",
-    "q.ps.toi.ttm",
-)
+#: 财务原始字段按 area 由 financial_fields 唯一映射（CN/HK/US 字段不同，
+#: 不得再用一份全市场统一清单）。估值倍数仍直接取 VALUATION_METRICS 成品。
 
 # ---------------------------------------------------------------- 区域路由
 
@@ -161,7 +152,7 @@ class AreaRoute:
     fs_subtype: str
     #: 是否有全收益 r_cp（§3.5.4：港美股无）
     has_total_return: bool
-    #: 是否有归母净资产字段（E35：美股无）
+    #: 是否有可用的归母口径权益字段（历史元数据；字段选择以 financial_fields 为准）
     has_parent_equity: bool
     #: 指数代码示例（供自检）
     sample_code: str
@@ -209,7 +200,7 @@ class AreaRoute:
 
     @property
     def fin_metrics(self) -> tuple[str, ...]:
-        return FIN_METRICS if self.has_parent_equity else FIN_METRICS_US
+        return financial_fields.fin_metrics(self.area)
 
     @property
     def tracking_fund_extra_fields(self) -> tuple[str, ...]:

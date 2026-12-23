@@ -62,7 +62,7 @@ SPECS: tuple[NumberSpec, ...] = (
     NumberSpec("f1.bt.bh_same_start", "功能一", "买入持有（同起始累计）", "%", "一次性买入持有累计",
                "首笔买入→期末", "price_end/price_first_buy-1", "stats/backtest", -100, None, "{value:+.2f}%"),
     NumberSpec("f1.bt.bh_same_start_ann", "功能一", "买入持有（同起始年化）", "%", "时间加权年化",
-               "首笔买入→期末", "(1+bh)^(365.25/days)-1", "report_backtest", -100, None, "{value:+.2f}%"),
+               "首笔买入→期末", "(1+bh)^(365/days)-1", "report_backtest", -100, None, "{value:+.2f}%"),
     NumberSpec("f1.bt.invested", "功能一", "累计买入流水", "元", "毛流水，不是本金", "全回测期",
                "sum(buy_amount)", "stats/backtest", 0, None, "{value:.2f}"),
     NumberSpec("f1.bt.peak_net", "功能一", "峰值净投入", "元", "最低占用资金", "全回测期",

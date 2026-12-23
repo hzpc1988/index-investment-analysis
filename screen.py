@@ -14,7 +14,7 @@ rejected.csv / unjudged.csv / size_unknown.csv / results.json
 所有块的均值等权平均为 M，所有块的真实中位等权平均为 T，A=(M+T)/2。
 不含净期望中位、历史全低区 H、胜率、规模、费率。
 报告“入选清单”处提供折叠按钮，展开只展示排名结果表，不展示公式。
-退出码：0 全部判定；3 有未判定（≤0.5%）；4 中止（未判定 >0.5%）；1/2 为入口或参数错误。
+退出码：0 全部判定；3 有未判定（无论几只，均如实列示资料不全）；4 中止（费率等必需数据取不到）；1/2 为入口或参数错误。
 """
 from __future__ import annotations
 
@@ -47,9 +47,12 @@ import config
 import contracts
 import data_source
 import etf_data
+import financial_fields
 import fs_gaps
 import fund_enrich
 import index_universe
+import calc_oracle
+import valuation_window as _vw
 from stats import criteria, percentile
 
 BASE = pathlib.Path(__file__).resolve().parent
@@ -66,7 +69,8 @@ AREA_LABEL = {"cn": "A股", "hk": "港股", "us": "美股"}
 def _screen_source_hash() -> str:
     from logic_hash import logic_hash_file
     h = hashlib.sha256(logic_hash_file(pathlib.Path(__file__)).encode("utf-8"))
-    for rel in ("contracts.py", "config.py", "data_source.py", "etf_shares.py", "stats/percentile.py",
+    for rel in ("contracts.py", "config.py", "data_source.py", "etf_shares.py",
+                "financial_fields.py", "stats/percentile.py",
                 "stats/market_data.py", "stats/criteria.py", "stats/stats_hold.py"):
         fp = BASE / rel
         if fp.is_file():
@@ -127,14 +131,17 @@ def _quarter_idx(d) -> int:
     return d.year * 4 + (d.month - 1) // 3
 
 
-def _fin_streak(fin, fld: str, daily=None) -> int:
-    """连续多少个报告期的 TTM/时点值环比上升（严格大于，且报告期连续）。"""
+def _fin_streak(fin, fld: str, daily=None, area: str = "cn") -> int:
+    """连续多少个报告期的 TTM/时点值环比上升（严格大于，且报告期连续）。
+
+    财报原值优先；仅美股保留既有 mc/pb 反推例外（A/港不得用 PB 倒推替代）。
+    """
     def value_of(point):
         if fld == "equity":
             eq = getattr(point, "equity", None)
             if eq is not None:
                 return eq
-            if daily:
+            if daily and area == "us":
                 for d in daily:
                     if d.date >= point.visible_from and d.mc and d.pb:
                         return d.mc / d.pb
@@ -235,9 +242,11 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
         out["oracle_inputs"] = oi
         out["oracle_expected"] = {"status": exp.status, "reason": exp.reason}
         return out
-    fields = {"PE": ("np_ttm", "归母净利润TTM"),
-              "PB": ("equity", "净资产"),
-              "PS": ("revenue_ttm", "营业总收入TTM")}
+    fields = {
+        metric: (financial_fields.INTERNAL_FIELDS[metric],
+                 financial_fields.METRIC_LABELS[metric])
+        for metric in financial_fields.METRICS
+    }
 
     if as_of is None and daily:
         as_of = daily[-1].date
@@ -249,7 +258,7 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
                         "detail": "财务数据不足（按可见日截断）", "metrics": list(low_metrics),
                         "parts": {}, "streaks": {}}, oi, exp)
     latest, prev = eligible[-1], eligible[-2]
-    # A股/港股缺归母净资产：直接标记，不比较、不看异常/缺口。
+    # A股/港股缺财报权益字段：直接标记，不比较、不看异常/缺口。
     if area in ("cn", "hk") and "PB" in low_metrics and (
             getattr(prev, "equity", None) is None or getattr(latest, "equity", None) is None):
         _gap_early = _quarter_idx(latest.period) - _quarter_idx(prev.period)
@@ -258,8 +267,10 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
         oi = _oi(gap=_gap_early, states=_states_early, missing=True, missing_equity=True)
         exp = _exp(oi)
         return _attach({"passed": False, "status": exp.status, "reason": exp.reason,
-                        "detail": "缺归母净资产：条件5不计算、不比较、不通过",
-                        "metrics": list(low_metrics), "parts": {"PB": "缺归母净资产"},
+                        "detail": calc_oracle.C5_REASON_MISSING_PARENT_EQUITY
+                                  + "：条件5不计算、不比较、不通过",
+                        "metrics": list(low_metrics),
+                        "parts": {"PB": calc_oracle.C5_REASON_MISSING_PARENT_EQUITY},
                         "streaks": {"PB": 0}, "periods": [str(prev.period), str(latest.period)],
                         "interval_quarters": _gap_early, "missing_quarters": _missing_early,
                         "gap_states": _states_early,
@@ -364,13 +375,13 @@ def c5_financial_growth(fin, low_metrics: list[str], daily=None,
             missing_fields.append(m)
             if fld == "equity" and area in ("cn", "hk"):
                 missing_parent_equity = True
-                parts[m] = "缺归母净资产"
+                parts[m] = calc_oracle.C5_REASON_MISSING_PARENT_EQUITY
             else:
                 parts[m] = f"{label}：缺数据"
             streaks[m] = 0
             continue
         metric_pairs[m] = {"prev": float(a), "current": float(b)}
-        streaks[m] = _fin_streak(eligible, fld, daily) if not missing else 0
+        streaks[m] = _fin_streak(eligible, fld, daily, area=area) if not missing else 0
         chg = (b - a) / abs(a) * 100.0 if a != 0 else None
         if b <= a:
             bad.append(m)
@@ -1174,6 +1185,15 @@ def _date(s: Any) -> dt.date | None:
         return None
 
 
+def _set_row_note(row: "Row", text: str) -> None:
+    """设置说明；已有估值回退说明时保留在前，避免后续分支覆盖。"""
+    base = row.fallback_note or ""
+    if base and text and base not in text:
+        row.note = f"{base}；{text}"
+    else:
+        row.note = text or base
+
+
 # ---------------------------------------------------------------- 单指数
 @dataclass
 class Row:
@@ -1186,6 +1206,16 @@ class Row:
     current_pcts: dict[str, float | None] = field(default_factory=dict)
     current_values: dict[str, float | None] = field(default_factory=dict)
     data_end: str = ""                    # 实际最后交易日；不是运行日
+    target_date: str = ""                 # 目标交易日 T（市场最近已完成交易日）
+    valuation_window: list[str] = field(default_factory=list)  # [T, T-1, T-2]
+    # 每指标实际采用日期/值/分位与回退标记：非 T 取值必须标 T-1回退/T-2回退；
+    # 窗口内无有效值标 EMPTY_REASON（T/T-1/T-2均无有效数据）。
+    metric_dates: dict[str, str | None] = field(default_factory=dict)
+    metric_fallback: dict[str, bool] = field(default_factory=dict)
+    metric_fallback_reason: dict[str, str] = field(default_factory=dict)
+    metric_detail: dict[str, Any] = field(default_factory=dict)
+    fallback_note: str = ""
+    financial_as_of: str = ""             # C5 财务可见日（与采用数据日期一致）
     low_metrics: list[str] = field(default_factory=list)
     c4_metrics: list[str] = field(default_factory=list)
     c5_metrics: list[str] = field(default_factory=list)
@@ -1477,9 +1507,17 @@ def _tracking_has_etf(info: index_universe.IndexInfo,
 
 
 def _fund_lookup(points, field):
-    """日期 -> 当时可见的最新财报值（reportDate <= date）。"""
-    pairs = sorted((p.visible_from, getattr(p, field, None)) for p in points
-                   if getattr(p, field, None) is not None)
+    """日期 -> 当时可见的财报值：同一报告期只认最早披露原版，不取重述。
+
+    先把每个报告期收敛为最早可见版本（与 C5、财务季度序列同口径），再按
+    ``visible_from`` 排序做 bisect；原版该字段缺失时不得用后来的重述补值。
+    """
+    points = _fin_visible_by_period(points)
+    pairs = sorted(
+        ((p.visible_from, getattr(p, field, None)) for p in points
+         if getattr(p, field, None) is not None),
+        key=lambda x: x[0],
+    )
     dates = [x[0] for x in pairs]
     vals = [x[1] for x in pairs]
 
@@ -1592,21 +1630,65 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         row.note = (f"{getattr(r, 'reason', '') or '数据源返回降级缓存'}；"
                     f"末个交易日 {row.data_end or '缺失'}，目标截止日 {end.isoformat()}")
         return row
-    # 日频末日必须正好等于目标截止日；落后（旧缓存）或超前（疑似前视）都不计算统计。
+    row.target_date = end.isoformat()
+    # 目标交易日 T 及其前两个市场交易日（T-1/T-2，不是自然日，不向 T-3 扩展）。
+    window = _vw.trading_window(info.area, end, code=info.code)
+    row.valuation_window = [d.isoformat() for d in window]
     _last_date = _date(row.data_end)
-    if _last_date is None or _last_date != end:
+    _future = any((_date(getattr(p, "date", "")) or dt.date.min) > end for p in daily)
+    # 未来数据仍一律排除：不得用晚于 T 的任何日频行计算当前分位与条件。
+    if _last_date is None or _last_date > end or _future:
         row.status = "unjudged"
-        if _last_date is not None and _last_date > end:
-            row.fail_reason = f"日频数据晚于目标截止日（{row.data_end} > {end.isoformat()}）"
-        else:
-            row.fail_reason = (f"日频数据未更新至目标截止日（末个交易日 "
-                               f"{row.data_end or '缺失'}，目标 {end.isoformat()}）")
-        row.note = "旧日频/非目标日快照不用于计算当前分位与条件"
+        row.fail_reason = f"日频数据晚于目标截止日（{row.data_end} > {end.isoformat()}）"
+        row.note = "未来日频不得用于目标交易日计算（前视排除）"
+        return row
+    # 日频整体末日须落在 [T,T-1,T-2]；早于 T-2 不再回退，直接资料不全。
+    if _last_date < window[-1] or _last_date not in set(window):
+        row.status = "unjudged"
+        row.fail_reason = (f"日频数据未更新至目标截止日（末个交易日 "
+                           f"{row.data_end or '缺失'}，目标 {end.isoformat()}，"
+                           f"仅允许回退至 {window[-1].isoformat()}）")
+        row.note = "旧日频/非目标日快照不用于计算当前分位与条件（超出 T/T-1/T-2 窗口）"
         return row
 
-    pcts, masks, current = _pcts(daily, f"{info.area}_{info.code}")
+    pcts, masks, _legacy_current = _pcts(daily, f"{info.area}_{info.code}")
+    picks = _vw.pick_metrics(daily, window)
+    row.metric_dates = {m: picks[m]["date"] for m in _vw.METRICS}
+    row.metric_fallback = {m: bool(picks[m]["fallback"]) for m in _vw.METRICS}
+    row.metric_fallback_reason = {
+        m: (picks[m]["label"] if picks[m]["date"] is not None else _vw.EMPTY_REASON)
+        for m in _vw.METRICS}
+    current: dict[str, float | None] = {}
+    row.metric_detail = {}
+    for m in _vw.METRICS:
+        rec = picks[m]
+        seq = pcts.get(m) or []
+        idx = rec["index"]
+        if idx is None:
+            pct = None
+        elif idx < len(seq):
+            pct = seq[idx]
+        elif len(seq) == 1:
+            # 兼容旧调用/测试桩：_pcts 返回非对齐的单值序列时按末值处理；
+            # 生产 market_data.compute 始终返回与 daily 等长的序列。
+            pct = seq[0]
+        else:
+            pct = None
+        current[m] = pct
+        row.metric_detail[m] = {
+            "metric": m, "date": rec["date"], "value": rec["value"],
+            "pct": pct, "offset": rec["offset"], "fallback": bool(rec["fallback"]),
+            "label": rec["label"], "reason": rec["reason"],
+        }
     row.current_pcts = current
-    row.current_values = {"PE": last.pe, "PB": last.pb, "PS": last.ps}
+    row.current_values = {m: picks[m]["value"] for m in _vw.METRICS}
+    _fallback_note = _vw.fallback_summary(picks, end)
+    row.fallback_note = _fallback_note
+    if _fallback_note:
+        row.note = _fallback_note
+    _adopted = [dt.date.fromisoformat(picks[m]["date"]) for m in _vw.METRICS
+                if picks[m]["date"]]
+    row.financial_as_of = min(_adopted).isoformat() if _adopted else ""
     try:
         row.oracle_inputs = {
             "series": {
@@ -1618,20 +1700,30 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         }
     except Exception:  # noqa: BLE001
         row.oracle_inputs = None
-    gates = {m: _gate_info(pcts[m]) for m in ("PE", "PB", "PS")}
+    gates = {}
+    for m in _vw.METRICS:
+        idx = picks[m]["index"]
+        seq = pcts.get(m) or []
+        gates[m] = _gate_info(seq[:idx + 1]) if idx is not None else _gate_info([])
     row.gate = gates
+    _missing_metrics = [m for m in _vw.METRICS if picks[m]["date"] is None]
+    if _missing_metrics:
+        row.status = "unjudged"
+        row.fail_reason = "资料不全：" + "、".join(
+            f"{m} {_vw.EMPTY_REASON}" for m in _missing_metrics)
+        return row
     if not any(g.get("ready") for g in gates.values()):
         row.status, row.fail_reason = "rejected", "c1_no_zone"
-        row.note = "三指标均未进入估值分区"
+        _set_row_note(row, "三指标均未进入估值分区")
         return row
 
-    low_metrics = [m for m in ("PE", "PB", "PS")
+    low_metrics = [m for m in _vw.METRICS
                    if current.get(m) is not None and current[m] <= PARAMS["low_zone"]]
     row.low_metrics = low_metrics
     if not c3_ok(low_metrics):
         row.status, row.fail_reason = "rejected", "c3_not_low"
-        row.note = (f"低区指标 {len(low_metrics)} 个（{('、'.join(low_metrics) or '无')}），"
-                    f"要求 ≥{PARAMS['min_low_metrics']} 个")
+        _set_row_note(row, f"低区指标 {len(low_metrics)} 个（{('、'.join(low_metrics) or '无')}），"
+                           f"要求 ≥{PARAMS['min_low_metrics']} 个")
         return row
 
     # 条件3/4 的净期望需要实际 ETF 费率，所以先过 ETF（条件2/规模/费率），再算 EV
@@ -1657,7 +1749,7 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     st = ej.get("status")
     if st == "reject":
         row.status, row.fail_reason = "rejected", ej.get("reason") or "no_etf_listed"
-        row.note = ej.get("note") or ""
+        _set_row_note(row, ej.get("note") or "")
         return row
     if st != "pass":
         _best_check = row.etf or {}
@@ -1672,19 +1764,19 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
                 f"{info.area}/{info.code} {info.name} 的最大规模 ETF "
                 f"{_best_check.get('code', '')} 管理费/托管费不完整；整批中止")
         row.status, row.fail_reason = "unjudged", ej.get("reason") or "ETF 未判定"
-        row.note = ej.get("note") or ""
+        _set_row_note(row, ej.get("note") or "")
         return row
     if ej.get("size_max_label"):
-        row.note = ej.get("note") or str(ej.get("size_max_label"))
+        _set_row_note(row, ej.get("note") or str(ej.get("size_max_label")))
     etf = row.etf or {}
     tier = str(etf.get("tier") or "")
     if tier == "L1":
         row.status, row.fail_reason = "rejected", "etf_not_tradable"
-        row.note = "ETF 停牌/无成交（L1）"
+        _set_row_note(row, "ETF 停牌/无成交（L1）")
         return row
     if tier == "L2":
         row.status, row.fail_reason = "rejected", "etf_premium_over_5"
-        row.note = "ETF 折溢价绝对值超过 5%（L2）"
+        _set_row_note(row, "ETF 折溢价绝对值超过 5%（L2）")
         return row
     fee_pct = _etf_fee_pct(etf)
     if fee_pct is None or not etf.get("fee_complete"):
@@ -1706,24 +1798,24 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     c5_passed = [m for m in ("PE", "PB", "PS") if tests[m]["_c5"].passed]
     if not c5_all_ok(c5_passed):
         row.status, row.fail_reason = "rejected", "条件4_全低区净期望不通过"
-        row.note = ("条件4：PE/PB/PS 三个指标须全部通过全低区净期望；"
-                    f"当前通过 {('、'.join(c5_passed) or '无')}")
+        _set_row_note(row, "条件4：PE/PB/PS 三个指标须全部通过全低区净期望；"
+                           f"当前通过 {('、'.join(c5_passed) or '无')}")
         return row
 
     c4_passed = [m for m in low_metrics
                  if tests[m]["_c4"] is not None and tests[m]["_c4"].passed]
     if not c4_all_ok(low_metrics, c4_passed):
         row.status, row.fail_reason = "rejected", "条件3_当前低区净期望不通过"
-        row.note = ("条件3：所有当前 ≤20% 的指标都须通过窄窗净期望；"
-                    f"当前低区 {('、'.join(low_metrics) or '无')}，"
-                    f"通过 {('、'.join(c4_passed) or '无')}")
+        _set_row_note(row, "条件3：所有当前 ≤20% 的指标都须通过窄窗净期望；"
+                           f"当前低区 {('、'.join(low_metrics) or '无')}，"
+                           f"通过 {('、'.join(c4_passed) or '无')}")
         return row
     row.c5_metrics = ["PE", "PB", "PS"]
     row.c4_metrics = list(low_metrics)
     # 条件5：当前低分位指标不论 2 个还是 3 个，对应财务都必须严格上升。
     # 三个分位均 ≤20% 不再直接通过；缺财报/不足两期记未判定。
     try:
-        fin_metrics = list(config.FIN_METRICS) + ["q.bs.toe.t"]
+        fin_metrics = list(financial_fields.fin_metrics(info.area))
         fr = _retry(lambda: ds.fetch_fs(
             info.code, _fetch_start(info), _cached_end(info),
             area=info.area, metrics=fin_metrics))
@@ -1736,14 +1828,16 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     # R-06：财务降级缓存（旧披露）不得替代目标日可见披露。
     if getattr(fr, "degraded", False):
         row.status, row.fail_reason = "unjudged", "c5财务使用降级缓存"
-        row.note = (f"{getattr(fr, 'reason', '') or '财务数据来自旧缓存'}；"
-                    f"日频截止 {row.data_end}，不使用过时披露替代")
+        _set_row_note(row, f"{getattr(fr, 'reason', '') or '财务数据来自旧缓存'}；"
+                           f"日频截止 {row.data_end}，不使用过时披露替代")
         return row
     fin_points, _ = contracts.normalize_fin(
-        fr.data, code=info.code, allow_us_fallback=(info.area == "us"))
-    _as_of = None
+        fr.data, code=info.code, area=info.area)
+    # C5 财务可见日与本次采用的估值数据日期保持一致（取各指标采用日的最早者），
+    # 避免采用 T-1/T-2 估值却引入随后才披露的财务。
+    _fin_as_of = row.financial_as_of or (str(row.data_end)[:10] if row.data_end else "")
     try:
-        _as_of = dt.date.fromisoformat(str(row.data_end)[:10]) if row.data_end else None
+        _as_of = dt.date.fromisoformat(_fin_as_of) if _fin_as_of else None
     except ValueError:
         _as_of = None
     gap_results = {}
@@ -1759,15 +1853,15 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     row.c6 = c5f
     if c5f["status"] == "unjudged":
         row.status = "unjudged"
-        if c5f["reason"] == "缺归母净资产":
-            row.fail_reason = "缺归母净资产"
-            row.note = "条件5：" + c5f["detail"]
+        if c5f["reason"] == calc_oracle.C5_REASON_MISSING_PARENT_EQUITY:
+            row.fail_reason = calc_oracle.C5_REASON_MISSING_PARENT_EQUITY
+            _set_row_note(row, "条件5：" + c5f["detail"])
         else:
             row.fail_reason = "c5财务字段缺失：" + c5f["reason"]
         return row
     if not c5f["passed"]:
         row.status, row.fail_reason = "rejected", "条件5_财务未上升"
-        row.note = "条件5：" + c5f["detail"]
+        _set_row_note(row, "条件5：" + c5f["detail"])
         return row
     _refresh_actual_attribution(row, daily, pcts, masks, current, annual_fee, fin_points)
     row.status = "selected"
@@ -1822,9 +1916,13 @@ def _row_cache_fresh(info: index_universe.IndexInfo, row: dict[str, Any],
     data_end = str(row.get("data_end") or "")[:10]
     tgt = target.isoformat()
     if status in ("selected", "rejected") and data_end and data_end != tgt:
-        return False
+        # 合法的 T-1/T-2 窗口回退：data_end 在 [T,T-1,T-2] 内且该行带有
+        # 一致的每指标实际日期/回退元数据才可复用；旧缓存/超窗/前视仍拒绝。
+        window = _vw.trading_window(info.area, target, code=info.code)
+        if not _vw.valid_fallback_row(row, window):
+            return False
     if status == "selected":
-        if data_end != tgt:
+        if not data_end:
             return False
         etf = row.get("etf")
         if not isinstance(etf, dict):
@@ -2097,14 +2195,30 @@ def _condition_html(block: dict[str, Any], metrics: list[str]) -> str:
 
 
 def _valuation_text(r: Row) -> str:
-    """当下估值/分位：PE/PB/PS 三行，供 CSV/MD 单列使用。"""
+    """当下估值/分位：PE/PB/PS 三行，供 CSV/MD 单列使用。
+
+    非 T 取值必须标出实际日期与 T-1/T-2 回退；窗口内无有效值标资料不全原因。
+    """
     lines = []
     for m in ("PE", "PB", "PS"):
         pct = r.current_pcts.get(m)
         val = (r.current_values or {}).get(m)
         ps = "—" if pct is None else f"{pct * 100:.1f}%"
         vs = "—" if val is None else f"{val:.1f}×"
-        lines.append(f"{m} {vs}  {ps}")
+        if not (r.metric_detail or r.metric_dates):
+            # 旧结果/手工构造行没有每指标元数据：保持原展示，不臆造回退。
+            lines.append(f"{m} {vs}  {ps}")
+            continue
+        rec = (r.metric_detail or {}).get(m) or {}
+        date = rec.get("date") if rec else (r.metric_dates or {}).get(m)
+        label = rec.get("label") if rec else (r.metric_fallback_reason or {}).get(m)
+        if not date:
+            extra = f"  {_vw.EMPTY_REASON}"
+        elif rec.get("fallback") or r.metric_fallback.get(m):
+            extra = f"  {date}（{label or '回退'}）"
+        else:
+            extra = ""
+        lines.append(f"{m} {vs}  {ps}{extra}")
     return "\n".join(lines)
 
 
@@ -2182,6 +2296,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
     area_target = {a: _target_of(a) for a in _areas}
     data_lag_rows: list[dict[str, Any]] = []
     for r in rows:
+        if r.fallback_note and r.fallback_note not in (r.note or ""):
+            r.note = f"{r.fallback_note}；{r.note}" if r.note else r.fallback_note
         target = area_target.get(r.area, "")
         if not target:
             continue
@@ -2193,6 +2309,15 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
         else:
             needs_check = False
         if not needs_check or r.data_end == target:
+            continue
+        # 合法窗口回退（T-1/T-2，且带一致的每指标实际日期元数据）不降级；
+        # 旧行/超窗/前视/缺元数据仍按 R-06 降为未判定。
+        try:
+            _tgt = dt.date.fromisoformat(target)
+            _win = _vw.trading_window(r.area, _tgt, code=r.code)
+        except Exception:  # noqa: BLE001
+            _win = []
+        if _win and _vw.valid_fallback_row(r, _win):
             continue
         data_lag_rows.append({"area": r.area, "code": r.code, "name": r.name,
                               "status": r.status, "data_end": r.data_end or "",
@@ -3621,8 +3746,6 @@ def main(argv: list[str] | None = None) -> int:
     print(f"报告：{_report_path(out_dir)}（另见 report.md / selected.csv / rejected.csv）")
     AREA_TARGETS.clear()
     DIRECT_TARGET_UNCONFIRMED.clear()
-    if counts["total"] and counts["unjudged"] / counts["total"] > 0.005:
-        return 4
     return 3 if counts["unjudged"] else 0
 
 

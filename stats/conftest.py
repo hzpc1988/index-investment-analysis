@@ -28,9 +28,22 @@ def tmp_path():
 
 
 @pytest.fixture(autouse=True)
-def _stub_delivery_audit_for_mocked_atlas(monkeypatch):
+def _stub_delivery_audit_for_mocked_atlas(monkeypatch, request):
     import report_delivery
     import report_contract as C
+
+    # 这些模块直接测试真实的冻结/独立审计/发布路径，不能桩掉 finalize。
+    _real_finalize_modules = {
+        "test_v460_protocol_closure.py",
+        "test_v461_review_fixes.py",
+        "test_v465_archive_seal.py",
+        "test_v480_atlas_delivery_isolation.py",
+    }
+    try:
+        if request.node.path.name in _real_finalize_modules:
+            return
+    except AttributeError:
+        pass
 
     def _fake_finalize(*a, **k):
         # 旧编排测试未产出完整 v3 证据包；为保持"第二次运行复用"语义，写一个
@@ -98,3 +111,22 @@ def _stub_delivery_audit_for_mocked_atlas(monkeypatch):
                 "delivery_state": "sealed_unanchored"}
 
     monkeypatch.setattr(report_delivery, "finalize_generation", _fake_finalize)
+    monkeypatch.setattr(report_delivery, "finalize_generation_snapshot", _fake_finalize)
+
+
+@pytest.fixture(autouse=True)
+def _stub_release_governance_for_legacy_tests(monkeypatch, request):
+    """v480 测试桩：旧的发布编排测试不准备人工签字与真实新报告。
+
+    只替换两道治理闸门的编排桩；专门的 test_release_governance_gate.py
+    会恢复真实实现并完整测试，生产代码路径不受影响。
+    """
+    if "test_release_governance_gate" in request.node.nodeid:
+        return
+    import release
+    monkeypatch.setattr(release, "gate_release_governance",
+                        lambda *a, **k: (True, {"behavior_change": False,
+                                                "reports": [],
+                                                "review": {"reviewed_by": "测试审阅人",
+                                                           "note": "旧发布编排测试桩"}}))
+    monkeypatch.setattr(release, "record_release_review", lambda *a, **k: True)

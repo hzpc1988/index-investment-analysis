@@ -26,9 +26,9 @@ def _copy_checker_files(root: pathlib.Path) -> None:
     for src in REPO.glob("*.py"):
         if not (root / src.name).exists():
             shutil.copy2(src, root / src.name)
-    plan = REPO / "口径规约.md"
+    plan = REPO / "指数投资分析口径规约：定义-判定-应用-验证.md"
     if plan.is_file():
-        shutil.copy2(plan, root / "口径规约.md")
+        shutil.copy2(plan, root / "指数投资分析口径规约：定义-判定-应用-验证.md")
     legacy_plan = REPO / "docs" / "history" / "unified_plan_v3.0.frozen.txt"
     if legacy_plan.is_file():
         (root / "docs" / "history").mkdir(parents=True, exist_ok=True)
@@ -63,7 +63,7 @@ def _row_selected() -> dict:
                "oracle_inputs": {"g_anomaly": False, "insufficient_periods": False,
                                  "confirmed_decline": False, "missing_fields": False,
                                  "period_gap": 1, "gap_states": []},
-               "parts": {"PE": "归母净利润TTM：+10.00%"},
+               "parts": {"PE": "净利润TTM：+10.00%"},
                "periods": ["2026-09-30", "2026-12-31"], "interval_quarters": 1,
                "missing_quarters": [], "marker": ""},
         "etf": etf,

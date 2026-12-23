@@ -274,16 +274,19 @@ class TestBuyAndHoldAndAnnualized:
         assert ao.same_start_buy_hold(last, first) is None
 
     def test_annualized_return_matches_report_backtest_formula(self):
-        # report_backtest.annualized_return: (1+cum)**(365.25/days)-1
-        # 1461 天 = 4 * 365.25 天，1.4641 = 1.1**4 -> 年化 10%
-        assert ao.annualized_return(0.4641, 1461) == pytest.approx(0.10, abs=1e-12)
+        # 统一 365 日/年：report_backtest.annualized_return: (1+cum)**(365/days)-1
+        # 1460 天 = 4 * 365 天，1.4641 = 1.1**4 -> 年化 10%
+        assert ao.annualized_return(0.4641, 1460) == pytest.approx(0.10, abs=1e-12)
         assert ao.annualized_return(0.1, 365) == pytest.approx(
-            1.1 ** (365.25 / 365.0) - 1.0, abs=1e-15)
+            1.1 ** (365.0 / 365.0) - 1.0, abs=1e-15)
+        # 366 天闰年、731 天、730 天均按 365 日折算，而非旧 365.25。
+        assert ao.annualized_return(0.1, 366) == pytest.approx(
+            1.1 ** (365.0 / 366.0) - 1.0, abs=1e-15)
         assert ao.annualized_return(0.21, 731) == pytest.approx(
-            1.21 ** (365.25 / 731.0) - 1.0, abs=1e-15)
+            1.21 ** (365.0 / 731.0) - 1.0, abs=1e-15)
         assert ao.annualized_return(0.0, 365) == 0.0
         assert ao.annualized_return(-0.5, 730) == pytest.approx(
-            0.5 ** (365.25 / 730.0) - 1.0, abs=1e-15)
+            0.5 ** (365.0 / 730.0) - 1.0, abs=1e-15)
 
     @pytest.mark.parametrize("cum,days", [
         (None, 365),

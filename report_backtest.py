@@ -409,7 +409,7 @@ _LEGEND_CSS = """<style>
 # ---------------------------------------------------------------- 段渲染
 
 def annualized_return(cumulative: float | None, calendar_days: int) -> float | None:
-    """累计收益 → 年化收益（365.25 日/年，与 XIRR 同单位）。
+    """累计收益 → 年化收益（365 日/年，与 XIRR 同单位）。
 
     `calendar_days` 必须是**自然日**跨度（不是交易日数）：XIRR 用真实日期折现，
     两者只有在同一时间尺度上才能比较。
@@ -418,7 +418,7 @@ def annualized_return(cumulative: float | None, calendar_days: int) -> float | N
     """
     if cumulative is None or calendar_days <= 0 or cumulative <= -1.0:
         return None
-    return (1.0 + cumulative) ** (365.25 / calendar_days) - 1.0
+    return (1.0 + cumulative) ** (365.0 / calendar_days) - 1.0
 
 
 def render_backtest(results: dict[str, bt.MetricResult],

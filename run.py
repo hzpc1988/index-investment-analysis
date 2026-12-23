@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import config
+import financial_fields
 import index_universe
 import contracts
 import data_source
@@ -499,7 +500,7 @@ def run(
         if frows:
             with _guard(degraded, "财务规整"):
                 fin, fin_stats = contracts.normalize_fin(
-                    frows, code=code, allow_us_fallback=not route.has_parent_equity)
+                    frows, code=code, area=area)
         data_through = daily[-1].date if daily else None
         cache_notes = precompute.cache_status(area, code)
         # 离线也要用官方缓存把 1.1 编制方案填满；没有缓存才留 —。
@@ -550,13 +551,13 @@ def run(
         #   按市场硬编码 hybrid 是错的 —— 931152 CS创新药 是 non_financial，
         #   走 hybrid 返回空数组，报告就会谎称「接口没数据」。v38 实测修正。
         r2 = ds.fetch_fs(code, dt.date(2000, 1, 1), e, area=area,
-                         metrics=list(config.FIN_METRICS) + ["q.bs.toe.t"],
+                         metrics=list(financial_fields.fin_metrics(area)),
                          fs_table_type=uinfo.fs_table_type or None)
         if r2.ok:
             fin, fin_stats = r2.fin, r2.fin_stats
             if r2.data:
                 _fin2, _stats2 = contracts.normalize_fin(
-                    r2.data, code=code, allow_us_fallback=(area == "us"))
+                    r2.data, code=code, area=area)
                 if _fin2:
                     fin, fin_stats = _fin2, _stats2
             fs_table_type = r2.fs_table_type
@@ -811,7 +812,7 @@ def run(
             try:
                 fin, gap_results = fs_gaps.resolve_financial_gaps(
                     ds, code, area, fin, fs_table_type=fs_table_type,
-                    metrics=list(config.FIN_METRICS) + ["q.bs.toe.t"], as_of=cutoff)
+                    metrics=list(financial_fields.fin_metrics(area)), as_of=cutoff)
                 verified_missing = {dt.date.fromisoformat(iso)
                                     for iso, r in gap_results.items() if r.get("state") == "E"}
                 if any(r.get("state") != "E" for r in gap_results.values()):
