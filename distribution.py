@@ -80,6 +80,16 @@ def _index_label(x: dict[str, Any]) -> str:
     return f"{ref} {name}".strip()
 
 
+def _index_parts(x: dict[str, Any]) -> tuple[str, str, str]:
+    """结构化展示用的 (地区, 带点代码, 名称)，与 _index_label 保持同一文本。"""
+    raw_area = str(x.get("area") or "").strip()
+    area = AREA_NAMES.get(raw_area, raw_area)
+    code = str(x.get("code") or "").strip()
+    name = str(x.get("name") or "").strip()
+    dot_code = code if code.startswith(".") else f".{code}"
+    return area, dot_code, name
+
+
 def _fallback_desc(x: dict[str, Any]) -> str:
     """一行回退摘要；缺失指标不再混入，而是放到对应指标的未计入卡。"""
     ref = _index_label(x)
@@ -143,18 +153,61 @@ def _metric_gaps_for(label: str, metric_gaps: list[dict[str, Any]] | None
             if str(x.get("metric") or "").strip() == label]
 
 
+def _gap_reason_html(reason: str) -> str:
+    """原因作为语义色块；括号里的补充说明降一级字重，文本保持完整。"""
+    tone = "zone" if reason.startswith(GAP_REASON_NOT_IN_ZONE) else "pct"
+    main, sep, tail = reason.partition("（")
+    if sep and tail.endswith("）"):
+        inner = (f'<span class="gap-reason-main">{html.escape(main)}</span>'
+                 f'<span class="gap-reason-detail">（{html.escape(tail)}</span>')
+    else:
+        inner = f'<span class="gap-reason-main">{html.escape(reason)}</span>'
+    return f'<span class="gap-reason gap-reason--{tone}">{inner}</span>'
+
+
+def _gap_item_html(x: dict[str, Any]) -> str:
+    """单条未计入指数卡：指数代码/名称强调、原因色块、日期弱化。"""
+    area, dot_code, name = _index_parts(x)
+    metric = str(x.get("metric") or "").strip()
+    reason = _gap_reason_text(x)
+    latest = str(x.get("latest_valid_date") or "").strip()
+    name_html = (f' <span class="gap-name">{html.escape(name)}</span>' if name else "")
+    date_html = (
+        f' <span class="gap-date">最近有效值日 '
+        f'<time datetime="{html.escape(latest)}">{html.escape(latest)}</time></span>'
+        if latest else "")
+    return (
+        '<li class="gap-item">'
+        '<div class="gap-item-head">'
+        '<span class="gap-index">'
+        f'<span class="gap-area">{html.escape(area)}</span>'
+        f'<span class="gap-code">{html.escape(dot_code)}</span>{name_html}'
+        '</span> '
+        f'<span class="gap-state"><span class="gap-metric">{html.escape(metric)}</span> 未计入</span>'
+        '</div> '
+        '<div class="gap-item-meta">'
+        f'{_gap_reason_html(reason)}{date_html}'
+        '</div>'
+        '</li>'
+    )
+
+
 def _gap_fold_html(label: str, gaps: list[dict[str, Any]]) -> str:
-    items = "".join(f"<li>{html.escape(_gap_item_text(x))}</li>" for x in gaps)
+    items = "".join(_gap_item_html(x) for x in gaps)
     body = (f'<ul class="gap-list">{items}</ul>' if items
             else '<p class="gap-empty">该指标没有未计入指数。</p>')
     count = len(gaps)
+    esc_label = html.escape(label)
     return (
-        f'<details class="gap-fold" data-metric="{html.escape(label)}" '
+        f'<details class="gap-fold" data-metric="{esc_label}" '
         f'id="gaps-{label.lower()}">'
-        f'<summary><span>未计入</span><b>{count} 条</b></summary>'
-        f'<div class="gap-body"><div class="gap-popover">'
-        f'<div class="gap-popover-head"><b>{html.escape(label)} 未计入指数</b>'
-        f'<span>{count} 条</span></div>{body}</div></div></details>'
+        f'<summary aria-label="{esc_label} 未计入明细">'
+        '<svg class="gap-chevron" viewBox="0 0 16 16" aria-hidden="true" focusable="false">'
+        '<path d="M6 3.5 10.5 8 6 12.5"/></svg></summary>'
+        f'<div class="gap-body"><div class="gap-popover" role="region" '
+        f'aria-label="{esc_label}-TTM 未计入指数明细">'
+        f'<div class="gap-popover-head"><b>{esc_label}-TTM 未计入指数</b>'
+        f'<span class="gap-count">{count} 条</span></div>{body}</div></div></details>'
     )
 
 
@@ -520,8 +573,9 @@ body{margin:0;background:
 .meta b{display:block;font-size:10.5px;letter-spacing:.1em;color:var(--muted);margin-bottom:5px;font-weight:700}
 .meta span{font-size:22px;font-variant-numeric:tabular-nums;letter-spacing:-.3px}
 section.panel{margin:0 0 54px}
-.panel-head{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;
+.panel-head{display:flex;justify-content:flex-start;align-items:flex-end;gap:24px;
   border-top:1px solid var(--line);padding-top:30px;margin-top:8px}
+.panel-title{display:flex;align-items:center;gap:10px}
 .panel-head h2{font-family:Georgia,"Songti SC",serif;font-size:30px;margin:0;font-weight:600;letter-spacing:-.5px}
 .panel-head .desc{color:var(--muted);font-size:12.5px;margin-top:5px;max-width:900px}
 .pill{font-size:11.5px;color:#47513f;background:#eef1e5;border:1px solid #dce3d1;
@@ -678,36 +732,93 @@ table tbody tr:hover{background:#f6f9f2}
   background:#f6f8fb;color:#32475b;border-radius:9px;font-size:12px;line-height:1.65}
 .fallback-summary b{color:#2c4358}
 
-/* 每指标独立折叠卡：沿用选指报告绿色小箭头的 details 设计。 */
-details.gap-fold{position:relative;flex:0 0 auto;align-self:flex-end;border:0;
+/* 每指标独立折叠卡：绿色小箭头紧跟标题，与 30px 标题视觉居中；展开为可读浮层卡。 */
+.panel-head{position:relative}
+.panel-title{display:flex;align-items:center;gap:2px}
+.panel-head h2{line-height:1.2}
+details.gap-fold{position:relative;flex:0 0 auto;align-self:center;border:0;
   margin:0;padding:0;font-size:12px;line-height:1.5}
 details.gap-fold>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;
-  gap:6px;padding:4px 10px;border:1px solid #d5e4d9;border-radius:999px;background:#f2f8f3;
-  color:#3c6b4e;font-size:11px;font-weight:700;white-space:nowrap;user-select:none}
+  justify-content:center;width:30px;height:30px;padding:0;border:0;border-radius:50%;
+  background:transparent;color:#4f8f69;user-select:none;-webkit-tap-highlight-color:transparent;
+  transition:background-color .15s ease,color .15s ease}
 details.gap-fold>summary::-webkit-details-marker{display:none}
-details.gap-fold>summary::after{content:"▸";color:#7cae89;font-size:13px;line-height:1}
-details.gap-fold[open]>summary::after{content:"▾"}
-details.gap-fold>summary b{color:#2f5d3d;font-weight:750;font-variant-numeric:tabular-nums}
-details.gap-fold>summary:hover{background:#e9f3ec;border-color:#bfd6c6}
-.gap-body{position:absolute;right:0;top:calc(100% + 8px);z-index:30;
-  width:min(600px,calc(100vw - 48px));max-height:360px;overflow:auto;
-  background:#fffdf7;border:1px solid #cfdbd2;border-radius:14px;
-  box-shadow:0 16px 38px rgba(31,48,36,.18);padding:12px 14px}
-.gap-popover-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;
-  padding-bottom:7px;margin-bottom:6px;border-bottom:1px solid var(--line);
-  color:#2c4635;font-size:12px}
-.gap-popover-head span{color:#718076;font-size:10.5px;white-space:nowrap}
-.gap-list{list-style:none;margin:0;padding:0}
-.gap-list li{font-size:11.5px;line-height:1.65;color:#3d5143;padding:3px 0;
-  overflow-wrap:anywhere}
-.gap-list li+li{border-top:1px dashed #ebe4d5}
-.gap-empty{margin:2px 0;color:#718076;font-size:11.5px}
-@media(max-width:1050px){
-  .panel-head{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px}
+details.gap-fold>summary::marker{content:""}
+.gap-chevron{display:block;width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2.2;
+  stroke-linecap:round;stroke-linejoin:round;transform-origin:50% 50%;transition:transform .16s ease}
+details.gap-fold[open]>summary .gap-chevron{transform:rotate(90deg)}
+details.gap-fold>summary:hover,details.gap-fold[open]>summary{background:#e6f1e9;color:#2a6442}
+details.gap-fold>summary:focus-visible{outline:2px solid #2f5d8a;outline-offset:2px;background:#e6f1e9}
+.gap-body{position:absolute;left:-2px;top:calc(100% + 9px);z-index:40;
+  width:min(640px,calc(100vw - 44px))}
+.gap-popover{display:flex;flex-direction:column;max-height:min(420px,calc(100vh - 96px));
+  overflow:hidden;background:linear-gradient(180deg,#fffefb 0%,#f8faf5 100%);
+  border:1px solid #c8dacd;border-top:3px solid #4a8661;border-radius:18px;
+  box-shadow:0 24px 56px rgba(20,45,29,.20),0 4px 14px rgba(20,45,29,.10),
+    inset 0 1px 0 rgba(255,255,255,.7)}
+.gap-popover-head{flex:0 0 auto;display:flex;justify-content:space-between;align-items:center;gap:14px;
+  padding:13px 18px 12px;background:linear-gradient(135deg,#edf6ef 0%,#f8fbf5 70%,#fbf8ee 100%);
+  border-bottom:1px solid #d7e6db}
+.gap-popover-head b{font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif;font-size:18px;
+  font-weight:600;line-height:1.35;color:#1b3a27;letter-spacing:.01em}
+.gap-count{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;min-width:42px;
+  padding:3px 11px;border:1px solid #c3dccb;border-radius:999px;background:#e2f0e6;
+  color:#285b3f;font-size:12px;font-weight:700;line-height:1.35;font-variant-numeric:tabular-nums;
+  letter-spacing:.01em;white-space:nowrap}
+.gap-list{list-style:none;margin:0;padding:10px;display:flex;flex-direction:column;gap:7px;
+  flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-color:#abc9b7 transparent}
+.gap-list::-webkit-scrollbar{width:8px}
+.gap-list::-webkit-scrollbar-track{background:transparent}
+.gap-list::-webkit-scrollbar-thumb{background:#b9d1c1;border-radius:999px;border:2px solid transparent;
+  background-clip:padding-box}
+.gap-list::-webkit-scrollbar-thumb:hover{background:#93b7a0;background-clip:padding-box}
+.gap-list li{margin:0;padding:0;font-size:inherit;line-height:1.45;color:inherit}
+.gap-item{border:1px solid #e1eae2;border-radius:12px;background:#fff;padding:11px 13px;
+  transition:border-color .15s ease,background-color .15s ease,box-shadow .15s ease}
+.gap-item:hover{border-color:#b9d4c3;background:#fbfdf9;box-shadow:0 2px 9px rgba(34,75,50,.07)}
+.gap-item-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;
+  gap:2px 10px;line-height:1.5}
+.gap-index{display:inline-flex;align-items:baseline;flex-wrap:wrap;min-width:0;max-width:100%}
+.gap-area{color:#54725f;font-size:11px;font-weight:700;letter-spacing:.04em;white-space:nowrap}
+.gap-code{color:#1d4e37;font-size:13px;font-weight:750;font-variant-numeric:tabular-nums;
+  letter-spacing:.01em;white-space:nowrap}
+.gap-name{margin-left:5px;color:#172c1f;font-size:14.5px;font-weight:700;overflow-wrap:anywhere}
+.gap-state{flex:0 0 auto;display:inline-flex;align-items:center;gap:4px;padding:1px 8px;
+  border:1px solid #e0e9dc;border-radius:999px;background:#f3f7f1;color:#66796c;
+  font-size:10.5px;font-weight:600;line-height:1.6;white-space:nowrap}
+.gap-metric{color:#3e7253;font-weight:800;letter-spacing:.04em}
+.gap-item-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;margin-top:6px;line-height:1.45}
+.gap-reason{display:inline-flex;align-items:center;gap:2px;max-width:100%;padding:3px 10px;
+  border-radius:7px;font-size:12px;font-weight:650;line-height:1.5;overflow-wrap:anywhere}
+.gap-reason--pct{background:#fbf2df;border:1px solid #ecd8ad;color:#73551a}
+.gap-reason--zone{background:#e7f2eb;border:1px solid #c8dfd0;color:#2b5a41}
+.gap-reason-detail{font-size:11px;font-weight:500;opacity:.82}
+.gap-date{display:inline-flex;align-items:center;gap:3px;color:#829086;font-size:11px;
+  line-height:1.5;font-variant-numeric:tabular-nums;white-space:nowrap}
+.gap-date time{color:#5f7365;font-weight:650}
+.gap-empty{margin:0;padding:24px 18px;color:#617468;font-size:12.5px;line-height:1.6;text-align:center}
+@media(max-width:1100px){
+  details.gap-fold{position:static}
+  .gap-body{left:0;width:100%;max-width:min(640px,100%)}
 }
-@media(max-width:700px){
-  details.gap-fold{align-self:flex-start;margin-top:6px}
-  .gap-body{right:auto;left:0;width:min(600px,calc(100vw - 32px))}
+@media(max-width:520px){
+  .panel-head h2{font-size:24px;letter-spacing:-.3px}
+  .gap-popover{border-radius:14px}
+  .gap-popover-head{padding:11px 14px 10px}
+  .gap-popover-head b{font-size:15.5px}
+  .gap-list{padding:8px;gap:5px}
+  .gap-item{padding:9px 10px}
+}
+@media print{
+  .panel-title,.panel-head{display:block}
+  details.gap-fold{display:block;position:static;width:100%}
+  details.gap-fold>summary{display:none}
+  .gap-body{position:static;left:auto;top:auto;width:auto;max-width:100%;margin-top:8px}
+  .gap-popover{max-height:none;overflow:visible;border:1px solid #9fb8a8;border-top:3px solid #4a8661;
+    border-radius:8px;box-shadow:none;background:#fff}
+  .gap-list{overflow:visible;max-height:none}
+  .gap-item{break-inside:avoid;box-shadow:none}
 }
 """
 
@@ -1053,6 +1164,38 @@ requestAnimationFrame(()=>{
 });
 '''
 
+_GAP_JS = r'''
+(() => {
+  const folds = Array.from(document.querySelectorAll("details.gap-fold"));
+  if (!folds.length) return;
+  document.addEventListener("click", (ev) => {
+    const target = ev.target;
+    if (target && target.closest && target.closest("details.gap-fold")) return;
+    folds.forEach((d) => { if (d.open) d.open = false; });
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape" && ev.key !== "Esc") return;
+    const active = document.activeElement;
+    let focusBack = null;
+    folds.forEach((d) => {
+      if (!d.open) return;
+      if (d.contains(active)) focusBack = d.querySelector("summary");
+      d.open = false;
+    });
+    if (focusBack) focusBack.focus();
+  });
+  let openedForPrint = [];
+  window.addEventListener("beforeprint", () => {
+    openedForPrint = folds.filter((d) => d.open);
+    folds.forEach((d) => { d.open = true; });
+  });
+  window.addEventListener("afterprint", () => {
+    folds.forEach((d) => { if (!openedForPrint.includes(d)) d.open = false; });
+    openedForPrint = [];
+  });
+})();
+'''
+
 
 def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str, Any]]],
                  meta: dict[str, Any], focus: str) -> None:
@@ -1074,7 +1217,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         if not rows:
             sections.append(
                 f'<section class="panel" id="{label.lower()}">'
-                f'<div class="panel-head"><div><h2>{label}-TTM</h2></div>{gap_fold}</div>'
+                f'<div class="panel-head"><div class="panel-title"><h2>{label}-TTM</h2>{gap_fold}</div></div>'
                 f'<p class="note">（无数据）</p></section>')
             continue
         l = latest
@@ -1086,10 +1229,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         sections.append(f'''
 <section class="panel" id="{label.lower()}">
   <div class="panel-head">
-    <div>
-      <h2>{label}-TTM 五分区占比</h2>
-    </div>
-    {gap_fold}
+    <div class="panel-title"><h2>{label}-TTM 五分区占比</h2>{gap_fold}</div>
   </div>
   <div class="kpis">{"".join(kpis)}</div>
   <div class="chart-card">
@@ -1113,7 +1253,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
 
     css = _CSS + _POLISH
     data_json = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
-    js = _JS
+    js = _JS + "\n" + _GAP_JS
     _labels = {"cn": "A股", "hk": "港股", "us": "美股"}
     _eb = meta.get("data_end_by_area") or {}
     _ac = meta.get("counts_by_area") or {}

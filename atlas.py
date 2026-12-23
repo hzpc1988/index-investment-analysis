@@ -795,7 +795,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
                     calendar_provenance.capture_calendar_sources(
                         trace_dir=pathlib.Path(_td), timeout=20.0,
                         calendar_path=BASE / "market_calendar.json",
-                        archive_dir=out / "calendar_sources")
+                        archive_dir=out / "calendar_sources",
+                        reuse_scope={"report_key": f"atlas/{date}"})
                     calendar_provenance.build_calendar_provenance(
                         calendar_path=BASE / "market_calendar.json",
                         report_path=out / "calendar_provenance_report.json",
@@ -817,9 +818,14 @@ def _main_impl(argv: list[str] | None = None) -> int:
         _fin = report_delivery.finalize_generation_snapshot(BASE, out, day=date, guard=_guard)
         if not _fin.get("passed"):
             _audit = _fin.get("audit") or {}
+            _failed_checks = [c for c in _audit.get("checks", []) if not c.get("ok")]
             print("❌ 独立只读交付审计失败（未签发 seal）：" + "；".join(
-                c.get("id", "?") for c in _audit.get("checks", []) if not c.get("ok")),
+                c.get("id", "?") for c in _failed_checks),
                 file=sys.stderr)
+            for _fc in _failed_checks[:6]:
+                _detail = _fc.get("bad") or _fc.get("error") or _fc
+                print(f"   ↳ {_fc.get('id', '?')}: "
+                      f"{json.dumps(_detail, ensure_ascii=False)[:1800]}", file=sys.stderr)
             _guard.abort()
             return 1
         if _fin.get("rolled_back"):

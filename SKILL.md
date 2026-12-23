@@ -30,6 +30,8 @@ version: 480
 
 直接输入指数名/代码，则进入**功能三**：`python analyze.py <指数>`。
 
+**来源优先级**：官方交易所/证监会/中国结算原文 ＞ 东方财富/同花顺核对；商业网站核对只作辅助，不得替代官方原文或冒充官方已核验。
+
 > **v78 平台适配（先读）**
 > - Python 3.12/3.13 的 import 崩溃已修（`stats/tradingcal.py` 不再手工加载 stdlib calendar）。
 > - 中文 Windows / 管道输出不再因 emoji 崩溃（入口统一 UTF-8）。
