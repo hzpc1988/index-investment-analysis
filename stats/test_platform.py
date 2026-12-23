@@ -1494,6 +1494,38 @@ def test_screen_decides_etf_without_network():
     assert screen._decide_etf(no_size)["reason"] == "etf_price_stale"
 
 
+def test_screen_decide_etf_oracle_path_kept_when_nav_missing():
+    """真实 shares_raw_value 存在但目标日 nav 缺失：必须走 oracle 路径并写 oracle 证据。"""
+    import screen
+    etfs = [{
+        "code": "512970", "size": None, "size_yi": None, "shares": 11987600.0,
+        "shares_date": "2026-12-22", "shares_raw_value": 1198.76,
+        "shares_raw_text": "1198.76", "shares_raw_unit": "万份",
+        "nav": None, "nav_raw_value": None, "nav_date": None,
+        "trade_date": "2026-12-23", "data_fresh": False,
+        "fresh_reason": "ETF数据不完整或日期不符：nav_date=缺失",
+        "tier": "L4-unverified",
+    }]
+    dec = screen._decide_etf(etfs)
+    assert dec["status"] == "unjudged" and dec["reason"] == "etf_price_stale"
+    assert isinstance(dec.get("oracle"), dict) and dec["oracle"]["decision"] == "unjudged"
+    # 独立审计对同一行重算必须通过（oracle 对象不再为 null）。
+    import audit_oracle_ext as AOX
+    row = {
+        "area": "cn", "code": "931000", "name": "测试", "status": "unjudged",
+        "fail_reason": "etf_price_stale",
+        "etfs": etfs, "etf": etfs[0],
+        "etf_decision": {
+            "status": "unjudged", "reason": "etf_price_stale",
+            "qualified_candidates": [], "unknown_candidates": ["512970"],
+            "unknown_count": 1, "size_max_proven": False, "selected_code": None,
+            "oracle": dec["oracle"],
+        },
+    }
+    res = AOX.evaluate_etf_full({"rows": [row], "params": {"etf_size_min_yi": 2.0}}, {})
+    assert res["ok"] is True, res.get("bad")
+
+
 def test_screen_fast_pct_matches_feature_one():
     import random
     from stats import percentile

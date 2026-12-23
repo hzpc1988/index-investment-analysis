@@ -314,6 +314,11 @@ def _kind_from_url(url: str) -> str:
         return "chinaclear_settlement_notice"
     if host.endswith("szse.cn") or "/szse/" in path:
         return "szse_closure_notice"
+    # 证监会官网域名同样以 gov.cn 结尾，必须在国务院通知判断之前识别；本地离线
+    # mock 用 /csrc/ 路径形状。证监会年度放假和休市安排通知是独立官方来源，
+    # 不得归入国务院节假日通知或冒充深交所回执。
+    if host.endswith("csrc.gov.cn") or "/csrc/" in path:
+        return "csrc_holiday_notice"
     if host.endswith("gov.cn") or "/gov/" in path or "zhengce" in path:
         return "state_council_holiday_notice"
     return "unsupported"
@@ -323,6 +328,7 @@ _ROLE_BY_KIND = {
     "sse_annual_schedule": "sse_annual_closures",
     "chinaclear_settlement_notice": "chinaclear_settlement_notice",
     "szse_closure_notice": "szse_closure_notice",
+    "csrc_holiday_notice": "csrc_holiday_notice",
     "state_council_holiday_notice": "govcn_holiday_notice",
     "unsupported": "unsupported_source",
 }
@@ -630,7 +636,9 @@ def capture_calendar_sources(
                     _p.unlink()
                 except OSError:
                     pass
-    for _nm in (CAPTURE_FILENAME, "reuse_authorization.json", "atlas_history_reuse_authorization.json"):
+    for _nm in (CAPTURE_FILENAME, "reuse_authorization.json",
+                "atlas_history_reuse_authorization.json", "calendar_source_reuse_authorization.json",
+                "historical_archive_reuse_authorization.json"):
         _p = arc / _nm
         if _p.is_file():
             try:
@@ -675,13 +683,15 @@ def capture_calendar_sources(
                     break
                 if delay > 0:
                     time.sleep(delay * (2 ** attempt))
-            # 一次性授权复用（仅本轮真实抓取失败且显式传入 report_key scope 时才尝试）：
-            # 仍先做真实 HTTP 尝试并保留失败 attempts；绝不把历史 200 当成本轮新抓取。
+            fetch["attempts"] = len(attempts)
+            # 通用连续授权历史留档复用（仅本轮真实抓取失败且显式传入 report_key scope
+            # 时才尝试）：先做真实 HTTP 尝试并保留失败 attempts；本轮成功时不会走到
+            # 这里（实时成功优先）。复用绝不把历史 200 当成本轮新抓取。
             reuse_denied: str | None = None
-            if fetch.get("ok") is not True and reuse_scope is not None and not is_optional:
+            if fetch.get("ok") is not True and reuse_scope is not None:
                 try:
-                    import calendar_source_reuse as _CSR
-                    _rr = _CSR.try_reuse_source(
+                    import historical_archive_reuse as _HAR
+                    _rr = _HAR.try_reuse_calendar_source(
                         cal_path.parent, url=url, role=role, use_scope=reuse_scope)
                 except Exception as _reuse_exc:  # noqa: BLE001 - 任何不满足一律拒绝复用
                     reuse_denied = str(_reuse_exc) or type(_reuse_exc).__name__
@@ -700,8 +710,8 @@ def capture_calendar_sources(
                         "ok": True,
                         "reused": True,
                         "fresh": False,
-                        "transport": _CSR.REUSE_TRANSPORT,
-                        "provenance_label": _CSR.REUSE_LABEL,
+                        "transport": _HAR.REUSE_TRANSPORT,
+                        "provenance_label": _HAR.REUSE_LABEL,
                         # 200 是历史原始响应的观测值（http_status_origin 明示来源）；
                         # 本轮真实 HTTP 尝试均为失败，保留在 attempts。
                         "http_status": int(_hist.get("http_status") or 200),
@@ -721,6 +731,7 @@ def capture_calendar_sources(
                         "reused_at": _utc_now(),
                         "elapsed_ms": 0.0,
                         "error": None,
+                        "attempts": len(attempts),
                         "reuse": _reuse,
                         "fresh_fetch_failure": {
                             "attempts": len(attempts),
@@ -731,9 +742,9 @@ def capture_calendar_sources(
                     }
                     raw = _reused_raw
                     text = _text
-                    _atomic_write(arc / _CSR.REUSE_AUTH_FILENAME, _rr["auth_bytes"])
+                    _atomic_write(arc / _HAR.BUNDLE_AUTH_FILENAME, _rr["auth_bytes"])
                     manifest_reuse_auth = {
-                        "file": _CSR.REUSE_AUTH_FILENAME,
+                        "file": _HAR.BUNDLE_AUTH_FILENAME,
                         "sha256": _sha(_rr["auth_bytes"]),
                         "authorization_id": _reuse.get("authorization_id"),
                     }
@@ -938,6 +949,72 @@ def _parse_szse_notice(text: str) -> dict[str, Any]:
     }
 
 
+_CSRC_HOLIDAYS = ("元旦", "春节", "清明节", "劳动节", "端午节", "中秋节", "国庆节")
+_CSRC_MARK_RE = re.compile(
+    r"(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)"
+    r"(元旦|春节|清明节|劳动节|端午节|中秋节|国庆节)[：:]"
+)
+_CSRC_NEXT_SECTION_RE = re.compile(
+    r"(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)"
+    r"(?!(?:元旦|春节|清明节|劳动节|端午节|中秋节|国庆节)[：:])"
+)
+
+
+def _parse_csrc_notice(text: str) -> dict[str, Any]:
+    """证监会《关于YYYY年部分节假日放假和休市安排的通知》官方原文解析。
+
+    通知正文按“一、元旦：…休市…起照常开市”等七个节假日列示全年（或部分）
+    休市安排；本解析器只接受原文明确列出的 7 个节假日休市区间，非证监会该
+    标题原文一律解析失败，不拿二手转引/交易所转述冒充证监会原文。
+    """
+    compact = _strip_ws(text)
+    tm = re.search(r"关于(\d{4})年部分节假日放假和休市安排的通知", compact)
+    if not tm:
+        raise _ParseError("no CSRC holiday/closure notice title found")
+    year = int(tm.group(1))
+    body_start = compact.find("通知如下")
+    body = compact[body_start:] if body_start >= 0 else compact
+    matches = list(_CSRC_MARK_RE.finditer(body))
+    if not matches:
+        raise _ParseError("no numbered holiday rows found in CSRC notice")
+    holidays: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for i, m in enumerate(matches):
+        name = m.group(1)
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(body)
+        chunk = body[m.end():end]
+        cut = _CSRC_NEXT_SECTION_RE.search(chunk)
+        if cut:
+            chunk = chunk[:cut.start()]
+        if name in seen:
+            raise _ParseError(f"duplicate CSRC holiday row: {name}")
+        seen.add(name)
+        rec = _parse_exchange_block(name, year, chunk)
+        rec["excerpt"] = chunk[:600]
+        rec["excerpt_sha256"] = _sha(chunk[:600].encode("utf-8"))
+        holidays.append(rec)
+    if set(seen) != set(_CSRC_HOLIDAYS) or len(holidays) != len(_CSRC_HOLIDAYS):
+        raise _ParseError(
+            f"CSRC holiday set incomplete: parsed={sorted(seen)} expected={sorted(_CSRC_HOLIDAYS)}")
+    doc_no = ""
+    dm = re.search(r"(证监办发[〔(（]\d{4}[〕)）]\d+号)", compact)
+    if dm:
+        doc_no = dm.group(1)
+    return {
+        "ok": True, "kind": "csrc_holiday_notice", "error": None,
+        "year": year, "scope": "部分节假日放假和休市安排",
+        "document_number": doc_no,
+        "holidays": holidays,
+        # 与上交所年度表同形，供 _derive 的年度休市推导/交叉核对统一消费。
+        "sections": [{"year": year, "holidays": holidays}],
+        "warnings": [
+            "evidence_boundary:CSRC annual holiday/closure notice is used as an official "
+            "full-year holiday closure schedule when parsed; it is not a substitute for the "
+            "exchange's own SSE/SZSE notices and never impersonates SZSE receipts",
+        ],
+    }
+
+
 _CHINACLEAR_HOLIDAY_RE = re.compile(
     r"[一二三四五六七八九十]+、([\u4e00-\u9fff]{2,4})休市(\d+)天（含双休日，"
     r"(\d{4})年(\d{1,2})月(\d{1,2})日至(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日）"
@@ -1095,6 +1172,8 @@ def _parse_source(kind: str, text: str) -> dict[str, Any]:
             return _parse_chinaclear_notice(text)
         if kind == "szse_closure_notice":
             return _parse_szse_notice(text)
+        if kind == "csrc_holiday_notice":
+            return _parse_csrc_notice(text)
         if kind == "state_council_holiday_notice":
             return _parse_govcn_notice(text)
         return {"ok": False, "kind": kind, "error": "unsupported_source_kind"}
@@ -1164,6 +1243,7 @@ def _derive(parsed_sources: list[dict[str, Any]], coverage_start: dt.date, cover
     failures: list[str] = []
     warnings: list[str] = []
     exchange_annual: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
+    regulator_annual: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
     state_council: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
     partial: list[dict[str, Any]] = []
     chinaclear: list[dict[str, Any]] = []
@@ -1173,6 +1253,8 @@ def _derive(parsed_sources: list[dict[str, Any]], coverage_start: dt.date, cover
         if not p.get("ok"):
             if src.get("optional") is True:
                 _add_unique(warnings, f"optional_source_parse_failed:{role}")
+            elif src.get("failure_tolerated") is True:
+                pass  # _analyze 已按 tolerated 记录警告；不阻断其他官方来源补足
             else:
                 _add_unique(failures, f"parse_failed:{role}")
             continue
@@ -1185,6 +1267,14 @@ def _derive(parsed_sources: list[dict[str, Any]], coverage_start: dt.date, cover
                         _add_unique(failures, f"conflicting_exchange_annual_schedule:{y}")
                     continue
                 exchange_annual[y] = (src, section)
+        elif kind == "csrc_holiday_notice":
+            for section in p.get("sections") or []:
+                y = int(section["year"])
+                if y in regulator_annual:
+                    if _year_signature(regulator_annual[y][1]) != _year_signature(section):
+                        _add_unique(failures, f"conflicting_csrc_holiday_schedule:{y}")
+                    continue
+                regulator_annual[y] = (src, section)
         elif kind == "szse_closure_notice":
             partial.append(src)
         elif kind == "chinaclear_settlement_notice":
@@ -1235,6 +1325,55 @@ def _derive(parsed_sources: list[dict[str, Any]], coverage_start: dt.date, cover
             method = "exchange_annual_closure_schedule"
             rule_id = "exchange_closure_notice_full_year"
             evidence_grade = "exchange_official_closure_schedule"
+            entry = {
+                "year": y, "method": method, "rule_id": rule_id,
+                "used_sources": [src["role"]],
+                "evidence_grade": evidence_grade,
+                "closure_ranges": closure_ranges,
+                "extra_weekend_closures": sorted(set(extras)),
+                "resume_dates": sorted(set(resume)),
+                "weekday_closures": [
+                    {"date": d.isoformat(), "reason": reasons.get(d, "")}
+                    for d in sorted(closure_dates) if d.weekday() < 5
+                ],
+                "closure_source_dates": len(closure_dates),
+            }
+            basis[y] = {"closure_dates": closure_dates, "reasons": reasons, "method": method,
+                        "used_sources": [src["role"]], "rule_id": rule_id}
+        elif y in regulator_annual:
+            # 证监会年度放假和休市安排通知：当上交所年度公告缺席时作为独立官方
+            # 全年休市依据；与上交所同时存在时只作交叉核对（见下方）。
+            src, section = regulator_annual[y]
+            closure_dates = set()
+            reasons = {}
+            closure_ranges = []
+            extras = []
+            resume = []
+            for h in section.get("holidays") or []:
+                for rg in h.get("closure_ranges") or []:
+                    closure_ranges.append({"start": str(rg["start"]), "end": str(rg["end"]),
+                                           "reason": str(rg.get("reason") or h.get("name"))})
+                    try:
+                        rs, re_ = dt.date.fromisoformat(str(rg["start"])), dt.date.fromisoformat(str(rg["end"]))
+                    except ValueError:
+                        _add_unique(failures, f"bad_closure_range:{y}:{rg}")
+                        continue
+                    for d in _date_iter(rs, re_):
+                        closure_dates.add(d)
+                        reasons.setdefault(d, str(h.get("name") or ""))
+                extras.extend(str(x) for x in (h.get("extra_weekend_closures") or []))
+                resume.extend(str(x) for x in (h.get("resume_dates") or []))
+            for iso in resume:
+                try:
+                    d = dt.date.fromisoformat(iso)
+                except ValueError:
+                    _add_unique(failures, f"bad_resume_date:{y}:{iso}")
+                    continue
+                if d.weekday() >= 5 or d in closure_dates:
+                    _add_unique(failures, f"csrc_resume_date_not_open:{iso}")
+            method = "csrc_annual_holiday_schedule"
+            rule_id = "csrc_annual_closure_notice_full_year"
+            evidence_grade = "csrc_official_holiday_closure_schedule"
             entry = {
                 "year": y, "method": method, "rule_id": rule_id,
                 "used_sources": [src["role"]],
@@ -1303,7 +1442,8 @@ def _derive(parsed_sources: list[dict[str, Any]], coverage_start: dt.date, cover
 
     # 若同一年既有交易所年度公告又有国务院通知，额外核对国务院“放假”日期均被交易所公告关闭。
     for y, (src, p) in state_council.items():
-        if y not in basis or basis[y]["method"] != "exchange_annual_closure_schedule":
+        if y not in basis or basis[y]["method"] not in (
+                "exchange_annual_closure_schedule", "csrc_annual_holiday_schedule"):
             continue
         mism: list[str] = []
         for h in p.get("holidays") or []:
@@ -1318,6 +1458,34 @@ def _derive(parsed_sources: list[dict[str, Any]], coverage_start: dt.date, cover
             "source": src["role"], "type": "state_council_holidays_subset_of_exchange_closures",
             "checked": sum(1 for h in (p.get("holidays") or []) for rg in (h.get("holiday_ranges") or [])),
             "mismatches": mism, "ok": not mism,
+        })
+
+    # 证监会年度通知与上交所年度公告同时存在时，逐日交叉核对两会休市集合
+    # （仅工作日休市；周末休市由各自显式规则叠加）。
+    for y, (src, p) in regulator_annual.items():
+        if y not in basis:
+            continue
+        csrc_closure: set[dt.date] = set()
+        for h in p.get("holidays") or []:
+            for rg in h.get("closure_ranges") or []:
+                try:
+                    csrc_closure.update(_date_iter(dt.date.fromisoformat(str(rg["start"])),
+                                                   dt.date.fromisoformat(str(rg["end"]))))
+                except ValueError:
+                    continue
+        csrc_weekdays = {d for d in csrc_closure if d.weekday() < 5 and d.year == y}
+        basis_weekdays = {d for d in basis[y]["closure_dates"] if d.weekday() < 5 and d.year == y}
+        mism = sorted(d.isoformat() for d in (csrc_weekdays ^ basis_weekdays))
+        if mism and "csrc_holiday_notice" not in basis[y].get("used_sources", []):
+            for iso in mism:
+                _add_unique(failures, f"csrc_holiday_notice_conflict:{iso}")
+        years_out.setdefault(str(y), {}).setdefault("cross_checks", []).append({
+            "source": src["role"],
+            "type": "csrc_annual_holiday_weekday_closures_equal_derived",
+            "checked_weekdays": len(csrc_weekdays),
+            "derived_weekdays": len(basis_weekdays),
+            "mismatches": mism,
+            "ok": not mism,
         })
 
     # 部分年度交易所通知（深交所）只做交叉核对
@@ -1456,6 +1624,7 @@ def _analyze(
     failures: list[str] = []
     warnings: list[str] = []
     cal_sessions, spec = _calendar_sessions(cal_obj, area)
+    tolerated_roles = {str(x) for x in (spec.get("tolerated_failure_roles") or [])}
     if cal_sessions is None:
         _add_unique(failures, "calendar_sessions_invalid")
         cal_sessions = []
@@ -1487,6 +1656,7 @@ def _analyze(
         kind = str(item.get("kind") or _kind_from_url(url))
         role = str(item.get("role") or f"source_{i}")
         optional = item.get("optional") is True
+        failure_tolerated = bool(role in tolerated_roles)
         fetch = dict(item.get("fetch") or {})
         raw = item.get("raw_bytes") or b""
         if not isinstance(raw, (bytes, bytearray)):
@@ -1496,12 +1666,17 @@ def _analyze(
         if not fetch.get("ok"):
             if optional:
                 _add_unique(warnings, f"optional_source_fetch_failed:{role}")
+            elif failure_tolerated:
+                _add_unique(warnings, f"source_fetch_failed_tolerated:{role}:"
+                                      f"{((fetch.get('error') or {}).get('type') if isinstance(fetch.get('error'), Mapping) else '')}")
             else:
                 _add_unique(failures, f"source_fetch_failed:{role}")
             parse = {"ok": False, "kind": kind, "error": "fetch_failed"}
         elif not raw:
             if optional:
                 _add_unique(warnings, f"optional_source_empty_body:{role}")
+            elif failure_tolerated:
+                _add_unique(warnings, f"source_empty_body_tolerated:{role}")
             else:
                 _add_unique(failures, f"source_empty_body:{role}")
             parse = {"ok": False, "kind": kind, "error": "empty_body"}
@@ -1514,6 +1689,8 @@ def _analyze(
             if text is None:
                 if optional:
                     _add_unique(warnings, f"optional_source_text_decode_failed:{role}:{text_err}")
+                elif failure_tolerated:
+                    _add_unique(warnings, f"source_text_decode_failed_tolerated:{role}:{text_err}")
                 else:
                     _add_unique(failures, f"text_decode_failed:{role}:{text_err}")
                 parse = {"ok": False, "kind": kind, "error": text_err or "text_decode_failed"}
@@ -1522,6 +1699,8 @@ def _analyze(
                 if not parse.get("ok"):
                     if optional:
                         _add_unique(warnings, f"optional_source_parse_failed:{role}:{parse.get('error')}")
+                    elif failure_tolerated:
+                        _add_unique(warnings, f"source_parse_failed_tolerated:{role}:{parse.get('error')}")
                     else:
                         _add_unique(failures, f"parse_failed:{role}:{parse.get('error')}")
         _is_reused = fetch.get("reused") is True
@@ -1533,6 +1712,7 @@ def _analyze(
             "fetch": fetch, "raw_file": dict(item.get("raw_file") or {}),
             "parse": parse,
             "optional": bool(optional),
+            "failure_tolerated": bool(failure_tolerated),
             "provenance": "historical_archive_reuse" if _is_reused else "fresh_http_this_run",
             "provenance_label": (str(fetch.get("provenance_label") or "历史真实留档复用（非本轮新抓取）")
                                  if _is_reused else "本轮真实 HTTP 抓取"),
@@ -1598,6 +1778,11 @@ def _analyze(
     partial_years = sorted({int(s["parse"]["year"]) for s in sources_out
                             if s["parse"].get("ok") and s["parse"].get("kind") == "szse_closure_notice"
                             and s["parse"].get("year")})
+    csrc_years = sorted({int(s["parse"]["year"]) for s in sources_out
+                         if s["parse"].get("ok") and s["parse"].get("kind") == "csrc_holiday_notice"
+                         and s["parse"].get("year")})
+    csrc_used_years = sorted(int(y) for y, v in years_out.items()
+                             if v.get("method") == "csrc_annual_holiday_schedule")
     chinaclear_years = sorted({int(s["parse"]["year"]) for s in sources_out
                                if s["parse"].get("ok") and s["parse"].get("kind") == "chinaclear_settlement_notice"
                                and s["parse"].get("year")})
@@ -1625,13 +1810,41 @@ def _analyze(
             "original_fetched_at": _o.get("started_at"),
             "raw_sha256": _f.get("raw_sha256"),
         })
+    registry = [r for r in (spec.get("official_source_registry") or []) if isinstance(r, Mapping)]
+    declared_unavailable = [{
+        "role": str(r.get("role") or ""),
+        "url": r.get("url"),
+        "status": str(r.get("status") or ""),
+        "reason": str(r.get("reason") or ""),
+        "official_title": r.get("official_title"),
+        "document_number": r.get("document_number"),
+    } for r in registry if not r.get("url") or str(r.get("status") or "").startswith("official_url_")]
+    configured_roles = [str(s.get("role") or "") for s in sources_out]
+    failed_sources = [{
+        "role": str(s.get("role") or ""),
+        "http_status": (s.get("fetch") or {}).get("http_status"),
+        "ok": bool((s.get("fetch") or {}).get("ok")),
+        "reused": bool((s.get("fetch") or {}).get("reused")),
+        "failure_tolerated": bool(s.get("failure_tolerated")),
+        "attempts": (s.get("fetch") or {}).get("attempts"),
+        "error_type": (((s.get("fetch") or {}).get("error") or {}).get("type")
+                       if isinstance((s.get("fetch") or {}).get("error"), Mapping) else ""),
+    } for s in sources_out if not (s.get("fetch") or {}).get("ok")
+        or (s.get("fetch") or {}).get("reused") is True]
     evidence: dict[str, Any] = {
         "claimed_official_verified_years": claimed,
         "exchange_annual_notice_years": exchange_years,
         "state_council_rule_derived_years": state_years,
         "exchange_partial_notice_years": partial_years,
+        "csrc_annual_notice_years": csrc_years,
+        "csrc_annual_notice_used_years": csrc_used_years,
         "chinaclear_notice_years": chinaclear_years,
         "chinaclear_notice_usage": "official_text_cross_check_only_not_full_year_trading_sequence",
+        "configured_official_source_roles": configured_roles,
+        "official_source_registry": registry,
+        "declared_unavailable_official_sources": declared_unavailable,
+        "tolerated_failure_roles": sorted(tolerated_roles),
+        "failed_or_reused_sources": failed_sources,
         "exchange_annual_notice_covers_claimed_years": len(missing_exchange) == 0,
         "missing_exchange_annual_notice_for_claimed_years": missing_exchange,
         "disclosure": (
@@ -1640,10 +1853,15 @@ def _analyze(
             "不能称为“交易所休市公告已逐条核验”。中国结算 2026 年节假日休市期间证券资金清算交收安排通知"
             "只列出节假日休市区间及配套交收安排，不是全年逐日交易日序列，仅用于官方原文交叉核对"
             "（其区间内工作日休市集合与上交所年度安排 2026 年工作日休市集合一致）；"
-            "深交所公告为可选交叉核对来源，不可达时如实保留失败尝试、不硬卡。"
+            "深交所休市通知与上交所年度安排、中国证监会年度放假和休市安排通知、中国结算通知同为配置"
+            "官方来源：每次运行都真实尝试深交所并保留成功/失败尝试；深交所不可达时由其他官方来源"
+            "补足（其公告只覆盖部分节日，失败不阻断已由其他官方来源完成并校验的日历推导；"
+            "失败尝试仍记录在 sources/attempts 与 P1a 回执中）。证监会通知如已配置真实官方 URL "
+            "并抓取成功则纳入官方原文核对/推导；未找到官方原文时只在配置注册表声明并记录原因，"
+            "绝不以二手公告冒充证监会原文。"
             "来源优先级：官方交易所/证监会/中国结算原文 ＞ 东方财富/同花顺核对。"
-            "historical_archive_reuse 列出经用户一次性明确授权、且原始字节 SHA-256 已复核的历史留档复用来源；"
-            "它们不是本轮新抓取，fresh=false。"
+            "historical_archive_reuse 列出经用户持续授权（可重复使用、不消费、不自动失效）、"
+            "且原始字节 SHA-256 已逐条复核的历史真实留档复用来源；它们不是本轮新抓取，fresh=false。"
         ),
         "historical_archive_reuse": reused_evidence,
     }
@@ -1666,7 +1884,7 @@ def _copy_bundle(src_arc: pathlib.Path, dst_arc: pathlib.Path, capture: Mapping[
     dst_arc.mkdir(parents=True, exist_ok=True)
     (dst_arc / RAW_DIRNAME).mkdir(parents=True, exist_ok=True)
     (dst_arc / TEXT_DIRNAME).mkdir(parents=True, exist_ok=True)
-    for _extra in (CAPTURE_FILENAME, "reuse_authorization.json"):
+    for _extra in (CAPTURE_FILENAME, "historical_archive_reuse_authorization.json"):
         try:
             if (src_arc / _extra).is_file() and (src_arc / _extra).resolve() != (dst_arc / _extra).resolve():
                 _atomic_write(dst_arc / _extra, (src_arc / _extra).read_bytes())
@@ -1757,8 +1975,9 @@ def build_calendar_provenance(
             if _sf.get("reused") is not True:
                 continue
             try:
-                import calendar_source_reuse as _CSR
-                _rf, _rw, _ = _CSR.verify_reuse_source(_src, bundle_dir=arc, root=cal_path.parent)
+                import historical_archive_reuse as _HAR
+                _rf, _rw, _ = _HAR.verify_calendar_source_reuse(
+                    _src, bundle_dir=arc, root=cal_path.parent)
                 for _x in _rf:
                     _add_unique(failures, _x)
                 for _x in _rw:
@@ -1838,6 +2057,35 @@ def public_optional_sources(cal_report: Mapping[str, Any]) -> list[dict[str, Any
             "error_type": str(err.get("type") or ""),
             "raw_sha256": f.get("raw_sha256"),
             "reused": f.get("reused") is True,
+        })
+    return out
+
+
+def public_tolerated_sources(cal_report: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """配置为必需尝试但允许在其它官方来源补足时失败的官方来源摘要。
+
+    与 legacy ``optional_source_urls`` 不同：这些来源在 ``source_urls`` 中、每次
+    运行真实尝试，失败时保留 attempts/HTTP 状态/错误并进入 P1a 覆盖审计；仅当
+    其余官方来源已经完整推导并通过逐日校验时才不阻断。"""
+    out: list[dict[str, Any]] = []
+    for s in (cal_report.get("sources") if isinstance(cal_report, Mapping) else []) or []:
+        if not isinstance(s, Mapping) or s.get("failure_tolerated") is not True:
+            continue
+        if s.get("optional") is True:
+            continue
+        f = s.get("fetch") if isinstance(s.get("fetch"), Mapping) else {}
+        err = f.get("error") if isinstance(f.get("error"), Mapping) else {}
+        out.append({
+            "role": str(s.get("role") or ""),
+            "url": str(s.get("url") or ""),
+            "optional": False,
+            "failure_tolerated": True,
+            "ok": bool(f.get("ok")),
+            "http_status": f.get("http_status"),
+            "error_type": str(err.get("type") or ""),
+            "raw_sha256": f.get("raw_sha256"),
+            "reused": f.get("reused") is True,
+            "attempts": f.get("attempts"),
         })
     return out
 
@@ -2014,11 +2262,12 @@ def verify_calendar_provenance(
         role = str(item.get("role") or "")
         url = str(item.get("url") or "")
         optional = item.get("optional") is True
+        failure_tolerated = item.get("failure_tolerated") is True
         fetch = item.get("fetch") if isinstance(item.get("fetch"), Mapping) else {}
         fetched_sha = str(fetch.get("raw_sha256") or "")
         rf = item.get("raw_file") if isinstance(item.get("raw_file"), Mapping) else {}
         name = str(rf.get("name") or "")
-        if not fetch.get("ok") and not optional:
+        if not fetch.get("ok") and not optional and not failure_tolerated:
             _add_unique(failures, f"source_fetch_failed:{role}")
         raw = b""
         raw_from = ""
@@ -2029,18 +2278,20 @@ def verify_calendar_provenance(
                 arch_raw = ap.read_bytes()
         _is_reused = bool(fetch.get("reused") is True
                           or fetch.get("transport") == "historical_archive_reuse")
-        if optional and not fetch.get("ok"):
-            # 可选来源失败不硬卡；如实记录 trace/归档中已有的失败尝试（不放宽必需源）。
+        if (optional or failure_tolerated) and not fetch.get("ok"):
+            # optional(legacy)/必需尝试但允许由其他官方来源补足的来源失败不硬卡；
+            # 如实记录 trace/归档中已有的失败尝试（不放宽必需成功源）。
             if trace_path is not None:
                 _matches = _txns_for_url(txs, url)
-                _bind: dict[str, Any] = {"role": role, "url": url, "optional": True,
+                _bind: dict[str, Any] = {"role": role, "url": url, "optional": bool(optional),
+                                         "failure_tolerated": bool(failure_tolerated),
                                          "found": bool(_matches), "fetch_ok": False}
                 if _matches:
                     _bind.update(_trace_summary(_matches[-1]))
                 bindings.append(_bind)
             if arch_raw:
                 raw = arch_raw
-                raw_from = "optional_failed_archive"
+                raw_from = ("optional_failed_archive" if optional else "tolerated_failed_archive")
                 if _sha(raw) != fetched_sha:
                     _add_unique(failures, f"raw_hash_mismatch:{role}")
         elif _is_reused:
@@ -2048,8 +2299,8 @@ def verify_calendar_provenance(
             # 授权快照（含随报告归档的授权副本）+ 历史原始字节 SHA-256 +
             # 历史事务（若原始 trace 在当前 root 可读）。其余来源仍走原严格路径。
             try:
-                import calendar_source_reuse as _CSR
-                rfails, rwarns, rsummary = _CSR.verify_reuse_source(
+                import historical_archive_reuse as _HAR
+                rfails, rwarns, rsummary = _HAR.verify_calendar_source_reuse(
                     item, bundle_dir=bundle, root=cal_path.parent)
                 for f in rfails:
                     _add_unique(failures, f)
@@ -2111,10 +2362,12 @@ def verify_calendar_provenance(
             "role": role, "kind": item.get("kind"), "url": url,
             "fetch": dict(fetch), "raw_file": dict(rf), "raw_bytes": raw,
             "optional": bool(optional),
+            "failure_tolerated": bool(failure_tolerated),
         })
         src_summaries.append({
             "role": role, "url": url, "fetch_ok": bool(fetch.get("ok")),
             "optional": bool(optional),
+            "failure_tolerated": bool(failure_tolerated),
             "http_status": fetch.get("http_status"), "raw_sha256": fetched_sha,
             "wire_bytes": fetch.get("wire_bytes"), "raw_source": raw_from,
             "reused": _is_reused, "fresh": not _is_reused,

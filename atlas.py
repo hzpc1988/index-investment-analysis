@@ -818,9 +818,14 @@ def _main_impl(argv: list[str] | None = None) -> int:
         _fin = report_delivery.finalize_generation_snapshot(BASE, out, day=date, guard=_guard)
         if not _fin.get("passed"):
             _audit = _fin.get("audit") or {}
+            _failed_checks = [c for c in _audit.get("checks", []) if not c.get("ok")]
             print("❌ 独立只读交付审计失败（未签发 seal）：" + "；".join(
-                c.get("id", "?") for c in _audit.get("checks", []) if not c.get("ok")),
+                c.get("id", "?") for c in _failed_checks),
                 file=sys.stderr)
+            for _fc in _failed_checks[:6]:
+                _detail = _fc.get("bad") or _fc.get("error") or _fc
+                print(f"   ↳ {_fc.get('id', '?')}: "
+                      f"{json.dumps(_detail, ensure_ascii=False)[:1800]}", file=sys.stderr)
             _guard.abort()
             return 1
         if _fin.get("rolled_back"):
@@ -834,18 +839,6 @@ def _main_impl(argv: list[str] | None = None) -> int:
             return 1
         _guard.commit()
         _LAST_GUARD = None
-        try:
-            import calendar_source_reuse as _CSR
-            _CSR.mark_consumed(
-                BASE, f"atlas/{date}", out / "calendar_provenance_report.json",
-                seal_path=out / "seal.json")
-        except Exception as _mc_exc:  # noqa: BLE001
-            print(f"⚠️ 一次性授权消费登记失败：{type(_mc_exc).__name__}: {_mc_exc}", file=sys.stderr)
-        try:
-            import atlas_history_reuse as _AHR
-            _AHR.mark_consumed(BASE, f"atlas/{date}", out)
-        except Exception as _ah_exc:  # noqa: BLE001
-            print(f"⚠️ 扩展授权消费/撤销登记失败：{type(_ah_exc).__name__}: {_ah_exc}", file=sys.stderr)
         if _fin.get("delivery_state") != "sealed_anchored":
             print("⚠️ 报告仅 sealed_unanchored（自洽、未由合格外部锚锚定）；"
                   "不得宣称已锚定/防回滚。", flush=True)

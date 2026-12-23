@@ -1183,14 +1183,6 @@ def run(
                 out.single_delivery_state = _fin.get("delivery_state")
                 out.single_report_key = f"single/{area}/{code}/{_day}"
                 _sd_success = True
-                try:
-                    import calendar_source_reuse as _CSR
-                    _CSR.mark_consumed(
-                        _root, f"single/{area}/{code}/{_day}",
-                        _target / "calendar_provenance_report.json",
-                        seal_path=_target / "seal.json")
-                except Exception as _mc_exc:  # noqa: BLE001
-                    print(f"⚠️ 一次性授权消费登记失败：{type(_mc_exc).__name__}: {_mc_exc}", file=sys.stderr)
         except Exception as _sd_exc:  # noqa: BLE001
             _audit_failure = f"单指数统一交付异常：{type(_sd_exc).__name__}: {_sd_exc}"
         finally:

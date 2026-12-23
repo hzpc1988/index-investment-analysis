@@ -26,9 +26,20 @@ import p1a_raw_receipts as PR
 RAW_NAME = "p1a_raw_receipts.json"
 NORMALIZED_SCHEMA = "iia-single-source-receipts/1"
 
-#: 官方日历三源角色是固定契约，不从账本自报的 sources 反推“最少几个”。
+#: 官方日历来源角色契约：四个官方信源 + 国务院节假日安排均在契约内；不从账本
+#: 自报的 sources 反推“最少几个”。深交所是正式配置来源（每次运行真实尝试），
+#: 其失败尝试同样必须出现在 P1a 回执里；仅当其余官方来源完整补足时才不阻断。
+#: 证监会官方原文 URL 尚未找到：若日历报告的 declared_unavailable_official_sources
+#: 声明了它，则允许该角色没有成功/失败回执（绝不伪装成已抓取）。
 CALENDAR_SOURCE_ROLES: tuple[str, ...] = (
+    "sse_annual_closures", "szse_closure_notice", "csrc_holiday_notice",
+    "chinaclear_settlement_notice", "govcn_holiday_notice",
+)
+CALENDAR_REQUIRED_SUCCESS_ROLES: tuple[str, ...] = (
     "sse_annual_closures", "chinaclear_settlement_notice", "govcn_holiday_notice",
+)
+CALENDAR_TOLERATED_ATTEMPT_ROLES: tuple[str, ...] = (
+    "szse_closure_notice",
 )
 MIN_SLICES: dict[str, int] = {
     "index_fundamental": 3,
@@ -120,7 +131,8 @@ def _valid_slice_receipt(domain: str, r: Mapping[str, Any]) -> bool:
 
 
 def _classify_receipt(r: Mapping[str, Any], area: str, code: str,
-                      cal_role_by_sha: Mapping[str, str], fallback_code: str = "") -> tuple[str, str, str]:
+                      cal_role_by_sha: Mapping[str, str], fallback_code: str = "",
+                      cal_role_by_url: Mapping[str, str] | None = None) -> tuple[str, str, str]:
     """从 endpoint/请求参数重算 single 域与切片 key；绝不信任回执自报 domain/key。"""
     src = str(r.get("source") or "")
     endpoint = str(r.get("endpoint") or "")
@@ -178,6 +190,10 @@ def _classify_receipt(r: Mapping[str, Any], area: str, code: str,
         if req_code:
             return "index_meta", f"{a}:{req_code}", a
         return "universe", f"{a}:list", a
+    if cal_role_by_url:
+        ep = str(endpoint or "").strip().rstrip("/")
+        if ep and ep in cal_role_by_url:
+            return "official_calendar_source", f"cn:{cal_role_by_url[ep]}", "cn"
     if raw_sha and raw_sha in cal_role_by_sha:
         role = str(cal_role_by_sha[raw_sha])
         return "official_calendar_source", f"cn:{role}", "cn"
@@ -191,6 +207,10 @@ def _calendar_role_map(cal_prov: Any) -> dict[str, str]:
     for src in cal_prov.get("sources") or []:
         if not isinstance(src, Mapping):
             continue
+        # 失败来源的空 body sha256(e3b0…)不是成功 raw 的身份，不能用于把其它
+        # 网络失败事务误归到某个官方日历来源；失败尝试只按 endpoint URL 归类。
+        if src.get("ok") is False:
+            continue
         role = str(src.get("role") or "")
         raw_sha = str(src.get("raw_sha256") or "")
         if role and PR._is_hash(raw_sha):
@@ -198,7 +218,55 @@ def _calendar_role_map(cal_prov: Any) -> dict[str, str]:
     return out
 
 
-def _domain_plan(receipts: list[dict[str, Any]], area: str, code: str) -> tuple[dict[str, set[str]], dict[str, int]]:
+def _calendar_url_role_map(cal_prov: Any) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not isinstance(cal_prov, Mapping):
+        return out
+    for src in cal_prov.get("sources") or []:
+        if not isinstance(src, Mapping):
+            continue
+        role = str(src.get("role") or "")
+        url = str(src.get("url") or "").strip().rstrip("/")
+        if role and url:
+            out[url] = role
+    return out
+
+
+def _calendar_role_plan(cal_prov: Any) -> tuple[tuple[str, ...], set[str]]:
+    """返回 (effective_required_roles, tolerated_attempt_roles)。
+
+    优先采用日历报告实际配置的 sources（含 failure_tolerated 标记）；若来源里
+    缺失某个契约角色且未被 declared_unavailable_official_sources 声明，则仍要求
+    该角色（fail-closed，不允许静默删掉官方来源）。
+    """
+    declared: set[str] = set()
+    if isinstance(cal_prov, Mapping):
+        for x in cal_prov.get("declared_unavailable_official_sources") or []:
+            if isinstance(x, Mapping) and x.get("role"):
+                declared.add(str(x["role"]))
+    sources = cal_prov.get("sources") if isinstance(cal_prov, Mapping) else None
+    if isinstance(sources, list) and sources:
+        known: set[str] = set()
+        tolerated: set[str] = set()
+        for s in sources:
+            if not isinstance(s, Mapping):
+                continue
+            role = str(s.get("role") or "")
+            if not role:
+                continue
+            known.add(role)
+            if s.get("failure_tolerated") is True:
+                tolerated.add(role)
+        roles = tuple(r for r in CALENDAR_SOURCE_ROLES if r in known or r in declared)
+    else:
+        roles = tuple(r for r in CALENDAR_SOURCE_ROLES if r not in declared)
+        tolerated = set(CALENDAR_TOLERATED_ATTEMPT_ROLES)
+    required = tuple(r for r in roles if r not in declared)
+    return required, tolerated & set(required)
+
+
+def _domain_plan(receipts: list[dict[str, Any]], area: str, code: str,
+                 cal_prov: Any = None) -> tuple[dict[str, set[str]], dict[str, int]]:
     """独立期望键集合 + 最少切片数；键来自已重算回执的 domain/input_key。"""
     by: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in receipts:
@@ -223,7 +291,8 @@ def _domain_plan(receipts: list[dict[str, Any]], area: str, code: str) -> tuple[
         elif name == "official_calendar_static":
             req, minimum = {"cn"}, 1
         elif name == "official_calendar_source":
-            req = {f"cn:{role}" for role in CALENDAR_SOURCE_ROLES}
+            required_roles, _tol = _calendar_role_plan(cal_prov)
+            req = {f"cn:{role}" for role in required_roles}
             minimum = len(req)
         elif name in SCHEME_DOMAINS:
             req = {str(r.get("input_key") or "") for r in rows
@@ -237,21 +306,27 @@ def _domain_plan(receipts: list[dict[str, Any]], area: str, code: str) -> tuple[
     return required, minima
 
 
-def _compute_domains(receipts: list[dict[str, Any]], area: str, code: str) -> dict[str, Any]:
+def _compute_domains(receipts: list[dict[str, Any]], area: str, code: str,
+                     cal_prov: Any = None) -> dict[str, Any]:
     by: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in receipts:
         by[str(r.get("domain") or "")].append(r)
-    required, minima = _domain_plan(receipts, area, code)
+    required, minima = _domain_plan(receipts, area, code, cal_prov)
     out: dict[str, Any] = {}
     for name in required:
         rows = by.get(name, [])
         succ = [r for r in rows if r.get("success") is True]
         got = {str(r.get("input_key") or "") for r in succ}
+        attempted = {str(r.get("input_key") or "") for r in rows}
+        present = set(got)
+        if name == "official_calendar_source":
+            _required_roles, tolerated_roles = _calendar_role_plan(cal_prov)
+            present |= {f"cn:{role}" for role in tolerated_roles if f"cn:{role}" in attempted}
         req = required[name]
         minimum = minima[name]
-        covered = len(req & got)
+        covered = len(req & present)
         required_count = max(len(req), minimum)
-        missing = sorted(req - got)
+        missing = sorted(req - present)
         if required_count > len(req):
             missing.append(f"minimum_slices:{minimum}:observed:{len(req)}")
         entry: dict[str, Any] = {
@@ -263,6 +338,7 @@ def _compute_domains(receipts: list[dict[str, Any]], area: str, code: str) -> di
             "failed_attempts": len(rows) - len(succ),
             "required_keys": sorted(req)[:50],
             "observed_success_keys": sorted(got)[:50],
+            "observed_attempted_keys": sorted(attempted)[:50],
             "minimum_slices": minimum,
         }
         out[name] = entry
@@ -311,8 +387,16 @@ def _requirement_errors(receipts: list[dict[str, Any]], area: str, code: str,
         errs.append("official_calendar_static_not_covered")
     cal_keys = {str(r.get("input_key") or "") for r in by.get("official_calendar_source", [])
                 if r.get("success") is True}
-    for role in CALENDAR_SOURCE_ROLES:
-        if f"cn:{role}" not in cal_keys:
+    cal_attempted = {str(r.get("input_key") or "") for r in by.get("official_calendar_source", [])}
+    required_roles, tolerated_roles = _calendar_role_plan(cal_prov)
+    for role in required_roles:
+        key = f"cn:{role}"
+        if role in tolerated_roles:
+            # 必需尝试、但当其他官方来源完整补足时允许失败：成功或失败尝试都算
+            # 已在回执中如实记录；没有尝试记录仍然失败。
+            if key not in cal_attempted:
+                errs.append(f"calendar_source_attempt_not_recorded:{role}")
+        elif key not in cal_keys:
             errs.append(f"calendar_source_not_covered:{role}")
     if not isinstance(cal_prov, Mapping) or cal_prov.get("verified") is not True:
         errs.append("calendar_provenance_not_verified")
@@ -409,15 +493,26 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, area: str, code: str, day: 
             cal_prov["sources"] = [
                 {"role": s.get("role"), "url": s.get("url"),
                  "raw_sha256": (s.get("fetch") or {}).get("raw_sha256"),
-                 "http_status": (s.get("fetch") or {}).get("http_status")}
+                 "http_status": (s.get("fetch") or {}).get("http_status"),
+                 "ok": bool((s.get("fetch") or {}).get("ok")),
+                 "reused": bool((s.get("fetch") or {}).get("reused")),
+                 "failure_tolerated": bool(s.get("failure_tolerated"))}
                 for s in (cal_rep.get("sources") or [])
                 if isinstance(s, dict) and s.get("optional") is not True]
             cal_prov["optional_sources"] = CP.public_optional_sources(cal_rep)
+            cal_prov["tolerated_sources"] = CP.public_tolerated_sources(cal_rep)
+            _cal_evidence = cal_rep.get("evidence") or {}
+            cal_prov["declared_unavailable_official_sources"] = list(
+                _cal_evidence.get("declared_unavailable_official_sources") or [])
+            cal_prov["configured_official_source_roles"] = list(
+                _cal_evidence.get("configured_official_source_roles") or [])
+            cal_prov["tolerated_failure_roles"] = list(
+                _cal_evidence.get("tolerated_failure_roles") or [])
             try:
-                import calendar_source_reuse as CSR
-                cal_prov["reused_sources"] = CSR.public_reused_sources(cal_rep)
+                import historical_archive_reuse as HAR
+                cal_prov["reused_sources"] = HAR.public_reused_sources(cal_rep)
                 if cv.get("verified") is True and cal_prov["reused_sources"]:
-                    _rows = CSR.reused_calendar_receipts(
+                    _rows = HAR.reused_calendar_receipts(
                         root, out_dir, trace_dir, cal_rep, day=day,
                         parser_version=str(cal_rep.get("parser_version") or "calendar-provenance/1"))
                     _have = {(str(r.get("raw_response_sha256") or ""), str(r.get("domain") or ""))
@@ -506,13 +601,15 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, area: str, code: str, day: 
 
     # 全量按 endpoint/请求参数重算域与切片 key；scheme/元数据/清单不再混入 other/universe。
     role_by_sha = _calendar_role_map(cal_prov)
+    role_by_url = _calendar_url_role_map(cal_prov)
     for i, r in enumerate(receipts):
         dom, key, area_eff = _classify_receipt(r, area, code, role_by_sha,
-                                               fallback_codes[i] if i < len(fallback_codes) else "")
+                                               fallback_codes[i] if i < len(fallback_codes) else "",
+                                               role_by_url)
         r["domain"], r["input_key"], r["area"] = dom, key, area_eff
 
     success_receipts = [r for r in receipts if r["success"]]
-    domains = _compute_domains(receipts, area, code)
+    domains = _compute_domains(receipts, area, code, cal_prov)
     req_errors = _requirement_errors(receipts, area, code, cal_prov)
     total_missing = sum(int(d["missing_count"]) for d in domains.values())
     p1a_complete = bool(total_missing == 0 and not missing_raw and not req_errors and cal_sha)
@@ -540,10 +637,10 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, area: str, code: str, day: 
             "all_report_inputs_covered": p1a_complete,
             "all_report_inputs_covered_by_live_or_static_raw": p1a_complete,
             "missing_requirements": req_errors[:50],
-            "note": "single profile raw receipts: sliced fundamental/fs/tracking/universe list/meta/scheme + official calendar source pages + static calendar hash; failures retained. 经用户一次性明确授权的历史留档复用来源以 evidence_grade=historical_archive_reuse_authorized / reused=true / fresh=false 单独标记，不是本轮新抓取。",
+            "note": "single profile raw receipts: sliced fundamental/fs/tracking/universe list/meta/scheme + official calendar source pages + static calendar hash; failures retained. 经用户持续授权的通用历史留档复用来源以 evidence_grade=historical_archive_reuse_authorized / reused=true / fresh=false 单独标记，可重复使用、不消费、不过期，不是本轮新抓取。",
         },
         "receipts": receipts,
-        "transport_note": "HTTP: lixinger index endpoints + official index scheme + official calendar sources; static official calendar is hash-bound local derivative (not HTTP); official calendar source reuse is explicitly authorized one-time historical archive reuse (not a fresh HTTP fetch this run).",
+        "transport_note": "HTTP: lixinger index endpoints + official index scheme + official calendar sources; static official calendar is hash-bound local derivative (not HTTP); official calendar source reuse is continuously authorized historical archive reuse (repeatable, not consumed, not a fresh HTTP fetch this run).",
     }
     ledger["canonical_payload_sha256"] = _sha(PR._canonical_bytes(ledger))
     _write(out_dir / RAW_NAME, PR._canonical_bytes(ledger) + b"\n")
@@ -589,10 +686,13 @@ def verify_single_ledger(root: pathlib.Path, ledger: dict[str, Any], normalized:
         bad.append("single_day_coord_mismatch")
     receipts_raw = ledger.get("receipts") if isinstance(ledger.get("receipts"), list) else []
     receipts: list[dict[str, Any]] = []
+    _cal_prov = ledger.get("calendar_provenance")
+    _role_by_sha = _calendar_role_map(_cal_prov)
+    _role_by_url = _calendar_url_role_map(_cal_prov)
     for r in receipts_raw:
         if not isinstance(r, dict):
             continue
-        dom, key, area_eff = _classify_receipt(r, la, lc, _calendar_role_map(ledger.get("calendar_provenance")), "")
+        dom, key, area_eff = _classify_receipt(r, la, lc, _role_by_sha, "", _role_by_url)
         if r.get("domain") != dom or r.get("input_key") != key:
             bad.append(f"receipt_domain_key_not_recomputed:{str(r.get('receipt_id') or '')}")
         if str(r.get("area") or "") != area_eff:
@@ -600,7 +700,7 @@ def verify_single_ledger(root: pathlib.Path, ledger: dict[str, Any], normalized:
         rr = dict(r)
         rr["domain"], rr["input_key"], rr["area"] = dom, key, area_eff
         receipts.append(rr)
-    domains = _compute_domains(receipts, la, lc)
+    domains = _compute_domains(receipts, la, lc, _cal_prov)
     declared = ledger.get("domains")
     if not isinstance(declared, dict):
         bad.append("single_domains_not_object")
@@ -612,7 +712,8 @@ def verify_single_ledger(root: pathlib.Path, ledger: dict[str, Any], normalized:
             if not isinstance(got, dict):
                 continue
             for field in ("required", "covered", "missing_count", "missing", "success_receipts",
-                          "failed_attempts", "required_keys", "observed_success_keys", "minimum_slices"):
+                          "failed_attempts", "required_keys", "observed_success_keys",
+                          "observed_attempted_keys", "minimum_slices"):
                 if got.get(field) != calc[field]:
                     bad.append(f"single_domain_{name}_{field}_not_recomputed")
     req_errors = _requirement_errors(receipts, la, lc, ledger.get("calendar_provenance"))

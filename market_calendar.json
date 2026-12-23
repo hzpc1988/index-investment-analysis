@@ -3662,14 +3662,82 @@
      "session_type": "full"
     }
    ],
-   "source": "SSE annual closure schedule + ChinaClear 2026 holiday settlement notice (holiday closure cross-check) + State Council holiday schedule; SZSE notice optional; cross-checked with exchange_calendars 4.13.4",
+   "source": "SSE annual closure schedule + ChinaClear 2026 holiday settlement notice (holiday closure cross-check) + State Council holiday schedule; SZSE closure notice configured as a required-attempt official source (partial 2026 cross-check, tolerated when other official sources cover its absence); CSRC annual holiday/closure notice declared in official_source_registry (official URL not found, not fetched); cross-checked with exchange_calendars 4.13.4",
    "source_urls": [
     "https://www.sse.com.cn/disclosure/dealinstruc/closed/",
+    "https://www.szse.cn/www/disclosure/notice/general/t20260917_622911.html",
     "https://www.chinaclear.cn/zdjs/gszb/202512/323a0434110442b5bcaac28a055f5d7e.shtml",
     "https://www.gov.cn/zhengce/zhengceku/202611/content_7085102.htm"
    ],
-   "optional_source_urls": [
-    "https://www.szse.cn/www/disclosure/notice/general/t20260917_622911.html"
+   "description": "沪深交易所 2026-2027 完整交易日历：按官方休市安排/国务院节假日通知生成全部开市日，非仅休市日列表；2026 与 2027 年已对照交易所公开休市安排。2026 年以中国结算官方节假日休市期间资金清算交收通知交叉核对节假日休市区间（该通知非全年逐日交易日序列）；深交所休市通知保留为正式配置的官方来源，每次运行真实尝试，不可达时保留失败尝试并由其他官方来源补足；中国证监会年度放假和休市安排通知在官方来源注册表声明，官网原文 URL 未找到（不以二手公告冒充），找到后可加入 source_urls 直接启用。",
+   "tolerated_failure_roles": [
+    "szse_closure_notice",
+    "csrc_holiday_notice"
+   ],
+   "official_source_registry": [
+    {
+     "role": "sse_annual_closures",
+     "kind": "sse_annual_schedule",
+     "authority": "上海证券交易所",
+     "official_title": "上海证券交易所2026年部分节假日休市安排（年度休市安排页）",
+     "url": "https://www.sse.com.cn/disclosure/dealinstruc/closed/",
+     "direct_notice_url_alternate": "https://www.sse.com.cn/disclosure/dealinstruc/closed/c/c_20251222_10802510.shtml",
+     "status": "configured",
+     "evidence_role": "2026 full-year annual closure schedule (basis for 2026)",
+     "required_attempt": true
+    },
+    {
+     "role": "szse_closure_notice",
+     "kind": "szse_closure_notice",
+     "authority": "深圳证券交易所",
+     "official_title": "关于2026年中秋节、国庆节休市安排的通知",
+     "url": "https://www.szse.cn/www/disclosure/notice/general/t20260917_622911.html",
+     "status": "configured",
+     "evidence_role": "2026 mid-autumn/national-day partial closure notice, official text cross-check; every run really attempts it",
+     "required_attempt": true,
+     "failure_policy": "failure is recorded and tolerated only when remaining official sources fully derive and verify the calendar"
+    },
+    {
+     "role": "csrc_holiday_notice",
+     "kind": "csrc_holiday_notice",
+     "authority": "中国证券监督管理委员会",
+     "official_title": "关于2026年部分节假日放假和休市安排的通知",
+     "document_number": "证监办发〔2025〕130号",
+     "url": null,
+     "status": "official_url_not_found",
+     "reason": "csrc.gov.cn 站内检索、证监会要闻/证监会公告/政务信息列表均未公开该通知原文；未找到可验证的 csrc.gov.cn 原文 URL；不以交易所转引/媒体二手公告冒充证监会原文。",
+     "evidence_role": "regulator annual holiday/closure notice; parser and pipeline support ready for a genuine official URL; not fetched this run",
+     "required_attempt": false,
+     "searched_at": "2026-12-23",
+     "search_evidence": [
+      "csrc.gov.cn guestweb4/s site search: 16 results, none is the 2026 holiday/closure notice",
+      "csrc.gov.cn 证监会要闻 listing 2025-10..2026-03 (searchList API): no such notice",
+      "csrc.gov.cn 证监会公告 listing: no such notice",
+      "csrc.gov.cn 政务信息 aggregated listing pages covering 2025-12-10..2026-12: no title with 休市/节假日/放假",
+      "Bing site:csrc.gov.cn and document-number queries: no csrc.gov.cn URL for 证监办发〔2025〕130号"
+     ],
+     "note": "若日后找到真实官方原文 URL：将其加入 source_urls（及本注册表 url），_parser 已支持 csrc_holiday_notice 并可作全年休市依据/交叉核对；当前不把二手转引计入官方已抓取来源。"
+    },
+    {
+     "role": "chinaclear_settlement_notice",
+     "kind": "chinaclear_settlement_notice",
+     "authority": "中国证券登记结算有限责任公司",
+     "official_title": "中国结算关于2026年部分节假日休市期间证券资金清算交收安排的通知",
+     "url": "https://www.chinaclear.cn/zdjs/gszb/202512/323a0434110442b5bcaac28a055f5d7e.shtml",
+     "status": "configured",
+     "evidence_role": "2026 holiday settlement/closure ranges, official text cross-check (not a full-year daily calendar)",
+     "required_attempt": true
+    },
+    {
+     "role": "govcn_holiday_notice",
+     "kind": "state_council_holiday_notice",
+     "authority": "国务院办公厅",
+     "official_title": "国务院办公厅关于2027年部分节假日安排的通知",
+     "url": "https://www.gov.cn/zhengce/zhengceku/202611/content_7085102.htm",
+     "status": "configured",
+     "evidence_role": "2027 holiday schedule + declared exchange weekend rule for 2027; cross-checked where annual exchange notices exist",
+     "required_attempt": true
+    }
    ]
   }
  },

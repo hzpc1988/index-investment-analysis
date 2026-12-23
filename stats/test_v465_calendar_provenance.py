@@ -257,8 +257,9 @@ def test_v465_parsers_and_rules_reproduce_730_sessions_without_network():
     cal_bytes = CAL_SRC.read_bytes()
     cal_obj = json.loads(cal_bytes.decode("utf-8"))
     urls = cal_obj["markets"]["cn"]["source_urls"]
-    pages = [sse_html(), chinaclear_html(), gov_html()]
-    kinds = ["sse_annual_schedule", "chinaclear_settlement_notice", "state_council_holiday_notice"]
+    pages = [sse_html(), szse_html(), chinaclear_html(), gov_html()]
+    kinds = ["sse_annual_schedule", "szse_closure_notice",
+             "chinaclear_settlement_notice", "state_council_holiday_notice"]
     raws = []
     for i, (url, page, kind) in enumerate(zip(urls, pages, kinds)):
         text = cp.html_to_text(page)
@@ -282,7 +283,7 @@ def test_v465_parsers_and_rules_reproduce_730_sessions_without_network():
     assert ev["claimed_official_verified_years"] == [2026, 2027]
     assert ev["exchange_annual_notice_years"] == [2026]
     assert ev["state_council_rule_derived_years"] == [2027]
-    assert ev["exchange_partial_notice_years"] == []
+    assert ev["exchange_partial_notice_years"] == [2026]
     assert ev["chinaclear_notice_years"] == [2026]
     assert ev["exchange_annual_notice_covers_claimed_years"] is False
     assert ev["missing_exchange_annual_notice_for_claimed_years"] == [2027]
@@ -769,7 +770,7 @@ def test_v465_official_calendar_api_unchanged():
     assert official_calendar.load("cn") is not None
     prov = official_calendar.provenance("cn")
     assert prov["complete_open_dates"] is True
-    assert len(prov["source_urls"]) == 3
+    assert len(prov["source_urls"]) == 4
     assert prov["coverage_start"] == "2026-01-01" and prov["coverage_end"] == "2027-12-31"
     cal = official_calendar.load("cn")
     assert len(cal.open_dates) == 485
