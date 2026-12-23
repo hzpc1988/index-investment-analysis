@@ -318,6 +318,10 @@ _UUID_NON_SECRET_KEYS = {
     "order_id", "document_id", "node_id", "device_id", "client_id",
     "instance_id", "parent_id", "root_id", "group_id", "task_id", "ticket_id",
     "upload_id", "object_id", "entity_id",
+    # Provenance/reuse ledgers bind historical transaction identifiers
+    # (e.g. txn_id of an archived raw response), never credentials.
+    "txn_id", "transaction_id", "source_txn_id", "original_txn_id",
+    "raw_path", "original_raw_path", "trace_path", "original_trace_rel",
 }
 
 
@@ -657,6 +661,14 @@ def scan_file(p: Path) -> list[tuple[int, str, str]]:
                 if label == "环境变量下标赋值" and not _secret_like_value(hit):
                     continue
                 if label in ("Authorization 头（未加引号）", "curl 凭据参数", "netrc 密码"):
+                    # A dict field named ``reuse_authorization`` whose value is
+                    # a Python expression (capture.get(...)) is provenance
+                    # metadata, not an HTTP Authorization header.  Real
+                    # credential headers are literals/tokens without code
+                    # punctuation, so only skip expression-shaped matches.
+                    if label == "Authorization 头（未加引号）" and any(
+                            x in hit for x in ("(", ")", "[", "]", ".")):
+                        continue
                     if not _secret_like_value(hit):
                         continue
                 if label in ("头变量值", "头变量值（未加引号）", "头变量中的头值",
