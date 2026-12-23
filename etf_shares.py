@@ -589,7 +589,7 @@ def _validate_source_rows(rows, target: str, source: str) -> dict[str, dict]:
     return out
 
 
-def _read_cache(target: str) -> dict[str, dict] | None:
+def _read_cache(target: str, *, allow_expired: bool = False) -> dict[str, dict] | None:
     path = _cache_path(target)
     if not path.is_file():
         return None
@@ -617,7 +617,9 @@ def _read_cache(target: str) -> dict[str, dict] | None:
     try:
         _saved = dt.datetime.fromisoformat(obj["saved_at"])
         _ttl = float(obj.get("ttl_hours") or TTL_HOURS)
-        if dt.datetime.now().astimezone() - (_saved if _saved.tzinfo else _saved.astimezone()) >= dt.timedelta(hours=_ttl):
+        if (not allow_expired
+                and dt.datetime.now().astimezone() - (_saved if _saved.tzinfo else _saved.astimezone())
+                >= dt.timedelta(hours=_ttl)):
             invalid("超过TTL")
             return None
     except (TypeError, ValueError):
@@ -670,6 +672,18 @@ def _read_cache(target: str) -> dict[str, dict] | None:
         invalid("canonical hash 不符")
         return None
     return validated
+
+
+def load_cached_official_shares(target) -> dict[str, dict] | None:
+    """读取某历史交易日的完整官方份额缓存（哈希/日期/来源严格校验，不受当前 TTL 限制）。
+
+    只用于在目标 T 日份额尚未披露或接口失败时，按既有“份额最多滞后 1 个交易日”
+    规则回退到 T-1/T-2 的**实际披露日**记录；记录自带 shares_date，不冒充 T。
+    """
+    target_iso = _normalize_target(target)
+    with _LOCK:
+        cached = _read_cache(target_iso, allow_expired=True)
+    return _copy_mapping(cached) if cached is not None else None
 
 
 def _write_cache(target: str, rows: dict[str, dict], sse_count: int, szse_count: int,

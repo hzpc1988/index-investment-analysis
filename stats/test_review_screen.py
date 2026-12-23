@@ -1513,7 +1513,7 @@ def test_h03_stale_price_nav_premium_not_l4_or_pass(monkeypatch, tmp):
         "shares_date": out["shares_date"]}])
     assert dec["status"] == "unjudged"
     assert dec["reason"] == "etf_price_stale"
-    assert "trade_date=2026-12-10" in dec["note"]
+    assert "2026-12-10" in dec["note"] and "trade_date=" not in dec["note"]
 
 
 def test_h03_fresh_target_day_is_l4_and_pass(monkeypatch, tmp):
@@ -2083,7 +2083,12 @@ def test_r1_historical_asof_stale_price_is_unjudged(monkeypatch, tmp):
     assert out["trade_date"] == "2026-11-01" and out["shares_date"] == "2026-11-01"
     assert out["expected_trade_date"] == "2026-11-20"
     assert out["data_fresh"] is False and out["tier"] != "L4"
-    assert "trade_date=2026-11-01" in out["fresh_reason"]
+    # 新规则：价格可在 T-1 窗口内回退（本测试日历只有 11-01 一个前序交易日），
+    # 必须显式标 T-1回退与实际日期；份额/净值滞后仍判未核实。
+    assert out["price_fallback"] is True and out["price_fallback_label"] == "T-1回退"
+    assert out["price_target_date"] == "2026-11-20" and out["price_actual_date"] == "2026-11-01"
+    assert "shares_date=2026-11-01" in out["fresh_reason"]
+    assert "nav_date=2026-11-01" in out["fresh_reason"]
     dec = screen._decide_etf([{
         "code": "510300", "size": out["size_yi"], "tier": out["tier"],
         "data_fresh": out["data_fresh"], "fresh_reason": out["fresh_reason"],

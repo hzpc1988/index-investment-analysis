@@ -273,8 +273,12 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
                     "size_below_2yi", "etf_premium_over_5", "etf_not_tradable"):
                 if dec.status != CO.STATUS_REJECT:
                     issues.append(f"ETF 否决行 oracle={dec.status}")
-            if row.get("status") == "unjudged" and str(row.get("fail_reason") or "").startswith(
-                    ("etf_", "ETF", "size_fetch_failed")):
+            if row.get("status") == "unjudged" and (
+                    str(row.get("fail_reason") or "").startswith(
+                        ("etf_", "ETF", "size_fetch_failed"))
+                    or str(row.get("fail_reason_code") or "") in (
+                        "etf_data_incomplete", "etf_price_stale",
+                        "tracking_degraded", "size_fetch_failed")):
                 if dec.status not in (CO.STATUS_UNJUDGED,):
                     issues.append(f"ETF 资料不全行 oracle={dec.status}")
             if row.get("status") == "selected" and dec.status != CO.STATUS_PASS:
