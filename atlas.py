@@ -795,7 +795,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
                     calendar_provenance.capture_calendar_sources(
                         trace_dir=pathlib.Path(_td), timeout=20.0,
                         calendar_path=BASE / "market_calendar.json",
-                        archive_dir=out / "calendar_sources")
+                        archive_dir=out / "calendar_sources",
+                        reuse_scope={"report_key": f"atlas/{date}"})
                     calendar_provenance.build_calendar_provenance(
                         calendar_path=BASE / "market_calendar.json",
                         report_path=out / "calendar_provenance_report.json",
@@ -833,6 +834,13 @@ def _main_impl(argv: list[str] | None = None) -> int:
             return 1
         _guard.commit()
         _LAST_GUARD = None
+        try:
+            import calendar_source_reuse as _CSR
+            _CSR.mark_consumed(
+                BASE, f"atlas/{date}", out / "calendar_provenance_report.json",
+                seal_path=out / "seal.json")
+        except Exception as _mc_exc:  # noqa: BLE001
+            print(f"⚠️ 一次性授权消费登记失败：{type(_mc_exc).__name__}: {_mc_exc}", file=sys.stderr)
         if _fin.get("delivery_state") != "sealed_anchored":
             print("⚠️ 报告仅 sealed_unanchored（自洽、未由合格外部锚锚定）；"
                   "不得宣称已锚定/防回滚。", flush=True)

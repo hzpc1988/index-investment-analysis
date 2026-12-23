@@ -411,6 +411,28 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, area: str, code: str, day: 
                  "raw_sha256": (s.get("fetch") or {}).get("raw_sha256"),
                  "http_status": (s.get("fetch") or {}).get("http_status")}
                 for s in (cal_rep.get("sources") or []) if isinstance(s, dict)]
+            try:
+                import calendar_source_reuse as CSR
+                cal_prov["reused_sources"] = CSR.public_reused_sources(cal_rep)
+                if cv.get("verified") is True and cal_prov["reused_sources"]:
+                    _rows = CSR.reused_calendar_receipts(
+                        root, out_dir, trace_dir, cal_rep, day=day,
+                        parser_version=str(cal_rep.get("parser_version") or "calendar-provenance/1"))
+                    _have = {(str(r.get("raw_response_sha256") or ""), str(r.get("domain") or ""))
+                             for r in receipts}
+                    _added: list[str] = []
+                    for _rr in _rows:
+                        _key = (str(_rr.get("raw_response_sha256") or ""), str(_rr.get("domain") or ""))
+                        if _key in _have:
+                            continue
+                        receipts.append(_rr)
+                        _have.add(_key)
+                        _added.append(str(_rr.get("receipt_id") or ""))
+                    cal_prov["reused_receipt_ids"] = _added
+            except Exception as _reuse_exc:  # noqa: BLE001
+                cal_prov["verified"] = False
+                cal_prov.setdefault("failures", []).append(
+                    f"reuse_receipt_build_failed:{type(_reuse_exc).__name__}: {_reuse_exc}")
         except Exception as exc:  # noqa: BLE001
             cal_prov = {"verified": False, "status": "exception", "failures": [f"{type(exc).__name__}: {exc}"]}
     for tx, it in prepared:
@@ -516,10 +538,10 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, area: str, code: str, day: 
             "all_report_inputs_covered": p1a_complete,
             "all_report_inputs_covered_by_live_or_static_raw": p1a_complete,
             "missing_requirements": req_errors[:50],
-            "note": "single profile raw receipts: sliced fundamental/fs/tracking/universe list/meta/scheme + official calendar source pages + static calendar hash; failures retained.",
+            "note": "single profile raw receipts: sliced fundamental/fs/tracking/universe list/meta/scheme + official calendar source pages + static calendar hash; failures retained. 经用户一次性明确授权的历史留档复用来源以 evidence_grade=historical_archive_reuse_authorized / reused=true / fresh=false 单独标记，不是本轮新抓取。",
         },
         "receipts": receipts,
-        "transport_note": "HTTP: lixinger index endpoints + official index scheme + official calendar sources; static official calendar is hash-bound local derivative (not HTTP).",
+        "transport_note": "HTTP: lixinger index endpoints + official index scheme + official calendar sources; static official calendar is hash-bound local derivative (not HTTP); official calendar source reuse is explicitly authorized one-time historical archive reuse (not a fresh HTTP fetch this run).",
     }
     ledger["canonical_payload_sha256"] = _sha(PR._canonical_bytes(ledger))
     _write(out_dir / RAW_NAME, PR._canonical_bytes(ledger) + b"\n")

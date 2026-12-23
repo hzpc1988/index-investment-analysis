@@ -560,6 +560,7 @@ def capture_calendar_sources(
     user_agent: str | None = None,
     retries: int = 0,
     retry_delay: float = 1.0,
+    reuse_scope: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """真实抓取 calendar 的官方 source_urls，落盘原始 wire bytes + 文本 + 抓取元数据。
 
@@ -599,6 +600,7 @@ def capture_calendar_sources(
     delay = max(0.0, float(retry_delay))
     entries: list[dict[str, Any]] = []
     effective_trace: str | None = None
+    manifest_reuse_auth: dict[str, Any] | None = None
     with _trace_context(trace_dir) as td:
         effective_trace = td
         used_roles: set[str] = set()
@@ -626,6 +628,76 @@ def capture_calendar_sources(
                     break
                 if delay > 0:
                     time.sleep(delay * (2 ** attempt))
+            # 一次性授权复用（仅本轮真实抓取失败且显式传入 report_key scope 时才尝试）：
+            # 仍先做真实 HTTP 尝试并保留失败 attempts；绝不把历史 200 当成本轮新抓取。
+            reuse_denied: str | None = None
+            if fetch.get("ok") is not True and reuse_scope is not None:
+                try:
+                    import calendar_source_reuse as _CSR
+                    _rr = _CSR.try_reuse_source(
+                        cal_path.parent, url=url, role=role, use_scope=reuse_scope)
+                except Exception as _reuse_exc:  # noqa: BLE001 - 任何不满足一律拒绝复用
+                    reuse_denied = str(_reuse_exc) or type(_reuse_exc).__name__
+                else:
+                    _reused_raw = bytes(_rr["raw"])
+                    _reuse = _rr["reuse"]
+                    _hist = _reuse.get("original_fetch") or {}
+                    _ct = str(_hist.get("content_type") or "text/html")
+                    _ce = str(_hist.get("content_encoding") or "")
+                    _text, _text_err = _wire_to_text(_reused_raw, _ce, _ct)
+                    _dec, _dec_err = _decode_transfer(_reused_raw, _ce)
+                    _text_bytes = _text.encode("utf-8") if _text is not None else None
+                    _reused_sha = _sha(_reused_raw)
+                    _reuse["archive"]["file"] = f"raw/{role}-{_reused_sha[:16]}.bin"
+                    fetch = {
+                        "ok": True,
+                        "reused": True,
+                        "fresh": False,
+                        "transport": _CSR.REUSE_TRANSPORT,
+                        "provenance_label": _CSR.REUSE_LABEL,
+                        # 200 是历史原始响应的观测值（http_status_origin 明示来源）；
+                        # 本轮真实 HTTP 尝试均为失败，保留在 attempts。
+                        "http_status": int(_hist.get("http_status") or 200),
+                        "http_status_origin": "historical_capture:" + str(_hist.get("started_at") or ""),
+                        "final_url": url,
+                        "content_type": _ct,
+                        "content_encoding": _ce,
+                        "http_headers": ({"content-type": _ct} if _ct else {}),
+                        "wire_bytes": len(_reused_raw),
+                        "raw_sha256": _reused_sha,
+                        "decoded_bytes": len(_dec) if _dec is not None else None,
+                        "decoded_sha256": _sha(_dec) if _dec is not None else None,
+                        "text_chars": len(_text) if _text is not None else None,
+                        "text_sha256": _sha(_text_bytes) if _text_bytes is not None else None,
+                        "text_error": _text_err,
+                        "fetched_at": str(_hist.get("started_at") or ""),
+                        "reused_at": _utc_now(),
+                        "elapsed_ms": 0.0,
+                        "error": None,
+                        "reuse": _reuse,
+                        "fresh_fetch_failure": {
+                            "attempts": len(attempts),
+                            "http_status": attempts[-1].get("http_status") if attempts else None,
+                            "error_type": attempts[-1].get("error_type") if attempts else None,
+                            "error": attempts[-1].get("error") if attempts else None,
+                        },
+                    }
+                    raw = _reused_raw
+                    text = _text
+                    _atomic_write(arc / _CSR.REUSE_AUTH_FILENAME, _rr["auth_bytes"])
+                    manifest_reuse_auth = {
+                        "file": _CSR.REUSE_AUTH_FILENAME,
+                        "sha256": _sha(_rr["auth_bytes"]),
+                        "authorization_id": _reuse.get("authorization_id"),
+                    }
+                    if effective_trace:
+                        _ldir = pathlib.Path(effective_trace) / "raw"
+                        _ldir.mkdir(parents=True, exist_ok=True)
+                        _lname = f"reuse-{role}-{_reused_sha[:16]}.bin"
+                        _lp = _ldir / _lname
+                        if not _lp.is_file() or _sha(_lp.read_bytes()) != _reused_sha:
+                            _atomic_write(_lp, _reused_raw)
+                        _reuse["ledger_raw_path"] = f"raw/{_lname}"
             sha = fetch["raw_sha256"]
             stem = f"{role}-{sha[:16]}"
             raw_file: dict[str, Any] | None = None
@@ -639,18 +711,21 @@ def capture_calendar_sources(
                 tbytes = text.encode("utf-8")
                 _atomic_write(text_dir / tname, tbytes)
                 text_file = {"name": tname, "sha256": _sha(tbytes), "chars": len(text)}
-            if effective_trace:
+            if effective_trace and fetch.get("reused") is not True:
                 txs = _txns_for_url(_read_trace_transactions(effective_trace, include_index=False), url)
                 if txs:
                     latest = txs[-1]
                     summary = _trace_summary(latest)
                     summary["hash_matches_capture"] = bool(latest.get("raw_response_sha256") == sha)
                     fetch["trace"] = summary
-            entries.append({
+            _entry = {
                 "role": role, "kind": kind, "url": url, "fetch": fetch,
                 "raw_file": raw_file, "text_file": text_file,
                 "attempts": attempts,
-            })
+            }
+            if reuse_denied is not None:
+                _entry["reuse_denied"] = reuse_denied
+            entries.append(_entry)
     manifest: dict[str, Any] = {
         "schema": CAPTURE_SCHEMA,
         "captured_at": _utc_now(),
@@ -664,6 +739,8 @@ def capture_calendar_sources(
         "user_agent": user_agent or DEFAULT_USER_AGENT,
         "sources": entries,
     }
+    if manifest_reuse_auth is not None:
+        manifest["reuse_authorization"] = manifest_reuse_auth
     _write_json(arc / CAPTURE_FILENAME, manifest)
     return manifest
 
@@ -1263,10 +1340,17 @@ def _analyze(
                 parse = _parse_source(kind, text)
                 if not parse.get("ok"):
                     _add_unique(failures, f"parse_failed:{role}:{parse.get('error')}")
+        _is_reused = fetch.get("reused") is True
+        if _is_reused:
+            _rs = fetch.get("reuse") if isinstance(fetch.get("reuse"), Mapping) else {}
+            _add_unique(warnings, f"historical_archive_reuse:{role}:{_rs.get('authorization_id')}:non_fresh_source")
         out_src = {
             "role": role, "kind": kind, "url": url,
             "fetch": fetch, "raw_file": dict(item.get("raw_file") or {}),
             "parse": parse,
+            "provenance": "historical_archive_reuse" if _is_reused else "fresh_http_this_run",
+            "provenance_label": (str(fetch.get("provenance_label") or "历史真实留档复用（非本轮新抓取）")
+                                 if _is_reused else "本轮真实 HTTP 抓取"),
         }
         sources_out.append(out_src)
         parsed_for_derive.append(out_src)
@@ -1333,6 +1417,26 @@ def _analyze(
     missing_exchange = [y for y in claimed if y not in exchange_years]
     for y in missing_exchange:
         _add_unique(warnings, f"exchange_annual_notice_missing_for_claimed_year:{y}:{years_out.get(str(y), {}).get('method', 'no_basis')}")
+    reused_evidence: list[dict[str, Any]] = []
+    for _s in sources_out:
+        _f = _s.get("fetch") if isinstance(_s.get("fetch"), Mapping) else {}
+        if _f.get("reused") is not True:
+            continue
+        _r = _f.get("reuse") if isinstance(_f.get("reuse"), Mapping) else {}
+        _o = _r.get("original_fetch") if isinstance(_r.get("original_fetch"), Mapping) else {}
+        reused_evidence.append({
+            "role": _s.get("role"), "url": _s.get("url"),
+            "label": "历史真实留档复用（非本轮新抓取）",
+            "fresh": False, "reused": True,
+            "authorization_id": _r.get("authorization_id"),
+            "authorized_by": _r.get("authorized_by"),
+            "authorized_at": _r.get("authorized_at"),
+            "use_scope": dict(_r.get("use_scope") or {}) if isinstance(_r.get("use_scope"), Mapping) else {},
+            "original_txn_id": _o.get("txn_id"),
+            "original_raw_path": _o.get("raw_path"),
+            "original_fetched_at": _o.get("started_at"),
+            "raw_sha256": _f.get("raw_sha256"),
+        })
     evidence: dict[str, Any] = {
         "claimed_official_verified_years": claimed,
         "exchange_annual_notice_years": exchange_years,
@@ -1344,7 +1448,10 @@ def _analyze(
             "交易所年度休市公告逐条覆盖的年份见 exchange_annual_notice_years；其余年份由国务院办公厅"
             "节假日安排通知 + 显式周末/调休规则推导（state_council_rule_derived_years），"
             "不能称为“交易所休市公告已逐条核验”。深交所当前来源只覆盖 2026 年中秋节、国庆节，仅作交叉核对。"
+            "historical_archive_reuse 列出经用户一次性明确授权、且原始字节 SHA-256 已复核的历史留档复用来源；"
+            "它们不是本轮新抓取，fresh=false。"
         ),
+        "historical_archive_reuse": reused_evidence,
     }
     return {
         "sources": sources_out,
@@ -1365,11 +1472,12 @@ def _copy_bundle(src_arc: pathlib.Path, dst_arc: pathlib.Path, capture: Mapping[
     dst_arc.mkdir(parents=True, exist_ok=True)
     (dst_arc / RAW_DIRNAME).mkdir(parents=True, exist_ok=True)
     (dst_arc / TEXT_DIRNAME).mkdir(parents=True, exist_ok=True)
-    try:
-        if (src_arc / CAPTURE_FILENAME).is_file() and (src_arc / CAPTURE_FILENAME).resolve() != (dst_arc / CAPTURE_FILENAME).resolve():
-            _atomic_write(dst_arc / CAPTURE_FILENAME, (src_arc / CAPTURE_FILENAME).read_bytes())
-    except OSError:
-        pass
+    for _extra in (CAPTURE_FILENAME, "reuse_authorization.json"):
+        try:
+            if (src_arc / _extra).is_file() and (src_arc / _extra).resolve() != (dst_arc / _extra).resolve():
+                _atomic_write(dst_arc / _extra, (src_arc / _extra).read_bytes())
+        except OSError:
+            pass
     for item in raw_sources:
         name = str((item.get("raw_file") or {}).get("name") or "")
         raw = item.get("raw_bytes") or b""
@@ -1447,6 +1555,21 @@ def build_calendar_provenance(
                 _add_unique(failures, f"archive_hash_mismatch:{s['role']}")
         if capture.get("calendar_file_sha256") and capture["calendar_file_sha256"] != _sha(cal_bytes):
             _add_unique(failures, "capture_calendar_changed_since_capture")
+        # 历史留档复用：build 阶段也独立核对授权副本 + 原始字节哈希/历史事务，
+        # 未授权/哈希不符时报告 verification.verified 直接为 False。
+        for _src in analysis["sources"]:
+            _sf = _src.get("fetch") if isinstance(_src.get("fetch"), Mapping) else {}
+            if _sf.get("reused") is not True:
+                continue
+            try:
+                import calendar_source_reuse as _CSR
+                _rf, _rw, _ = _CSR.verify_reuse_source(_src, bundle_dir=arc, root=cal_path.parent)
+                for _x in _rf:
+                    _add_unique(failures, _x)
+                for _x in _rw:
+                    _add_unique(warnings, _x)
+            except Exception as _reuse_exc:  # noqa: BLE001
+                _add_unique(failures, f"reuse_verification_exception:{type(_reuse_exc).__name__}")
 
     comp = analysis["comparison"]
     report: dict[str, Any] = {
@@ -1483,6 +1606,7 @@ def build_calendar_provenance(
             "trace_dir": capture.get("trace_dir"),
             "timeout_seconds": capture.get("timeout_seconds"),
             "source_urls": capture.get("source_urls"),
+            "reuse_authorization": capture.get("reuse_authorization"),
         },
     }
     if report_path is not None:
@@ -1664,6 +1788,8 @@ def verify_calendar_provenance(
     raw_sources: list[dict[str, Any]] = []
     bindings: list[dict[str, Any]] = []
     src_summaries: list[dict[str, Any]] = []
+    reused_summaries: list[dict[str, Any]] = []
+    result["reused_sources"] = reused_summaries
     for item in report_sources:
         if not isinstance(item, dict):
             _add_unique(failures, "report_source_not_object")
@@ -1683,7 +1809,40 @@ def verify_calendar_provenance(
             ap = bundle / RAW_DIRNAME / name
             if ap.is_file():
                 arch_raw = ap.read_bytes()
-        if trace_path is not None:
+        _is_reused = bool(fetch.get("reused") is True
+                          or fetch.get("transport") == "historical_archive_reuse")
+        if _is_reused:
+            # 历史留档复用：绝不要求本轮 trace 有新的 HTTP200；独立核对显式
+            # 授权快照（含随报告归档的授权副本）+ 历史原始字节 SHA-256 +
+            # 历史事务（若原始 trace 在当前 root 可读）。其余来源仍走原严格路径。
+            try:
+                import calendar_source_reuse as _CSR
+                rfails, rwarns, rsummary = _CSR.verify_reuse_source(
+                    item, bundle_dir=bundle, root=cal_path.parent)
+                for f in rfails:
+                    _add_unique(failures, f)
+                for w in rwarns:
+                    _add_unique(warnings, w)
+            except Exception as exc:  # noqa: BLE001
+                rsummary = {"role": role, "url": url, "reused": True, "fresh": False}
+                _add_unique(failures, f"reuse_verification_exception:{role}:{type(exc).__name__}")
+            if not arch_raw:
+                _add_unique(failures, f"archive_missing:{role}")
+            else:
+                raw = arch_raw
+                raw_from = "authorized_archive_reuse"
+                if _sha(raw) != fetched_sha:
+                    _add_unique(failures, f"raw_hash_mismatch:{role}")
+                if len(raw) != int(fetch.get("wire_bytes") or 0):
+                    _add_unique(failures, f"archive_bytes_mismatch:{role}")
+            binding = {"role": role, "url": url, "reused": True, "fresh": False,
+                       "raw_source": raw_from, "raw_bytes": len(raw),
+                       "current_trace_binding_skipped": True,
+                       **({k: v for k, v in rsummary.items() if k not in ("role", "url")})}
+            bindings.append(binding)
+            if rsummary:
+                reused_summaries.append(dict(rsummary))
+        elif trace_path is not None:
             tfails, binding = _trace_binding_check(txs, trace_path, item, fetched_sha)
             for f in tfails:
                 _add_unique(failures, f)
@@ -1724,6 +1883,16 @@ def verify_calendar_provenance(
             "role": role, "url": url, "fetch_ok": bool(fetch.get("ok")),
             "http_status": fetch.get("http_status"), "raw_sha256": fetched_sha,
             "wire_bytes": fetch.get("wire_bytes"), "raw_source": raw_from,
+            "reused": _is_reused, "fresh": not _is_reused,
+            "provenance_label": fetch.get("provenance_label") if _is_reused else "本轮真实 HTTP 抓取",
+            **({"http_status_origin": fetch.get("http_status_origin"),
+                "authorized_by": ((fetch.get("reuse") or {}).get("authorized_by")),
+                "authorized_at": ((fetch.get("reuse") or {}).get("authorized_at")),
+                "authorization_id": ((fetch.get("reuse") or {}).get("authorization_id")),
+                "original_txn_id": (((fetch.get("reuse") or {}).get("original_fetch") or {}).get("txn_id")),
+                "original_fetched_at": (((fetch.get("reuse") or {}).get("original_fetch") or {}).get("started_at")),
+                "original_trace_verified": (rsummary or {}).get("original_trace_verified")}
+               if _is_reused else {}),
         })
 
     rebuilt = _analyze(use_area, cal_bytes, cal_obj, raw_sources)

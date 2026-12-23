@@ -696,6 +696,28 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
                  "raw_sha256": (s.get("fetch") or {}).get("raw_sha256"),
                  "http_status": (s.get("fetch") or {}).get("http_status")}
                 for s in (_cal_rep.get("sources") or []) if isinstance(s, dict)]
+            try:
+                import calendar_source_reuse as _CSR
+                _cal_prov["reused_sources"] = _CSR.public_reused_sources(_cal_rep)
+                if _cv.get("verified") is True and _cal_prov["reused_sources"]:
+                    _reuse_rows = _CSR.reused_calendar_receipts(
+                        root, out_dir, trace_dir, _cal_rep, day=day,
+                        parser_version=str(_cal_rep.get("parser_version") or "calendar-provenance/1"))
+                    _have = {(str(r.get("raw_response_sha256") or ""), str(r.get("domain") or ""))
+                             for r in receipts}
+                    _added: list[str] = []
+                    for _rr in _reuse_rows:
+                        _key = (str(_rr.get("raw_response_sha256") or ""), str(_rr.get("domain") or ""))
+                        if _key in _have:
+                            continue
+                        receipts.append(_rr)
+                        _have.add(_key)
+                        _added.append(str(_rr.get("receipt_id") or ""))
+                    _cal_prov["reused_receipt_ids"] = _added
+            except Exception as _reuse_exc:  # noqa: BLE001
+                _cal_prov["verified"] = False
+                _cal_prov.setdefault("failures", []).append(
+                    f"reuse_receipt_build_failed:{type(_reuse_exc).__name__}: {_reuse_exc}")
             _src_map = {str(s.get("raw_sha256") or ""): str(s.get("role") or "")
                         for s in _cal_prov.get("sources", []) if _is_hash(str(s.get("raw_sha256") or ""))}
             for r in receipts:
@@ -802,9 +824,9 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
         "coverage": {"p1a_complete": p1a_complete,
                      "all_report_inputs_covered": p1a_complete,
                      "all_report_inputs_covered_by_live_or_static_raw": p1a_complete,
-                     "note": "原始 HTTP 逐请求回执；未成功的尝试也保留为失败事务。官方日历为本地静态官方派生文件（非 HTTP），明示 transport=static_file。"},
+                     "note": "原始 HTTP 逐请求回执；未成功的尝试也保留为失败事务。官方日历为本地静态官方派生文件（非 HTTP），明示 transport=static_file。经用户一次性明确授权的历史留档复用来源以 evidence_grade=historical_archive_reuse_authorized / reused=true / fresh=false 单独标记，不是本轮新抓取。"},
         "receipts": receipts,
-        "transport_note": "HTTP: lixinger/tencent/exchange/eastmoney/candidate_b；official_calendar_static: local derivative of official notices, hash-bound",
+        "transport_note": "HTTP: lixinger/tencent/exchange/eastmoney/candidate_b；official_calendar_static: local derivative of official notices, hash-bound；official_calendar_source: 本轮 HTTP 或经一次性明确授权并复核原始字节哈希的历史留档复用（非本轮新抓取）",
     }
     ledger["canonical_payload_sha256"] = _sha_bytes(_canonical_bytes(ledger))
     _atomic_write(out_dir / "p1a_raw_receipts.json", _canonical_bytes(ledger) + b"\n")
@@ -855,6 +877,12 @@ def verify_ledger(root: pathlib.Path, ledger: dict[str, Any], normalized_ledger:
                 bad.append(f"receipt_success_status_invalid:{rid}")
             if not (isinstance(r.get("http_status"), int) and 200 <= r["http_status"] < 300):
                 bad.append(f"receipt_success_http_invalid:{rid}")
+            if r.get("reused") is True or r.get("evidence_grade") == "historical_archive_reuse_authorized":
+                try:
+                    import calendar_source_reuse as _CSR
+                    bad.extend(_CSR.verify_receipt_record(r))
+                except Exception as exc:  # noqa: BLE001
+                    bad.append(f"reuse_receipt_verify_exception:{rid}:{type(exc).__name__}")
             if arch is not None:
                 rel = str(r.get("raw_response_path") or "")
                 rp = arch / rel

@@ -1,0 +1,33 @@
+{
+ "schema": "iia-calendar-source-reuse-authorization/1",
+ "enabled": true,
+ "one_time": true,
+ "authorization_id": "user-20261223-1227-szse-once",
+ "authorized_by": "用户（仓库所有者）",
+ "authorized_at": "2026-12-23T12:27:00+08:00",
+ "scope": {
+  "purpose": "仅本次：v480 重签 000300 单指数报告与选指合并报告，仅允许复用下列一条深交所历史真实成功抓取原文；每份报告成功交付一次即消费，过期自动拒绝。",
+  "version": "480",
+  "valid_from": "2026-12-23T12:27:00+08:00",
+  "valid_until": "2026-12-23T23:59:59+08:00",
+  "allowed_report_keys": [
+   "single/cn/000300/20261222",
+   "atlas/20261223"
+  ],
+  "allowed_use": "仅在对应报告本轮真实 HTTP 抓取失败后，从历史成功归档按精确 URL/raw SHA-256 复用；不得冒充本轮新抓取，不适用于其他来源/报告/版本/日期。"
+ },
+ "sources": [
+  {
+   "role": "szse_closure_notice",
+   "kind": "szse_closure_notice",
+   "url": "https://www.szse.cn/www/disclosure/notice/general/t20260917_622911.html",
+   "raw_sha256": "7b0c4264d27f4ba14a1904ab31cb3b2b870e4e68d6b8d8c0f6cf4254c1a045a4",
+   "raw_bytes": 24292,
+   "original_trace_rel": ".iia_traces/single-20261223-094442-19072-f9j_p40o",
+   "original_txn_id": "3001fa02-9420-447a-acca-2507be55196f",
+   "original_raw_path": "raw/3001fa02-9420-447a-acca-2507be55196f.bin",
+   "original_fetched_at": "2026-12-23T01:48:00.669Z",
+   "original_http_status": 200
+  }
+ ]
+}

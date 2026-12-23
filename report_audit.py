@@ -666,6 +666,14 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
                                 for s in (_cal_rep_obj.get("sources") or []) if isinstance(s, dict)]
                 if _cal_led.get("sources") != _led_sources:
                     _cal_bad.append("calendar_provenance_ledger_sources_mismatch")
+                try:
+                    import calendar_source_reuse as _CSR
+                    _reused_now = _CSR.public_reused_sources(_cal_rep_obj)
+                except Exception as _reuse_audit_exc:  # noqa: BLE001
+                    _reused_now = []
+                    _cal_bad.append(f"reuse_summary_error:{type(_reuse_audit_exc).__name__}")
+                if _cal_led.get("reused_sources", []) != _reused_now:
+                    _cal_bad.append("calendar_provenance_ledger_reused_sources_mismatch")
             _check(checks, "calendar.provenance", not _cal_bad,
                    **({"bad": _cal_bad[:20]} if _cal_bad else {}))
             if not _cal_bad:
@@ -675,6 +683,7 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
                     "calendar_canonical_sha256": _cal_rep_obj.get("calendar_canonical_sha256"),
                     "report_sha256": C.sha256_file(_cal_p),
                     "evidence": _cal_rep_obj.get("evidence"),
+                    "reused_sources": _cal_led.get("reused_sources", []),
                     "warnings": (_cal_rep_obj.get("verification") or {}).get("warnings"),
                 }
         except Exception as exc:  # noqa: BLE001
