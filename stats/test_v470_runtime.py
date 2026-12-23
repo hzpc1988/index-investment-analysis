@@ -6,6 +6,7 @@ import pathlib
 import pytest
 import atlas
 import report_delivery
+import report_seal
 import snapshot
 
 
@@ -44,6 +45,13 @@ def test_v471_atlas_publishes_complete_report_even_when_many_unjudged(tmp_path, 
 
     monkeypatch.setattr(report_delivery, "begin_build", lambda root, out_: _Guard())
     monkeypatch.setattr(atlas, "_write_combined", lambda *a, **k: calls.setdefault("combined", True))
+    # This is an orchestration-only test: children and the combined writer are
+    # stubbed, so there are no real reports for the seal inputs or the snapshot
+    # auditor.  Stub those two boundaries explicitly; the real snapshot audit
+    # path is covered by test_v480_atlas_delivery_isolation.py.
+    monkeypatch.setattr(report_seal, "build_key_values", lambda *a, **k: {})
+    monkeypatch.setattr(report_delivery, "finalize_generation_snapshot",
+                        lambda *a, **k: {"passed": True})
     rc = atlas._main_impl(["选指", "--out", str(out), "--refresh", "--workers", "1"])
     assert rc == 3
     assert calls.get("abort", 0) == 0
