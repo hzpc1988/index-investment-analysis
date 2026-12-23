@@ -151,7 +151,7 @@ def _gap_fold_html(label: str, gaps: list[dict[str, Any]]) -> str:
     return (
         f'<details class="gap-fold" data-metric="{html.escape(label)}" '
         f'id="gaps-{label.lower()}">'
-        f'<summary><span>未计入</span><b>{count} 条</b></summary>'
+        f'<summary aria-label="{html.escape(label)} 未计入明细"></summary>'
         f'<div class="gap-body"><div class="gap-popover">'
         f'<div class="gap-popover-head"><b>{html.escape(label)} 未计入指数</b>'
         f'<span>{count} 条</span></div>{body}</div></div></details>'
@@ -520,8 +520,9 @@ body{margin:0;background:
 .meta b{display:block;font-size:10.5px;letter-spacing:.1em;color:var(--muted);margin-bottom:5px;font-weight:700}
 .meta span{font-size:22px;font-variant-numeric:tabular-nums;letter-spacing:-.3px}
 section.panel{margin:0 0 54px}
-.panel-head{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;
+.panel-head{display:flex;justify-content:flex-start;align-items:flex-end;gap:24px;
   border-top:1px solid var(--line);padding-top:30px;margin-top:8px}
+.panel-title{display:flex;align-items:center;gap:10px}
 .panel-head h2{font-family:Georgia,"Songti SC",serif;font-size:30px;margin:0;font-weight:600;letter-spacing:-.5px}
 .panel-head .desc{color:var(--muted);font-size:12.5px;margin-top:5px;max-width:900px}
 .pill{font-size:11.5px;color:#47513f;background:#eef1e5;border:1px solid #dce3d1;
@@ -682,12 +683,11 @@ table tbody tr:hover{background:#f6f9f2}
 details.gap-fold{position:relative;flex:0 0 auto;align-self:flex-end;border:0;
   margin:0;padding:0;font-size:12px;line-height:1.5}
 details.gap-fold>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;
-  gap:6px;padding:4px 10px;border:1px solid #d5e4d9;border-radius:999px;background:#f2f8f3;
+  gap:0;padding:2px 6px;border:1px solid #d5e4d9;border-radius:999px;background:#f2f8f3;
   color:#3c6b4e;font-size:11px;font-weight:700;white-space:nowrap;user-select:none}
 details.gap-fold>summary::-webkit-details-marker{display:none}
 details.gap-fold>summary::after{content:"▸";color:#7cae89;font-size:13px;line-height:1}
 details.gap-fold[open]>summary::after{content:"▾"}
-details.gap-fold>summary b{color:#2f5d3d;font-weight:750;font-variant-numeric:tabular-nums}
 details.gap-fold>summary:hover{background:#e9f3ec;border-color:#bfd6c6}
 .gap-body{position:absolute;right:0;top:calc(100% + 8px);z-index:30;
   width:min(600px,calc(100vw - 48px));max-height:360px;overflow:auto;
@@ -1086,10 +1086,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         sections.append(f'''
 <section class="panel" id="{label.lower()}">
   <div class="panel-head">
-    <div>
-      <h2>{label}-TTM 五分区占比</h2>
-    </div>
-    {gap_fold}
+    <div class="panel-title"><h2>{label}-TTM 五分区占比</h2>{gap_fold}</div>
   </div>
   <div class="kpis">{"".join(kpis)}</div>
   <div class="chart-card">
