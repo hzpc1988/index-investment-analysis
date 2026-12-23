@@ -662,10 +662,28 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
                     _cal_bad.append("calendar_provenance_ledger_calendar_hash_mismatch")
                 _led_sources = [{"role": s.get("role"), "url": s.get("url"),
                                  "raw_sha256": (s.get("fetch") or {}).get("raw_sha256"),
-                                 "http_status": (s.get("fetch") or {}).get("http_status")}
-                                for s in (_cal_rep_obj.get("sources") or []) if isinstance(s, dict)]
+                                 "http_status": (s.get("fetch") or {}).get("http_status"),
+                                 "ok": bool((s.get("fetch") or {}).get("ok")),
+                                 "reused": bool((s.get("fetch") or {}).get("reused")),
+                                 "failure_tolerated": bool(s.get("failure_tolerated"))}
+                                for s in (_cal_rep_obj.get("sources") or [])
+                                if isinstance(s, dict) and s.get("optional") is not True]
                 if _cal_led.get("sources") != _led_sources:
                     _cal_bad.append("calendar_provenance_ledger_sources_mismatch")
+                _optional_now = CP.public_optional_sources(_cal_rep_obj)
+                if _cal_led.get("optional_sources", []) != _optional_now:
+                    _cal_bad.append("calendar_provenance_ledger_optional_sources_mismatch")
+                _tolerated_now = CP.public_tolerated_sources(_cal_rep_obj)
+                if _cal_led.get("tolerated_sources", []) != _tolerated_now:
+                    _cal_bad.append("calendar_provenance_ledger_tolerated_sources_mismatch")
+                try:
+                    import historical_archive_reuse as _HAR
+                    _reused_now = _HAR.public_reused_sources(_cal_rep_obj)
+                except Exception as _reuse_audit_exc:  # noqa: BLE001
+                    _reused_now = []
+                    _cal_bad.append(f"reuse_summary_error:{type(_reuse_audit_exc).__name__}")
+                if _cal_led.get("reused_sources", []) != _reused_now:
+                    _cal_bad.append("calendar_provenance_ledger_reused_sources_mismatch")
             _check(checks, "calendar.provenance", not _cal_bad,
                    **({"bad": _cal_bad[:20]} if _cal_bad else {}))
             if not _cal_bad:
@@ -675,10 +693,29 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
                     "calendar_canonical_sha256": _cal_rep_obj.get("calendar_canonical_sha256"),
                     "report_sha256": C.sha256_file(_cal_p),
                     "evidence": _cal_rep_obj.get("evidence"),
+                    "reused_sources": _cal_led.get("reused_sources", []),
+                    "optional_sources": _cal_led.get("optional_sources", []),
+                    "tolerated_sources": _cal_led.get("tolerated_sources", []),
                     "warnings": (_cal_rep_obj.get("verification") or {}).get("warnings"),
                 }
         except Exception as exc:  # noqa: BLE001
             _check(checks, "calendar.provenance", False, error=f"{type(exc).__name__}: {exc}")
+    # v480 通用持续授权历史留档复用：candidate_b / etf 复用回执必须逐条命中
+    # 报告旁冻结的精确 raw SHA 白名单，授权哈希/范围/报告键/历史事务一致；
+    # 不消费、不过期、不自动撤销。
+    if _ver >= 465:
+        try:
+            import historical_archive_reuse as _AH
+            _ah_path = out / "p1a_raw_receipts.json"
+            _ah_led = json.loads(_ah_path.read_text(encoding="utf-8")) if _ah_path.is_file() else {}
+            _ah_bad, _ah_cov = _AH.verify_out_dir(root, out, _ah_led)
+            _check(checks, "p1a.historical_archive_reuse_authorization", not _ah_bad,
+                   **({"bad": _ah_bad[:20]} if _ah_bad else {}))
+            if not _ah_bad and _ah_cov:
+                ctx.setdefault("coverage", {})["historical_archive_reuse_authorization"] = _ah_cov
+        except Exception as exc:  # noqa: BLE001
+            _check(checks, "p1a.historical_archive_reuse_authorization", False,
+                   error=f"{type(exc).__name__}: {exc}")
     changed_final: list[str] = []
     try:
         rp2 = C.safe_relpath(root, str((manifest.get("report") or {}).get("path") or ""))

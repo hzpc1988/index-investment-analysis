@@ -694,18 +694,68 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
             _cal_prov["sources"] = [
                 {"role": s.get("role"), "url": s.get("url"),
                  "raw_sha256": (s.get("fetch") or {}).get("raw_sha256"),
-                 "http_status": (s.get("fetch") or {}).get("http_status")}
-                for s in (_cal_rep.get("sources") or []) if isinstance(s, dict)]
+                 "http_status": (s.get("fetch") or {}).get("http_status"),
+                 "ok": bool((s.get("fetch") or {}).get("ok")),
+                 "reused": bool((s.get("fetch") or {}).get("reused")),
+                 "failure_tolerated": bool(s.get("failure_tolerated"))}
+                for s in (_cal_rep.get("sources") or [])
+                if isinstance(s, dict) and s.get("optional") is not True]
+            _cal_prov["optional_sources"] = _CP.public_optional_sources(_cal_rep)
+            _cal_prov["tolerated_sources"] = _CP.public_tolerated_sources(_cal_rep)
+            _cal_evidence = _cal_rep.get("evidence") or {}
+            _cal_prov["declared_unavailable_official_sources"] = list(
+                _cal_evidence.get("declared_unavailable_official_sources") or [])
+            _cal_prov["configured_official_source_roles"] = list(
+                _cal_evidence.get("configured_official_source_roles") or [])
+            _cal_prov["tolerated_failure_roles"] = list(
+                _cal_evidence.get("tolerated_failure_roles") or [])
+            try:
+                import historical_archive_reuse as _HAR
+                _cal_prov["reused_sources"] = _HAR.public_reused_sources(_cal_rep)
+                if _cv.get("verified") is True and _cal_prov["reused_sources"]:
+                    _reuse_rows = _HAR.reused_calendar_receipts(
+                        root, out_dir, trace_dir, _cal_rep, day=day,
+                        parser_version=str(_cal_rep.get("parser_version") or "calendar-provenance/1"))
+                    _have = {(str(r.get("raw_response_sha256") or ""), str(r.get("domain") or ""))
+                             for r in receipts}
+                    _added: list[str] = []
+                    for _rr in _reuse_rows:
+                        _key = (str(_rr.get("raw_response_sha256") or ""), str(_rr.get("domain") or ""))
+                        if _key in _have:
+                            continue
+                        receipts.append(_rr)
+                        _have.add(_key)
+                        _added.append(str(_rr.get("receipt_id") or ""))
+                    _cal_prov["reused_receipt_ids"] = _added
+            except Exception as _reuse_exc:  # noqa: BLE001
+                _cal_prov["verified"] = False
+                _cal_prov.setdefault("failures", []).append(
+                    f"reuse_receipt_build_failed:{type(_reuse_exc).__name__}: {_reuse_exc}")
+            # 成功来源的 raw hash 映射（失败/空响应也带有空 body 的 sha256，不能拿它
+            # 去归类其它网络失败事务）；失败尝试按 endpoint URL 精确匹配到官方来源。
             _src_map = {str(s.get("raw_sha256") or ""): str(s.get("role") or "")
-                        for s in _cal_prov.get("sources", []) if _is_hash(str(s.get("raw_sha256") or ""))}
+                        for s in _cal_prov.get("sources", [])
+                        if s.get("ok") is True and _is_hash(str(s.get("raw_sha256") or ""))}
+            _url_map = {str(s.get("url") or "").strip().rstrip("/"): str(s.get("role") or "")
+                        for s in _cal_prov.get("sources", []) if str(s.get("url") or "").strip()}
             for r in receipts:
-                if r.get("domain") in ("other", "unknown") and r.get("raw_response_sha256") in _src_map:
+                if r.get("domain") not in ("other", "unknown"):
+                    continue
+                _role = ""
+                if r.get("success") is True and r.get("raw_response_sha256") in _src_map:
                     _role = _src_map[str(r["raw_response_sha256"])]
+                else:
+                    _ep = str(r.get("endpoint") or "").strip().rstrip("/")
+                    if _ep in _url_map:
+                        _role = _url_map[_ep]
+                if _role:
                     r["domain"] = "official_calendar_source"
                     r["input_key"] = "cn:" + _role
-                    r["evidence_grade"] = "official_calendar_source_raw"
+                    r["evidence_grade"] = ("official_calendar_source_raw" if r.get("success") is True
+                                           else "official_calendar_source_failed_attempt")
                     r["parser_version"] = str(_cal_rep.get("parser_version") or "calendar-provenance/1")
-            _cal_src_roles = ["cn:" + v for v in _src_map.values()]
+            _cal_src_roles = sorted({"cn:" + str(s.get("role") or "")
+                                     for s in _cal_prov.get("sources", [])})
         except Exception as _cal_exc:  # noqa: BLE001
             _cal_prov = {"verified": False, "status": "exception",
                          "failures": [f"{type(_cal_exc).__name__}: {_cal_exc}"]}
@@ -717,6 +767,19 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
                       "missing": missing[:80], "missing_count": len(missing),
                       "success_receipts": len(success_rows),
                       "failed_attempts": sum(1 for r in receipts if r["domain"] == name and not r["success"])}
+
+    # 通用持续授权历史留档复用：仅在本轮真实抓取后仍缺少、且精确命中白名单
+    # raw SHA 的 candidate_b / etf 才补；本轮成功优先，旧留档不覆盖新回执。
+    _hist_info: dict[str, Any] = {"used": False, "authorization_present": False}
+    try:
+        import historical_archive_reuse as _HAR
+        _hist_added, _hist_info = _HAR.apply_authorized_receipt_reuse(
+            root, out_dir, trace_dir, day, receipts, exp)
+        if _hist_added:
+            receipts.extend(_hist_added)
+    except Exception as _hist_exc:  # noqa: BLE001
+        _hist_info = {"used": False, "authorization_present": True,
+                      "reason": f"exception:{type(_hist_exc).__name__}: {_hist_exc}"}
 
     success_receipts = [r for r in receipts if r["success"]]
     _cov("etf", exp["etf_codes"], [r for r in success_receipts if r["domain"] == "etf"])
@@ -753,7 +816,27 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
     cal_rows = [r for r in success_receipts if r["domain"] == "official_calendar_static"]
     _cov("official_calendar_static", {"cn"}, cal_rows)
     _cal_src_rows = [r for r in success_receipts if r["domain"] == "official_calendar_source"]
-    _cov("official_calendar_source", set(_cal_src_roles), _cal_src_rows)
+    _cal_all_rows = [r for r in receipts if r["domain"] == "official_calendar_source"]
+    _cal_success_keys = {str(r.get("input_key") or "") for r in _cal_src_rows}
+    _cal_attempted_keys = {str(r.get("input_key") or "") for r in _cal_all_rows}
+    _cal_core_keys = {"cn:" + str(s.get("role") or "") for s in _cal_prov.get("sources", [])
+                      if s.get("failure_tolerated") is not True}
+    _cal_tolerated_keys = {"cn:" + str(s.get("role") or "") for s in _cal_prov.get("sources", [])
+                           if s.get("failure_tolerated") is True}
+    _cal_required_keys = _cal_core_keys | _cal_tolerated_keys
+    _cal_covered_keys = ((_cal_core_keys & _cal_success_keys)
+                         | (_cal_tolerated_keys & _cal_attempted_keys))
+    _cal_missing = sorted(_cal_required_keys - _cal_covered_keys)
+    doms["official_calendar_source"] = {
+        "required": len(_cal_required_keys), "covered": len(_cal_covered_keys),
+        "missing": _cal_missing[:80], "missing_count": len(_cal_missing),
+        "success_receipts": len(_cal_src_rows),
+        "failed_attempts": sum(1 for r in _cal_all_rows if not r["success"]),
+        "required_keys": sorted(_cal_required_keys),
+        "success_roles": sorted(_cal_success_keys & _cal_required_keys),
+        "attempted_roles": sorted(_cal_attempted_keys & _cal_required_keys),
+        "tolerated_failure_roles": sorted(_cal_tolerated_keys),
+    }
     doms["official_calendar_source"]["provenance_verified"] = bool(_cal_prov.get("verified"))
     doms["official_calendar_source"]["failures"] = (_cal_prov.get("failures") or [])[:10]
     # 规范化日历回执若存在，必须与本静态文件同 hash
@@ -780,7 +863,8 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
     _cal_required = _root_ver >= 465
     _cal_ok = (not _cal_required) or (
         _cal_prov.get("verified") is True and len(_cal_src_roles) >= 1
-        and doms["official_calendar_source"].get("covered") == len(_cal_src_roles))
+        and doms["official_calendar_source"].get("missing_count") == 0
+        and doms["official_calendar_source"].get("covered") == doms["official_calendar_source"].get("required"))
     p1a_complete = bool(total_missing == 0 and not missing_raw and cal_bound and receipts and b_expected
                         and _cal_ok)
     sr_sha = _sha_bytes(_canonical_bytes(sr)) if sr_path.is_file() else ""
@@ -799,12 +883,13 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
         "required_error_fields": list(REQUIRED_ERROR_FIELDS),
         "calendar_provenance": _cal_prov,
         "domains": doms,
+        **({"historical_archive_reuse": _hist_info} if _hist_info.get("authorization_present") else {}),
         "coverage": {"p1a_complete": p1a_complete,
                      "all_report_inputs_covered": p1a_complete,
                      "all_report_inputs_covered_by_live_or_static_raw": p1a_complete,
-                     "note": "原始 HTTP 逐请求回执；未成功的尝试也保留为失败事务。官方日历为本地静态官方派生文件（非 HTTP），明示 transport=static_file。"},
+                     "note": "原始 HTTP 逐请求回执；未成功的尝试也保留为失败事务。官方日历为本地静态官方派生文件（非 HTTP），明示 transport=static_file。经用户持续授权的通用历史留档复用来源以 evidence_grade=historical_archive_reuse_authorized / reused=true / fresh=false 单独标记，可重复使用、不消费、不过期，不是本轮新抓取。"},
         "receipts": receipts,
-        "transport_note": "HTTP: lixinger/tencent/exchange/eastmoney/candidate_b；official_calendar_static: local derivative of official notices, hash-bound",
+        "transport_note": "HTTP: lixinger/tencent/exchange/eastmoney/candidate_b；official_calendar_static: local derivative of official notices, hash-bound；official_calendar_source: 本轮 HTTP 或经持续通用授权并逐条复核原始字节哈希/历史成功状态的留档复用（非本轮新抓取）",
     }
     ledger["canonical_payload_sha256"] = _sha_bytes(_canonical_bytes(ledger))
     _atomic_write(out_dir / "p1a_raw_receipts.json", _canonical_bytes(ledger) + b"\n")
@@ -855,6 +940,12 @@ def verify_ledger(root: pathlib.Path, ledger: dict[str, Any], normalized_ledger:
                 bad.append(f"receipt_success_status_invalid:{rid}")
             if not (isinstance(r.get("http_status"), int) and 200 <= r["http_status"] < 300):
                 bad.append(f"receipt_success_http_invalid:{rid}")
+            if r.get("reused") is True or r.get("evidence_grade") == "historical_archive_reuse_authorized":
+                try:
+                    import historical_archive_reuse as _HAR
+                    bad.extend(_HAR.verify_receipt_record(r))
+                except Exception as exc:  # noqa: BLE001
+                    bad.append(f"reuse_receipt_verify_exception:{rid}:{type(exc).__name__}")
             if arch is not None:
                 rel = str(r.get("raw_response_path") or "")
                 rp = arch / rel

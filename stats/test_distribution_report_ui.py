@@ -38,8 +38,8 @@ def _fold_bodies(html: str) -> dict[str, str]:
 
 
 def _visible_lines(html: str) -> list[str]:
-    raw = re.findall(r"<li>(.*?)</li>", html, re.S)
-    return [html_lib.unescape(re.sub(r"<[^>]+>", "", x)).strip() for x in raw]
+    raw = re.findall(r"<li[^>]*>(.*?)</li>", html, re.S)
+    return [" ".join(html_lib.unescape(re.sub(r"<[^>]+>", "", x)).split()) for x in raw]
 
 
 def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
@@ -89,29 +89,83 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
     assert "目标日未确认最新" not in md
     assert "无可用分位/未进入估值分区" not in html
     assert "无可用分位/未进入估值分区" not in md
-    assert 'summary::after{content:"▸";color:#7cae89' in html
-    assert 'details.gap-fold[open]>summary::after{content:"▾"}' in html
+    # 箭头紧跟指标标题、与 30px 标题垂直居中；旧空心圆角按钮和 ▸ 伪元素已移除。
+    for label in ("PE", "PB", "PS"):
+        assert (f'<div class="panel-title"><h2>{label}-TTM 五分区占比</h2>'
+                f'<details class="gap-fold" data-metric="{label}"') in html
+    assert ".panel-title{display:flex;align-items:center;gap:2px}" in html
+    assert "justify-content:center;width:30px;height:30px;padding:0;border:0;border-radius:50%" in html
+    assert ".gap-chevron{display:block;width:15px;height:15px;fill:none;stroke:currentColor" in html
+    assert "details.gap-fold[open]>summary .gap-chevron{transform:rotate(90deg)}" in html
+    assert 'summary::after{content:"▸"' not in html
+    assert 'summary::after{content:"▾"' not in html
+    summaries = re.findall(
+        r'<summary aria-label="(PE|PB|PS) 未计入明细">(.*?)</summary>', html, re.S)
+    assert [label for label, _ in summaries] == ["PE", "PB", "PS"]
+    for _label, summary in summaries:
+        assert '<svg class="gap-chevron"' in summary
+        assert " ".join(re.sub(r"<[^>]+>", " ", summary).split()) == ""
+        visible = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", summary)).split())
+        assert visible == "" and "条" not in summary and "未计入指数" not in summary
+
+    # 展开卡：标题 + 仅面板头部的计数 badge，独立原因色块与弱化日期，非纯文本堆叠。
+    for label, count in (("PE", 2), ("PB", 1), ("PS", 2)):
+        body = folds[label]
+        assert f'<div class="gap-popover" role="region" aria-label="{label}-TTM 未计入指数明细">' in body
+        assert (f'<div class="gap-popover-head"><b>{label}-TTM 未计入指数</b>'
+                f'<span class="gap-count">{count} 条</span></div>') in body
+        assert body.count('<li class="gap-item">') == count
+        assert body.count(f'<span class="gap-metric">{label}</span> 未计入') == count
+    assert html.count('class="gap-count"') == 3
+    assert ('<span class="gap-index"><span class="gap-area">A股</span>'
+            '<span class="gap-code">.000300</span> <span class="gap-name">沪深300</span></span>') in folds["PE"]
+    assert ('<span class="gap-reason gap-reason--pct">'
+            '<span class="gap-reason-main">有有效值但无可用分位</span></span>') in folds["PE"]
+    assert ('<span class="gap-reason gap-reason--zone">'
+            '<span class="gap-reason-main">未进入估值分区</span></span>') in folds["PE"]
+    assert ('<span class="gap-reason gap-reason--pct">'
+            '<span class="gap-reason-main">无可用分位</span>'
+            '<span class="gap-reason-detail">（T/T-1/T-2均无有效数据）</span></span>') in folds["PS"]
+    assert folds["PE"].count("<time datetime=") == 2
+    assert folds["PS"].count("<time datetime=") == 1
+    assert '<time datetime="2026-12-15">2026-12-15</time>' in folds["PB"]
+
+    # 浮层宽约 640px、限高约 420px、列表内部滚动；移动端与打印均有专门规则。
+    assert "width:min(640px,calc(100vw - 44px))" in html
+    assert "max-height:min(420px,calc(100vh - 96px))" in html
+    assert "flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain" in html
+    assert "details.gap-fold>summary:focus-visible" in html
+    assert "@media(max-width:1100px)" in html
+    assert ".gap-body{left:0;width:100%;max-width:min(640px,100%)}" in html
+    assert "@media(max-width:520px)" in html
+    assert "@media print" in html
+    assert ".gap-popover{max-height:none;overflow:visible" in html
+    assert 'target.closest("details.gap-fold")' in html
+    assert 'ev.key !== "Escape"' in html
+    assert 'addEventListener("beforeprint"' in html
+    assert not re.search(r"<link[^>]+href=|<script[^>]+src=", html)
 
     pe = _visible_lines(folds["PE"])
     pb = _visible_lines(folds["PB"])
     ps = _visible_lines(folds["PS"])
     assert pe == [
-        "A股.000300 沪深300 PE未计入：有有效值但无可用分位（最近有效值日 2026-12-15）",
-        "A股.000905 中证500 PE未计入：未进入估值分区（最近有效值日 2026-12-14）",
+        "A股.000300 沪深300 PE 未计入 有有效值但无可用分位 最近有效值日 2026-12-15",
+        "A股.000905 中证500 PE 未计入 未进入估值分区 最近有效值日 2026-12-14",
     ]
     assert pb == [
-        "A股.000016 上证50 PB未计入：未进入估值分区（最近有效值日 2026-12-15）",
+        "A股.000016 上证50 PB 未计入 未进入估值分区 最近有效值日 2026-12-15",
     ]
     assert ps == [
-        "A股.000852 中证1000 PS未计入：有有效值但无可用分位（最近有效值日 2026-12-11）",
-        "A股.000688 科创50 PS未计入：无可用分位（T/T-1/T-2均无有效数据）",
+        "A股.000852 中证1000 PS 未计入 有有效值但无可用分位 最近有效值日 2026-12-11",
+        "A股.000688 科创50 PS 未计入 无可用分位（T/T-1/T-2均无有效数据）",
     ]
     for label, body, others in (("PE", folds["PE"], ("PB", "PS")),
                                 ("PB", folds["PB"], ("PE", "PS")),
                                 ("PS", folds["PS"], ("PE", "PB"))):
-        assert f"{label}未计入" in body
+        assert f"<b>{label}-TTM 未计入指数</b>" in body
         for other in others:
-            assert f"{other}未计入" not in body
+            assert f"<b>{other}-TTM 未计入指数</b>" not in body
+            assert f'<span class="gap-metric">{other}</span>' not in body
     for body in folds.values():
         for line in _visible_lines(body):
             assert line.count("未计入") == 1
@@ -121,7 +175,7 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
                 assert "无可用分位" not in line
     # 最近有效值日逐条显示；无有效值的其它状态保留简短原因且没有空日期。
     for line in pe + pb + ps[:-1]:
-        assert "（最近有效值日 2026-12-" in line
+        assert "最近有效值日 2026-12-" in line
     assert "最近有效值日" not in ps[-1]
 
     # 回退取数摘要保留在顶部，简短、按实际日期计入，且不混入未计入卡。
@@ -221,14 +275,28 @@ def test_distribution_main_writes_mutually_exclusive_reason_categories(monkeypat
     md = (out / "report.md").read_text(encoding="utf-8")
     folds = _fold_bodies(html)
     assert _visible_lines(folds["PE"]) == [
-        "A股.000300 沪深300 PE未计入：有有效值但无可用分位（最近有效值日 2026-12-15）"]
+        "A股.000300 沪深300 PE 未计入 有有效值但无可用分位 最近有效值日 2026-12-15"]
     assert _visible_lines(folds["PB"]) == [
-        "A股.000905 中证500 PB未计入：未进入估值分区（最近有效值日 2026-12-15）"]
+        "A股.000905 中证500 PB 未计入 未进入估值分区 最近有效值日 2026-12-15"]
     assert _visible_lines(folds["PS"]) == [
-        "A股.000906 中证800 PS未计入：无可用分位（T/T-1/T-2均无有效数据）"]
+        "A股.000906 中证800 PS 未计入 无可用分位（T/T-1/T-2均无有效数据）"]
     assert "指标窗口缺口（不计入）" not in html and "指标窗口缺口（不计入）" not in md
     assert "目标日未确认最新" not in html and "目标日未确认最新" not in md
     assert "无可用分位/未进入估值分区" not in html
     # T-1 回退只在顶部摘要出现，不属于任何指标的未计入卡。
     assert "A股.000016 上证50：T-1回退（实际日期 2026-12-14）" in html
     assert all("000016" not in body for body in folds.values())
+
+
+def test_gap_fold_empty_state_and_escaping():
+    empty = distribution._gap_fold_html("PE", [])
+    assert '<span class="gap-count">0 条</span>' in empty
+    assert '<p class="gap-empty">该指标没有未计入指数。</p>' in empty
+    assert 'class="gap-list"' not in empty
+
+    tricky = _gap("cn", "000001", '<script>alert("x")</script>', "PB",
+                  "not_in_zone", "2026-12-15")
+    fold = distribution._gap_fold_html("PB", [tricky])
+    assert "<script>" not in fold
+    assert "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;" in fold
+    assert '<span class="gap-count">1 条</span>' in fold

@@ -1124,7 +1124,8 @@ def run(
                     trace_dir=_td, timeout=20.0,
                     calendar_path=_root / "market_calendar.json",
                     archive_dir=outdir / "calendar_sources",
-                    retries=4, retry_delay=2.0)
+                    retries=4, retry_delay=2.0,
+                    reuse_scope={"report_key": f"single/{area}/{code}/{_day}"})
                 _CP.build_calendar_provenance(
                     calendar_path=_root / "market_calendar.json",
                     report_path=outdir / "calendar_provenance_report.json",
@@ -1158,7 +1159,17 @@ def run(
             if (outdir / "calendar_sources").is_dir() and outdir.resolve() != _target.resolve():
                 _calsrc = _target / "calendar_sources"
                 if _calsrc.exists():
-                    _shutil.rmtree(_calsrc)
+                    try:
+                        _shutil.rmtree(_calsrc)
+                    except PermissionError:
+                        # 旧交付目录由封存流程置只读；Windows 上 rmtree 会因
+                        # read-only 属性失败，先显式清属性再原子替换旧归档。
+                        for _p in _calsrc.rglob("*"):
+                            try:
+                                os.chmod(_p, _stat.S_IWRITE | _stat.S_IREAD)
+                            except OSError:
+                                pass
+                        _shutil.rmtree(_calsrc)
                 _shutil.copytree(outdir / "calendar_sources", _calsrc)
             _fin = _sd.finalize_single_report(_root, _target, area, code, _day, guard=_sguard)
             if not _fin.get("passed"):

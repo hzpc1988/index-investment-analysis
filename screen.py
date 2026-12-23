@@ -971,9 +971,14 @@ def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
     if not etfs:
         return {"status": "unjudged", "reason": "size_fetch_failed", "etf": None, "etfs": [],
                 "note": "没有有效场内 ETF 候选"}
-    # v448：真实候选具备原始万份/NAV 时，最终阈值/最大候选/同规模威胁/终态全部由
+    # v448：真实候选具备原始万份份额时，最终阈值/最大候选/同规模威胁/终态全部由
     # 独立 calc_oracle 真值表给出；旧测试夹具（仅有已舍入 size_yuan）走兼容路径。
-    if any(x.get("shares_raw_value") is not None and x.get("nav") is not None for x in etfs):
+    # 不能把“同时有 nav”作为进入 oracle 路径的条件：目标日官方净值缺失时候选
+    # 仍带有真实 shares_raw_value，必须由 oracle 以 unknown/未判定处理并写出
+    # oracle 证据（否则会落入 legacy 路径、etf_decision.oracle 为 null，独立审计
+    # oracle.etf_full 失败）。
+    if any(x.get("shares_raw_value") is not None or x.get("shares_raw_text") is not None
+           for x in etfs):
         return _decide_etf_oracle(etfs, min_size)
     return _decide_etf_legacy(etfs, min_size)
 
