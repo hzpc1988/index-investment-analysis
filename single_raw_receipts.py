@@ -28,7 +28,7 @@ NORMALIZED_SCHEMA = "iia-single-source-receipts/1"
 
 #: 官方日历三源角色是固定契约，不从账本自报的 sources 反推“最少几个”。
 CALENDAR_SOURCE_ROLES: tuple[str, ...] = (
-    "sse_annual_closures", "szse_closure_notice", "govcn_holiday_notice",
+    "sse_annual_closures", "chinaclear_settlement_notice", "govcn_holiday_notice",
 )
 MIN_SLICES: dict[str, int] = {
     "index_fundamental": 3,
@@ -410,7 +410,9 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, area: str, code: str, day: 
                 {"role": s.get("role"), "url": s.get("url"),
                  "raw_sha256": (s.get("fetch") or {}).get("raw_sha256"),
                  "http_status": (s.get("fetch") or {}).get("http_status")}
-                for s in (cal_rep.get("sources") or []) if isinstance(s, dict)]
+                for s in (cal_rep.get("sources") or [])
+                if isinstance(s, dict) and s.get("optional") is not True]
+            cal_prov["optional_sources"] = CP.public_optional_sources(cal_rep)
             try:
                 import calendar_source_reuse as CSR
                 cal_prov["reused_sources"] = CSR.public_reused_sources(cal_rep)

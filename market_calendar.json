@@ -1,5 +1,5 @@
 {
- "description": "沪深交易所 2026-2027 完整交易日历：按官方休市安排/国务院节假日通知生成全部开市日，非仅休市日列表；2026 与 2027 年已对照交易所公开休市安排。",
+ "description": "沪深交易所 2026-2027 完整交易日历：按官方休市安排/国务院节假日通知生成全部开市日，非仅休市日列表；2026 与 2027 年已对照交易所公开休市安排。2026 年另以中国结算官方节假日休市期间资金清算交收通知核对节假日休市区间（该通知非全年逐日交易日序列，仅作官方原文交叉核对）；深交所公告保留为可选来源。",
  "generated_at": "2026-12-20",
  "markets": {
   "cn": {
@@ -3662,11 +3662,14 @@
      "session_type": "full"
     }
    ],
-   "source": "SSE/SZSE official closure notices + State Council holiday schedule; cross-checked with exchange_calendars 4.13.4",
+   "source": "SSE annual closure schedule + ChinaClear 2026 holiday settlement notice (holiday closure cross-check) + State Council holiday schedule; SZSE notice optional; cross-checked with exchange_calendars 4.13.4",
    "source_urls": [
     "https://www.sse.com.cn/disclosure/dealinstruc/closed/",
-    "https://www.szse.cn/www/disclosure/notice/general/t20260917_622911.html",
+    "https://www.chinaclear.cn/zdjs/gszb/202512/323a0434110442b5bcaac28a055f5d7e.shtml",
     "https://www.gov.cn/zhengce/zhengceku/202611/content_7085102.htm"
+   ],
+   "optional_source_urls": [
+    "https://www.szse.cn/www/disclosure/notice/general/t20260917_622911.html"
    ]
   }
  },

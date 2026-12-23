@@ -695,7 +695,9 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
                 {"role": s.get("role"), "url": s.get("url"),
                  "raw_sha256": (s.get("fetch") or {}).get("raw_sha256"),
                  "http_status": (s.get("fetch") or {}).get("http_status")}
-                for s in (_cal_rep.get("sources") or []) if isinstance(s, dict)]
+                for s in (_cal_rep.get("sources") or [])
+                if isinstance(s, dict) and s.get("optional") is not True]
+            _cal_prov["optional_sources"] = _CP.public_optional_sources(_cal_rep)
             try:
                 import calendar_source_reuse as _CSR
                 _cal_prov["reused_sources"] = _CSR.public_reused_sources(_cal_rep)

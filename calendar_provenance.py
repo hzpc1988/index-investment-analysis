@@ -80,8 +80,8 @@ from typing import Any, Iterable, Iterator, Mapping
 SCHEMA = "iia-calendar-provenance-report/1"
 CAPTURE_SCHEMA = "iia-calendar-source-capture/1"
 VERIFY_SCHEMA = "iia-calendar-provenance-verification/1"
-RULE_VERSION = "iia-cn-calendar-derivation/1"
-PARSER_VERSION = "iia-calendar-html-parser/1"
+RULE_VERSION = "iia-cn-calendar-derivation/2"
+PARSER_VERSION = "iia-calendar-html-parser/2"
 REPORT_FILENAME = "calendar_provenance_report.json"
 ARCHIVE_DIRNAME = "calendar_sources"
 RAW_DIRNAME = "raw"
@@ -113,6 +113,10 @@ DERIVATION_SPEC: dict[str, Any] = {
         "partial_exchange_notice": {
             "id": "partial_exchange_notice_crosscheck_only",
             "text": "只覆盖个别节日的交易所公告（如深交所 2026 年中秋节、国庆节通知）只作交叉核对，不作为全年推导来源；其公告休市日期必须休市、“起照常开市”日期必须开市、“另外…为周末休市”日期必须休市。",
+        },
+        "chinaclear_notice": {
+            "id": "chinaclear_settlement_notice_holiday_closures_crosscheck_only",
+            "text": "中国结算“部分节假日休市期间证券资金清算交收安排的通知”列出节假日休市区间（含双休日，含配套清算交收日说明），但不是全年逐日交易日历，只作为官方原文交叉核对：其列明的节假日休市区间内的工作日必须休市，且与上交所年度休市安排的工作日休市集合核对一致；不能单独充当全年逐日交易日序列。来源优先级：官方交易所/证监会/中国结算原文 ＞ 东方财富/同花顺核对。",
         },
         "open_definition": {
             "id": "open_iff_weekday_and_not_closed",
@@ -303,9 +307,11 @@ def _kind_from_url(url: str) -> str:
         return "unsupported"
     host = (parts.hostname or "").lower()
     path = (parts.path or "").lower()
-    # 官方域名优先；离线镜像/mock 用同形状路径（/sse/、/szse/、/gov/）时按路径归类。
+    # 官方域名优先；离线镜像/mock 用同形状路径（/sse/、/szse/、/chinaclear/、/gov/）时按路径归类。
     if host.endswith("sse.com.cn") or "/sse/" in path or "dealinstruc/closed" in path:
         return "sse_annual_schedule"
+    if host.endswith("chinaclear.cn") or "/chinaclear/" in path:
+        return "chinaclear_settlement_notice"
     if host.endswith("szse.cn") or "/szse/" in path:
         return "szse_closure_notice"
     if host.endswith("gov.cn") or "/gov/" in path or "zhengce" in path:
@@ -315,6 +321,7 @@ def _kind_from_url(url: str) -> str:
 
 _ROLE_BY_KIND = {
     "sse_annual_schedule": "sse_annual_closures",
+    "chinaclear_settlement_notice": "chinaclear_settlement_notice",
     "szse_closure_notice": "szse_closure_notice",
     "state_council_holiday_notice": "govcn_holiday_notice",
     "unsupported": "unsupported_source",
@@ -597,6 +604,8 @@ def capture_calendar_sources(
         cal_bytes, cal_obj = b"", {}
     spec = ((cal_obj.get("markets") or {}).get(area) or {}) if isinstance(cal_obj, dict) else {}
     urls = [str(u) for u in source_urls] if source_urls is not None else [str(u) for u in (spec.get("source_urls") or [])]
+    optional_urls = ([] if source_urls is not None
+                     else [str(u) for u in (spec.get("optional_source_urls") or []) if str(u) not in set(urls)])
     if not urls:
         raise ValueError(f"no source_urls for area {area!r} in {cal_path}")
     if archive_dir is None:
@@ -608,6 +617,30 @@ def capture_calendar_sources(
     text_dir = arc / TEXT_DIRNAME
     raw_dir.mkdir(parents=True, exist_ok=True)
     text_dir.mkdir(parents=True, exist_ok=True)
+    # 新一次捕获的归档目录只保留本次 capture 的原始字节/文本，清除旧代遗留文件
+    # （旧报告封存备份由调用方的回滚机制负责恢复）。
+    for _d in (raw_dir, text_dir):
+        for _p in list(_d.iterdir()):
+            if _p.is_file():
+                try:
+                    os.chmod(_p, stat.S_IWRITE | stat.S_IREAD)
+                except OSError:
+                    pass
+                try:
+                    _p.unlink()
+                except OSError:
+                    pass
+    for _nm in (CAPTURE_FILENAME, "reuse_authorization.json", "atlas_history_reuse_authorization.json"):
+        _p = arc / _nm
+        if _p.is_file():
+            try:
+                os.chmod(_p, stat.S_IWRITE | stat.S_IREAD)
+            except OSError:
+                pass
+            try:
+                _p.unlink()
+            except OSError:
+                pass
 
     max_attempts = max(1, int(retries) + 1)
     delay = max(0.0, float(retry_delay))
@@ -617,12 +650,13 @@ def capture_calendar_sources(
     with _trace_context(trace_dir) as td:
         effective_trace = td
         used_roles: set[str] = set()
-        for idx, url in enumerate(urls):
+        for idx, url in enumerate(urls + optional_urls):
             kind = _kind_from_url(url)
             role = _ROLE_BY_KIND.get(kind, "unsupported_source")
             if role in used_roles:
                 role = f"{role}-{idx + 1}"
             used_roles.add(role)
+            is_optional = url in set(optional_urls)
             attempts: list[dict[str, Any]] = []
             for attempt in range(max_attempts):
                 fetch, raw, text, _text_err = _fetch_calendar_url(
@@ -644,7 +678,7 @@ def capture_calendar_sources(
             # 一次性授权复用（仅本轮真实抓取失败且显式传入 report_key scope 时才尝试）：
             # 仍先做真实 HTTP 尝试并保留失败 attempts；绝不把历史 200 当成本轮新抓取。
             reuse_denied: str | None = None
-            if fetch.get("ok") is not True and reuse_scope is not None:
+            if fetch.get("ok") is not True and reuse_scope is not None and not is_optional:
                 try:
                     import calendar_source_reuse as _CSR
                     _rr = _CSR.try_reuse_source(
@@ -735,6 +769,7 @@ def capture_calendar_sources(
                 "role": role, "kind": kind, "url": url, "fetch": fetch,
                 "raw_file": raw_file, "text_file": text_file,
                 "attempts": attempts,
+                "optional": bool(is_optional),
             }
             if reuse_denied is not None:
                 _entry["reuse_denied"] = reuse_denied
@@ -752,6 +787,8 @@ def capture_calendar_sources(
         "user_agent": user_agent or DEFAULT_USER_AGENT,
         "sources": entries,
     }
+    if optional_urls:
+        manifest["optional_source_urls"] = optional_urls
     if manifest_reuse_auth is not None:
         manifest["reuse_authorization"] = manifest_reuse_auth
     _write_json(arc / CAPTURE_FILENAME, manifest)
@@ -901,6 +938,70 @@ def _parse_szse_notice(text: str) -> dict[str, Any]:
     }
 
 
+_CHINACLEAR_HOLIDAY_RE = re.compile(
+    r"[一二三四五六七八九十]+、([\u4e00-\u9fff]{2,4})休市(\d+)天（含双休日，"
+    r"(\d{4})年(\d{1,2})月(\d{1,2})日至(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日）"
+)
+_CHINACLEAR_EXPECTED_HOLIDAYS = {"元旦", "春节", "清明节", "劳动节", "端午节", "中秋节", "国庆节"}
+
+
+def _parse_chinaclear_notice(text: str) -> dict[str, Any]:
+    """中国结算通知：只解析“一、元旦休市N天（含双休日，YYYY年M月D日至…）”的节假日休市区间。
+
+    该通知不是全年逐日交易日序列；它给出各节假日含双休日的休市区间及配套清算交收
+    日期说明。解析只提取原文明确列出的节假日区间，校验“休市N天”与区间自然日数一致，
+    并要求七个节假日齐全；不编造任何未列出的交易日/交收日字段。
+    """
+    compact = _strip_ws(text)
+    tm = re.search(r"中国结算关于(\d{4})年部分节假日休市期间证券资金清算交收安排的通知", compact)
+    if not tm:
+        raise _ParseError("no ChinaClear holiday settlement notice title found")
+    year = int(tm.group(1))
+    holidays: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for m in _CHINACLEAR_HOLIDAY_RE.finditer(compact):
+        name = m.group(1)
+        stated = int(m.group(2))
+        y1, m1, d1 = int(m.group(3)), int(m.group(4)), int(m.group(5))
+        y2 = int(m.group(6)) if m.group(6) else y1
+        m2, d2 = int(m.group(7)), int(m.group(8))
+        if y1 != year or y2 != year:
+            raise _ParseError(f"{name}: holiday range year mismatch (notice {year}, range {y1}-{y2})")
+        if name in seen:
+            raise _ParseError(f"duplicate ChinaClear holiday row: {name}")
+        start, end = _date_range(year, m1, d1, m2, d2)
+        computed = (end - start).days + 1
+        if computed != stated:
+            raise _ParseError(f"{name}: stated 休市{stated}天 but range has {computed} days")
+        seen.add(name)
+        holidays.append({
+            "name": name, "year": year,
+            "stated_days": stated, "computed_days": computed, "days_consistent": True,
+            "closure_ranges": [{"start": start.isoformat(), "end": end.isoformat(), "reason": name}],
+            "excerpt": m.group(0),
+            "excerpt_sha256": _sha(m.group(0).encode("utf-8")),
+        })
+    if set(seen) != _CHINACLEAR_EXPECTED_HOLIDAYS:
+        raise _ParseError(
+            f"ChinaClear holiday set incomplete: parsed={sorted(seen)} expected={sorted(_CHINACLEAR_EXPECTED_HOLIDAYS)}")
+    if len(holidays) != len(_CHINACLEAR_EXPECTED_HOLIDAYS):
+        raise _ParseError("ChinaClear holiday rows duplicate/extra")
+    notice_date = ""
+    dm = re.search(r"发布时间[：:](\d{4}-\d{1,2}-\d{1,2})", compact)
+    if dm:
+        notice_date = dm.group(1)
+    return {
+        "ok": True, "kind": "chinaclear_settlement_notice", "error": None,
+        "year": year, "scope": "部分节假日休市期间证券资金清算交收安排",
+        "notice_date": notice_date,
+        "holidays": holidays,
+        "warnings": [
+            "evidence_boundary:ChinaClear notice lists holiday closure/settlement arrangements only; "
+            "not a full-year daily trading calendar and used as official text cross-check only",
+        ],
+    }
+
+
 def _parse_gov_holiday(name: str, year: int, body: str) -> dict[str, Any]:
     """解析国务院通知里单个节日的正文（已去空白）。"""
     ranges: list[dict[str, str]] = []
@@ -990,6 +1091,8 @@ def _parse_source(kind: str, text: str) -> dict[str, Any]:
     try:
         if kind == "sse_annual_schedule":
             return _parse_sse_annual(text)
+        if kind == "chinaclear_settlement_notice":
+            return _parse_chinaclear_notice(text)
         if kind == "szse_closure_notice":
             return _parse_szse_notice(text)
         if kind == "state_council_holiday_notice":
@@ -1063,11 +1166,15 @@ def _derive(parsed_sources: list[dict[str, Any]], coverage_start: dt.date, cover
     exchange_annual: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
     state_council: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
     partial: list[dict[str, Any]] = []
+    chinaclear: list[dict[str, Any]] = []
     for src in parsed_sources:
         role = src["role"]
         p = src.get("parse") or {}
         if not p.get("ok"):
-            _add_unique(failures, f"parse_failed:{role}")
+            if src.get("optional") is True:
+                _add_unique(warnings, f"optional_source_parse_failed:{role}")
+            else:
+                _add_unique(failures, f"parse_failed:{role}")
             continue
         kind = p.get("kind")
         if kind == "sse_annual_schedule":
@@ -1080,6 +1187,8 @@ def _derive(parsed_sources: list[dict[str, Any]], coverage_start: dt.date, cover
                 exchange_annual[y] = (src, section)
         elif kind == "szse_closure_notice":
             partial.append(src)
+        elif kind == "chinaclear_settlement_notice":
+            chinaclear.append(src)
         elif kind == "state_council_holiday_notice":
             y = int(p["year"])
             if y in state_council:
@@ -1250,6 +1359,51 @@ def _derive(parsed_sources: list[dict[str, Any]], coverage_start: dt.date, cover
             "scope": scope, "checked": checked, "mismatches": mismatches, "ok": not mismatches,
         })
 
+    # 中国结算官方通知（2026）：节假日休市区间只作官方原文交叉核对，不作为全年逐日推导依据。
+    for src in chinaclear:
+        p = src["parse"]
+        if not p.get("ok"):
+            continue
+        y = int(p.get("year") or 0)
+        role = src["role"]
+        scope = p.get("scope") or ""
+        _add_unique(warnings, f"chinaclear_settlement_notice_crosscheck_only:{role}:{y}年{scope}")
+        if y not in basis:
+            _add_unique(warnings, f"chinaclear_notice_year_not_derived:{role}:{y}")
+            continue
+        b = basis[y]
+        mismatches: list[str] = []
+        checked_weekdays = 0
+        noticed_weekdays: set[str] = set()
+        for h in p.get("holidays") or []:
+            for rg in h.get("closure_ranges") or []:
+                for d in _date_iter(dt.date.fromisoformat(rg["start"]), dt.date.fromisoformat(rg["end"])):
+                    if d.weekday() >= 5:
+                        continue
+                    checked_weekdays += 1
+                    noticed_weekdays.add(d.isoformat())
+                    if d not in b["closure_dates"]:
+                        mismatches.append(d.isoformat())
+        # 同一年派生出的工作日休市也应全部被该官方通知的节假日区间覆盖
+        # （2026 上交所年度安排 19 个工作日休市 == 中国结算通知区间内 19 个工作日）。
+        derived_weekdays = {d.isoformat() for d in b["closure_dates"] if d.weekday() < 5 and d.year == y}
+        missing_from_notice = sorted(derived_weekdays - noticed_weekdays)
+        mismatches = sorted(set(mismatches))
+        for iso in mismatches:
+            _add_unique(failures, f"chinaclear_notice_conflict:{role}:{iso}")
+        for iso in missing_from_notice:
+            _add_unique(failures, f"chinaclear_notice_missing_derived_closure:{role}:{iso}")
+        years_out.setdefault(str(y), {}).setdefault("cross_checks", []).append({
+            "source": role,
+            "type": "chinaclear_settlement_notice_weekday_closures_equal_derived",
+            "scope": scope,
+            "checked_weekdays": checked_weekdays,
+            "derived_weekdays": len(derived_weekdays),
+            "mismatches": mismatches,
+            "missing_from_notice": missing_from_notice,
+            "ok": not mismatches and not missing_from_notice,
+        })
+
     derived_sessions: list[dict[str, Any]] = []
     missing_years: set[int] = set()
     for d in _date_iter(coverage_start, coverage_end):
@@ -1315,10 +1469,14 @@ def _analyze(
     if coverage_start > coverage_end:
         _add_unique(failures, "calendar_coverage_invalid")
     declared_urls = [str(u) for u in (spec.get("source_urls") or [])]
-    captured_urls = [str(s.get("url") or "") for s in raw_sources]
-    urls_match = (len(declared_urls) == len(captured_urls)
+    declared_optional = [str(u) for u in (spec.get("optional_source_urls") or [])]
+    captured_required = [str(s.get("url") or "") for s in raw_sources if s.get("optional") is not True]
+    captured_optional = [str(s.get("url") or "") for s in raw_sources if s.get("optional") is True]
+    urls_match = (len(declared_urls) == len(captured_required)
                   and len(set(declared_urls)) == len(declared_urls)
-                  and set(declared_urls) == set(captured_urls))
+                  and set(declared_urls) == set(captured_required)
+                  and len(set(captured_optional)) == len(captured_optional)
+                  and set(captured_optional) <= set(declared_optional))
     if not urls_match:
         _add_unique(failures, "calendar_source_urls_mismatch")
 
@@ -1328,6 +1486,7 @@ def _analyze(
         url = str(item.get("url") or "")
         kind = str(item.get("kind") or _kind_from_url(url))
         role = str(item.get("role") or f"source_{i}")
+        optional = item.get("optional") is True
         fetch = dict(item.get("fetch") or {})
         raw = item.get("raw_bytes") or b""
         if not isinstance(raw, (bytes, bytearray)):
@@ -1335,10 +1494,16 @@ def _analyze(
         raw = bytes(raw)
         parse: dict[str, Any]
         if not fetch.get("ok"):
-            _add_unique(failures, f"source_fetch_failed:{role}")
+            if optional:
+                _add_unique(warnings, f"optional_source_fetch_failed:{role}")
+            else:
+                _add_unique(failures, f"source_fetch_failed:{role}")
             parse = {"ok": False, "kind": kind, "error": "fetch_failed"}
         elif not raw:
-            _add_unique(failures, f"source_empty_body:{role}")
+            if optional:
+                _add_unique(warnings, f"optional_source_empty_body:{role}")
+            else:
+                _add_unique(failures, f"source_empty_body:{role}")
             parse = {"ok": False, "kind": kind, "error": "empty_body"}
         elif _sha(raw) != fetch.get("raw_sha256"):
             _add_unique(failures, f"raw_hash_mismatch:{role}")
@@ -1347,12 +1512,18 @@ def _analyze(
             text, text_err = _wire_to_text(raw, str(fetch.get("content_encoding") or ""),
                                            str(fetch.get("content_type") or ""))
             if text is None:
-                _add_unique(failures, f"text_decode_failed:{role}:{text_err}")
+                if optional:
+                    _add_unique(warnings, f"optional_source_text_decode_failed:{role}:{text_err}")
+                else:
+                    _add_unique(failures, f"text_decode_failed:{role}:{text_err}")
                 parse = {"ok": False, "kind": kind, "error": text_err or "text_decode_failed"}
             else:
                 parse = _parse_source(kind, text)
                 if not parse.get("ok"):
-                    _add_unique(failures, f"parse_failed:{role}:{parse.get('error')}")
+                    if optional:
+                        _add_unique(warnings, f"optional_source_parse_failed:{role}:{parse.get('error')}")
+                    else:
+                        _add_unique(failures, f"parse_failed:{role}:{parse.get('error')}")
         _is_reused = fetch.get("reused") is True
         if _is_reused:
             _rs = fetch.get("reuse") if isinstance(fetch.get("reuse"), Mapping) else {}
@@ -1361,6 +1532,7 @@ def _analyze(
             "role": role, "kind": kind, "url": url,
             "fetch": fetch, "raw_file": dict(item.get("raw_file") or {}),
             "parse": parse,
+            "optional": bool(optional),
             "provenance": "historical_archive_reuse" if _is_reused else "fresh_http_this_run",
             "provenance_label": (str(fetch.get("provenance_label") or "历史真实留档复用（非本轮新抓取）")
                                  if _is_reused else "本轮真实 HTTP 抓取"),
@@ -1426,6 +1598,9 @@ def _analyze(
     partial_years = sorted({int(s["parse"]["year"]) for s in sources_out
                             if s["parse"].get("ok") and s["parse"].get("kind") == "szse_closure_notice"
                             and s["parse"].get("year")})
+    chinaclear_years = sorted({int(s["parse"]["year"]) for s in sources_out
+                               if s["parse"].get("ok") and s["parse"].get("kind") == "chinaclear_settlement_notice"
+                               and s["parse"].get("year")})
     claimed = _ints(spec.get("official_verified_years"))
     missing_exchange = [y for y in claimed if y not in exchange_years]
     for y in missing_exchange:
@@ -1455,12 +1630,18 @@ def _analyze(
         "exchange_annual_notice_years": exchange_years,
         "state_council_rule_derived_years": state_years,
         "exchange_partial_notice_years": partial_years,
+        "chinaclear_notice_years": chinaclear_years,
+        "chinaclear_notice_usage": "official_text_cross_check_only_not_full_year_trading_sequence",
         "exchange_annual_notice_covers_claimed_years": len(missing_exchange) == 0,
         "missing_exchange_annual_notice_for_claimed_years": missing_exchange,
         "disclosure": (
             "交易所年度休市公告逐条覆盖的年份见 exchange_annual_notice_years；其余年份由国务院办公厅"
             "节假日安排通知 + 显式周末/调休规则推导（state_council_rule_derived_years），"
-            "不能称为“交易所休市公告已逐条核验”。深交所当前来源只覆盖 2026 年中秋节、国庆节，仅作交叉核对。"
+            "不能称为“交易所休市公告已逐条核验”。中国结算 2026 年节假日休市期间证券资金清算交收安排通知"
+            "只列出节假日休市区间及配套交收安排，不是全年逐日交易日序列，仅用于官方原文交叉核对"
+            "（其区间内工作日休市集合与上交所年度安排 2026 年工作日休市集合一致）；"
+            "深交所公告为可选交叉核对来源，不可达时如实保留失败尝试、不硬卡。"
+            "来源优先级：官方交易所/证监会/中国结算原文 ＞ 东方财富/同花顺核对。"
             "historical_archive_reuse 列出经用户一次性明确授权、且原始字节 SHA-256 已复核的历史留档复用来源；"
             "它们不是本轮新抓取，fresh=false。"
         ),
@@ -1551,6 +1732,7 @@ def build_calendar_provenance(
         raw_sources.append({
             "role": item.get("role"), "kind": item.get("kind"), "url": item.get("url"),
             "fetch": item.get("fetch"), "raw_file": rf, "raw_bytes": raw,
+            "optional": bool(item.get("optional")),
         })
     analysis = _analyze(area, cal_bytes, cal_obj, raw_sources)
     failures = list(analysis["failures"])
@@ -1619,6 +1801,7 @@ def build_calendar_provenance(
             "trace_dir": capture.get("trace_dir"),
             "timeout_seconds": capture.get("timeout_seconds"),
             "source_urls": capture.get("source_urls"),
+            "optional_source_urls": capture.get("optional_source_urls"),
             "reuse_authorization": capture.get("reuse_authorization"),
         },
     }
@@ -1636,6 +1819,27 @@ def build_calendar_provenance(
     if report_path is not None:
         _write_json(report_path, report)
     return report
+
+
+def public_optional_sources(cal_report: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """可选来源（如深交所）的确定性摘要：如实记录成功/失败，但不计入必需源覆盖。"""
+    out: list[dict[str, Any]] = []
+    for s in (cal_report.get("sources") if isinstance(cal_report, Mapping) else []) or []:
+        if not isinstance(s, Mapping) or s.get("optional") is not True:
+            continue
+        f = s.get("fetch") if isinstance(s.get("fetch"), Mapping) else {}
+        err = f.get("error") if isinstance(f.get("error"), Mapping) else {}
+        out.append({
+            "role": str(s.get("role") or ""),
+            "url": str(s.get("url") or ""),
+            "optional": True,
+            "ok": bool(f.get("ok")),
+            "http_status": f.get("http_status"),
+            "error_type": str(err.get("type") or ""),
+            "raw_sha256": f.get("raw_sha256"),
+            "reused": f.get("reused") is True,
+        })
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1809,11 +2013,12 @@ def verify_calendar_provenance(
             continue
         role = str(item.get("role") or "")
         url = str(item.get("url") or "")
+        optional = item.get("optional") is True
         fetch = item.get("fetch") if isinstance(item.get("fetch"), Mapping) else {}
         fetched_sha = str(fetch.get("raw_sha256") or "")
         rf = item.get("raw_file") if isinstance(item.get("raw_file"), Mapping) else {}
         name = str(rf.get("name") or "")
-        if not fetch.get("ok"):
+        if not fetch.get("ok") and not optional:
             _add_unique(failures, f"source_fetch_failed:{role}")
         raw = b""
         raw_from = ""
@@ -1824,7 +2029,21 @@ def verify_calendar_provenance(
                 arch_raw = ap.read_bytes()
         _is_reused = bool(fetch.get("reused") is True
                           or fetch.get("transport") == "historical_archive_reuse")
-        if _is_reused:
+        if optional and not fetch.get("ok"):
+            # 可选来源失败不硬卡；如实记录 trace/归档中已有的失败尝试（不放宽必需源）。
+            if trace_path is not None:
+                _matches = _txns_for_url(txs, url)
+                _bind: dict[str, Any] = {"role": role, "url": url, "optional": True,
+                                         "found": bool(_matches), "fetch_ok": False}
+                if _matches:
+                    _bind.update(_trace_summary(_matches[-1]))
+                bindings.append(_bind)
+            if arch_raw:
+                raw = arch_raw
+                raw_from = "optional_failed_archive"
+                if _sha(raw) != fetched_sha:
+                    _add_unique(failures, f"raw_hash_mismatch:{role}")
+        elif _is_reused:
             # 历史留档复用：绝不要求本轮 trace 有新的 HTTP200；独立核对显式
             # 授权快照（含随报告归档的授权副本）+ 历史原始字节 SHA-256 +
             # 历史事务（若原始 trace 在当前 root 可读）。其余来源仍走原严格路径。
@@ -1891,9 +2110,11 @@ def verify_calendar_provenance(
         raw_sources.append({
             "role": role, "kind": item.get("kind"), "url": url,
             "fetch": dict(fetch), "raw_file": dict(rf), "raw_bytes": raw,
+            "optional": bool(optional),
         })
         src_summaries.append({
             "role": role, "url": url, "fetch_ok": bool(fetch.get("ok")),
+            "optional": bool(optional),
             "http_status": fetch.get("http_status"), "raw_sha256": fetched_sha,
             "wire_bytes": fetch.get("wire_bytes"), "raw_source": raw_from,
             "reused": _is_reused, "fresh": not _is_reused,

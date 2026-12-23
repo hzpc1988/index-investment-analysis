@@ -86,6 +86,28 @@ def szse_html() -> str:
     )
 
 
+def chinaclear_html() -> str:
+    """中国结算官方通知形状（节假日休市区间 + 配套清算交收说明，不是全年逐日序列）。"""
+    return (
+        '<!DOCTYPE html><html lang="zh-cmn-Hans"><head><meta charset="utf-8">'
+        '<title>中国结算关于2026年部分节假日休市期间证券资金清算交收安排的通知</title></head><body>'
+        '<div>中国结算关于2026年部分节假日休市期间证券资金清算交收安排的通知</div>'
+        '<p>发布时间：2025-12-22</p><p>各结算参与单位：</p>'
+        '<p>根据中国证监会关于2026年部分节假日放假和休市安排的相关通知精神和上海证券交易所、'
+        '深圳证券交易所等交易场所休市安排，现将2026年部分节假日休市期间资金清算交收安排通知如下。</p>'
+        '<p>一、元旦休市4天（含双休日，2026年1月1日至1月4日）</p>'
+        '<p>1. 2026年1月1日至1月4日休市，资金交收顺延至1月5日。</p>'
+        '<p>二、春节休市10天（含双休日，2026年2月14日至2月23日）</p>'
+        '<p>三、清明节休市3天（含双休日，2026年4月4日至4月6日）</p>'
+        '<p>四、劳动节休市5天（含双休日，2026年5月1日至5月5日）</p>'
+        '<p>五、端午节休市3天（含双休日，2026年6月19日至6月21日）</p>'
+        '<p>六、中秋节休市3天（含双休日，2026年9月25日至9月27日）</p>'
+        '<p>七、国庆节休市7天（含双休日，2026年10月1日至10月7日）</p>'
+        '<p>八、2026年部分节假日港股通业务清算交收安排，见附件1。</p>'
+        '<p>中国结算 2025年12月22日</p></body></html>'
+    )
+
+
 def gov_html() -> str:
     paras = "".join(f'<p><strong>{_CN_NUM[i]}、{name}：</strong>{body}</p>' for i, (name, body) in enumerate(GOV_ROWS))
     return (
@@ -102,6 +124,7 @@ def gov_html() -> str:
 def default_pages() -> dict[str, tuple[int, dict, bytes]]:
     return {
         "/sse/closed/": (200, {"Content-Type": "text/html"}, sse_html().encode("utf-8")),
+        "/chinaclear/notice.html": (200, {"Content-Type": "text/html"}, chinaclear_html().encode("utf-8")),
         "/szse/notice.html": (200, {"Content-Type": "text/html"}, szse_html().encode("utf-8")),
         "/gov/content.htm": (200, {"Content-Type": "text/html"}, gov_html().encode("utf-8")),
     }
@@ -179,11 +202,13 @@ def site():
             pass
 
 
-def _make_calendar(tmp_path: pathlib.Path, base: str) -> pathlib.Path:
+def _make_calendar(tmp_path: pathlib.Path, base: str, *, source_names: list[str] | None = None) -> pathlib.Path:
     obj = json.loads(CAL_SRC.read_text(encoding="utf-8"))
-    obj["markets"]["cn"]["source_urls"] = [
-        base + "/sse/closed/", base + "/szse/notice.html", base + "/gov/content.htm",
-    ]
+    paths = {"sse": "/sse/closed/", "chinaclear": "/chinaclear/notice.html",
+             "szse": "/szse/notice.html", "gov": "/gov/content.htm"}
+    names = list(source_names if source_names is not None else ["sse", "chinaclear", "gov"])
+    obj["markets"]["cn"]["source_urls"] = [base + paths[n] for n in names]
+    obj["markets"]["cn"].pop("optional_source_urls", None)
     cal = tmp_path / "market_calendar.json"
     cal.write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")
     return cal
@@ -232,8 +257,8 @@ def test_v465_parsers_and_rules_reproduce_730_sessions_without_network():
     cal_bytes = CAL_SRC.read_bytes()
     cal_obj = json.loads(cal_bytes.decode("utf-8"))
     urls = cal_obj["markets"]["cn"]["source_urls"]
-    pages = [sse_html(), szse_html(), gov_html()]
-    kinds = ["sse_annual_schedule", "szse_closure_notice", "state_council_holiday_notice"]
+    pages = [sse_html(), chinaclear_html(), gov_html()]
+    kinds = ["sse_annual_schedule", "chinaclear_settlement_notice", "state_council_holiday_notice"]
     raws = []
     for i, (url, page, kind) in enumerate(zip(urls, pages, kinds)):
         text = cp.html_to_text(page)
@@ -257,11 +282,12 @@ def test_v465_parsers_and_rules_reproduce_730_sessions_without_network():
     assert ev["claimed_official_verified_years"] == [2026, 2027]
     assert ev["exchange_annual_notice_years"] == [2026]
     assert ev["state_council_rule_derived_years"] == [2027]
-    assert ev["exchange_partial_notice_years"] == [2026]
+    assert ev["exchange_partial_notice_years"] == []
+    assert ev["chinaclear_notice_years"] == [2026]
     assert ev["exchange_annual_notice_covers_claimed_years"] is False
     assert ev["missing_exchange_annual_notice_for_claimed_years"] == [2027]
     assert any(w.startswith("state_council_rule_derived:2027") for w in res["warnings"])
-    assert any(w.startswith("partial_exchange_notice_crosscheck_only:") for w in res["warnings"])
+    assert any(w.startswith("chinaclear_settlement_notice_crosscheck_only:") for w in res["warnings"])
     y26 = res["derivation"]["years"]["2026"]
     y27 = res["derivation"]["years"]["2027"]
     assert y26["method"] == "exchange_annual_closure_schedule"
@@ -294,7 +320,7 @@ def test_v465_capture_build_verify_roundtrip_with_trace_and_offline_archive(tmp_
     _install_trace(monkeypatch, trace)
     cap = cp.capture_calendar_sources(trace_dir=trace, calendar_path=cal, timeout=5)
     assert cap["schema"] == cp.CAPTURE_SCHEMA
-    assert cap["source_urls"] == [base + "/sse/closed/", base + "/szse/notice.html", base + "/gov/content.htm"]
+    assert cap["source_urls"] == [base + "/sse/closed/", base + "/chinaclear/notice.html", base + "/gov/content.htm"]
     assert len(cap["sources"]) == 3
     assert all(s["fetch"]["ok"] is True and s["fetch"]["http_status"] == 200 for s in cap["sources"])
     assert all(s["fetch"]["wire_bytes"] > 0 for s in cap["sources"])
@@ -316,7 +342,7 @@ def test_v465_capture_build_verify_roundtrip_with_trace_and_offline_archive(tmp_
     assert man["schema"] == cp.CAPTURE_SCHEMA and len(man["sources"]) == 3
     assert man["calendar_file_sha256"] == cp._sha(cal.read_bytes())
     # 捕获阶段：每次 urlopen 请求都落到 mock server（真实 HTTP，不伪造）。
-    assert sorted(srv.requests) == sorted(["/sse/closed/", "/szse/notice.html", "/gov/content.htm"])
+    assert sorted(srv.requests) == sorted(["/sse/closed/", "/chinaclear/notice.html", "/gov/content.htm"])
 
     report_path = tmp_path / "report" / REPORT_NAME
     report = cp.build_calendar_provenance(calendar_path=cal, report_path=report_path, trace_dir=trace)
@@ -400,7 +426,7 @@ def test_v465_capture_records_http_failure_truthfully_and_fails_closed(tmp_path,
     assert bad["fetch"]["trace"]["raw_response_sha256"] == bad["fetch"]["raw_sha256"]
     # 其它两个源成功，失败源不被伪造成 ok。
     assert by_role["sse_annual_closures"]["fetch"]["ok"] is True
-    assert by_role["szse_closure_notice"]["fetch"]["ok"] is True
+    assert by_role["chinaclear_settlement_notice"]["fetch"]["ok"] is True
 
     report_path = tmp_path / "report" / REPORT_NAME
     rep = cp.build_calendar_provenance(calendar_path=cal, report_path=report_path, trace_dir=trace)
@@ -668,7 +694,7 @@ def test_v465_partial_szse_notice_conflict_detected(tmp_path, monkeypatch, site)
     pages["/szse/notice.html"] = (200, {"Content-Type": "text/html"},
                                   raw_szse.replace(old_end, new_end).encode("utf-8"))
     _srv, base = site(pages)
-    cal = _make_calendar(tmp_path, base)
+    cal = _make_calendar(tmp_path, base, source_names=["sse", "szse", "gov"])
     trace = tmp_path / "trace"
     _install_trace(monkeypatch, trace)
     cp.capture_calendar_sources(trace_dir=trace, calendar_path=cal, timeout=5)

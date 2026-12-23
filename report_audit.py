@@ -663,9 +663,13 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
                 _led_sources = [{"role": s.get("role"), "url": s.get("url"),
                                  "raw_sha256": (s.get("fetch") or {}).get("raw_sha256"),
                                  "http_status": (s.get("fetch") or {}).get("http_status")}
-                                for s in (_cal_rep_obj.get("sources") or []) if isinstance(s, dict)]
+                                for s in (_cal_rep_obj.get("sources") or [])
+                                if isinstance(s, dict) and s.get("optional") is not True]
                 if _cal_led.get("sources") != _led_sources:
                     _cal_bad.append("calendar_provenance_ledger_sources_mismatch")
+                _optional_now = CP.public_optional_sources(_cal_rep_obj)
+                if _cal_led.get("optional_sources", []) != _optional_now:
+                    _cal_bad.append("calendar_provenance_ledger_optional_sources_mismatch")
                 try:
                     import calendar_source_reuse as _CSR
                     _reused_now = _CSR.public_reused_sources(_cal_rep_obj)
@@ -684,6 +688,7 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
                     "report_sha256": C.sha256_file(_cal_p),
                     "evidence": _cal_rep_obj.get("evidence"),
                     "reused_sources": _cal_led.get("reused_sources", []),
+                    "optional_sources": _cal_led.get("optional_sources", []),
                     "warnings": (_cal_rep_obj.get("verification") or {}).get("warnings"),
                 }
         except Exception as exc:  # noqa: BLE001
