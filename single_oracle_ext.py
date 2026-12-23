@@ -32,7 +32,8 @@
 独立性：本模块**不导入** run / report / stats.percentile / stats.backtest /
 stats.fundamentals / fs_gaps / contracts 等任何生产取数、归一化、统计或
 渲染模块；只复用此前已独立的 ``audit_oracle`` 的分位历史与 XIRR 纯函数，
-其余全部只用标准库重新实现。调用方负责读文件并把 dict 传入。
+以及纯字段映射表 ``financial_fields``（无生产计算逻辑）；其余全部只用标准库
+重新实现。调用方负责读文件并把 dict 传入。
 """
 from __future__ import annotations
 
@@ -46,6 +47,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import audit_oracle as AO
+import financial_fields
 
 __all__ = [
     "SCHEMA_INPUTS",
@@ -73,7 +75,10 @@ VALUATION_WINDOW = 100
 #: 财务暖机 20 个自然季度（第 21 季起出分位）；与 stats.fundamentals 同口径。
 FIN_WARMUP_QUARTERS = 20
 FIN_FIELDS: tuple[str, ...] = ("np_ttm", "equity", "revenue_ttm")
-FIN_LABELS = {"np_ttm": "净利润TTM", "equity": "净资产", "revenue_ttm": "营业总收入TTM"}
+FIN_LABELS = {
+    financial_fields.INTERNAL_FIELDS[metric]: financial_fields.METRIC_LABELS[metric]
+    for metric in financial_fields.METRICS
+}
 BT_METRIC_FIELDS = {"PE": "pe", "PB": "pb", "PS": "ps", "DYR": "dyr"}
 #: 生产回测常量（run.py 恒传这些值；不得由可篡改的冻结输入自报）。
 BT_MIN_DAYS = 100
@@ -82,13 +87,8 @@ BT_PRODUCTION_METRICS: tuple[str, ...] = ("PE", "PB", "PS")
 BT_ZONE_WARMUP = 100
 BT_ZONE_LOW = 0.20
 BT_ZONE_HIGH = 0.80
-#: run.py 调 fs_gaps 定向核查时实际使用的 metricsList（有序）。
-GAP_QUERY_METRICS: tuple[str, ...] = (
-    "q.ps.npatshaoehopc.ttm",
-    "q.bs.tetshaoehopc.t",
-    "q.ps.toi.ttm",
-    "q.bs.toe.t",
-)
+#: 旧 CN 默认别名；实际证据 id 必须按冻结输入的 area 取 financial_fields.fin_metrics(area)。
+GAP_QUERY_METRICS: tuple[str, ...] = financial_fields.fin_metrics("cn")
 #: 与 fs_gaps._usable_point 一致的定期报告类型白名单。
 _REPORT_TYPES_BY_MONTH: dict[int, frozenset[str]] = {
     3: frozenset({"first_quarterly_report", "first_quarter_report",
@@ -107,7 +107,7 @@ BT_FIELDS: tuple[str, ...] = (
 )
 GAP_MARKER = "核查理杏仁季度数据未披露。系最新报告期日期较上一期报告期日期环比"
 #: 与 fs_gaps.detect_financial_anomalies 相同的异常期说明（只用于审计详情）。
-ANOMALY_REASON = "相邻实际报告期营收TTM、净资产、归母净利润TTM同时下滑>50%，疑似样本/口径/单位断点"
+ANOMALY_REASON = "相邻实际报告期营收TTM、净资产、净利润TTM同时下滑>50%，疑似样本/口径/单位断点"
 
 _DAILY_KEYS = ("cp", "r_cp", "pe", "pb", "ps", "dyr")
 _FIN_COMPARE_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -722,8 +722,20 @@ def _raw_period_iso(row: Mapping[str, Any]) -> str:
     return ""
 
 
-def _fs_row_problem(row: Any, period_iso: str, cutoff_iso: str | None
-                    ) -> str:
+def _raw_fin_values(row: Mapping[str, Any], area: str) -> tuple[Any, Any, Any]:
+    """按 area 的字段映射从原始 q.* 行独立提取（PE, PB, PS）原值。"""
+    def pick(metric: str) -> Any:
+        for path in financial_fields.paths_for(area, metric):
+            value = _finite_number(_dig(row, path.split(".")))
+            if value is not None:
+                return value
+        return None
+
+    return pick("PE"), pick("PB"), pick("PS")
+
+
+def _fs_row_problem(row: Any, period_iso: str, cutoff_iso: str | None,
+                    area: str = "cn") -> str:
     """独立复刻 fs_gaps._usable_point 的行级资格检查；空串表示可用。"""
     if not isinstance(row, Mapping):
         return "行不是 mapping"
@@ -741,15 +753,11 @@ def _fs_row_problem(row: Any, period_iso: str, cutoff_iso: str | None
         cutoff = _as_date(cutoff_iso)
         if cutoff is None or visible > cutoff:
             return "reportDate晚于数据截止日"
-    # contracts.normalize_fin 只从 standardDate/date 取报告期；period 别名不算。
+    # 报告期只从 standardDate/date 取；period 别名不算。
     row_period = _iso_date(row.get("standardDate")) or _iso_date(row.get("date"))
     if row_period != period_iso:
         return "报告期日期不匹配"
-    np_ttm = _finite_number(_dig(row, ("q", "ps", "npatshaoehopc", "ttm")))
-    equity = _finite_number(_dig(row, ("q", "bs", "tetshaoehopc", "t")))
-    if equity is None:
-        equity = _finite_number(_dig(row, ("q", "bs", "toe", "t")))
-    revenue_ttm = _finite_number(_dig(row, ("q", "ps", "toi", "ttm")))
+    np_ttm, equity, revenue_ttm = _raw_fin_values(row, area)
     values = (np_ttm, equity, revenue_ttm)
     if all(v is None for v in values):
         return "理杏仁有记录但所需财务字段缺失/不可用"
@@ -757,20 +765,17 @@ def _fs_row_problem(row: Any, period_iso: str, cutoff_iso: str | None
 
 
 def _parse_fs_row(row: Any, *, period_iso: str | None = None,
-                  cutoff_iso: str | None = None) -> dict[str, Any] | None:
+                  cutoff_iso: str | None = None,
+                  area: str = "cn") -> dict[str, Any] | None:
     """按冻结的缺口原始行独立提取财务点（含报告类型/日期/期间资格检查）。"""
     if not isinstance(row, Mapping):
         return None
     wanted = period_iso or _raw_period_iso(row)
-    if not wanted or _fs_row_problem(row, wanted, cutoff_iso):
+    if not wanted or _fs_row_problem(row, wanted, cutoff_iso, area):
         return None
     visible = _iso_date(row.get("reportDate"))
     assert visible is not None
-    np_ttm = _finite_number(_dig(row, ("q", "ps", "npatshaoehopc", "ttm")))
-    equity = _finite_number(_dig(row, ("q", "bs", "tetshaoehopc", "t")))
-    if equity is None:
-        equity = _finite_number(_dig(row, ("q", "bs", "toe", "t")))
-    revenue_ttm = _finite_number(_dig(row, ("q", "ps", "toi", "ttm")))
+    np_ttm, equity, revenue_ttm = _raw_fin_values(row, area)
     rt = row.get("reportType") or row.get("report_type") or None
     return {"period": wanted, "visible_from": visible,
             "report_type": str(rt) if rt not in (None, "") else None,
@@ -786,19 +791,21 @@ def _expected_gap_evidence_id(*, area: str, code: str, subtype: str,
                               iso: str, cutoff_iso: str, state: str,
                               raw_sha256: str) -> str:
     """复算 fs_gaps.verify_missing_quarters 的 evidence_id。"""
-    key = (code, area, subtype, iso, GAP_QUERY_METRICS, cutoff_iso)
+    key = (code, area, subtype, iso,
+           financial_fields.fin_metrics(area), cutoff_iso)
     return hashlib.sha256(
         f"{key}|{state}|{raw_sha256}".encode("utf-8")).hexdigest()[:16]
 
 
-def _derive_gap_b_from_rows(rows: Sequence[Any], iso: str, cutoff_iso: str
+def _derive_gap_b_from_rows(rows: Sequence[Any], iso: str, cutoff_iso: str,
+                            area: str = "cn"
                             ) -> tuple[str, Mapping[str, Any] | None]:
     """从完整原始响应 data 独立重分类所选行是否符合生产 B 类口径。"""
     hits: list[tuple[Mapping[str, Any], str]] = []
     for row in rows:
         if not isinstance(row, Mapping) or _raw_period_iso(row) != iso:
             continue
-        hits.append((row, _fs_row_problem(row, iso, cutoff_iso)))
+        hits.append((row, _fs_row_problem(row, iso, cutoff_iso, area)))
     if not hits:
         period = _as_date(iso)
         return (("H" if period is not None and period.month in (6, 12) else "E"),
@@ -886,7 +893,7 @@ def _gap_b_envelope_issues(*, area: Any, code: Any, subtype: Any,
                                 issues.append(
                                     f"{iso}: {state} raw_rows 与 raw_response.data 长度不一致")
                             derived_state, _ = _derive_gap_b_from_rows(
-                                data, iso, cutoff_iso)
+                                data, iso, cutoff_iso, area_s)
                             if derived_state != state:
                                 issues.append(
                                     f"{iso}: raw_response 独立重分类={derived_state}，"
@@ -907,7 +914,7 @@ def _gap_b_envelope_issues(*, area: Any, code: Any, subtype: Any,
             issues.append(f"{iso}: B usable_rows 必须恰为所选的一行")
             continue
         row = rows[0]
-        problem = _fs_row_problem(row, iso, cutoff_iso)
+        problem = _fs_row_problem(row, iso, cutoff_iso, area_s)
         if problem:
             issues.append(f"{iso}: B 原始行无效（{problem}）")
             continue
@@ -950,9 +957,9 @@ def _gap_b_envelope_issues(*, area: Any, code: Any, subtype: Any,
             if isinstance(raw_rows, int) and raw_rows != len(data):
                 issues.append(f"{iso}: B raw_rows 与 raw_response.data 长度不一致")
             chosen = _parse_fs_row(row, period_iso=iso,
-                                   cutoff_iso=cutoff_iso)
+                                   cutoff_iso=cutoff_iso, area=area_s)
             derived_state, derived_row = _derive_gap_b_from_rows(
-                data, iso, cutoff_iso)
+                data, iso, cutoff_iso, area_s)
             if (derived_state != "B" or derived_row is None
                     or derived_row != row or chosen is None):
                 issues.append(
@@ -969,7 +976,8 @@ def _point_key(point: Mapping[str, Any]) -> tuple[Any, ...]:
             _finite_number(point.get("revenue_ttm")))
 
 
-def _reconstruct_fin_points(fin_section: Mapping[str, Any], cutoff_iso: str
+def _reconstruct_fin_points(fin_section: Mapping[str, Any], cutoff_iso: str,
+                            area: str = "cn"
                             ) -> tuple[list[dict[str, Any]], list[Any], list[Any], list[Any]]:
     """独立重建：可见原始点 + 仅从冻结 gap_results 的 B 类 usable_rows 回填。"""
     raw_points = list(fin_section.get("raw_points") or [])
@@ -998,7 +1006,8 @@ def _reconstruct_fin_points(fin_section: Mapping[str, Any], cutoff_iso: str
             if not rows:
                 continue
             for row in rows:
-                p = _parse_fs_row(row, period_iso=iso, cutoff_iso=cutoff_iso)
+                p = _parse_fs_row(row, period_iso=iso, cutoff_iso=cutoff_iso,
+                                  area=area)
                 if p is None:
                     continue
                 if p["period"] == iso and _as_date(p["visible_from"]) <= cutoff_d:
@@ -1741,7 +1750,7 @@ def evaluate(inputs: Mapping[str, Any], reported: Mapping[str, Any]) -> dict[str
         subtype=inputs.get("fs_table_type"), cutoff_iso=cutoff_iso,
         gap_results=gap_results))
     expected_points, visible_raw, excluded_raw, _ = _reconstruct_fin_points(
-        fin_section, cutoff_iso)
+        fin_section, cutoff_iso, area=str(inputs.get("area") or "cn"))
     for p in used_points:
         vd = _as_date(p.get("visible_from"))
         if vd is None or vd > cutoff_d:

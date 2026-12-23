@@ -814,7 +814,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         except Exception as _p1a_exc:  # noqa: BLE001
             print(f"⚠️ P1a-raw 原始回执账本生成失败：{type(_p1a_exc).__name__}: {_p1a_exc}", file=sys.stderr)
         report_seal.build_key_values(BASE, out, day=date, scr_dir=scr_dir)
-        _fin = report_delivery.finalize_generation(BASE, out, day=date, guard=_guard)
+        _fin = report_delivery.finalize_generation_snapshot(BASE, out, day=date, guard=_guard)
         if not _fin.get("passed"):
             _audit = _fin.get("audit") or {}
             print("❌ 独立只读交付审计失败（未签发 seal）：" + "；".join(
@@ -828,7 +828,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 _guard.abort()
             finally:
                 _LAST_GUARD = None
-            print("❌ 外部锚定失败：已回滚到旧 current，新代未交付（旧报告/回执保留）。", file=sys.stderr)
+            print("❌ 外部锚定未完成/降级：已回滚到旧 current，新代未交付（旧报告/回执保留）。",
+                  file=sys.stderr)
             return 1
         _guard.commit()
         _LAST_GUARD = None

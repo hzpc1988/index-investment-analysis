@@ -1261,9 +1261,9 @@ def test_c5_verified_missing_quarter_uses_marked_actual_period_comparison():
     assert got["marker"] == GAP_MARKER
     assert got["detail"].startswith(GAP_MARKER)
     assert "2025-12-31" in got["detail"] and "2026-06-30" in got["detail"]
-    assert "+20.00%" in got["detail"] and "归母净利润TTM" in got["detail"]
+    assert "+20.00%" in got["detail"] and "净利润TTM" in got["detail"]
     assert "净资产：+10.00%" in got["detail"]
-    assert "归母净资产TTM" not in got["detail"]
+    assert "归母" not in got["detail"]
     assert "连涨" not in got["detail"]
 
 
@@ -1325,8 +1325,8 @@ def test_c5_missing_parent_equity_is_marked_without_comparison():
                         np_ttm=90.0, equity=None, revenue_ttm=330.0),
     ]
     got = screen.c5_financial_growth(fin, ["PE", "PB"], as_of=dt.date(2026, 12, 17))
-    assert got["status"] == "unjudged" and got["reason"] == "缺归母净资产"
-    assert got["parts"] == {"PB": "缺归母净资产"}
+    assert got["status"] == "unjudged" and got["reason"] == "缺财报权益字段"
+    assert got["parts"] == {"PB": "缺财报权益字段"}
 
 
 # ====================================================================== M-05
@@ -1611,8 +1611,8 @@ def test_h04_load_one_rejects_degraded_and_stale(monkeypatch):
     old_daily = [SimpleNamespace(date=dt.date(2026, 6, 1) + dt.timedelta(days=i),
                                  pe=10 + i * 0.01, pb=1 + i * 0.001,
                                  ps=2 + i * 0.001) for i in range(191)]
-    # 旧日频末日到 12-08（< 目标 12-10）
-    old_daily = [p for p in old_daily if p.date <= dt.date(2026, 12, 8)]
+    # 旧日频末日到 12-04（超出目标 12-10 的 T/T-1/T-2 窗口）
+    old_daily = [p for p in old_daily if p.date <= dt.date(2026, 12, 5)]
     info = IndexInfo(area="cn", code="000001", name="上证指数")
 
     class DS:

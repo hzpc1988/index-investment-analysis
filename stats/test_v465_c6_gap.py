@@ -50,9 +50,9 @@ def _raw_row(period: str, report_date: str, report_type: str, *,
         "reportDate": report_date + "T00:00:00+08:00",
         "reportType": report_type,
         "q": {
-            "ps": {"npatshaoehopc": {"ttm": np_ttm},
+            "ps": {"npatoshopc": {"ttm": np_ttm},
                    "toi": {"ttm": revenue_ttm}},
-            "bs": {"tetshaoehopc": {"t": equity}},
+            "bs": {"tetoshopc": {"t": equity}},
         },
     }
 
@@ -120,7 +120,7 @@ def _run_resolve(root: pathlib.Path, reply, fin_rows, *,
                 raise reply
             return copy.deepcopy(reply)
 
-    points, _ = contracts.normalize_fin(fin_rows, code=code)
+    points, _ = contracts.normalize_fin(fin_rows, code=code, area=area)
     with _ledger_at(root):
         return fs_gaps.resolve_financial_gaps(
             _DS(), code, area, points, fs_table_type="non_financial",
@@ -619,7 +619,7 @@ class TestP1aBindingSynthetic(unittest.TestCase):
                 bad_decoded).hexdigest()
             c6_badrows = copy.deepcopy(c6)
             c6_badrows["indices"]["cn:SYN"]["gap_observations"]["2026-03-31"][
-                "rows"][0]["q"]["ps"]["npatshaoehopc"]["ttm"] = 111.0
+                "rows"][0]["q"]["ps"]["npatoshopc"]["ttm"] = 111.0
             r = AO.bind_c6_to_p1a(c6_badrows, l2, trace_dir=trace_bad)
             self.assertFalse(r["ok"])
             self.assertTrue(any("规范哈希" in x for x in r["bad"]), r["bad"])
@@ -645,7 +645,7 @@ class TestP1aBindingSynthetic(unittest.TestCase):
             # 7) 保留原 raw_sha256 但篡改冻结的 rows -> 与 P1a raw 正文 data 不一致
             c6rows = copy.deepcopy(c6)
             c6rows["indices"]["cn:SYN"]["gap_observations"]["2026-03-31"][
-                "rows"][0]["q"]["ps"]["npatshaoehopc"]["ttm"] = 999.0
+                "rows"][0]["q"]["ps"]["npatoshopc"]["ttm"] = 999.0
             r = AO.bind_c6_to_p1a(c6rows, ledger, root=case["root"])
             self.assertFalse(r["ok"])
             self.assertTrue(any("rows" in x for x in r["bad"]), r["bad"])

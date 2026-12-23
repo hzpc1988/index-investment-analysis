@@ -322,7 +322,7 @@ def test_v464_c6_parts_derived_detects_tamper(real_results):
     # 1) parts 数值/格式改坏
     bad = copy.deepcopy(real_results)
     row = _row(bad, "930604")
-    row["c6"]["parts"]["PE"] = "归母净利润TTM：+46.77%"
+    row["c6"]["parts"]["PE"] = "净利润TTM：+46.77%"
     out = AX.evaluate_c6_parts_derived(bad)
     assert out["ok"] is False
     assert any("parts.PE" in msg for msg in out["bad"])
@@ -380,7 +380,7 @@ def test_v464_c6_parts_derived_detects_tamper(real_results):
                     "PS": {"prev": 10.0, "current": 9.0},
                 },
                 "parts": {
-                    "PE": "归母净利润TTM：缺数据",
+                    "PE": "净利润TTM：缺数据",
                     "PB": "净资产：上升（上期为0，%不适用）",
                     "PS": "营业总收入TTM：-10.00%",
                 },

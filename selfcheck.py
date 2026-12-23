@@ -225,9 +225,9 @@ def check_docs():
     domain = BASE / "指数投资分析口径规约：定义-判定-应用-验证.md"
     if domain.is_file():
         dh = re.findall(r"^##\s*(\d+)\.", domain.read_text(encoding="utf-8"), re.M)
-        if dh != [str(i) for i in range(1, 19)]:
-            err(f"口径规约应有连续的 18 条，实际 {len(dh)} 条")
-    ok("三份主文档完整（版本行、Skill方案 5 节、口径规约 18 条）")
+        if dh != [str(i) for i in range(1, 16)]:
+            err(f"口径规约应有连续的 15 条，实际 {len(dh)} 条")
+    ok("三份主文档完整（版本行、Skill方案 5 节、业务规则 15 条）")
 
 
 # ---------- 4. §六 架构完整性 ----------
@@ -236,6 +236,7 @@ ARCH_REQUIRED = {
     "SKILL.md": "技能说明入口",
     "config.py": "① 配置层：token/限流/路由表/超时/重试",
     "contracts.py": "② 契约层：schema 校验 + 字段白名单(只暴露 reportDate) + 降级",
+    "financial_fields.py": "①′ 财务原始字段按市场唯一映射（生产/独立复核共用）",
     "data_source.py": "③ 数据层：令牌桶(36/2s) + 10年分片 + 429退避 + 401降级",
     "index_universe.py": "③′ 指数清单：名称/简称/代码 → (area, code)",
     "precompute.py": "④ 预计算层：全量落 Parquet + 断点续传",
@@ -260,7 +261,7 @@ ARCH_ANCHORS = {
     "stats/percentile.py": ("valuation_avg_rank", "valuation_key", "WINDOW", "DOMAIN"),
     "stats/stats_hold.py": ("block_bootstrap_ci", "MIN_INDEPENDENT_N"),
     "stats/attribution.py": ("RESIDUAL_ALERT", "divisor_term"),
-    "stats/correlation.py": ("newey_west_se",),
+    "stats/correlation.py": ("heuristic_autocorr_scale",),
     "stats/fundamentals.py": ("WARMUP_QUARTERS",),
     "stats/tradingcal.py": ("add_months", "TradingCalendar"),
 }

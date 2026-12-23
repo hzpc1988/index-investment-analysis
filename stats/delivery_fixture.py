@@ -63,7 +63,7 @@ def _row_selected() -> dict:
                "oracle_inputs": {"g_anomaly": False, "insufficient_periods": False,
                                  "confirmed_decline": False, "missing_fields": False,
                                  "period_gap": 1, "gap_states": []},
-               "parts": {"PE": "归母净利润TTM：+10.00%"},
+               "parts": {"PE": "净利润TTM：+10.00%"},
                "periods": ["2026-09-30", "2026-12-31"], "interval_quarters": 1,
                "missing_quarters": [], "marker": ""},
         "etf": etf,

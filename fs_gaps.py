@@ -59,7 +59,7 @@ def _date_ok(v, as_of) -> dt.date | None:
     return d
 
 
-def _usable_point(row, period: dt.date, as_of: dt.date | None, code: str, area: str = ""):
+def _usable_point(row, period: dt.date, as_of: dt.date | None, code: str, area: str = "cn"):
     """返回(valid FinPoint|None, 原因)。只用原始定期报告、reportDate≤cutoff、最早可见版本。"""
     import contracts
     if _period_of_row(row) != period.isoformat():
@@ -75,7 +75,7 @@ def _usable_point(row, period: dt.date, as_of: dt.date | None, code: str, area: 
     rd = _date_ok(row.get("reportDate"), as_of)
     if rd is None:
         return None, "reportDate非法或晚于数据截止日"
-    pts, _ = contracts.normalize_fin([row], code=code, allow_us_fallback=(area == "us"))
+    pts, _ = contracts.normalize_fin([row], code=code, area=area)
     pts = [p for p in pts if p.period == period]
     if not pts or not any(getattr(pts[0], f) is not None for f in ("np_ttm", "equity", "revenue_ttm")):
         return None, "理杏仁有记录但所需财务字段缺失/不可用"
@@ -100,6 +100,7 @@ def verify_missing_quarters(ds, code: str, area: str, missing_periods,
     from data_source import _NoData
     asof = _date_ok(as_of, None) if as_of is not None else None
     route = config.route_of(area) if area else config.route_of_code(code)
+    area = route.area
     subtype = fs_table_type or route.fs_subtype
     url = route.fs_url_for(subtype)
     use_metrics = list(metrics or route.fin_metrics)
@@ -208,6 +209,7 @@ def resolve_financial_gaps(ds, code: str, area: str, fin_points,
                            as_of=None, max_rounds: int = 8):
     """有缺口才定向查；B 可用记录回填、归并、循环重查直至缺口闭合；返回(合并后点, 核查结果)。"""
     import contracts
+    area = config.route_of(area).area if area else config.route_of_code(code).area
     pts = [p for p in fin_points if as_of is None or p.visible_from <= as_of]
     all_results: dict[str, dict] = {}
     for _ in range(max_rounds):
@@ -226,8 +228,7 @@ def resolve_financial_gaps(ds, code: str, area: str, fin_points,
         for iso, r in vr["results"].items():
             if r["state"] == "B" and r.get("usable_rows") and dt.date.fromisoformat(iso) not in existing:
                 for row in r["usable_rows"]:
-                    newpts, _ = contracts.normalize_fin([row], code=code,
-                                                        allow_us_fallback=(area == "us"))
+                    newpts, _ = contracts.normalize_fin([row], code=code, area=area)
                     for np in newpts:
                         if np.period == dt.date.fromisoformat(iso) and (as_of is None or np.visible_from <= as_of):
                             added.append(np)
@@ -250,7 +251,7 @@ def detect_financial_anomalies(fin_points) -> dict[dt.date, str]:
             by[p.period] = p
     actual = [p for _, p in sorted(by.items())]
     flagged: dict[dt.date, str] = {}
-    reason = "相邻实际报告期营收TTM、净资产、归母净利润TTM同时下滑>50%，疑似样本/口径/单位断点"
+    reason = "相邻实际报告期营收TTM、净资产、净利润TTM同时下滑>50%，疑似样本/口径/单位断点"
     for prev, cur in zip(actual, actual[1:]):
         vals = [(getattr(prev, f), getattr(cur, f)) for f in ("revenue_ttm", "equity", "np_ttm")]
         if all(a is not None and b is not None and a > 0 and b > 0 and (b / a) < 0.5 for a, b in vals):

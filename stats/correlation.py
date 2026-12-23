@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""⑤ 统计层 · 点位 vs 估值 的相关性与显著性（模块 3-5）
+"""⑤ 统计层 · 点位 vs 估值 的相关性与参考区间（模块 3-5）
 
-口径来源：指数投资分析Skill方案.md §3.9、§3.11、Q14、Q30
+口径来源：指数投资分析口径规约 §13
 
-**两个口径都要给，缺一个读者就会得出错误结论**（§3.9 原话）：
+**两个口径都要给，缺一个读者就会得出错误结论**：
 
 | 口径 | 定义 | 沪深300 实测 |
 |---|---|---|
@@ -15,14 +15,15 @@
 两条线各走各的长趋势。**这个数小不代表两者没关系**，只代表绝对水平不同步。
 只报 0.19 会让读者以为「点位与估值基本无关」——而这是错的。
 
-显著性（§3.9）：
-  · **变化率报 95% 区间**，用 **Newey-West** 标准误
-    （滞后阶 = 该频率下一次持有期长度：日 252 / 周 52 / 月 12 / 季 1）
-  · **水平值不报** —— 序列带长期趋势，不满足平稳假设，算出来的区间没有意义，
-    宁可不给。这不是"偷懒"，是避免给出一个看起来严谨其实无效的数字。
+参考区间（§13）：
+  · **水平值只报 r 与样本数，不报区间。**
+  · **变化率报 95% 参考区间**：按该频率设定的最大滞后阶，对两序列标准化
+    乘积序列的自相关平方作加权放大，再对 r 作 Fisher 变换取区间并映回
+    合法范围。这只是启发式自相关调整的参考区间，不作统计推断。
+  · 区间跨 0 仅表示未显示稳定方向。
 
-⚠️ Q30：§3.9 在方案里出现了两次（点位vs估值 / 收益样本自相关），
-   分属两节不得混谈。本模块只做**前者**；后者在 stats_hold.py。
+⚠️ 这里的自相关是上述标准化乘积序列自身的滞后相关，不是第 5 条持有期
+   收益样本之间的自相关（后者在 stats_hold.py），两者不得混谈。
 """
 
 from __future__ import annotations
@@ -32,9 +33,9 @@ import math
 from dataclasses import dataclass, field
 from typing import Mapping, Sequence
 
-from stats.tradingcal import FREQUENCIES, FREQ_DAILY, NW_LAGS, resample_last
+from stats.tradingcal import CORR_MAX_LAGS, FREQUENCIES, resample_last
 
-#: §3.9：三个倍数 × 两个口径
+#: §13：三个倍数 × 两个口径
 MULTIPLES = ("PE", "PB", "PS")
 MEASURES = ("水平值", "变化率")
 
@@ -78,37 +79,42 @@ class CorrCell:
     freq: str
     r: float | None = None
     n: int = 0
-    # 显著性：**只有变化率有**（§3.9）
-    ci_low: float | None = None
-    ci_high: float | None = None
-    se: float | None = None
-    nw_lags: int = 0
+    # 启发式自相关调整参考区间：**只有变化率有**（§13）；水平值只报 r 与 n
+    ref_low: float | None = None
+    ref_high: float | None = None
+    ref_scale: float | None = None
+    max_lag: int = 0
     note: str = ""
 
     @property
-    def has_ci(self) -> bool:
-        return self.ci_low is not None and self.ci_high is not None
+    def has_ref_interval(self) -> bool:
+        return self.ref_low is not None and self.ref_high is not None
 
 
-# ---------------------------------------------------------------- Newey-West
+# ---------------------------------------------------------------- 启发式自相关调整
 
-def newey_west_se(x: Sequence[float], y: Sequence[float], lags: int) -> tuple[float | None, float | None]:
-    """相关系数的 Newey-West 标准误与自由度。
+def heuristic_autocorr_scale(x: Sequence[float], y: Sequence[float],
+                             lags: int) -> tuple[float | None, float | None]:
+    """变化率相关的启发式自相关调整尺度（Fisher z 尺度）与自由度。
 
-    做什么：相邻两天的涨跌互相牵扯（今天涨、明天多半还涨），普通 t 检验会把这种
-    「自己跟自己相关」当成新信息，把区间算窄。Newey-West 就是在标准误里扣掉这部分。
+    做什么：相邻期的涨跌可能互相牵扯（今天涨、明天多半还涨），把这种
+    「自己跟自己相关」当成新信息会让区间偏窄。这里按最大滞后阶，对标准化
+    乘积序列的自相关平方作加权放大：历史信息重叠越多，参考区间越宽。
 
-    实现：对相关系数 r 用 Fisher z 变换 `z = atanh(r)`，其渐近方差 ≈ 1/(n−3)。
-    在**自相关存在**时，有效信息量下降，故把方差乘以「方差膨胀因子」
+    实现：对相关系数 r 用 Fisher z 变换 `z = atanh(r)`，以 1/(n−3) 作为基准方差。
+    在**自相关存在**时，有效信息量下降，故把方差乘以启发式「方差膨胀因子」
 
         VIF = 1 + 2·Σ_{k=1..L} (1 − k/(L+1))·ρ_k²
 
     其中 ρ_k 为 z 序列（近似为去均值后的乘积序列）的滞后 k 自相关，
-    权重 (1−k/(L+1)) 是 Bartlett 核——这正是 Newey-West 的核函数。
-    然后 `se_z = sqrt(VIF/(n−3))`，区间在 z 尺度上取 ±1.96·se_z，再 tanh 回 r。
+    权重 (1−k/(L+1)) 随滞后阶线性递减。
+    然后 `scale_z = sqrt(VIF/(n−3))`，区间在 z 尺度上取 ±1.96·scale_z，再 tanh 回 r。
 
-    为什么在 z 尺度上做而不是直接在 r 上做：r 的分布是有界的、偏斜的，
-    直接加减标准误会越出 [−1,1]；z 近似正态，区间天然落在合法范围。
+    这是启发式调整，不对应某个已实现的渐近方差估计量；返回的尺度只用于
+    构造上述参考区间，不作统计推断。
+
+    为什么在 z 尺度上做而不是直接在 r 上做：r 的分布是有界且偏斜的，
+    直接加减会越出 [−1,1]；z 变换后经 tanh 映回，区间落在合法范围。
     """
     n = len(x)
     if n != len(y) or n < 4:
@@ -137,17 +143,17 @@ def newey_west_se(x: Sequence[float], y: Sequence[float], lags: int) -> tuple[fl
     vif = 1.0 + 2.0 * acc
 
     dof = max(n - 3, 1)
-    se = math.sqrt(max(vif, 0.0) / dof)
-    return se, float(dof)
+    scale_z = math.sqrt(max(vif, 0.0) / dof)
+    return scale_z, float(dof)
 
 
-def fisher_ci(r: float, se_z: float, level: float = 0.95) -> tuple[float, float]:
-    """Fisher z 尺度上取区间再变换回 r。"""
+def fisher_interval(r: float, scale_z: float, level: float = 0.95) -> tuple[float, float]:
+    """Fisher z 尺度上取启发式参考区间再变换回 r。"""
     z = math.atanh(max(min(r, 0.999999), -0.999999))
     # 正态近似 95% → 1.959964；用固定值避免依赖 scipy
     zc = 1.959963985 if abs(level - 0.95) < 1e-9 else 1.959963985
-    lo = math.tanh(z - zc * se_z)
-    hi = math.tanh(z + zc * se_z)
+    lo = math.tanh(z - zc * scale_z)
+    hi = math.tanh(z + zc * scale_z)
     return lo, hi
 
 
@@ -170,7 +176,7 @@ def correlate(dates: Sequence[dt.date],
 
         cp_lv = [series["cp"][i] for i in idx]
         cp_df = diff_log(cp_lv)
-        lags = NW_LAGS.get(freq, 1)
+        lags = CORR_MAX_LAGS.get(freq, 1)
 
         for m in MULTIPLES:
             vals = series.get(m)
@@ -185,19 +191,19 @@ def correlate(dates: Sequence[dt.date],
             r_lv = pearson(xa, ya)
             out.append(CorrCell(
                 m, "水平值", freq, r=r_lv, n=len(xa),
-                note="带长期趋势，不满足平稳假设，按 §3.9 不报显著性"))
+                note="水平值只报相关与样本数，不报参考区间"))
 
             # 变化率
             df = diff_log(lv)
             xb, yb = _paired(cp_df, df)
             r_df = pearson(xb, yb)
-            cell = CorrCell(m, "变化率", freq, r=r_df, n=len(xb), nw_lags=lags)
+            cell = CorrCell(m, "变化率", freq, r=r_df, n=len(xb), max_lag=lags)
             if r_df is not None:
-                se, _dof = newey_west_se(xb, yb, lags)
-                if se is not None:
-                    cell.se = se
-                    lo, hi = fisher_ci(r_df, se)
-                    cell.ci_low, cell.ci_high = lo, hi
+                scale_z, _dof = heuristic_autocorr_scale(xb, yb, lags)
+                if scale_z is not None:
+                    cell.ref_scale = scale_z
+                    lo, hi = fisher_interval(r_df, scale_z)
+                    cell.ref_low, cell.ref_high = lo, hi
             out.append(cell)
     return out
 
@@ -233,18 +239,19 @@ def table(cells: Sequence[CorrCell]) -> dict[str, dict[str, dict[str, float | No
     return out
 
 
-def significance_table(cells: Sequence[CorrCell]) -> list[dict[str, object]]:
-    """变化率口径的显著性明细（水平值不进这张表，§3.9）。"""
+def reference_interval_table(cells: Sequence[CorrCell]) -> list[dict[str, object]]:
+    """变化率口径的启发式参考区间明细（水平值不进这张表，§13）。"""
     rows: list[dict[str, object]] = []
     for c in cells:
         if c.measure != "变化率":
             continue
         rows.append({
             "倍数": c.multiple, "频率": c.freq, "r": c.r, "n": c.n,
-            "NW滞后": c.nw_lags,
-            "95%CI下": c.ci_low, "95%CI上": c.ci_high,
-            # 区间是否跨过 0，直接决定「能否说显著」
-            "跨0": ("是" if (c.ci_low is not None and c.ci_high is not None
-                             and c.ci_low <= 0 <= c.ci_high) else ""),
+            "最大滞后阶": c.max_lag,
+            "95%参考区间下": c.ref_low, "95%参考区间上": c.ref_high,
+            # 区间是否跨过 0：跨 0 仅表示未显示稳定方向
+            "跨0": ("是（未显示稳定方向）"
+                    if (c.ref_low is not None and c.ref_high is not None
+                        and c.ref_low <= 0 <= c.ref_high) else ""),
         })
     return rows

@@ -41,6 +41,7 @@ def test_v460_finalize_audits_readonly_snapshot_then_atomic_publishes(tmp_path, 
 
     monkeypatch.setattr(report_audit, "audit", spy_audit)
     monkeypatch.setenv("IIA_AUDIT_INPROCESS", "1")
+    monkeypatch.setenv(report_delivery.TEST_INPROCESS_ENV, "1")
     guard = report_delivery.begin_build(root, out)
     # conftest 会为旧编排测试桩掉 finalize_generation；这里直接调用 v460 快照正式路径。
     res = report_delivery.finalize_generation_snapshot(root, out, day=fx.DAY, guard=guard)
