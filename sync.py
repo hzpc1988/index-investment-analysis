@@ -143,8 +143,8 @@ class Checker:
         domain = BASE / "指数投资分析口径规约：定义-判定-应用-验证.md"
         if domain.is_file():
             dsecs = re.findall(r"^##\s*(\d+)\.", domain.read_text(encoding="utf-8"), re.M)
-            if dsecs != [str(i) for i in range(1, 19)]:
-                self.err(f"口径规约应有连续的 18 条，实际 {dsecs}")
+            if dsecs != [str(i) for i in range(1, 16)]:
+                self.err(f"口径规约应有连续的 15 条，实际 {dsecs}")
 
         # 乱码检测（历史上出过一次 U+FFFD）
         if "\ufffd" in plan:

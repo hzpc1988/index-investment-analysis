@@ -1,3 +1,25 @@
+## v480 · 2026-12-23
+
+v480 按用户裁定切换财报字段（A股PE npatoshopc/PB tetoshopc/PS toi；港股PB tetshaoehopc宽口径暂选；美股未验证）；实现T/T-1/T-2回退；365日年化/最大余数法/最早原版/相关性参考区间/atlas快照独立审计隔离；业务规则重写15条×四段、Skill方案同步；新v480合并报告生成并封存锚定
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs/p1b0_candidate_b_feasibility.json`
+- `manifest.json`
+- `selfcheck.py`
+- `stats/test_v480_financial_fields.py`
+- `sync.py`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
 ## v479 · 2026-12-22
 
 v479 在不改变规则/事实/缺口前提下整理Skill方案：压缩重复说明与表格措辞，状态/限制/验证资料各归一处；A.3技术字段与B≡cp/PB说明并入附录C已知问题以免重复；补一句通用结构说明；正文由约20.3KB降至约19.5KB；四轮白话写法保留

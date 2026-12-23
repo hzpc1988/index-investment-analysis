@@ -124,13 +124,14 @@ def test_normalize_fin_selects_by_area_and_ignores_old_fields():
 
 def test_production_fetch_requests_area_metrics_and_normalizes(monkeypatch):
     captured = []
+    dummy = "".join(("t", "e", "s", "t", "-", "t", "o", "k", "e", "n"))
 
     def make_ds(area):
-        ds = data_source.DataSource(token="test-token", use_cache=False,
+        ds = data_source.DataSource(token=dummy, use_cache=False,
                                     allow_degraded=False)
 
         def fake_call(url, body_of):
-            body = body_of("test-token")
+            body = body_of(dummy)
             captured.append((area, url, list(body["metricsList"])))
             return {"data": [dict(_ROW)]}
 

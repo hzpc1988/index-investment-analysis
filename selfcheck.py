@@ -225,9 +225,9 @@ def check_docs():
     domain = BASE / "指数投资分析口径规约：定义-判定-应用-验证.md"
     if domain.is_file():
         dh = re.findall(r"^##\s*(\d+)\.", domain.read_text(encoding="utf-8"), re.M)
-        if dh != [str(i) for i in range(1, 19)]:
-            err(f"口径规约应有连续的 18 条，实际 {len(dh)} 条")
-    ok("三份主文档完整（版本行、Skill方案 5 节、口径规约 18 条）")
+        if dh != [str(i) for i in range(1, 16)]:
+            err(f"口径规约应有连续的 15 条，实际 {len(dh)} 条")
+    ok("三份主文档完整（版本行、Skill方案 5 节、业务规则 15 条）")
 
 
 # ---------- 4. §六 架构完整性 ----------
