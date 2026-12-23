@@ -688,6 +688,21 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
                 }
         except Exception as exc:  # noqa: BLE001
             _check(checks, "calendar.provenance", False, error=f"{type(exc).__name__}: {exc}")
+    # v480 一次性扩展授权：atlas/20261223 的 candidate_b / etf 历史留档复用必须
+    # 逐条命中报告旁冻结的窄白名单，且授权哈希/范围/时间窗/报告键一致。
+    if _ver >= 465:
+        try:
+            import atlas_history_reuse as _AHR
+            _ah_path = out / "p1a_raw_receipts.json"
+            _ah_led = json.loads(_ah_path.read_text(encoding="utf-8")) if _ah_path.is_file() else {}
+            _ah_bad, _ah_cov = _AHR.verify_out_dir(root, out, _ah_led)
+            _check(checks, "p1a.history_reuse_authorization", not _ah_bad,
+                   **({"bad": _ah_bad[:20]} if _ah_bad else {}))
+            if not _ah_bad and _ah_cov:
+                ctx.setdefault("coverage", {})["history_reuse_authorization"] = _ah_cov
+        except Exception as exc:  # noqa: BLE001
+            _check(checks, "p1a.history_reuse_authorization", False,
+                   error=f"{type(exc).__name__}: {exc}")
     changed_final: list[str] = []
     try:
         rp2 = C.safe_relpath(root, str((manifest.get("report") or {}).get("path") or ""))

@@ -69,6 +69,7 @@ import json
 import os
 import pathlib
 import re
+import stat
 import time
 import urllib.error
 import urllib.parse
@@ -140,8 +141,20 @@ def _utc_now() -> str:
 def _atomic_write(path: pathlib.Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    try:
+        tmp.write_bytes(data)
+        if path.exists():
+            try:
+                os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+            except OSError:
+                pass
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def _write_json(path: pathlib.Path, obj: Any) -> None:

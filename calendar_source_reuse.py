@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import pathlib
+import stat
 from typing import Any, Mapping
 
 BASE = pathlib.Path(__file__).resolve().parent
@@ -162,8 +163,20 @@ def _read_consumption(root: Any) -> dict[str, Any]:
 def _atomic_write(path: pathlib.Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_bytes(data)
-    tmp.replace(path)
+    try:
+        tmp.write_bytes(data)
+        if path.exists():
+            try:
+                os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+            except OSError:
+                pass
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def _read_original_transactions(trace_dir: pathlib.Path) -> list[dict[str, Any]]:

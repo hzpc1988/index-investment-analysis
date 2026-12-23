@@ -740,6 +740,19 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
                       "success_receipts": len(success_rows),
                       "failed_attempts": sum(1 for r in receipts if r["domain"] == name and not r["success"])}
 
+    # 一次性扩展授权：仅 atlas/20261223 所需的 candidate_b / etf 历史白名单 raw。
+    # 未授权/范围不符/哈希不符/已消费时不添加任何回执（fail-closed）。
+    _hist_info: dict[str, Any] = {"used": False, "authorization_present": False}
+    try:
+        import atlas_history_reuse as _AHR
+        _hist_added, _hist_info = _AHR.apply_authorized_history_reuse(
+            root, out_dir, trace_dir, day, receipts, exp)
+        if _hist_added:
+            receipts.extend(_hist_added)
+    except Exception as _hist_exc:  # noqa: BLE001
+        _hist_info = {"used": False, "authorization_present": True,
+                      "reason": f"exception:{type(_hist_exc).__name__}: {_hist_exc}"}
+
     success_receipts = [r for r in receipts if r["success"]]
     _cov("etf", exp["etf_codes"], [r for r in success_receipts if r["domain"] == "etf"])
     _cov("index_fundamental", exp["index_fundamental"], [r for r in success_receipts if r["domain"] == "index_fundamental"])
@@ -821,6 +834,7 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
         "required_error_fields": list(REQUIRED_ERROR_FIELDS),
         "calendar_provenance": _cal_prov,
         "domains": doms,
+        **({"atlas_history_reuse": _hist_info} if _hist_info.get("authorization_present") else {}),
         "coverage": {"p1a_complete": p1a_complete,
                      "all_report_inputs_covered": p1a_complete,
                      "all_report_inputs_covered_by_live_or_static_raw": p1a_complete,
