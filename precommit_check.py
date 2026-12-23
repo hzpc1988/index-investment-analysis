@@ -315,5 +315,10 @@ if __name__ == "__main__":
         import config
         config.ensure_utf8_stdio()
     except Exception:  # noqa: BLE001
-        pass
+        # v480：config 依赖缺失（如隔离副本）时仍不能让 ✗/中文在 GBK 管道崩掉。
+        for _stream in (sys.stdout, sys.stderr):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:  # noqa: BLE001
+                pass
     sys.exit(main())

@@ -47,6 +47,7 @@ COLUMN_UNITS = (
     ("笔", ("笔", "N", "样本", "轮次", "交易轮", "子样本")),
     ("只", ("只", "指数数", "分母")),
     ("天", ("天", "日", "交易日", "块长", "持有")),
+    ("期", ("最大滞后阶", "滞后阶", "滞后项")),
 )
 
 
@@ -260,6 +261,14 @@ def _text_context(kind: str, unit: str | None, problem: str | None,
     if re.search(r"贡献幅度\s*(?:为|是|=|＝|:|：)?\s*$", before):
         return "log100", "百分点", None
     if re.search(r"相关系数\s*(?:为|是|=|＝|:|：)?\s*$", before):
+        return "dimensionless", None, None
+    # 相关系数参考区间是 [-1, 1]（无量纲）的取值边界；"区间跨 0" 只是相关方向判定。
+    # 仅限相关系数/Fisher 变换的区间语句，避免把普通数量误标为无量纲。
+    token = text[s0:s1].strip().rstrip(",，")
+    window = text[max(0, s0 - 48):min(len(text), s1 + 32)]
+    if (token in ("-1", "0", "1")
+            and re.search(r"自相关|相关系数|Fisher", window)
+            and re.search(r"区间|取值", window)):
         return "dimensionless", None, None
     m2 = re.match(r"^\s*(档|份|条|行|名|位)", after)
     if m2:

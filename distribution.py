@@ -50,6 +50,8 @@ BASE = pathlib.Path(__file__).resolve().parent
 from triggers import ALL as ALL_TRIGGERS, FEATURE1 as TRIGGERS
 METRICS = (("PE", "pe"), ("PB", "pb"), ("PS", "ps"))
 ZONES = ("低估", "次低", "中", "次高", "高估")
+GAP_REASON_NO_PERCENTILE = "有有效值但无可用分位"
+GAP_REASON_NOT_IN_ZONE = "未进入估值分区"
 DEFAULT_OUT = BASE / "reports_distribution"
 AREA_NAMES = {"cn": "A股", "hk": "港股", "us": "美股"}
 
@@ -69,26 +71,91 @@ def _window_error(last: Any, target: dt.date, window: list[dt.date]) -> str:
             f"仅允许回退至 {window[-1] if window else target}（T/T-1/T-2窗口）")
 
 
+def _index_label(x: dict[str, Any]) -> str:
+    raw_area = str(x.get("area") or "").strip()
+    area = AREA_NAMES.get(raw_area, raw_area)
+    code = str(x.get("code") or "").strip()
+    name = str(x.get("name") or "").strip()
+    ref = f"{area}{code}" if code.startswith(".") else f"{area}.{code}"
+    return f"{ref} {name}".strip()
+
+
 def _fallback_desc(x: dict[str, Any]) -> str:
-    area = AREA_NAMES.get(str(x.get("area") or ""), str(x.get("area") or ""))
-    s = (f"{area} {x.get('code', '')} {x.get('name', '')}：末个交易日 "
-         f"{x.get('last_date', '')}（{x.get('label', '')}；目标 {x.get('target', '')}）")
-    earlier = x.get("metrics_earlier") or []
+    """一行回退摘要；缺失指标不再混入，而是放到对应指标的未计入卡。"""
+    ref = _index_label(x)
+    offset = x.get("offset")
+    offset = offset if isinstance(offset, int) and not isinstance(offset, bool) else 0
+    earlier = [str(m) for m in (x.get("metrics_earlier") or []) if str(m)]
+    mdates = x.get("metric_dates") or {}
+    if offset > 0:
+        s = f"{ref}：{x.get('label') or f'T-{offset}回退'}（实际日期 {x.get('last_date', '')}）"
+        if earlier:
+            s += "；" + "、".join(f"{m} {mdates.get(m) or '—'}" for m in earlier)
+        return s
     if earlier:
-        mdates = x.get("metric_dates") or {}
-        s += "；" + "、".join(f"{m}最近有效日 {mdates.get(m) or '缺失'}" for m in earlier)
-        s += "（按实际日期计入，不回填）"
-    missing = x.get("metrics_missing") or []
-    if missing:
-        s += "；窗口内无有效值：" + "、".join(missing) + f"（{_vw.EMPTY_REASON}）"
-    return s
+        return f"{ref}：" + "、".join(
+            f"{m} {mdates.get(m) or '—'}" for m in earlier) + "（实际日期）"
+    return ""
 
 
-def _gap_desc(x: dict[str, Any]) -> str:
-    area = AREA_NAMES.get(str(x.get("area") or ""), str(x.get("area") or ""))
-    return (f"{area} {x.get('code', '')} {x.get('name', '')}：{x.get('metric', '')} "
-            f"不计入（{x.get('reason', '')}；目标 {x.get('target', '')}；"
-            f"末个交易日 {x.get('last_date', '')}）")
+def _fallback_summary_lines(items: list[dict[str, Any]] | None) -> list[str]:
+    return [line for line in (_fallback_desc(x) for x in (items or [])) if line]
+
+
+def _gap_reason_text(x: dict[str, Any]) -> str:
+    """未计入原因严格互斥：有有效值无分位 / 未进入估值分区。
+
+    ``no_valid_value`` 是窗口内完全无有效值的其它状态，归入最贴近的
+    “无可用分位”并保留简短原因文本。旧版复合长串不再原样展示。
+    """
+    category = str(x.get("reason_category") or "").strip()
+    if category == "no_percentile":
+        return GAP_REASON_NO_PERCENTILE
+    if category == "not_in_zone":
+        return GAP_REASON_NOT_IN_ZONE
+    if category == "no_valid_value":
+        return f"无可用分位（{_vw.EMPTY_REASON}）"
+    reason = str(x.get("reason") or "").strip()
+    if "无可用分位/未进入估值分区" in reason or (
+            "无可用分位" in reason and "未进入估值分区" in reason):
+        return (GAP_REASON_NO_PERCENTILE if x.get("latest_valid_date")
+                else f"无可用分位（{_vw.EMPTY_REASON}）")
+    if _vw.EMPTY_REASON in reason:
+        return f"无可用分位（{_vw.EMPTY_REASON}）"
+    if reason:
+        return reason
+    return (GAP_REASON_NOT_IN_ZONE if x.get("latest_valid_date")
+            else f"无可用分位（{_vw.EMPTY_REASON}）")
+
+
+def _gap_item_text(x: dict[str, Any]) -> str:
+    """单行未计入明细：指数 + 指标 + 唯一原因 + 最近有效值日。"""
+    metric = str(x.get("metric") or "").strip()
+    reason = _gap_reason_text(x)
+    latest = str(x.get("latest_valid_date") or "").strip()
+    suffix = f"（最近有效值日 {latest}）" if latest else ""
+    return f"{_index_label(x)} {metric}未计入：{reason}{suffix}"
+
+
+def _metric_gaps_for(label: str, metric_gaps: list[dict[str, Any]] | None
+                     ) -> list[dict[str, Any]]:
+    return [x for x in (metric_gaps or [])
+            if str(x.get("metric") or "").strip() == label]
+
+
+def _gap_fold_html(label: str, gaps: list[dict[str, Any]]) -> str:
+    items = "".join(f"<li>{html.escape(_gap_item_text(x))}</li>" for x in gaps)
+    body = (f'<ul class="gap-list">{items}</ul>' if items
+            else '<p class="gap-empty">该指标没有未计入指数。</p>')
+    count = len(gaps)
+    return (
+        f'<details class="gap-fold" data-metric="{html.escape(label)}" '
+        f'id="gaps-{label.lower()}">'
+        f'<summary><span>未计入</span><b>{count} 条</b></summary>'
+        f'<div class="gap-body"><div class="gap-popover">'
+        f'<div class="gap-popover-head"><b>{html.escape(label)} 未计入指数</b>'
+        f'<span>{count} 条</span></div>{body}</div></div></details>'
+    )
 
 
 def _focus_of(argv: list[str]) -> str:
@@ -605,6 +672,43 @@ _POLISH = r"""
 a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid #2f5d8a;outline-offset:2px}
 table tbody tr:hover{background:#f6f9f2}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+
+/* 回退取数摘要：仅保留按实际日期计入的短行；指标缺口下沉到各指标折叠卡。 */
+.fallback-summary{margin:10px 0;padding:8px 12px;border:1px solid #c9d3df;
+  background:#f6f8fb;color:#32475b;border-radius:9px;font-size:12px;line-height:1.65}
+.fallback-summary b{color:#2c4358}
+
+/* 每指标独立折叠卡：沿用选指报告绿色小箭头的 details 设计。 */
+details.gap-fold{position:relative;flex:0 0 auto;align-self:flex-end;border:0;
+  margin:0;padding:0;font-size:12px;line-height:1.5}
+details.gap-fold>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;
+  gap:6px;padding:4px 10px;border:1px solid #d5e4d9;border-radius:999px;background:#f2f8f3;
+  color:#3c6b4e;font-size:11px;font-weight:700;white-space:nowrap;user-select:none}
+details.gap-fold>summary::-webkit-details-marker{display:none}
+details.gap-fold>summary::after{content:"▸";color:#7cae89;font-size:13px;line-height:1}
+details.gap-fold[open]>summary::after{content:"▾"}
+details.gap-fold>summary b{color:#2f5d3d;font-weight:750;font-variant-numeric:tabular-nums}
+details.gap-fold>summary:hover{background:#e9f3ec;border-color:#bfd6c6}
+.gap-body{position:absolute;right:0;top:calc(100% + 8px);z-index:30;
+  width:min(600px,calc(100vw - 48px));max-height:360px;overflow:auto;
+  background:#fffdf7;border:1px solid #cfdbd2;border-radius:14px;
+  box-shadow:0 16px 38px rgba(31,48,36,.18);padding:12px 14px}
+.gap-popover-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;
+  padding-bottom:7px;margin-bottom:6px;border-bottom:1px solid var(--line);
+  color:#2c4635;font-size:12px}
+.gap-popover-head span{color:#718076;font-size:10.5px;white-space:nowrap}
+.gap-list{list-style:none;margin:0;padding:0}
+.gap-list li{font-size:11.5px;line-height:1.65;color:#3d5143;padding:3px 0;
+  overflow-wrap:anywhere}
+.gap-list li+li{border-top:1px dashed #ebe4d5}
+.gap-empty{margin:2px 0;color:#718076;font-size:11.5px}
+@media(max-width:1050px){
+  .panel-head{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px}
+}
+@media(max-width:700px){
+  details.gap-fold{align-self:flex-start;margin-top:6px}
+  .gap-body{right:auto;left:0;width:min(600px,calc(100vw - 32px))}
+}
 """
 
 _JS = r'''
@@ -955,19 +1059,23 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     labels = {"all": "全部", "low": "低估", "high": "高估", "both": "低估与高估"}
     report_date = dt.date.today().isoformat()
     data = {label: _chart_data(rows) for label, rows in rows_by_metric.items()}
+    metric_gaps = meta.get("metric_gaps") or []
 
     cards = []
     sections = []
     for label, _ in METRICS:
         rows = rows_by_metric.get(label) or []
+        gap_fold = _gap_fold_html(label, _metric_gaps_for(label, metric_gaps))
         latest = rows[-1] if rows else None
         if latest:
             cards.append(
                 f'<div class="card"><b>{label}-TTM 最新低估</b>'
                 f'<span>{latest["低估"]*100:.1f}%</span></div>')
         if not rows:
-            sections.append(f'<section class="panel"><div class="panel-head"><h2>{label}-TTM</h2></div>'
-                            f'<p class="note">（无数据）</p></section>')
+            sections.append(
+                f'<section class="panel" id="{label.lower()}">'
+                f'<div class="panel-head"><div><h2>{label}-TTM</h2></div>{gap_fold}</div>'
+                f'<p class="note">（无数据）</p></section>')
             continue
         l = latest
         kpis = []
@@ -981,6 +1089,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     <div>
       <h2>{label}-TTM 五分区占比</h2>
     </div>
+    {gap_fold}
   </div>
   <div class="kpis">{"".join(kpis)}</div>
   <div class="chart-card">
@@ -1011,34 +1120,18 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     _hero_date = " · ".join(f"{_labels.get(a, a)}（{_ac[a]}） {_eb.get(a, '—')}"
                             for a in ("cn", "hk", "us") if a in _ac)
     _report_date = dt.date.today().isoformat()
-    _unconf = meta.get("target_unconfirmed") or []
-    _unc_html = ""
-    if _unconf:
-        _unc_html = (
-            "<div style='margin:10px 0;padding:9px 12px;border:1px solid #d9a441;"
-            "background:#fff8e5;color:#6b4d14;border-radius:9px;font-size:12px;"
-            "font-weight:700'>⚠️ 目标日未确认最新："
-            + html.escape("、".join(_labels.get(a, a) for a in _unconf))
-            + "。探测未确认最新交易日，本报告不能视为已确认最新。</div>")
     _fb = meta.get("fallback_indices") or []
     _mg = meta.get("metric_gaps") or []
+    _fb_lines = _fallback_summary_lines(_fb)
     _fb_html = ""
-    if _fb or _mg:
-        _fb_items: list[str] = []
-        if _fb:
-            _fb_items.append("<b>回退取数（按实际日期计入，不回填至目标日）：</b>")
-            _fb_items += [html.escape(_fallback_desc(x)) for x in _fb[:80]]
-            if len(_fb) > 80:
-                _fb_items.append(html.escape(f"……等 {len(_fb)} 只"))
-        if _mg:
-            _fb_items.append("<b>指标窗口缺口（不计入）：</b>")
-            _fb_items += [html.escape(_gap_desc(x)) for x in _mg[:80]]
-            if len(_mg) > 80:
-                _fb_items.append(html.escape(f"……等 {len(_mg)} 条"))
+    if _fb_lines:
+        _fb_items = [html.escape(x) for x in _fb_lines[:80]]
+        if len(_fb_lines) > 80:
+            _fb_items.append(html.escape(f"……等 {len(_fb_lines)} 只"))
         _fb_html = (
-            "<div style='margin:10px 0;padding:9px 12px;border:1px solid #c9d3df;"
-            "background:#f6f8fb;color:#32475b;border-radius:9px;font-size:12px;"
-            "line-height:1.7'>" + "<br>".join(_fb_items) + "</div>")
+            '<div class="fallback-summary" role="note">'
+            "<b>回退取数（按实际日期计入）：</b><br>"
+            + "<br>".join(_fb_items) + "</div>")
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>估值分布 {_report_date}</title><style>{css}</style></head><body>
@@ -1049,7 +1142,6 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
       <p>数据日期：{_hero_date or ("数据截止 " + str(meta.get("end","—")))}。</p>
     </div>
   </div>
-  {_unc_html}
   {_fb_html}
   <div class="meta">
     <div class="card"><b>指数总数</b><span>{meta["total"]}</span></div>
@@ -1074,13 +1166,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     except Exception:  # noqa: BLE001
         pass
 
-    _unconf_md = meta.get("target_unconfirmed") or []
     lines = [f"# 估值分布 {dt.date.today().isoformat()}", ""]
-    if _unconf_md:
-        lines += ["⚠️ **目标日未确认最新**：" + "、".join(
-            _labels.get(a, a) for a in _unconf_md) +
-            " 的探测未确认最新交易日（可能回退缓存/保持候选日），"
-            "本报告不能视为已确认最新。", ""]
     lines += [
              f"- 重点：{labels.get(focus, '全部')}",
              f"- 指数总数 {meta['total']}；成功取数 {meta['loaded']}；取数失败 {len(meta['failures'])}",
@@ -1090,14 +1176,10 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
              (f"- 已剔除尾部未完全更新日期：{'、'.join(meta['partial_dates'])}"
               if meta.get("partial_dates") else ""),
              f"- 参数：{meta['params']}", ""]
-    if _fb:
-        lines += ["- 回退取数指数（按实际日期计入，不回填至目标日）：" +
-                  "；".join(_fallback_desc(x) for x in _fb[:80]) +
-                  (f"；等 {len(_fb)} 只" if len(_fb) > 80 else ""), ""]
-    if _mg:
-        lines += ["- 指标窗口缺口（不计入）：" +
-                  "；".join(_gap_desc(x) for x in _mg[:80]) +
-                  (f"；等 {len(_mg)} 条" if len(_mg) > 80 else ""), ""]
+    if _fb_lines:
+        lines += ["- 回退取数指数（按实际日期计入）：" +
+                  "；".join(_fb_lines[:80]) +
+                  (f"；等 {len(_fb_lines)} 只" if len(_fb_lines) > 80 else ""), ""]
     if meta.get("failures"):
         lines += ["- 未计入指数（取数失败/超出窗口）：" + "；".join(
             f"{_labels.get(str(x.get('area') or ''), str(x.get('area') or ''))} "
@@ -1106,9 +1188,14 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
             (f"；等 {len(meta['failures'])} 只" if len(meta["failures"]) > 40 else ""), ""]
     for label, _ in METRICS:
         rows = rows_by_metric.get(label) or []
+        gaps = _metric_gaps_for(label, _mg)
         lines += [f"## {label}-TTM", ""]
         if not rows:
             lines += ["（无数据）", ""]
+            if gaps:
+                lines += [f"### {label} 未计入", ""]
+                lines += [f"- {_gap_item_text(x)}" for x in gaps]
+                lines += [""]
             continue
         latest = rows[-1]
         _med = latest.get("中位数")
@@ -1125,6 +1212,10 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
                          f"{_pct(r['中'])} | {_pct(r['次高'])} | {_pct(r['高估'])} | "
                          f"{r['计入指数数']} | {_mvt} |")
         lines += ["", "> 完整每日数据见 CSV；交互图见 HTML 报告。", ""]
+        if gaps:
+            lines += [f"### {label} 未计入", ""]
+            lines += [f"- {_gap_item_text(x)}" for x in gaps]
+            lines += [""]
     _md = out_dir / "report.md"
     _mtmp = _md.with_name("report.md.tmp")
     _mtmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1274,17 +1365,36 @@ def main(argv: list[str] | None = None) -> int:
                     dates, _vals, _win_info)
                 _metric_latest[_label] = _latest_d.isoformat() if _latest_d else None
                 if _picked is None:
+                    # 互斥分类优先级：
+                    # 1) 窗口内存在“有效值 + 可用分位”，却未通过分区门 → 未进入估值分区；
+                    # 2) 有有效值但没有任何可用分位（如未满 100 日）→ 有有效值但无可用分位；
+                    # 3) 窗口内完全无有效值 → 归入“无可用分位”，保留简短空数据原因。
+                    _has_percentile = False
                     if _latest_d is None:
-                        _gap_reason = _vw.EMPTY_REASON
-                    else:
-                        _gap_reason = (f"窗口内有有效值但无可用分位/未进入估值分区"
-                                       f"（最近有效值日 {_latest_d.isoformat()}）")
-                    if _latest_d is None:
+                        _reason_category = "no_valid_value"
+                        _gap_reason = f"无可用分位（{_vw.EMPTY_REASON}）"
                         _metric_missing.append(_label)
+                    else:
+                        for _day in _win_info:
+                            _j = _pos.get(_day)
+                            if _j is None:
+                                continue
+                            _v = _vals[_j] if _j < len(_vals) else None
+                            _p = _seq[_j] if _j < len(_seq) else None
+                            if _vw.valid_number(_v) and _p is not None:
+                                _has_percentile = True
+                                break
+                        if _has_percentile:
+                            _reason_category = "not_in_zone"
+                            _gap_reason = GAP_REASON_NOT_IN_ZONE
+                        else:
+                            _reason_category = "no_percentile"
+                            _gap_reason = GAP_REASON_NO_PERCENTILE
                     metric_gaps.append({
                         "area": info.area, "code": info.code, "name": info.name,
                         "metric": _label, "target": _win_info[0].isoformat(),
                         "last_date": _last_iso, "reason": _gap_reason,
+                        "reason_category": _reason_category,
                         "latest_valid_date": (_latest_d.isoformat() if _latest_d else None),
                     })
             _metric_earlier = [

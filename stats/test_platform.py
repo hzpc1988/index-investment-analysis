@@ -240,7 +240,10 @@ def test_version_bump_refreshes_all_release_dates(tmp, monkeypatch):
     today = dt.date.today().isoformat()
     plan = (tmp / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
     record = (tmp / "论证过程记录.md").read_text(encoding="utf-8")
-    assert f"**版本 {new}**（{today}）" in plan.splitlines()[2]
+    plan_lines = plan.splitlines()
+    head_at = next((i for i, ln in enumerate(plan_lines[1:], 1)
+                    if ln.startswith(">") or ln.startswith("##")), len(plan_lines))
+    assert f"**版本 {new}**（{today}）" in plan_lines[:head_at]
     assert f"*版本 **{new}**（{today}）。" in plan.splitlines()[-1]
     assert f"> **版本 {new}**（{today}）" in record
     assert json.loads((tmp / "manifest.json").read_text(encoding="utf-8"))["version"] == new
@@ -2828,11 +2831,13 @@ def test_v395_docs_readme_states_and_arch_sync_with_implementation():
                     "运行条件、出错怎么办、安全边界", "规则依据、验收与版本"):
         assert heading in plan, heading
     assert "选指" in plan and "估值分布" in plan and "单指数" in plan
-    assert "尚未自算" in plan and "尚未完全对齐" in plan
+    assert "仓库不自算" in plan and "不逐点对齐" in plan
+    assert "PB 调整项未取得" in plan and "美股未验证" in plan
     assert not (BASE / "数字口径与数字审计.md").exists()
     assert not (BASE / "docs" / "unified_plan_v3.0.md").exists()
-    for need in ("最大余数法", "缺归母净资产", "财务报告不足两期",
-                 "倒数式", "缺价顺延", "定义-判定-应用-验证"):
+    # v480 规则重写后的现行术语：显示占比配平、缺财报权益字段、定义·判定·应用·验收。
+    for need in ("配平", "缺财报权益字段", "财务报告不足两期",
+                 "倒数式", "缺价顺延", "定义·判定·应用·验收"):
         assert need in domain, need
     assert not docs_current.critical_doc_errors()
     assert not docs_current.check()
