@@ -1,6 +1,6 @@
 {
  "as_of": "2026-12-24",
- "canonical_payload_sha256": "775f71da2ee6e1890f81252a269a336b59940154a08096b60cbe076b4a3a5120",
+ "canonical_payload_sha256": "e3eca79209be0606adce76db30b091f19f41e9b2b9465f9c3e2821d92492818e",
  "coverage": {
   "exchange_fund_count": 1761,
   "index_company_non_exchange_rows": 4,
@@ -550,7 +550,7 @@
    "H30597": "6e17ac3a61d271d26b8bce64b6ebdab0227d89f17f64f7acd98d091988412218",
    "H50040": "731ae4a2896216172368976d14f1e419b15d0c5784ba730f5b1be269fdc5f391"
   },
-  "sse_fund_list": "31efb5f43fbf1fc5f23db5fd6ad1a7796187f9fecb0f88c5bb0b2bb1d18dd433",
+  "sse_fund_list": "6e14956ba824dc38eea920bde41a93467c36082e5ebdf96fd4faf1c3c0debaaa",
   "szse_fund_etf_pages": [
    "061e8388c2e24c5393b835dc964d1cf01c746854b3ff8bb6f8279f8573e9f7c1",
    "8374bb7652940299bca755a89b23c4158231dbd28b13b6b1ffd982167eaf1d06",
@@ -676,7 +676,7 @@
   ]
  },
  "schema": "iia-p1b0-candidate-b-feasibility/1",
- "snapshot_fetched_at": "2026-12-24T16:05:36+08:00",
+ "snapshot_fetched_at": "2026-12-24T20:13:00+08:00",
  "source_components": {
   "csindex_product_table": {
    "errors": 0,
