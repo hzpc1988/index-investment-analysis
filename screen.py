@@ -1295,18 +1295,22 @@ def _etf_verification(x: dict[str, Any], min_size: float) -> tuple[str, str]:
     # 明确否决优先：规模所用份额/净值都在 T/T-1/T-2 窗口内、且规模≤2亿元时，
     # 即使价量/费率等其它硬条件未核实，也直接不合格；旧日期规模不算硬失败。
     size = x.get("size")
-    if size is None and x.get("size_exact_yi") is None and x.get("size_yuan") is None:
-        return "unknown", "规模未取到"
-    sz = _etf_size_dec(x)
-    if sz is None:
-        return "unknown", "规模不是有效数值"
+    has_size = not (size is None and x.get("size_exact_yi") is None
+                    and x.get("size_yuan") is None)
+    sz = _etf_size_dec(x) if has_size else None
     _size_window_valid = x.get("size_window_valid")
     if _size_window_valid is None:
         _size_window_valid = fresh
-    if _size_window_valid and sz <= Decimal(str(min_size)):
+    if has_size and sz is not None and _size_window_valid and sz <= Decimal(str(min_size)):
         return "disqualified", "规模≤2亿元"
+    # 规模缺失与日期未核实同属资料不全时，按新鲜度归类；与 oracle 路径的
+    # “先判未核实，再判规模未取到”保持同一优先级。
     if not fresh:
         return "unknown", "日期或交易数据未核实"
+    if not has_size:
+        return "unknown", "规模未取到"
+    if sz is None:
+        return "unknown", "规模不是有效数值"
     tier = str(x.get("tier") or "")
     if sz <= Decimal(str(min_size)) or tier == "L3":
         return "disqualified", "规模≤2亿元"

@@ -1378,7 +1378,10 @@ def test_m05_lixinger_complete_fees_survive_eastmoney_failure(monkeypatch):
     etf = ej["etf"]
     assert etf["fee_complete"] is True
     assert etf["manage_fee"] == 0.005 and etf["custody_fee"] == 0.001
-    assert etf.get("fee") is None  # 不采用东财“分项未解析”的汇总
+    # 深查末尾已按 v480 tie-break 需要提前用理杏仁管托兜底回填 0.6%；
+    # 不采用东财“分项未解析”的 0.9% 汇总。
+    assert etf.get("fee") == pytest.approx(0.6)
+    assert "理杏仁" in etf["fee_source"]
     assert etf["tier"] == "L4"
     # screen_one 的管托兜底可达：0.005+0.001 = 0.6%。
     fee_pct = screen._etf_fee_pct(etf)
@@ -1935,6 +1938,7 @@ def test_m04_fingerprint_tracks_etf_metrics_and_ttl(monkeypatch, tmp):
 
 def test_m04_bid_recomputed_after_warm_and_reuse_next_run(monkeypatch, tmp):
     import atlas, snapshot
+    import report_delivery, report_seal
     today = dt.date.today()
     iso = today.isoformat()
     dname = f"{today:%Y%m%d}"
@@ -1959,6 +1963,17 @@ def test_m04_bid_recomputed_after_warm_and_reuse_next_run(monkeypatch, tmp):
         _write_dist_run(dist, os.environ["IIA_BUILD_ID"], iso)
         return (0, 0)
     monkeypatch.setattr(atlas, "_run_parallel", fake_parallel)
+    # Cache-reuse orchestration test: child writers are stubbed.  Leave
+    # report_delivery.finalize_generation_snapshot to the stats/conftest legacy
+    # seal fixture, which writes a seal so the second run can prove reuse.
+    # The real snapshot audit is covered by test_v480_atlas_delivery_isolation.
+    monkeypatch.setattr(report_seal, "build_key_values", lambda *a, **k: {})
+    # atlas 收尾的 hygiene.check 会对真实仓库已有 sealed 报告做在线锚核验
+    # （external_anchor._gh → GitHub CLI）；这不属于本缓存复用编排用例，
+    # 与同文件 _atlas_env 一样显式隔离；真实 hygiene/锚核验另有专项测试覆盖。
+    import hygiene
+    monkeypatch.setattr(hygiene, "check",
+                        lambda *a, **k: SimpleNamespace(errors=[]))
     out = tmp / "out_m04"
     assert atlas.main(["选指", "--out", str(out)]) == 0
     meta = json.loads((out / ".atlas_meta.json").read_text(encoding="utf-8"))

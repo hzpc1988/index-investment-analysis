@@ -20,9 +20,14 @@ def test_v470_atlas_data_end_option_parsing():
 
 
 def test_v471_atlas_publishes_complete_report_even_when_many_unjudged(tmp_path, monkeypatch):
+    import candidate_b
+
     out = tmp_path / "atlas-out"
     trace = tmp_path / "trace"
     monkeypatch.setenv("IIA_P1A_TRACE_DIR", str(trace))
+    # 本用例只测 atlas 的交付编排（子任务/封存均被桩）；IIA_P1A_TRACE_DIR 在
+    # 生产会触发候选 B 在线刷新，绝不能在此改真实 docs/p1b0...json/缓存。
+    monkeypatch.setattr(candidate_b, "refresh_cn", lambda *a, **k: {"available": True})
     monkeypatch.setattr(snapshot, "detect_targets", lambda *a, **k: {"cn": dt.date(2026, 12, 18), "hk": dt.date(2026, 12, 18), "us": dt.date(2026, 12, 18)})
     snapshot.LAST_PROBE_UNCONFIRMED = set()
     monkeypatch.setattr(snapshot, "warm_daily", lambda *a, **k: None)

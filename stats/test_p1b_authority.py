@@ -90,11 +90,14 @@ def test_v450_official_calendar_complete_open_dates_and_provenance(monkeypatch):
     prov = official_calendar.provenance("cn")
     assert prov["complete_open_dates"] is True and prov["source_urls"]
     assert len(prov["file_sha256"]) == 64 and prov["official_verified_years"] == [2026, 2027]
-    # lag 规则：price 0 / shares 1 / nav 境内1 QDII2
+    # lag 规则（第6轮最终理解）：日频官方字段统一 T/T-1/T-2，
+    # price/volume/shares/nav 境内与 QDII 一致，lag=2 仍新鲜，lag=3 才陈旧。
     assert official_calendar.freshness("cn", "shares", "2026-12-17", "2026-12-18") == "fresh"
-    assert official_calendar.freshness("cn", "shares", "2026-12-16", "2026-12-18") == "stale"
+    assert official_calendar.freshness("cn", "shares", "2026-12-16", "2026-12-18") == "fresh"
+    assert official_calendar.freshness("cn", "shares", "2026-12-15", "2026-12-18") == "stale"
     assert official_calendar.freshness("cn", "nav", "2026-12-17", "2026-12-18") == "fresh"
-    assert official_calendar.freshness("cn", "nav", "2026-12-16", "2026-12-18") == "stale"
+    assert official_calendar.freshness("cn", "nav", "2026-12-16", "2026-12-18") == "fresh"
+    assert official_calendar.freshness("cn", "nav", "2026-12-15", "2026-12-18") == "stale"
     assert official_calendar.freshness("cn", "nav", "2026-12-16", "2026-12-18", qdii=True) == "fresh"
     assert official_calendar.freshness("cn", "nav", "2026-12-15", "2026-12-18", qdii=True) == "stale"
     assert official_calendar.status("hk", dt.date(2026, 12, 18)) == source_rules.CALENDAR_UNVERIFIED
