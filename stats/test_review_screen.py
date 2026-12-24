@@ -2262,11 +2262,11 @@ def test_r3_distribution_per_market_area_end_keeps_real_dates(monkeypatch, tmp):
     csv_lines = (out / "distribution_PE.csv").read_text(encoding="utf-8-sig").splitlines()
     assert csv_lines[-1].split(",")[0] == "2026-12-16"
     md = (out / "report.md").read_text(encoding="utf-8")
-    assert "A股 2026-12-16" in md and "美股 2026-12-15" in md
+    assert "A股（1）实际数据日 2026-12-16（T）" in md and "美股（1）实际数据日 2026-12-15（T）" in md
     html_files = list(out.glob("估值分布_*.html"))
     assert html_files
     html = html_files[0].read_text(encoding="utf-8")
-    assert "A股（1） 2026-12-16" in html and "美股（1） 2026-12-15" in html
+    assert "A股（1）实际数据日 2026-12-16（T）" in html and "美股（1）实际数据日 2026-12-15（T）" in html
 
 
 def test_r4_resume_old_selected_invalidated_by_etf_metric_change(monkeypatch, tmp):
@@ -3186,12 +3186,12 @@ def test_m05_distribution_area_end_uses_effective_trimmed_dates(monkeypatch, tmp
         lines = (out / f"distribution_{label}.csv").read_text(encoding="utf-8-sig").splitlines()
         assert lines[-1].split(",")[0] == "2026-12-10", (label, lines[-1])
     md = (out / "report.md").read_text(encoding="utf-8")
-    assert "A股 2026-12-10" in md
-    assert "A股 2026-12-16" not in md
+    assert "A股（2）实际数据日 2026-12-10" in md
+    assert "A股（2）实际数据日 2026-12-16" not in md
     assert "目标日未确认最新" not in md
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
-    assert "A股（2） 2026-12-10" in html
-    assert "A股（2） 2026-12-16" not in html
+    assert "A股（2）实际数据日 2026-12-10" in html
+    assert "A股（2）实际数据日 2026-12-16" not in html
     assert "目标日未确认最新" not in html
 
 
@@ -3348,7 +3348,8 @@ def test_h4_snapshot_lagging_success_to_atlas_chain_never_fresh_l4(monkeypatch, 
     assert meta["target_unconfirmed"] == ["cn"] and meta["target_confirmed"] is False
     assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
     html_out = next(out.glob("估值分布与选指报告_*.html")).read_text(encoding="utf-8")
-    assert "目标日未确认最新" in html_out and "target_unconfirmed" in html_out
+    assert "目标日未确认最新" not in html_out and "不能视为已确认最新" not in html_out
+    assert "实际数据日" in html_out
     assert os.environ.get("IIA_TARGETS_UNCONFIRMED") is None
 
 
@@ -3459,9 +3460,12 @@ def test_n2_n3_unconfirmed_propagates_to_screen_outputs(monkeypatch, tmp):
     bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
     assert bi["target_unconfirmed"] == ["cn", "hk"] and bi["target_confirmed"] is False
     md = (out / "report.md").read_text(encoding="utf-8")
-    assert "目标日未确认最新" in md
+    assert "目标日未确认最新" not in md and "不能视为已确认最新" not in md
+    assert "实际数据日" in md
     html_file = next(out.glob("选指报告_*.html"))
-    assert "目标日未确认最新" in html_file.read_text(encoding="utf-8")
+    html_txt = html_file.read_text(encoding="utf-8")
+    assert "目标日未确认最新" not in html_txt and "不能视为已确认最新" not in html_txt
+    assert "实际数据日" in html_txt
 
 
 # ===================================================== v396 最终传播缺口 N4/R1
@@ -3515,10 +3519,12 @@ def test_n4_direct_screen_probe_unconfirmed_and_lag_propagate(monkeypatch, tmp, 
         bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
         assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
         md = (out / "report.md").read_text(encoding="utf-8")
-        assert "目标日未确认最新" in md
+        assert "目标日未确认最新" not in md and "不能视为已确认最新" not in md
+        assert "实际数据日" in md
         html = next(out.glob("选指报告_*.html")).read_text(encoding="utf-8")
-        assert "目标日未确认最新" in html
-        assert "目标日未确认最新" in capsys.readouterr().out
+        assert "目标日未确认最新" not in html and "不能视为已确认最新" not in html
+        assert "实际数据日" in html
+        assert "目标日未确认最新" not in capsys.readouterr().out
     # 显式历史目标不算未确认；也不因 probe 未确认污染。
     monkeypatch.setenv("IIA_DATA_END_CN", cached.isoformat())
     monkeypatch.setattr(etf_data, "probe_market_last_trading_day",
@@ -3583,7 +3589,7 @@ def test_n4_direct_distribution_probe_unconfirmed_propagates(monkeypatch, tmp, c
     assert "目标日未确认最新" not in md
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
     assert "目标日未确认最新" not in html
-    assert "目标日未确认最新" in capsys.readouterr().out
+    assert "目标日未确认最新" not in capsys.readouterr().out
 
 
 def test_r1_atlas_does_not_reuse_old_reports_when_target_unconfirmed(monkeypatch, tmp):
@@ -3658,7 +3664,8 @@ def test_r1_atlas_does_not_reuse_old_reports_when_target_unconfirmed(monkeypatch
     dist_bi = json.loads((dist / "build_info.json").read_text(encoding="utf-8"))
     assert dist_bi["target_unconfirmed"] == ["cn"] and dist_bi["target_confirmed"] is False
     combined = next(out.glob("估值分布与选指报告_*.html")).read_text(encoding="utf-8")
-    assert "目标日未确认最新" in combined
+    assert "目标日未确认最新" not in combined and "不能视为已确认最新" not in combined
+    assert "实际数据日" in combined
 
 
 def test_v411_c_gap_known_decline_has_priority_over_field_missing():

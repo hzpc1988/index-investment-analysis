@@ -124,6 +124,26 @@ def window_offset(value: Any, window: Sequence[dt.date]) -> int | None:
     return None
 
 
+def actual_date_label(value: Any, window: Sequence[Any]) -> str:
+    """实际采用日期在 [T,T-1,T-2] 窗口内的标记：T / T-1回退 / T-2回退；窗外返回空。"""
+    off = window_offset(value, window)
+    if off is None:
+        return ""
+    if off < len(FALLBACK_LABELS):
+        return FALLBACK_LABELS[off]
+    return f"T-{off}回退"
+
+
+def area_date_fact(area_label: str, count: Any, actual: Any,
+                   window: Sequence[Any] | None) -> str:
+    """报告头事实句：A股（520）实际数据日 2026-12-23（T）；
+    美股（1）实际数据日 2026-12-22（T-1回退）。不用“未确认”警告替代事实。"""
+    actual_s = str(actual or "—")
+    label = actual_date_label(actual_s, window or [])
+    suffix = f"（{label}）" if label else ""
+    return f"{area_label}（{count}）实际数据日 {actual_s}{suffix}"
+
+
 def valid_number(value: Any) -> bool:
     """有效数值：非 None、非 bool、可转 float 且有限（负值也是有效估值）。"""
     if value is None or isinstance(value, bool):

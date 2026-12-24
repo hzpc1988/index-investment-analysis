@@ -799,24 +799,46 @@ details.gap-fold>summary:focus-visible{outline:2px solid #2f5d8a;outline-offset:
   line-height:1.5;font-variant-numeric:tabular-nums;white-space:nowrap}
 .gap-date time{color:#5f7365;font-weight:650}
 .gap-empty{margin:0;padding:24px 18px;color:#617468;font-size:12.5px;line-height:1.6;text-align:center}
-/* v482: 绿色箭头+未计入浮层移到“计入指数 [▾] 539”的标签与数字之间；垂直居中、读得清。 */
+/* v483: 六列 KPI 整行水平垂直居中；标签/值统一字体族与字号并明显放大，桌面/手机/打印自适应不溢出。 */
 .kpis{overflow:visible}
-.kpi--denom{position:relative;align-items:center!important}
-.kpi-label{display:inline-flex;align-items:center;gap:1px;min-width:0}
-.kpi-label b{line-height:1.2}
-details.gap-fold.kpi-fold{position:static;align-self:center;font-size:12px;line-height:1.2;
-  margin:0;padding:0}
-details.gap-fold.kpi-fold>summary{width:24px;height:24px;min-width:24px;border-radius:50%;
-  margin:0;vertical-align:middle}
-.kpi-fold .gap-chevron{width:12px;height:12px;stroke-width:2.4}
-.kpi-fold .gap-body{left:auto;right:0;top:calc(100% + 10px);
-  width:min(640px,calc(100vw - 44px));max-width:calc(100vw - 44px)}
+.kpis .kpi{display:flex!important;flex-direction:column!important;align-items:center!important;
+  justify-content:center!important;gap:.28em!important;padding:.74em .32em!important;
+  text-align:center!important;min-width:0!important;font-family:inherit!important;
+  font-size:clamp(11px,3.3vw,17px)!important;line-height:1.25!important}
+.kpis .kpi:last-child{border-right:0}
+.kpis .kpi--denom{position:relative}
+.kpis .kpi b,.kpis .kpi>span,.kpis .kpi .kpi-label{font-family:inherit!important;
+  font-size:1em!important;line-height:1.25!important;letter-spacing:0!important}
+.kpis .kpi b{display:inline-flex!important;align-items:center!important;justify-content:center!important;
+  gap:.26em!important;margin:0!important;padding:0!important;font-weight:700!important;
+  color:var(--muted);white-space:nowrap!important;overflow:visible!important;
+  text-overflow:clip!important;flex:0 0 auto!important}
+.kpis .kpi>span{display:inline-block!important;font-weight:700!important;color:var(--ink)!important;
+  font-variant-numeric:tabular-nums!important;white-space:nowrap!important;flex:0 0 auto!important}
+.kpis .kpi .sw{width:.44em;height:.44em;margin-right:.28em;border-radius:3px;flex:0 0 auto}
+.kpis .kpi .kpi-label{display:inline-flex!important;align-items:center!important;
+  justify-content:center!important;gap:.08em!important;min-width:0!important;flex-wrap:nowrap}
+.kpis .kpi .kpi-label b{display:inline-block!important}
+details.gap-fold.kpi-fold{position:static!important;align-self:center!important;flex:0 0 auto!important;
+  margin:0!important;padding:0!important;border:0!important;font-size:1em!important;line-height:1.25!important}
+details.gap-fold.kpi-fold>summary{display:inline-flex!important;align-items:center!important;
+  justify-content:center!important;width:1.5em!important;height:1.5em!important;
+  min-width:1.5em!important;padding:0!important;margin:0!important;border:0!important;
+  border-radius:50%!important;vertical-align:middle!important}
+.kpi-fold .gap-chevron{width:.8em!important;height:.8em!important;stroke-width:2.4}
+.kpi-fold .gap-body{left:auto!important;right:0!important;top:calc(100% + 10px)!important;
+  width:min(640px,calc(100vw - 44px))!important;max-width:calc(100vw - 44px)!important}
 .kpi-fold .gap-body .gap-popover{border-top-width:3px}
 @media(max-width:1100px){
   details.gap-fold{position:static}
   .gap-body{left:0;width:100%;max-width:min(640px,100%)}
-  .kpi-fold .gap-body{left:auto;right:0;width:min(640px,calc(100vw - 44px));
-    max-width:calc(100vw - 44px)}
+  .kpi-fold .gap-body{left:auto!important;right:0!important;
+    width:min(640px,calc(100vw - 44px))!important;max-width:calc(100vw - 44px)!important}
+}
+@media(max-width:600px){
+  .kpis .kpi{font-size:clamp(11px,3.3vw,15px)!important;padding:.7em .1em!important}
+  .kpis .kpi .kpi-label{flex-wrap:wrap!important;row-gap:1px!important}
+  .kpis .kpi .sw{margin-right:.18em}
 }
 @media(max-width:520px){
   .panel-head h2{font-size:24px;letter-spacing:-.3px}
@@ -835,10 +857,12 @@ details.gap-fold.kpi-fold>summary{width:24px;height:24px;min-width:24px;border-r
     border-radius:8px;box-shadow:none;background:#fff}
   .gap-list{overflow:visible;max-height:none}
   .gap-item{break-inside:avoid;box-shadow:none}
-  .kpi--denom{display:block!important}
-  details.gap-fold.kpi-fold{display:block;position:static;width:100%;font-size:12px}
-  .kpi-fold .gap-body{position:static;left:auto;right:auto;top:auto;width:auto;
-    max-width:100%;margin-top:8px}
+  .kpis .kpi--denom{display:flex!important;flex-direction:column!important;align-items:center!important}
+  details.gap-fold.kpi-fold{display:block!important;position:static!important;width:100%!important;
+    font-size:1em!important}
+  details.gap-fold.kpi-fold>summary{display:none!important}
+  .kpi-fold .gap-body{position:static!important;left:auto!important;right:auto!important;
+    top:auto!important;width:auto!important;max-width:100%!important;margin-top:8px!important}
 }
 """
 
@@ -1281,8 +1305,10 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     _labels = {"cn": "A股", "hk": "港股", "us": "美股"}
     _eb = meta.get("data_end_by_area") or {}
     _ac = meta.get("counts_by_area") or {}
-    _hero_date = " · ".join(f"{_labels.get(a, a)}（{_ac[a]}） {_eb.get(a, '—')}"
-                            for a in ("cn", "hk", "us") if a in _ac)
+    _wb = meta.get("window_by_area") or {}
+    _hero_date = " · ".join(
+        _vw.area_date_fact(_labels.get(a, a), _ac[a], _eb.get(a, "—"), _wb.get(a))
+        for a in ("cn", "hk", "us") if a in _ac)
     _report_date = dt.date.today().isoformat()
     _fb = meta.get("fallback_indices") or []
     _mg = meta.get("metric_gaps") or []
@@ -1303,7 +1329,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
   <div class="hero">
     <div class="hero-main">
       <h1>估值分布</h1>
-      <p>数据日期：{_hero_date or ("数据截止 " + str(meta.get("end","—")))}。</p>
+      <p>{_hero_date or ("数据截止 " + str(meta.get("end","—")))}。</p>
     </div>
   </div>
   {_fb_html}
@@ -1335,7 +1361,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
              f"- 重点：{labels.get(focus, '全部')}",
              f"- 指数总数 {meta['total']}；成功取数 {meta['loaded']}；取数失败 {len(meta['failures'])}",
              f"- 日期范围 {meta.get('start', '—')} 至 {meta.get('end', '—')}",
-             (f"- 分区最新数据：{'；'.join(f'{_labels.get(a,a)} {_eb[a]}' for a in ('cn','hk','us') if a in _eb)}"
+             (f"- 分区最新数据：{'；'.join(_vw.area_date_fact(_labels.get(a, a), _ac.get(a, '—'), _eb[a], _wb.get(a)) for a in ('cn','hk','us') if a in _eb)}"
               if _eb else ""),
              (f"- 已剔除尾部未完全更新日期：{'、'.join(meta['partial_dates'])}"
               if meta.get("partial_dates") else ""),
@@ -1462,9 +1488,6 @@ def main(argv: list[str] | None = None) -> int:
                 DIRECT_TARGET_UNCONFIRMED.add(_area)
         except Exception:  # noqa: BLE001
             DIRECT_TARGET_UNCONFIRMED.add(_area)
-    if DIRECT_TARGET_UNCONFIRMED:
-        print("⚠️ 目标日未确认最新：" + "、".join(sorted(DIRECT_TARGET_UNCONFIRMED)) +
-              "（probe 失败/滞后，保持候选日或回退；相关数据可能被判旧/未判定）", flush=True)
     datasets: list[tuple[Any, list[dt.date], dict[str, list[float | None]],
                          dict[str, list[bool]], dict[str, list[float | None]]]] = []
     cn_dates: set[dt.date] = set()

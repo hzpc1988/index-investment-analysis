@@ -2641,14 +2641,13 @@ def _write_md(out_dir, rows, counts):
     lines = [f"# 选指报告 {dt.date.today().isoformat()}", ""]
     _area_names = {"cn": "A股", "hk": "港股", "us": "美股"}
     _ends = counts.get("data_end_by_area") or {}
-    _date_text = " · ".join(f"{_area_names.get(a, a)} {_ends[a]}" for a in ("cn", "hk", "us") if a in _ends)
+    _ac = counts.get("counts_by_area") or {}
+    _wb = {r.area: r.valuation_window for r in rows if r.valuation_window}
+    _date_text = " · ".join(
+        _vw.area_date_fact(_area_names.get(a, a), _ac.get(a, "—"), _ends[a], _wb.get(a))
+        for a in ("cn", "hk", "us") if a in _ends)
     lines += ["**五条同时满足才入选；没有 ETF 一律否决；取不到数据记“资料不全”，不算否决。**",
-              f"**数据截止：{_date_text or counts.get('data_cutoff', '')}。**", ""]
-    _unconf = _unconfirmed_areas()
-    if _unconf:
-        lines += ["⚠️ **目标日未确认最新**：" + "、".join(_unconf) +
-                  " 的探测未确认最新交易日（可能回退缓存/保持候选日），"
-                  "本报告不能视为已确认最新。", ""]
+              f"**{_date_text or counts.get('data_cutoff', '')}。**", ""]
     _lag = counts.get("data_lag_rows") or []
     if _lag:
         lines += ["**数据截止落后/不一致行（不计入已判定）**：" + "、".join(
@@ -3556,20 +3555,13 @@ def _write_html(out_dir, rows, counts):
     _area_labels = {"cn": "A股", "hk": "港股", "us": "美股"}
     _ends = counts.get("data_end_by_area") or {}
     _area_counts = counts.get("counts_by_area") or {}
-    _date_bits = [f"{_area_labels.get(a, a)}（{_area_counts[a]}） {_ends.get(a, '—')}"
+    _wb = {r.area: r.valuation_window for r in rows if r.valuation_window}
+    _date_bits = [_vw.area_date_fact(_area_labels.get(a, a), _area_counts[a],
+                                     _ends.get(a, "—"), _wb.get(a))
                   for a in ("cn", "hk", "us") if a in _area_counts]
-    _date_text = " · ".join(_date_bits) or f"数据截止 {counts.get('data_cutoff', '')}"
+    _date_text = " · ".join(_date_bits) or f"实际数据日 {counts.get('data_cutoff', '')}"
     _complete = ("完整" if counts.get("unjudged", 0) == 0
                  else f"{counts['unjudged']} 只资料不全")
-    _unconf = _unconfirmed_areas()
-    _warn_html = ""
-    if _unconf:
-        _warn_html = (
-            "<div style='margin:10px 0;padding:9px 12px;border:1px solid #d9a441;"
-            "background:#fff8e5;color:#6b4d14;border-radius:9px;font-size:12px;"
-            "font-weight:700'>⚠️ 目标日未确认最新："
-            + esc("、".join(_area_labels.get(a, a) for a in _unconf))
-            + "。探测未确认最新交易日，本报告不能视为已确认最新。</div>")
 
     css += r"""
     /* v266: 指数名称不再省略，折行显示 */
@@ -3655,11 +3647,9 @@ def _write_html(out_dir, rows, counts):
         "<div class='wrap'>"
         "<div class='top'><div>"
         "<h1>选指报告</h1>"
-        f"<p class='sub'>数据日期：{_date_text}。数据完整度：{_complete}。</p>"
+        f"<p class='sub'>{_date_text}。数据完整度：{_complete}。</p>"
         + "</div></div>"
-        + _warn_html
-        +
-        "<div class='kpis'>"
+        + "<div class='kpis'>"
         f"<div class='kpi'><b>扫描指数</b><strong><span data-claim='counts.total' data-claim-value='{counts['total']}'>{counts['total']}</span></strong></div>"
         f"<div class='kpi good'><b>入选</b><strong><span data-claim='counts.selected' data-claim-value='{counts['selected']}'>{counts['selected']}</span></strong></div>"
         f"<div class='kpi warn'><b>否决</b><strong><span data-claim='counts.rejected' data-claim-value='{counts['rejected']}'>{counts['rejected']}</span></strong></div>"
@@ -3812,9 +3802,6 @@ def main(argv: list[str] | None = None) -> int:
                 DIRECT_TARGET_UNCONFIRMED.add(_area)
         except Exception:  # noqa: BLE001
             DIRECT_TARGET_UNCONFIRMED.add(_area)
-    if DIRECT_TARGET_UNCONFIRMED:
-        print("⚠️ 目标日未确认最新：" + "、".join(sorted(DIRECT_TARGET_UNCONFIRMED)) +
-              "（probe 失败/滞后，保持候选日或回退；相关数据可能被判旧/未判定）", flush=True)
     if args.out:
         out_dir = pathlib.Path(args.out)
     elif args.codes or args.limit:

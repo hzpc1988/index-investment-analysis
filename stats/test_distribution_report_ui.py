@@ -52,6 +52,8 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
         "failures": [], "params": {"window": 100}, "partial_dates": [],
         "data_end_by_area": {"cn": "2026-12-15", "us": "2026-12-14"},
         "counts_by_area": {"cn": 6, "us": 1},
+        "window_by_area": {"cn": ["2026-12-15", "2026-12-14", "2026-12-11"],
+                           "us": ["2026-12-15", "2026-12-14", "2026-12-11"]},
         "fallback_indices": [{
             "area": "us", "code": ".INX", "name": "标普500",
             "target": "2026-12-15", "last_date": "2026-12-14",
@@ -87,6 +89,10 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
     assert "指标窗口缺口（不计入）" not in md
     assert "目标日未确认最新" not in html
     assert "目标日未确认最新" not in md
+    assert "不能视为已确认最新" not in html and "不能视为已确认最新" not in md
+    assert "A股（6）实际数据日 2026-12-15（T）" in html
+    assert "美股（1）实际数据日 2026-12-14（T-1回退）" in html
+    assert "美股（1）实际数据日 2026-12-14（T-1回退）" in md
     assert "无可用分位/未进入估值分区" not in html
     assert "无可用分位/未进入估值分区" not in md
     # v482：标题旁不再放箭头；箭头+浮层移到“计入指数 [▾] 539”的标签与数字之间。
@@ -101,12 +107,26 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
     assert ".gap-chevron{display:block;width:15px;height:15px;fill:none;stroke:currentColor" in html
     assert "details.gap-fold[open]>summary .gap-chevron{transform:rotate(90deg)}" in html
     assert ".kpis{overflow:visible}" in html
-    assert ".kpi--denom{position:relative;align-items:center!important}" in html
-    assert ".kpi-label{display:inline-flex;align-items:center;gap:1px;min-width:0}" in html
-    assert "details.gap-fold.kpi-fold>summary{width:24px;height:24px;min-width:24px;border-radius:50%" in html
-    assert ".kpi-fold .gap-chevron{width:12px;height:12px;stroke-width:2.4}" in html
-    assert ".kpi-fold .gap-body{left:auto;right:0;top:calc(100% + 10px)" in html
-    assert ".kpi-fold .gap-body{left:auto;right:0;width:min(640px,calc(100vw - 44px));" in html
+    # v483：六列 KPI 水平垂直居中；标签/值同字体族同字号并放大；桌面/手机/打印不溢出。
+    assert html.count('<div class="kpi kpi--denom">') == 3
+    assert html.count('<div class="kpi"><b><i class="sw"') == 15
+    assert ".kpis .kpi{display:flex!important;flex-direction:column!important;align-items:center!important;" in html
+    assert "justify-content:center!important;gap:.28em!important;padding:.74em .32em!important;" in html
+    assert "text-align:center!important;min-width:0!important;font-family:inherit!important;" in html
+    assert "font-size:clamp(11px,3.3vw,17px)!important;line-height:1.25!important}" in html
+    assert ".kpis .kpi b,.kpis .kpi>span,.kpis .kpi .kpi-label{font-family:inherit!important;" in html
+    assert ".kpis .kpi b{display:inline-flex!important;align-items:center!important;justify-content:center!important;" in html
+    assert ".kpis .kpi>span{display:inline-block!important;font-weight:700!important;" in html
+    assert "details.gap-fold.kpi-fold>summary{display:inline-flex!important;align-items:center!important;" in html
+    assert "width:1.5em!important;height:1.5em!important;" in html
+    assert ".kpi-fold .gap-chevron{width:.8em!important;height:.8em!important;stroke-width:2.4}" in html
+    assert ".kpi-fold .gap-body{left:auto!important;right:0!important;top:calc(100% + 10px)!important;" in html
+    assert ".kpi-fold .gap-body{left:auto!important;right:0!important;" in html
+    assert "@media(max-width:600px)" in html
+    assert ".kpis .kpi{font-size:clamp(11px,3.3vw,15px)!important;padding:.7em .1em!important}" in html
+    assert ".kpis .kpi .kpi-label{flex-wrap:wrap!important;row-gap:1px!important}" in html
+    assert "details.gap-fold.kpi-fold>summary{display:none!important}" in html
+    assert ".kpis .kpi--denom{display:flex!important;flex-direction:column!important;align-items:center!important}" in html
     assert 'summary::after{content:"▸"' not in html
     assert 'summary::after{content:"▾"' not in html
     summaries = re.findall(
