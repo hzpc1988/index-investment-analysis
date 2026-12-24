@@ -3349,7 +3349,7 @@ def test_h4_snapshot_lagging_success_to_atlas_chain_never_fresh_l4(monkeypatch, 
     assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
     html_out = next(out.glob("估值分布与选指报告_*.html")).read_text(encoding="utf-8")
     assert "目标日未确认最新" not in html_out and "不能视为已确认最新" not in html_out
-    assert "实际数据日" in html_out
+    assert "hero-facts" not in html_out
     assert os.environ.get("IIA_TARGETS_UNCONFIRMED") is None
 
 
@@ -3665,7 +3665,7 @@ def test_r1_atlas_does_not_reuse_old_reports_when_target_unconfirmed(monkeypatch
     assert dist_bi["target_unconfirmed"] == ["cn"] and dist_bi["target_confirmed"] is False
     combined = next(out.glob("估值分布与选指报告_*.html")).read_text(encoding="utf-8")
     assert "目标日未确认最新" not in combined and "不能视为已确认最新" not in combined
-    assert "实际数据日" in combined
+    assert "hero-facts" not in combined
 
 
 def test_v411_c_gap_known_decline_has_priority_over_field_missing():

@@ -22,7 +22,6 @@ if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
 from triggers import ALL as TRIGGERS
-import valuation_window as _vw
 
 # v471: targets used by the most recent _main_impl attempt, for automatic
 # previous-trading-day fallback when the newest day is not fully updated.
@@ -327,11 +326,8 @@ def _write_combined(out: pathlib.Path, trigger: str,
     scr_json = json.dumps(scr_html, ensure_ascii=False).replace("</", "<\\/")
     dist_json = json.dumps(dist_html, ensure_ascii=False).replace("</", "<\\/")
     counts = {}
-    rows = []
     try:
-        _res = json.loads((scr_dir / "results.json").read_text(encoding="utf-8"))
-        counts = _res["counts"]
-        rows = _res.get("rows") or []
+        counts = json.loads((scr_dir / "results.json").read_text(encoding="utf-8"))["counts"]
     except Exception:  # noqa: BLE001
         pass
     selected = counts.get("selected", "—")
@@ -343,17 +339,6 @@ def _write_combined(out: pathlib.Path, trigger: str,
     report_date = _html.escape(dt.date.today().isoformat())
     scr_link = _html.escape(scr_report.resolve().as_uri(), quote=True)
     dist_link = _html.escape(dist_report.resolve().as_uri(), quote=True)
-    _area_names = {"cn": "A股", "hk": "港股", "us": "美股"}
-    _ac = counts.get("counts_by_area") or {}
-    _eb = counts.get("data_end_by_area") or {}
-    _win_by_area: dict[str, list[str]] = {}
-    for _r in rows:
-        if isinstance(_r, dict) and _r.get("area") and _r.get("valuation_window"):
-            _win_by_area.setdefault(str(_r["area"]), list(_r["valuation_window"]))
-    _facts = " · ".join(
-        _vw.area_date_fact(_area_names.get(a, a), _ac.get(a, "—"), _eb.get(a, "—"),
-                           _win_by_area.get(a))
-        for a in ("cn", "hk", "us") if a in _ac)
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="build-id" content="{build_id}">
@@ -392,12 +377,10 @@ iframe.on{{display:block}}
 button:focus-visible,a:focus-visible{{outline:2px solid #24583a;outline-offset:2px}}
 @media(prefers-reduced-motion:reduce){{*,*::before,*::after{{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}}}
 .note{{font-size:10px;color:var(--muted);margin:7px 2px 0}}
-.hero-facts{{color:var(--muted);font-size:12px;margin:5px 2px 0;line-height:1.5}}
 @media(max-width:800px){{h1{{font-size:24px}}iframe{{height:calc(100vh - 250px);min-height:560px}}}}
 </style></head><body><div class="wrap">
 <div class="hero"><div>
   <h1>估值分布与选指报告</h1>
-  <p class="hero-facts">{_html.escape(_facts)}。</p>
 </div></div>
 <div class="toolbar">
   <div class="tabs"><button class="tab on" onclick="showTab('dist',this)">估值分布</button>
