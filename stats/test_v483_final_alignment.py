@@ -51,6 +51,35 @@ def test_official_nav_archive_real_values_and_custodian_honest():
     assert on.fetch_official_nav("510300", "2026-12-23", live=False)["ok"] is False
 
 
+def test_unified_t2_freshness_for_price_shares_and_nav(monkeypatch):
+    """第6轮：价格/份额/官方净值（境内QDII统一）均接受到 T-2，T-3 才陈旧。"""
+    import etf_data
+    target = dt.date(2026, 12, 23)
+    monkeypatch.setattr(etf_data, "expected_trade_date",
+                        lambda area, t, code=None: target)
+    monkeypatch.setattr(etf_data, "_price_window",
+                        lambda area, expected, code: [expected,
+                                                     expected - dt.timedelta(days=1),
+                                                     expected - dt.timedelta(days=2)])
+
+    def rec(day: str) -> dict:
+        return {"trade_date": day, "close": 1.0, "price_authority_ok": True,
+                "volume": 100.0, "amount": 100.0,
+                "shares_date": day, "shares_source": "SSE",
+                "shares_raw_value": 10000.0, "shares_raw_text": "10000",
+                "nav_date": day, "nav": 1.0, "nav_raw_value": "1.0",
+                "nav_source": "manager-official", "premium_pct": 0.0,
+                "premium_basis": "official_nav_same_day", "fee_complete": True,
+                "fee": 0.5, "nav_source_status": "official"}
+
+    for day in ("2026-12-23", "2026-12-22", "2026-12-21"):
+        out = etf_data._apply_freshness(rec(day), target, area="cn", code="510300")
+        assert out["data_fresh"] is True, (day, out.get("fresh_reason"))
+    stale = etf_data._apply_freshness(rec("2026-12-18"), target, area="cn", code="510300")
+    assert stale["data_fresh"] is False
+    assert "T/T-1/T-2" in stale["fresh_reason"] or "T/T-1/T-2" in stale["fresh_detail"]
+
+
 def test_lifecycle_hard_screen_rejects_without_any_price_nav_shares_fetch(monkeypatch):
     import screen
 
@@ -102,40 +131,59 @@ def test_930712_mix_lifecycle_and_size_failures_rejects_no_qualified_etf():
 
 def test_tiebreak_fee_then_premium_then_amount_then_code():
     import calc_oracle as co
+    D = {"shares_date": "2026-12-22", "nav_date": "2026-12-23",
+         "trade_date": "2026-12-23"}
     # 规模严格最大者胜，不受更便宜的费率影响。
     got = co.decide_etf([
-        _candidate("510500", "50000", nav="1", fee_pct="0.9", fee_comparable=True),
-        _candidate("159500", "45000", nav="1", fee_pct="0.1", fee_comparable=True),
+        _candidate("510500", "50000", nav="1", fee_pct="0.9", fee_comparable=True, **D),
+        _candidate("159500", "45000", nav="1", fee_pct="0.1", fee_comparable=True, **D),
     ])
     assert got.selected_code == "510500"
-    # 规模相同：双方费率完整可比时，低费率胜。
+    # 规模相同且同口径同日：双方费率完整可比时，低费率胜。
     got = co.decide_etf([
-        _candidate("510500", "50000", nav="1", fee_pct="0.60", fee_comparable=True),
-        _candidate("159500", "50000", nav="1", fee_pct="0.20", fee_comparable=True),
+        _candidate("510500", "50000", nav="1", fee_pct="0.60", fee_comparable=True, **D),
+        _candidate("159500", "50000", nav="1", fee_pct="0.20", fee_comparable=True, **D),
     ])
     assert got.selected_code == "159500"
-    # 任一方费率不完整 → 跳过费率，继续比同口径折溢价绝对值。
+    # 关键费率缺失 → 不得跳项用后项定胜负；只按代码确定性兜底。
     got = co.decide_etf([
         _candidate("510500", "50000", nav="1", fee_pct=None, fee_comparable=False,
-                   premium_abs="0.01", premium_basis="same-day"),
+                   premium_abs="0.01", premium_basis="same-day", **D),
         _candidate("159500", "50000", nav="1", fee_pct="0.10", fee_comparable=True,
-                   premium_abs="0.03", premium_basis="same-day"),
+                   premium_abs="0.03", premium_basis="same-day", **D),
     ])
-    assert got.selected_code == "510500"
-    # 折溢价同口径且绝对值相同 → 固定20日区间日均成交额更大者胜。
+    assert got.selected_code == "159500"
+    # 双方费率相同 → 同口径同日折溢价绝对值更小者胜。
     got = co.decide_etf([
         _candidate("510500", "50000", nav="1", fee_pct="0.60", fee_comparable=True,
-                   premium_abs="0.02", premium_basis="same-day", amount_avg_20d="100"),
+                   premium_abs="0.05", premium_basis="same-day", amount_avg_20d="100", **D),
         _candidate("159500", "50000", nav="1", fee_pct="0.60", fee_comparable=True,
-                   premium_abs="0.02", premium_basis="same-day", amount_avg_20d="200"),
+                   premium_abs="0.02", premium_basis="same-day", amount_avg_20d="200", **D),
+    ])
+    assert got.selected_code == "159500"
+    # 折溢价同口径同日且绝对值相同 → 同一固定20日区间日均成交额更大者胜。
+    got = co.decide_etf([
+        _candidate("510500", "50000", nav="1", fee_pct="0.60", fee_comparable=True,
+                   premium_abs="0.02", premium_basis="same-day", amount_avg_20d="100", **D),
+        _candidate("159500", "50000", nav="1", fee_pct="0.60", fee_comparable=True,
+                   premium_abs="0.02", premium_basis="same-day", amount_avg_20d="200", **D),
     ])
     assert got.selected_code == "159500"
     # 全部相同 → 基金代码升序兜底（仅确定性，不表示小代码更好）。
     got = co.decide_etf([
         _candidate("510500", "50000", nav="1", fee_pct="0.60", fee_comparable=True,
-                   premium_abs="0.02", premium_basis="same-day", amount_avg_20d="100"),
+                   premium_abs="0.02", premium_basis="same-day", amount_avg_20d="100", **D),
         _candidate("159500", "50000", nav="1", fee_pct="0.60", fee_comparable=True,
-                   premium_abs="0.02", premium_basis="same-day", amount_avg_20d="100"),
+                   premium_abs="0.02", premium_basis="same-day", amount_avg_20d="100", **D),
+    ])
+    assert got.selected_code == "159500"
+    # 异日数字相等不属经济同规模：不得启动全序，直接代码兜底。
+    got = co.decide_etf([
+        _candidate("159500", "50000", nav="1", fee_pct="0.90", fee_comparable=True,
+                   premium_abs="0.09", premium_basis="same-day", amount_avg_20d="100",
+                   shares_date="2026-12-21", nav_date="2026-12-22", trade_date="2026-12-22"),
+        _candidate("510500", "50000", nav="1", fee_pct="0.10", fee_comparable=True,
+                   premium_abs="0.01", premium_basis="same-day", amount_avg_20d="900", **D),
     ])
     assert got.selected_code == "159500"
 

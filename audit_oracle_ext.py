@@ -348,18 +348,21 @@ def _etf_candidate_view(candidate: Mapping[str, Any]) -> dict[str, Any]:
     other = _etf_other_checks(candidate)
     pruned = (candidate.get("verification_state") == "not_evaluated"
               or candidate.get("pruned") is True)
+    size_window_valid = candidate.get("size_window_valid", True) is not False
     if pruned:
         state = "not_evaluated"
     elif other == "fail":
         state = "disqualified"
-    elif other == "unknown":
-        state = "unknown"
+    # 明确否决优先：规模已知且≤2亿元时，即使其它硬条件未知也判不合格；
+    # 已被明确淘汰者不再列为未知规模威胁。
+    elif size_window_valid and size is not None and size <= ETF_MIN_YUAN:
+        state = "disqualified"
     elif size is None:
         state = "unknown"
-    elif size > ETF_MIN_YUAN:
-        state = "qualified"
+    elif other == "unknown":
+        state = "unknown"
     else:
-        state = "disqualified"
+        state = "qualified"
     return {
         "code": str(candidate.get("code") or ""),
         "raw": candidate,
@@ -393,6 +396,9 @@ def _etf_tie_view(candidate: Mapping[str, Any]) -> dict[str, Any]:
         "premium_abs": prem_d,
         "premium_basis": str(candidate.get("premium_basis") or ""),
         "amount_avg_20d": amt_d,
+        "shares_date": str(candidate.get("shares_date") or "")[:10],
+        "nav_date": str(candidate.get("nav_date") or "")[:10],
+        "trade_date": str(candidate.get("trade_date") or "")[:10],
     }
 
 
@@ -402,18 +408,32 @@ def _etf_view_cmp(a: Mapping[str, Any], b: Mapping[str, Any]) -> int:
     if sa != sb:
         return -1 if sa > sb else 1
     ta, tb = _etf_tie_view(a["raw"]), _etf_tie_view(b["raw"])
+    code_cmp = (a["code"] > b["code"]) - (a["code"] < b["code"])
+    # 同口径同日才可启动全序；异日数字相等不比较经济同规模。
+    if not (ta["shares_date"] and ta["nav_date"]
+            and ta["shares_date"] == tb["shares_date"]
+            and ta["nav_date"] == tb["nav_date"]):
+        return code_cmp
+    # 关键费率缺失不跳项用后项定胜负；软项缺失不默认更差，只按代码兜底。
+    if not (ta["fee_ok"] and tb["fee_ok"]):
+        return code_cmp
     if ta["fee_ok"] and tb["fee_ok"] and ta["fee"] != tb["fee"]:
         return -1 if ta["fee"] < tb["fee"] else 1
+    if not (ta["trade_date"] and ta["trade_date"] == tb["trade_date"]
+            and ta["nav_date"] == tb["nav_date"]
+            and ta["premium_abs"] is not None and tb["premium_abs"] is not None):
+        return code_cmp
     if (ta["premium_abs"] is not None and tb["premium_abs"] is not None
             and ta["premium_basis"] == tb["premium_basis"]
             and ta["premium_abs"] != tb["premium_abs"]):
         return -1 if ta["premium_abs"] < tb["premium_abs"] else 1
+    if not (ta["trade_date"] and ta["trade_date"] == tb["trade_date"]
+            and ta["amount_avg_20d"] is not None and tb["amount_avg_20d"] is not None):
+        return code_cmp
     if (ta["amount_avg_20d"] is not None and tb["amount_avg_20d"] is not None
             and ta["amount_avg_20d"] != tb["amount_avg_20d"]):
         return -1 if ta["amount_avg_20d"] > tb["amount_avg_20d"] else 1
-    if a["code"] == b["code"]:
-        return 0
-    return -1 if a["code"] < b["code"] else 1
+    return code_cmp
 
 
 def _etf_candidate_issues(

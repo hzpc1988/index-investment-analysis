@@ -44,6 +44,10 @@ def _etf_ev_tie(x: dict[str, Any]) -> dict[str, Any]:
         "premium_abs": str(prem) if prem is not None else None,
         "premium_basis": str(x.get("premium_basis") or ""),
         "amount_avg_20d": str(amt) if amt is not None else None,
+        "shares_date": str(x.get("shares_date") or "")[:10],
+        "nav_date": str(x.get("nav_date") or "")[:10],
+        "trade_date": str(x.get("trade_date") or "")[:10],
+        "size_window_valid": bool(x.get("size_window_valid", True)),
     }
 
 

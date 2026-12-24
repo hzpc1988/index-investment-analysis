@@ -864,27 +864,49 @@ def _etf_tie_inputs(x: dict[str, Any]) -> dict[str, Any]:
             amt_s = None
     return {"fee_pct": fee_s, "fee_comparable": fee_ok,
             "premium_abs": prem_s, "premium_basis": str(x.get("premium_basis") or ""),
-            "amount_avg_20d": amt_s}
+            "amount_avg_20d": amt_s,
+            "shares_date": str(x.get("shares_date") or "")[:10],
+            "nav_date": str(x.get("nav_date") or "")[:10],
+            "trade_date": str(x.get("trade_date") or "")[:10]}
 
 
 def _etf_tie_prefer(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    """规模严格相同时返回 a 是否胜出（调用方已确认规模严格相等）。"""
+    """规模严格相同时返回 a 是否胜出。
+
+    仅当双方份额/净值实际日期相同（同口径同日）才启动全序；异日数字相等不
+    具有经济同规模意义，直接按基金代码兜底。关键费率缺失不跳项用后项定胜负；
+    折溢价须同口径同日；成交额缺失/截止日不同不默认更差，只按代码兜底。
+    """
     from decimal import Decimal
     ta, tb = _etf_tie_inputs(a), _etf_tie_inputs(b)
+    code_cmp = str(a.get("code") or "") < str(b.get("code") or "")
+    if not (ta["shares_date"] and ta["nav_date"]
+            and ta["shares_date"] == tb["shares_date"]
+            and ta["nav_date"] == tb["nav_date"]):
+        return code_cmp
+    if not (ta["fee_comparable"] and tb["fee_comparable"]):
+        return code_cmp
     if ta["fee_comparable"] and tb["fee_comparable"]:
         da, db = Decimal(ta["fee_pct"]), Decimal(tb["fee_pct"])
         if da != db:
             return da < db
+    if not (ta["trade_date"] and ta["trade_date"] == tb["trade_date"]
+            and ta["nav_date"] == tb["nav_date"]
+            and ta["premium_abs"] is not None and tb["premium_abs"] is not None):
+        return code_cmp
     if (ta["premium_abs"] is not None and tb["premium_abs"] is not None
             and ta["premium_basis"] == tb["premium_basis"]):
         da, db = Decimal(ta["premium_abs"]), Decimal(tb["premium_abs"])
         if da != db:
             return da < db
+    if not (ta["trade_date"] and ta["trade_date"] == tb["trade_date"]
+            and ta["amount_avg_20d"] is not None and tb["amount_avg_20d"] is not None):
+        return code_cmp
     if ta["amount_avg_20d"] is not None and tb["amount_avg_20d"] is not None:
         da, db = Decimal(ta["amount_avg_20d"]), Decimal(tb["amount_avg_20d"])
         if da != db:
             return da > db
-    return str(a.get("code") or "") < str(b.get("code") or "")
+    return code_cmp
 
 
 def _etf_better(a: dict[str, Any], b: dict[str, Any]) -> bool:
@@ -914,9 +936,9 @@ def _etf_size_probe_valid(rec: dict[str, Any], target: dt.date, info: index_univ
         return False
     shares_date = str(rec.get("shares_date") or "")[:10]
     nav_date = str(rec.get("nav_date") or "")[:10]
-    # 正式份额：T/T-1；官方净值：境内 T/T-1，QDII 可到 T-2。
-    return (shares_date in win[:2] and bool(rec.get("shares_source"))
-            and nav_date in (win[:3] if is_qdii else win[:2]))
+    # 第 6 轮最终理解：正式份额与官方净值（境内/QDII 统一）均为 T/T-1/T-2。
+    return (shares_date in win[:3] and bool(rec.get("shares_source"))
+            and nav_date in win[:3])
 
 
 def _etf_probe_size(rec: dict[str, Any]):
@@ -1062,6 +1084,23 @@ def _mark_etf_pruned(rec: dict[str, Any], best: dict[str, Any]) -> None:
     }
 
 
+def _etf_set_size_window_valid(rec: dict[str, Any], target: dt.date,
+                               area: str) -> None:
+    """标记规模所用份额/净值是否都在目标 T 的 T/T-1/T-2 内（统一口径）。"""
+    try:
+        win = [d.isoformat() for d in _vw.trading_window(area, target, code=rec.get("code"))]
+    except Exception:  # noqa: BLE001
+        win = []
+    has_size = any(rec.get(k) is not None for k in ("size_yuan", "size_exact_yi", "size"))
+    rec["size_window_valid"] = bool(
+        win and has_size and rec.get("shares_date")
+        and str(rec.get("shares_date"))[:10] in win
+        and rec.get("nav_date")
+        and str(rec.get("nav_date"))[:10] in win
+        and rec.get("shares_source")
+    )
+
+
 def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> dict[str, Any]:
     """条件2：生命周期先硬筛；只对可能成为最大/翻盘的候选做深层核验。"""
     r = _retry(lambda: ds.fetch_tracking_funds(info.code, area=info.area))
@@ -1175,6 +1214,7 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
                 _mark_etf_pruned(rec, best)
                 continue
             _etf_deep_fetch(rec, as_of_str, info, bool(rec.get("is_qdii")))
+            _etf_set_size_window_valid(rec, target, info.area)
             deep.append(rec)
             st, why = _etf_verification(rec, min_size)
             rec["verification_state"] = st
@@ -1184,6 +1224,7 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
     else:
         for rec in alive:
             _etf_deep_fetch(rec, as_of_str, info, bool(rec.get("is_qdii")))
+            _etf_set_size_window_valid(rec, target, info.area)
             deep.append(rec)
     # 没有缓存不是“跳过”的理由：深查候选里规模仍缺失的，最多 3 轮定向重取。
     for _round in range(3):
@@ -1198,6 +1239,7 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
             _time.sleep(0.5 * _round)
         for rec in missing:
             _etf_deep_fetch(rec, as_of_str, info, bool(rec.get("is_qdii")), force=True)
+            _etf_set_size_window_valid(rec, target, info.area)
             rec["size_retry_rounds"] = _round + 1
     decision_input = [r for r in all_recs if not r.get("pruned")]
     res = _decide_etf(decision_input)
@@ -1240,6 +1282,7 @@ def _etf_size_dec(x: dict[str, Any]):
 
 def _etf_verification(x: dict[str, Any], min_size: float) -> tuple[str, str]:
     """返回(qualified/disqualified/unknown, 原因)；unknown=资料不全，不能当不合格。"""
+    from decimal import Decimal
     if x.get("lifecycle_disqualified"):
         return "disqualified", str(x.get("verification_reason")
                                    or x.get("lifecycle_reject_reason_text")
@@ -1249,16 +1292,22 @@ def _etf_verification(x: dict[str, Any], min_size: float) -> tuple[str, str]:
              and str(x.get("trade_date") or "").strip()
              and str(x.get("nav_date") or "").strip()
              and str(x.get("shares_date") or "").strip())
-    if not fresh:
-        return "unknown", "日期或交易数据未核实"
+    # 明确否决优先：规模所用份额/净值都在 T/T-1/T-2 窗口内、且规模≤2亿元时，
+    # 即使价量/费率等其它硬条件未核实，也直接不合格；旧日期规模不算硬失败。
     size = x.get("size")
     if size is None and x.get("size_exact_yi") is None and x.get("size_yuan") is None:
         return "unknown", "规模未取到"
     sz = _etf_size_dec(x)
     if sz is None:
         return "unknown", "规模不是有效数值"
+    _size_window_valid = x.get("size_window_valid")
+    if _size_window_valid is None:
+        _size_window_valid = fresh
+    if _size_window_valid and sz <= Decimal(str(min_size)):
+        return "disqualified", "规模≤2亿元"
+    if not fresh:
+        return "unknown", "日期或交易数据未核实"
     tier = str(x.get("tier") or "")
-    from decimal import Decimal
     if sz <= Decimal(str(min_size)) or tier == "L3":
         return "disqualified", "规模≤2亿元"
     if tier == "L2":
@@ -1331,6 +1380,7 @@ def _decide_etf_oracle(etfs: list[dict[str, Any]],
             if isinstance(nav, float):
                 nav = str(nav)
         cands.append({"code": code, "raw_wan": raw, "nav": nav, "other_checks": other,
+                      "size_window_valid": bool(x.get("size_window_valid", True)),
                       **_etf_tie_inputs(x)})
         by_code[code] = x
     try:

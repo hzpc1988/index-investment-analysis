@@ -691,8 +691,12 @@ def _refresh_premium(out: dict, end_iso: str) -> None:
 
 def _apply_freshness(out: dict, target: dt.date, *, area: str,
                      code: str, is_qdii: bool = False) -> dict:
-    """价格 T/T-1/T-2 最近权威已完成收盘（标实际日期与回退），
-    份额≤1交易日、净值境内≤1/QDII≤2；双源冲突或腾讯单源一律降级。"""
+    """日频官方字段统一 T/T-1/T-2 取最近有效权威值（标实际数据日）。
+
+    估值另由 valuation_window 处理；这里覆盖 ETF 收盘价/成交量、官方单位净值
+    （境内/QDII 统一）与正式日度总份额。T-2 仍无才资料不全；旧日期只写实际
+    数据日（T-1/T-2），不写“回退”、不冒充 T 日。双源冲突或腾讯单源一律降级。
+    """
     try:
         expected = expected_trade_date(area, target, code=code)
     except Exception:  # noqa: BLE001
@@ -733,7 +737,7 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
         _has_official = _ocal.load(area) is not None
     except Exception:  # noqa: BLE001
         _has_official = False
-    # 份额：交易所正式披露；最多回退 1 个交易日（不能用很旧的份额冒充新鲜）。
+    # 份额：交易所正式披露；统一 T/T-1/T-2，T-2 仍无才资料不全。
     if not shares_date or shares_date > expected_iso:
         bad.append(f"shares_date={shares_date or '缺失'}")
         details.append(
@@ -751,10 +755,10 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
             if fs == "fresh":
                 lag = 0 if sd == expected else 1
             elif fs == "stale":
-                bad.append(f"shares_date={shares_date} 超过1个交易日lag")
+                bad.append(f"shares_date={shares_date} 超出T/T-1/T-2窗口")
                 details.append(
-                    f"正式份额日期 {shares_date} 超过允许的 1 个交易日滞后"
-                    f"（目标 T={expected_iso}，允许最近 T-1={window_iso[1] if len(window_iso) > 1 else expected_iso}；"
+                    f"正式份额日期 {shares_date} 超出 T/T-1/T-2 窗口"
+                    f"（目标 T={expected_iso}，T-2 仍无有效值；实际数据日 {shares_date}；"
                     "来源：交易所官方日度份额）")
             elif fs != "calendar_unverified":
                 bad.append(f"shares_date={shares_date} {fs}")
@@ -762,13 +766,13 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
         if lag is None and not _has_official:
             _lag = _fallback_lag_days(area, sd, expected)
             out["shares_lag_days"] = _lag
-            if _lag < 0 or _lag > 1:
-                bad.append(f"shares_date={shares_date} 超过1个交易日lag")
+            if _lag < 0 or _lag > 2:
+                bad.append(f"shares_date={shares_date} 超出T/T-1/T-2窗口")
                 details.append(
-                    f"正式份额日期 {shares_date} 超过允许的 1 个交易日滞后"
-                    f"（目标 T={expected_iso}，允许最近 T-1={window_iso[1] if len(window_iso) > 1 else expected_iso}；"
+                    f"正式份额日期 {shares_date} 超出 T/T-1/T-2 窗口"
+                    f"（目标 T={expected_iso}，T-2 仍无有效值；实际数据日 {shares_date}；"
                     "来源：交易所官方日度份额）")
-    # 净值：官方/镜像；境内最多 lag=1，QDII 最多 lag=2。
+    # 净值：官方/镜像；境内与 QDII 统一 T/T-1/T-2。
     if not nav_date or nav_date > expected_iso:
         bad.append(f"nav_date={nav_date or '缺失'}")
         details.append(
@@ -778,16 +782,17 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
             f"官方单位净值日期 {nav_date} 晚于目标 T={expected_iso}")
     else:
         nd = dt.date.fromisoformat(nav_date)
-        nav_max = 2 if is_qdii else 1
+        nav_max = 2
         if _has_official:
             import official_calendar as _ocal
             fs = _ocal.freshness(area, "nav", nd, expected, qdii=is_qdii)
             out["nav_freshness"] = fs
             if fs == "stale":
-                bad.append(f"nav_date={nav_date} 超过{nav_max}个交易日lag")
+                bad.append(f"nav_date={nav_date} 超出T/T-1/T-2窗口")
                 details.append(
-                    f"官方单位净值日期 {nav_date} 超过允许的 {nav_max} 个交易日滞后"
-                    f"（{'QDII ' if is_qdii else ''}目标 T={expected_iso}；{_nav_sources_text(out)}）")
+                    f"官方单位净值日期 {nav_date} 超出 T/T-1/T-2 窗口"
+                    f"（目标 T={expected_iso}，T-2 仍无有效值；实际数据日 {nav_date}；"
+                    f"{_nav_sources_text(out)}）")
             elif fs not in ("fresh", "calendar_unverified"):
                 bad.append(f"nav_date={nav_date} {fs}")
                 details.append(f"官方单位净值日期 {nav_date} 无法按官方日历确认（{fs}）")
@@ -795,10 +800,11 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
             _lag = _fallback_lag_days(area, nd, expected)
             out["nav_lag_trading_days"] = _lag
             if _lag < 0 or _lag > nav_max:
-                bad.append(f"nav_date={nav_date} 超过{nav_max}个交易日lag")
+                bad.append(f"nav_date={nav_date} 超出T/T-1/T-2窗口")
                 details.append(
-                    f"官方单位净值日期 {nav_date} 超过允许的 {nav_max} 个交易日滞后"
-                    f"（{'QDII ' if is_qdii else ''}目标 T={expected_iso}；{_nav_sources_text(out)}）")
+                    f"官方单位净值日期 {nav_date} 超出 T/T-1/T-2 窗口"
+                    f"（目标 T={expected_iso}，T-2 仍无有效值；实际数据日 {nav_date}；"
+                    f"{_nav_sources_text(out)}）")
     # P1b 双源/单源权限结果：冲突或低权限单源不能支撑入选/否决。
     if out.get("price_conflict"):
         bad.append("price_conflict（同日双源价格量化后不相等）")

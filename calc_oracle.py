@@ -9,9 +9,10 @@
 ETF 真值表（v3.0 P0）：
 * 规模：``raw_wan * 10000 * nav`` 元，严格 ``> 200000000`` 才合格；
 * 不合格的明确证据一票即为 disqualified；其它非规模项无法核实为 unknown；
-* qualified 中规模（未舍入）严格最大者胜；只有规模严格相同才依次比较：
-  双方完整可核实的综合年费率低 → 同口径折溢价绝对值小 → 同一固定区间
-  日均成交额（20 个交易日）大 → 基金代码升序兜底；
+* qualified 中规模（未舍入）严格最大者胜；只有规模严格相同、且份额/净值实际
+  日期也相同（同口径同日）才依次比较：双方完整可核实的综合年费率低 →
+  同口径同日折溢价绝对值小 → 同一固定区间（20 个交易日，同日截止）日均成交额
+  大 → 基金代码升序兜底；异日数字相等不启用全序，直接按代码兜底并标不可比；
 * unknown 若规模未知，或规模 >= best（同规模仍需比较费率/折溢价/成交额，
   故也构成威胁），是“未证实为最大”的威胁；有合格候选时仍可 pass，仅
   ``size_max_proven=False``；
@@ -167,6 +168,7 @@ def classify_etf_candidate(
     nav: Any,
     *,
     other_checks: str = "pass",
+    size_window_valid: bool = True,
 ) -> tuple[str, Decimal | None]:
     """只按规模门槛把候选分类成 qualified / unknown / disqualified。
 
@@ -180,13 +182,15 @@ def classify_etf_candidate(
     size = etf_size_yuan(raw_wan, nav)
     if other_checks == "fail":
         return "disqualified", size
-    if other_checks == "unknown":
-        return "unknown", size
+    # 明确否决优先：规模已知且≤2亿元时，即使其它硬条件尚未核实，也直接
+    # 明确不合格；已被硬条件淘汰者不得再作为未知规模威胁。
+    if size_window_valid and size is not None and not etf_size_passes_min(size):
+        return "disqualified", size
     if size is None:
         return "unknown", None
-    if etf_size_passes_min(size):
-        return "qualified", size
-    return "disqualified", size
+    if other_checks == "unknown":
+        return "unknown", size
+    return "qualified", size
 
 
 @dataclass(frozen=True)
@@ -207,6 +211,13 @@ class EtfCandidate:
     premium_abs: Decimal | str | int | None = None
     premium_basis: str = ""
     amount_avg_20d: Decimal | str | int | None = None
+    # 判定“同口径同日”的真实字段日期；不同日/缺失时不得启动全序。
+    shares_date: str = ""
+    nav_date: str = ""
+    trade_date: str = ""
+    # 规模所用份额/净值是否都在同一目标 T 的 T/T-1/T-2 窗口内；仅此时才可
+    # 以“规模≤2亿元”作为独立明确否决，旧日期规模不能当硬失败证据。
+    size_window_valid: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.code, str) or not self.code.strip():
@@ -218,6 +229,11 @@ class EtfCandidate:
             raise TypeError("fee_comparable 必须是 bool")
         if not isinstance(self.premium_basis, str):
             raise TypeError("premium_basis 必须是 str")
+        for _dn in ("shares_date", "nav_date", "trade_date"):
+            if not isinstance(getattr(self, _dn), str):
+                raise TypeError(f"{_dn} 必须是 str")
+        if not isinstance(self.size_window_valid, bool):
+            raise TypeError("size_window_valid 必须是 bool")
 
 
 @dataclass(frozen=True)
@@ -264,7 +280,8 @@ def decide_etf(candidates: Iterable[EtfCandidate | Mapping[str, Any]]) -> EtfDec
             raise OracleInputError(f"ETF 候选代码重复：{c.code}")
         seen.add(c.code)
         state, size = classify_etf_candidate(
-            c.raw_wan, c.nav, other_checks=c.other_checks)
+            c.raw_wan, c.nav, other_checks=c.other_checks,
+            size_window_valid=c.size_window_valid)
         if state == "qualified":
             assert size is not None
             qualified.append((c, size))
@@ -278,23 +295,43 @@ def decide_etf(candidates: Iterable[EtfCandidate | Mapping[str, Any]]) -> EtfDec
         cb, sb = b
         if sa != sb:
             return -1 if sa > sb else 1
+        # 同口径同日才可启动同规模全序；异日数字相等只能标不可比/代码兜底。
+        _same_dates = bool(
+            ca.shares_date and ca.nav_date
+            and ca.shares_date == cb.shares_date and ca.nav_date == cb.nav_date
+        )
+        _code_cmp = (ca.code > cb.code) - (ca.code < cb.code)
+        if not _same_dates:
+            return _code_cmp
+        # 关键费率缺失：不得跳项用后面的折溢价/成交额定胜负。
+        if not (ca.fee_comparable and cb.fee_comparable):
+            return _code_cmp
         if ca.fee_comparable and cb.fee_comparable:
             fa = _to_decimal(ca.fee_pct, name="fee_pct")
             fb = _to_decimal(cb.fee_pct, name="fee_pct")
             if fa is not None and fb is not None and fa != fb:
                 return -1 if fa < fb else 1
+        # 折溢价必须同口径且同一实际交易日（trade_date/nav_date 都相同）。
+        _same_premium_dates = bool(
+            ca.trade_date and ca.nav_date
+            and ca.trade_date == cb.trade_date and ca.nav_date == cb.nav_date
+        )
         pa = _to_decimal(ca.premium_abs, name="premium_abs")
         pb = _to_decimal(cb.premium_abs, name="premium_abs")
+        if not (_same_premium_dates and pa is not None and pb is not None):
+            return _code_cmp
         if (pa is not None and pb is not None
                 and ca.premium_basis == cb.premium_basis and pa != pb):
             return -1 if pa < pb else 1
+        # 软项成交额：缺值/不同截止日不能默认更差，只按代码兜底。
         aa = _to_decimal(ca.amount_avg_20d, name="amount_avg_20d")
         ab = _to_decimal(cb.amount_avg_20d, name="amount_avg_20d")
+        if not (ca.trade_date and ca.trade_date == cb.trade_date
+                and aa is not None and ab is not None):
+            return _code_cmp
         if aa is not None and ab is not None and aa != ab:
             return -1 if aa > ab else 1
-        if ca.code == cb.code:
-            return 0
-        return -1 if ca.code < cb.code else 1
+        return _code_cmp
 
     qualified_ranked = sorted(qualified, key=functools.cmp_to_key(_cmp))
     qualified_codes = tuple(c.code for c, _ in qualified_ranked)

@@ -389,27 +389,36 @@ def test_trading_day_lag_counts_open_days_not_calendar_days():
     assert rules.trading_day_lag("2025-01-03", "2025-01-04", _CAL) is None
 
 
-def test_freshness_limits_shares_one_nav_domestic_one_qdii_two_price_zero():
-    assert rules.max_lag_for("shares") == 1
-    assert rules.max_lag_for("nav") == 1
+def test_freshness_limits_all_daily_fields_unified_t2():
+    # 第6轮最终理解：日频官方字段统一 T/T-1/T-2（境内/QDII、份额、价量均到 T-2）。
+    assert rules.max_lag_for("shares") == 2
+    assert rules.max_lag_for("nav") == 2
     assert rules.max_lag_for("nav", qdii=True) == 2
-    assert rules.max_lag_for("price") == 0
+    assert rules.max_lag_for("price") == 2
 
     assert rules.freshness_status(
         "shares", "2025-01-03", "2025-01-06", _CAL) == rules.FRESH
     assert rules.freshness_status(
-        "shares", "2025-01-02", "2025-01-06", _CAL) == rules.STALE
+        "shares", "2025-01-02", "2025-01-06", _CAL) == rules.FRESH
+    assert rules.freshness_status(
+        "shares", "2025-01-02", "2025-01-07", _CAL) == rules.STALE
     assert rules.freshness_status(
         "nav", "2025-01-03", "2025-01-06", _CAL) == rules.FRESH
     assert rules.freshness_status(
-        "nav", "2025-01-02", "2025-01-06", _CAL) == rules.STALE
+        "nav", "2025-01-02", "2025-01-06", _CAL) == rules.FRESH
+    assert rules.freshness_status(
+        "nav", "2025-01-02", "2025-01-07", _CAL) == rules.STALE
     assert rules.freshness_status(
         "nav", "2025-01-02", "2025-01-06", _CAL, qdii=True) == rules.FRESH
     assert rules.freshness_status(
         "nav", "2025-01-02", "2025-01-07", _CAL, qdii=True) == rules.STALE
 
     assert rules.freshness_status(
-        "price", "2025-01-03", "2025-01-06", _CAL) == rules.STALE
+        "price", "2025-01-03", "2025-01-06", _CAL) == rules.FRESH
+    assert rules.freshness_status(
+        "price", "2025-01-02", "2025-01-06", _CAL) == rules.FRESH
+    assert rules.freshness_status(
+        "price", "2025-01-02", "2025-01-07", _CAL) == rules.STALE
     assert rules.freshness_status(
         "price", "2025-01-06", "2025-01-06", _CAL) == rules.FRESH
 

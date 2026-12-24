@@ -69,6 +69,8 @@ _C5_BOOL_FIELDS = (
 _ETF_EVIDENCE_FIELDS = ("code", "raw_wan", "nav", "other_checks")
 _ETF_OPTIONAL_EVIDENCE_FIELDS = (
     "fee_pct", "fee_comparable", "premium_abs", "premium_basis", "amount_avg_20d",
+    "shares_date", "nav_date", "trade_date",
+    "size_window_valid",
 )
 
 _XIRR_LOW = -0.9999
