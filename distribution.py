@@ -60,7 +60,7 @@ def _window_error(last: Any, target: dt.date, window: list[dt.date]) -> str:
     """窗口外日频的失败原因；保留“数据未达目标日”旧前缀便于审计检索。"""
     if last is None:
         return (f"数据未达目标日：末个交易日缺失，目标 {target}，"
-                f"仅允许回退至 {window[-1] if window else target}")
+                f"仅允许取至 {window[-1] if window else target}")
     try:
         ld = dt.date.fromisoformat(str(last)[:10])
     except ValueError:
@@ -68,7 +68,7 @@ def _window_error(last: Any, target: dt.date, window: list[dt.date]) -> str:
     if ld is not None and ld > target:
         return f"数据晚于目标日：末个交易日 {ld}，目标 {target}"
     return (f"数据未达目标日：末个交易日 {last}，目标 {target}，"
-            f"仅允许回退至 {window[-1] if window else target}（T/T-1/T-2窗口）")
+            f"仅允许取至 {window[-1] if window else target}（T/T-1/T-2窗口）")
 
 
 def _index_label(x: dict[str, Any]) -> str:
@@ -98,7 +98,7 @@ def _fallback_desc(x: dict[str, Any]) -> str:
     earlier = [str(m) for m in (x.get("metrics_earlier") or []) if str(m)]
     mdates = x.get("metric_dates") or {}
     if offset > 0:
-        s = f"{ref}：{x.get('label') or f'T-{offset}回退'}（实际日期 {x.get('last_date', '')}）"
+        s = f"{ref}：{x.get('label') or f'T-{offset}'}（实际数据日 {x.get('last_date', '')}）"
         if earlier:
             s += "；" + "、".join(f"{m} {mdates.get(m) or '—'}" for m in earlier)
         return s
@@ -1320,7 +1320,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
             _fb_items.append(html.escape(f"……等 {len(_fb_lines)} 只"))
         _fb_html = (
             '<div class="fallback-summary" role="note">'
-            "<b>回退取数（按实际日期计入）：</b><br>"
+            "<b>实际数据日取数（按实际日期计入）：</b><br>"
             + "<br>".join(_fb_items) + "</div>")
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1367,7 +1367,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
               if meta.get("partial_dates") else ""),
              f"- 参数：{meta['params']}", ""]
     if _fb_lines:
-        lines += ["- 回退取数指数（按实际日期计入）：" +
+        lines += ["- 实际数据日取数指数（按实际日期计入）：" +
                   "；".join(_fb_lines[:80]) +
                   (f"；等 {len(_fb_lines)} 只" if len(_fb_lines) > 80 else ""), ""]
     if meta.get("failures"):
@@ -1593,7 +1593,7 @@ def main(argv: list[str] | None = None) -> int:
                     "target": _win_info[0].isoformat(),
                     "last_date": _last_iso, "offset": _off,
                     "label": (_vw.FALLBACK_LABELS[_off] if _off < len(_vw.FALLBACK_LABELS)
-                              else f"T-{_off}回退"),
+                              else f"T-{_off}"),
                     "metric_dates": dict(_metric_latest),
                     "metrics_earlier": _metric_earlier,
                     "metrics_missing": _metric_missing,

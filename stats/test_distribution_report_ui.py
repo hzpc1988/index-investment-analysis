@@ -57,7 +57,7 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
         "fallback_indices": [{
             "area": "us", "code": ".INX", "name": "标普500",
             "target": "2026-12-15", "last_date": "2026-12-14",
-            "offset": 1, "label": "T-1回退",
+            "offset": 1, "label": "T-1",
             "metric_dates": {"PE": "2026-12-14", "PB": "2026-12-14",
                              "PS": "2026-12-14"},
             "metrics_earlier": [], "metrics_missing": [],
@@ -91,8 +91,8 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
     assert "目标日未确认最新" not in md
     assert "不能视为已确认最新" not in html and "不能视为已确认最新" not in md
     assert "A股（6）实际数据日 2026-12-15（T）" in html
-    assert "美股（1）实际数据日 2026-12-14（T-1回退）" in html
-    assert "美股（1）实际数据日 2026-12-14（T-1回退）" in md
+    assert "美股（1）实际数据日 2026-12-14（T-1）" in html
+    assert "美股（1）实际数据日 2026-12-14（T-1）" in md
     assert "无可用分位/未进入估值分区" not in html
     assert "无可用分位/未进入估值分区" not in md
     # v482：标题旁不再放箭头；箭头+浮层移到“计入指数 [▾] 539”的标签与数字之间。
@@ -208,10 +208,10 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
         assert "最近有效值日 2026-12-" in line
     assert "最近有效值日" not in ps[-1]
 
-    # 回退取数摘要保留在顶部，简短、按实际日期计入，且不混入未计入卡。
-    assert "美股.INX 标普500：T-1回退（实际日期 2026-12-14）" in html
-    assert "回退取数（按实际日期计入）" in html
-    assert "美股.INX" in md and "T-1回退" in md
+    # 实际数据日取数摘要保留在顶部，简短、按实际日期计入，且不混入未计入卡。
+    assert "美股.INX 标普500：T-1（实际数据日 2026-12-14）" in html
+    assert "实际数据日取数（按实际日期计入）" in html
+    assert "美股.INX" in md and "T-1" in md
     for body in folds.values():
         assert ".INX" not in body
 
@@ -314,7 +314,7 @@ def test_distribution_main_writes_mutually_exclusive_reason_categories(monkeypat
     assert "目标日未确认最新" not in html and "目标日未确认最新" not in md
     assert "无可用分位/未进入估值分区" not in html
     # T-1 回退只在顶部摘要出现，不属于任何指标的未计入卡。
-    assert "A股.000016 上证50：T-1回退（实际日期 2026-12-14）" in html
+    assert "A股.000016 上证50：T-1（实际数据日 2026-12-14）" in html
     assert all("000016" not in body for body in folds.values())
 
 

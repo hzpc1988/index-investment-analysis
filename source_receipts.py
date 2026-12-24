@@ -37,10 +37,16 @@ def _etf_codes_from_results(results: dict[str, Any]) -> set[str]:
     codes: set[str] = set()
     for row in results.get("rows") or []:
         e = row.get("etf")
-        if isinstance(e, dict) and e.get("code"):
+        if (isinstance(e, dict) and e.get("code")
+                and e.get("lifecycle_disqualified") is not True
+                and e.get("pruned") is not True
+                and e.get("verification_state") != "not_evaluated"):
             codes.add(str(e["code"]))
         for x in row.get("etfs") or []:
-            if isinstance(x, dict) and x.get("code"):
+            if (isinstance(x, dict) and x.get("code")
+                    and x.get("lifecycle_disqualified") is not True
+                    and x.get("pruned") is not True
+                    and x.get("verification_state") != "not_evaluated"):
                 codes.add(str(x["code"]))
     return codes
 
@@ -212,10 +218,16 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str) -> dict[str, Any]
     for row in results.get("rows") or []:
         _t = str(row.get("data_end") or _area_end.get(row.get("area")) or target)
         e = row.get("etf")
-        if isinstance(e, dict) and e.get("code"):
+        if (isinstance(e, dict) and e.get("code")
+                and e.get("lifecycle_disqualified") is not True
+                and e.get("pruned") is not True
+                and e.get("verification_state") != "not_evaluated"):
             expected[str(e["code"])] = _t
         for x in row.get("etfs") or []:
-            if isinstance(x, dict) and x.get("code"):
+            if (isinstance(x, dict) and x.get("code")
+                    and x.get("lifecycle_disqualified") is not True
+                    and x.get("pruned") is not True
+                    and x.get("verification_state") != "not_evaluated"):
                 expected[str(x["code"])] = _t
     required = sorted(expected)
     receipts: list[dict[str, Any]] = []

@@ -684,6 +684,39 @@ def capture_calendar_sources(
                 if delay > 0:
                     time.sleep(delay * (2 ** attempt))
             fetch["attempts"] = len(attempts)
+            # 交易所“年度休市安排”页在年末可能切换为下一年度（例如 2026-12-24
+            # 抓到的页面只剩 2027 年安排，且单日休市还不在旧解析器的“区间”语法内）。
+            # 只要本轮页面不能覆盖 market_calendar 声明的 official_verified_years，
+            # 就把本轮页面视为不可用作该年度来源，转走下方“历史真实 raw 复用”：
+            # 原失败尝试仍保留 attempts，历史 raw 只能逐条命中授权白名单且标
+            # reused=true/fresh=false，绝不冒充本轮新抓取。
+            if fetch.get("ok") is True and role == "sse_annual_closures":
+                try:
+                    _cal_obj = json.loads(cal_path.read_text(encoding="utf-8"))
+                    _declared = [
+                        int(y) for y in (((_cal_obj.get("markets") or {}).get(area) or {})
+                                         .get("official_verified_years") or [])
+                    ]
+                    # SSE 年度页只承担最早一个声明年度（次年被国务院放假通知覆盖）；
+                    # 页面切到下一年度时，最早年度就缺源，必须走历史 raw 复用。
+                    _need_years = {min(_declared)} if _declared else set()
+                except Exception:  # noqa: BLE001
+                    _need_years = set()
+                _covered_years: set[int] = set()
+                _cover_err: str | None = None
+                try:
+                    _live_parsed = _parse_sse_annual(text or "")
+                    _covered_years = {int(y) for y in (_live_parsed.get("years") or [])}
+                except Exception as _parse_exc:  # noqa: BLE001
+                    _cover_err = f"{type(_parse_exc).__name__}: {_parse_exc}"
+                if _need_years and not _need_years.issubset(_covered_years):
+                    fetch["ok"] = False
+                    fetch["error"] = {
+                        "type": "source_year_not_covered",
+                        "message": (f"本轮官方页面仅覆盖 {sorted(_covered_years)} 年，"
+                                    f"缺少 {sorted(_need_years - _covered_years)} 年"
+                                    + (f"；{_cover_err}" if _cover_err else "")),
+                    }
             # 通用连续授权历史留档复用（仅本轮真实抓取失败且显式传入 report_key scope
             # 时才尝试）：先做真实 HTTP 尝试并保留失败 attempts；本轮成功时不会走到
             # 这里（实时成功优先）。复用绝不把历史 200 当成本轮新抓取。

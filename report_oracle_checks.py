@@ -18,6 +18,35 @@ import calc_oracle as CO
 import report_contract as C
 
 
+def _etf_ev_tie(x: dict[str, Any]) -> dict[str, Any]:
+    """从冻结候选字段独立构造同规模择优输入（不导入生产模块）。"""
+    def _dec(value: Any):
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            d = Decimal(str(value).strip().replace(",", ""))
+        except (InvalidOperation, ValueError):
+            return None
+        return d if d.is_finite() else None
+
+    fee_ok = (x.get("fee_complete") is True and x.get("fee") is not None
+              and not x.get("fee_missing_components"))
+    fee = _dec(x.get("fee")) if fee_ok else None
+    if fee is None:
+        fee_ok = False
+    prem = _dec(x.get("premium_pct"))
+    if prem is not None:
+        prem = abs(prem)
+    amt = _dec(x.get("amount_avg_20d"))
+    return {
+        "fee_pct": str(fee) if fee is not None and fee_ok else None,
+        "fee_comparable": bool(fee_ok),
+        "premium_abs": str(prem) if prem is not None else None,
+        "premium_basis": str(x.get("premium_basis") or ""),
+        "amount_avg_20d": str(amt) if amt is not None else None,
+    }
+
+
 def _check(checks: list[dict[str, Any]], cid: str, ok: bool, **extra: Any) -> None:
     row: dict[str, Any] = {"id": cid, "ok": bool(ok)}
     row.update(extra)
@@ -212,6 +241,9 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
         try:
             ev_rows = []
             for x in etfs:
+                if x.get("pruned") is True or x.get("verification_state") == "not_evaluated":
+                    # 被剪枝候选未做资格判定，不送 oracle 分类，也不得混入合格/不合格。
+                    continue
                 raw_v = x.get("shares_raw_text")
                 if raw_v is None:
                     raw_v = x.get("shares_raw_value")
@@ -222,7 +254,7 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
                     nav_v = x.get("nav")
                     if isinstance(nav_v, float):
                         nav_v = str(nav_v)
-                ev_rows.append({
+                ev_row = {
                     "code": str(x.get("code") or ""),
                     "raw_wan": raw_v,
                     "nav": nav_v,
@@ -235,7 +267,9 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
                         else "fail" if str(x.get("tier") or "") in ("L1", "L2")
                         else "pass" if str(x.get("tier") or "") in ("L3", "L4")
                         else "unknown"),
-                })
+                }
+                ev_row.update(_etf_ev_tie(x))
+                ev_rows.append(ev_row)
             dec = AO.evaluate_etf_from_evidence(ev_rows)
             issues = []
             if dec_prod.get("status") != dec.status:
@@ -243,11 +277,13 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
             if dec.status == CO.STATUS_PASS:
                 if str(dec_prod.get("selected_code")) != str(dec.selected_code):
                     issues.append(f"selected_code {dec_prod.get('selected_code')} != {dec.selected_code}")
-                if bool(dec_prod.get("size_max_proven")) != bool(dec.size_max_proven):
+                _list_ok = dec_prod.get("list_confirmed", True) is not False
+                _proven_expected = bool(dec.size_max_proven and _list_ok)
+                if bool(dec_prod.get("size_max_proven")) != _proven_expected:
                     issues.append("size_max_proven 不一致")
                 if str((row.get("etf") or {}).get("code") or "") != str(dec.selected_code):
                     issues.append("row.etf.code 不是 oracle 最大合格候选")
-                if bool(row.get("size_max_proven")) != bool(dec.size_max_proven):
+                if bool(row.get("size_max_proven")) != _proven_expected:
                     issues.append("row.size_max_proven 不一致")
                 if row.get("status") == "selected":
                     try:
@@ -263,14 +299,41 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
                         issues.append(f"oracle unjudged 但生产 reason={dec_prod.get('reason')}")
             # 每个候选的冻结分类必须等于 oracle 分类
             q, u, d = set(dec.qualified_codes), set(dec.unknown_codes), set(dec.disqualified_codes)
+            _pruned = [
+                x for x in etfs
+                if x.get("pruned") is True or x.get("verification_state") == "not_evaluated"
+            ]
+            for x in _pruned:
+                code = str(x.get("code") or "")
+                if x.get("verification_state") != "not_evaluated":
+                    issues.append(f"{code} 被剪枝但 verification_state 非 not_evaluated")
+                if "未作资格判定" not in str(x.get("verification_reason") or ""):
+                    issues.append(f"{code} 被剪枝但未记“未作资格判定”")
+                if dec.status == CO.STATUS_PASS:
+                    try:
+                        psz = Decimal(str(x.get("size_yuan")))
+                    except (InvalidOperation, TypeError, ValueError):
+                        psz = None
+                    if psz is None or psz >= dec.size_yuan:
+                        issues.append(f"{code} 被剪枝但规模未经验证严格小于合格最优")
+            if isinstance(dec_prod.get("pruned_candidates"), list):
+                want_p = sorted(str(x.get("code") or "") for x in _pruned)
+                got_p = sorted(str(v) for v in (dec_prod.get("pruned_candidates") or []))
+                if got_p != want_p:
+                    issues.append(f"pruned_candidates {got_p} != {want_p}")
             for x in etfs:
                 code = str(x.get("code") or "")
+                if x.get("pruned") is True or x.get("verification_state") == "not_evaluated":
+                    continue
                 want = "qualified" if code in q else "unknown" if code in u else "disqualified" if code in d else "?"
                 if str(x.get("verification_state") or "") != want:
                     issues.append(f"{code} verification_state {x.get('verification_state')} != {want}")
             # 终态一致性（仅在本行确实由 ETF 决策否决/资料不全时）
-            if row.get("status") == "rejected" and str(row.get("fail_reason") or "") in (
-                    "size_below_2yi", "etf_premium_over_5", "etf_not_tradable"):
+            if row.get("status") == "rejected" and (
+                    str(row.get("fail_reason") or "") in (
+                        "size_below_2yi", "etf_premium_over_5", "etf_not_tradable")
+                    or str(row.get("fail_reason_code") or "") in (
+                        "etf_terminated_liquidated", "etf_liquidated")):
                 if dec.status != CO.STATUS_REJECT:
                     issues.append(f"ETF 否决行 oracle={dec.status}")
             if row.get("status") == "unjudged" and (

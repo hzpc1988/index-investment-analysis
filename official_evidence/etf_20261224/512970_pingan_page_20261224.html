@@ -1,0 +1,2675 @@
+<!DOCTYPE html>
+	<html lang="en">
+
+	<head>
+		<meta charset="UTF-8">
+		<meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1">
+		<meta name="keywords"
+			content="平安基金,平安集团, 基金,花生理财,基金官网,新基金,费率优惠,网上交易,基金产品,基金定投,基金净值,净值查询 ,基金投资理财,开放式基金净值,认购,000379,花生宝">
+		<meta name="description" content="平安基金,基金，股票投资专家">
+		<title>平安基金管理有限公司</title>
+		<link rel="stylesheet" href="/front/new_front/css/common.css" />
+		<link rel="stylesheet" href="/front/new_front/css/custom-pagination.css" />
+		<link rel="stylesheet" href="/front/new_front/css/funddetail.css" />
+		<link rel="stylesheet" href="/front/new_front/js/layui/css/layui.css" />
+		<link rel="shortcut icon" type="image/x-icon" href="/front/favicon.ico" />
+		<script src="/front/new_front/js/layui/layui.js"></script>
+		<script src="/front/scripts/jquery-1.9.0.min.js"></script>
+		<script src="/front/new_front/js/echarts.min.js"></script>
+		<script src="/front/new_front/js/handlebars.js"></script>
+		<script src="/front/new_front/js/handlebars-common.js"></script>
+		<script src="/front/new_front/js/custom-pagination.min.js"></script>
+		
+	</head>
+
+	<body>
+		<div class="header"></div>
+		<div class="column" data-active="1"></div>
+		<input type="hidden" id="fundcode" value="512970">
+		<input type="hidden" id="fundtype" value="8">
+		<input type="hidden" id="is_stock" value="0">
+	    <input type="hidden" id="fundname" value="粤港澳大湾区ETF（场内简称：湾区 ETF，扩位证券简称：大湾区ETF平安）">
+		<!-- 控制是否展示ETF补券信息。 -->
+			<input type="hidden" id="etf_show" value="1">
+		<div class="container">
+			<div class="bread-crumb">
+				<p title="基金名称：粤港澳大湾区ETF（场内简称：湾区 ETF，扩位证券简称：大湾区ETF平安）">
+					当前位置：首页 > 基金产品 > <span class="active">粤港澳大湾区ETF（场内简称：湾区 ETF，扩位证券简称：大湾区ETF平安）</span>
+				</p>
+			</div>	
+			<div class="fund-base">
+				<div class="fund-base-info" style="line-height: 24px;">
+					<div class="fund-name" title="基金名称：粤港澳大湾区ETF（场内简称：湾区 ETF，扩位证券简称：大湾区ETF平安）">粤港澳大湾区ETF（场内简称：湾区 ETF，扩位证券简称：大湾区ETF平安）
+					</div>
+					<div class="fund-code" title="基金代号：512970">512970</div>
+					<div class="fund-type" style="top: 0;" title="基金类型：指数型">
+						指数型
+					</div>
+					<div class="fund-risk" style="top: 0;" title="基金风险等级">
+							中风险
+					</div>
+				</div>
+				<div class="fund-quotation">
+					<div class="quotation-top">
+
+									<p class="quotation-description" title="">
+										基金净值
+											(2026-12-04)
+									</p>
+								<p class="quotation-value" title="">
+										1.2569
+								</p>
+					</div>
+					<div class="quotation-top">
+
+								<p class="quotation-description" title="日涨跌幅">日涨跌幅</p>
+								<p class="quotation-value" title="">
+										
+											<span class="green">-2.15%</span>
+									
+								</p>
+					</div>
+					<div class="quotation-list">
+						<div title="近1月">
+							近1月:
+
+								 <span class="green">-2.14%</span>
+						</div>
+						<div title="近3月">近3月:
+							
+								<span class="green">-14.03%</span>
+						
+						</div>
+						<div title="近6月">近6月:
+							
+								<span class="green">-23.79%</span>
+						</div>
+						<div title="近1年">近1年:
+								
+								<span class="green">-13.62%</span>
+						</div>
+						<div title="今年以来">今年以来:
+								
+								<span class="green">-16.60%</span>
+						</div>
+						<div title="成立以来">成立以来：
+								
+								<span class="orange">25.69%</span>
+						</div>
+					</div>
+					<div class="quotation-button-group">
+								<a class="btn btn-outline-disabled" style="margin-left: 41px;"
+									href="https://fashionlicai.pingan.com.cn/container/fund/fundApply.html?fund_code=512970">立即购买</a>
+						<!--<button class="btn btn-submit" style="margin-right: 40px;">立即购买</button>-->
+								<a class="btn btn-outline-disabled" style="margin-left: 58px;">立即定投</a>
+					</div>
+				</div>
+				<div class="fund-chart">
+					<div class="chart-type">
+								<span class="cursor-pointer active chart-type-item" title="查看基金净值图表"
+									data-type="0">基金净值</span>
+								<span class="cursor-pointer chart-type-item" title="查看累计净值图表" data-type="1">累计净值</span>
+					</div>
+					<div id="chart" style="width: 100%; height: 302px">
+
+					</div>
+					<div class="chart-select-box">
+						<div class="chart-select">
+							<span class="cursor-pointer active chart-select-item" title="选择图表范围：30天"
+								data-time="2">30天</span>
+							<span class="cursor-pointer chart-select-item" title="选择图表范围：90天" data-time="3">90天</span>
+							<span class="cursor-pointer chart-select-item" title="选择图表范围：180天" data-time="6">180天</span>
+							<span class="cursor-pointer chart-select-item" title="选择图表范围：1年" data-time="4">1年</span>
+							<span class="cursor-pointer chart-select-item" title="选择图表范围：成立以来" data-time="5">成立以来</span>
+						</div>
+						<!--<div class="chart-date-select">
+							<input type="date" placeholder="起始时间" id="start-date">
+							<input type="date" placeholder="结束时间" id="end-date">
+							<button class="btn btn-outline-submit" id="date-btn">确定</button>
+						</div>-->
+					</div>
+				</div>
+			</div>
+			
+			<div class="fund-manager">
+				<div class="title-box">
+					<div class="title text-center">基金经理</div>
+					<div class="title-line" style=""></div>
+				</div>
+				<div class="manager-box">
+
+							<div class="manager">
+								<div class="manager-image">
+									<img src="/nasimage/1741571326456.jpg" alt="">
+								</div>
+								<div class="manager-info">
+									<p class="manager-name">王郧</p>
+									<p class="manager-time">入职时间：2024年9月至今</p>
+									<p class="manager-description">王郧先生，华中科技大学数量经济学博士，金融风险管理博士后。曾任华西证券研究所金融工程研究员、长城证券资产管理部投资主办人、融通基金高级产品经理、博时基金产品规划部执行副总经理。2024年9月加入平安基金管理有限公司。现担任平安中债-0-3年国开行债券交易型开放式指数证券投资基金（2024-11-21至今）、平安中证5-10年期国债活跃券交易型开放式指数证券投资基金（2024-11-21至今）、平安中债-中高等级公司债利差因子交易型开放式指数证券投资基金（2024-11-21至今）、平安上证180交易型开放式指数证券投资基金联接基金（2026-01-19至今）、平安中证粤港澳大湾区发展主题交易型开放式指数证券投资基金（2026-01-19至今）、平安上证180交易型开放式指数证券投资基金（2026-01-19至今）、平安上证红利低波动指数型证券投资基金（2026-06-30至今）、平安沪深300交易型开放式指数证券投资基金联接基金（2026-09-15至今）、平安MSCI中国A股国际交易型开放式指数证券投资基金联接基金（2026-09-15至今）、平安创业板交易型开放式指数证券投资基金联接基金（2026-09-15至今）、平安国证2000交易型开放式指数证券投资基金（2026-09-15至今）、平安中证2000增强策略交易型开放式指数证券投资基金（2026-09-15至今）、平安创业板交易型开放式指数证券投资基金（2026-09-15至今）、平安沪深300交易型开放式指数证券投资基金（2026-09-15至今）、平安MSCI中国A股国际交易型开放式指数证券投资基金（2026-09-15至今）基金经理。</p>
+								</div>
+								<p class="clear"></p>
+							</div>
+				</div>
+			</div>
+			<div class="fund-info mt-20 p-30">
+				<div class="title-box">
+					<div class="title-item active" data-type="0" title="基金概况">基金概况</div>
+					<div class="title-item" data-type="1" title="基金净值">基金净值</div>
+					<div class="title-item" data-type="2" title="费率结构">费率结构</div>
+					<div class="title-item" data-type="3" title="基金分红">基金分红</div>
+					<div class="title-item" data-type="4" title="投资组合">投资组合</div>
+					<div class="title-item" data-type="5" title="基金公告">基金公告</div>
+					<div class="title-item" data-type="6" title="销售机构">销售机构</div>
+
+						<div class="title-item" data-type="7" title="申赎清单">申赎清单</div>
+						<div class="title-item" data-type="8" title="补券查询">补券查询</div>
+
+
+				</div>
+				<div id="table-0" class="fund-info-content">
+					<table>
+						<tbody>
+							<tr>
+								<td class="text-center" title="基金全称">基金全称</td>
+								<td colspan="3" title="平安中证粤港澳大湾区发展主题交易型开放式指数证券投资基金">平安中证粤港澳大湾区发展主题交易型开放式指数证券投资基金</td>
+							</tr>
+							<tr>
+								<td class="text-center" title="基金简称">基金简称</td>
+								<td>粤港澳大湾区ETF（场内简称：湾区 ETF，扩位证券简称：大湾区ETF平安）</td>
+								<td class="text-center" title="单位面值">单位面值</td>
+								<td title="1元">
+									1元
+								</td>
+							</tr>
+							<tr>
+								<td class="text-center" title="基金代码">基金代码 </td>
+								<td title="512970">512970</td>
+								<td class="text-center" title="存续期限">
+									存续期限
+								</td>
+								<td title="不定期">	
+									不定期
+							</td>
+							</tr>
+							<tr>
+								<td class="text-center" title="基金类型">基金类型 </td>
+								<td title="指数型">指数型</td>
+								<td class="text-center" title="基金风险等级">基金风险等级 </td>
+								<td title="中风险">中风险</td>
+							</tr>
+							<tr>
+								<td class="text-center" title="运作方式">运作方式 </td>
+								<td title="开放式">
+									开放式
+								</td>
+								<td class="text-center" title="基金管理人">基金管理人</td>
+								<td title="平安基金管理有限公司">平安基金管理有限公司</td>
+							</tr>
+							<tr>
+								<td class="text-center" title="成立时间">成立时间 </td>
+								<td title="2019-09-23">2019-09-23</td>
+								<td class="text-center" title="基金托管人">基金托管人</td>
+								<td title="中国工商银行股份有限公司">中国工商银行股份有限公司</td>
+							</tr>
+							<tr>
+								<td class="text-center" title="业绩比较基准">业绩比较基准</td>
+								<td colspan="3" title="中证粤港澳大湾区发展主题指数收益率">中证粤港澳大湾区发展主题指数收益率
+								</td>
+							</tr>
+							<tr>
+								<td class="text-center" title="投资范围">投资范围</td>
+								<td colspan="3" title="本基金主要投资于中证粤港澳大湾区发展主题指数的成份股及其备选成份股。为更好的实现投资目标，本基金还可投资于非成份股（包括中小板、创业板及其他经中国证监会核准上市的股票）、债券（包括国债、央行票据、地方政府债、金融债、企业债、公司债、次级债、可转换债券、可交换债券、分离交易可转债、中期票据、短期融资券、超短期融资券、中小企业私募债券等）、货币市场工具、权证、股指期货、银行存款、同业存单、资产支持证券、债券回购以及法律法规或中国证监会允许基金投资的其他金融工具（但须符合中国证监会的相关规定）。
+在条件许可的情况下，基金管理人可在不改变本基金既有投资目标、策略和风险收益特征并在控制风险的前提下，根据相关法律法规，参与融资及转融通证券出借业务，以提高投资效率及进行风险管理。
+本基金投资于中证粤港澳大湾区发展主题指数的成份股及其备选成份股的比例不低于基金资产净值的90%，且不低于非现金基金资产的80%。如法律法规或监管机构以后允许基金投资其他品种，本基金管理人在履行适当程序后，可以将其纳入投资范围。">
+									本基金主要投资于中证粤港澳大湾区发展主题指数的成份股及其备选成份股。为更好的实现投资目标，本基金还可投资于非成份股（包括中小板、创业板及其他经中国证监会核准上市的股票）、债券（包括国债、央行票据、地方政府债、金融债、企业债、公司债、次级债、可转换债券、可交换债券、分离交易可转债、中期票据、短期融资券、超短期融资券、中小企业私募债券等）、货币市场工具、权证、股指期货、银行存款、同业存单、资产支持证券、债券回购以及法律法规或中国证监会允许基金投资的其他金融工具（但须符合中国证监会的相关规定）。
+在条件许可的情况下，基金管理人可在不改变本基金既有投资目标、策略和风险收益特征并在控制风险的前提下，根据相关法律法规，参与融资及转融通证券出借业务，以提高投资效率及进行风险管理。
+本基金投资于中证粤港澳大湾区发展主题指数的成份股及其备选成份股的比例不低于基金资产净值的90%，且不低于非现金基金资产的80%。如法律法规或监管机构以后允许基金投资其他品种，本基金管理人在履行适当程序后，可以将其纳入投资范围。
+								</td>
+							</tr>
+							<tr>
+								<td class="text-center" title="风险收益特征 本基金属于股票型基金，其预期的风险与预期收益高于混合型基金、债券型基金与货币市场基金。同时本基金为交易型开放式指数基金，采用完全复制法跟踪标的指数表现，具有与标的指数以及标的指数所代表的股票相似的风险收益特征。">风险收益特征</td>
+								<td colspan="3" title="本基金属于股票型基金，其预期的风险与预期收益高于混合型基金、债券型基金与货币市场基金。同时本基金为交易型开放式指数基金，采用完全复制法跟踪标的指数表现，具有与标的指数以及标的指数所代表的股票相似的风险收益特征。">
+									本基金属于股票型基金，其预期的风险与预期收益高于混合型基金、债券型基金与货币市场基金。同时本基金为交易型开放式指数基金，采用完全复制法跟踪标的指数表现，具有与标的指数以及标的指数所代表的股票相似的风险收益特征。
+								</td>
+							</tr>
+						</tbody>
+
+					</table>
+				</div>
+				<div id="table-1" class="fund-info-content" style="display: none">
+					<table class="text-center">
+						<thead>
+
+										<tr>
+											<td title="日期">日期</td>
+											<td title="单位净值">单位净值(元)</td>
+											<td title="累计净值">累计净值(元)</td>
+										</tr>
+						</thead>
+						<tbody id="fundhisnav">
+							<!-- 待填充数据-->
+						</tbody>
+					</table>
+					<div id="page" class="page"></div>
+				</div>
+				<div id="table-2" class="fund-info-content" style="display: none">
+
+
+						<h4>基金申购费率</h4>
+						<table id="purchase-rate" class="text-center">
+							<tr>
+								<td rowspan="5" class="text-center">前端</td>
+								<td class="text-center">条件</td>
+								<td class="text-center">费率</td>
+							</tr>
+
+										<tr>
+											<td>
+														申购费率
+											</td>
+											<td>申购代理券商可按照不超过0.5%的标准收取佣金。</td>
+										</tr>
+						</table>
+
+					<h4>基金赎回费率</h4>
+					<table id="redeem-rate" class="text-center">
+						<tr>
+							<td rowspan="8" class="text-center">基金赎回费率</td>
+							<td class="text-center">持有时间（N）</td>
+							<td class="text-center">费率</td>
+						</tr>
+									<tr>
+										<td>赎回费率</td>
+										<td>赎回代理券商可按照不超过0.5%的标准收取佣金。</td>
+									</tr>
+					</table>
+
+					<h4>基金运作费</h4>
+					<table id="operation-rate" class="text-center">
+									<tr>
+										<td width="20%"><span>管理费</span></td>
+										<td width="80%" class="talign_r pr30" style="text-align: center !important;">
+											0.15%
+										</td>
+									</tr>
+									<tr>
+										<td width="20%"><span>托管费</span></td>
+										<td width="80%" class="talign_r pr30" style="text-align: center !important;">
+											0.05%
+										</td>
+									</tr>
+					</table>
+
+
+
+					<h4>基金认购费</h4>
+					<table id="operation-rate" class="text-center">
+									<tr>
+										<td width="20%"><span>M＜100万</span></td>
+										<td width="80%" class="talign_r pr30" style="text-align: center !important;">
+											0.8%
+										</td>
+									</tr>
+									<tr>
+										<td width="20%"><span>100万≤M＜300万</span></td>
+										<td width="80%" class="talign_r pr30" style="text-align: center !important;">
+											0.5%
+										</td>
+									</tr>
+									<tr>
+										<td width="20%"><span>300万≤M＜500万</span></td>
+										<td width="80%" class="talign_r pr30" style="text-align: center !important;">
+											0.2%
+										</td>
+									</tr>
+									<tr>
+										<td width="20%"><span>M≥500万</span></td>
+										<td width="80%" class="talign_r pr30" style="text-align: center !important;">
+											每笔1,000元
+										</td>
+									</tr>
+					</table>
+
+				</div>
+				<div id="table-3" class="fund-info-content" style="display: none">
+					<h4>基金分红记录</h4>
+					<table id="bonus-record" class="text-center">
+						<tr>
+							<td class="text-center">分红年度</td>
+							<td class="text-center">权益登记日</td>
+							<td class="text-center">除息日</td>
+							<td class="text-center">红利发放日</td>
+							<td class="text-center">每10份收益单位派息(元)</td>
+						</tr>
+								<tr>
+									<td colspan="5" class="no_bor">暂无分红记录</td>
+								</tr>
+
+					</table>
+
+					<h4>基金拆分记录</h4>
+					<table id="break-up" class="text-center">
+						<tr>
+							<td class="text-center">拆分日期</td>
+							<td class="text-center">拆分前净值</td>
+							<td class="text-center">拆分后净值</td>
+							<td class="text-center">拆分比例(%)</td>
+						</tr>
+								<tr>
+									<td colspan="4" class="no_bor">暂无拆分记录！</td>
+								</tr>
+					</table>
+				</div>
+				<div id="table-4" class="fund-info-content" style="display: none">
+					<h3 id="fundname1" class="fund-portfolio-title">
+						<span class="fund-name">粤港澳大湾区ETF（场内简称：湾区 ETF，扩位证券简称：大湾区ETF平安）</span>资产分布
+					</h3>
+
+					<div class="choose-body">
+						<div class="choose-content">
+							<span>统计时间</span>
+							<div class="select-box">
+								<div class="layui-form" style="width:130px">
+									<select name="chooseYear" id="chooseYear" lay-filter="chooseYear">
+										<option value='2001'>2001</option><option value='2002'>2002</option><option value='2003'>2003</option><option value='2004'>2004</option><option value='2005'>2005</option><option value='2006'>2006</option><option value='2007'>2007</option><option value='2008'>2008</option><option value='2009'>2009</option><option value='2010'>2010</option><option value='2011'>2011</option><option value='2012'>2012</option><option value='2013'>2013</option><option value='2014'>2014</option><option value='2015'>2015</option><option value='2016'>2016</option><option value='2017'>2017</option><option value='2018'>2018</option><option value='2019'>2019</option><option value='2020'>2020</option><option value='2021'>2021</option><option value='2022'>2022</option><option value='2023'>2023</option><option value='2024'>2024</option><option value='2025'>2025</option><option value='2026' selected='selected'>2026</option><option value='2027'>2027</option><option value='2028'>2028</option><option value='2029'>2029</option><option value='2030'>2030</option><option value='2031'>2031</option><option value='2032'>2032</option><option value='2033'>2033</option><option value='2034'>2034</option><option value='2035'>2035</option><option value='2036'>2036</option><option value='2037'>2037</option><option value='2038'>2038</option><option value='2039'>2039</option><option value='2040'>2040</option><option value='2041'>2041</option><option value='2042'>2042</option><option value='2043'>2043</option><option value='2044'>2044</option><option value='2045'>2045</option><option value='2046'>2046</option><option value='2047'>2047</option><option value='2048'>2048</option><option value='2049'>2049</option><option value='2050'>2050</option><option value='2051'>2051</option><option value='2052'>2052</option><option value='2053'>2053</option><option value='2054'>2054</option><option value='2055'>2055</option><option value='2056'>2056</option><option value='2057'>2057</option><option value='2058'>2058</option><option value='2059'>2059</option><option value='2060'>2060</option><option value='2061'>2061</option><option value='2062'>2062</option><option value='2063'>2063</option><option value='2064'>2064</option><option value='2065'>2065</option><option value='2066'>2066</option><option value='2067'>2067</option><option value='2068'>2068</option><option value='2069'>2069</option><option value='2070'>2070</option><option value='2071'>2071</option><option value='2072'>2072</option><option value='2073'>2073</option><option value='2074'>2074</option><option value='2075'>2075</option><option value='2076'>2076</option><option value='2077'>2077</option><option value='2078'>2078</option><option value='2079'>2079</option><option value='2080'>2080</option><option value='2081'>2081</option><option value='2082'>2082</option><option value='2083'>2083</option><option value='2084'>2084</option><option value='2085'>2085</option><option value='2086'>2086</option><option value='2087'>2087</option><option value='2088'>2088</option><option value='2089'>2089</option><option value='2090'>2090</option><option value='2091'>2091</option><option value='2092'>2092</option><option value='2093'>2093</option><option value='2094'>2094</option><option value='2095'>2095</option><option value='2096'>2096</option><option value='2097'>2097</option><option value='2098'>2098</option><option value='2099'>2099</option>
+									</select>
+								</div>
+							</div>
+							年
+							<div class="select-box">
+								<div class="layui-form" style="width:130px">
+									<select name="chooseSeason" id="chooseSeason" lay-filter="chooseSeason">
+										<option value='03-31'>第一季度</option><option value='06-30'>第二季度</option><option value='09-30' selected='selected'>第三季度</option><option value='12-31'>第四季度</option>
+									</select>
+								</div>
+
+							</div>
+						</div>
+
+					</div>
+					<div class="distribution">
+						<div class="fundPortfolioContainer" style="display: inline-block">
+							<div class="fundPortfolioCanvas" style="width: 500px; float: left">
+								<div id="fundPortfolioCanvas" style="width: 400px; height: 400px"></div>
+							</div>
+							<div class="fundPortfolioTable" style="width: 420px;float: left">
+								<p class="fundPortfolioData deadline" style="margin-left: 276px;margin-top: 16px;">
+									截至日期：<span id="endTime1">
+										2026-09-30</span></p>
+								<div class="fundPortfolioClass">
+									<table class="group-table fundRateTable" border="0" cellspacing="0" cellpadding="0">
+										<thead>
+											<tr>
+												<th>资产分布</th>
+												<th class="text-right">占总资产比例(%)</th>
+											</tr>
+										</thead>
+										<tbody id="propertyDistribution">
+											<tr>
+												<td class="table-label">
+													<span style="background: #FF8F1F"></span>
+													股票
+												</td>
+												<td class="text-right" id="gupiao_tz">
+													89.25%
+												</td>
+											</tr>
+											<tr>
+												<td class="table-label">
+													<span style="background: #FFAD5C"></span>
+													基金投资
+												</td>
+												<td class="text-right" id="jijin_tz">0.00
+												</td>
+											</tr>
+											<tr>
+												<td class="table-label">
+													<span style="background: #FF9999"></span>
+													固定收益投资
+												</td>
+												<td class="text-right" id="guding_tz">
+													0.00
+												</td>
+											</tr>
+											<tr>
+												<td class="table-label">
+													<span style="background: #5CADFF"></span>
+													贵金属投资
+												</td>
+												<td class="text-right" id="guijinshu_tz">
+													0.00</td>
+											</tr>
+											<tr>
+												<td class="table-label">
+													<span style="background: #1F8FFF"></span>
+													金融衍生品投资
+												</td>
+												<td class="text-right" id="jinrongyansheng_tz">
+													0.00</td>
+											</tr>
+											<tr>
+												<td class="table-label">
+													<span style="background: #9999FF"></span>
+													买入返售金融资产
+												</td>
+												<td class="text-right" id="mairufanshou_zc">
+													0.00</td>
+											</tr>
+											<tr>
+												<td class="table-label">
+													<span style="background: #99CCFF"></span>
+													银行存款和结算备付金
+												</td>
+												<td class="text-right" id="yinhangcunkuan_tz">
+													9.69</td>
+											</tr>
+											<tr>
+												<td class="table-label">
+													<span style="background: #99FFFF"></span>
+													其他
+												</td>
+												<td class="text-right" id="other_tz">1.07
+												</td>
+											</tr>
+										</tbody>
+									</table>
+								</div>
+							</div>
+						</div>
+					</div>
+
+					<div class="distribution-error-msgbox"
+						style="text-align: center;padding-top: 80px;font-size: 18px;font-weight: 800;">
+						暂无资产分布数据
+					</div>
+
+						<!-- 10大重仓持股明细 -->
+					<div class="fund-portfolio-item" id="gupiao_panel">
+					
+						
+					</div>
+					<div class="fund-portfolio-item" id="bound_panel">
+					</div>
+
+					<div class="fund-portfolio-item" id="hangyefenbu_panel">
+						
+					</div>
+				</div>
+				<div id="table-5" class="fund-info-content" style="display: none">
+					<div id="ipofile-body">
+						<h4>发行文件</h4>
+						<ul class="file-box issue-box" id="ipofile">
+
+						</ul>
+						<div id="issue" class="page"></div>
+					</div>
+					<div id="dingqigonggao-body">
+						<h4>定期公告</h4>
+						<ul class="file-box regular-intervals-box" id="dingqigonggao">
+
+						</ul>
+						<div id="regular-intervals" class="page"></div>
+					</div>
+					<div id="tempArticle-body">
+						<h4>临时公告</h4>
+						<ul class="file-box temporary-box" id="tempArticle">
+							<!-- 加载数据-->
+						</ul>
+						<div id="temporary" class="page"></div>
+					</div>
+					<div id="otherArticle-body">
+						<h4>其他公告</h4>
+						<ul class="file-box other-box" id="otherArticle">
+							<!-- 加载数据-->
+						</ul>
+						<div id="other" class="page"></div>
+					</div>
+				</div>
+				<div id="table-6" class="sales-organization fund-info-content" style="display: none">
+					
+
+						<table class="table" style="width:100%">
+							<tbody>
+								<tr>
+									<td colspan="5" style="font-size:18px;">代销渠道</td>
+								</tr>
+								<tr>
+
+									<td>销售商全称</td>
+									<td>客服电话</td>
+									<td>网址</td>
+								</tr>
+
+									<tr>
+										<td>国联民生证券股份有限公司</td>
+										<td>95570</td>
+										<td>www.glms.com.cn</td>
+									</tr>
+									<tr>
+										<td>平安证券股份有限公司</td>
+										<td>95511-8</td>
+										<td>www.stock.pingan.com</td>
+									</tr>
+									<tr>
+										<td>东北证券股份有限公司</td>
+										<td>95360</td>
+										<td>www.nesc.cn</td>
+									</tr>
+									<tr>
+										<td>中泰证券股份有限公司</td>
+										<td>95538</td>
+										<td>www.zts.com.cn</td>
+									</tr>
+									<tr>
+										<td>方正证券股份有限公司</td>
+										<td>95571</td>
+										<td>www.foundersc.com</td>
+									</tr>
+									<tr>
+										<td>华泰证券股份有限公司 </td>
+										<td>95597</td>
+										<td>www.htsc.com.cn</td>
+									</tr>
+									<tr>
+										<td>国金证券股份有限公司</td>
+										<td>95310</td>
+										<td>www.gjzq.com.cn</td>
+									</tr>
+									<tr>
+										<td>中信建投证券股份有限公司</td>
+										<td>400-8888-108</td>
+										<td>www.csc108.com</td>
+									</tr>
+									<tr>
+										<td>财通证券股份有限公司 </td>
+										<td>95336</td>
+										<td>www.ctsec.com</td>
+									</tr>
+									<tr>
+										<td>华安证券股份有限公司</td>
+										<td>95318</td>
+										<td>www.hazq.com</td>
+									</tr>
+									<tr>
+										<td>湘财证券股份有限公司</td>
+										<td>95351</td>
+										<td>www.xcsc.com</td>
+									</tr>
+									<tr>
+										<td>东吴证券股份有限公司</td>
+										<td>95330</td>
+										<td>http://www.dwzq.com.cn/ </td>
+									</tr>
+									<tr>
+										<td>西部证券股份有限公司</td>
+										<td>95582</td>
+										<td>www.west95582.com</td>
+									</tr>
+									<tr>
+										<td>华金证券股份有限公司</td>
+										<td>956011</td>
+										<td>https://www.huajinsc.cn/</td>
+									</tr>
+									<tr>
+										<td>华福证券股份有限公司</td>
+										<td>95547</td>
+										<td>www.hfzq.com.cn</td>
+									</tr>
+									<tr>
+										<td>江海证券有限公司</td>
+										<td>956007</td>
+										<td>www.jhzq.com.cn</td>
+									</tr>
+									<tr>
+										<td>华宝证券股份有限公司</td>
+										<td>95349</td>
+										<td>https://www.cnhbstock.com/</td>
+									</tr>
+									<tr>
+										<td>华西证券股份有限公司</td>
+										<td>95584</td>
+										<td>www.hx168.com.cn</td>
+									</tr>
+									<tr>
+										<td>民生证券股份有限公司</td>
+										<td>95376</td>
+										<td>www.mszq.com</td>
+									</tr>
+									<tr>
+										<td>山西证券股份有限公司</td>
+										<td>400-666-1618、95573</td>
+										<td>www.i618.com.cn</td>
+									</tr>
+									<tr>
+										<td>中国国际金融股份有限公司 </td>
+										<td>0755-83196207 </td>
+										<td>www.cicc.com</td>
+									</tr>
+									<tr>
+										<td>华鑫证券有限责任公司</td>
+										<td>95323</td>
+										<td>www.cfsc.com.cn</td>
+									</tr>
+									<tr>
+										<td>万联证券股份有限公司</td>
+										<td>95322</td>
+										<td>www.wlzq.cn</td>
+									</tr>
+									<tr>
+										<td>中国中金财富证券有限公司</td>
+										<td>95532、400-600-8008</td>
+										<td>http://www.ciccwm.com</td>
+									</tr>
+									<tr>
+										<td>东方证券股份有限公司</td>
+										<td>95503</td>
+										<td>www.dfzq.com.cn</td>
+									</tr>
+									<tr>
+										<td>东海证券股份有限公司</td>
+										<td>95531；400-8888-588</td>
+										<td>www.longone.com.cn</td>
+									</tr>
+									<tr>
+										<td>东莞证券股份有限公司</td>
+										<td>95328</td>
+										<td>www.dgzq.com.cn</td>
+									</tr>
+									<tr>
+										<td>西南证券股份有限公司</td>
+										<td>95355、400-8096-096</td>
+										<td>www.swsc.com.cn</td>
+									</tr>
+									<tr>
+										<td>国海证券股份有限公司</td>
+										<td>95563</td>
+										<td>www.ghzq.com.cn</td>
+									</tr>
+									<tr>
+										<td>浙商证券股份有限公司</td>
+										<td>95345</td>
+										<td>www.stocke.com.cn</td>
+									</tr>
+									<tr>
+										<td>申万宏源证券有限公司</td>
+										<td>95523、4008895523</td>
+										<td>www.swhysc.com</td>
+									</tr>
+									<tr>
+										<td>国盛证券股份有限公司</td>
+										<td>956080</td>
+										<td>www.gszq.com</td>
+									</tr>
+									<tr>
+										<td>广发证券股份有限公司  </td>
+										<td>95575或02095575</td>
+										<td>www.gf.com.cn</td>
+									</tr>
+									<tr>
+										<td>申万宏源西部证券有限公司</td>
+										<td>95523、4008895523</td>
+										<td>www.swhysc.com</td>
+									</tr>
+									<tr>
+										<td>中信证券华南股份有限公司</td>
+										<td>95548</td>
+										<td>www.gzs.com.cn</td>
+									</tr>
+									<tr>
+										<td>渤海证券股份有限公司</td>
+										<td>956066</td>
+										<td>https://www.bhzq.com</td>
+									</tr>
+									<tr>
+										<td>中国银河证券股份有限公司 </td>
+										<td>400-8888-888/95551</td>
+										<td>www.chinastock.com.cn</td>
+									</tr>
+									<tr>
+										<td>开源证券股份有限公司</td>
+										<td>400-860-8866</td>
+										<td>www.kysec.cn</td>
+									</tr>
+									<tr>
+										<td>国泰海通证券股份有限公司</td>
+										<td>95521 / 4008888666</td>
+										<td>www.gtht.com</td>
+									</tr>
+									<tr>
+										<td>长江证券股份有限公司</td>
+										<td>95579或4008-888-999</td>
+										<td>www.95579.com</td>
+									</tr>
+									<tr>
+										<td>海通证券股份有限公司</td>
+										<td>95553</td>
+										<td>www.htsec.com</td>
+									</tr>
+									<tr>
+										<td>中信证券股份有限公司</td>
+										<td>95548</td>
+										<td>www.cs.ecitic.com</td>
+									</tr>
+									<tr>
+										<td>光大证券股份有限公司</td>
+										<td>95525</td>
+										<td>www.ebscn.com</td>
+									</tr>
+									<tr>
+										<td>兴业证券股份有限公司</td>
+										<td>95562</td>
+										<td>www.xyzq.com.cn</td>
+									</tr>
+									<tr>
+										<td>长城证券股份有限公司</td>
+										<td>400-6666-888</td>
+										<td>www.cgws.com</td>
+									</tr>
+									<tr>
+										<td>第一创业证券股份有限公司</td>
+										<td>95358</td>
+										<td>www.firstcapital.com.cn　</td>
+									</tr>
+									<tr>
+										<td>华源证券股份有限公司</td>
+										<td>95305</td>
+										<td>www.huayuanstock.com</td>
+									</tr>
+									<tr>
+										<td>国信证券股份有限公司</td>
+										<td>95536</td>
+										<td>www.guosen.com.cn</td>
+									</tr>
+									<tr>
+										<td>大同证券有限责任公司</td>
+										<td>4007121212</td>
+										<td>www.dtsbc.com.cn</td>
+									</tr>
+									<tr>
+										<td>国投证券股份有限公司</td>
+										<td>95517</td>
+										<td>www.sdicsc.com.cn</td>
+									</tr>
+									<tr>
+										<td>东方财富证券股份有限公司</td>
+										<td>95357-8</td>
+										<td>http://www.18.cn</td>
+									</tr>
+									<tr>
+										<td>中信证券（山东）有限责任公司</td>
+										<td>95548</td>
+										<td>sd.citics.com</td>
+									</tr>
+									<tr>
+										<td>招商证券股份有限公司</td>
+										<td>95565</td>
+										<td>www.newone.com.cn</td>
+									</tr>
+
+							</tbody>
+						</table>
+				</div>
+
+					<div id="table-7" class="fund-info-content" style="display: none;">
+						<div class="table-7-operation">
+							<div class="title">
+
+										<h2>申购赎回清单</h2>
+							</div>
+							<div class="operation-box">
+								<input type="text" class="layui-input" style="display:inline;width:38%;" id="EtfDate"
+									placeholder="请选择日期" />
+								<button type="button" class="layui-btn layui-btn-sm btn-ui-blue"
+									id="EtfDateSubmit">查询</button>
+								
+								<select id="stockExchange" style="height:30px;">
+									<option value='2'>上交所</option>
+								</select>
+								
+								<button type="button" class="layui-btn layui-btn-sm btn-ui-warm"
+									id="EtfDateDown">下载</button>
+							</div>
+						</div>
+						<!-- 现金模式，所有ETF基金都有
+						<h3 style="margin-top: 23px;color: #ff7800;margin-bottom: -15px;"><i
+								class="layui-icon"></i>现金模式</h3> -->
+						<div id="etfsgsh-content">
+							<table class="table-fund-info">
+								<tbody>
+									<tr>
+										<th class="td-title" colspan="2"><span>基金信息</span></th>
+									</tr>
+									<tr>
+										<td class="td-title">最新公告日期</td>
+										<td>2026-12-02</td>
+									</tr>
+									<tr>
+										<td class="td-title">基金名称</td>
+										<td>湾区ETF</td>
+									</tr>
+									<tr>
+										<td class="td-title">基金管理公司名称</td>
+										<td>平安基金</td>
+									</tr>
+
+									<!-- 判断ETF项目 -->
+
+									<tr>
+										<td class="td-title">证券代码</td>
+										<td>512970</td>
+									</tr>
+
+
+								</tbody>
+							</table>
+
+							<table class="table-fund-info">
+								<tbody>
+									<tr>
+										<th colspan="2"><span class="date-time">2026-12-01</span>信息内容</th>
+									</tr>
+									<tr>
+										<td class="td-title">现金差额(元)</td>
+										<td>￥-15,375.57</td>
+									</tr>
+
+										<tr>
+											<td class="td-title">最小申购、赎回单位净值(元)</td>
+											<td>1,282,093.43</td>
+										</tr>
+
+
+
+									<tr>
+										<td class="td-title">基金份额净值(元)</td>
+										<td>￥1.2821</td>
+									</tr>
+								</tbody>
+							</table>
+
+							<table class="table-fund-info">
+								<tbody>
+									<tr>
+										<th colspan="2"><span class="date-time">2026-12-02</span>信息内容</th>
+									</tr>
+
+										<tr>
+											<td class="td-title">最小申购，赎回单位的预估现金部分(元)</td>
+											<td>￥-12,366.57</td>
+										</tr>
+
+
+
+										<tr>
+											<td class="td-title">现金替代比例上限</td>
+											<td>50.00%</td>
+										</tr>
+
+
+
+									<tr>
+										<td class="td-title">当日累计申购份额上限</td>
+										<td>不设上限</td>
+									</tr>
+
+									<tr>
+										<td class="td-title">当日累计赎回份额上限</td>
+										<td>1,000,000</td>
+									</tr>
+									<tr>
+										<td class="td-title">当日净申购的基金份额上限</td>									
+										<td>不设上限</td>
+									</tr>
+									<tr>
+										<td class="td-title">当日净赎回的基金份额上限</td>
+										<td>不设上限</td>
+									</tr>
+									<tr>
+										<td class="td-title">单个证券账户当日净申购的基金份额上限</td>
+										<td>不设上限</td>
+									</tr>
+									<tr>
+										<td class="td-title">单个证券账户当日净赎回的基金份额上限</td>
+										<td>不设上限</td>
+									</tr><tr>
+										<td class="td-title">单个证券账户当日累计可申购的基金份额上限</td>
+										<td>不设上限</td>
+									</tr>
+									<tr>
+										<td class="td-title">单个证券账户当日累计可赎回的基金份额上限</td>
+										<td>不设上限</td>
+									</tr>
+									<tr>
+										<td class="td-title">是否需要公布IOPV</td>
+										<td>发布但不计算</td>
+									</tr>
+									<tr>
+										<td class="td-title">最小申购、赎回单位(份)</td>
+										<td>1,000,000</td>
+									</tr>
+									<tr>
+										<td class="td-title">申购赎回允许情况</td>
+										<td> 申购和赎回皆允许</td>
+									</tr>
+									<tr>
+										<td class="td-title">申购赎回模式</td>
+										<td> 沪市成分证券实物对价</td>
+									</tr>
+								</tbody>
+							</table>
+
+
+
+							<table class="table-fund-info stocklist">
+								<caption>成分股信息内容</caption>
+								<thead>
+									<tr>
+										<th style="width: 8%;">证券代码</th>
+										<th style="width: 9%;">证券简称</th>
+										<th style="width: 11%;">证券数量</th>
+										<th style="width: 11%;">现金替代标志</th>
+										<th style="width: 11%;">申购溢价比例</th>
+										<th style="width: 12%;">赎回折价比例</th>
+										
+										
+										<th style="width: 12%;">替代金额</th>
+										<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+										
+									</tr>
+
+								</thead>
+								<tbody>
+
+										<tr>
+											<td style="text-align:center;">688617</td>
+											<td style="text-align:center;">惠泰医疗</td>
+											<td style="text-align:center;">0</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">0</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">688525</td>
+											<td style="text-align:center;">佰维存储</td>
+											<td style="text-align:center;">200</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">28940</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">688361</td>
+											<td style="text-align:center;">中科飞测</td>
+											<td style="text-align:center;">0</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">0</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">688318</td>
+											<td style="text-align:center;">财富趋势</td>
+											<td style="text-align:center;">0</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">0</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">688248</td>
+											<td style="text-align:center;">南网科技</td>
+											<td style="text-align:center;">0</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">0</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">688183</td>
+											<td style="text-align:center;">生益电子</td>
+											<td style="text-align:center;">200</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">73.00%</td>
+											<td style="text-align:center;">0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;"></td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">688114</td>
+											<td style="text-align:center;">华大智造</td>
+											<td style="text-align:center;">0</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">0</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">688036</td>
+											<td style="text-align:center;">传音控股</td>
+											<td style="text-align:center;">200</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">12046</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">603833</td>
+											<td style="text-align:center;">欧派家居</td>
+											<td style="text-align:center;">0</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">0</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">603288</td>
+											<td style="text-align:center;">海天味业</td>
+											<td style="text-align:center;">300</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">34.00%</td>
+											<td style="text-align:center;">0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;"></td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">603228</td>
+											<td style="text-align:center;">景旺电子</td>
+											<td style="text-align:center;">200</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">13464</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">601615</td>
+											<td style="text-align:center;">明阳智能</td>
+											<td style="text-align:center;">300</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">34.00%</td>
+											<td style="text-align:center;">0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;"></td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">601318</td>
+											<td style="text-align:center;">中国平安</td>
+											<td style="text-align:center;">1800</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">34.00%</td>
+											<td style="text-align:center;">0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;"></td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">601238</td>
+											<td style="text-align:center;">广汽集团</td>
+											<td style="text-align:center;">400</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">34.00%</td>
+											<td style="text-align:center;">0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;"></td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">601228</td>
+											<td style="text-align:center;">广州港</td>
+											<td style="text-align:center;">300</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">939</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">601138</td>
+											<td style="text-align:center;">工业富联</td>
+											<td style="text-align:center;">700</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">34.00%</td>
+											<td style="text-align:center;">0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;"></td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">600999</td>
+											<td style="text-align:center;">招商证券</td>
+											<td style="text-align:center;">600</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">34.00%</td>
+											<td style="text-align:center;">0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;"></td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">600995</td>
+											<td style="text-align:center;">南网储能</td>
+											<td style="text-align:center;">200</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">2236</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">600685</td>
+											<td style="text-align:center;">中船防务</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">34.00%</td>
+											<td style="text-align:center;">0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;"></td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">600332</td>
+											<td style="text-align:center;">白云山</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">34.00%</td>
+											<td style="text-align:center;">0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;"></td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">600183</td>
+											<td style="text-align:center;">生益科技</td>
+											<td style="text-align:center;">500</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">34.00%</td>
+											<td style="text-align:center;">0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;"></td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">600098</td>
+											<td style="text-align:center;">广州发展</td>
+											<td style="text-align:center;">200</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">34.00%</td>
+											<td style="text-align:center;">0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;"></td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">600048</td>
+											<td style="text-align:center;">保利发展</td>
+											<td style="text-align:center;">1200</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">34.00%</td>
+											<td style="text-align:center;">0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;"></td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">600036</td>
+											<td style="text-align:center;">招商银行</td>
+											<td style="text-align:center;">2100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">34.00%</td>
+											<td style="text-align:center;">0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;"></td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">600029</td>
+											<td style="text-align:center;">南方航空</td>
+											<td style="text-align:center;">900</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">34.00%</td>
+											<td style="text-align:center;">0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;"></td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">600004</td>
+											<td style="text-align:center;">白云机场</td>
+											<td style="text-align:center;">200</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">1592</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">301638</td>
+											<td style="text-align:center;">南网数字</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">1768</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">301377</td>
+											<td style="text-align:center;">鼎泰高科</td>
+											<td style="text-align:center;">0</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">0</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">301308</td>
+											<td style="text-align:center;">江波龙</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">21870</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">301200</td>
+											<td style="text-align:center;">大族数控</td>
+											<td style="text-align:center;">0</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">0</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300979</td>
+											<td style="text-align:center;">华利集团</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">3751</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300888</td>
+											<td style="text-align:center;">稳健医疗</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">2810</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300866</td>
+											<td style="text-align:center;">安克创新</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">11015</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300857</td>
+											<td style="text-align:center;">协创数据</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">14402</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300832</td>
+											<td style="text-align:center;">新产业</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">5835</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300760</td>
+											<td style="text-align:center;">迈瑞医疗</td>
+											<td style="text-align:center;">200</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">35736</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300724</td>
+											<td style="text-align:center;">捷佳伟创</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">5028</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300476</td>
+											<td style="text-align:center;">胜宏科技</td>
+											<td style="text-align:center;">200</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">27560</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300475</td>
+											<td style="text-align:center;">香农芯创</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">9583</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300458</td>
+											<td style="text-align:center;">全志科技</td>
+											<td style="text-align:center;">200</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">5520</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300454</td>
+											<td style="text-align:center;">深信服</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">12584</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300207</td>
+											<td style="text-align:center;">欣旺达</td>
+											<td style="text-align:center;">500</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">7955</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300136</td>
+											<td style="text-align:center;">信维通信</td>
+											<td style="text-align:center;">300</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">13500</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300124</td>
+											<td style="text-align:center;">汇川技术</td>
+											<td style="text-align:center;">600</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">33240</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300115</td>
+											<td style="text-align:center;">长盈精密</td>
+											<td style="text-align:center;">300</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">8370</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300037</td>
+											<td style="text-align:center;">新宙邦</td>
+											<td style="text-align:center;">200</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">9958</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300014</td>
+											<td style="text-align:center;">亿纬锂能</td>
+											<td style="text-align:center;">500</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">22350</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">300012</td>
+											<td style="text-align:center;">华测检测</td>
+											<td style="text-align:center;">300</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">4749</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">003816</td>
+											<td style="text-align:center;">中国广核</td>
+											<td style="text-align:center;">1300</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">6188</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">003021</td>
+											<td style="text-align:center;">兆威机电</td>
+											<td style="text-align:center;">0</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">0</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002945</td>
+											<td style="text-align:center;">华林证券</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">1534</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002939</td>
+											<td style="text-align:center;">长城证券</td>
+											<td style="text-align:center;">300</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">2097</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002938</td>
+											<td style="text-align:center;">鹏鼎控股</td>
+											<td style="text-align:center;">200</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">10400</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002920</td>
+											<td style="text-align:center;">德赛西威</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">7875</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002916</td>
+											<td style="text-align:center;">深南电路</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">24805</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002851</td>
+											<td style="text-align:center;">麦格米特</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">7184</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002850</td>
+											<td style="text-align:center;">科达利</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">15802</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002841</td>
+											<td style="text-align:center;">视源股份</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">4007</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002837</td>
+											<td style="text-align:center;">英维克</td>
+											<td style="text-align:center;">300</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">11262</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002797</td>
+											<td style="text-align:center;">第一创业</td>
+											<td style="text-align:center;">700</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">3843</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002736</td>
+											<td style="text-align:center;">国信证券</td>
+											<td style="text-align:center;">500</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">4465</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002709</td>
+											<td style="text-align:center;">天赐材料</td>
+											<td style="text-align:center;">500</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">12540</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002683</td>
+											<td style="text-align:center;">广东宏大</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">2703</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002625</td>
+											<td style="text-align:center;">光启技术</td>
+											<td style="text-align:center;">600</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">11502</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002600</td>
+											<td style="text-align:center;">领益智造</td>
+											<td style="text-align:center;">1200</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">13332</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002594</td>
+											<td style="text-align:center;">比亚迪</td>
+											<td style="text-align:center;">900</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">69138</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002475</td>
+											<td style="text-align:center;">立讯精密</td>
+											<td style="text-align:center;">1700</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">85051</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002465</td>
+											<td style="text-align:center;">海格通信</td>
+											<td style="text-align:center;">700</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">6335</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002456</td>
+											<td style="text-align:center;">欧菲光</td>
+											<td style="text-align:center;">1100</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">5775</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002436</td>
+											<td style="text-align:center;">兴森科技</td>
+											<td style="text-align:center;">600</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">18318</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002429</td>
+											<td style="text-align:center;">兆驰股份</td>
+											<td style="text-align:center;">400</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">2532</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002402</td>
+											<td style="text-align:center;">和而泰</td>
+											<td style="text-align:center;">300</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">4569</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002352</td>
+											<td style="text-align:center;">顺丰控股</td>
+											<td style="text-align:center;">400</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">13048</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002340</td>
+											<td style="text-align:center;">格林美</td>
+											<td style="text-align:center;">1700</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">9486</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002294</td>
+											<td style="text-align:center;">信立泰</td>
+											<td style="text-align:center;">200</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">5340</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002180</td>
+											<td style="text-align:center;">奔图科技</td>
+											<td style="text-align:center;">300</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">4299</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002152</td>
+											<td style="text-align:center;">广电运通</td>
+											<td style="text-align:center;">400</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">3412</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002138</td>
+											<td style="text-align:center;">顺络电子</td>
+											<td style="text-align:center;">300</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">11829</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002130</td>
+											<td style="text-align:center;">沃尔核材</td>
+											<td style="text-align:center;">400</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">5500</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">002008</td>
+											<td style="text-align:center;">大族激光</td>
+											<td style="text-align:center;">300</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">16308</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">001979</td>
+											<td style="text-align:center;">招商蛇口</td>
+											<td style="text-align:center;">600</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">4512</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">001389</td>
+											<td style="text-align:center;">广合科技</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">9570</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">001309</td>
+											<td style="text-align:center;">德明利</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">19212</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">000999</td>
+											<td style="text-align:center;">华润三九</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">必须</td>
+											<td style="text-align:center;"></td>
+											<td style="text-align:center;"></td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">2553</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">000987</td>
+											<td style="text-align:center;">越秀资本</td>
+											<td style="text-align:center;">300</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">1950</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">000921</td>
+											<td style="text-align:center;">海信家电</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">2445</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">000776</td>
+											<td style="text-align:center;">广发证券</td>
+											<td style="text-align:center;">500</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">9725</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">000651</td>
+											<td style="text-align:center;">格力电器</td>
+											<td style="text-align:center;">700</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">28084</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">000333</td>
+											<td style="text-align:center;">美的集团</td>
+											<td style="text-align:center;">800</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">74000</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">000100</td>
+											<td style="text-align:center;">TCL科技</td>
+											<td style="text-align:center;">7300</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">35113</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">000066</td>
+											<td style="text-align:center;">中国长城</td>
+											<td style="text-align:center;">600</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">7260</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">000063</td>
+											<td style="text-align:center;">中兴通讯</td>
+											<td style="text-align:center;">1100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">30525</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">000062</td>
+											<td style="text-align:center;">深圳华强</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">2156</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">000050</td>
+											<td style="text-align:center;">深天马A</td>
+											<td style="text-align:center;">500</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">2785</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">000032</td>
+											<td style="text-align:center;">深桑达A</td>
+											<td style="text-align:center;">100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">1076</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">000027</td>
+											<td style="text-align:center;">深圳能源</td>
+											<td style="text-align:center;">200</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">1238</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">000021</td>
+											<td style="text-align:center;">深科技</td>
+											<td style="text-align:center;">200</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">5430</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">000002</td>
+											<td style="text-align:center;">万科A</td>
+											<td style="text-align:center;">1100</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">3465</td>
+										</tr>
+										<tr>
+											<td style="text-align:center;">000001</td>
+											<td style="text-align:center;">平安银行</td>
+											<td style="text-align:center;">1600</td>
+											<td style="text-align:center;">允许</td>
+											<td style="text-align:center;">10.0%</td>
+											<td style="text-align:center;">10.0%</td>
+											<!--上交所显示  申购溢价比例，替代金额，赎回折价比例 -->
+											<td style="text-align:center;">19456</td>
+										</tr>
+								</tbody>
+							</table>
+						</div>
+
+						<!-- 黄金ETF信息内容 -->
+
+					</div>
+					<div id="table-8" class="fund-info-content" style="display: none;">
+						<div class="ETF-box">
+							<div class="title">申请补券信息查询</div>
+							<div class="ETF-form">
+								<div class="ETF-form-controller">
+									<select name="" id="codeSelect" style="width: 25%">
+										<option value="0">成交编码</option>
+										<option value="1">股东账号</option>
+									</select>
+									<input type="text" id="requestcode">
+								</div>
+								<div class="ETF-form-controller">
+									<label for="applyDate">申请日期</label>
+									<!-- <input type="date" id="applyDate"> -->
+									<input type="text" class="layui-input" id="applyDate" placeholder="请选择日期" />
+								</div>
+								<div class="ETF-form-controller">
+									<label for="applyDirection">申请方向</label>
+									<select name="" id="applyDirection">
+										<option value="1">申购</option>
+										<option value="2">赎回</option>
+									</select>
+								</div>
+								<div class="ETF-form-controller">
+									<label for="applySum">申请数量</label>
+									<input type="number" id="applySum">
+								</div>
+								<div class="ETF-form-controller">
+									<label for="authCode">验证码</label>
+									<input type="text" id="authCode"
+										style="width: 40%; height: 32px;line-height: 32px;">
+									<img id="checkcode" src="/servlet/TicketImgServlet"
+										style="width: 30%;height: 32px; cursor: pointer;" alt="">
+								</div>
+								<div class="ETF-form-controller">
+									<label class="sr-only" for="authCode">验证码</label>
+									<button class="btn btn-submit" id="etfBtn">查询</button>
+								</div>
+							</div>
+							<div class="etf_service_prompt fr" style="">
+								<div style="font-size: 14px">服务提示：</div>
+								<div class="mt13" style="color: #555555;">
+									1、若您通过沪市一级市场申购平安中证粤港澳大湾区发展主题交易型开放式指数证券投资基金可通过系统查询其涉及的深市股票补券信息。</div>
+								<div class="mt13" style="color: #555555;">
+									2、您可输入任意一笔申购平安中证粤港澳大湾区发展主题交易型开放式指数证券投资基金的信息登录本系统，包括申请成交编号(股东账号)、申请日期、申请方向、申请数量进行查询。其中，申请数量=申请份额/最小申赎单位、申请成交编号为申赎回申请后交易所返回的成交编号。股东账号只支持历史数据查询
+								</div>
+								<div class="mt13" style="color: #555555;">
+									3、如需查询当日申赎的补券信息，请选择成交编码登录，通过股东账号仅支持查询2020-01-01之后的历史交易日的补券信息。</div>
+								<div class="mt13" style="color: #555555;">
+									4、网站查询结果仅供参考，以日终清算数据为准,如有其它疑问，可拨打客服热线400-800-4800进行咨询。</div>
+							</div>
+						</div>
+					</div>
+
+			</div>
+		</div>
+		<div class="short-links">
+	<div class="container">
+		<div>
+			<div class="links-group">
+				<h4>开户和交易</h4>
+				<div class="links-inline">
+					<a href="/main/help/indexV2.shtml?catalog=493" style="width: 162px;">开户、交易指南</a>
+					<a href="/main/help/indexV2.shtml" style="width: 162px;">常见问题</a>
+				</div>
+
+			</div>
+			<div class="links-group">
+				<h4>资料下载</h4>
+				<a href="/main/help/indexV2.shtml?catalog=498" style="width: 179px;">个人业务表格下载</a>
+				<a href="/main/help/indexV2.shtml?catalog=498" style="width: 179px;">机构相关单据下载</a>
+			</div>
+			<div class="links-group" style="width: 276px;">
+				<h4>信息查询</h4>
+				<div class="links-inline">
+                    <a href="https://fund.pingan.com/main/about/contact.html" style="float: left; width: 160px;border-right: none">联系我们</a>
+                    <a href="https://www.pingan.com/msgquery/index.html" style="float: left; width: 110px;">短信验伪</a>
+                    <a href="/main/abslistweb.shtml" style="float: left; width: 160px;border-right: none">ABS专栏</a>
+                    <a href="/main/help/indexV2.shtml?catalog=816" style="float: left; width: 110px;">投诉与建议</a>
+                    <a href="/main/about/third-part.html" style="float: left; width: 160px;border-right: none">网络合作平台</a>
+                </div>
+			</div>
+			<div class="links-group" style="width: 276px;">
+				<h4>投资须知</h4>
+				<div class="links-inline">
+					<a href="/main/inverstEducation.shtml?catalog=804" style="float: left; width: 120px;border-right: none">基金法规</a>
+					<a href="/main/inverstEducation.shtml?catalog=803" style="float: left; width: 120px;border-right: none">基金课堂</a>
+					<a href="/main/inverstEducation.shtml?catalog=808" style="float: left; width: 120px;border-right: none">反洗钱专栏</a>
+					<a href="http://fund.pingan.com/nasfile/1553243351145.pdf" style="float: left; width: 120px;border-right: none">投资者权益须知</a>
+				</div>
+			</div>
+		</div>
+	</div>
+</div>
+
+
+
+<div class="footer text-center">
+	版权所有 © 中国平安保险（集团）股份有限公司 未经许可不得复制、转载或摘编，违者必究!<br/>
+
+	Copyright © PING AN INSURANCE (GROUP) COMPANY OF CHINA ,LTD. All Rights Reserved <br/>
+	<a href="http://beian.miit.gov.cn">
+		<img src="/front/images/f_bot01.jpg" alt="">
+		<img src="/front/images/f_bot02.jpg" alt="">
+		ICP许可证号 粤ICP备06118290号
+	</a>
+	<div class="ipv6">
+		<img src="/front/images/IPv6.png" alt="">
+		该网站已支持IPv6
+	</div>
+
+
+</div>
+
+
+
+
+<script>
+    $(".login-type").click(function(){
+
+                        var cust_type=$(this).data("type");
+
+                        if(cust_type==="person"){
+                            $(".person-customer").show();
+                            $(".enterprise-customer").hide();
+                        }else{
+                            $(".person-customer").hide();
+                            $(".enterprise-customer").show();
+                        }
+    });
+</script>
+
+		
+
+		<script type="text/x-handlebars-template" id="search-item">
+		{{#each list}}
+		<tr>
+			<td>{{tdate}}</td>
+			<td>{{per_ten_thousand}}</td>
+			<td>{{seven_nav}}</td>
+		</tr>
+		{{/each}}
+	   </script>
+	   
+	   
+	   	<!-- FOF基金持仓模板 -->
+		<script type="text/x-handlebars-template" id="foflist">
+
+			<div class="fund-portfolio-title">
+				{{fundname}}前10大重仓基金明细 <span class="deadline" id="boud-date">截至日期:{{reportdate}}
+				</span>
+			</div>
+			<div class="fund-portfolio-content">
+				<table class="group-table">
+					<thead>
+						<tr>
+							<th>基金代码</th>
+							<th width="20%">基金名称</th>
+							<th>数量（份）</th>
+							<th>公允价值（元）</th>
+							<th>占净资产比例（%）</th>
+						</tr>
+					</thead>
+					<tbody id="fof-body">
+						{{#each  stockList}}
+								<tr>
+									<td>{{c_key_code}}</td>
+									<td>{{c_subj_name}}</td>
+									<td>{{n_hldamt}}</td>
+									<td>{{n_hldmkv_locl}}</td>
+									<td>{{n_bl}}</td>
+								</tr>
+						{{/each}}
+
+						<tr>
+							<td colspan="2"></td>
+							<td class="orange">总计</td>
+
+							<td>
+								{{fofRankingSum.n_zsz}}
+							</td>
+							<td>{{fofRankingSum.n_zbl}}</td>
+						</tr>
+
+					</tbody>
+				</table>
+			</div>
+
+	   </script>
+
+
+
+
+
+		<!-- 股票持仓信息模板 -->
+		<script type="text/x-handlebars-template" id="gupiaodetail">
+			<div class="fund-portfolio-title">
+				{{fundname}}10大重仓持股明细 <span class="deadline" id="gupiao-date">截至日期:{{reportdate}}
+							
+				</span>
+			</div>
+			<div class="fund-portfolio-content">
+				<table class="group-table">
+					<thead>
+						<tr>
+							<th>代码</th>
+							<th width="20%">股票名称</th>
+							<th>持仓量（股）</th>
+							<th>市值（元）</th>
+							<th>占净资产比例（%）</th>
+						</tr>
+					</thead>
+					<tbody>
+					
+						{{#each  stockList}}
+								<tr>
+									<td>{{esymbol}}</td>
+									<td>{{sholding2}}</td>
+									<td>{{sholding6}}</td>
+									<td>{{sholding5}}</td>
+									<td>{{sholding7_val}}</td>
+								</tr>
+						{{/each}}
+						
+
+						
+							<tr>
+								<td colspan="2"></td>
+								<td class="orange">总计</td>
+								<td>
+										{{stockSum.sum_sholding5}}
+								</td>
+								<td>{{stockSum.sum_sholding7}}</td>
+							</tr>
+					</tbody>
+				</table>
+			</div>
+	   </script>
+
+		<!-- 债券模板 -->
+		<script type="text/x-handlebars-template" id="zhaiquandetail">
+
+			<div class="fund-portfolio-title">
+				{{fundname}}前5大重仓持债明细 <span class="deadline" id="boud-date">截至日期:{{reportdate}}
+				</span>
+			</div>
+			<div class="fund-portfolio-content">
+				<table class="group-table">
+					<thead>
+						<tr>
+							<th>债券代码</th>
+							<th width="20%">股票名称</th>
+							<th>数量（张）</th>
+							<th>公允价值（元）</th>
+							<th>占净资产比例（%）</th>
+						</tr>
+					</thead>
+					<tbody id="zhaiquan-body">
+						
+						{{#each  stockList}}
+								<tr>
+									<td>{{bsymbol}}</td>
+									<td>{{bsholding1}}</td>
+									<td>{{bsholding3}}</td>
+									<td>{{bsholding2}}</td>
+									<td>{{bsholding4_val}}</td>
+								</tr>
+						{{/each}}
+						
+							<tr>
+								<td colspan="2"></td>
+								<td class="orange">总计</td>
+									<td>
+										{{stockSum.sum_bsholding2}}
+									</td>
+									<td>{{stockSum.sum_bsholding4}}</td>
+							</tr>
+					</tbody>
+				</table>
+			</div>
+			</script>
+
+
+
+		<!-- --------------------------------------行业分布 ----------------------------------->
+		<script type="text/x-handlebars-template" id="zichanfenbu">
+
+		<div class="fund-portfolio-title">
+			{{fundname}}资产行业分布 <span class="deadline" id="industry-date">截至日期:{{reportdate}}
+			</span>
+		</div>
+		<div class="fund-portfolio-content row">
+			<table class="group-table">
+				<thead>
+					<tr>
+						<th>代码</th>
+						<th>行业名称</th>
+						<th>占净资产比例（%）</th>
+					</tr>
+				</thead>
+				<tbody id="zichanfenbu-body">
+					{{#each  stockList}}
+							<tr>
+								<td>{{areacode}}</td>
+								<td>{{areaname}}</td>
+								<td>{{iport2}}</td>
+							</tr>
+							{{/each}}
+						<tr>
+							<td></td>
+							<td class="orange">总计</td>
+							<td>
+									{{industrySum.sum_iport2}}
+							</td>
+						</tr>
+				</tbody>
+			</table>
+		</div>
+	</script>
+
+		
+
+		<script type="text/x-handlebars-template" id="etfsgsh_list_template">
+		<table class="table-fund-info">
+			<tbody>
+				<tr>
+					<th class="td-title" colspan="2"><span>基金信息</span></th>
+				</tr>
+				<tr>
+					<td class="td-title">最新公告日期</td>
+					<td>{{tdate}}</td>
+				</tr>
+				<tr>
+					<td class="td-title">基金名称</td>
+					<td>{{fund_name}}</td>
+				</tr>
+				<tr>
+					<td class="td-title">基金管理公司名称</td>
+					<td>{{company_name}}</td>
+				</tr>
+
+				<!-- 判断ETF项目 -->
+				{{#equal jys "2"}}
+				<tr>
+					<td class="td-title">证券代码</td>
+					<td>{{vc_inter_code2}}</td>
+				</tr>
+				{{/equal}}
+
+				{{#equal jys "3"}}
+
+					<tr>
+						<td class="td-title">证券代码</td>
+						<td>{{vc_inter_code1}}</td>
+					</tr>
+
+					<tr>
+						<td class="td-title">指数代码</td>
+						<td>{{vc_underlying_index}}</td>
+					</tr>
+					{{/equal}}
+			</tbody>
+		</table>
+
+		<table class="table-fund-info">
+			<tbody>
+				<tr>
+					<th colspan="2"><span class="date-time">{{preday}}</span>信息内容</th>
+				</tr>
+				<tr>
+					<td class="td-title">现金差额(元)</td>
+					<td>￥{{yesterday_cash}}</td>
+				</tr>
+
+				{{#equal jys "2"}}
+					<tr>
+						<td class="td-title">最小申购、赎回单位净值(元)</td>
+						<td>{{yesterday_cnetvalue}}</td>
+					</tr>
+				{{/equal}}
+
+
+				{{#equal jys "3"}}
+					<tr>
+						<td class="td-title">最小申购赎回单位资产净值(元)</td>
+						<td>{{yesterday_cnetvalue}}</td>
+					</tr>
+					{{/equal}}
+
+				<tr>
+					<td class="td-title">基金份额净值(元)</td>
+					<td>￥{{yesterday_nav}}</td>
+				</tr>
+			</tbody>
+		</table>
+
+		<table class="table-fund-info">
+			<tbody>
+				<tr>
+					<th colspan="2"><span class="date-time">{{tdate}}</span>信息内容</th>
+				</tr>
+
+				{{#equal jys "2"}}
+					<tr>
+						<td class="td-title">最小申购，赎回单位的预估现金部分(元)</td>
+						<td>￥{{estimate_cash}}</td>
+					</tr>
+				{{/equal}}
+
+				{{#equal jys "3"}}
+					<tr>
+						<td class="td-title">预估现金差额(元)</td>
+						<td>￥{{estimate_cash}}</td>
+					</tr>
+				{{/equal}}
+
+				{{#equal jys "2"}}
+					<tr>
+						<td class="td-title">现金替代比例上限</td>
+						<td>{{max_cash_ratio}}</td>
+					</tr>
+				{{/equal}}
+
+
+				{{#equal jys "3"}}
+					<tr>
+						<td class="td-title">最大现金替代比例</td>
+						<td>{{max_cash_ratio}}</td>
+					</tr>
+				{{/equal}}
+
+				<tr>
+					<td class="td-title">当日累计申购份额上限</td>
+					<td>{{creation_limit}}</td>
+				</tr>
+
+				<tr>
+					<td class="td-title">当日累计赎回份额上限</td>
+					<td>{{redemption_limit}}</td>
+				</tr>
+				{{#equal jys "2"}}
+				<tr>
+					<td class="td-title">当日净申购的基金份额上限</td>									
+					<td>{{net_creation_limit}}</td>
+				</tr>
+				<tr>
+					<td class="td-title">当日净赎回的基金份额上限</td>
+					<td>{{net_redemption_limit}}</td>
+				</tr>
+				<tr>
+					<td class="td-title">单个证券账户当日净申购的基金份额上限</td>
+					<td>{{en_xe6}}</td>
+				</tr>
+				<tr>
+					<td class="td-title">单个证券账户当日净赎回的基金份额上限</td>
+					<td>{{en_xe5}}</td>
+				</tr><tr>
+					<td class="td-title">单个证券账户当日累计可申购的基金份额上限</td>
+					<td>{{en_xe8}}</td>
+				</tr>
+				<tr>
+					<td class="td-title">单个证券账户当日累计可赎回的基金份额上限</td>
+					<td>{{en_xe7}}</td>
+				</tr>
+				{{/equal}}
+									
+				<tr>
+					<td class="td-title">是否需要公布IOPV</td>
+					<td>{{publish_flag}}</td>
+				</tr>
+				<tr>
+					<td class="td-title">最小申购、赎回单位(份)</td>
+					<td>{{creation_redemption_unit}}</td>
+				</tr>
+				<tr>
+					<td class="td-title">申购赎回允许情况</td>
+					<td>{{flagStr}}</td>
+				</tr>
+				{{#equal jys "2"}}
+				<tr>
+					<td class="td-title">申购赎回模式</td>
+					<td>{{ssMoshiStr}}</td>
+				</tr>
+				{{/equal}}
+				{{#equal jys "3"}}
+					<tr>
+						<td class="td-title">红利金额(元)</td>
+						<td>￥{{en_cbonus_balance}}</td>
+					</tr>
+					<tr>
+						<td class="td-title">单个账户当日累计申购份额上限</td>
+						<td>{{en_xe8}}</td>
+					</tr>
+					<tr>
+						<td class="td-title">单个账户当日累计赎回份额上限</td>
+						<td>{{en_xe7}}</td>
+					</tr>
+
+					<tr>
+						<td class="td-title">单个账户当日累计净申购份额上限</td>
+						<td>{{en_xe6}}</td>
+					</tr>
+
+					<tr>
+						<td class="td-title">单个账户当日累计净赎回份额上限</td>
+						<td>{{en_xe5}}</td>
+					</tr>
+				{{/equal}}
+			</tbody>
+		</table>
+
+
+
+		<table class="table-fund-info stocklist">
+			<caption>成分股信息内容</caption>
+			<thead>
+				<tr>
+					<th style="width: 8%;">证券代码</th>
+					<th style="width: 9%;">证券简称</th>
+					<th style="width: 11%;">证券数量</th>
+					<th style="width: 11%;">现金替代标志</th>
+					<th style="width: 11%;">申购溢价比例</th>
+					<th style="width: 12%;">赎回折价比例</th>
+					{{#equal jys "2"}}
+					<th style="width: 12%;">替代金额</th>
+					{{else}}
+					<th style="width: 12%;">申购替代金额</th>
+					<th style="width: 12%;">赎回替代金额</th>
+					<th style="text-align: center;">挂牌市场</th>
+					{{/equal}}
+					
+				</tr>
+
+			</thead>
+			<tbody>
+				{{#each infodetail}}
+					<tr>
+						<td style="text-align:center;">{{inter_code}}</td>
+						<td style="text-align:center;">{{stock_name}}</td>
+						<td style="text-align:center;">{{calcul_amount}}</td>
+						<td style="text-align:center;">{{calcul_replace}}</td>
+						<td style="text-align:center;">{{creation_premium_rate}}</td>
+						<td style="text-align:center;">{{redemption_discount_rate}}</td>
+						
+						{{#equal ../jys "2"}}
+							<td style="text-align:center;">{{calcul_balance}}</td>
+						{{else}}
+							<td style="text-align:center;">{{calcul_balance}}</td>
+							<td style="text-align:center;">{{redemptioncashsubstitute}}</td>
+							<td style="text-align:center;">{{underlyingsecurityidsource}}</td>
+						{{/equal}}
+						
+					</tr>
+				{{/each}}
+			</tbody>
+		</table>
+	</script>
+
+		<!-- 黄金Template -->
+		<script type="text/x-handlebars-template" id="gold-template">
+								<table class="table-fund-info">
+									<tbody>
+										<tr>
+											<th class="td-title" colspan="2"><span>基本信息</span></th>
+										</tr>
+										<tr>
+											<td class="td-title">最新公告日期</td>
+											<td>{{tdate}}</td>
+										</tr>
+										<tr>
+											<td class="td-title">基金名称</td>
+											<td>{{fund_name}}</td>
+										</tr>
+										<tr>
+											<td class="td-title">基金管理公司名称</td>
+											<td>{{company_name}}</td>
+										</tr>
+										<tr>
+											<td class="td-title">二级市场基金代码</td>
+											<td>{{vc_inter_code2}}</td>
+										</tr>
+
+									</tbody>
+								</table>
+
+								<table class="table-fund-info">
+									<tbody>
+										<tr>
+											<th class="td-title" colspan="2">
+												<span>{{pre_date}}信息内容</span>
+											</th>
+										</tr>
+										<tr>
+											<td class="td-title">Au99.99现金差额(单位:元/千克) </td>
+											<td>{{yesterday_cash}}</td>
+										</tr>
+										<tr>
+											<td class="td-title">最小申购赎回单位资产净值(单位:元)</td>
+											<td>{{yesterday_cnetvalue}}</td>
+										</tr>
+										<tr>
+											<td class="td-title">基金份额净值(单位:元) </td>
+											<td>{{yesterday_nav}}</td>
+										</tr>
+									</tbody>
+								</table>
+
+								<table class="table-fund-info">
+									<tbody>
+										<tr>
+											<th class="td-title" colspan="2">
+												<span>{{tdate}}信息内容</span>
+											</th>
+										</tr>
+										<tr>
+											<td class="td-title">现金替代比例上限</td>
+											<td>{{max_cash_ratio}}%</td>
+										</tr>
+										<tr>
+											<td class="td-title">Au99.99预估现金(单位:元/千克)</td>
+											<td>{{estimate_cash}}</td>
+										</tr>
+										<tr>
+											<td class="td-title">申购上限(单位:份)</td>
+											<td>{{creation_limit}}</td>
+										</tr>
+										<tr>
+											<td class="td-title">赎回上限(单位:份)</td>
+											<td>{{redemption_limit}}</td>
+										</tr>
+										<tr>
+											<td class="td-title">是否需要公布IOPV</td>
+											<td>{{publish_flag}}</td>
+										</tr>
+										<tr>
+											<td class="td-title">最小申购、赎回单位(单位:份)</td>
+											<td>{{creation_redemption_unit}}</td>
+										</tr>
+										<tr>
+											<td class="td-title">申购赎回的允许情况</td>
+											<td>{{creation_flag}}</td>
+										</tr>
+
+									</tbody>
+								</table>
+
+								<table class="table-fund-info">
+									<caption>黄金现货合约信息内容</caption>
+									<tbody>
+										<tr>
+											<th>黄金现货合约</th>
+											<th>合约数量（克）</th>
+										</tr>
+										{{#each goldList}}
+											<tr>
+												<td>
+													{{stock_name}}</td>
+												<td>{{calcul_amount}}</td>
+											</tr>
+										{{/each}}
+									</tbody>
+								</table>
+
+	</script>
+
+		<!-- 发行文件 模板 -->
+		<script type="text/x-handlebars-template" id="ipofile-template">
+			{{#each ipolist}}
+				<li><a href="{{replacestr url}}"> {{title}}<span>{{create_date}} </span></a></li>
+			{{/each}}
+	</script>
+		<!-- 定期公告 模板 -->
+		<script type="text/x-handlebars-template" id="dingqigonggao-template">
+		{{#each dingqigonggaolist}}
+			<li><a href="{{replacestr url}}"> {{title}}<span>{{create_date}} </span></a></li>
+		{{/each}}
+   </script>
+		<!-- 临时公告 -->
+		<script type="text/x-handlebars-template" id="tempArticle-template">
+	{{#each tempArticlelist}}
+		<li><a href="{{replacestr url}}"> {{title}}<span>{{create_date}} </span></a></li>
+	{{/each}}
+  </script>
+
+		<!--其他公告 -->
+		<script type="text/x-handlebars-template" id="otherArticle-template">
+	{{#each otherArticlelist}}
+		<li><a href="{{replacestr url}}"> {{title}}<span>{{create_date}} </span></a></li>
+	{{/each}}
+  </script>
+  <script src="/front/new_front/js/funddetail.js"></script>
+
+
+	</body>
+
+	</html>

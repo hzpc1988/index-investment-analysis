@@ -647,21 +647,30 @@ def _source_state_text(obs: dict | None, key: str, label: str) -> str:
 def _etf_sources_text(out: dict) -> str:
     po = out.get("price_observations") or {}
     no = out.get("nav_observations") or {}
-    return "来源状态：" + "；".join([
+    parts = [
         _source_state_text(po, "exchange_eod", "交易所官方日行情"),
         _source_state_text(po, "lixinger_price", "理杏仁日线"),
         _source_state_text(po, "tencent_price", "腾讯日线"),
+    ]
+    if str((no.get("manager_official") or {}).get("state") or "") in ("ok", "error"):
+        parts.insert(3, _source_state_text(no, "manager_official", "管理人官网官方净值"))
+    parts.extend([
         _source_state_text(no, "lixinger_net_value", "理杏仁净值"),
         _source_state_text(no, "eastmoney_lsjz", "东方财富净值"),
     ])
+    return "来源状态：" + "；".join(parts)
 
 
 def _nav_sources_text(out: dict) -> str:
     no = out.get("nav_observations") or {}
-    return "净值来源状态：" + "；".join([
+    parts = []
+    if str((no.get("manager_official") or {}).get("state") or "") in ("ok", "error"):
+        parts.append(_source_state_text(no, "manager_official", "管理人官网官方净值"))
+    parts.extend([
         _source_state_text(no, "lixinger_net_value", "理杏仁净值"),
         _source_state_text(no, "eastmoney_lsjz", "东方财富净值"),
     ])
+    return "净值来源状态：" + "；".join(parts)
 
 
 def _refresh_premium(out: dict, end_iso: str) -> None:
@@ -698,7 +707,7 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
         labels = tuple(_vw.FALLBACK_LABELS)
     except Exception:  # noqa: BLE001
         price_offset = 0 if str(out.get("trade_date") or "")[:10] == expected_iso else None
-        labels = ("T", "T-1回退", "T-2回退")
+        labels = ("T", "T-1", "T-2")
     trade_date = str(out.get("trade_date") or "")[:10]
     nav_date = str(out.get("nav_date") or "")[:10]
     shares_date = str(out.get("shares_date") or "")[:10]
@@ -814,10 +823,10 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
     out["price_fallback"] = bool(_price_ok and price_offset and price_offset > 0)
     if _price_ok:
         out["price_fallback_label"] = (
-            labels[price_offset] if price_offset < len(labels) else f"T-{price_offset}回退")
+            labels[price_offset] if price_offset < len(labels) else f"T-{price_offset}")
         if out["price_fallback"]:
             out["price_fallback_reason"] = (
-                f"目标交易日 T={expected_iso} 无可用权威收盘价，回退使用 "
+                f"目标交易日 T={expected_iso} 无可用权威收盘价，使用实际数据日 "
                 f"{trade_date}（{out['price_fallback_label']}）已完成收盘价")
         else:
             out.pop("price_fallback_reason", None)
@@ -916,7 +925,7 @@ def _apply_cached_price_fallback(out: dict, *, end_date: dt.date, area: str,
         }
         out["price_fallback_observed"] = data.get("price_observations")
         out["price_fallback_label"] = (
-            labels[offset] if offset < len(labels) else f"T-{offset}回退")
+            labels[offset] if offset < len(labels) else f"T-{offset}")
         return True
     return False
 
@@ -1037,12 +1046,19 @@ def _exchange_eod_daily(code: str, as_of: str | None = None) -> dict:
             _raw_add(_body)
             obj = json.loads(_body)
             best = None
-            for r in ((obj.get("data") or {}).get("picupdata") or []):
+            _rows = (obj.get("data") or {}).get("picupdata") or []
+            _amounts: list[float] = []
+            for r in _rows:
                 if not isinstance(r, list) or len(r) < 9 or not r[0]:
                     continue
                 d = str(r[0])[:10]
                 if d > end_iso:
                     continue
+                if r[8] not in (None, ""):
+                    try:
+                        _amounts.append(float(r[8]))
+                    except (TypeError, ValueError):
+                        pass
                 if best is None or d > best["date"]:
                     best = {"date": d, "close": float(r[2]),
                             "volume": float(r[7]) * 100.0,
@@ -1050,6 +1066,10 @@ def _exchange_eod_daily(code: str, as_of: str | None = None) -> dict:
                             "trade_source": "exchange-eod-szse",
                             "exchange": "szse", "volume_unit": "share",
                             "source_url": "https://www.szse.cn/api/market/ssjjhq/getHistoryData"}
+            if best is not None and _amounts:
+                # 固定区间：最近 20 个交易日（含实际价格日）的日均成交额。
+                best["amount_avg_20d"] = round(sum(_amounts[-20:]) / len(_amounts[-20:]), 2)
+                best["amount_window"] = "20_trading_days"
             return best or {}
         except Exception:  # noqa: BLE001 - 交给 fetch 统一记 error，不能伪装 missing
             raise
@@ -1173,14 +1193,26 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
     # 3) 价格双源始终并发检查：理杏仁运营主源 + 腾讯历史日线兜底/对账。
     import source_rules as _sr
     ly_price: dict = {}
+    ly_amount_avg: float | None = None
     ly_error = False
     ly_from_legacy = False
     try:
         rows = _post("/cn/fund/candlestick", {"stockCode": code,
-                                              "startDate": (end_date - dt.timedelta(days=15)).isoformat(),
+                                              "startDate": (end_date - dt.timedelta(days=45)).isoformat(),
                                               "endDate": end_iso}) or []
         rows = _rows_asof(rows, end_iso)
         latest = max(rows, key=lambda r: str(r.get("date") or "")) if rows else {}
+        _ly_amounts: list[float] = []
+        for _r in rows:
+            if not isinstance(_r, dict) or _r.get("amount") in (None, ""):
+                continue
+            try:
+                _ly_amounts.append(float(_r.get("amount")))
+            except (TypeError, ValueError):
+                continue
+        if _ly_amounts:
+            # 固定区间：最近 20 个交易日（含实际价格日）的日均成交额。
+            ly_amount_avg = round(sum(_ly_amounts[-20:]) / len(_ly_amounts[-20:]), 2)
         if latest:
             ly_price = {"date": str(latest.get("date") or "")[:10],
                         "close": latest.get("close"), "volume": latest.get("volume"),
@@ -1342,6 +1374,16 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
     else:
         out["price_check_status"] = "missing"
         out["price_conflict"] = False
+    # 同规模择优第3项：同一固定区间（最近20个交易日）的日均成交额；
+    # 缺值不填零，不参与比较（继续走代码兜底）。
+    if ly_amount_avg is not None:
+        out["amount_avg_20d"] = ly_amount_avg
+        out["amount_window"] = "20_trading_days"
+        out["amount_avg_source"] = "lixinger-candlestick"
+    elif eod_ok and eod_price.get("amount_avg_20d") is not None:
+        out["amount_avg_20d"] = eod_price.get("amount_avg_20d")
+        out["amount_window"] = eod_price.get("amount_window") or "20_trading_days"
+        out["amount_avg_source"] = eod_price.get("trade_source") or "exchange-eod"
     # 4) 最新官方单位净值双源始终检查：理杏仁 net-value + 东财 lsjz。
     ly_nav: dict = {}
     ly_nav_error = False
@@ -1450,6 +1492,70 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
     else:
         out["nav_source_status"] = "missing"
         out["nav_sources"] = []
+    # 4b) 基金管理人官网官方单位净值：官方来源优先，第三方仅作交叉核对。
+    #     官方快照在仓内可复核；没有核实到管理人/托管人官方值时不冒充官方。
+    try:
+        import official_nav as _onav
+        _off = _onav.fetch_official_nav(code, end_iso, live=True)
+        _off_ok = bool(_off.get("ok") and _off.get("date") and _off.get("value") is not None)
+        _off_err = _off.get("errors") or []
+        out.setdefault("nav_observations", {})["manager_official"] = {
+            "date": _off.get("date") if _off_ok else None,
+            "value": _off.get("value") if _off_ok else None,
+            "state": "ok" if _off_ok else ("error" if _off_err else "missing"),
+            "origin": _off.get("access") or "none",
+            "manager": _off.get("manager"),
+            "source_url": _off.get("source_url"),
+            "evidence_file": _off.get("evidence_file"),
+            "evidence_sha256": _off.get("evidence_sha256"),
+            "errors": list(_off_err),
+        }
+        out["nav_observations"]["custodian_official"] = _off.get("custodian") or {
+            "state": "not_available",
+            "reason": "本次未取得可核实的托管人官网对应日期净值",
+        }
+        if _off_ok:
+            _off_d = str(_off.get("date") or "")[:10]
+            _off_v = str(_off.get("value"))
+            _conflict = bool(out.get("nav_conflict"))
+            for _third in (ly_nav, em_nav):
+                if not (_third and _third.get("date") and _third.get("value") is not None):
+                    continue
+                if str(_third.get("date"))[:10] != _off_d:
+                    continue
+                try:
+                    if not _sr.nav_match(_off_v, _third.get("value"), precision=4):
+                        _conflict = True
+                except Exception:  # noqa: BLE001
+                    _conflict = True
+            out["nav_conflict"] = _conflict
+            out["nav_date"] = _off_d
+            out["nav"] = _off_v
+            out["nav_raw_value"] = _off_v
+            out["nav_source"] = "manager-official"
+            out["nav_source_status"] = "official" if not _conflict else "conflict"
+            out["nav_sources"] = ["manager_official"]
+            out["nav_official"] = True
+            out["nav_official_manager"] = _off.get("manager")
+            out["nav_official_access"] = _off.get("access")
+            out["nav_official_evidence"] = _off.get("evidence_file")
+            out["nav_official_evidence_sha256"] = _off.get("evidence_sha256")
+            out["nav_cross_checks"] = [
+                {"source": name, "date": rec.get("date"), "value": rec.get("value")}
+                for name, rec in (("lixinger_net_value", ly_nav), ("eastmoney_lsjz", em_nav))
+                if rec and rec.get("date") and rec.get("value") is not None
+            ]
+            if _conflict:
+                out["nav_source_error"] = (
+                    "manager_official 与同日第三方核对值量化后不相等；"
+                    "官方值保留，冲突使本次不硬判")
+        elif _off_err:
+            out["nav_source_error"] = "manager_official:" + ";".join(str(x) for x in _off_err[:3])
+    except Exception as e:  # noqa: BLE001
+        out.setdefault("nav_observations", {})["manager_official"] = {
+            "date": None, "value": None, "state": "error",
+            "errors": [f"{type(e).__name__}: {e}"]}
+        out["source_warnings"].append(f"official nav:{type(e).__name__}")
     # 5) 数值归一和派生指标。规模=官方份额(份)×最新官方单位净值(元/份)的估算基金净资产。
     raw_shares_value, raw_nav_value = out.get("shares"), out.get("nav")
     for k in ("shares", "manage_fee", "custody_fee", "close", "volume", "amount", "nav"):
@@ -1529,6 +1635,166 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
                                 ensure_ascii=False), encoding="utf-8")
     except Exception:
         pass
+    return out
+
+
+_SIZE_PROBE_CACHE: dict[tuple[str, str | None], dict] = {}
+
+
+def fetch_size(code: str, *, force: bool = False, as_of: str | None = None,
+               area: str | None = None, is_qdii: bool = False) -> dict:
+    """条件2剪枝预取：只取正式份额 + 官方单位净值，估算同口径规模。
+
+    不取价格/成交量/费率，不做资格判定。返回的 ``size_probe`` 标明净值权威等级：
+    ``manager_official``（管理人官网官方值）或 ``dual_third_party_match``（两独立
+    第三方官方净值镜像同日量化一致）才可作“可核实规模”用于剪枝；单源第三方、
+    冲突、缓存旧值都不构成规模上界（调用方按未知规模处理）。
+    """
+    as_of_iso = _asof_iso(as_of)
+    cache_key = (str(code), as_of_iso)
+    if not force and cache_key in _SIZE_PROBE_CACHE:
+        return json.loads(json.dumps(_SIZE_PROBE_CACHE[cache_key], ensure_ascii=False))
+    today = dt.date.today()
+    try:
+        end_date = min(today, dt.date.fromisoformat(as_of_iso)) if as_of_iso else today
+    except ValueError:
+        end_date = today
+    end_iso = end_date.isoformat()
+    out: dict = {"code": code, "as_of": as_of_iso, "source_warnings": [],
+                 "size_probe": {"nav_authority": "missing", "conflict": False}}
+    # 1) 交易所正式日度总份额（与完整 fetch 完全同一入口/同一日期语义）。
+    try:
+        try:
+            shmap = _official_shares_map(end_iso, force=True) if force else _official_shares_map(end_iso)
+        except TypeError:
+            shmap = _official_shares_map(end_iso)
+        sh = shmap.get(code)
+        if not sh and code[:1] in "013":
+            import etf_shares
+            sh = etf_shares.get_shares(code, end_iso, official_rows=shmap) or None
+        if sh:
+            out["shares"] = float(sh["shares"])
+            out["shares_date"] = str(sh["shares_date"])[:10]
+            out["shares_source"] = str(sh.get("shares_source") or "")
+            out["shares_raw_unit"] = "万份"
+            out["shares_raw_value"] = sh.get("raw_value")
+            out["shares_raw_text"] = str(sh.get("raw_text") or sh.get("raw_value"))
+    except Exception as e:  # noqa: BLE001
+        out["source_warnings"].append(f"官方份额:{type(e).__name__}:{e}")
+
+    # 2) 官方单位净值：管理人官网优先；再取两第三方镜像交叉核对（仅作核对/兜底）。
+    off_ok = False
+    try:
+        import official_nav as _onav
+        off = _onav.fetch_official_nav(code, end_iso, live=True)
+        off_ok = bool(off.get("ok") and off.get("date") and off.get("value") is not None)
+        if off_ok:
+            out["nav"] = str(off.get("value"))
+            out["nav_date"] = str(off.get("date"))[:10]
+            out["nav_raw_value"] = str(off.get("value"))
+            out["nav_source"] = "manager-official"
+            out["nav_official_access"] = off.get("access")
+            out["nav_official_evidence"] = off.get("evidence_file")
+    except Exception as e:  # noqa: BLE001
+        out["source_warnings"].append(f"official nav:{type(e).__name__}")
+
+    ly_nav: dict = {}
+    em_nav: dict = {}
+    try:
+        rows = _post("/cn/fund/net-value", {"stockCode": code,
+                                            "startDate": (end_date - dt.timedelta(days=15)).isoformat(),
+                                            "endDate": end_iso}) or []
+        rows = _rows_asof(rows, end_iso)
+        latest = max(rows, key=lambda r: str(r.get("date") or "")) if rows else {}
+        if latest:
+            ly_nav = {"date": str(latest.get("date") or "")[:10], "value": latest.get("netValue")}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import urllib.parse
+        q = urllib.parse.urlencode({"fundCode": code, "pageIndex": 1, "pageSize": 5,
+                                    "startDate": (end_date - dt.timedelta(days=15)).isoformat(),
+                                    "endDate": end_iso})
+        req = urllib.request.Request("https://api.fund.eastmoney.com/f10/lsjz?" + q,
+                                     headers={"User-Agent": "Mozilla/5.0",
+                                              "Referer": "https://fundf10.eastmoney.com/"})
+        body = urllib.request.urlopen(req, timeout=15).read()
+        _raw_add(body)
+        obj = json.loads(body)
+        rows = [r for r in ((obj.get("Data") or {}).get("LSJZList") or [])
+                if isinstance(r, dict) and str(r.get("FSRQ") or "")[:10]
+                and str(r.get("FSRQ") or "")[:10] <= end_iso]
+        if rows:
+            latest = max(rows, key=lambda r: str(r.get("FSRQ") or ""))
+            em_nav = {"date": str(latest.get("FSRQ") or "")[:10], "value": latest.get("DWJZ")}
+    except Exception:  # noqa: BLE001
+        pass
+
+    import source_rules as _sr
+    authority = "missing"
+    conflict = False
+    if off_ok:
+        authority = "manager_official"
+        for third in (ly_nav, em_nav):
+            if (third and third.get("date") and third.get("value") is not None
+                    and str(third["date"])[:10] == str(out.get("nav_date") or "")[:10]):
+                try:
+                    if not _sr.nav_match(out["nav_raw_value"], third["value"], precision=4):
+                        conflict = True
+                except Exception:  # noqa: BLE001
+                    conflict = True
+    else:
+        ly_ok = bool(ly_nav.get("date") and ly_nav.get("value") not in (None, ""))
+        em_ok = bool(em_nav.get("date") and em_nav.get("value") not in (None, ""))
+        if ly_ok and em_ok:
+            if ly_nav["date"] == em_nav["date"]:
+                try:
+                    same = _sr.nav_match(ly_nav["value"], em_nav["value"], precision=4)
+                except Exception:  # noqa: BLE001
+                    same = False
+                if same:
+                    out["nav"] = str(ly_nav["value"])
+                    out["nav_date"] = ly_nav["date"]
+                    out["nav_raw_value"] = str(ly_nav["value"])
+                    out["nav_source"] = "verified-dual-third-party"
+                    authority = "dual_third_party_match"
+                else:
+                    conflict = True
+            else:
+                newest = ly_nav if ly_nav["date"] > em_nav["date"] else em_nav
+                out["nav"] = str(newest["value"])
+                out["nav_date"] = newest["date"]
+                out["nav_raw_value"] = str(newest["value"])
+                out["nav_source"] = "single-third-party-different-dates"
+                authority = "single_third_party"
+        elif ly_ok:
+            out["nav"] = str(ly_nav["value"]); out["nav_date"] = ly_nav["date"]
+            out["nav_raw_value"] = str(ly_nav["value"]); out["nav_source"] = "single-third-party"
+            authority = "single_third_party"
+        elif em_ok:
+            out["nav"] = str(em_nav["value"]); out["nav_date"] = em_nav["date"]
+            out["nav_raw_value"] = str(em_nav["value"]); out["nav_source"] = "single-third-party"
+            authority = "single_third_party"
+    out["size_probe"] = {"nav_authority": authority, "conflict": conflict,
+                         "nav_date": out.get("nav_date"), "shares_date": out.get("shares_date"),
+                         "shares_source": out.get("shares_source")}
+    # 3) 同口径规模：正式份额（万份×10000）× 官方单位净值（元/份）。
+    try:
+        from decimal import Decimal
+        raw_sh = out.get("shares_raw_value")
+        raw_nav = out.get("nav_raw_value")
+        if raw_sh is not None and raw_nav is not None and not conflict:
+            sy = Decimal(str(raw_sh)) * Decimal("10000") * Decimal(str(raw_nav))
+            if sy.is_finite() and sy > 0:
+                out["size_yuan"] = str(sy)
+                out["size_exact_yi"] = str(sy / Decimal("100000000"))
+                out["size_yi"] = round(float(sy / Decimal("100000000")), 6)
+                out["size_source"] = ("交易所正式日度份额×管理人官网官方单位净值（估算）"
+                                      if authority == "manager_official"
+                                      else "交易所正式日度份额×双源一致官方净值镜像（估算）")
+    except Exception:  # noqa: BLE001
+        pass
+    _SIZE_PROBE_CACHE[cache_key] = json.loads(json.dumps(out, ensure_ascii=False))
     return out
 
 

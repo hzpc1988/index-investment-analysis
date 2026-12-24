@@ -67,6 +67,9 @@ _C5_BOOL_FIELDS = (
 )
 
 _ETF_EVIDENCE_FIELDS = ("code", "raw_wan", "nav", "other_checks")
+_ETF_OPTIONAL_EVIDENCE_FIELDS = (
+    "fee_pct", "fee_comparable", "premium_abs", "premium_basis", "amount_avg_20d",
+)
 
 _XIRR_LOW = -0.9999
 _XIRR_HIGH = 10.0
@@ -408,11 +411,13 @@ def evaluate_etf_from_evidence(
     for index, candidate in enumerate(candidates):
         if not isinstance(candidate, Mapping):
             raise ValueError(f"candidates[{index}] 必须是 Mapping")
-        missing = [
-            name for name in _ETF_EVIDENCE_FIELDS if name not in candidate
-        ]
+        missing = [name for name in _ETF_EVIDENCE_FIELDS if name not in candidate]
         if missing:
             raise ValueError(
                 f"candidates[{index}] 缺少字段：" + "、".join(missing))
-        rows.append({name: candidate[name] for name in _ETF_EVIDENCE_FIELDS})
+        row = {name: candidate[name] for name in _ETF_EVIDENCE_FIELDS}
+        for name in _ETF_OPTIONAL_EVIDENCE_FIELDS:
+            if name in candidate:
+                row[name] = candidate[name]
+        rows.append(row)
     return calc_oracle.decide_etf(rows)

@@ -140,14 +140,16 @@ class TestEtfDecision(unittest.TestCase):
         self.assertEqual(got.threats, ("159915",))
         self.assertEqual(got.reason, co.ETF_PASS_UNPROVEN)
 
-    def test_unknown_equal_size_with_later_code_is_not_a_threat(self):
+    def test_unknown_equal_size_with_later_code_is_still_a_threat(self):
         got = co.decide_etf([
             _candidate("159915", "50000"),
             _candidate("510300", "50000", other_checks="unknown"),
         ])
         self.assert_pass(got, "159915")
-        self.assertTrue(got.size_max_proven)
-        self.assertEqual(got.threats, ())
+        # 新同规模规则：同规模未知候选可能靠更低费率/更小折溢价/更大成交额翻盘，
+        # 不能再按代码直接排除威胁。
+        self.assertFalse(got.size_max_proven)
+        self.assertEqual(got.threats, ("510300",))
 
     def test_unknown_larger_or_missing_size_is_a_threat(self):
         cases = (

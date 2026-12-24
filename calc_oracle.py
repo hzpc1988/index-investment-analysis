@@ -9,9 +9,12 @@
 ETF 真值表（v3.0 P0）：
 * 规模：``raw_wan * 10000 * nav`` 元，严格 ``> 200000000`` 才合格；
 * 不合格的明确证据一票即为 disqualified；其它非规模项无法核实为 unknown；
-* qualified 中按 ``(-size_yuan, code)`` 取最小者；
-* unknown 若规模未知，或严格大于 best，或同规模且代码排在 best 前，是
-  “未证实为最大”的威胁；有合格候选时仍可 pass，仅 ``size_max_proven=False``；
+* qualified 中规模（未舍入）严格最大者胜；只有规模严格相同才依次比较：
+  双方完整可核实的综合年费率低 → 同口径折溢价绝对值小 → 同一固定区间
+  日均成交额（20 个交易日）大 → 基金代码升序兜底；
+* unknown 若规模未知，或规模 >= best（同规模仍需比较费率/折溢价/成交额，
+  故也构成威胁），是“未证实为最大”的威胁；有合格候选时仍可 pass，仅
+  ``size_max_proven=False``；
 * 无 qualified 但有 unknown → unjudged；全部明确不合格 → reject。
 
 C5 真值表（v3.0 P0）：
@@ -25,6 +28,7 @@ C5 真值表（v3.0 P0）：
 """
 from __future__ import annotations
 
+import functools
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, localcontext
@@ -197,6 +201,12 @@ class EtfCandidate:
     raw_wan: Decimal | str | int | None = None
     nav: Decimal | str | int | None = None
     other_checks: str = "pass"
+    # 同规模择优输入（都在规模严格相同时才比较；缺失/不完整跳过该步）。
+    fee_pct: Decimal | str | int | None = None
+    fee_comparable: bool = False
+    premium_abs: Decimal | str | int | None = None
+    premium_basis: str = ""
+    amount_avg_20d: Decimal | str | int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.code, str) or not self.code.strip():
@@ -204,6 +214,10 @@ class EtfCandidate:
         if self.code != self.code.strip():
             raise OracleInputError("ETF code 不能带首尾空白")
         _check_other_checks(self.other_checks)
+        if not isinstance(self.fee_comparable, bool):
+            raise TypeError("fee_comparable 必须是 bool")
+        if not isinstance(self.premium_basis, str):
+            raise TypeError("premium_basis 必须是 str")
 
 
 @dataclass(frozen=True)
@@ -259,17 +273,39 @@ def decide_etf(candidates: Iterable[EtfCandidate | Mapping[str, Any]]) -> EtfDec
         else:
             disqualified.append(c)
 
-    qualified_codes = tuple(
-        c.code for c, _ in sorted(qualified, key=lambda x: (-x[1], x[0].code)))
+    def _cmp(a: tuple[EtfCandidate, Decimal], b: tuple[EtfCandidate, Decimal]) -> int:
+        ca, sa = a
+        cb, sb = b
+        if sa != sb:
+            return -1 if sa > sb else 1
+        if ca.fee_comparable and cb.fee_comparable:
+            fa = _to_decimal(ca.fee_pct, name="fee_pct")
+            fb = _to_decimal(cb.fee_pct, name="fee_pct")
+            if fa is not None and fb is not None and fa != fb:
+                return -1 if fa < fb else 1
+        pa = _to_decimal(ca.premium_abs, name="premium_abs")
+        pb = _to_decimal(cb.premium_abs, name="premium_abs")
+        if (pa is not None and pb is not None
+                and ca.premium_basis == cb.premium_basis and pa != pb):
+            return -1 if pa < pb else 1
+        aa = _to_decimal(ca.amount_avg_20d, name="amount_avg_20d")
+        ab = _to_decimal(cb.amount_avg_20d, name="amount_avg_20d")
+        if aa is not None and ab is not None and aa != ab:
+            return -1 if aa > ab else 1
+        if ca.code == cb.code:
+            return 0
+        return -1 if ca.code < cb.code else 1
+
+    qualified_ranked = sorted(qualified, key=functools.cmp_to_key(_cmp))
+    qualified_codes = tuple(c.code for c, _ in qualified_ranked)
     unknown_codes = tuple(sorted(c.code for c, _ in unknown))
     disqualified_codes = tuple(sorted(c.code for c in disqualified))
 
     if qualified:
-        best, best_size = min(qualified, key=lambda x: (-x[1], x[0].code))
-        best_key = (-best_size, best.code)
+        best, best_size = qualified_ranked[0]
         threats = tuple(sorted(
             c.code for c, size in unknown
-            if size is None or (-size, c.code) < best_key
+            if size is None or size >= best_size
         ))
         proven = not threats
         return EtfDecision(

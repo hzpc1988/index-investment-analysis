@@ -546,10 +546,16 @@ def _prepare_expected(root: pathlib.Path, out_dir: pathlib.Path, day: str) -> di
     etf_codes: set[str] = set()
     for row in rows:
         e = row.get("etf")
-        if isinstance(e, dict) and e.get("code"):
+        if (isinstance(e, dict) and e.get("code")
+                and e.get("lifecycle_disqualified") is not True
+                and e.get("pruned") is not True
+                and e.get("verification_state") != "not_evaluated"):
             etf_codes.add(str(e["code"]))
         for x in row.get("etfs") or []:
-            if isinstance(x, dict) and x.get("code"):
+            if (isinstance(x, dict) and x.get("code")
+                    and x.get("lifecycle_disqualified") is not True
+                    and x.get("pruned") is not True
+                    and x.get("verification_state") != "not_evaluated"):
                 etf_codes.add(str(x["code"]))
     index_areas: dict[str, set[str]] = {"all": set()}
     fund_expected: set[str] = set()

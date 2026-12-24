@@ -7,7 +7,8 @@
     交易日；T 有就用 T，否则 T-1，再否则 T-2；
   - T-2 仍无有效值 → 停止，不向 T-3 继续回退，标记
     “T/T-1/T-2均无有效数据”，该指标无有效值（资料不全）；
-  - 取到的值必须归到实际日期；任何不是 T 的取值必须标 T-1回退/T-2回退。
+  - 取到的值必须归到实际日期；对外正文只写“实际数据日 YYYY-MM-DD（T-1/T-2）”，
+    不写“回退”，不冒充 T 日。
 
 本模块只做日期/取值判定，不写盘、不取数。交易日历优先使用现有
 official_calendar.previous_open（官方完整日历），其次使用
@@ -26,7 +27,7 @@ METRIC_FIELDS: dict[str, str] = {"PE": "pe", "PB": "pb", "PS": "ps"}
 WINDOW_SIZE = 3
 MAX_FALLBACK = 2
 EMPTY_REASON = "T/T-1/T-2均无有效数据"
-FALLBACK_LABELS: tuple[str, ...] = ("T", "T-1回退", "T-2回退")
+FALLBACK_LABELS: tuple[str, ...] = ("T", "T-1", "T-2")
 
 
 def _as_date(value: Any) -> dt.date | None:
@@ -125,19 +126,19 @@ def window_offset(value: Any, window: Sequence[dt.date]) -> int | None:
 
 
 def actual_date_label(value: Any, window: Sequence[Any]) -> str:
-    """实际采用日期在 [T,T-1,T-2] 窗口内的标记：T / T-1回退 / T-2回退；窗外返回空。"""
+    """实际采用日期在 [T,T-1,T-2] 窗口内的标记：T / T-1 / T-2；窗外返回空。"""
     off = window_offset(value, window)
     if off is None:
         return ""
     if off < len(FALLBACK_LABELS):
         return FALLBACK_LABELS[off]
-    return f"T-{off}回退"
+    return f"T-{off}"
 
 
 def area_date_fact(area_label: str, count: Any, actual: Any,
                    window: Sequence[Any] | None) -> str:
     """报告头事实句：A股（520）实际数据日 2026-12-23（T）；
-    美股（1）实际数据日 2026-12-22（T-1回退）。不用“未确认”警告替代事实。"""
+    美股（1）实际数据日 2026-12-22（T-1）。不用“未确认”警告替代事实。"""
     actual_s = str(actual or "—")
     label = actual_date_label(actual_s, window or [])
     suffix = f"（{label}）" if label else ""
@@ -203,7 +204,7 @@ def pick_metrics(daily: Sequence[Any], window: Sequence[dt.date]
             if not valid_number(value):
                 continue
             label = (FALLBACK_LABELS[offset] if offset < len(FALLBACK_LABELS)
-                     else f"T-{offset}回退")
+                     else f"T-{offset}")
             rec = {
                 "metric": metric, "date": day.isoformat(),
                 "value": float(value), "index": idx, "offset": offset,
@@ -216,7 +217,7 @@ def pick_metrics(daily: Sequence[Any], window: Sequence[dt.date]
 
 
 def fallback_summary(picks: Mapping[str, Mapping[str, Any]], target: Any) -> str:
-    """生成报告可读的回退说明；只有非 T 取值或缺失指标才出现文字。"""
+    """生成报告可读的实际数据日说明；只有非 T 取值或缺失指标才出现文字。"""
     parts: list[str] = []
     for metric in METRICS:
         rec = picks.get(metric) or {}
@@ -227,7 +228,7 @@ def fallback_summary(picks: Mapping[str, Mapping[str, Any]], target: Any) -> str
     if not parts:
         return ""
     t = _as_date(target)
-    return f"估值取数回退（目标交易日 T={t.isoformat() if t else target}）：" + "；".join(parts)
+    return f"估值实际数据日（目标交易日 T={t.isoformat() if t else target}）：" + "；".join(parts)
 
 
 def _get(obj: Any, key: str, default: Any = None) -> Any:
@@ -279,7 +280,7 @@ def valid_fallback_row(row: Any, window: Sequence[dt.date]) -> bool:
             return False
         if bool(det.get("fallback")) != (ds != tgt):
             return False
-        if bool(det.get("fallback")) and not str(det.get("label") or "").endswith("回退"):
+        if bool(det.get("fallback")) and str(det.get("label") or "") not in ("T-1", "T-2"):
             return False
         any_valid = True
     return any_valid

@@ -2084,8 +2084,8 @@ def test_r1_historical_asof_stale_price_is_unjudged(monkeypatch, tmp):
     assert out["expected_trade_date"] == "2026-11-20"
     assert out["data_fresh"] is False and out["tier"] != "L4"
     # 新规则：价格可在 T-1 窗口内回退（本测试日历只有 11-01 一个前序交易日），
-    # 必须显式标 T-1回退与实际日期；份额/净值滞后仍判未核实。
-    assert out["price_fallback"] is True and out["price_fallback_label"] == "T-1回退"
+    # 必须显式标实际数据日（T-1）；份额/净值滞后仍判未核实。
+    assert out["price_fallback"] is True and out["price_fallback_label"] == "T-1"
     assert out["price_target_date"] == "2026-11-20" and out["price_actual_date"] == "2026-11-01"
     assert "shares_date=2026-11-01" in out["fresh_reason"]
     assert "nav_date=2026-11-01" in out["fresh_reason"]

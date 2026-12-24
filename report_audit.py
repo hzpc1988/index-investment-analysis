@@ -447,10 +447,16 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
             _target = str(row.get("data_end") or _area_end.get(row.get("area"))
                           or (results.get("counts") or {}).get("data_cutoff") or "")
             e = row.get("etf")
-            if isinstance(e, dict) and e.get("code"):
+            if (isinstance(e, dict) and e.get("code")
+                    and e.get("lifecycle_disqualified") is not True
+                    and e.get("pruned") is not True
+                    and e.get("verification_state") != "not_evaluated"):
                 expected_etf[str(e["code"])] = _target
             for x in row.get("etfs") or []:
-                if isinstance(x, dict) and x.get("code"):
+                if (isinstance(x, dict) and x.get("code")
+                        and x.get("lifecycle_disqualified") is not True
+                        and x.get("pruned") is not True
+                        and x.get("verification_state") != "not_evaluated"):
                     expected_etf[str(x["code"])] = _target
         etf_codes: set[str] = set()
         domain_counts: dict[str, int] = {}

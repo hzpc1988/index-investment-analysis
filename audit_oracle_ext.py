@@ -85,6 +85,7 @@ from __future__ import annotations
 import bisect
 import calendar
 import datetime as dt
+import functools
 import math
 from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
@@ -145,6 +146,8 @@ _NON_EMPTY_CONFLICT_REASONS = frozenset({
     "no_etf_listed",
     "hk_etf_out_of_scope",
     "candidate_unverified",
+    "etf_terminated_liquidated",
+    "etf_liquidated",
 })
 
 _ETF_FAIL_REASONS = frozenset({
@@ -309,6 +312,8 @@ def _etf_is_fresh(candidate: Mapping[str, Any]) -> bool:
 
 def _etf_other_checks(candidate: Mapping[str, Any]) -> str:
     """独立实现生产 oracle_other_checks：fresh→unknown，L1/L2→fail，L3/L4→pass。"""
+    if candidate.get("lifecycle_disqualified") is True:
+        return "fail"
     fresh = _etf_is_fresh(candidate)
     tier = str(candidate.get("tier") or "")
     if not fresh:
@@ -341,7 +346,11 @@ def _etf_candidate_view(candidate: Mapping[str, Any]) -> dict[str, Any]:
             ctx.prec = max(32, digits)
             size = raw_d * _WAN * nav_d
     other = _etf_other_checks(candidate)
-    if other == "fail":
+    pruned = (candidate.get("verification_state") == "not_evaluated"
+              or candidate.get("pruned") is True)
+    if pruned:
+        state = "not_evaluated"
+    elif other == "fail":
         state = "disqualified"
     elif other == "unknown":
         state = "unknown"
@@ -361,7 +370,50 @@ def _etf_candidate_view(candidate: Mapping[str, Any]) -> dict[str, Any]:
         "state": state,
         "stale": not _etf_is_fresh(candidate),
         "error": error,
+        "pruned": pruned,
     }
+
+
+def _etf_tie_view(candidate: Mapping[str, Any]) -> dict[str, Any]:
+    """独立重算同规模择优输入（只在规模严格相等时使用）。"""
+    fee = candidate.get("fee")
+    fee_ok = (candidate.get("fee_complete") is True and fee is not None
+              and not candidate.get("fee_missing_components"))
+    fee_d = _decimal_strlike(fee) if fee_ok else None
+    if fee_d is None:
+        fee_ok = False
+    prem = candidate.get("premium_pct")
+    prem_d = _decimal_strlike(prem) if prem is not None else None
+    if prem_d is not None:
+        prem_d = abs(prem_d)
+    amt_d = _decimal_strlike(candidate.get("amount_avg_20d"))
+    return {
+        "fee_ok": bool(fee_ok),
+        "fee": fee_d,
+        "premium_abs": prem_d,
+        "premium_basis": str(candidate.get("premium_basis") or ""),
+        "amount_avg_20d": amt_d,
+    }
+
+
+def _etf_view_cmp(a: Mapping[str, Any], b: Mapping[str, Any]) -> int:
+    """合格候选排序：未舍入规模降序 → 费率升序 → 折溢价绝对值升序 → 20日日均成交额降序 → 代码升序。"""
+    sa, sb = a.get("size"), b.get("size")
+    if sa != sb:
+        return -1 if sa > sb else 1
+    ta, tb = _etf_tie_view(a["raw"]), _etf_tie_view(b["raw"])
+    if ta["fee_ok"] and tb["fee_ok"] and ta["fee"] != tb["fee"]:
+        return -1 if ta["fee"] < tb["fee"] else 1
+    if (ta["premium_abs"] is not None and tb["premium_abs"] is not None
+            and ta["premium_basis"] == tb["premium_basis"]
+            and ta["premium_abs"] != tb["premium_abs"]):
+        return -1 if ta["premium_abs"] < tb["premium_abs"] else 1
+    if (ta["amount_avg_20d"] is not None and tb["amount_avg_20d"] is not None
+            and ta["amount_avg_20d"] != tb["amount_avg_20d"]):
+        return -1 if ta["amount_avg_20d"] > tb["amount_avg_20d"] else 1
+    if a["code"] == b["code"]:
+        return 0
+    return -1 if a["code"] < b["code"] else 1
 
 
 def _etf_candidate_issues(
@@ -568,7 +620,15 @@ def _decision_row_issues(
             continue
         view = _etf_candidate_view(candidate)
         views.append(view)
-        issues.extend(_etf_candidate_issues(candidate, view))
+        if view["pruned"]:
+            # 被剪枝候选只可记“未作资格判定”，不得写成合格/不合格，也不要求其
+            # 通过未被执行的 deep checks；剪枝证明另在 pass 分支核对。
+            if candidate.get("verification_state") != "not_evaluated":
+                issues.append(f"候选 {view['code']} 被剪枝但 verification_state 非 not_evaluated")
+            if "未作资格判定" not in str(candidate.get("verification_reason") or ""):
+                issues.append(f"候选 {view['code']} 被剪枝但未记“未作资格判定”")
+        else:
+            issues.extend(_etf_candidate_issues(candidate, view))
     counts["candidates"] = len(etfs)
     if len(views) != len(etfs):
         return issues, counts
@@ -576,12 +636,14 @@ def _decision_row_issues(
     if len(set(codes)) != len(codes):
         issues.append("候选 code 重复")
 
-    qualified = [v for v in views if v["state"] == "qualified"]
-    unknown = [v for v in views if v["state"] == "unknown"]
-    disqualified = [v for v in views if v["state"] == "disqualified"]
+    active = [v for v in views if not v["pruned"]]
+    pruned_views = [v for v in views if v["pruned"]]
+    qualified = [v for v in active if v["state"] == "qualified"]
+    unknown = [v for v in active if v["state"] == "unknown"]
+    disqualified = [v for v in active if v["state"] == "disqualified"]
     qcodes = [
         v["code"]
-        for v in sorted(qualified, key=lambda v: (-v["size"], v["code"]))
+        for v in sorted(qualified, key=functools.cmp_to_key(_etf_view_cmp))
     ]
     ucodes = sorted(v["code"] for v in unknown)
     dcodes = sorted(v["code"] for v in disqualified)
@@ -623,16 +685,28 @@ def _decision_row_issues(
         if not qualified:
             issues.append("pass 但无合格候选")
         else:
-            best = sorted(qualified, key=lambda v: (-v["size"], v["code"]))[0]
+            best = sorted(qualified, key=functools.cmp_to_key(_etf_view_cmp))[0]
             best_size = best["size"]
             best_code = best["code"]
-            best_key = (-best_size, best_code)
             threats = sorted(
                 v["code"]
                 for v in unknown
-                if v["size"] is None or (-v["size"], v["code"]) < best_key
+                if v["size"] is None or v["size"] >= best_size
             )
-            proven = not threats
+            # 剪枝只能是“规模严格小于已核实合格最优”，否则不能证明其不可能胜出。
+            for v in pruned_views:
+                if v["size"] is None or v["size"] >= best_size:
+                    issues.append(
+                        f"候选 {v['code']} 被剪枝但规模未经验证严格小于 {best_code}")
+            if isinstance(dec.get("pruned_candidates"), list):
+                want_pruned = sorted(v["code"] for v in pruned_views)
+                if sorted(str(x) for x in dec.get("pruned_candidates") or []) != want_pruned:
+                    issues.append(
+                        f"pruned_candidates={dec.get('pruned_candidates')!r} != {want_pruned!r}")
+            # 跟踪ETF名单未完全确认时，生产必须降为“未证实绝对最大”。
+            if dec.get("list_confirmed") is False and bool(dec.get("size_max_proven")):
+                issues.append("list_confirmed=False 却声称 size_max_proven=True")
+            proven = (not threats) and dec.get("list_confirmed") is not False
             if str(dec.get("reason") or "") != "":
                 issues.append(f"pass 决策 reason 应为空：{dec.get('reason')!r}")
             if dec.get("selected_code") != best_code:
@@ -683,7 +757,8 @@ def _decision_row_issues(
             issues.append("reject 但 size_max_proven=True")
         if bool(row.get("size_max_proven")) or str(row.get("size_max_label") or ""):
             issues.append("reject 但 row.size_max_proven/size_max_label 非空")
-        if row_status != "rejected" or fail_reason != dec.get("reason"):
+        expected_reject_fail = dec.get("reason_text") or dec.get("reason")
+        if row_status != "rejected" or fail_reason != expected_reject_fail:
             issues.append(
                 f"reject 行终态不一致：row={row_status}/{fail_reason!r} "
                 f"dec={status}/{dec.get('reason')!r}"
@@ -691,20 +766,33 @@ def _decision_row_issues(
         if not disqualified:
             issues.append("reject 但无不合格候选")
         else:
-            best = sorted(
-                disqualified,
-                key=lambda v: (
-                    -(v["size"] if v["size"] is not None else Decimal(0)),
-                    v["code"],
-                ),
-            )[0]
+            lifecycle = [
+                v for v in disqualified
+                if v["raw"].get("lifecycle_disqualified") is True
+            ]
+            if lifecycle:
+                best = sorted(lifecycle, key=lambda v: v["code"])[0]
+            else:
+                best = sorted(
+                    disqualified,
+                    key=lambda v: (
+                        -(v["size"] if v["size"] is not None else Decimal(0)),
+                        v["code"],
+                    ),
+                )[0]
             if row_etf != best["raw"]:
                 issues.append("reject 时 row.etf 不是 oracle 选出的最大不合格候选对象")
-            tier = str(best["raw"].get("tier") or "")
-            want_reason = {
-                "L2": "etf_premium_over_5",
-                "L1": "etf_not_tradable",
-            }.get(tier, "size_below_2yi")
+            if lifecycle:
+                want_reason = str(
+                    best["raw"].get("lifecycle_reject_reason_code")
+                    or "etf_terminated_liquidated"
+                )
+            else:
+                tier = str(best["raw"].get("tier") or "")
+                want_reason = {
+                    "L2": "etf_premium_over_5",
+                    "L1": "etf_not_tradable",
+                }.get(tier, "size_below_2yi")
             if dec.get("reason") != want_reason:
                 issues.append(
                     f"reject reason={dec.get('reason')!r} != {want_reason!r}"
