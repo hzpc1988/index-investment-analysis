@@ -728,11 +728,6 @@ a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid #2f
 table tbody tr:hover{background:#f6f9f2}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
 
-/* 回退取数摘要：仅保留按实际日期计入的短行；指标缺口下沉到各指标折叠卡。 */
-.fallback-summary{margin:10px 0;padding:8px 12px;border:1px solid #c9d3df;
-  background:#f6f8fb;color:#32475b;border-radius:9px;font-size:12px;line-height:1.65}
-.fallback-summary b{color:#2c4358}
-
 /* 每指标独立折叠卡：绿色小箭头紧跟标题，与 30px 标题视觉居中；展开为可读浮层卡。 */
 .panel-head{position:relative}
 .panel-title{display:flex;align-items:center;gap:2px}
@@ -799,33 +794,44 @@ details.gap-fold>summary:focus-visible{outline:2px solid #2f5d8a;outline-offset:
   line-height:1.5;font-variant-numeric:tabular-nums;white-space:nowrap}
 .gap-date time{color:#5f7365;font-weight:650}
 .gap-empty{margin:0;padding:24px 18px;color:#617468;font-size:12.5px;line-height:1.6;text-align:center}
-/* v483: 六列 KPI 整行水平垂直居中；标签/值统一字体族与字号并明显放大，桌面/手机/打印自适应不溢出。 */
-.kpis{overflow:visible}
+/* v484: 六列 KPI 卡片——小标签/大数字；等宽居中、轻底细边圆角；手机 3×2，打印六列。 */
+.kpis{display:grid!important;grid-template-columns:repeat(6,minmax(0,1fr))!important;gap:10px!important;
+  background:transparent!important;border:0!important;border-radius:0!important;
+  margin:14px 0 14px!important;overflow:visible!important;align-items:stretch!important}
 .kpis .kpi{display:flex!important;flex-direction:column!important;align-items:center!important;
-  justify-content:center!important;gap:.28em!important;padding:.74em .32em!important;
-  text-align:center!important;min-width:0!important;font-family:inherit!important;
-  font-size:clamp(11px,3.3vw,17px)!important;line-height:1.25!important}
-.kpis .kpi:last-child{border-right:0}
+  justify-content:center!important;gap:6px!important;padding:15px 10px 14px!important;
+  min-width:0!important;text-align:center!important;font-family:inherit!important;
+  background:linear-gradient(180deg,#fffefb 0%,#faf8f1 100%)!important;
+  border:1px solid #e6e0d2!important;border-radius:14px!important;
+  box-shadow:0 1px 2px rgba(45,55,35,.035)!important;
+  transition:border-color .15s ease,box-shadow .15s ease,background-color .15s ease}
+.kpis .kpi:hover{border-color:#d2ddcf!important;background:#fffefb!important;
+  box-shadow:0 3px 10px rgba(40,65,45,.06)!important}
 .kpis .kpi--denom{position:relative}
-.kpis .kpi b,.kpis .kpi>span,.kpis .kpi .kpi-label{font-family:inherit!important;
-  font-size:1em!important;line-height:1.25!important;letter-spacing:0!important}
+.kpis .kpi b,.kpis .kpi .kpi-label{font-family:inherit!important;font-size:13px!important;
+  font-weight:600!important;line-height:1.3!important;letter-spacing:.01em!important;
+  color:#6b796e!important;margin:0!important;padding:0!important}
 .kpis .kpi b{display:inline-flex!important;align-items:center!important;justify-content:center!important;
-  gap:.26em!important;margin:0!important;padding:0!important;font-weight:700!important;
-  color:var(--muted);white-space:nowrap!important;overflow:visible!important;
-  text-overflow:clip!important;flex:0 0 auto!important}
-.kpis .kpi>span{display:inline-block!important;font-weight:700!important;color:var(--ink)!important;
-  font-variant-numeric:tabular-nums!important;white-space:nowrap!important;flex:0 0 auto!important}
-.kpis .kpi .sw{width:.44em;height:.44em;margin-right:.28em;border-radius:3px;flex:0 0 auto}
+  gap:6px!important;white-space:nowrap!important;overflow:visible!important;text-overflow:clip!important;
+  flex:0 0 auto!important}
 .kpis .kpi .kpi-label{display:inline-flex!important;align-items:center!important;
-  justify-content:center!important;gap:.08em!important;min-width:0!important;flex-wrap:nowrap}
+  justify-content:center!important;gap:1px!important;min-height:24px!important;
+  min-width:0!important;flex-wrap:nowrap!important}
 .kpis .kpi .kpi-label b{display:inline-block!important}
+.kpis .kpi>span{display:inline-block!important;font-family:inherit!important;
+  font-size:23px!important;font-weight:650!important;line-height:1.18!important;
+  letter-spacing:-.2px!important;color:#1b2e23!important;font-variant-numeric:tabular-nums!important;
+  white-space:nowrap!important;flex:0 0 auto!important}
+.kpis .kpi .sw{width:7px!important;height:7px!important;margin:0!important;border-radius:50%!important;
+  flex:0 0 auto;opacity:.82;vertical-align:0!important}
 details.gap-fold.kpi-fold{position:static!important;align-self:center!important;flex:0 0 auto!important;
-  margin:0!important;padding:0!important;border:0!important;font-size:1em!important;line-height:1.25!important}
+  display:inline-flex!important;margin:0!important;padding:0!important;border:0!important;
+  font-size:13px!important;line-height:1!important}
 details.gap-fold.kpi-fold>summary{display:inline-flex!important;align-items:center!important;
-  justify-content:center!important;width:1.5em!important;height:1.5em!important;
-  min-width:1.5em!important;padding:0!important;margin:0!important;border:0!important;
+  justify-content:center!important;width:24px!important;height:24px!important;
+  min-width:24px!important;padding:0!important;margin:0!important;border:0!important;
   border-radius:50%!important;vertical-align:middle!important}
-.kpi-fold .gap-chevron{width:.8em!important;height:.8em!important;stroke-width:2.4}
+.kpi-fold .gap-chevron{width:20px!important;height:20px!important;stroke-width:2.2}
 .kpi-fold .gap-body{left:auto!important;right:0!important;top:calc(100% + 10px)!important;
   width:min(640px,calc(100vw - 44px))!important;max-width:calc(100vw - 44px)!important}
 .kpi-fold .gap-body .gap-popover{border-top-width:3px}
@@ -835,10 +841,15 @@ details.gap-fold.kpi-fold>summary{display:inline-flex!important;align-items:cent
   .kpi-fold .gap-body{left:auto!important;right:0!important;
     width:min(640px,calc(100vw - 44px))!important;max-width:calc(100vw - 44px)!important}
 }
-@media(max-width:600px){
-  .kpis .kpi{font-size:clamp(11px,3.3vw,15px)!important;padding:.7em .1em!important}
-  .kpis .kpi .kpi-label{flex-wrap:wrap!important;row-gap:1px!important}
-  .kpis .kpi .sw{margin-right:.18em}
+@media(max-width:700px){
+  .kpis{grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:8px!important}
+  .kpis .kpi{padding:12px 8px 11px!important;gap:4px!important;border-radius:12px!important}
+  .kpis .kpi b,.kpis .kpi .kpi-label{font-size:11.5px!important}
+  .kpis .kpi>span{font-size:20px!important}
+  .kpis .kpi .sw{width:6px!important;height:6px!important}
+  details.gap-fold.kpi-fold{font-size:11.5px!important}
+  details.gap-fold.kpi-fold>summary{width:22px!important;height:22px!important;min-width:22px!important}
+  .kpi-fold .gap-chevron{width:20px!important;height:20px!important}
 }
 @media(max-width:520px){
   .panel-head h2{font-size:24px;letter-spacing:-.3px}
@@ -857,9 +868,16 @@ details.gap-fold.kpi-fold>summary{display:inline-flex!important;align-items:cent
     border-radius:8px;box-shadow:none;background:#fff}
   .gap-list{overflow:visible;max-height:none}
   .gap-item{break-inside:avoid;box-shadow:none}
+  .kpis{display:grid!important;grid-template-columns:repeat(6,minmax(0,1fr))!important;gap:8px!important;
+    background:transparent!important;border:0!important}
+  .kpis .kpi{padding:11px 8px!important;background:#fff!important;border:1px solid #cfd7cc!important;
+    border-radius:10px!important;box-shadow:none!important;break-inside:avoid!important}
+  .kpis .kpi b,.kpis .kpi .kpi-label{font-size:12px!important}
+  .kpis .kpi>span{font-size:22px!important}
+  .kpis .kpi .kpi-label{display:block!important}
   .kpis .kpi--denom{display:flex!important;flex-direction:column!important;align-items:center!important}
   details.gap-fold.kpi-fold{display:block!important;position:static!important;width:100%!important;
-    font-size:1em!important}
+    font-size:12px!important}
   details.gap-fold.kpi-fold>summary{display:none!important}
   .kpi-fold .gap-body{position:static!important;left:auto!important;right:auto!important;
     top:auto!important;width:auto!important;max-width:100%!important;margin-top:8px!important}
@@ -1268,7 +1286,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         l = latest
         gap_fold = _gap_fold_html(label, gaps_for, inline=True)
         kpis = []
-        for z, color in zip(ZONES, ("#2E7D4F","#A7CDB0","#E6C46C","#E8A79E","#C6534C")):
+        for z, color in zip(ZONES, ("#5E9476","#9DC3AC","#D6BF7E","#D9A9A2","#C17C77")):
             kpis.append(f'<div class="kpi"><b><i class="sw" style="background:{color}"></i>{z}</b>'
                         f'<span>{l[z]*100:.2f}%</span></div>')
         kpis.append(
@@ -1313,15 +1331,6 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     _fb = meta.get("fallback_indices") or []
     _mg = meta.get("metric_gaps") or []
     _fb_lines = _fallback_summary_lines(_fb)
-    _fb_html = ""
-    if _fb_lines:
-        _fb_items = [html.escape(x) for x in _fb_lines[:80]]
-        if len(_fb_lines) > 80:
-            _fb_items.append(html.escape(f"……等 {len(_fb_lines)} 只"))
-        _fb_html = (
-            '<div class="fallback-summary" role="note">'
-            "<b>实际数据日取数（按实际日期计入）：</b><br>"
-            + "<br>".join(_fb_items) + "</div>")
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>估值分布 {_report_date}</title><style>{css}</style></head><body>
@@ -1332,7 +1341,6 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
       <p>{_hero_date or ("数据截止 " + str(meta.get("end","—")))}。</p>
     </div>
   </div>
-  {_fb_html}
   <div class="meta">
     <div class="card"><b>指数总数</b><span>{meta["total"]}</span></div>
     <div class="card"><b>成功取数</b><span>{meta["loaded"]}</span></div>

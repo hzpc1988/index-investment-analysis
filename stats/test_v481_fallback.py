@@ -306,5 +306,7 @@ def test_distribution_main_counts_actual_dates_and_reports_fallback(monkeypatch,
     assert "000905" in md and "T-2" in md and "000906" in md
     assert "指标窗口缺口（不计入）" not in md
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
-    assert "实际数据日取数" in html and "T-1" in html and "T-2" in html
+    # v485：HTML 不再输出顶部重复的“实际数据日取数”独立块；市场实际数据日页头事实保留。
+    assert "实际数据日取数" not in html and "fallback-summary" not in html
+    assert "实际数据日 2026-12-15" in html
     assert "指标窗口缺口（不计入）" not in html
