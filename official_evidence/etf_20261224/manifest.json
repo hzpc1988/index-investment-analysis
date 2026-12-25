@@ -14,7 +14,7 @@
       "note": "产品页最新净值（12-23）0.7217；用于PCF净值日期交叉核对。",
       "file": "159508_huaan_page_20261224.html",
       "bytes": 85813,
-      "sha256": "d95ff441863d485e3045eb4b23920dd7211cdcd8bb7e9b5ea50916f4190dde0a"
+      "sha256": "e4204b6787046d8063d91d3cdaedc06fc148b8092ad7f17b9d4fc2983c99a180"
     },
     {
       "code": "159508",
@@ -25,7 +25,7 @@
       "note": "PCF公告日期12-22，内容为2026-12-21信息：基金份额净值0.7386。",
       "file": "159508_huaan_pcf_querydate_2026-12-22.html",
       "bytes": 64635,
-      "sha256": "a9eab7980ec79a60c16a7a906472580eea4379473196ae4f8633f5e0718af3dc"
+      "sha256": "f79d75cc1b7f9826327de7e95fc5856986a7feec08d7dc683fb6b9c508b03d73"
     },
     {
       "code": "159508",
@@ -36,7 +36,7 @@
       "note": "PCF公告日期12-23，内容为2026-12-22信息：基金份额净值0.7296。",
       "file": "159508_huaan_pcf_querydate_2026-12-23.html",
       "bytes": 64635,
-      "sha256": "47bd5f09563dc0dfc4ea7e1fb22f24f678dd6c8cca702ca76ab4e325bd99da92"
+      "sha256": "7a176004038532ff42180099a8ea156527e8415a4a13a2a5e777aa58d067ba9a"
     },
     {
       "code": "159508",
@@ -47,7 +47,7 @@
       "note": "PCF公告日期12-24，内容为2026-12-23信息：基金份额净值0.7217；PCF日期不得当作净值日期。",
       "file": "159508_huaan_pcf_querydate_2026-12-24.html",
       "bytes": 64635,
-      "sha256": "eed43e034f371087c666b05a082674b07ab9db043bc71fbddc4868920170b8bd"
+      "sha256": "a988d9a43e263182f34c1c85b1a25f5f6e78ed3fa844bc5be966e3f196499c48"
     },
     {
       "code": "159839",
@@ -71,7 +71,7 @@
       "note": "产品页净值表：12-21=0.3584、12-22=0.3540、12-23=0.3501；从官方原始页面逐行提取，原页面含疑似 token 赋值的公开脚本，整页不入公开仓库，仅留 URL/原始字节哈希/字节数。",
       "file": "159859_thfund_official_nav_rows_20261224.json",
       "bytes": 2194,
-      "sha256": "13cb6fa27daffaea866e3ceb36fb043b1b341d49b2147676547da63eaeeef158"
+      "sha256": "97dfb3ac8ef24c575e5697f4196fceca9d78c9067f7983570e52133f1495bee6"
     },
     {
       "code": "159895",
@@ -139,7 +139,7 @@
       "note": "POST pageNum=0&funcNo=520006&fundCode=512970；最新四条：12-04=1.2569、12-03=1.2845、12-02=1.2881、12-01=1.2821。",
       "file": "512970_pingan_nav_api_20261224.json",
       "bytes": 2147,
-      "sha256": "ba341be52b283aca9b5e0b3646a9765f31338ed57f2f0242ed4eb7b75cba731a"
+      "sha256": "25d8eba07e5e50fa249f509abf23e2b9febd54fa6320114def62462897f6a211"
     },
     {
       "code": "512970",
