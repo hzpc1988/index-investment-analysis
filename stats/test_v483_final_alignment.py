@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v483 最终统一口径回归：生命周期硬筛、可证明剪枝、同规模新规与官方净值。"""
+"""v483 最终统一口径回归：生命周期硬筛、同口径同日提前停止深查、同规模新规与官方净值。"""
 from __future__ import annotations
 
 import datetime as dt
@@ -190,6 +190,8 @@ def test_tiebreak_fee_then_premium_then_amount_then_code():
 
 def test_same_size_unknown_is_always_threat_but_strictly_smaller_is_not():
     import calc_oracle as co
+    same = {"shares_date": "2026-12-22", "nav_date": "2026-12-23",
+            "trade_date": "2026-12-23"}
     got = co.decide_etf([
         _candidate("159915", "50000"),
         _candidate("510300", "50000", other_checks="unknown"),
@@ -197,13 +199,21 @@ def test_same_size_unknown_is_always_threat_but_strictly_smaller_is_not():
     assert got.size_max_proven is False
     assert got.threats == ("510300",)
     got2 = co.decide_etf([
-        _candidate("510300", "50000"),
-        _candidate("159915", "40000", other_checks="unknown"),
+        _candidate("510300", "50000", **same),
+        _candidate("159915", "40000", other_checks="unknown", **same),
     ])
     assert got2.size_max_proven is True and got2.threats == ()
+    # 异日数字更小不具同口径同日可比性，仍须作为威胁继续查。
+    got3 = co.decide_etf([
+        _candidate("510300", "50000", **same),
+        _candidate("159915", "40000", other_checks="unknown",
+                   shares_date="2026-12-21", nav_date="2026-12-22",
+                   trade_date="2026-12-22"),
+    ])
+    assert got3.size_max_proven is False and got3.threats == ("159915",)
 
 
-def test_pruning_skips_deep_fetch_for_proven_smaller_and_records_not_evaluated(monkeypatch):
+def test_smaller_same_date_skips_deep_fetch_and_records_plain_wording(monkeypatch):
     import screen
     target = dt.date(2026, 12, 23)
     monkeypatch.setattr(screen, "_cached_end", lambda info: target)
@@ -276,11 +286,17 @@ def test_pruning_skips_deep_fetch_for_proven_smaller_and_records_not_evaluated(m
     by_code = {x["code"]: x for x in out["etfs"]}
     assert by_code["510002"]["verification_state"] == "not_evaluated"
     assert by_code["510002"]["pruned"] is True
-    assert "未作资格判定" in by_code["510002"]["verification_reason"]
+    assert by_code["510002"]["verification_reason"] == screen.ETF_PRUNED_TEXT
+    assert by_code["510002"]["verification_label"] == screen.ETF_PRUNED_TEXT
+    basis = by_code["510002"]["prune_basis"]
+    assert basis["candidate_shares_date"] == basis["best_shares_date"]
+    assert basis["candidate_nav_date"] == basis["best_nav_date"]
+    assert Decimal(basis["candidate_size_yuan"]) < Decimal(basis["best_size_yuan"])
+    assert screen.ETF_PRUNED_TEXT in out["note"]
     assert "510002" not in calls
     # 510003 规模未取到，按既有规则做至多 3 轮定向重取；首轮是 A→未知规模威胁。
     assert calls[:2] == ["510001", "510003"]
     assert "510003" in out["unknown_candidates"]
     assert "510002" not in out["unknown_candidates"]
-    # 同规模/未知规模候选继续作为未证实绝对最大威胁；只有严格更小才可剪枝。
+    # 同规模/未知规模候选继续作为未证实绝对最大威胁；只有同口径同日严格更小才停止深查。
     assert out["oracle"]["threats"] == ["510003"]

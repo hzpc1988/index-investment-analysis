@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import functools
 import gzip
 import hashlib
 import json
@@ -24,6 +25,8 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import report_contract as C
+
+_ETF_PRUNED_TEXT = "规模比已选ETF小，其他没查；不等于不合格。"
 
 
 def _check(checks: list[dict[str, Any]], cid: str, ok: bool, **extra: Any) -> bool:
@@ -56,6 +59,47 @@ def _embedded(html_text: str) -> tuple[dict[str, str], dict[str, str], list[str]
     return hashes, texts, errors
 
 
+def _date_consistency_issues(results: dict[str, Any], dist_manifest: dict[str, Any],
+                             emb_texts: dict[str, str], parent_text: str,
+                             blobs: dict[str, bytes], manifest: dict[str, Any]) -> list[str]:
+    """逐市场核对 results、分布清单、两份子报告、父页头和 Markdown 的实际数据日。"""
+    issues: list[str] = []
+    counts = results.get("counts") or {}
+    se, de = counts.get("data_end_by_area") or {}, dist_manifest.get("data_end_by_area") or {}
+    # 旧式最小夹具/历史合成分布清单没有逐市场实际数据日字段：仅共享旧契约的
+    # 风险说明仍由原检查覆盖；真实新报告（distribution.py 已写该字段）强制核对。
+    if not se or not de:
+        return []
+    if de != se:
+        issues.append(f"分布清单实际数据日 {de!r} != results {se!r}")
+    if list(dist_manifest.get("target_unconfirmed") or []) != list(results.get("target_unconfirmed") or []):
+        issues.append("分布/选指的交易日未确认市场不一致")
+    texts = {
+        "screen_html": emb_texts.get("screen", ""),
+        "distribution_html": emb_texts.get("distribution", ""),
+        "parent_html": parent_text,
+    }
+    for role, name in (("screen/report.md", "screen_md"),
+                       ("distribution/report.md", "dist_md")):
+        rel = next((a["path"] for a in manifest.get("artifacts") or []
+                    if a.get("role") == role), "")
+        if rel and rel in blobs:
+            texts[name] = blobs[rel].decode("utf-8", errors="replace")
+    labels = {"cn": "A股", "hk": "港股", "us": "美股"}
+    for name, txt in texts.items():
+        for area, lab in labels.items():
+            if area not in se:
+                continue
+            found = re.findall(
+                re.escape(lab) + r"（\d+）实际数据日 (\d{4}-\d{2}-\d{2})", txt)
+            if not found:
+                issues.append(f"{name} 缺少 {lab} 实际数据日页头")
+            elif any(d != se[area] for d in found):
+                issues.append(
+                    f"{name} {lab} 实际数据日 {sorted(set(found))} != results {se[area]}")
+    return issues
+
+
 def _snapshot_files(root: pathlib.Path, out: pathlib.Path,
                     manifest: dict[str, Any]) -> tuple[dict[str, bytes], dict[str, Any], dict[str, str]]:
     """一次性读入受审字节快照；后续检查都只用内存字节，防止审计中换文件。"""
@@ -74,6 +118,138 @@ def _snapshot_files(root: pathlib.Path, out: pathlib.Path,
             if p.stat().st_size <= 128 * 1024 * 1024:
                 pass
     return blobs, manifest, {}
+
+
+def _kv_dec(value: Any) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        d = Decimal(str(value).strip().replace(",", ""))
+    except (InvalidOperation, ValueError):
+        return None
+    return d if d.is_finite() else None
+
+
+def _kv_size_yuan(x: dict[str, Any]) -> Decimal | None:
+    """优先未舍入规模；兼容旧 key_values 仅有 size_exact_yi/size 的行。"""
+    for key in ("oracle_size_yuan", "size_yuan"):
+        d = _kv_dec(x.get(key))
+        if d is not None:
+            return d
+    for key in ("size_exact_yi", "size"):
+        d = _kv_dec(x.get(key))
+        if d is not None:
+            return d * Decimal("100000000")
+    return None
+
+
+def _kv_fee_inputs(x: dict[str, Any]) -> tuple[Decimal | None, bool]:
+    fee_ok = (x.get("fee_complete") is True and x.get("fee") is not None
+              and not x.get("fee_missing_components"))
+    fee = _kv_dec(x.get("fee")) if fee_ok else None
+    return fee, bool(fee_ok and fee is not None)
+
+
+def _kv_tie_inputs(x: dict[str, Any]) -> dict[str, Any]:
+    fee, fee_ok = _kv_fee_inputs(x)
+    prem = _kv_dec(x.get("premium_pct"))
+    if prem is not None:
+        prem = abs(prem)
+    return {
+        "fee": fee, "fee_ok": fee_ok,
+        "premium_abs": prem,
+        "premium_basis": str(x.get("premium_basis") or ""),
+        "amount_avg_20d": _kv_dec(x.get("amount_avg_20d")),
+        "shares_date": str(x.get("shares_date") or "")[:10],
+        "nav_date": str(x.get("nav_date") or "")[:10],
+        "trade_date": str(x.get("trade_date") or "")[:10],
+    }
+
+
+def _kv_same_dates(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    aa, bb = _kv_tie_inputs(a), _kv_tie_inputs(b)
+    return bool(aa["shares_date"] and aa["nav_date"]
+                and aa["shares_date"] == bb["shares_date"]
+                and aa["nav_date"] == bb["nav_date"])
+
+
+def _kv_etf_cmp(a: dict[str, Any], b: dict[str, Any]) -> int:
+    """同 calc_oracle：未舍入规模降序；同规模仅同口径同日启动全序。"""
+    sa, sb = _kv_size_yuan(a), _kv_size_yuan(b)
+    if sa != sb:
+        if sa is None:
+            return 1
+        if sb is None:
+            return -1
+        return -1 if sa > sb else 1
+    ta, tb = _kv_tie_inputs(a), _kv_tie_inputs(b)
+    code_cmp = (str(a.get("code") or "") > str(b.get("code") or "")) - (
+        str(a.get("code") or "") < str(b.get("code") or ""))
+    if not _kv_same_dates(a, b):
+        return code_cmp
+    if not (ta["fee_ok"] and tb["fee_ok"]):
+        return code_cmp
+    if ta["fee"] != tb["fee"]:
+        return -1 if ta["fee"] < tb["fee"] else 1
+    if not (ta["trade_date"] and ta["trade_date"] == tb["trade_date"]
+            and ta["nav_date"] == tb["nav_date"]
+            and ta["premium_abs"] is not None and tb["premium_abs"] is not None):
+        return code_cmp
+    if (ta["premium_basis"] == tb["premium_basis"]
+            and ta["premium_abs"] != tb["premium_abs"]):
+        return -1 if ta["premium_abs"] < tb["premium_abs"] else 1
+    if not (ta["trade_date"] and ta["trade_date"] == tb["trade_date"]
+            and ta["amount_avg_20d"] is not None and tb["amount_avg_20d"] is not None):
+        return code_cmp
+    if ta["amount_avg_20d"] != tb["amount_avg_20d"]:
+        return -1 if ta["amount_avg_20d"] > tb["amount_avg_20d"] else 1
+    return code_cmp
+
+
+def _kv_unknown_is_threat(u: dict[str, Any], best: dict[str, Any]) -> bool:
+    us, bs = _kv_size_yuan(u), _kv_size_yuan(best)
+    if us is None or bs is None:
+        return True
+    if us < bs:
+        return not _kv_same_dates(u, best)
+    return True
+
+
+def _kv_pruned_issues(x: dict[str, Any], best: dict[str, Any], *,
+                      best_code: str, best_size: Decimal) -> list[str]:
+    code = str(x.get("code") or "?")
+    issues: list[str] = []
+    if x.get("verification_state") != "not_evaluated":
+        issues.append(f"{code}: 提前停止深查候选状态应为 not_evaluated")
+    if x.get("pruned") is not True or x.get("not_evaluated") is not True:
+        issues.append(f"{code}: 提前停止深查缺少 pruned/not_evaluated 标记")
+    if x.get("verification_reason") != _ETF_PRUNED_TEXT:
+        issues.append(f"{code}: 对外说明不是统一短句")
+    if x.get("verification_label") != _ETF_PRUNED_TEXT:
+        issues.append(f"{code}: 对外标签不是统一短句")
+    cs = _kv_size_yuan(x)
+    if cs is None or not (cs < best_size):
+        issues.append(f"{code}: 未能证明未舍入规模严格小于已选 {best_code}")
+    if not _kv_same_dates(x, best):
+        issues.append(f"{code}: 与已选 {best_code} 的份额/净值实际日期并非同口径同日")
+    basis = x.get("prune_basis")
+    if not isinstance(basis, dict):
+        issues.append(f"{code}: 缺少 prune_basis 同口径同日证据")
+    else:
+        if basis.get("reason") != "same_caliber_dates_size_strictly_smaller_than_qualified_best":
+            issues.append(f"{code}: prune_basis.reason 非法")
+        if str(basis.get("best_code") or "") != best_code:
+            issues.append(f"{code}: prune_basis.best_code 非已选最优")
+        if _kv_dec(basis.get("best_size_yuan")) != best_size:
+            issues.append(f"{code}: prune_basis.best_size_yuan 与已选规模不符")
+        if _kv_dec(basis.get("candidate_size_yuan")) != cs:
+            issues.append(f"{code}: prune_basis.candidate_size_yuan 与候选规模不符")
+        tx, tb = _kv_tie_inputs(x), _kv_tie_inputs(best)
+        for side, tv in (("candidate", tx), ("best", tb)):
+            for field in ("shares_date", "nav_date"):
+                if str(basis.get(f"{side}_{field}") or "")[:10] != tv[field]:
+                    issues.append(f"{code}: prune_basis.{side}_{field} 与冻结字段不符")
+    return issues
 
 
 def _key_values_check(kv: dict[str, Any], counts: dict[str, Any],
@@ -114,22 +290,31 @@ def _key_values_check(kv: dict[str, Any], counts: dict[str, Any],
         cand = row.get("etfs") or []
         if cand:
             try:
-                def _sz(x: dict[str, Any]) -> Decimal | None:
-                    if x.get("size_yuan") is not None:
-                        return Decimal(str(x["size_yuan"])) / Decimal("100000000")
-                    if x.get("size_exact_yi") is not None:
-                        return Decimal(str(x["size_exact_yi"]))
-                    return Decimal(str(x["size"])) if x.get("size") is not None else None
                 q = [x for x in cand if x.get("verification_state") == "qualified"]
                 u = [x for x in cand if x.get("verification_state") == "unknown"]
-                if q:
-                    best = sorted(q, key=lambda x: (-(_sz(x) or Decimal("-1")), str(x.get("code") or "")))[0]
+                stopped = [
+                    x for x in cand
+                    if x.get("verification_state") == "not_evaluated"
+                    or x.get("pruned") is True
+                ]
+                if not q:
+                    bad.append(f"{key}: selected without qualified candidate")
+                else:
+                    best = sorted(q, key=functools.cmp_to_key(_kv_etf_cmp))[0]
                     if str(best.get("code")) != str(row.get("etf_code")):
-                        bad.append(f"{key}: selected not max qualified")
-                    bsz = _sz(best)
-                    threats = [x for x in u if _sz(x) is None or _sz(x) > bsz
-                               or (_sz(x) == bsz and str(x.get("code") or "") < str(best.get("code") or ""))]
-                    expected = not threats
+                        bad.append(f"{key}: selected not max qualified after full same-size order")
+                    bsz = _kv_size_yuan(best)
+                    if bsz is None:
+                        bad.append(f"{key}: max qualified missing exact size")
+                    list_confirmed = row.get("list_confirmed", True) is not False
+                    if stopped and not list_confirmed:
+                        bad.append(f"{key}: list unconfirmed but candidates were stopped early")
+                    threats = [x for x in u if _kv_unknown_is_threat(x, best)]
+                    for x in stopped:
+                        bad.extend(_kv_pruned_issues(
+                            x, best, best_code=str(best.get("code") or ""),
+                            best_size=bsz if bsz is not None else Decimal("-1")))
+                    expected = bool(not threats and list_confirmed)
                     if bool(row.get("size_max_proven")) != expected:
                         bad.append(f"{key}: size_max_proven mismatch")
             except (InvalidOperation, TypeError, ValueError):
@@ -288,6 +473,22 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
     for r in rows:
         area_calc[r.get("area")] = area_calc.get(r.get("area"), 0) + 1
     _check(checks, "counts.by_area", bool(rows) and by_area == area_calc and sum(area_calc.values()) == int(counts.get("total", -1)))
+
+    # v486：两份子报告、父级页头、Markdown 与 results/seal 的实际数据日必须逐市场一致。
+    # 仅在冻结分布 number_manifest 存在时强制（最小交付夹具无分布清单时跳过）。
+    date_issues: list[str] = []
+    dist_nm_rel = next((a["path"] for a in manifest.get("artifacts") or []
+                        if a.get("role") == "distribution/number_manifest.json"), "")
+    if dist_nm_rel and dist_nm_rel in blobs:
+        try:
+            _dm = json.loads(blobs[dist_nm_rel].decode("utf-8"))
+            date_issues = _date_consistency_issues(
+                results, _dm, emb_texts, raw.decode("utf-8", errors="replace"),
+                blobs, manifest)
+        except Exception as exc:  # noqa: BLE001
+            date_issues.append(f"实际数据日一致性检查异常：{type(exc).__name__}: {exc}")
+    _check(checks, "dates.subreports", not date_issues,
+           **({"issues": date_issues[:20]} if date_issues else {}))
 
     # claims：唯一映射与 HTML/CSV/MD 三面对账
     try:

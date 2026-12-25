@@ -1324,8 +1324,10 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     _eb = meta.get("data_end_by_area") or {}
     _ac = meta.get("counts_by_area") or {}
     _wb = meta.get("window_by_area") or {}
+    _unconf = set(meta.get("target_unconfirmed") or [])
     _hero_date = " · ".join(
-        _vw.area_date_fact(_labels.get(a, a), _ac[a], _eb.get(a, "—"), _wb.get(a))
+        _vw.area_date_fact(_labels.get(a, a), _ac[a], _eb.get(a, "—"), _wb.get(a),
+                           unconfirmed=(a in _unconf))
         for a in ("cn", "hk", "us") if a in _ac)
     _report_date = dt.date.today().isoformat()
     _fb = meta.get("fallback_indices") or []
@@ -1369,7 +1371,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
              f"- 重点：{labels.get(focus, '全部')}",
              f"- 指数总数 {meta['total']}；成功取数 {meta['loaded']}；取数失败 {len(meta['failures'])}",
              f"- 日期范围 {meta.get('start', '—')} 至 {meta.get('end', '—')}",
-             (f"- 分区最新数据：{'；'.join(_vw.area_date_fact(_labels.get(a, a), _ac.get(a, '—'), _eb[a], _wb.get(a)) for a in ('cn','hk','us') if a in _eb)}"
+             (f"- 分区最新数据：{'；'.join(_vw.area_date_fact(_labels.get(a, a), _ac.get(a, '—'), _eb[a], _wb.get(a), unconfirmed=(a in _unconf)) for a in ('cn','hk','us') if a in _eb)}"
               if _eb else ""),
              (f"- 已剔除尾部未完全更新日期：{'、'.join(meta['partial_dates'])}"
               if meta.get("partial_dates") else ""),
@@ -1730,6 +1732,9 @@ def main(argv: list[str] | None = None) -> int:
         "generated_at": f"{end_date}T00:00:00",
         "generated_at_note": "deterministic data-date timestamp; actual build time in build_info.json",
         "date": end_date,
+        "data_end_by_area": area_end,
+        "raw_data_end_by_area": raw_area_end,
+        "counts_by_area": area_count,
         "target_unconfirmed": _unconf,
         "target_confirmed": not _unconf,
         "total": meta["total"], "loaded": meta["loaded"],

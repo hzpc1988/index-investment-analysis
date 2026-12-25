@@ -326,10 +326,37 @@ def _write_combined(out: pathlib.Path, trigger: str,
     scr_json = json.dumps(scr_html, ensure_ascii=False).replace("</", "<\\/")
     dist_json = json.dumps(dist_html, ensure_ascii=False).replace("</", "<\\/")
     counts = {}
+    _results_obj = {}
+    _dist_meta = {}
     try:
-        counts = json.loads((scr_dir / "results.json").read_text(encoding="utf-8"))["counts"]
+        _results_obj = json.loads((scr_dir / "results.json").read_text(encoding="utf-8"))
+        counts = _results_obj.get("counts") or {}
     except Exception:  # noqa: BLE001
         pass
+    try:
+        _dist_meta = json.loads((dist_dir / "number_manifest.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        pass
+    _scr_ends = counts.get("data_end_by_area") or {}
+    _dist_ends = _dist_meta.get("data_end_by_area") or {}
+    if _scr_ends and _dist_ends and _scr_ends != _dist_ends:
+        raise ValueError(
+            "两份子报告实际数据日不一致，拒绝合并：" +
+            "；".join(f"{a}: screen={_scr_ends.get(a)} distribution={_dist_ends.get(a)}"
+                      for a in sorted(set(_scr_ends) | set(_dist_ends))
+                      if _scr_ends.get(a) != _dist_ends.get(a)))
+    _unconf = sorted(set(target_unconfirmed or [])
+                     | set(_results_obj.get("target_unconfirmed") or []))
+    _date_text = ""
+    if _scr_ends:
+        import valuation_window as _vw
+        _labels = {"cn": "A股", "hk": "港股", "us": "美股"}
+        _wb = _dist_meta.get("window_by_area") or {}
+        _area_counts = counts.get("counts_by_area") or {}
+        _date_text = " · ".join(
+            _vw.area_date_fact(_labels.get(a, a), _area_counts.get(a, "—"),
+                               _scr_ends[a], _wb.get(a), unconfirmed=(a in _unconf))
+            for a in ("cn", "hk", "us") if a in _scr_ends)
     selected = counts.get("selected", "—")
     total = counts.get("total", "—")
     cutoff = counts.get("data_cutoff", "—")
@@ -381,6 +408,7 @@ button:focus-visible,a:focus-visible{{outline:2px solid #24583a;outline-offset:2
 </style></head><body><div class="wrap">
 <div class="hero"><div>
   <h1>估值分布与选指报告</h1>
+  {f'<p class="sub">{_html.escape(_date_text)}。</p>' if _date_text else ''}
 </div></div>
 <div class="toolbar">
   <div class="tabs"><button class="tab on" onclick="showTab('dist',this)">估值分布</button>

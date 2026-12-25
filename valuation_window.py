@@ -136,13 +136,16 @@ def actual_date_label(value: Any, window: Sequence[Any]) -> str:
 
 
 def area_date_fact(area_label: str, count: Any, actual: Any,
-                   window: Sequence[Any] | None) -> str:
+                   window: Sequence[Any] | None, *,
+                   unconfirmed: bool = False) -> str:
     """报告头事实句：A股（520）实际数据日 2026-12-23（T）；
-    美股（1）实际数据日 2026-12-22（T-1）。不用“未确认”警告替代事实。"""
+    美股（1）实际数据日 2026-12-22（T-1）。正常只显示实际日期；仅日历未确认
+    时在实际数据日旁追加短标记“交易日未核实”，不恢复长警告。"""
     actual_s = str(actual or "—")
     label = actual_date_label(actual_s, window or [])
     suffix = f"（{label}）" if label else ""
-    return f"{area_label}（{count}）实际数据日 {actual_s}{suffix}"
+    fact = f"{area_label}（{count}）实际数据日 {actual_s}{suffix}"
+    return fact + ("，交易日未核实" if unconfirmed else "")
 
 
 def valid_number(value: Any) -> bool:

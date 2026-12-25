@@ -125,6 +125,7 @@ SIZE_MAX_UNPROVEN_LABEL = "未证实为该指数规模最大的合格 ETF"
 C6_LABELS: dict[str, str] = dict(financial_fields.METRIC_LABELS)
 
 _ETF_STATUSES = ("pass", "reject", "unjudged")
+_ETF_PRUNED_TEXT = "规模比已选ETF小，其他没查；不等于不合格。"
 
 #: screen.screen_one 写入候选来源状态的全部合法值。
 _CANDIDATE_SOURCE_STATUSES = frozenset({
@@ -640,15 +641,16 @@ def _decision_row_issues(
             continue
         view = _etf_candidate_view(candidate)
         views.append(view)
+        issues.extend(_etf_candidate_issues(candidate, view))
         if view["pruned"]:
-            # 被剪枝候选只可记“未作资格判定”，不得写成合格/不合格，也不要求其
-            # 通过未被执行的 deep checks；剪枝证明另在 pass 分支核对。
+            # 提前停止深查的候选只可记统一短句，不得写成合格/不合格；规模与
+            # 同口径同日证据另在 pass 分支核对。
             if candidate.get("verification_state") != "not_evaluated":
-                issues.append(f"候选 {view['code']} 被剪枝但 verification_state 非 not_evaluated")
-            if "未作资格判定" not in str(candidate.get("verification_reason") or ""):
-                issues.append(f"候选 {view['code']} 被剪枝但未记“未作资格判定”")
-        else:
-            issues.extend(_etf_candidate_issues(candidate, view))
+                issues.append(f"候选 {view['code']} 提前停止深查但 verification_state 非 not_evaluated")
+            if candidate.get("verification_reason") != _ETF_PRUNED_TEXT:
+                issues.append(f"候选 {view['code']} 提前停止深查的对外说明不是统一短句")
+            if candidate.get("verification_label") != _ETF_PRUNED_TEXT:
+                issues.append(f"候选 {view['code']} 提前停止深查的对外标签不是统一短句")
     counts["candidates"] = len(etfs)
     if len(views) != len(etfs):
         return issues, counts
@@ -708,16 +710,51 @@ def _decision_row_issues(
             best = sorted(qualified, key=functools.cmp_to_key(_etf_view_cmp))[0]
             best_size = best["size"]
             best_code = best["code"]
+            def _unknown_threat(v: Mapping[str, Any]) -> bool:
+                if v["size"] is None or best_size is None:
+                    return True
+                if v["size"] < best_size:
+                    tv, tb = _etf_tie_view(v["raw"]), _etf_tie_view(best["raw"])
+                    return not (tv["shares_date"] and tv["nav_date"]
+                                and tv["shares_date"] == tb["shares_date"]
+                                and tv["nav_date"] == tb["nav_date"])
+                return True
             threats = sorted(
                 v["code"]
                 for v in unknown
-                if v["size"] is None or v["size"] >= best_size
+                if _unknown_threat(v)
             )
-            # 剪枝只能是“规模严格小于已核实合格最优”，否则不能证明其不可能胜出。
+            # 只有同口径同日、未舍入规模严格更小的提前停止深查证据才可成立。
+            _list_ok = dec.get("list_confirmed", True) is not False
             for v in pruned_views:
-                if v["size"] is None or v["size"] >= best_size:
+                tv, tb = _etf_tie_view(v["raw"]), _etf_tie_view(best["raw"])
+                if not _list_ok:
+                    issues.append(f"候选 {v['code']} 名单未完全确认却提前停止深查")
+                if v["size"] is None or best_size is None or v["size"] >= best_size:
                     issues.append(
-                        f"候选 {v['code']} 被剪枝但规模未经验证严格小于 {best_code}")
+                        f"候选 {v['code']} 提前停止深查但未舍入规模未严格小于 {best_code}")
+                if not (tv["shares_date"] and tv["nav_date"]
+                        and tv["shares_date"] == tb["shares_date"]
+                        and tv["nav_date"] == tb["nav_date"]):
+                    issues.append(
+                        f"候选 {v['code']} 与 {best_code} 的份额/净值实际日期并非同口径同日")
+                basis = v["raw"].get("prune_basis")
+                if not isinstance(basis, Mapping):
+                    issues.append(f"候选 {v['code']} 提前停止深查缺少 prune_basis 证据")
+                else:
+                    if basis.get("reason") != "same_caliber_dates_size_strictly_smaller_than_qualified_best":
+                        issues.append(f"候选 {v['code']} prune_basis.reason 非法")
+                    if str(basis.get("best_code") or "") != str(best_code):
+                        issues.append(f"候选 {v['code']} prune_basis.best_code 非已选最优")
+                    if _decimal_strlike(basis.get("best_size_yuan")) != best_size:
+                        issues.append(f"候选 {v['code']} prune_basis.best_size_yuan 与已选规模不符")
+                    if _decimal_strlike(basis.get("candidate_size_yuan")) != v["size"]:
+                        issues.append(f"候选 {v['code']} prune_basis.candidate_size_yuan 与候选规模不符")
+                    for side, tvv in (("candidate", tv), ("best", tb)):
+                        for field in ("shares_date", "nav_date"):
+                            if str(basis.get(f"{side}_{field}") or "")[:10] != tvv[field]:
+                                issues.append(
+                                    f"候选 {v['code']} prune_basis.{side}_{field} 与冻结字段不符")
             if isinstance(dec.get("pruned_candidates"), list):
                 want_pruned = sorted(v["code"] for v in pruned_views)
                 if sorted(str(x) for x in dec.get("pruned_candidates") or []) != want_pruned:
@@ -771,6 +808,8 @@ def _decision_row_issues(
     elif status == "reject":
         if qualified or unknown:
             issues.append("reject 但存在 qualified/unknown 候选分类")
+        if dec.get("list_confirmed") is False:
+            issues.append("reject 但候选名单未完全确认")
         if dec.get("selected_code") is not None:
             issues.append(f"reject 但 selected_code={dec.get('selected_code')!r}")
         if bool(dec.get("size_max_proven")):
@@ -843,13 +882,21 @@ def _decision_row_issues(
         ]
         if not unknown:
             issues.append("unjudged 但无 unknown 候选")
-        stale_only = all(v["stale"] for v in unknown)
-        want_reason = "etf_price_stale" if stale_only else "etf_data_incomplete"
+        if unknown:
+            stale_only = all(v["stale"] for v in unknown)
+            want_reason = "etf_price_stale" if stale_only else "etf_data_incomplete"
+            want_oracle_reason = "no_qualified_with_unknown"
+        else:
+            # 仅已知候选不达标且名单不完整：不得 reject，统一资料不全。
+            want_reason = "list_unconfirmed"
+            want_oracle_reason = "list_unconfirmed"
+            if dec.get("list_confirmed") is not False:
+                issues.append("unjudged 但无 unknown 且名单已确认完整（应 reject）")
         if dec.get("reason") != want_reason:
             issues.append(
                 f"unjudged reason={dec.get('reason')!r} != {want_reason!r}"
             )
-        expected_etf = unknown_raw[0] if unknown_raw else None
+        expected_etf = unknown_raw[0] if unknown_raw else None if want_reason == "list_unconfirmed" else row_etf
         if row_etf != expected_etf:
             issues.append("unjudged 时 row.etf 不是原始顺序首个 unknown 候选")
         reason_text = dec.get("reason_text")
@@ -868,7 +915,7 @@ def _decision_row_issues(
         issues.extend(_etf_oracle_object_issues(
             dec,
             status="unjudged",
-            reason="no_qualified_with_unknown",
+            reason=want_oracle_reason,
             selected_code=None,
             threats=[],
         ))

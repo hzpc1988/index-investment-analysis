@@ -3,6 +3,11 @@
   "as_of": "2026-12-24",
   "checked_at": "2026-12-24T10:19:00+08:00",
   "note": "官方公告确认的生命周期硬事实。仅记录已核实官方事实，不把未查到公告当作存续确认；状态未知不等于无ETF。",
+  "coverage": {
+    "complete": false,
+    "scope": "仅收录逐条核实的终止上市/清算硬事实；当前 2 条，不覆盖全市场 ETF 存续状态核验",
+    "through": "2026-12-24"
+  },
   "records": {
     "159895": {
       "name": "易方达中证物联网主题ETF",
@@ -15,6 +20,7 @@
       "termination_listing_date": "2026-12-22",
       "liquidation_start_date": "2026-12-22",
       "effective_from": "2026-12-22",
+      "announced_at": "2026-12-15",
       "reject_reason_code": "etf_terminated_liquidated",
       "reject_reason_text": "无合格ETF：候选ETF已终止上市并清算",
       "evidence": [
@@ -44,6 +50,7 @@
       "suspension_start": "2026-12-03",
       "liquidation_start_date": "2026-12-07",
       "effective_from": "2026-12-07",
+      "announced_at": "2026-12-04",
       "reject_reason_code": "etf_liquidated",
       "reject_reason_text": "无合格ETF：候选ETF已进入清算",
       "evidence": [

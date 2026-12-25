@@ -16,9 +16,9 @@ import calc_oracle as co  # noqa: E402  (独立 oracle 不导入任何生产模�
 D = Decimal
 
 
-def _candidate(code: str, raw_wan, nav="1", other_checks="pass") -> co.EtfCandidate:
+def _candidate(code: str, raw_wan, nav="1", other_checks="pass", **kw) -> co.EtfCandidate:
     return co.EtfCandidate(code=code, raw_wan=raw_wan, nav=nav,
-                           other_checks=other_checks)
+                           other_checks=other_checks, **kw)
 
 
 class TestEtfSizeAndThreshold(unittest.TestCase):
@@ -164,13 +164,39 @@ class TestEtfDecision(unittest.TestCase):
                 self.assertEqual(got.threats, ("159915",))
 
     def test_unknown_strictly_smaller_size_is_not_a_threat(self):
+        same = dict(shares_date="2026-12-22", nav_date="2026-12-23",
+                    trade_date="2026-12-23")
         got = co.decide_etf([
-            _candidate("510300", "50000"),
-            _candidate("159915", "40000", other_checks="unknown"),
+            _candidate("510300", "50000", **same),
+            _candidate("159915", "40000", other_checks="unknown", **same),
         ])
         self.assert_pass(got, "510300")
         self.assertTrue(got.size_max_proven)
         self.assertEqual(got.threats, ())
+
+    def test_unknown_strictly_smaller_on_different_dates_is_still_a_threat(self):
+        got = co.decide_etf([
+            _candidate("510300", "50000", shares_date="2026-12-22",
+                       nav_date="2026-12-23", trade_date="2026-12-23"),
+            _candidate("159915", "40000", other_checks="unknown",
+                       shares_date="2026-12-21", nav_date="2026-12-22",
+                       trade_date="2026-12-22"),
+        ])
+        self.assert_pass(got, "510300")
+        self.assertFalse(got.size_max_proven)
+        self.assertEqual(got.threats, ("159915",))
+
+    def test_unconfirmed_list_can_pass_unproven_but_never_absolutely_reject(self):
+        got = co.decide_etf([
+            _candidate("510300", "50000"),
+            _candidate("159915", "40000", other_checks="unknown"),
+        ], list_confirmed=False)
+        self.assert_pass(got, "510300")
+        self.assertFalse(got.size_max_proven)
+        self.assertEqual(got.reason, co.ETF_PASS_UNPROVEN)
+        rej = co.decide_etf([_candidate("510300", "20000")], list_confirmed=False)
+        self.assertEqual(rej.status, co.STATUS_UNJUDGED)
+        self.assertEqual(rej.reason, co.ETF_UNJUDGED_LIST_UNCONFIRMED)
 
     def test_multiple_threats_are_sorted_by_code(self):
         got = co.decide_etf([

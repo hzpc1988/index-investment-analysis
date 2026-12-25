@@ -100,10 +100,16 @@ def build_key_values(root: pathlib.Path, out_dir: pathlib.Path, *, day: str | No
                    for m, v in (r.get("c5") or {}).items()} if isinstance(r.get("c5"), dict) else {},
             "size_max_proven": bool(r.get("size_max_proven", True)),
             "size_max_label": r.get("size_max_label") or "",
+            "list_confirmed": bool((r.get("etf_decision") or {}).get("list_confirmed", True)),
             "etfs": [{k: x.get(k) for k in (
-                "code", "size", "size_exact_yi", "size_yuan", "shares_raw_value", "nav",
+                "code", "size", "size_exact_yi", "size_yuan", "oracle_size_yuan",
+                "shares_raw_value", "nav",
                 "data_fresh", "fresh_reason", "trade_date", "nav_date", "shares_date",
-                "tier", "verification_state", "verification_reason")} for x in (r.get("etfs") or [])],
+                "tier", "verification_state", "verification_reason", "verification_label",
+                "pruned", "not_evaluated", "prune_basis",
+                "fee", "fee_complete", "fee_missing_components",
+                "premium_pct", "premium_basis", "amount_avg_20d")}
+                for x in (r.get("etfs") or [])],
             "note": r.get("note") or "",
         })
     ledger_rows = []

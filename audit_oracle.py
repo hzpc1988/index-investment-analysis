@@ -401,13 +401,16 @@ def evaluate_c5_from_evidence(c6: Mapping[str, Any]) -> calc_oracle.C5Expectatio
 
 def evaluate_etf_from_evidence(
     candidates: Iterable[Mapping[str, Any]],
+    *,
+    list_confirmed: bool = True,
 ) -> calc_oracle.EtfDecision:
     """把 ETF 候选证据交给 ``calc_oracle.decide_etf`` 并原样返回其决策。
 
     每项必须是含 ``code, raw_wan, nav, other_checks`` 的 mapping；缺字段抛
-    ``ValueError``。只把四个证据字段传入 ``calc_oracle``（多余字段忽略）；
+    ``ValueError``。只把四个证据字段及同口径同日比较字段传入 ``calc_oracle``；
     ``raw_wan`` / ``nav`` 不做任何转换，仍由 ``calc_oracle`` 按原始类型
     （str / int / Decimal）做精确比较，float 会被 ``calc_oracle`` 拒绝。
+    ``list_confirmed`` 由调用方按冻结的名单完整性证据传入；缺省 True。
     """
     rows: list[dict[str, Any]] = []
     for index, candidate in enumerate(candidates):
@@ -422,4 +425,4 @@ def evaluate_etf_from_evidence(
             if name in candidate:
                 row[name] = candidate[name]
         rows.append(row)
-    return calc_oracle.decide_etf(rows)
+    return calc_oracle.decide_etf(rows, list_confirmed=list_confirmed)

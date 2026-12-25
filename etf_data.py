@@ -1649,11 +1649,11 @@ _SIZE_PROBE_CACHE: dict[tuple[str, str | None], dict] = {}
 
 def fetch_size(code: str, *, force: bool = False, as_of: str | None = None,
                area: str | None = None, is_qdii: bool = False) -> dict:
-    """条件2剪枝预取：只取正式份额 + 官方单位净值，估算同口径规模。
+    """条件2规模预取：只取正式份额 + 官方单位净值，估算同口径规模。
 
     不取价格/成交量/费率，不做资格判定。返回的 ``size_probe`` 标明净值权威等级：
     ``manager_official``（管理人官网官方值）或 ``dual_third_party_match``（两独立
-    第三方官方净值镜像同日量化一致）才可作“可核实规模”用于剪枝；单源第三方、
+    第三方官方净值镜像同日量化一致）才可作“可核实规模”用于提前停止深查；单源第三方、
     冲突、缓存旧值都不构成规模上界（调用方按未知规模处理）。
     """
     as_of_iso = _asof_iso(as_of)
