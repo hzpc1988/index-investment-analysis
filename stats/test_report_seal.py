@@ -41,7 +41,9 @@ def test_v428_unknown_equal_size_code_tie_is_threat():
     assert "未证实" in r["size_max_label"]
     unknown_after = _etf("999999", 1_000_000_000, tier="L3.5", data_fresh=False)
     r2 = screen._decide_etf([best, unknown_after])
-    assert r2["status"] == "pass" and r2["size_max_proven"] is True
+    # 新同规模规则：同规模未知候选可能在费率/折溢价/成交额上胜出，仍属威胁。
+    assert r2["status"] == "pass" and r2["size_max_proven"] is False
+    assert "999999" in str(r2.get("unknown_candidates") or [])
 
 
 def test_v446_auditor_issues_and_tamper_fails(tmp_path, monkeypatch):

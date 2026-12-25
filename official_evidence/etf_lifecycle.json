@@ -1,0 +1,75 @@
+{
+  "schema": "iia-etf-lifecycle-ledger/1",
+  "as_of": "2026-12-24",
+  "checked_at": "2026-12-24T10:19:00+08:00",
+  "note": "官方公告确认的生命周期硬事实。仅记录已核实官方事实，不把未查到公告当作存续确认；状态未知不等于无ETF。",
+  "coverage": {
+    "complete": false,
+    "scope": "仅收录逐条核实的终止上市/清算硬事实；当前 2 条，不覆盖全市场 ETF 存续状态核验",
+    "through": "2026-12-24"
+  },
+  "records": {
+    "159895": {
+      "name": "易方达中证物联网主题ETF",
+      "full_name": "易方达中证物联网主题交易型开放式指数证券投资基金",
+      "state": "terminated_liquidated",
+      "status_text": "已终止上市并进入清算",
+      "last_trade_date": "2026-12-14",
+      "last_operating_date": "2026-12-21",
+      "suspension_start": "2026-12-15",
+      "termination_listing_date": "2026-12-22",
+      "liquidation_start_date": "2026-12-22",
+      "effective_from": "2026-12-22",
+      "announced_at": "2026-12-15",
+      "reject_reason_code": "etf_terminated_liquidated",
+      "reject_reason_text": "无合格ETF：候选ETF已终止上市并清算",
+      "evidence": [
+        {
+          "file": "159895_efunds_termination_listing_20261217.pdf",
+          "sha256": "e21d6571836f7ef4e4e4934cfdd263b0d1b6166299419ff77dc34b69659acecb",
+          "fact": "终止上市日2026-12-22；终止申购、赎回日2026-12-22；自2026-12-15起停牌直至终止上市。"
+        },
+        {
+          "file": "159895_efunds_liquidation_20261215.pdf",
+          "sha256": "ef9d0de67a69ba05e9ee4d9493085092756eeca954a8d5a5d907a770bc9ac337",
+          "fact": "最后运作日2026-12-21；自2026-12-22起进入基金财产清算程序。"
+        },
+        {
+          "file": "159895_efunds_page_20261224.html",
+          "sha256": "9f876bd2c0abe0b2f993acf624f6fec9449c2eb24ae56fa56f50562ea3c25a32",
+          "fact": "产品页最新净值日期2026-12-21，最后运作日净值1.1572；无12-22/23存续净值。"
+        }
+      ]
+    },
+    "512970": {
+      "name": "平安中证粤港澳大湾区发展主题ETF",
+      "full_name": "平安中证粤港澳大湾区发展主题交易型开放式指数证券投资基金",
+      "state": "liquidation",
+      "status_text": "已进入清算（不再复牌）",
+      "last_trade_date": "2026-12-02",
+      "suspension_start": "2026-12-03",
+      "liquidation_start_date": "2026-12-07",
+      "effective_from": "2026-12-07",
+      "announced_at": "2026-12-04",
+      "reject_reason_code": "etf_liquidated",
+      "reject_reason_text": "无合格ETF：候选ETF已进入清算",
+      "evidence": [
+        {
+          "file": "512970_pingan_suspension_20261201.pdf",
+          "sha256": "0cfde16c980b684f9a0a53cc8c89f313a3d6daf9d8173f1e1bdd10a67f3434e6",
+          "fact": "自2026-12-03（计票日）起停牌并暂停申赎；若议案通过，自下一工作日2026-12-07起进入清算、不再复牌、不再恢复申赎。"
+        },
+        {
+          "file": "512970_pingan_resolution_20261204.pdf",
+          "sha256": "257342949d4054af76b619b0aa2c072582bbee9bca45d2e7a62110c5ba62cae0",
+          "fact": "持有人大会决议生效，自2026-12-07起进入基金财产清算程序，不再复牌及恢复申赎。"
+        },
+        {
+          "file": "512970_pingan_nav_api_20261224.json",
+          "sha256": "ba341be52b283aca9b5e0b3646a9765f31338ed57f2f0242ed4eb7b75cba731a",
+          "fact": "官方净值接口最新为2026-12-04/1.2569，无12-21/22/23净值；不是更新滞后。"
+        }
+      ]
+    }
+  }
+}

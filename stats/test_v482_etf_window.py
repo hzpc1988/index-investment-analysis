@@ -85,11 +85,11 @@ def test_candidate_b_window_fallback_per_index_and_labels(monkeypatch, tmp_path)
     t1 = candidate_b.candidates("cn", "000905", as_of="2026-12-23")
     assert [x["stockCode"] for x in t1["rows"]] == ["510500"]
     assert t1["snapshot_as_of"] == "2026-12-22" and t1["fallback"] is True
-    assert t1["fallback_label"] == "T-1回退" and t1["historical_complete"] is True
+    assert t1["fallback_label"] == "T-1" and t1["historical_complete"] is True
 
     t2 = candidate_b.candidates("cn", "000852", as_of="2026-12-23")
     assert [x["stockCode"] for x in t2["rows"]] == ["512100"]
-    assert t2["snapshot_as_of"] == "2026-12-21" and t2["fallback_label"] == "T-2回退"
+    assert t2["snapshot_as_of"] == "2026-12-21" and t2["fallback_label"] == "T-2"
 
     # T/T-1/T-2 都没有该指数覆盖：不可确认空，也不借用窗口外快照。
     none = candidate_b.candidates("cn", "000016", as_of="2026-12-23")
@@ -194,7 +194,7 @@ def test_etf_fetch_t1_t2_authoritative_price_fallback_and_no_fake_t(monkeypatch,
     assert out["trade_date"] == "2026-12-22"
     assert out["price_actual_date"] == "2026-12-22"
     assert out["price_target_date"] == "2026-12-23"
-    assert out["price_fallback"] is True and out["price_fallback_label"] == "T-1回退"
+    assert out["price_fallback"] is True and out["price_fallback_label"] == "T-1"
     assert out["price_fallback_source"] == "exchange-eod-sse"
     assert out["trade_source"] == "exchange-eod-sse" and out["price_authority_ok"] is True
     assert out["shares_date"] == "2026-12-23" and out["nav_date"] == "2026-12-23"
@@ -214,7 +214,7 @@ def test_etf_fetch_t1_t2_authoritative_price_fallback_and_no_fake_t(monkeypatch,
               _prev_price_data("2026-12-21", 1.9, 90000.0))
     out3 = etf_data.fetch("510300", force=True, as_of="2026-12-23")
     assert out3["trade_date"] == "2026-12-21"
-    assert out3["price_fallback_label"] == "T-2回退" and out3["data_fresh"] is True
+    assert out3["price_fallback_label"] == "T-2" and out3["data_fresh"] is True
     # T-2 也缺：资料不全，不拿 T-3 或腾讯单源冒充。
     (tmp_path / "etf_metrics" / "510300_2026-12-21.json").unlink()
     out4 = etf_data.fetch("510300", force=True, as_of="2026-12-23")
@@ -278,18 +278,18 @@ def test_row_cache_requires_price_fallback_metadata(monkeypatch):
     etf = {"code": "510300", "data_fresh": True, "trade_date": "2026-12-22",
            "shares_date": "2026-12-22", "nav_date": "2026-12-22",
            "expected_trade_date": "2026-12-23", "price_authority_ok": True,
-           "price_fallback": True, "price_fallback_label": "T-1回退",
+           "price_fallback": True, "price_fallback_label": "T-1",
            "price_actual_date": "2026-12-22"}
     row = screen.Row(area="cn", code="000300", name="沪深300", status="selected",
                      data_end="2026-12-22", etf=etf).as_dict()
     assert screen._row_cache_fresh(info, row, target) is False  # data_end 回退但缺每指标元数据
     row["metric_dates"] = {m: "2026-12-22" for m in ("PE", "PB", "PS")}
-    row["metric_detail"] = {m: {"date": "2026-12-22", "fallback": True, "label": "T-1回退",
-                                "reason": "T-1回退"} for m in ("PE", "PB", "PS")}
+    row["metric_detail"] = {m: {"date": "2026-12-22", "fallback": True, "label": "T-1",
+                                "reason": "T-1"} for m in ("PE", "PB", "PS")}
     assert screen._row_cache_fresh(info, row, target) is True
-    row["etf"]["price_fallback_label"] = "T-2回退"
+    row["etf"]["price_fallback_label"] = "T-2"
     assert screen._row_cache_fresh(info, row, target) is False
-    row["etf"]["price_fallback_label"] = "T-1回退"
+    row["etf"]["price_fallback_label"] = "T-1"
     row["etf"]["price_authority_ok"] = False
     assert screen._row_cache_fresh(info, row, target) is False
 

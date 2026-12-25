@@ -326,8 +326,8 @@ def detect_targets(items=None, end: dt.date | None = None, *,
         if not confirmed:
             LAST_PROBE_UNCONFIRMED.add(area)
         _why = ("" if confirmed else
-                ("，未确认最新(回退缓存)" if not probe_ok
-                 else "，未确认最新(保持候选日)"))
+                ("，探测未及候选日（回退缓存）" if not probe_ok
+                 else "，探测未及候选日（保持候选日）"))
         print(f"目标日期 {area}：{out[area]}（缓存 {max([d for d in dates if d], default='—')}，"
               f"探测 {max(probe_dates) if probe_dates else '—'}，候选 {candidate}"
               f"{_why}）", flush=True)

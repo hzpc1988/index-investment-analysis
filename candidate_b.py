@@ -689,7 +689,7 @@ def _candidates_from_snapshot(obj: dict[str, Any], index_code: str, day_iso: str
     rows = [r for r in brows
             if not r.get("listing_date") or str(r.get("listing_date"))[:10] <= day_iso]
     confirmed_empty = (not brows and str(index_code).upper() in queried)
-    label = "T" if offset == 0 else f"T-{offset}回退"
+    label = "T" if offset == 0 else f"T-{offset}"
     return {"available": True, "rows": rows, "union": u,
             "confirmed_empty": confirmed_empty, "historical_complete": True,
             "snapshot_as_of": day_iso, "fallback": offset > 0,

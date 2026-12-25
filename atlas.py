@@ -326,10 +326,37 @@ def _write_combined(out: pathlib.Path, trigger: str,
     scr_json = json.dumps(scr_html, ensure_ascii=False).replace("</", "<\\/")
     dist_json = json.dumps(dist_html, ensure_ascii=False).replace("</", "<\\/")
     counts = {}
+    _results_obj = {}
+    _dist_meta = {}
     try:
-        counts = json.loads((scr_dir / "results.json").read_text(encoding="utf-8"))["counts"]
+        _results_obj = json.loads((scr_dir / "results.json").read_text(encoding="utf-8"))
+        counts = _results_obj.get("counts") or {}
     except Exception:  # noqa: BLE001
         pass
+    try:
+        _dist_meta = json.loads((dist_dir / "number_manifest.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        pass
+    _scr_ends = counts.get("data_end_by_area") or {}
+    _dist_ends = _dist_meta.get("data_end_by_area") or {}
+    if _scr_ends and _dist_ends and _scr_ends != _dist_ends:
+        raise ValueError(
+            "两份子报告实际数据日不一致，拒绝合并：" +
+            "；".join(f"{a}: screen={_scr_ends.get(a)} distribution={_dist_ends.get(a)}"
+                      for a in sorted(set(_scr_ends) | set(_dist_ends))
+                      if _scr_ends.get(a) != _dist_ends.get(a)))
+    _unconf = sorted(set(target_unconfirmed or [])
+                     | set(_results_obj.get("target_unconfirmed") or []))
+    _date_text = ""
+    if _scr_ends:
+        import valuation_window as _vw
+        _labels = {"cn": "A股", "hk": "港股", "us": "美股"}
+        _wb = _dist_meta.get("window_by_area") or {}
+        _area_counts = counts.get("counts_by_area") or {}
+        _date_text = " · ".join(
+            _vw.area_date_fact(_labels.get(a, a), _area_counts.get(a, "—"),
+                               _scr_ends[a], _wb.get(a), unconfirmed=(a in _unconf))
+            for a in ("cn", "hk", "us") if a in _scr_ends)
     selected = counts.get("selected", "—")
     total = counts.get("total", "—")
     cutoff = counts.get("data_cutoff", "—")
@@ -339,15 +366,6 @@ def _write_combined(out: pathlib.Path, trigger: str,
     report_date = _html.escape(dt.date.today().isoformat())
     scr_link = _html.escape(scr_report.resolve().as_uri(), quote=True)
     dist_link = _html.escape(dist_report.resolve().as_uri(), quote=True)
-    _unconf = [str(a) for a in (target_unconfirmed or []) if str(a)]
-    _area_names = {"cn": "A股", "hk": "港股", "us": "美股"}
-    _warn_html = ""
-    if _unconf:
-        _warn_html = (
-            "<div class='target-warn' role='alert'>⚠️ 目标日未确认最新："
-            + _html.escape("、".join(_area_names.get(a, a) for a in _unconf))
-            + "。探测未确认最新交易日（可能回退缓存/保持候选日），"
-              "本报告不能视为已确认最新；请查看元数据 target_unconfirmed。</div>")
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="build-id" content="{build_id}">
@@ -386,14 +404,12 @@ iframe.on{{display:block}}
 button:focus-visible,a:focus-visible{{outline:2px solid #24583a;outline-offset:2px}}
 @media(prefers-reduced-motion:reduce){{*,*::before,*::after{{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}}}
 .note{{font-size:10px;color:var(--muted);margin:7px 2px 0}}
-.target-warn{{margin:10px 0;padding:9px 12px;border:1px solid #d9a441;
-  background:#fff8e5;color:#6b4d14;border-radius:9px;font-size:12px;font-weight:700}}
 @media(max-width:800px){{h1{{font-size:24px}}iframe{{height:calc(100vh - 250px);min-height:560px}}}}
 </style></head><body><div class="wrap">
 <div class="hero"><div>
   <h1>估值分布与选指报告</h1>
+  {f'<p class="sub">{_html.escape(_date_text)}。</p>' if _date_text else ''}
 </div></div>
-{_warn_html}
 <div class="toolbar">
   <div class="tabs"><button class="tab on" onclick="showTab('dist',this)">估值分布</button>
   <button class="tab" onclick="showTab('scr',this)">选指报告</button></div>

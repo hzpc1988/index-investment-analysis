@@ -107,15 +107,15 @@ def test_screen_metric_independent_fallback_and_percentile_at_actual_date(monkey
     assert row.metric_dates == {"PE": "2026-12-14", "PB": "2026-12-15",
                                 "PS": "2026-12-11"}
     assert row.metric_fallback == {"PE": True, "PB": False, "PS": True}
-    assert row.metric_fallback_reason == {"PE": "T-1回退", "PB": "T",
-                                          "PS": "T-2回退"}
+    assert row.metric_fallback_reason == {"PE": "T-1", "PB": "T",
+                                          "PS": "T-2"}
     assert row.current_values["PE"] == pytest.approx(daily[pos[dt.date(2026, 12, 14)]].pe)
     assert row.current_values["PS"] == pytest.approx(daily[pos[dt.date(2026, 12, 11)]].ps)
     assert row.current_pcts["PE"] == pcts["PE"][pos[dt.date(2026, 12, 14)]]
     assert row.current_pcts["PS"] == pcts["PS"][pos[dt.date(2026, 12, 11)]]
     assert row.current_pcts["PS"] != pcts["PS"][-1]
-    assert "PE 2026-12-14（T-1回退）" in row.note
-    assert "PS 2026-12-11（T-2回退）" in row.note
+    assert "PE 2026-12-14（T-1）" in row.note
+    assert "PS 2026-12-11（T-2）" in row.note
 
 
 def test_screen_missing_metric_beyond_t2_and_overall_date_guards(monkeypatch):
@@ -138,7 +138,7 @@ def test_screen_missing_metric_beyond_t2_and_overall_date_guards(monkeypatch):
     assert "PB" in row.metric_dates and row.metric_dates["PB"] == target.isoformat()
 
     # daily 整体到 T-1/T-2：窗口内允许继续
-    for lag, label in ((1, "T-1回退"), (2, "T-2回退")):
+    for lag, label in ((1, "T-1"), (2, "T-2")):
         d = _daily_ending(target, cal)[:-lag]
         r2, _ = _run_screen_one(monkeypatch, d, target)
         assert r2.status != "unjudged", (lag, r2.fail_reason)
@@ -165,15 +165,15 @@ def _fallback_row(area="cn", code="000300", target=dt.date(2026, 12, 15)):
     tgt = target.isoformat()
     end = (target - dt.timedelta(days=1)).isoformat()  # T-1
     detail = {m: {"metric": m, "date": end, "value": 10.0, "pct": 0.1,
-                  "offset": 1, "fallback": True, "label": "T-1回退",
-                  "reason": "T-1回退"} for m in vw.METRICS}
+                  "offset": 1, "fallback": True, "label": "T-1",
+                  "reason": "T-1"} for m in vw.METRICS}
     return screen.Row(
         area=area, code=code, name="沪深300", status="selected",
         data_end=end, target_date=tgt,
         metric_dates={m: end for m in vw.METRICS},
         metric_fallback={m: True for m in vw.METRICS},
-        metric_fallback_reason={m: "T-1回退" for m in vw.METRICS},
-        metric_detail=detail, fallback_note="估值取数回退（目标交易日 T=" + tgt + "）：PE 等",
+        metric_fallback_reason={m: "T-1" for m in vw.METRICS},
+        metric_detail=detail, fallback_note="估值实际数据日（目标交易日 T=" + tgt + "）：PE 等",
         etf={"code": "510300", "name": "300ETF", "size": 3.0, "size_yi": 3.0,
              "trade_date": tgt, "shares_date": tgt, "nav_date": tgt,
              "expected_trade_date": tgt, "data_fresh": True, "tier": "L4",
@@ -208,7 +208,7 @@ def test_row_cache_and_write_outputs_accept_only_legal_window_fallback(monkeypat
     assert counts["selected"] == 1 and counts["unjudged"] == 0
     assert counts["data_end_by_area"]["cn"] == "2026-12-14"
     csv = (tmp_path / "out" / "selected.csv").read_text(encoding="utf-8-sig")
-    assert "T-1回退" in csv and "2026-12-14" in csv
+    assert "T-1" in csv and "2026-12-14" in csv
     # 无元数据的旧落后行仍降级
     stale = _fallback_row()
     stale.metric_dates, stale.metric_detail = {}, {}
@@ -291,8 +291,8 @@ def test_distribution_main_counts_actual_dates_and_reports_fallback(monkeypatch,
     assert manifest["window_by_area"]["cn"] == ["2026-12-15", "2026-12-14", "2026-12-11"]
     fb = {x["code"]: x for x in manifest["fallback_indices"]}
     assert set(fb) == {"000300", "000905"}
-    assert fb["000300"]["last_date"] == "2026-12-14" and fb["000300"]["label"] == "T-1回退"
-    assert fb["000905"]["last_date"] == "2026-12-11" and fb["000905"]["label"] == "T-2回退"
+    assert fb["000300"]["last_date"] == "2026-12-14" and fb["000300"]["label"] == "T-1"
+    assert fb["000905"]["last_date"] == "2026-12-11" and fb["000905"]["label"] == "T-2"
     # 按实际日期计数：T 只有 000001；T-1 有 000001+000300；T-2 再加 000905
     hm = json.loads((out / "history_manifest.json").read_text(encoding="utf-8"))
     pe_hist = {x["date"]: x["denom"] for x in hm["history"]["PE"]}
@@ -302,9 +302,11 @@ def test_distribution_main_counts_actual_dates_and_reports_fallback(monkeypatch,
     csv_last = (out / "distribution_PE.csv").read_text(encoding="utf-8-sig").splitlines()[-1]
     assert csv_last.startswith("2026-12-15,") and csv_last.split(",")[-2] == "1"
     md = (out / "report.md").read_text(encoding="utf-8")
-    assert "回退取数指数" in md and "000300" in md and "T-1回退" in md
-    assert "000905" in md and "T-2回退" in md and "000906" in md
+    assert "实际数据日取数指数" in md and "000300" in md and "T-1" in md
+    assert "000905" in md and "T-2" in md and "000906" in md
     assert "指标窗口缺口（不计入）" not in md
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
-    assert "回退取数" in html and "T-1回退" in html and "T-2回退" in html
+    # v485：HTML 不再输出顶部重复的“实际数据日取数”独立块；市场实际数据日页头事实保留。
+    assert "实际数据日取数" not in html and "fallback-summary" not in html
+    assert "实际数据日 2026-12-15" in html
     assert "指标窗口缺口（不计入）" not in html

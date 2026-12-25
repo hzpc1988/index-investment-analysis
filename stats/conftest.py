@@ -7,6 +7,8 @@
 需要真实收尾的测试可恢复 `report_delivery._ORIGINAL_FINALIZE`。"""
 from __future__ import annotations
 
+import os
+
 import pytest
 
 
@@ -112,6 +114,22 @@ def _stub_delivery_audit_for_mocked_atlas(monkeypatch, request):
 
     monkeypatch.setattr(report_delivery, "finalize_generation", _fake_finalize)
     monkeypatch.setattr(report_delivery, "finalize_generation_snapshot", _fake_finalize)
+
+
+@pytest.fixture(autouse=True)
+def _restore_p1a_trace_env():
+    """v470 起 atlas._cli 会直接改写 os.environ['IIA_P1A_TRACE_DIR'] 并创建真实 trace。
+
+    入口守卫类测试只桩 main，却会经 `_cli` 泄漏该环境变量到后续测试；后续
+    `atlas.main` 因而误触发候选 B 在线刷新（写真实 docs/p1b0...json）与 trace 采集。
+    这里在每个测试后恢复调用前值，隔离测试间环境；不改变 CLI 自身行为。
+    """
+    prior = os.environ.get("IIA_P1A_TRACE_DIR")
+    yield
+    if prior is None:
+        os.environ.pop("IIA_P1A_TRACE_DIR", None)
+    else:
+        os.environ["IIA_P1A_TRACE_DIR"] = prior
 
 
 @pytest.fixture(autouse=True)
