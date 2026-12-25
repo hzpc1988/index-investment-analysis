@@ -633,11 +633,13 @@ class TestEtfEvidence:
                 assert got.selected_code is None
 
     def test_equal_size_unknown_with_smaller_code_is_threat(self):
+        same = {"shares_date": "2026-12-22", "nav_date": "2026-12-23",
+                "trade_date": "2026-12-23"}
         rows = [
-            _etf("B", "20001"),
-            _etf("A", "20001"),
-            _etf("000001", "20001", other_checks="unknown"),
-            _etf("999999", "20000.5", other_checks="unknown"),
+            _etf("B", "20001", **same),
+            _etf("A", "20001", **same),
+            _etf("000001", "20001", other_checks="unknown", **same),
+            _etf("999999", "20000.5", other_checks="unknown", **same),
         ]
         got = ao.evaluate_etf_from_evidence(rows)
         assert got.status == co.STATUS_PASS
@@ -729,18 +731,21 @@ class TestEtfEvidence:
         seen = []
         real = co.decide_etf
 
-        def spy(candidates):
+        def spy(candidates, **kw):
             rows = list(candidates)
-            seen.append(rows)
-            return real(rows)
+            seen.append((rows, kw))
+            return real(rows, **kw)
 
         monkeypatch.setattr(co, "decide_etf", spy)
-        got = ao.evaluate_etf_from_evidence([_etf("510300", "20000.0004")])
+        got = ao.evaluate_etf_from_evidence([_etf("510300", "20000.0004")],
+                                            list_confirmed=False)
         assert len(seen) == 1
-        assert seen[0] == [{
+        assert seen[0][0] == [{
             "code": "510300",
             "raw_wan": "20000.0004",
             "nav": "1",
             "other_checks": "pass",
         }]
+        assert seen[0][1] == {"list_confirmed": False}
+        assert got.size_max_proven is False
         assert got.status == co.STATUS_PASS

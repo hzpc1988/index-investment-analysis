@@ -1450,7 +1450,7 @@ def test_screen_condition3_requires_two_low_metrics():
 
 
 def test_screen_decides_etf_without_network():
-    """条件 2（v399）：只判定规模最大的候选；非 L4 大规模不得走规模兜底。"""
+    """条件 2（v399）：核验合格候选后按规模择优；非 L4 大规模不得走规模兜底。"""
     import screen
 
     # 新契约：候选必须有明确 data_fresh=True 且 trade/shares/nav 日期齐全才做定性。

@@ -52,10 +52,12 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
         "failures": [], "params": {"window": 100}, "partial_dates": [],
         "data_end_by_area": {"cn": "2026-12-15", "us": "2026-12-14"},
         "counts_by_area": {"cn": 6, "us": 1},
+        "window_by_area": {"cn": ["2026-12-15", "2026-12-14", "2026-12-11"],
+                           "us": ["2026-12-15", "2026-12-14", "2026-12-11"]},
         "fallback_indices": [{
             "area": "us", "code": ".INX", "name": "标普500",
             "target": "2026-12-15", "last_date": "2026-12-14",
-            "offset": 1, "label": "T-1回退",
+            "offset": 1, "label": "T-1",
             "metric_dates": {"PE": "2026-12-14", "PB": "2026-12-14",
                              "PS": "2026-12-14"},
             "metrics_earlier": [], "metrics_missing": [],
@@ -87,6 +89,10 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
     assert "指标窗口缺口（不计入）" not in md
     assert "目标日未确认最新" not in html
     assert "目标日未确认最新" not in md
+    assert "不能视为已确认最新" not in html and "不能视为已确认最新" not in md
+    assert "A股（6）实际数据日 2026-12-15（T）" in html
+    assert "美股（1）实际数据日 2026-12-14（T-1）" in html
+    assert "美股（1）实际数据日 2026-12-14（T-1）" in md
     assert "无可用分位/未进入估值分区" not in html
     assert "无可用分位/未进入估值分区" not in md
     # v482：标题旁不再放箭头；箭头+浮层移到“计入指数 [▾] 539”的标签与数字之间。
@@ -100,13 +106,47 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
     assert "justify-content:center;width:30px;height:30px;padding:0;border:0;border-radius:50%" in html
     assert ".gap-chevron{display:block;width:15px;height:15px;fill:none;stroke:currentColor" in html
     assert "details.gap-fold[open]>summary .gap-chevron{transform:rotate(90deg)}" in html
-    assert ".kpis{overflow:visible}" in html
-    assert ".kpi--denom{position:relative;align-items:center!important}" in html
-    assert ".kpi-label{display:inline-flex;align-items:center;gap:1px;min-width:0}" in html
-    assert "details.gap-fold.kpi-fold>summary{width:24px;height:24px;min-width:24px;border-radius:50%" in html
-    assert ".kpi-fold .gap-chevron{width:12px;height:12px;stroke-width:2.4}" in html
-    assert ".kpi-fold .gap-body{left:auto;right:0;top:calc(100% + 10px)" in html
-    assert ".kpi-fold .gap-body{left:auto;right:0;width:min(640px,calc(100vw - 44px));" in html
+    # v484：六列 KPI 卡片化；小标签 + 大数字；等宽居中、轻底细边圆角；手机 3×2、打印六列。
+    assert html.count('<div class="kpi kpi--denom">') == 3
+    assert html.count('<div class="kpi"><b><i class="sw"') == 15
+    assert ".kpis{display:grid!important;grid-template-columns:repeat(6,minmax(0,1fr))!important;gap:10px!important;" in html
+    assert "background:transparent!important;border:0!important;border-radius:0!important;" in html
+    assert "margin:14px 0 14px!important;overflow:visible!important;align-items:stretch!important}" in html
+    assert ".kpis .kpi{display:flex!important;flex-direction:column!important;align-items:center!important;" in html
+    assert "justify-content:center!important;gap:6px!important;padding:15px 10px 14px!important;" in html
+    assert "background:linear-gradient(180deg,#fffefb 0%,#faf8f1 100%)!important;" in html
+    assert "border:1px solid #e6e0d2!important;border-radius:14px!important;" in html
+    assert "box-shadow:0 1px 2px rgba(45,55,35,.035)!important;" in html
+    assert ".kpis .kpi b,.kpis .kpi .kpi-label{font-family:inherit!important;font-size:13px!important;" in html
+    assert "font-weight:600!important;line-height:1.3!important;letter-spacing:.01em!important;" in html
+    assert "color:#6b796e!important;margin:0!important;padding:0!important}" in html
+    assert ".kpis .kpi b{display:inline-flex!important;align-items:center!important;justify-content:center!important;" in html
+    assert "gap:6px!important;white-space:nowrap!important;overflow:visible!important;text-overflow:clip!important;" in html
+    assert ".kpis .kpi>span{display:inline-block!important;font-family:inherit!important;" in html
+    assert "font-size:23px!important;font-weight:650!important;line-height:1.18!important;" in html
+    assert "color:#1b2e23!important;font-variant-numeric:tabular-nums!important;" in html
+    assert ".kpis .kpi .sw{width:7px!important;height:7px!important;margin:0!important;border-radius:50%!important;" in html
+    assert 'style="background:#5E9476"' in html and 'style="background:#C17C77"' in html
+    assert 'style="background:#2E7D4F"' not in html
+    assert ".kpis .kpi .kpi-label{display:inline-flex!important;align-items:center!important;" in html
+    assert "min-height:24px!important;" in html
+    assert "details.gap-fold.kpi-fold>summary{display:inline-flex!important;align-items:center!important;" in html
+    assert "width:24px!important;height:24px!important;" in html
+    assert "min-width:24px!important;padding:0!important;margin:0!important;border:0!important;" in html
+    assert ".kpi-fold .gap-chevron{width:20px!important;height:20px!important;stroke-width:2.2}" in html
+    assert ".kpi-fold .gap-body{left:auto!important;right:0!important;top:calc(100% + 10px)!important;" in html
+    assert ".kpi-fold .gap-body{left:auto!important;right:0!important;" in html
+    assert "@media(max-width:700px)" in html
+    assert "grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:8px!important}" in html
+    assert ".kpis .kpi b,.kpis .kpi .kpi-label{font-size:11.5px!important}" in html
+    assert ".kpis .kpi>span{font-size:20px!important}" in html
+    assert "details.gap-fold.kpi-fold>summary{width:22px!important;height:22px!important;min-width:22px!important}" in html
+    assert ".kpis{display:grid!important;grid-template-columns:repeat(6,minmax(0,1fr))!important;gap:8px!important;" in html
+    assert "background:#fff!important;border:1px solid #cfd7cc!important;" in html
+    assert "details.gap-fold.kpi-fold>summary{display:none!important}" in html
+    assert ".kpis .kpi--denom{display:flex!important;flex-direction:column!important;align-items:center!important}" in html
+    assert "font-size:clamp(11px,3.3vw,17px)!important" not in html
+    assert "font-size:.8em!important;stroke-width:2.4" not in html
     assert 'summary::after{content:"▸"' not in html
     assert 'summary::after{content:"▾"' not in html
     summaries = re.findall(
@@ -188,10 +228,12 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
         assert "最近有效值日 2026-12-" in line
     assert "最近有效值日" not in ps[-1]
 
-    # 回退取数摘要保留在顶部，简短、按实际日期计入，且不混入未计入卡。
-    assert "美股.INX 标普500：T-1回退（实际日期 2026-12-14）" in html
-    assert "回退取数（按实际日期计入）" in html
-    assert "美股.INX" in md and "T-1回退" in md
+    # v485：删除顶部独立“实际数据日取数”重复块；市场实际数据日页头事实与 Markdown 信息保留。
+    assert "fallback-summary" not in html
+    assert "实际数据日取数（按实际日期计入）" not in html
+    assert "美股.INX 标普500：T-1（实际数据日 2026-12-14）" not in html
+    assert "实际数据日取数指数（按实际日期计入）" in md
+    assert "美股.INX 标普500：T-1（实际数据日 2026-12-14）" in md
     for body in folds.values():
         assert ".INX" not in body
 
@@ -293,8 +335,10 @@ def test_distribution_main_writes_mutually_exclusive_reason_categories(monkeypat
     assert "指标窗口缺口（不计入）" not in html and "指标窗口缺口（不计入）" not in md
     assert "目标日未确认最新" not in html and "目标日未确认最新" not in md
     assert "无可用分位/未进入估值分区" not in html
-    # T-1 回退只在顶部摘要出现，不属于任何指标的未计入卡。
-    assert "A股.000016 上证50：T-1回退（实际日期 2026-12-14）" in html
+    # T-1 回退只保留在 Markdown/页头市场事实中，不再输出 HTML 独立块，也不进入未计入卡。
+    assert "实际数据日取数（按实际日期计入）" not in html
+    assert "A股.000016 上证50：T-1（实际数据日 2026-12-14）" not in html
+    assert "A股.000016 上证50：T-1（实际数据日 2026-12-14）" in md
     assert all("000016" not in body for body in folds.values())
 
 

@@ -1378,7 +1378,10 @@ def test_m05_lixinger_complete_fees_survive_eastmoney_failure(monkeypatch):
     etf = ej["etf"]
     assert etf["fee_complete"] is True
     assert etf["manage_fee"] == 0.005 and etf["custody_fee"] == 0.001
-    assert etf.get("fee") is None  # 不采用东财“分项未解析”的汇总
+    # 深查末尾已按 v480 tie-break 需要提前用理杏仁管托兜底回填 0.6%；
+    # 不采用东财“分项未解析”的 0.9% 汇总。
+    assert etf.get("fee") == pytest.approx(0.6)
+    assert "理杏仁" in etf["fee_source"]
     assert etf["tier"] == "L4"
     # screen_one 的管托兜底可达：0.005+0.001 = 0.6%。
     fee_pct = screen._etf_fee_pct(etf)
@@ -1935,6 +1938,7 @@ def test_m04_fingerprint_tracks_etf_metrics_and_ttl(monkeypatch, tmp):
 
 def test_m04_bid_recomputed_after_warm_and_reuse_next_run(monkeypatch, tmp):
     import atlas, snapshot
+    import report_delivery, report_seal
     today = dt.date.today()
     iso = today.isoformat()
     dname = f"{today:%Y%m%d}"
@@ -1959,6 +1963,17 @@ def test_m04_bid_recomputed_after_warm_and_reuse_next_run(monkeypatch, tmp):
         _write_dist_run(dist, os.environ["IIA_BUILD_ID"], iso)
         return (0, 0)
     monkeypatch.setattr(atlas, "_run_parallel", fake_parallel)
+    # Cache-reuse orchestration test: child writers are stubbed.  Leave
+    # report_delivery.finalize_generation_snapshot to the stats/conftest legacy
+    # seal fixture, which writes a seal so the second run can prove reuse.
+    # The real snapshot audit is covered by test_v480_atlas_delivery_isolation.
+    monkeypatch.setattr(report_seal, "build_key_values", lambda *a, **k: {})
+    # atlas 收尾的 hygiene.check 会对真实仓库已有 sealed 报告做在线锚核验
+    # （external_anchor._gh → GitHub CLI）；这不属于本缓存复用编排用例，
+    # 与同文件 _atlas_env 一样显式隔离；真实 hygiene/锚核验另有专项测试覆盖。
+    import hygiene
+    monkeypatch.setattr(hygiene, "check",
+                        lambda *a, **k: SimpleNamespace(errors=[]))
     out = tmp / "out_m04"
     assert atlas.main(["选指", "--out", str(out)]) == 0
     meta = json.loads((out / ".atlas_meta.json").read_text(encoding="utf-8"))
@@ -2084,8 +2099,8 @@ def test_r1_historical_asof_stale_price_is_unjudged(monkeypatch, tmp):
     assert out["expected_trade_date"] == "2026-11-20"
     assert out["data_fresh"] is False and out["tier"] != "L4"
     # 新规则：价格可在 T-1 窗口内回退（本测试日历只有 11-01 一个前序交易日），
-    # 必须显式标 T-1回退与实际日期；份额/净值滞后仍判未核实。
-    assert out["price_fallback"] is True and out["price_fallback_label"] == "T-1回退"
+    # 必须显式标实际数据日（T-1）；份额/净值滞后仍判未核实。
+    assert out["price_fallback"] is True and out["price_fallback_label"] == "T-1"
     assert out["price_target_date"] == "2026-11-20" and out["price_actual_date"] == "2026-11-01"
     assert "shares_date=2026-11-01" in out["fresh_reason"]
     assert "nav_date=2026-11-01" in out["fresh_reason"]
@@ -2262,11 +2277,11 @@ def test_r3_distribution_per_market_area_end_keeps_real_dates(monkeypatch, tmp):
     csv_lines = (out / "distribution_PE.csv").read_text(encoding="utf-8-sig").splitlines()
     assert csv_lines[-1].split(",")[0] == "2026-12-16"
     md = (out / "report.md").read_text(encoding="utf-8")
-    assert "A股 2026-12-16" in md and "美股 2026-12-15" in md
+    assert "A股（1）实际数据日 2026-12-16（T）" in md and "美股（1）实际数据日 2026-12-15（T）" in md
     html_files = list(out.glob("估值分布_*.html"))
     assert html_files
     html = html_files[0].read_text(encoding="utf-8")
-    assert "A股（1） 2026-12-16" in html and "美股（1） 2026-12-15" in html
+    assert "A股（1）实际数据日 2026-12-16（T）" in html and "美股（1）实际数据日 2026-12-15（T）" in html
 
 
 def test_r4_resume_old_selected_invalidated_by_etf_metric_change(monkeypatch, tmp):
@@ -3186,12 +3201,12 @@ def test_m05_distribution_area_end_uses_effective_trimmed_dates(monkeypatch, tmp
         lines = (out / f"distribution_{label}.csv").read_text(encoding="utf-8-sig").splitlines()
         assert lines[-1].split(",")[0] == "2026-12-10", (label, lines[-1])
     md = (out / "report.md").read_text(encoding="utf-8")
-    assert "A股 2026-12-10" in md
-    assert "A股 2026-12-16" not in md
+    assert "A股（2）实际数据日 2026-12-10" in md
+    assert "A股（2）实际数据日 2026-12-16" not in md
     assert "目标日未确认最新" not in md
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
-    assert "A股（2） 2026-12-10" in html
-    assert "A股（2） 2026-12-16" not in html
+    assert "A股（2）实际数据日 2026-12-10" in html
+    assert "A股（2）实际数据日 2026-12-16" not in html
     assert "目标日未确认最新" not in html
 
 
@@ -3348,7 +3363,8 @@ def test_h4_snapshot_lagging_success_to_atlas_chain_never_fresh_l4(monkeypatch, 
     assert meta["target_unconfirmed"] == ["cn"] and meta["target_confirmed"] is False
     assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
     html_out = next(out.glob("估值分布与选指报告_*.html")).read_text(encoding="utf-8")
-    assert "目标日未确认最新" in html_out and "target_unconfirmed" in html_out
+    assert "目标日未确认最新" not in html_out and "不能视为已确认最新" not in html_out
+    assert "hero-facts" not in html_out
     assert os.environ.get("IIA_TARGETS_UNCONFIRMED") is None
 
 
@@ -3459,9 +3475,12 @@ def test_n2_n3_unconfirmed_propagates_to_screen_outputs(monkeypatch, tmp):
     bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
     assert bi["target_unconfirmed"] == ["cn", "hk"] and bi["target_confirmed"] is False
     md = (out / "report.md").read_text(encoding="utf-8")
-    assert "目标日未确认最新" in md
+    assert "目标日未确认最新" not in md and "不能视为已确认最新" not in md
+    assert "实际数据日" in md
     html_file = next(out.glob("选指报告_*.html"))
-    assert "目标日未确认最新" in html_file.read_text(encoding="utf-8")
+    html_txt = html_file.read_text(encoding="utf-8")
+    assert "目标日未确认最新" not in html_txt and "不能视为已确认最新" not in html_txt
+    assert "实际数据日" in html_txt
 
 
 # ===================================================== v396 最终传播缺口 N4/R1
@@ -3515,10 +3534,12 @@ def test_n4_direct_screen_probe_unconfirmed_and_lag_propagate(monkeypatch, tmp, 
         bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
         assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
         md = (out / "report.md").read_text(encoding="utf-8")
-        assert "目标日未确认最新" in md
+        assert "目标日未确认最新" not in md and "不能视为已确认最新" not in md
+        assert "实际数据日" in md
         html = next(out.glob("选指报告_*.html")).read_text(encoding="utf-8")
-        assert "目标日未确认最新" in html
-        assert "目标日未确认最新" in capsys.readouterr().out
+        assert "目标日未确认最新" not in html and "不能视为已确认最新" not in html
+        assert "实际数据日" in html
+        assert "目标日未确认最新" not in capsys.readouterr().out
     # 显式历史目标不算未确认；也不因 probe 未确认污染。
     monkeypatch.setenv("IIA_DATA_END_CN", cached.isoformat())
     monkeypatch.setattr(etf_data, "probe_market_last_trading_day",
@@ -3583,7 +3604,7 @@ def test_n4_direct_distribution_probe_unconfirmed_propagates(monkeypatch, tmp, c
     assert "目标日未确认最新" not in md
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
     assert "目标日未确认最新" not in html
-    assert "目标日未确认最新" in capsys.readouterr().out
+    assert "目标日未确认最新" not in capsys.readouterr().out
 
 
 def test_r1_atlas_does_not_reuse_old_reports_when_target_unconfirmed(monkeypatch, tmp):
@@ -3658,7 +3679,8 @@ def test_r1_atlas_does_not_reuse_old_reports_when_target_unconfirmed(monkeypatch
     dist_bi = json.loads((dist / "build_info.json").read_text(encoding="utf-8"))
     assert dist_bi["target_unconfirmed"] == ["cn"] and dist_bi["target_confirmed"] is False
     combined = next(out.glob("估值分布与选指报告_*.html")).read_text(encoding="utf-8")
-    assert "目标日未确认最新" in combined
+    assert "目标日未确认最新" not in combined and "不能视为已确认最新" not in combined
+    assert "hero-facts" not in combined
 
 
 def test_v411_c_gap_known_decline_has_priority_over_field_missing():

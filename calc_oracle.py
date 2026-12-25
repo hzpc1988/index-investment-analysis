@@ -9,10 +9,19 @@
 ETF 真值表（v3.0 P0）：
 * 规模：``raw_wan * 10000 * nav`` 元，严格 ``> 200000000`` 才合格；
 * 不合格的明确证据一票即为 disqualified；其它非规模项无法核实为 unknown；
-* qualified 中按 ``(-size_yuan, code)`` 取最小者；
-* unknown 若规模未知，或严格大于 best，或同规模且代码排在 best 前，是
-  “未证实为最大”的威胁；有合格候选时仍可 pass，仅 ``size_max_proven=False``；
-* 无 qualified 但有 unknown → unjudged；全部明确不合格 → reject。
+* qualified 中规模（未舍入）严格最大者胜；只有规模严格相同、且份额/净值实际
+  日期也相同（同口径同日）才依次比较：双方完整可核实的综合年费率低 →
+  同口径同日折溢价绝对值小 → 同一固定区间（20 个交易日，同日截止）日均成交额
+  大 → 基金代码升序兜底；异日数字相等不启用全序，直接按代码兜底并标不可比；
+* unknown 若规模未知、规模 >= best，或规模虽小但份额/净值实际日期与 best
+  并非同口径同日，都是“未证实为最大”的威胁；只有规模已被核实、与 best
+  同口径同日且未舍入严格更小（按规模主序不可能胜出）才不是威胁。有合格候选
+  时仍可 pass，只在名单完整且无威胁时 ``size_max_proven=True``；
+* 无 qualified 但有 unknown → unjudged；全部明确不合格时，只有跟踪 ETF 名单
+  经两源确认完整才 reject；名单不完整（``list_confirmed=False``）且已知候选
+  全不达标 → unjudged，不以已知候选全不达标冒充全名单否决。名单不完整不是
+  整只直接 unjudged：已知候选有合格仍 pass，只在无法排除未知更大威胁时
+  ``size_max_proven=False``。
 
 C5 真值表（v3.0 P0）：
 * 财务报告不足两期最优先（直接标“财务报告不足两期”，不比较）；
@@ -25,6 +34,7 @@ C5 真值表（v3.0 P0）：
 """
 from __future__ import annotations
 
+import functools
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, localcontext
@@ -41,6 +51,7 @@ __all__ = [
     "ETF_PASS_UNPROVEN",
     "ETF_UNJUDGED_EMPTY",
     "ETF_UNJUDGED_UNKNOWN",
+    "ETF_UNJUDGED_LIST_UNCONFIRMED",
     "ETF_REJECT_ALL",
     "C5_REASON_ANOMALY",
     "C5_REASON_GAP_OVER_12M",
@@ -58,6 +69,8 @@ __all__ = [
     "EtfCandidate",
     "EtfDecision",
     "decide_etf",
+    "etf_same_size_dates",
+    "etf_unknown_is_threat",
     "C5State",
     "C5Expectation",
     "evaluate_c5",
@@ -79,6 +92,7 @@ ETF_PASS_PROVEN = "qualified_max_proven"
 ETF_PASS_UNPROVEN = "qualified_max_unproven"
 ETF_UNJUDGED_EMPTY = "no_candidates"
 ETF_UNJUDGED_UNKNOWN = "no_qualified_with_unknown"
+ETF_UNJUDGED_LIST_UNCONFIRMED = "list_unconfirmed"
 ETF_REJECT_ALL = "all_disqualified"
 
 # C5 与生产 c5_financial_growth 的 status/reason 契约一致。
@@ -163,6 +177,7 @@ def classify_etf_candidate(
     nav: Any,
     *,
     other_checks: str = "pass",
+    size_window_valid: bool = True,
 ) -> tuple[str, Decimal | None]:
     """只按规模门槛把候选分类成 qualified / unknown / disqualified。
 
@@ -176,13 +191,15 @@ def classify_etf_candidate(
     size = etf_size_yuan(raw_wan, nav)
     if other_checks == "fail":
         return "disqualified", size
-    if other_checks == "unknown":
-        return "unknown", size
+    # 明确否决优先：规模已知且≤2亿元时，即使其它硬条件尚未核实，也直接
+    # 明确不合格；已被硬条件淘汰者不得再作为未知规模威胁。
+    if size_window_valid and size is not None and not etf_size_passes_min(size):
+        return "disqualified", size
     if size is None:
         return "unknown", None
-    if etf_size_passes_min(size):
-        return "qualified", size
-    return "disqualified", size
+    if other_checks == "unknown":
+        return "unknown", size
+    return "qualified", size
 
 
 @dataclass(frozen=True)
@@ -197,6 +214,19 @@ class EtfCandidate:
     raw_wan: Decimal | str | int | None = None
     nav: Decimal | str | int | None = None
     other_checks: str = "pass"
+    # 同规模择优输入（都在规模严格相同时才比较；缺失/不完整跳过该步）。
+    fee_pct: Decimal | str | int | None = None
+    fee_comparable: bool = False
+    premium_abs: Decimal | str | int | None = None
+    premium_basis: str = ""
+    amount_avg_20d: Decimal | str | int | None = None
+    # 判定“同口径同日”的真实字段日期；不同日/缺失时不得启动全序。
+    shares_date: str = ""
+    nav_date: str = ""
+    trade_date: str = ""
+    # 规模所用份额/净值是否都在同一目标 T 的 T/T-1/T-2 窗口内；仅此时才可
+    # 以“规模≤2亿元”作为独立明确否决，旧日期规模不能当硬失败证据。
+    size_window_valid: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.code, str) or not self.code.strip():
@@ -204,6 +234,15 @@ class EtfCandidate:
         if self.code != self.code.strip():
             raise OracleInputError("ETF code 不能带首尾空白")
         _check_other_checks(self.other_checks)
+        if not isinstance(self.fee_comparable, bool):
+            raise TypeError("fee_comparable 必须是 bool")
+        if not isinstance(self.premium_basis, str):
+            raise TypeError("premium_basis 必须是 str")
+        for _dn in ("shares_date", "nav_date", "trade_date"):
+            if not isinstance(getattr(self, _dn), str):
+                raise TypeError(f"{_dn} 必须是 str")
+        if not isinstance(self.size_window_valid, bool):
+            raise TypeError("size_window_valid 必须是 bool")
 
 
 @dataclass(frozen=True)
@@ -230,12 +269,49 @@ def _coerce_candidate(value: EtfCandidate | Mapping[str, Any]) -> EtfCandidate:
     raise TypeError(f"ETF 候选类型不支持：{type(value).__name__}")
 
 
-def decide_etf(candidates: Iterable[EtfCandidate | Mapping[str, Any]]) -> EtfDecision:
+def etf_same_size_dates(a: EtfCandidate, b: EtfCandidate) -> bool:
+    """规模比较的份额、净值实际日期是否同口径同日且均已核实。"""
+    return bool(
+        a.shares_date and a.nav_date
+        and a.shares_date == b.shares_date
+        and a.nav_date == b.nav_date
+    )
+
+
+def etf_unknown_is_threat(
+    candidate: EtfCandidate,
+    size: Decimal | None,
+    best: EtfCandidate,
+    best_size: Decimal,
+) -> bool:
+    """未完成资格核验的候选是否仍可能胜过已核实最优者。
+
+    只有“规模已核实、与最优者同口径同日、未舍入规模严格更小”才能证明它
+    按规模主序不可能胜出；异日、未知规模、同规模（可能靠费率/折溢价/成交额
+    胜出）或更大规模都仍是威胁。该函数不修改候选分类。
+    """
+    if size is None:
+        return True
+    if size < best_size:
+        return not etf_same_size_dates(candidate, best)
+    return True
+
+
+def decide_etf(
+    candidates: Iterable[EtfCandidate | Mapping[str, Any]],
+    *,
+    list_confirmed: bool = True,
+) -> EtfDecision:
     """按冻结决策表汇总单个指数的全部 ETF 候选。
 
     ``other_checks`` 的输入边界与 :func:`classify_etf_candidate` 相同。
     返回的代码列表均按代码排序，qualified 为最大优先顺序；重复代码拒绝。
+    ``list_confirmed=False`` 表示跟踪 ETF 名单未由两源确认完整：无合格但有
+    unknown 或仅已知候选不达标时仍为 unjudged，不做绝对否决；有合格候选可
+    pass，但一律 ``size_max_proven=False``。
     """
+    if not isinstance(list_confirmed, bool):
+        raise TypeError("list_confirmed 必须是 bool")
     rows = [_coerce_candidate(c) for c in candidates]
     if not rows:
         return EtfDecision(STATUS_UNJUDGED, ETF_UNJUDGED_EMPTY)
@@ -250,7 +326,8 @@ def decide_etf(candidates: Iterable[EtfCandidate | Mapping[str, Any]]) -> EtfDec
             raise OracleInputError(f"ETF 候选代码重复：{c.code}")
         seen.add(c.code)
         state, size = classify_etf_candidate(
-            c.raw_wan, c.nav, other_checks=c.other_checks)
+            c.raw_wan, c.nav, other_checks=c.other_checks,
+            size_window_valid=c.size_window_valid)
         if state == "qualified":
             assert size is not None
             qualified.append((c, size))
@@ -259,19 +336,57 @@ def decide_etf(candidates: Iterable[EtfCandidate | Mapping[str, Any]]) -> EtfDec
         else:
             disqualified.append(c)
 
-    qualified_codes = tuple(
-        c.code for c, _ in sorted(qualified, key=lambda x: (-x[1], x[0].code)))
+    def _cmp(a: tuple[EtfCandidate, Decimal], b: tuple[EtfCandidate, Decimal]) -> int:
+        ca, sa = a
+        cb, sb = b
+        if sa != sb:
+            return -1 if sa > sb else 1
+        # 同口径同日才可启动同规模全序；异日数字相等只能标不可比/代码兜底。
+        _code_cmp = (ca.code > cb.code) - (ca.code < cb.code)
+        if not etf_same_size_dates(ca, cb):
+            return _code_cmp
+        # 关键费率缺失：不得跳项用后面的折溢价/成交额定胜负。
+        if not (ca.fee_comparable and cb.fee_comparable):
+            return _code_cmp
+        if ca.fee_comparable and cb.fee_comparable:
+            fa = _to_decimal(ca.fee_pct, name="fee_pct")
+            fb = _to_decimal(cb.fee_pct, name="fee_pct")
+            if fa is not None and fb is not None and fa != fb:
+                return -1 if fa < fb else 1
+        # 折溢价必须同口径且同一实际交易日（trade_date/nav_date 都相同）。
+        _same_premium_dates = bool(
+            ca.trade_date and ca.nav_date
+            and ca.trade_date == cb.trade_date and ca.nav_date == cb.nav_date
+        )
+        pa = _to_decimal(ca.premium_abs, name="premium_abs")
+        pb = _to_decimal(cb.premium_abs, name="premium_abs")
+        if not (_same_premium_dates and pa is not None and pb is not None):
+            return _code_cmp
+        if (pa is not None and pb is not None
+                and ca.premium_basis == cb.premium_basis and pa != pb):
+            return -1 if pa < pb else 1
+        # 软项成交额：缺值/不同截止日不能默认更差，只按代码兜底。
+        aa = _to_decimal(ca.amount_avg_20d, name="amount_avg_20d")
+        ab = _to_decimal(cb.amount_avg_20d, name="amount_avg_20d")
+        if not (ca.trade_date and ca.trade_date == cb.trade_date
+                and aa is not None and ab is not None):
+            return _code_cmp
+        if aa is not None and ab is not None and aa != ab:
+            return -1 if aa > ab else 1
+        return _code_cmp
+
+    qualified_ranked = sorted(qualified, key=functools.cmp_to_key(_cmp))
+    qualified_codes = tuple(c.code for c, _ in qualified_ranked)
     unknown_codes = tuple(sorted(c.code for c, _ in unknown))
     disqualified_codes = tuple(sorted(c.code for c in disqualified))
 
     if qualified:
-        best, best_size = min(qualified, key=lambda x: (-x[1], x[0].code))
-        best_key = (-best_size, best.code)
+        best, best_size = qualified_ranked[0]
         threats = tuple(sorted(
             c.code for c, size in unknown
-            if size is None or (-size, c.code) < best_key
+            if etf_unknown_is_threat(c, size, best, best_size)
         ))
-        proven = not threats
+        proven = list_confirmed and not threats
         return EtfDecision(
             status=STATUS_PASS,
             reason=ETF_PASS_PROVEN if proven else ETF_PASS_UNPROVEN,
@@ -288,6 +403,15 @@ def decide_etf(candidates: Iterable[EtfCandidate | Mapping[str, Any]]) -> EtfDec
         return EtfDecision(
             status=STATUS_UNJUDGED,
             reason=ETF_UNJUDGED_UNKNOWN,
+            qualified_codes=qualified_codes,
+            unknown_codes=unknown_codes,
+            disqualified_codes=disqualified_codes,
+        )
+
+    if not list_confirmed:
+        return EtfDecision(
+            status=STATUS_UNJUDGED,
+            reason=ETF_UNJUDGED_LIST_UNCONFIRMED,
             qualified_codes=qualified_codes,
             unknown_codes=unknown_codes,
             disqualified_codes=disqualified_codes,

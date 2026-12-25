@@ -9,7 +9,8 @@
 
 输出：reports_screen/<日期>/ 下 选指报告_<日期>.html / report.md / selected.csv /
 rejected.csv / unjudged.csv / size_unknown.csv / results.json
-入选清单按 A 降序：A 只取当前 2/3 个低估指标的 ±2.5pp 窄窗（0/20 截断），
+入选清单按全市场 A 值统一降序、连续编号（不再区域先排或分区重置名次）：
+A 只取当前 2/3 个低估指标的 ±2.5pp 窄窗（0/20 截断），
 每个“指标 × 实际 N/N+1”块分别算扣费后净期望均值折季、样本真实收益中位折季；
 所有块的均值等权平均为 M，所有块的真实中位等权平均为 T，A=(M+T)/2。
 不含净期望中位、历史全低区 H、胜率、规模、费率。
@@ -62,6 +63,8 @@ ETF_CACHE_DIR = BASE / "cache" / "etf"
 #: 功能二全部阈值；任何一项改动都会改变 params_hash，旧缓存自动失效
 AREA_ORDER = {"cn": 0, "hk": 1, "us": 2}
 AREA_LABEL = {"cn": "A股", "hk": "港股", "us": "美股"}
+ETF_PRUNED_TEXT = "规模比已选ETF小，其他没查；不等于不合格。"
+ETF_UNJUDGED_LIST_UNCONFIRMED = "list_unconfirmed"
 
 
 #: 功能二缓存规则指纹：取 screen.py 全文件源码 hash。
@@ -799,8 +802,365 @@ def _etf_unjudged_reason_text(unknown: list[dict[str, Any]], *, stale_only: bool
     return head + "（" + "；".join(parts) + "）"
 
 
+_ETF_DEEP_COPY_KEYS = (
+    "shares", "shares_date", "shares_source", "shares_raw_unit", "shares_raw_value", "shares_raw_text",
+    "trade_date", "close", "volume", "amount", "amount_avg_20d", "amount_window", "amount_avg_source",
+    "trade_source", "price_source_url", "volume_check_calibration",
+    "nav", "nav_date", "nav_source", "nav_raw_value", "nav_source_status", "nav_sources",
+    "nav_observations", "nav_cross_checks", "nav_official", "nav_official_manager",
+    "nav_official_access", "nav_official_evidence", "nav_official_evidence_sha256",
+    "premium_pct", "premium_basis", "premium_reason", "nav_date_relation",
+    "nav_lag_days", "nav_is_target_day", "manage_fee", "custody_fee", "sales_fee",
+    "fee_date", "fee_complete", "fee_effective_date", "fee_history", "fee_source",
+    "fee_snapshot_only", "size_yi", "size_exact_yi", "size_yuan", "size_source", "size_label",
+    "fee", "fee_parts", "fee_checked_at", "fee_missing_components", "fee_note", "tracking_error",
+    "price_authority_ok", "price_conflict", "volume_conflict", "nav_conflict",
+    "price_check_status", "volume_check_status", "nav_source_status", "nav_source_error",
+    "price_sources", "price_observations", "price_source_error", "shares_freshness", "nav_freshness",
+    "evidence_grade", "legacy_cache_fallback", "legacy_fallback_fields",
+    "data_fresh", "fresh_reason", "fresh_detail",
+    "price_target_date", "price_actual_date", "price_fallback",
+    "price_fallback_label", "price_fallback_reason", "price_fallback_source",
+    "price_fallback_snapshot", "price_fallback_observed", "expected_trade_date", "tier",
+)
+_ETF_PROBE_CLEAR_KEYS = (
+    "shares", "shares_date", "shares_source", "shares_raw_unit", "shares_raw_value", "shares_raw_text",
+    "nav", "nav_date", "nav_source", "nav_raw_value", "nav_source_status", "size_yuan",
+    "size", "size_exact_yi", "size_yi", "size_source", "size_probe", "size_probe_valid",
+    "nav_official_access", "nav_official_evidence",
+)
+
+
+def _etf_tie_inputs(x: dict[str, Any]) -> dict[str, Any]:
+    """同规模择优输入：综合年费率、折溢价绝对值、同一固定区间日均成交额。
+
+    仅双方都完整可核实时才进入该步比较；不齐就跳过进入下一项，不把缺项当零。
+    """
+    from decimal import Decimal
+    fee_s = None
+    fee_ok = bool(x.get("fee_complete")) and x.get("fee") is not None \
+        and not x.get("fee_missing_components")
+    if fee_ok:
+        try:
+            d = Decimal(str(x.get("fee")))
+            if d.is_finite():
+                fee_s = str(d)
+            else:
+                fee_ok = False
+        except Exception:  # noqa: BLE001
+            fee_ok = False
+    prem_s = None
+    if x.get("premium_pct") is not None:
+        try:
+            d = abs(Decimal(str(x.get("premium_pct"))))
+            if d.is_finite():
+                prem_s = str(d)
+        except Exception:  # noqa: BLE001
+            prem_s = None
+    amt_s = None
+    if x.get("amount_avg_20d") is not None:
+        try:
+            d = Decimal(str(x.get("amount_avg_20d")))
+            if d.is_finite():
+                amt_s = str(d)
+        except Exception:  # noqa: BLE001
+            amt_s = None
+    return {"fee_pct": fee_s, "fee_comparable": fee_ok,
+            "premium_abs": prem_s, "premium_basis": str(x.get("premium_basis") or ""),
+            "amount_avg_20d": amt_s,
+            "shares_date": str(x.get("shares_date") or "")[:10],
+            "nav_date": str(x.get("nav_date") or "")[:10],
+            "trade_date": str(x.get("trade_date") or "")[:10]}
+
+
+def _etf_tie_prefer(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """规模严格相同时返回 a 是否胜出。
+
+    仅当双方份额/净值实际日期相同（同口径同日）才启动全序；异日数字相等不
+    具有经济同规模意义，直接按基金代码兜底。关键费率缺失不跳项用后项定胜负；
+    折溢价须同口径同日；成交额缺失/截止日不同不默认更差，只按代码兜底。
+    """
+    from decimal import Decimal
+    ta, tb = _etf_tie_inputs(a), _etf_tie_inputs(b)
+    code_cmp = str(a.get("code") or "") < str(b.get("code") or "")
+    if not (ta["shares_date"] and ta["nav_date"]
+            and ta["shares_date"] == tb["shares_date"]
+            and ta["nav_date"] == tb["nav_date"]):
+        return code_cmp
+    if not (ta["fee_comparable"] and tb["fee_comparable"]):
+        return code_cmp
+    if ta["fee_comparable"] and tb["fee_comparable"]:
+        da, db = Decimal(ta["fee_pct"]), Decimal(tb["fee_pct"])
+        if da != db:
+            return da < db
+    if not (ta["trade_date"] and ta["trade_date"] == tb["trade_date"]
+            and ta["nav_date"] == tb["nav_date"]
+            and ta["premium_abs"] is not None and tb["premium_abs"] is not None):
+        return code_cmp
+    if (ta["premium_abs"] is not None and tb["premium_abs"] is not None
+            and ta["premium_basis"] == tb["premium_basis"]):
+        da, db = Decimal(ta["premium_abs"]), Decimal(tb["premium_abs"])
+        if da != db:
+            return da < db
+    if not (ta["trade_date"] and ta["trade_date"] == tb["trade_date"]
+            and ta["amount_avg_20d"] is not None and tb["amount_avg_20d"] is not None):
+        return code_cmp
+    if ta["amount_avg_20d"] is not None and tb["amount_avg_20d"] is not None:
+        da, db = Decimal(ta["amount_avg_20d"]), Decimal(tb["amount_avg_20d"])
+        if da != db:
+            return da > db
+    return code_cmp
+
+
+def _etf_better(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """已核实合格候选间择优：未舍入规模严格最大者胜，规模相同才走同口径择优。"""
+    from decimal import Decimal
+    sa, sb = _etf_size_dec(a), _etf_size_dec(b)
+    sa = sa if sa is not None else Decimal(0)
+    sb = sb if sb is not None else Decimal(0)
+    if sa != sb:
+        return sa > sb
+    return _etf_tie_prefer(a, b)
+
+
+def _etf_same_size_dates(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """双方份额、净值实际日期均已核实且同口径同日。"""
+    sa, sb = str(a.get("shares_date") or "")[:10], str(b.get("shares_date") or "")[:10]
+    na, nb = str(a.get("nav_date") or "")[:10], str(b.get("nav_date") or "")[:10]
+    return bool(sa and na and sa == sb and na == nb)
+
+
+def _etf_unknown_is_threat(candidate: dict[str, Any], best: dict[str, Any]) -> bool:
+    """未完成核验候选是否仍为“未证实最大”的威胁（与 calc_oracle 同口径）。"""
+    cs, bs = _etf_size_dec(candidate), _etf_size_dec(best)
+    if cs is None or bs is None:
+        return True
+    if cs < bs:
+        return not _etf_same_size_dates(candidate, best)
+    return True
+
+
+def _etf_size_can_stop_lookup(candidate: dict[str, Any], best: dict[str, Any]) -> bool:
+    """只允许“同口径同日、未舍入规模严格更小”的候选提前停止深查。
+
+    严格更小意味着按规模主序不可能胜出；异日规模不具可比性，同规模仍可能靠
+    费率/折溢价/成交额胜出，未知规模更必须继续查。
+    """
+    cs, bs = _etf_size_dec(candidate), _etf_size_dec(best)
+    return bool(
+        cs is not None and bs is not None and cs < bs
+        and _etf_same_size_dates(candidate, best)
+    )
+
+
+def _size_unproven_note(n_threats: int, *, list_confirmed: bool) -> str:
+    """入选但未能证明绝对最大时的简短提示，不列候选流水账。"""
+    bits = []
+    if not list_confirmed:
+        bits.append("跟踪ETF名单未完全确认，可能还有未列出的合格候选")
+    if n_threats:
+        bits.append(f"另有 {n_threats} 只候选资料不全，可能规模更大或同规模更优")
+    detail = "；".join(bits) or "存在未完成的候选核验"
+    return f"{SIZE_MAX_UNPROVEN_LABEL}：{detail}。"
+
+
+def _etf_size_probe_valid(rec: dict[str, Any], target: dt.date, info: index_universe.IndexInfo,
+                          is_qdii: bool) -> bool:
+    """可核实规模用于提前停止深查前，校验来源、窗口与冲突。"""
+    probe = rec.get("size_probe") or {}
+    if probe.get("conflict") or rec.get("size_yuan") is None:
+        return False
+    if probe.get("nav_authority") not in ("manager_official", "dual_third_party_match"):
+        return False
+    try:
+        win = [d.isoformat() for d in _vw.trading_window(info.area, target, code=rec.get("code"))]
+    except Exception:  # noqa: BLE001
+        return False
+    if not win:
+        return False
+    shares_date = str(rec.get("shares_date") or "")[:10]
+    nav_date = str(rec.get("nav_date") or "")[:10]
+    # 第 6 轮最终理解：正式份额与官方净值（境内/QDII 统一）均为 T/T-1/T-2。
+    return (shares_date in win[:3] and bool(rec.get("shares_source"))
+            and nav_date in win[:3])
+
+
+def _etf_probe_size(rec: dict[str, Any]):
+    if not rec.get("size_probe_valid"):
+        return None
+    return _etf_size_dec(rec)
+
+
+def _etf_size_preflight(rec: dict[str, Any], as_of_str: str, info: index_universe.IndexInfo,
+                        target: dt.date, is_qdii: bool) -> None:
+    """只取规模（正式份额×官方净值），不做价格/费率/资格判定。"""
+    code = str(rec.get("code") or "")
+    if not (len(code) == 6 and code.isdigit()):
+        return
+    try:
+        m = etf_data.fetch_size(code, as_of=as_of_str, is_qdii=is_qdii)
+    except Exception as e:  # noqa: BLE001
+        rec["size_probe_error"] = f"{type(e).__name__}: {e}"
+        rec["size_probe_valid"] = False
+        return
+    rec["size_probe"] = dict(m.get("size_probe") or {})
+    rec["size_probe_sources"] = {"shares_source": m.get("shares_source"),
+                                 "nav_source": m.get("nav_source")}
+    for k in ("shares", "shares_date", "shares_source", "shares_raw_unit", "shares_raw_value",
+              "shares_raw_text", "nav", "nav_date", "nav_source", "nav_raw_value", "nav_source_status",
+              "size", "size_yi", "size_exact_yi", "size_yuan", "size_source",
+              "nav_official_access", "nav_official_evidence"):
+        if k in m:
+            rec[k] = m[k]
+    if rec.get("size") is None and rec.get("size_yi") is not None:
+        # 预取只算规模；兼容展示/审计所需 float size 与 size_yi 同值。
+        rec["size"] = rec["size_yi"]
+    rec["size_probe_valid"] = _etf_size_probe_valid(rec, target, info, is_qdii)
+
+
+def _etf_deep_fetch(rec: dict[str, Any], as_of_str: str, info: index_universe.IndexInfo,
+                    is_qdii: bool, *, force: bool = False) -> None:
+    """对一个可能胜出的候选做完整资格核验；这是唯一会取价格/成交/费率的路径。"""
+    code = str(rec.get("code") or "")
+    for key in _ETF_PROBE_CLEAR_KEYS:
+        rec.pop(key, None)
+    try:
+        try:
+            m = etf_data.fetch(code, force=force, as_of=as_of_str, is_qdii=is_qdii)
+        except Exception:  # noqa: BLE001 - 首次取数异常也强制重试一次
+            m = etf_data.fetch(code, force=True, as_of=as_of_str, is_qdii=is_qdii)
+        if not m.get("trade_date"):
+            m = etf_data.fetch(code, force=True, as_of=as_of_str, is_qdii=is_qdii)
+        for k in _ETF_DEEP_COPY_KEYS:
+            if k in m:
+                rec[k] = m[k]
+        rec["size"] = m.get("size_yi")
+        # 兼容旧 ETF 缓存：缺少精确值时从原始万份与 NAV 现场补算。
+        if rec.get("size_yuan") is None and rec.get("shares_raw_value") and rec.get("nav"):
+            try:
+                from decimal import Decimal
+                _sy = (Decimal(str(rec["shares_raw_value"])) * Decimal("10000")
+                       * Decimal(str(rec["nav"])))
+                if _sy.is_finite() and _sy > 0:
+                    rec["size_yuan"] = str(_sy)
+                    rec["size_exact_yi"] = str(_sy / Decimal("100000000"))
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception as e:  # noqa: BLE001
+        rec["note"] = f"ETF数据取数失败：{type(e).__name__}: {e}"
+    try:
+        _d = dt.date.fromisoformat(str(as_of_str)[:10]) if as_of_str else None
+        _live_now = (not as_of_str or _d >= dt.date.today()
+                     or _d == _current_market_target(info.area))
+    except ValueError:
+        _live_now = False
+    try:
+        got = _retry(lambda c=code: _call_fetch_fund_info(c, as_of_str, info.area),
+                     attempts=3, base_delay=0.6)
+        if got.get("fee_complete") and _live_now:
+            rec["fee_complete"] = True
+            rec["fee_snapshot_only"] = True
+            parts = got.get("fee_parts")
+            used_parts = False
+            if isinstance(parts, dict) and "管理费率" in parts and "托管费率" in parts:
+                try:
+                    _sum = sum(float(v) for v in parts.values() if v is not None)
+                except (TypeError, ValueError):
+                    _sum = None
+                if _sum is not None:
+                    try:
+                        _alt = float(got["fee"]) if got.get("fee") is not None else None
+                    except (TypeError, ValueError):
+                        _alt = None
+                    if _alt is not None and _alt > _sum:
+                        _sum = _alt
+                    rec["fee_parts"] = dict(parts)
+                    rec["fee"] = round(_sum, 4)
+                    rec["fee_source"] = got.get("fee_source") or "基金页面实际分项"
+                    rec["fee_effective_date"] = None
+                    used_parts = True
+            if not used_parts and got.get("fee") is not None:
+                try:
+                    rec["fee"] = round(float(got["fee"]), 4)
+                    rec["fee_source"] = got.get("fee_source") or "基金接口汇总"
+                    rec["fee_effective_date"] = None
+                    used_parts = True
+                except (TypeError, ValueError):
+                    pass
+            if used_parts:
+                rec["fee_date"] = got.get("fee_date") or got.get("date") or as_of_str
+                rec["fee_checked_at"] = dt.datetime.now().isoformat(timespec="seconds")
+        else:
+            if got.get("fee_complete") and not _live_now:
+                rec["fee_page_ignored_for_history"] = True
+            if rec.get("fee_complete") is None:
+                rec["fee_complete"] = False
+            if (rec.get("fee") is None and not rec.get("fee_complete")
+                    and got.get("fee") is not None):
+                rec["fee"] = got.get("fee")
+                rec["fee_source"] = "基金接口汇总（分项未解析）"
+        if got.get("tracking_error"):
+            rec["tracking_error"] = got.get("tracking_error")
+        rec.pop("note", None)
+    except Exception as e:  # noqa: BLE001
+        rec["note"] = f"费率取数失败：{type(e).__name__}: {e}"
+    try:
+        _etf_fee_pct(rec)
+    except Exception:  # noqa: BLE001
+        pass
+    rec["tier"] = etf_data.tier(rec)
+    try:
+        if _live_now:
+            _write_etf_cache(code, rec)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _mark_etf_pruned(rec: dict[str, Any], best: dict[str, Any]) -> None:
+    """规模较小而提前停止深查的候选：只记录停止查的原因，不写成合格或不合格。"""
+    def _yuan(x: dict[str, Any]) -> str:
+        if x.get("size_yuan") is not None:
+            return str(x["size_yuan"])
+        from decimal import Decimal
+        v = _etf_size_dec(x)
+        return str(v * Decimal("100000000")) if v is not None else ""
+
+    rec["verification_state"] = "not_evaluated"
+    rec["verification_reason"] = ETF_PRUNED_TEXT
+    rec["verification_label"] = ETF_PRUNED_TEXT
+    rec["pruned"] = True
+    rec["not_evaluated"] = True
+    rec["prune_basis"] = {
+        "reason": "same_caliber_dates_size_strictly_smaller_than_qualified_best",
+        "best_code": str(best.get("code") or ""),
+        "best_size_yuan": _yuan(best),
+        "candidate_size_yuan": _yuan(rec),
+        "best_shares_date": str(best.get("shares_date") or "")[:10],
+        "candidate_shares_date": str(rec.get("shares_date") or "")[:10],
+        "best_nav_date": str(best.get("nav_date") or "")[:10],
+        "candidate_nav_date": str(rec.get("nav_date") or "")[:10],
+    }
+
+
+def _etf_set_size_window_valid(rec: dict[str, Any], target: dt.date,
+                               area: str) -> None:
+    """标记规模所用份额/净值是否都在目标 T 的 T/T-1/T-2 内（统一口径）。"""
+    try:
+        win = [d.isoformat() for d in _vw.trading_window(area, target, code=rec.get("code"))]
+    except Exception:  # noqa: BLE001
+        win = []
+    has_size = any(rec.get(k) is not None for k in ("size_yuan", "size_exact_yi", "size"))
+    rec["size_window_valid"] = bool(
+        win and has_size and rec.get("shares_date")
+        and str(rec.get("shares_date"))[:10] in win
+        and rec.get("nav_date")
+        and str(rec.get("nav_date"))[:10] in win
+        and rec.get("shares_source")
+    )
+
+
 def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> dict[str, Any]:
-    """条件2：每指数只看按（官方日度份额×最新官方单位净值）估算规模最大的 ETF。"""
+    """条件2：生命周期先硬筛；只对可能成为最大/翻盘的候选做深层核验。"""
     r = _retry(lambda: ds.fetch_tracking_funds(info.code, area=info.area))
     if getattr(r, "degraded", False):
         return {"status": "unjudged", "reason": "tracking_degraded",
@@ -821,7 +1181,17 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
     else:
         a_rows = [x for x in (r.data or []) if isinstance(x, dict)]
         a_confirmed_empty = not any(_is_listed_etf(x) for x in a_rows)
-    etfs = [x for x in a_rows if _is_listed_etf(x)]
+    # A 源列表先按代码去重（同一代码只算一只）。
+    etfs: list[dict[str, Any]] = []
+    _seen: set[str] = set()
+    for x in a_rows:
+        if not _is_listed_etf(x):
+            continue
+        _c = str(x.get("stockCode") or x.get("code") or "").strip()
+        if not _c or _c in _seen:
+            continue
+        _seen.add(_c)
+        etfs.append(x)
     # v450 P1b：候选 B 独立源并集；B 不可用时 A 空不能判“无 ETF”。
     try:
         import candidate_b
@@ -829,182 +1199,119 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
     except Exception:  # noqa: BLE001
         cb = {"available": False, "rows": [], "confirmed_empty": False}
     if cb.get("available"):
-        _seen = {str(x.get("stockCode") or "") for x in etfs}
         for br in cb.get("rows") or []:
-            code_b = str(br.get("stockCode") or "")
+            code_b = str(br.get("stockCode") or "").strip()
             if code_b and code_b not in _seen:
                 etfs.append(br)
                 _seen.add(code_b)
     if not etfs:
-        if cb.get("available") and a_confirmed_empty and cb.get("confirmed_empty"):
+        if (cb.get("available") and a_confirmed_empty
+                and cb.get("historical_complete", True)
+                and not cb.get("fallback")
+                and cb.get("confirmed_empty")):
             return {"status": "reject", "reason": "no_etf_listed",
                     "etf": None, "etfs": [], "note": "候选 A+B 两个独立源均确认无场内 ETF"}
         return {"status": "unjudged", "reason": "candidate_unverified",
                 "etf": None, "etfs": [],
-                "note": "候选 A 单源空结果或候选全集未确认；不得判无 ETF，只能资料不全"}
-
-    out_etfs: list[dict[str, Any]] = []
-    as_of_str = str(_cached_end(info))
+                "note": "候选 A 空结果、候选 B 不可用/回退/未确认，或候选全集未确认；不得判无 ETF，只能资料不全"}
+    target = _cached_end(info)
+    as_of_str = str(target)
+    try:
+        import etf_lifecycle
+    except Exception:  # noqa: BLE001
+        etf_lifecycle = None
+    list_confirmed = bool(
+        cb.get("available") and cb.get("historical_complete", True)
+        and not cb.get("fallback") and (cb.get("rows") or cb.get("confirmed_empty")))
+    min_size = PARAMS["etf_size_min_yi"]
+    all_recs: list[dict[str, Any]] = []
+    alive: list[dict[str, Any]] = []
+    lifecycle_recs: list[dict[str, Any]] = []
     for x in etfs:
-        code = str(x.get("stockCode") or "").strip()
-        _qdii = ("QDII" in (str(x.get("name") or "") + str(x.get("shortName") or "")).upper())
-        rec = {"code": code,
-               "name": str(x.get("shortName") or x.get("name") or ""),
+        code = str(x.get("stockCode") or x.get("code") or "").strip()
+        name = str(x.get("shortName") or x.get("name") or "")
+        rec = {"code": code, "name": name,
                "full_name": str(x.get("name") or x.get("shortName") or ""),
                "exchange": str(x.get("exchange") or "").lower(),
-               "size": None, "size_yi": None}
-        if len(code) == 6 and code.isdigit():
-            try:
-                try:
-                    m = etf_data.fetch(code, as_of=as_of_str, is_qdii=_qdii)
-                except Exception:  # noqa: BLE001 - 首次取数异常也强制重试一次
-                    m = etf_data.fetch(code, force=True, as_of=as_of_str, is_qdii=_qdii)
-                if not m.get("trade_date"):
-                    m = etf_data.fetch(code, force=True, as_of=as_of_str, is_qdii=_qdii)
-                for k in ("shares", "shares_date", "shares_source", "shares_raw_unit", "shares_raw_value", "shares_raw_text",
-                          "trade_date", "close", "volume", "amount", "trade_source", "price_source_url",
-                          "volume_check_calibration", "nav", "nav_date", "nav_source",
-                          "nav_raw_value",
-                          "premium_pct", "premium_basis", "premium_reason", "nav_date_relation",
-                          "nav_lag_days", "nav_is_target_day", "manage_fee", "custody_fee", "sales_fee",
-                          "fee_date", "fee_complete", "fee_effective_date", "fee_history", "fee_source",
-                          "fee_snapshot_only", "size_yi", "size_exact_yi", "size_yuan", "size_source", "size_label",
-                          "price_authority_ok", "price_conflict", "volume_conflict", "nav_conflict",
-                          "price_check_status", "volume_check_status", "nav_source_status", "nav_sources",
-                          "price_sources", "price_observations", "nav_observations", "price_source_error",
-                          "nav_source_error", "shares_freshness", "nav_freshness",
-                          "evidence_grade", "legacy_cache_fallback", "legacy_fallback_fields",
-                          "data_fresh", "fresh_reason", "fresh_detail",
-                          "price_target_date", "price_actual_date", "price_fallback",
-                          "price_fallback_label", "price_fallback_reason",
-                          "price_fallback_source", "price_fallback_snapshot",
-                          "price_fallback_observed", "expected_trade_date", "tier"):
-                    if k in m:
-                        rec[k] = m[k]
-                rec["size"] = m.get("size_yi")
-                # 兼容旧 ETF 缓存：缺少精确值时从原始万份与 NAV 现场补算。
-                if rec.get("size_yuan") is None and rec.get("shares_raw_value") and rec.get("nav"):
-                    try:
-                        from decimal import Decimal
-                        _sy = (Decimal(str(rec["shares_raw_value"])) * Decimal("10000")
-                               * Decimal(str(rec["nav"])))
-                        if _sy.is_finite() and _sy > 0:
-                            rec["size_yuan"] = str(_sy)
-                            rec["size_exact_yi"] = str(_sy / Decimal("100000000"))
-                    except Exception:  # noqa: BLE001
-                        pass
-            except Exception as e:  # noqa: BLE001
-                rec["note"] = f"ETF数据取数失败：{type(e).__name__}: {e}"
-            try:
-                _d = dt.date.fromisoformat(str(as_of_str)[:10]) if as_of_str else None
-                _live_now = (not as_of_str or _d >= dt.date.today()
-                             or _d == _current_market_target(info.area))
-            except ValueError:
-                _live_now = False
-            try:
-                got = _retry(lambda c=code: _call_fetch_fund_info(c, as_of_str, info.area),
-                             attempts=3, base_delay=0.6)
-                if got.get("fee_complete") and _live_now:
-                    rec["fee_complete"] = True
-                    rec["fee_snapshot_only"] = True
-                    parts = got.get("fee_parts")
-                    used_parts = False
-                    if isinstance(parts, dict) and "管理费率" in parts and "托管费率" in parts:
-                        try:
-                            _sum = sum(float(v) for v in parts.values() if v is not None)
-                        except (TypeError, ValueError):
-                            _sum = None
-                        if _sum is not None:
-                            try:
-                                _alt = float(got["fee"]) if got.get("fee") is not None else None
-                            except (TypeError, ValueError):
-                                _alt = None
-                            if _alt is not None and _alt > _sum:
-                                _sum = _alt
-                            rec["fee_parts"] = dict(parts)
-                            rec["fee"] = round(_sum, 4)
-                            rec["fee_source"] = got.get("fee_source") or "基金页面实际分项"
-                            rec["fee_effective_date"] = None
-                            used_parts = True
-                    if not used_parts and got.get("fee") is not None:
-                        try:
-                            rec["fee"] = round(float(got["fee"]), 4)
-                            rec["fee_source"] = got.get("fee_source") or "基金接口汇总"
-                            rec["fee_effective_date"] = None
-                            used_parts = True
-                        except (TypeError, ValueError):
-                            pass
-                    if used_parts:
-                        rec["fee_date"] = got.get("fee_date") or got.get("date") or as_of_str
-                        rec["fee_checked_at"] = dt.datetime.now().isoformat(timespec="seconds")
-                else:
-                    if got.get("fee_complete") and not _live_now:
-                        rec["fee_page_ignored_for_history"] = True
-                    if rec.get("fee_complete") is None:
-                        rec["fee_complete"] = False
-                    if (rec.get("fee") is None and not rec.get("fee_complete")
-                            and got.get("fee") is not None):
-                        rec["fee"] = got.get("fee")
-                        rec["fee_source"] = "基金接口汇总（分项未解析）"
-                if got.get("tracking_error"):
-                    rec["tracking_error"] = got.get("tracking_error")
-                rec.pop("note", None)
-            except Exception as e:  # noqa: BLE001
-                rec["note"] = f"费率取数失败：{type(e).__name__}: {e}"
-            rec["tier"] = etf_data.tier(rec)
-            try:
-                _live = _live_now
-            except ValueError:
-                _live = False
-            if _live:
-                _write_etf_cache(code, rec)
-        out_etfs.append(rec)
-    # 没有缓存不是“跳过”的理由：所有首轮 size=None 的候选必须多轮定向重取，
-    # 刷新官方份额/净值并强制绕过单只缓存，直到全部取到或确实重试耗尽。
+               "size": None, "size_yi": None,
+               "is_qdii": ("QDII" in (name + str(x.get("name") or "")).upper())}
+        lc = (etf_lifecycle.lookup(code, as_of_str) if etf_lifecycle is not None
+              else {"hard_disqualified": False, "state": "unknown", "status_text": "",
+                    "evidence": []})
+        rec["lifecycle_state"] = lc.get("state")
+        rec["lifecycle_status_text"] = lc.get("status_text")
+        rec["lifecycle_evidence"] = lc.get("evidence") or []
+        if lc.get("hard_disqualified"):
+            rec.update({
+                "lifecycle_disqualified": True,
+                "lifecycle_reject_reason_code": lc.get("reject_reason_code"),
+                "lifecycle_reject_reason_text": lc.get("reject_reason_text"),
+                "verification_state": "disqualified",
+                "verification_reason": lc.get("reject_reason_text") or "已终止上市/清算",
+                "oracle_other_checks": "fail",
+                "oracle_size_yuan": None,
+                "tier": "LC",
+                "no_fetch_reason": "生命周期硬筛：官方确认终止上市/清算/停牌，不再补价格/净值/份额",
+            })
+            lifecycle_recs.append(rec)
+        else:
+            alive.append(rec)
+        all_recs.append(rec)
+
+    order: list[dict[str, Any]] = list(alive)
+    deep: list[dict[str, Any]] = []
+    if len(alive) > 1 and list_confirmed:
+        for rec in alive:
+            _etf_size_preflight(rec, as_of_str, info, target, bool(rec.get("is_qdii")))
+        known = [r for r in alive if _etf_probe_size(r) is not None]
+        known.sort(key=lambda r: (-_etf_probe_size(r), str(r.get("code") or "")))
+        unknown = [r for r in alive if _etf_probe_size(r) is None]
+        best: dict[str, Any] | None = None
+        order = known + unknown
+        for rec in order:
+            ps = _etf_probe_size(rec)
+            if best is not None and ps is not None and _etf_size_can_stop_lookup(rec, best):
+                _mark_etf_pruned(rec, best)
+                continue
+            _etf_deep_fetch(rec, as_of_str, info, bool(rec.get("is_qdii")))
+            _etf_set_size_window_valid(rec, target, info.area)
+            deep.append(rec)
+            st, why = _etf_verification(rec, min_size)
+            rec["verification_state"] = st
+            rec["verification_reason"] = why
+            if st == "qualified" and (best is None or _etf_better(rec, best)):
+                best = rec
+    else:
+        for rec in alive:
+            _etf_deep_fetch(rec, as_of_str, info, bool(rec.get("is_qdii")))
+            _etf_set_size_window_valid(rec, target, info.area)
+            deep.append(rec)
+    # 没有缓存不是“跳过”的理由：深查候选里规模仍缺失的，最多 3 轮定向重取。
     for _round in range(3):
-        missing = [r for r in out_etfs
-                   if r.get("size") is None and len(str(r.get("code") or "")) == 6
-                   and str(r.get("code") or "").isdigit()]
+        missing = [r for r in deep
+                   if r.get("size") is None and r.get("size_yuan") is None
+                   and r.get("size_exact_yi") is None
+                   and len(str(r.get("code") or "")) == 6 and str(r.get("code") or "").isdigit()]
         if not missing:
             break
         if _round:
             import time as _time
             _time.sleep(0.5 * _round)
         for rec in missing:
-            code = str(rec["code"])
-            try:
-                _rec_full = str(rec.get("full_name") or "")
-                m = etf_data.fetch(code, force=True, as_of=as_of_str,
-                                   is_qdii=("QDII" in _rec_full.upper()))
-                for k in ("shares", "shares_date", "shares_source", "shares_raw_unit",
-                          "shares_raw_value", "shares_raw_text", "trade_date", "close", "volume", "amount",
-                          "trade_source", "price_source_url", "volume_check_calibration",
-                          "nav", "nav_date", "nav_source", "nav_raw_value", "premium_pct", "premium_basis",
-                          "premium_reason", "nav_date_relation", "nav_lag_days",
-                          "nav_is_target_day", "manage_fee", "custody_fee", "sales_fee",
-                          "fee_date", "fee_complete", "fee_effective_date", "fee_history", "fee_source",
-                          "fee_snapshot_only", "size_yi", "size_exact_yi", "size_yuan", "size_source", "size_label",
-                          "price_authority_ok", "price_conflict", "volume_conflict", "nav_conflict",
-                          "price_check_status", "volume_check_status", "nav_source_status", "nav_sources",
-                          "price_sources", "price_observations", "nav_observations", "price_source_error",
-                          "nav_source_error", "shares_freshness", "nav_freshness",
-                          "evidence_grade", "legacy_cache_fallback", "legacy_fallback_fields",
-                          "data_fresh", "fresh_reason", "fresh_detail",
-                          "price_target_date", "price_actual_date", "price_fallback",
-                          "price_fallback_label", "price_fallback_reason",
-                          "price_fallback_source", "price_fallback_snapshot",
-                          "price_fallback_observed", "expected_trade_date", "tier"):
-                    if k in m:
-                        rec[k] = m[k]
-                rec["size"] = m.get("size_yi")
-                rec["tier"] = etf_data.tier(rec)
-                if rec.get("size") is not None:
-                    rec.pop("note", None)
-                rec["size_retry_rounds"] = _round + 1
-            except Exception as e:  # noqa: BLE001
-                rec["note"] = f"ETF规模补取第{_round + 1}轮失败：{type(e).__name__}: {e}"
-                rec["size_retry_rounds"] = _round + 1
-    return _decide_etf(out_etfs)
+            _etf_deep_fetch(rec, as_of_str, info, bool(rec.get("is_qdii")), force=True)
+            _etf_set_size_window_valid(rec, target, info.area)
+            rec["size_retry_rounds"] = _round + 1
+    decision_input = [r for r in all_recs if not r.get("pruned")]
+    res = _decide_etf(decision_input, list_confirmed=list_confirmed)
+    res["etfs"] = all_recs
+    pruned = [r for r in all_recs if r.get("pruned")]
+    res["pruned_candidates"] = [str(r.get("code") or "") for r in pruned]
+    res["pruned_count"] = len(pruned)
+    res["list_confirmed"] = list_confirmed
+    if res.get("status") == "pass" and pruned:
+        # 对外只保留统一短句；其他被跳过候选不列名称、不展示内部状态码。
+        res["note"] = ((res.get("note") or "") + "；" if res.get("note") else "") + ETF_PRUNED_TEXT
+    return res
 
 
 SIZE_MAX_UNPROVEN_LABEL = "未证实为该指数规模最大的合格 ETF"
@@ -1027,21 +1334,36 @@ def _etf_size_dec(x: dict[str, Any]):
 
 def _etf_verification(x: dict[str, Any], min_size: float) -> tuple[str, str]:
     """返回(qualified/disqualified/unknown, 原因)；unknown=资料不全，不能当不合格。"""
+    from decimal import Decimal
+    if x.get("lifecycle_disqualified"):
+        return "disqualified", str(x.get("verification_reason")
+                                   or x.get("lifecycle_reject_reason_text")
+                                   or "已终止上市/清算")
     fresh = (x.get("data_fresh") is True
              and not str(x.get("fresh_reason") or "").strip()
              and str(x.get("trade_date") or "").strip()
              and str(x.get("nav_date") or "").strip()
              and str(x.get("shares_date") or "").strip())
+    # 明确否决优先：规模所用份额/净值都在 T/T-1/T-2 窗口内、且规模≤2亿元时，
+    # 即使价量/费率等其它硬条件未核实，也直接不合格；旧日期规模不算硬失败。
+    size = x.get("size")
+    has_size = not (size is None and x.get("size_exact_yi") is None
+                    and x.get("size_yuan") is None)
+    sz = _etf_size_dec(x) if has_size else None
+    _size_window_valid = x.get("size_window_valid")
+    if _size_window_valid is None:
+        _size_window_valid = fresh
+    if has_size and sz is not None and _size_window_valid and sz <= Decimal(str(min_size)):
+        return "disqualified", "规模≤2亿元"
+    # 规模缺失与日期未核实同属资料不全时，按新鲜度归类；与 oracle 路径的
+    # “先判未核实，再判规模未取到”保持同一优先级。
     if not fresh:
         return "unknown", "日期或交易数据未核实"
-    size = x.get("size")
-    if size is None and x.get("size_exact_yi") is None and x.get("size_yuan") is None:
+    if not has_size:
         return "unknown", "规模未取到"
-    sz = _etf_size_dec(x)
     if sz is None:
         return "unknown", "规模不是有效数值"
     tier = str(x.get("tier") or "")
-    from decimal import Decimal
     if sz <= Decimal(str(min_size)) or tier == "L3":
         return "disqualified", "规模≤2亿元"
     if tier == "L2":
@@ -1053,12 +1375,13 @@ def _etf_verification(x: dict[str, Any], min_size: float) -> tuple[str, str]:
     return "unknown", f"仍有未完成核验项（tier={tier or '缺失'}）"
 
 
-def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
+def _decide_etf(etfs: list[dict[str, Any]], *,
+                list_confirmed: bool = True) -> dict[str, Any]:
     """选 ETF：在资料完整且全部硬条件通过的候选中选规模最大者。
 
     不能证明它是全部合格 ETF 中规模最大时仍入选，但必须标记；不因资料不全候选阻断
-    已能选出的合格 ETF。没有任何合格候选时，资料不全记未判定（对外可显示资料不全），
-    全部明确不合格才否决。
+    已能选出的合格 ETF。没有任何合格候选时，资料不全记未判定（对外可显示资料不全）；
+    只有名单经两源确认完整且全部明确不合格才否决，名单不完整一律资料不全。
     """
     min_size = PARAMS["etf_size_min_yi"]
     if not etfs:
@@ -1073,13 +1396,14 @@ def _decide_etf(etfs: list[dict[str, Any]]) -> dict[str, Any]:
     # oracle 证据（否则会落入 legacy 路径、etf_decision.oracle 为 null，独立审计
     # oracle.etf_full 失败）。
     if any(x.get("shares_raw_value") is not None or x.get("shares_raw_text") is not None
-           for x in etfs):
-        return _decide_etf_oracle(etfs, min_size)
-    return _decide_etf_legacy(etfs, min_size)
+           or x.get("lifecycle_disqualified") is True for x in etfs):
+        return _decide_etf_oracle(etfs, min_size, list_confirmed=list_confirmed)
+    return _decide_etf_legacy(etfs, min_size, list_confirmed=list_confirmed)
 
 
 def _decide_etf_oracle(etfs: list[dict[str, Any]],
-                       min_size: float) -> dict[str, Any]:
+                       min_size: float, *,
+                       list_confirmed: bool = True) -> dict[str, Any]:
     import calc_oracle as _co
     if str(min_size) not in ("2", "2.0"):
         raise RuntimeError(f"ETF 规模门槛与冻结 oracle 不一致：{min_size!r} != 2亿")
@@ -1093,7 +1417,9 @@ def _decide_etf_oracle(etfs: list[dict[str, Any]],
                  and str(x.get("nav_date") or "").strip()
                  and str(x.get("shares_date") or "").strip())
         tier = str(x.get("tier") or "")
-        if not fresh:
+        if x.get("lifecycle_disqualified"):
+            other = "fail"
+        elif not fresh:
             other = "unknown"
         elif tier in ("L1", "L2"):
             other = "fail"
@@ -1111,10 +1437,12 @@ def _decide_etf_oracle(etfs: list[dict[str, Any]],
             nav = x.get("nav")
             if isinstance(nav, float):
                 nav = str(nav)
-        cands.append({"code": code, "raw_wan": raw, "nav": nav, "other_checks": other})
+        cands.append({"code": code, "raw_wan": raw, "nav": nav, "other_checks": other,
+                      "size_window_valid": bool(x.get("size_window_valid", True)),
+                      **_etf_tie_inputs(x)})
         by_code[code] = x
     try:
-        dec = _co.decide_etf(cands)
+        dec = _co.decide_etf(cands, list_confirmed=list_confirmed)
     except Exception as exc:  # noqa: BLE001 - 原始输入不合法：fail-closed 资料不全
         for x in etfs:
             x["verification_state"] = "unknown"
@@ -1133,7 +1461,10 @@ def _decide_etf_oracle(etfs: list[dict[str, Any]],
         if state == "qualified":
             why = ""
         elif state == "disqualified":
-            if c["other_checks"] == "fail" and tier == "L2":
+            if x.get("lifecycle_disqualified"):
+                why = str(x.get("verification_reason")
+                          or x.get("lifecycle_reject_reason_text") or "已终止上市/清算")
+            elif c["other_checks"] == "fail" and tier == "L2":
                 why = "官方净值折溢价绝对值超过5%"
             elif c["other_checks"] == "fail" and tier == "L1":
                 why = "停牌/无成交"
@@ -1164,8 +1495,7 @@ def _decide_etf_oracle(etfs: list[dict[str, Any]],
         proven = dec.size_max_proven
         note = ""
         if not proven:
-            note = (f"{SIZE_MAX_UNPROVEN_LABEL}：本次为已核实合格候选中规模最大；"
-                    f"另有 {len(threats)} 只候选资料不全，未参与规模比较，不保证是全部合格 ETF 中绝对最大")
+            note = _size_unproven_note(len(threats), list_confirmed=list_confirmed)
         return {"status": "pass", "reason": "", "etf": best, "etfs": etfs,
                 "qualified_candidates": list(dec.qualified_codes),
                 "unknown_candidates": list(dec.unknown_codes),
@@ -1177,6 +1507,17 @@ def _decide_etf_oracle(etfs: list[dict[str, Any]],
                            "size_yuan": str(best_sz) if best_sz is not None else None,
                            "threats": list(dec.threats)}}
     if dec.status == _co.STATUS_UNJUDGED:
+        if dec.reason == _co.ETF_UNJUDGED_LIST_UNCONFIRMED:
+            return {"status": "unjudged", "reason": ETF_UNJUDGED_LIST_UNCONFIRMED,
+                    "reason_text": ("资料不全：跟踪ETF名单未完全确认，已有候选均不满足硬条件，"
+                                    "不能排除还有未列出的合格ETF，暂不否决"),
+                    "etf": None, "etfs": etfs,
+                    "qualified_candidates": [], "unknown_candidates": [],
+                    "size_max_proven": False, "size_max_label": "",
+                    "note": ("资料不全：跟踪ETF名单未完全确认，已有候选均不满足硬条件；"
+                             "不据此否决"),
+                    "oracle": {"decision": dec.status, "reason": dec.reason,
+                               "selected_code": None, "threats": []}}
         unknown = [x for x in etfs if x.get("verification_state") == "unknown"]
         stale_only = all((("日期" in str(x.get("verification_reason") or ""))
                           or ("未核实" in str(x.get("verification_reason") or "")))
@@ -1196,8 +1537,20 @@ def _decide_etf_oracle(etfs: list[dict[str, Any]],
                          + (f"；首因：{first_why}" if first_why else "")),
                 "oracle": {"decision": dec.status, "reason": dec.reason,
                            "selected_code": dec.selected_code, "threats": []}}
-    # 全部明确不合格：以规模最大的已核实不合格候选给出主因
+    # 全部明确不合格：有生命周期硬事实时以它为主因（无合格ETF，不是资料不全）。
     disq = [x for x in etfs if x.get("verification_state") == "disqualified"]
+    life = [x for x in disq if x.get("lifecycle_disqualified")]
+    if life:
+        best = sorted(life, key=lambda x: str(x.get("code") or ""))[0]
+        reason = str(best.get("lifecycle_reject_reason_code") or "etf_terminated_liquidated")
+        why = str(best.get("lifecycle_reject_reason_text") or "无合格ETF：候选ETF已终止上市/清算")
+        return {"status": "reject", "reason": reason, "etf": best, "etfs": etfs,
+                "reason_text": why,
+                "qualified_candidates": [], "unknown_candidates": [],
+                "size_max_proven": False, "size_max_label": "",
+                "note": why,
+                "oracle": {"decision": dec.status, "reason": dec.reason,
+                           "selected_code": None, "threats": []}}
     def _sz(x: dict[str, Any]):
         try:
             from decimal import Decimal
@@ -1223,7 +1576,8 @@ def _decide_etf_oracle(etfs: list[dict[str, Any]],
 
 
 def _decide_etf_legacy(etfs: list[dict[str, Any]],
-                       min_size: float) -> dict[str, Any]:
+                       min_size: float, *,
+                       list_confirmed: bool = True) -> dict[str, Any]:
     qualified: list[dict] = []
     disqualified: list[dict] = []
     unknown: list[dict] = []
@@ -1233,19 +1587,21 @@ def _decide_etf_legacy(etfs: list[dict[str, Any]],
         x["verification_reason"] = why
         {"qualified": qualified, "disqualified": disqualified, "unknown": unknown}[state].append(x)
     if qualified:
-        best = sorted(qualified, key=lambda x: (-(_etf_size_dec(x) or 0),
-                                                str(x.get("code") or "")))[0]
+        best = qualified[0]
+        for x in qualified[1:]:
+            if _etf_better(x, best):
+                best = x
         best_sz = _etf_size_dec(best) or 0
         threats = []
         for x in unknown:
-            usz = _etf_size_dec(x)
-            if usz is None or usz > best_sz or (usz == best_sz and str(x.get("code") or "") < str(best.get("code") or "")):
+            # 同规模未知候选可能靠费率/折溢价/成交额胜出；异日数字更小也不可比。
+            # 只有同口径同日、未舍入规模严格更小才不再是威胁。
+            if _etf_unknown_is_threat(x, best):
                 threats.append(x)
-        proven = not threats
+        proven = list_confirmed and not threats
         note = ""
         if not proven:
-            note = (f"{SIZE_MAX_UNPROVEN_LABEL}：本次为已核实合格候选中规模最大；"
-                    f"另有 {len(threats)} 只候选资料不全，未参与规模比较，不保证是全部合格 ETF 中绝对最大")
+            note = _size_unproven_note(len(threats), list_confirmed=list_confirmed)
         return {"status": "pass", "reason": "", "etf": best, "etfs": etfs,
                 "qualified_candidates": [x.get("code") for x in qualified],
                 "unknown_candidates": [x.get("code") for x in unknown],
@@ -1266,6 +1622,26 @@ def _decide_etf_legacy(etfs: list[dict[str, Any]],
                 "note": (f"资料不全：没有资料完整且全部达标的 ETF；"
                          f"{len(unknown)} 只候选资料不全，暂时不能判定"
                          + (f"；首因：{first_why}" if first_why else ""))}
+    if not list_confirmed:
+        return {"status": "unjudged", "reason": ETF_UNJUDGED_LIST_UNCONFIRMED,
+                "reason_text": ("资料不全：跟踪ETF名单未完全确认，已有候选均不满足硬条件，"
+                                "不能排除还有未列出的合格ETF，暂不否决"),
+                "etf": None, "etfs": etfs,
+                "qualified_candidates": [], "unknown_candidates": [],
+                "size_max_proven": False, "size_max_label": "",
+                "note": ("资料不全：跟踪ETF名单未完全确认，已有候选均不满足硬条件；"
+                         "不据此否决")}
+    # 全部明确不合格：生命周期硬事实优先。
+    life = [x for x in disqualified if x.get("lifecycle_disqualified")]
+    if life:
+        best = sorted(life, key=lambda x: str(x.get("code") or ""))[0]
+        reason = str(best.get("lifecycle_reject_reason_code") or "etf_terminated_liquidated")
+        why = str(best.get("lifecycle_reject_reason_text") or "无合格ETF：候选ETF已终止上市/清算")
+        return {"status": "reject", "reason": reason, "etf": best, "etfs": etfs,
+                "reason_text": why,
+                "qualified_candidates": [], "unknown_candidates": [],
+                "size_max_proven": False, "size_max_label": "",
+                "note": why}
     # 全部明确不合格：以规模最大的已核实不合格候选给出主因
     best = sorted(disqualified, key=lambda x: (-(_etf_size_dec(x) or 0),
                                               str(x.get("code") or "")))[0]
@@ -1602,11 +1978,16 @@ def _tracking_has_etf(info: index_universe.IndexInfo,
     if cb.get("available"):
         if cb.get("rows"):
             return True
-        # 港股相关指数若无任何 B 候选（已查 cn B 仍无行），仍按产品范围 out_of_scope；
-        # 但有 B 行时上面的 True 已保留境内 ETF 证据。
+        # 港股相关指数若无境内候选（仅境外账户ETF或接口未覆盖），沿用范围外
+        # 的既定归类，不等于“无 ETF”；这也保证 anchor59 以来 15 只范围外
+        # 港股指数不因 B 未覆盖而被新规则误升为资料不全。
         if a_confirmed_empty and index_universe.is_hk_related(info):
             return False
-        if a_confirmed_empty and cb.get("confirmed_empty"):
+        # 非港股范围外：只有 B 可用、覆盖完整且未回退、并明确确认空，
+        # 才可和 A 一起确认无 ETF。B 未确认时先按资料不全。
+        if (a_confirmed_empty and cb.get("confirmed_empty")
+                and cb.get("historical_complete", True)
+                and not cb.get("fallback")):
             return False
         return "candidate_unverified"  # type: ignore[return-value]
     if a_confirmed_empty and index_universe.is_hk_related(info):
@@ -1763,7 +2144,7 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         row.status = "unjudged"
         row.fail_reason = (f"日频数据未更新至目标截止日（末个交易日 "
                            f"{row.data_end or '缺失'}，目标 {end.isoformat()}，"
-                           f"仅允许回退至 {window[-1].isoformat()}）")
+                           f"仅允许取至 {window[-1].isoformat()}）")
         row.note = "旧日频/非目标日快照不用于计算当前分位与条件（超出 T/T-1/T-2 窗口）"
         return row
 
@@ -1840,6 +2221,10 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     low_metrics = [m for m in _vw.METRICS
                    if current.get(m) is not None and current[m] <= PARAMS["low_zone"]]
     row.low_metrics = low_metrics
+    # 条件3低区预检：只有走到这里（跟踪基金已有候选、日频落到 T/T-1/T-2、
+    # 三指标均有有效值）才检查“当前≤20% 指标不足两个→c3_not_low 明确否决”。
+    # 它只是条件3的提前明确失败判断，不是第6条件；也不计算或替代扣费净期望。
+    # 真正扣费净期望仍须等条件2选出最终ETF并取得实际年费率后再算。
     if not c3_ok(low_metrics):
         row.status, row.fail_reason = "rejected", "c3_not_low"
         _set_row_note(row, f"低区指标 {len(low_metrics)} 个（{('、'.join(low_metrics) or '无')}），"
@@ -1856,8 +2241,9 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     row.etfs = ej.get("etfs") or []
     _fb_txt = ""
     if isinstance(row.etf, dict) and row.etf.get("price_fallback"):
-        _fb_txt = (f"ETF {row.etf.get('code', '')} 收盘价实际日期 "
-                   f"{row.etf.get('trade_date', '')}（{row.etf.get('price_fallback_label') or ''}，"
+        _fb_lbl = str(row.etf.get("price_fallback_label") or "").replace("回退", "")
+        _fb_txt = (f"ETF {row.etf.get('code', '')} 收盘价实际数据日"
+                   f"{row.etf.get('trade_date', '')}（{_fb_lbl}，"
                    f"目标 T={row.target_date}），来源 "
                    f"{row.etf.get('price_fallback_source') or row.etf.get('trade_source') or ''}")
         if _fb_txt not in (row.fallback_note or ""):
@@ -1872,6 +2258,9 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         "unknown_candidates": list(ej.get("unknown_candidates") or []),
         "qualified_count": len(ej.get("qualified_candidates") or []),
         "unknown_count": len(ej.get("unknown_candidates") or []),
+        "pruned_candidates": list(ej.get("pruned_candidates") or []),
+        "pruned_count": len(ej.get("pruned_candidates") or []),
+        "list_confirmed": bool(ej.get("list_confirmed", True)),
         "size_max_proven": bool(ej.get("size_max_proven")),
         "selected_code": (ej.get("etf") or {}).get("code") if ej.get("status") == "pass" else None,
         "oracle": ej.get("oracle"),
@@ -1880,7 +2269,8 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     row.size_max_label = str(ej.get("size_max_label") or "")
     st = ej.get("status")
     if st == "reject":
-        row.status, row.fail_reason = "rejected", ej.get("reason") or "no_etf_listed"
+        row.status, row.fail_reason = "rejected", (
+            ej.get("reason_text") or ej.get("reason") or "no_etf_listed")
         row.fail_reason_code = str(ej.get("reason") or "")
         _set_row_note(row, ej.get("note") or "")
         return row
@@ -1934,12 +2324,6 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     row.c5 = {m: tests[m]["c5"] for m in ("PE", "PB", "PS")}
     row.c4 = {m: tests[m]["c4"] for m in ("PE", "PB", "PS")}
     c5_passed = [m for m in ("PE", "PB", "PS") if tests[m]["_c5"].passed]
-    if not c5_all_ok(c5_passed):
-        row.status, row.fail_reason = "rejected", "条件4_全低区净期望不通过"
-        _set_row_note(row, "条件4：PE/PB/PS 三个指标须全部通过全低区净期望；"
-                           f"当前通过 {('、'.join(c5_passed) or '无')}")
-        return row
-
     c4_passed = [m for m in low_metrics
                  if tests[m]["_c4"] is not None and tests[m]["_c4"].passed]
     if not c4_all_ok(low_metrics, c4_passed):
@@ -1947,6 +2331,12 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         _set_row_note(row, "条件3：所有当前 ≤20% 的指标都须通过窄窗净期望；"
                            f"当前低区 {('、'.join(low_metrics) or '无')}，"
                            f"通过 {('、'.join(c4_passed) or '无')}")
+        return row
+
+    if not c5_all_ok(c5_passed):
+        row.status, row.fail_reason = "rejected", "条件4_全低区净期望不通过"
+        _set_row_note(row, "条件4：PE/PB/PS 三个指标须全部通过全低区净期望；"
+                           f"当前通过 {('、'.join(c5_passed) or '无')}")
         return row
     row.c5_metrics = ["PE", "PB", "PS"]
     row.c4_metrics = list(low_metrics)
@@ -2084,7 +2474,7 @@ def _row_cache_fresh(info: index_universe.IndexInfo, row: dict[str, Any],
             # 合法价格回退必须带实际日期与 T-1/T-2 标记，且来源仍具硬决策权限。
             if etf.get("price_fallback") is not True or etf.get("price_authority_ok") is not True:
                 return False
-            _want = _vw.FALLBACK_LABELS[_off] if _off < len(_vw.FALLBACK_LABELS) else f"T-{_off}回退"
+            _want = _vw.FALLBACK_LABELS[_off] if _off < len(_vw.FALLBACK_LABELS) else f"T-{_off}"
             if str(etf.get("price_fallback_label") or "") != _want:
                 return False
             if str(etf.get("price_actual_date") or "")[:10] != str(etf.get("trade_date") or "")[:10]:
@@ -2349,7 +2739,7 @@ def _condition_html(block: dict[str, Any], metrics: list[str]) -> str:
 def _valuation_text(r: Row) -> str:
     """当下估值/分位：PE/PB/PS 三行，供 CSV/MD 单列使用。
 
-    非 T 取值必须标出实际日期与 T-1/T-2 回退；窗口内无有效值标资料不全原因。
+    非 T 取值必须标出实际数据日与 T-1/T-2；窗口内无有效值标资料不全原因。
     """
     lines = []
     for m in ("PE", "PB", "PS"):
@@ -2367,7 +2757,7 @@ def _valuation_text(r: Row) -> str:
         if not date:
             extra = f"  {_vw.EMPTY_REASON}"
         elif rec.get("fallback") or r.metric_fallback.get(m):
-            extra = f"  {date}（{label or '回退'}）"
+            extra = f"  实际数据日 {date}（{label or 'T-1'}）"
         else:
             extra = ""
         lines.append(f"{m} {vs}  {ps}{extra}")
@@ -2387,11 +2777,17 @@ def _index_etf_lines(x: dict[str, Any]) -> tuple[str, str, str, str, str]:
     ecode, ename = (ep[0], ep[1]) if len(ep) == 2 and ep[0].isdigit() else ("", etf_raw)
     return name, code, ecode, ename, lines[2].strip()
 
+def _selected_rank(rows: list[Row]) -> list[Row]:
+    """全市场入选排序：A 值统一降序，不再区域先排或分区重置名次。"""
+    return sorted(rows, key=lambda x: (-(x.a_speed or _a_speed(x)),
+                                       x.name or x.code, x.code,
+                                       AREA_ORDER.get(x.area, 9)))
+
+
 def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
     out = []
     holdings = _load_holdings()
-    for r in sorted(rows, key=lambda x: (AREA_ORDER.get(x.area, 9),
-                                          -(x.a_speed or _a_speed(x)), x.name or x.code)):
+    for rank, r in enumerate(_selected_rank(rows), 1):
         etf = r.etf or {}
         # 报告只读冻结结果，渲染阶段不再请求 ETF 规模。
         r.current_values = _current_values(r)
@@ -2399,8 +2795,10 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
         etf_name = _etf_short(etf.get("name", "") or "")
         price_date = str(etf.get("trade_date") or "")
         if etf.get("price_fallback") and etf.get("price_fallback_label"):
-            price_date = f"{price_date}（{etf.get('price_fallback_label')}）"
+            _lbl = str(etf.get("price_fallback_label") or "").replace("回退", "")
+            price_date = f"实际数据日{price_date}（{_lbl}）"
         out.append({
+            "名次": rank,
             "区域": r.area,
             "指数/ETF/规模": (f"{r.name} {r.code}\n{etf_code} {etf_name}\n"
                               f"{_fmt_size(etf.get('size'))}"),
@@ -2590,9 +2988,9 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
         tmp.replace(out_dir / name)
 
     _csv("selected.csv", _selected_rows(selected),
-         ["区域", "指数/ETF/规模", "最新正式份额日期", "最新官方净值日期", "最新收盘价日期",
+         ["名次", "区域", "指数/ETF/规模", "最新正式份额日期", "最新官方净值日期", "最新收盘价日期",
           "持有", "A 综合/季", "当下估值/分位",
-          "历史当下估值买入统计", "历史低估区买入统计", "业绩增长"])
+          "历史当下估值买入统计", "历史低估区买入统计", "业绩增长", "规模最大核验"])
     _csv("rejected.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
                            "否决原因": r.fail_reason, "说明": r.note} for r in rejected],
          ["区域", "代码", "名称", "否决原因", "说明"])
@@ -2641,28 +3039,30 @@ def _write_md(out_dir, rows, counts):
     lines = [f"# 选指报告 {dt.date.today().isoformat()}", ""]
     _area_names = {"cn": "A股", "hk": "港股", "us": "美股"}
     _ends = counts.get("data_end_by_area") or {}
-    _date_text = " · ".join(f"{_area_names.get(a, a)} {_ends[a]}" for a in ("cn", "hk", "us") if a in _ends)
-    lines += ["**五条同时满足才入选；没有 ETF 一律否决；取不到数据记“资料不全”，不算否决。**",
-              f"**数据截止：{_date_text or counts.get('data_cutoff', '')}。**", ""]
-    _unconf = _unconfirmed_areas()
-    if _unconf:
-        lines += ["⚠️ **目标日未确认最新**：" + "、".join(_unconf) +
-                  " 的探测未确认最新交易日（可能回退缓存/保持候选日），"
-                  "本报告不能视为已确认最新。", ""]
+    _ac = counts.get("counts_by_area") or {}
+    _wb = {r.area: r.valuation_window for r in rows if r.valuation_window}
+    _unconf = set(_unconfirmed_areas())
+    _date_text = " · ".join(
+        _vw.area_date_fact(_area_names.get(a, a), _ac.get(a, "—"), _ends[a], _wb.get(a),
+                           unconfirmed=(a in _unconf))
+        for a in ("cn", "hk", "us") if a in _ends)
+    lines += ["**五条同时满足才入选；有明确失败原因才否决；资料没取全记“资料不全”，不构成否决。**",
+              f"**{_date_text or counts.get('data_cutoff', '')}。**", ""]
     _lag = counts.get("data_lag_rows") or []
     if _lag:
         lines += ["**数据截止落后/不一致行（不计入已判定）**：" + "、".join(
             f"{x.get('area')}:{x.get('code')}（{x.get('data_end') or '缺失'} vs 目标 {x.get('target')}）"
             for x in _lag[:50]) + "。", ""]
-    lines += ["第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。基金净资产规模（估算）=最新正式披露总份额×最新已公布官方单位净值，并标注最新正式份额日期与最新官方净值日期；最新官方净值可早于目标日，但按实际日期展示。每个指数只判定规模最大的ETF。PC估值排序：非负值在前、负值在后，负值按更高估值处理。", ""]
+    lines += ["第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。基金净资产规模（估算）=最新正式披露总份额×最新已公布官方单位净值，并标注最新正式份额日期与最新官方净值日期；最新官方净值可早于目标日，但按实际日期展示。规模最大核验：只在资料完整且全部条件达标的ETF中按未舍入规模选最大；存在资料不全且无法排除规模更大或同规模更优的候选时，仍入选但标“未证实为该指数规模最大的合格 ETF”。PC估值排序：非负值在前、负值在后，负值按更高估值处理。", ""]
+    lines += ["生命周期口径：只对截至目标交易日T已发布且已生效的终止/清算公告作硬性否决；覆盖完整且无公告记录只写“未发现终止/清算公告记录（不等于已确认正常存续）”，未覆盖或查无状态写“状态未核实”。当前台账仅2条已核实硬事实，不代表全市场存续状态已核验；未核实不据此改判。", ""]
     lines += [f"- 本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、"
               f"资料不全 {counts['unjudged']}（其中规模未核实 {counts['size_unknown']}）。",
               f"- 参数：{json.dumps(PARAMS, ensure_ascii=False)}", ""]
     sel = _selected_rows([r for r in rows if r.status == "selected"])
     lines += ["## 入选清单", ""]
     if sel:
-        lines.append("| 指数/ETF/规模 | 最新正式份额日期 | 最新官方净值日期 | 最新收盘价日期 | A 综合/季 | 当下估值/分位 | 历史当下估值买入统计 | 历史低估区买入统计 | 业绩增长 |")
-        lines.append("|---|---|---|---|---:|---|---|---|---|")
+        lines.append("| 名次 | 指数/ETF/规模 | 最新正式份额日期 | 最新官方净值日期 | 最新收盘价日期 | A 综合/季 | 当下估值/分位 | 历史当下估值买入统计 | 历史低估区买入统计 | 业绩增长 | 规模最大核验 |")
+        lines.append("|---:|---|---|---|---|---:|---|---|---|---|---|")
         for x in sel:
             first = str(x["指数/ETF/规模"]).replace("\n", "<br>")
             a = str(x.get("A 综合/季", "")).replace("\n", "<br>")
@@ -2670,7 +3070,8 @@ def _write_md(out_dir, rows, counts):
             c4 = str(x["历史当下估值买入统计"]).replace("\n", "<br>")
             c5 = str(x["历史低估区买入统计"]).replace("\n", "<br>")
             c6 = str(x.get("业绩增长", "")).replace("\n", "<br>")
-            lines.append(f"| {first} | {x.get('最新正式份额日期', '')} | {x.get('最新官方净值日期', '')} | {x.get('最新收盘价日期', '')} | {a} | {val} | {c4} | {c5} | {c6} |")
+            alert = str(x.get("规模最大核验", "")).replace("\n", "<br>")
+            lines.append(f"| {x.get('名次', '')} | {first} | {x.get('最新正式份额日期', '')} | {x.get('最新官方净值日期', '')} | {x.get('最新收盘价日期', '')} | {a} | {val} | {c4} | {c5} | {c6} | {alert} |")
     else:
         lines.append("（本次无入选）")
     for title, st in (("否决清单", "rejected"), ("资料不全清单", "unjudged")):
@@ -2710,9 +3111,7 @@ def _write_html(out_dir, rows, counts):
                 for c in cols) + "</tr>"
         return f"<div class='table-wrap'><table class='plain'><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
 
-    sel_rows = sorted([r for r in rows if r.status in ("selected",)],
-                      key=lambda x: (AREA_ORDER.get(x.area, 9),
-                                     -(x.a_speed or _a_speed(x)), x.name or x.code))
+    sel_rows = _selected_rank([r for r in rows if r.status in ("selected",)])
     for r in sel_rows:
         r.a_speed = _a_speed(r)
     holdings = _load_holdings()
@@ -2730,18 +3129,11 @@ def _write_html(out_dir, rows, counts):
     prev_codes = {r.code for r in prev_sel}
     new_codes = (curr_codes - prev_codes) if prev_date else set()
     drop_codes = (prev_codes - curr_codes) if prev_date else set()
-    def _area_ranks(items):
-        out = {}
-        seq = {}
-        for x in items:
-            seq[x.area] = seq.get(x.area, 0) + 1
-            out[x.code] = (x.area, seq[x.area])
-        return out
+    def _market_ranks(items):
+        return {x.code: i for i, x in enumerate(_selected_rank(list(items)), 1)}
 
-    curr_rank = _area_ranks(sel_rows)
-    prev_rank = _area_ranks(sorted(prev_sel, key=lambda x: (AREA_ORDER.get(x.area, 9),
-                                                             -(x.a_speed or _a_speed(x)),
-                                                             x.name or x.code)))
+    curr_rank = _market_ranks(sel_rows)
+    prev_rank = _market_ranks(prev_sel)
 
     def _change_flags(r: Row) -> list[str]:
         flags: list[str] = []
@@ -2753,10 +3145,8 @@ def _write_html(out_dir, rows, counts):
         if p is None:
             return flags
         if r.code in prev_rank and r.code in curr_rank and prev_rank[r.code] != curr_rank[r.code]:
-            pa, pn = prev_rank[r.code]
-            ca, cn = curr_rank[r.code]
-            if pa == ca:
-                flags.append(f"A 排名 {pn}→{cn}")
+            pn, cn = prev_rank[r.code], curr_rank[r.code]
+            flags.append(f"全市场 A 排名 {pn}→{cn}")
         old_low = "/".join(p.low_metrics) or "—"
         new_low = "/".join(r.low_metrics) or "—"
         if old_low != new_low:
@@ -2815,10 +3205,10 @@ def _write_html(out_dir, rows, counts):
             return "仍在入选", "本期新进", a
         p = prev_by.get(code)
         if p is not None and code in prev_rank:
-            pa, pn = prev_rank[code]
-            ca, cn = curr_rank.get(code, (pa, 0))
-            d = pn - cn if pa == ca else 0
-            return "仍在入选", (f"A 排名 {pn}→{cn}" if d else "排名不变"), a
+            pn = prev_rank[code]
+            cn = curr_rank.get(code)
+            d = pn - cn if cn is not None else 0
+            return "仍在入选", (f"全市场 A 排名 {pn}→{cn}" if d else "排名不变"), a
         return "仍在入选", "—", a
 
     hrows: list[str] = []
@@ -2989,7 +3379,7 @@ def _write_html(out_dir, rows, counts):
                 f"<div class='etf-size-big'>{esc(str(size or '—'))}</div></td>")
 
     selected_html = ""
-    for x, r in zip(sel, sel_rows):
+    for sel_idx, (x, r) in enumerate(zip(sel, sel_rows), 1):
         name, code, ecode, ename, size_txt = _index_etf_lines(x)
         held_mark = ("<span class='hold-badge'>已持有</span>" if r.code in held_codes else "")
         watch_mark = ("<span class='watch-badge'>已关注</span>" if r.code in watch_codes else "")
@@ -2998,6 +3388,7 @@ def _write_html(out_dir, rows, counts):
             f"title='加入/移除本页关注'>☆</button>")
         first_html = (
             f"<td class='idxcell' rowspan='3'>"
+            f"<div class='idx-rank'>全市场 A 第 {sel_idx} 名</div>"
             f"<div class='idx-name'>{esc(name)}{held_mark}{watch_mark}{watch_star}</div>"
             f"<div class='idx-code'>{esc(code)}</div>"
             f"<div class='idx-etfcode'>{esc(ecode)}</div>"
@@ -3039,7 +3430,7 @@ def _write_html(out_dir, rows, counts):
                      f"<td class='cond'>{cond3}</td>"
                      f"<td class='cond'>{cond4}</td>"
                      f"{c6_cell}")
-            row_attr = f" class='sel-row' data-code='{esc(r.code)}'"
+            row_attr = f" class='sel-row' data-code='{esc(r.code)}' data-rank='{sel_idx}'"
             if k == 0:
                 selected_html += "<tr" + row_attr + ">" + first_html + cells + "</tr>"
             else:
@@ -3049,10 +3440,7 @@ def _write_html(out_dir, rows, counts):
         selected_html = "<tr><td colspan='5' class='empty'>（本次无入选）</td></tr>"
 
     rank_html = ""
-    _area_seq = {}
-    for r in sel_rows:
-        _area_seq[r.area] = _area_seq.get(r.area, 0) + 1
-        i = _area_seq[r.area]
+    for i, r in enumerate(sel_rows, 1):
         cmean, cmed = _speed_stats(r, "c4")
         hmean, hmed = _speed_stats(r, "c5")
         true_med = _true_median_stat(r)
@@ -3167,6 +3555,7 @@ def _write_html(out_dir, rows, counts):
     td.idxcell{width:205px;min-width:205px;max-width:205px;padding:10px 9px;
       background:linear-gradient(180deg,#fcfaf4,#f6f1e5)!important;vertical-align:middle}
     .idx-name{font-size:13px;font-weight:800;color:#1e3828;line-height:1.3}
+    .idx-rank{font-size:8.5px;color:#8a611c;font-weight:750;line-height:1.3;margin-bottom:2px;white-space:nowrap}
     .idx-code{font-size:10px;color:#7c8a7f;letter-spacing:.03em;margin:1px 0 6px}
     .idx-etfcode{display:inline-block;font-size:10px;font-weight:700;color:#23506b;
       background:#e8f2f7;border:1px solid #c7dce8;border-radius:5px;padding:0 5px}
@@ -3556,20 +3945,15 @@ def _write_html(out_dir, rows, counts):
     _area_labels = {"cn": "A股", "hk": "港股", "us": "美股"}
     _ends = counts.get("data_end_by_area") or {}
     _area_counts = counts.get("counts_by_area") or {}
-    _date_bits = [f"{_area_labels.get(a, a)}（{_area_counts[a]}） {_ends.get(a, '—')}"
+    _wb = {r.area: r.valuation_window for r in rows if r.valuation_window}
+    _unconf = set(_unconfirmed_areas())
+    _date_bits = [_vw.area_date_fact(_area_labels.get(a, a), _area_counts[a],
+                                     _ends.get(a, "—"), _wb.get(a),
+                                     unconfirmed=(a in _unconf))
                   for a in ("cn", "hk", "us") if a in _area_counts]
-    _date_text = " · ".join(_date_bits) or f"数据截止 {counts.get('data_cutoff', '')}"
+    _date_text = " · ".join(_date_bits) or f"实际数据日 {counts.get('data_cutoff', '')}"
     _complete = ("完整" if counts.get("unjudged", 0) == 0
                  else f"{counts['unjudged']} 只资料不全")
-    _unconf = _unconfirmed_areas()
-    _warn_html = ""
-    if _unconf:
-        _warn_html = (
-            "<div style='margin:10px 0;padding:9px 12px;border:1px solid #d9a441;"
-            "background:#fff8e5;color:#6b4d14;border-radius:9px;font-size:12px;"
-            "font-weight:700'>⚠️ 目标日未确认最新："
-            + esc("、".join(_area_labels.get(a, a) for a in _unconf))
-            + "。探测未确认最新交易日，本报告不能视为已确认最新。</div>")
 
     css += r"""
     /* v266: 指数名称不再省略，折行显示 */
@@ -3655,11 +4039,9 @@ def _write_html(out_dir, rows, counts):
         "<div class='wrap'>"
         "<div class='top'><div>"
         "<h1>选指报告</h1>"
-        f"<p class='sub'>数据日期：{_date_text}。数据完整度：{_complete}。</p>"
+        f"<p class='sub'>{_date_text}。数据完整度：{_complete}。</p>"
         + "</div></div>"
-        + _warn_html
-        +
-        "<div class='kpis'>"
+        + "<div class='kpis'>"
         f"<div class='kpi'><b>扫描指数</b><strong><span data-claim='counts.total' data-claim-value='{counts['total']}'>{counts['total']}</span></strong></div>"
         f"<div class='kpi good'><b>入选</b><strong><span data-claim='counts.selected' data-claim-value='{counts['selected']}'>{counts['selected']}</span></strong></div>"
         f"<div class='kpi warn'><b>否决</b><strong><span data-claim='counts.rejected' data-claim-value='{counts['rejected']}'>{counts['rejected']}</span></strong></div>"
@@ -3667,7 +4049,8 @@ def _write_html(out_dir, rows, counts):
         "</div>"
         + hold_strip
         + f"<div class='section'><h2><button type='button' class='list-toggle' onclick='toggleRank(this)'>入选清单 <span class='count'>{counts['selected']}</span></button></h2>"
-        "<p class='sub'>第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。基金净资产规模（估算）=最新正式披露总份额×最新已公布官方单位净值，并标注最新正式份额日期与最新官方净值日期；最新官方净值可早于目标日，但按实际日期展示。每个指数在资料完整且全部条件达标的 ETF 中选规模最大者；若有资料不全候选无法排除规模更大，仍入选但标记“未证实为该指数规模最大的合格 ETF”。</p>"
+        "<p class='sub'>全市场入选清单按 A 值统一降序、连续编号（不再按区域先排或分区重置名次）。第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。基金净资产规模（估算）=最新正式披露总份额×最新已公布官方单位净值，并标注最新正式份额日期与最新官方净值日期；最新官方净值可早于目标日，但按实际日期展示。规模最大核验：只在资料完整且全部条件达标的 ETF 中按未舍入规模选最大；若有资料不全候选无法排除规模更大或同规模更优，仍入选但标记“未证实为该指数规模最大的合格 ETF”。</p>"
+        "<p class='sub'>生命周期口径：只对截至目标交易日 T 已发布且已生效的终止/清算公告作硬性否决；覆盖完整且无公告记录只写“未发现终止/清算公告记录（不等于已确认正常存续）”，未覆盖或查无状态写“状态未核实”。当前台账仅 2 条已核实硬事实，不代表全市场存续状态已核验；未核实不据此改判。</p>"
         + rank_panel
         + _sel_tools()
         + "<div class='table-wrap'><table class='selected'><thead>"
@@ -3812,9 +4195,6 @@ def main(argv: list[str] | None = None) -> int:
                 DIRECT_TARGET_UNCONFIRMED.add(_area)
         except Exception:  # noqa: BLE001
             DIRECT_TARGET_UNCONFIRMED.add(_area)
-    if DIRECT_TARGET_UNCONFIRMED:
-        print("⚠️ 目标日未确认最新：" + "、".join(sorted(DIRECT_TARGET_UNCONFIRMED)) +
-              "（probe 失败/滞后，保持候选日或回退；相关数据可能被判旧/未判定）", flush=True)
     if args.out:
         out_dir = pathlib.Path(args.out)
     elif args.codes or args.limit:

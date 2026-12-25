@@ -47,7 +47,14 @@ def load(area: str, code: str, start, end, raw_path: Path) -> list[Any] | None:
             with p.open("rb") as f:
                 obj = pickle.load(f)
         if isinstance(obj, dict) and obj.get("sig") == sig:
-            return obj.get("daily")
+            daily = obj.get("daily")
+            # 签名命中但数据末日仍早于请求终点：是旧日频（例如 T-1）被错当成
+            # 已覆盖 T。不得返回给调用方冒充最新；交回 data_source 补取。
+            if daily:
+                got_last = str(getattr(daily[-1], "date", ""))[:10]
+                if got_last and got_last < end.isoformat():
+                    return None
+            return daily
     except Exception:  # noqa: BLE001
         pass
     return None
@@ -63,6 +70,10 @@ def save(area: str, code: str, start, end, raw_path: Path, daily: list[Any]) -> 
         # 并发下 A 可能拿着旧 daily、看到 B 的新 sidecar：最后日期不一致就拒绝落盘。
         got_last = str(getattr(daily[-1], "date", ""))[:10]
         if last and got_last != last:
+            return
+        # 请求终点 T 尚无日频时，不把仅到 T-1/T-2 的派生缓存按 T 的签名落盘，
+        # 否则后续 load 会把重复的旧末日当作已覆盖 T，造成 screen 与分布日期不一致。
+        if got_last and got_last < end.isoformat():
             return
         sig = (st.st_mtime_ns, st.st_size, start.isoformat(), end.isoformat(),
                last, rows_hash)

@@ -2150,7 +2150,7 @@ def test_verify_remote_parses_real_dir_list_shape():
     assert V.remote_sizes([{"name": "a_v1.md", "size": 8}]) == {"a_v1.md": 8}
 
 
-def test_sync_version_is_idempotent_and_does_not_blame_the_regex():
+def test_sync_version_is_idempotent_and_does_not_blame_the_regex(monkeypatch):
     """重复同步同一个版本号必须成功，且不能报「正则脱节」（v65 / E82）。
 
     真事故：`VERSION=65` 时调 `sync_version(65)`，它抛
@@ -2169,6 +2169,14 @@ def test_sync_version_is_idempotent_and_does_not_blame_the_regex():
     import re
 
     import release
+    import docs_current
+    import version_consistency
+
+    # v78：只把 4 个版本载体指向 .test_tmp 副本；sync_version 还会重写真实
+    # 生成文档并写 version_lock。本用例只验载体幂等，必须同时隔离这两处真实写入，
+    # 否则全量跑到一半会把真实 version_lock/生成文档改掉。
+    monkeypatch.setattr(docs_current, "write_all", lambda: None)
+    monkeypatch.setattr(version_consistency, "write_lock", lambda: None)
 
     # ③ 先单独验正则：真实尾注是 `*版本 **65**（…）*`，星号-空格-星号
     #    ⚠️ v69（E89）：开头那个 `\*` **必须在第 1 组里**。写在组外而回写只拼

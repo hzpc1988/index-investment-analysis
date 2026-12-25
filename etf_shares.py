@@ -677,8 +677,8 @@ def _read_cache(target: str, *, allow_expired: bool = False) -> dict[str, dict] 
 def load_cached_official_shares(target) -> dict[str, dict] | None:
     """读取某历史交易日的完整官方份额缓存（哈希/日期/来源严格校验，不受当前 TTL 限制）。
 
-    只用于在目标 T 日份额尚未披露或接口失败时，按既有“份额最多滞后 1 个交易日”
-    规则回退到 T-1/T-2 的**实际披露日**记录；记录自带 shares_date，不冒充 T。
+    只用于在目标 T 日份额尚未披露或接口失败时，按统一 T/T-1/T-2 规则取
+    T-1/T-2 的**实际披露日**记录；记录自带 shares_date，不冒充 T。
     """
     target_iso = _normalize_target(target)
     with _LOCK:

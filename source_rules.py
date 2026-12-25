@@ -30,8 +30,8 @@ min_unit='share')``
 ``OfficialCalendar`` / ``calendar_status`` / ``trading_day_lag`` /
 ``freshness_status``
     官方完整交易日历覆盖期内才判断开市/休市和交易日 lag；覆盖外返回
-    ``calendar_unverified``。价格 lag=0，份额最多 1 个交易日，净值境内最多
-    1 个交易日、QDII 最多 2 个交易日。
+    ``calendar_unverified``。日频官方字段统一 T/T-1/T-2：价格/成交量、份额、
+    官方净值（境内与 QDII 统一）的最大交易日 lag 均为 2。
 
 设计与边界
 ----------
@@ -845,17 +845,21 @@ def trading_day_lag(data_date: Any, expected_date: Any,
 
 
 def max_lag_for(kind: str, *, qdii: bool = False) -> int:
-    """字段的最大交易日 lag：price 0、shares 1、nav 境内 1 / QDII 2。"""
+    """日频官方字段统一 T/T-1/T-2：price/volume/shares/nav 最大交易日 lag 均为 2。
+
+    第 6 轮最终理解：境内官方净值与 QDII 统一、正式日度份额不再限制 1 个交易日；
+    ``qdii`` 参数保留仅为兼容旧调用方，不再改变上限。
+    """
     try:
         k = _normalize_domain(kind)
     except ValueError as exc:
         raise ValueError(f"未知 freshness 字段：{kind!r}") from exc
     if k == DOMAIN_PRICE or k == DOMAIN_VOLUME:
-        return 0
+        return 2
     if k == DOMAIN_SHARES:
-        return 1
+        return 2
     if k == DOMAIN_NAV:
-        return 2 if qdii else 1
+        return 2
     raise ValueError(f"字段 {kind!r} 不是时序新鲜度域")
 
 

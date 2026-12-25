@@ -67,6 +67,11 @@ _C5_BOOL_FIELDS = (
 )
 
 _ETF_EVIDENCE_FIELDS = ("code", "raw_wan", "nav", "other_checks")
+_ETF_OPTIONAL_EVIDENCE_FIELDS = (
+    "fee_pct", "fee_comparable", "premium_abs", "premium_basis", "amount_avg_20d",
+    "shares_date", "nav_date", "trade_date",
+    "size_window_valid",
+)
 
 _XIRR_LOW = -0.9999
 _XIRR_HIGH = 10.0
@@ -396,23 +401,28 @@ def evaluate_c5_from_evidence(c6: Mapping[str, Any]) -> calc_oracle.C5Expectatio
 
 def evaluate_etf_from_evidence(
     candidates: Iterable[Mapping[str, Any]],
+    *,
+    list_confirmed: bool = True,
 ) -> calc_oracle.EtfDecision:
     """把 ETF 候选证据交给 ``calc_oracle.decide_etf`` 并原样返回其决策。
 
     每项必须是含 ``code, raw_wan, nav, other_checks`` 的 mapping；缺字段抛
-    ``ValueError``。只把四个证据字段传入 ``calc_oracle``（多余字段忽略）；
+    ``ValueError``。只把四个证据字段及同口径同日比较字段传入 ``calc_oracle``；
     ``raw_wan`` / ``nav`` 不做任何转换，仍由 ``calc_oracle`` 按原始类型
     （str / int / Decimal）做精确比较，float 会被 ``calc_oracle`` 拒绝。
+    ``list_confirmed`` 由调用方按冻结的名单完整性证据传入；缺省 True。
     """
     rows: list[dict[str, Any]] = []
     for index, candidate in enumerate(candidates):
         if not isinstance(candidate, Mapping):
             raise ValueError(f"candidates[{index}] 必须是 Mapping")
-        missing = [
-            name for name in _ETF_EVIDENCE_FIELDS if name not in candidate
-        ]
+        missing = [name for name in _ETF_EVIDENCE_FIELDS if name not in candidate]
         if missing:
             raise ValueError(
                 f"candidates[{index}] 缺少字段：" + "、".join(missing))
-        rows.append({name: candidate[name] for name in _ETF_EVIDENCE_FIELDS})
-    return calc_oracle.decide_etf(rows)
+        row = {name: candidate[name] for name in _ETF_EVIDENCE_FIELDS}
+        for name in _ETF_OPTIONAL_EVIDENCE_FIELDS:
+            if name in candidate:
+                row[name] = candidate[name]
+        rows.append(row)
+    return calc_oracle.decide_etf(rows, list_confirmed=list_confirmed)
