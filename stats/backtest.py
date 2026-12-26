@@ -30,7 +30,7 @@
 | 估值 | `pe_ttm.mcw` / `pb.mcw` / `ps_ttm.mcw`；DYR 越高越便宜，算分位前**取负** |
 | P50 | 截至当日（含）的历史估值中位数（**值**，不是分位） |
 | 可比条件 | P50 与 `v_now` 同号且均非零（`is_comparable`）；异号、任一为 0 时暂停并写明原因 |
-| 分位 | 扩张窗口 `(秩−1)/(n−1)`（`stats.percentile（自然序/估值序分流）`），**绝无未来数据** |
+| 分位 | 扩张窗口 `(秩−1)/(n−1)`（`stats.percentile（自然序/PC估值排序分流）`；PC估值排序为非负在前、负值在后、同号升序），**绝无未来数据** |
 | 起步 | 第 100 个交易日（`MIN_DAYS`）起才有信号 |
 | 边界 | 默认 `L1,L2,L3,L4 = 20,35,65,80`；`[0,L1]` 低区、`(L3,L4]` 次高区 |
 | 卖出 | 卖到持仓=0 为止，不出现负持仓 |
@@ -244,7 +244,7 @@ def _buy_ratio(p50: float, v_now: float) -> float:
     """同号前提下「越便宜买越多」的买入份额比例。
 
     · p50 > 0（正常正估值）：p50 / v_now，v_now 越低（越便宜）比例越大。
-    · p50 < 0（DYR 取负后，或全负 PE/PB/PS）：按估值序 B / DYR 口径，数值越负
+· p50 < 0（DYR 取负后，或全负 PE/PB/PS）：按PC估值排序 / DYR 口径，数值越负
       越低（越便宜）；v_now / p50 才随便宜程度增大而增大。直接沿用 p50 / v_now
       会变成「越便宜买越少」。
     """
@@ -351,7 +351,7 @@ def run(days: list[dict], metric: str = "PE", *,
     #    这样 DYR 越高 → 负值越低 → 分位越低 → 落在低区/买入端。
     #    不能把压缩过 None 的 eff_vals 传给分位函数，否则缺失日会把暖机位置前移；
     #    也不能传原始 vals，那会让便宜（高 DYR）被当成高估而发卖出信号。
-    #    PE/PB/PS 仍走估值序 B（非负在前、负值在后），行为不变。
+#    PE/PB/PS 仍走PC估值排序（非负在前、负值在后），行为不变。
     eff_idx = [i for i, v in enumerate(vals) if v is not None]
     eff_vals = [(-vals[i] if invert else vals[i]) for i in eff_idx]
     if invert:

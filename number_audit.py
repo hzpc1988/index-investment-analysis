@@ -25,10 +25,43 @@ import math
 import pathlib
 import re
 import sys
+from decimal import Decimal, InvalidOperation
+
+import data_source
 
 TOL_MONEY = 0.50          # 逐笔金额按分汇总的舍入容差
 TOL_PCT = 0.15            # 五分区 2 位小数的合计容差
 TOL_PRICE = 0.02
+
+_DIST_ZONES = ("低估", "次低", "中", "次高", "高估")
+_DIST_COUNT_COLS = tuple(z + "只数" for z in _DIST_ZONES)
+
+
+def _pct_bps(value) -> int | None:
+    s = str(value).strip()
+    if s.endswith("%"):
+        s = s[:-1].strip()
+    try:
+        d = Decimal(s) * 100
+    except (InvalidOperation, ValueError):
+        return None
+    if not d.is_finite() or d != d.to_integral_value():
+        return None
+    return int(d)
+
+
+def _balance_bps(counts: list[int]) -> list[int]:
+    total = sum(counts)
+    if total <= 0:
+        raise ValueError("zero denominator")
+    quots, rems = [], []
+    for k in counts:
+        q, r = divmod(int(k) * 10000, total)
+        quots.append(q)
+        rems.append(r)
+    for i in sorted(range(5), key=lambda j: (-rems[j], j))[:10000 - sum(quots)]:
+        quots[i] += 1
+    return quots
 
 
 class Audit:
@@ -89,31 +122,46 @@ def audit_f3_history(folder: pathlib.Path, a: Audit) -> None:
     except Exception as e:  # noqa: BLE001
         a.add("功能一", "全历史计数 manifest 可读", False, f"{type(e).__name__}: {e}")
         return
-    zones = ("低估占比", "次低占比", "中占比", "次高占比", "高估占比")
     bad = []
     checked = 0
     for label in ("PE", "PB", "PS"):
         cp = folder / f"distribution_{label}.csv"
         if not cp.exists():
             continue
-        rows = list(csv.DictReader(cp.open(encoding="utf-8-sig")))
+        with cp.open(encoding="utf-8-sig") as fh:
+            rows = list(csv.DictReader(fh))
         hist = {x["date"]: x for x in (mf.get("history") or {}).get(label) or []}
+        if [r["日期"] for r in rows] != list(hist.keys()):
+            bad.append(f"{label} CSV 日期与 history 非逐日一致（不得暗删尾日）")
         for r in rows:
             h = hist.get(r["日期"])
             if not h:
                 bad.append(f"{label} {r['日期']} 缺计数")
                 continue
             checked += 1
-            if int(h["denom"]) != int(r["计入指数数"]):
-                bad.append(f"{label} {r['日期']} 分母")
-            got = [float(r[z].rstrip("%")) for z in zones]
-            arr = h["zones"]
-            denom = sum(arr) or 1
-            exp = [x / denom * 100 for x in arr]
-            if any(abs(g - e) > 0.02 for g, e in zip(got, exp)):
-                bad.append(f"{label} {r['日期']} 五区")
+            denom = int(r["计入指数数"])
+            counts = []
+            for col in _DIST_COUNT_COLS:
+                raw = r.get(col)
+                if raw is None or not re.fullmatch(r"\d+", raw.strip()):
+                    bad.append(f"{label} {r['日期']} 缺合法原始只数列 {col}")
+                    break
+                counts.append(int(raw))
+            if len(counts) != 5:
+                continue
+            if denom <= 0 or sum(counts) != denom:
+                bad.append(f"{label} {r['日期']} 五区只数之和≠分母")
+            if list(h["zones"]) != counts or int(h["denom"]) != denom:
+                bad.append(f"{label} {r['日期']} 原始只数与 history 不一致")
+            got = [_pct_bps(r[f"{z}占比"]) for z in _DIST_ZONES]
+            exp = _balance_bps(counts) if denom > 0 else []
+            if any(g is None for g in got) or got != exp:
+                bad.append(f"{label} {r['日期']} 占比不是最大余数配平值")
+            elif sum(got) != 10000:
+                bad.append(f"{label} {r['日期']} 显示占比≠100.00%")
     a.add("功能一", "全历史逐日计数复算", not bad,
-          f"检查 {checked} 行" + ("" if not bad else "；" + "；".join(bad[:3])))
+          f"检查 {checked} 行（含原始只数、配平显示、不暗删尾）"
+          + ("" if not bad else "；" + "；".join(bad[:3])))
 
 
 def audit_display(folder: pathlib.Path, feature: str, a: Audit) -> None:
@@ -386,20 +434,32 @@ def audit_f3(folder: pathlib.Path, a: Audit) -> None:
         if not rows:
             a.add("功能一", f"{label} 行非空", False, "0 行")
             continue
-        zones = ("低估占比", "次低占比", "中占比", "次高占比", "高估占比")
         bad = []
         for i, r in enumerate(rows, start=1):
-            vals = [_num(str(r.get(z, "")).replace("%", "")) for z in zones]
+            denom = _num(r.get("计入指数数"))
+            counts = []
+            for col in _DIST_COUNT_COLS:
+                raw = r.get(col)
+                if raw is None or not re.fullmatch(r"\d+", str(raw).strip()):
+                    bad.append(f"第{i}行缺原始只数列 {col}")
+                    break
+                counts.append(int(str(raw).strip()))
+            if len(counts) != 5:
+                continue
+            if denom is None or denom <= 0 or sum(counts) != int(denom):
+                bad.append(f"{r.get('日期')} 五区原始只数之和≠分母")
+            vals = [_pct_bps(r.get(z + "占比")) for z in _DIST_ZONES]
             if any(v is None for v in vals):
                 bad.append(f"第{i}行缺分区")
                 continue
-            s = sum(vals)  # type: ignore[arg-type]
-            if abs(s - 100) > TOL_PCT:
-                bad.append(f"{r.get('日期')} 五区合计 {s:.2f}%")
-            d = _num(r.get("计入指数数"))
-            if d is None or d <= 0:
+            exp = _balance_bps(counts) if sum(counts) > 0 else []
+            if vals != exp:
+                bad.append(f"{r.get('日期')} 显示占比不是最大余数配平值")
+            elif sum(vals) != 10000:
+                bad.append(f"{r.get('日期')} 五区显示合计≠100.00%")
+            if denom is None or denom <= 0:
                 bad.append(f"{r.get('日期')} 分母非法")
-        a.add("功能一", f"{label} 五区合计=100%", not bad,
+        a.add("功能一", f"{label} 原始只数+配平合计100.00%", not bad,
               "全部通过" if not bad else "；".join(bad[:3]))
         dates = [r["日期"] for r in rows]
         a.add("功能一", f"{label} 日期单调", dates == sorted(dates),
@@ -427,8 +487,9 @@ def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
                 if not p.exists():
                     continue
                 last = list(csv.DictReader(p.open(encoding="utf-8-sig")))[-1]
-                exp_pct = [float(last[f"{z}占比"].rstrip("%")) for z in zones]
+                exp_pct = [_pct_bps(last.get(f"{z}占比")) for z in zones]
                 exp_denom = int(last["计入指数数"])
+                exp_counts = [int(last.get(col) or -1) for col in _DIST_COUNT_COLS]
                 counts = [0, 0, 0, 0, 0]
                 for item in mf.get("indices") or []:
                     mm = (item.get("metrics") or {}).get(label)
@@ -436,12 +497,15 @@ def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
                         counts[int(mm["zone"]) - 1] += 1
                 denom = sum(counts)
                 got = [c / denom * 100 for c in counts] if denom else [0] * 5
-                ok = (denom == exp_denom and
-                      all(abs(g - e) <= 0.02 for g, e in zip(got, exp_pct)))
+                exp_bps = _balance_bps(counts) if denom else []
+                ok = (denom == exp_denom and exp_counts == counts
+                      and exp_pct == exp_bps
+                      and (sum(exp_bps) == 10000 if exp_bps else False))
                 a.add("功能一", f"{label} 最新日逐指数复算", ok,
                       f"manifest 分母 {denom} / CSV {exp_denom}；五区 "
                       f"{'/'.join(f'{v:.2f}' for v in got)} vs "
-                      f"{'/'.join(f'{v:.2f}' for v in exp_pct)}")
+                      f"{'/'.join(f'{(v or 0) / 100:.2f}' for v in exp_pct)}；"
+                      f"原始只数 {counts} / CSV {exp_counts}")
                 metric = (mf.get("metrics") or {}).get(label) or {}
                 hpath = folder / "history_manifest.json"
                 if hpath.exists():
@@ -473,29 +537,30 @@ def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
     if not uni:
         a.add("功能一", "指数清单缓存", False, "cache/universe 为空")
         return
-    target = None
+    targets: dict[str, str] = {}
     for label in ("PE", "PB", "PS"):
         p = folder / f"distribution_{label}.csv"
         if p.exists():
             rr = list(csv.DictReader(p.open(encoding="utf-8-sig")))
             if rr:
-                target = rr[-1]["日期"]
-                break
-    if target is None:
+                targets[label] = rr[-1]["日期"]
+    if not targets:
         a.add("功能一", "目标日期存在", False, "CSV 为空")
         return
-    td = dt.date.fromisoformat(target)
     fields = (("PE", "pe"), ("PB", "pb"), ("PS", "ps"))
     counts = {label: [0, 0, 0, 0, 0] for label, _ in fields}
     expected = {}
     for label, _ in fields:
+        if label not in targets:
+            continue
         p = folder / f"distribution_{label}.csv"
         if p.exists():
             last = list(csv.DictReader(p.open(encoding="utf-8-sig")))[-1]
             expected[label] = (
-                [float(last[f"{z}占比"].rstrip("%")) for z in
-                 ("低估", "次低", "中", "次高", "高估")],
-                int(last["计入指数数"]))
+                [int(last.get(col) or -1) for col in _DIST_COUNT_COLS],
+                int(last["计入指数数"]),
+                [_pct_bps(last.get(f"{z}占比")) for z in _DIST_ZONES],
+                targets[label])
     missing = 0
     seen = 0
 
@@ -506,11 +571,13 @@ def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
         # 使用同一血缘：优先 fundamental，若它没有目标日则回退 raw_fundamental。
         launch = str(info.get("launchDate") or "")[:10]
         use_raw = bool(launch and launch < "2000-01-01")
-        cps = ([pathlib.Path("cache/raw_fundamental") / area / f"{code}.json",
-                pathlib.Path("cache/fundamental") / area / f"{code}.json"]
+        # 统一走 data_source 的缓存文件名清洗（.INX → _dot_INX），否则 .INX
+        # 会永远被判“缓存缺失”，与报告使用的血缘不一致。
+        cps = ([data_source._cache_path("raw_fundamental", area, code),
+                data_source._cache_path("fundamental", area, code)]
                if use_raw else
-               [pathlib.Path("cache/fundamental") / area / f"{code}.json",
-                pathlib.Path("cache/raw_fundamental") / area / f"{code}.json"])
+               [data_source._cache_path("fundamental", area, code),
+                data_source._cache_path("raw_fundamental", area, code)])
         if not code:
             missing += 1
             continue
@@ -535,12 +602,14 @@ def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
             missing += 1
             continue
         try:
-            pos = next((i for i, x in enumerate(daily) if x.date == td), None)
-            if pos is None:
-                missing += 1
-                continue
             seen += 1
             for label, fld in fields:
+                if label not in targets:
+                    continue
+                td = dt.date.fromisoformat(targets[label])
+                pos = next((i for i, x in enumerate(daily) if x.date == td), None)
+                if pos is None:
+                    continue
                 vals = [getattr(x, fld) for x in daily]
                 if not vals or all(v is None for v in vals):
                     continue
@@ -559,14 +628,17 @@ def audit_f3_per_index(folder: pathlib.Path, a: Audit) -> None:
         exp = expected.get(label)
         if exp is None:
             continue
-        exp_pct, exp_denom = exp
+        exp_counts, exp_denom, exp_pct, target = exp
         denom = sum(counts[label])
         got = [c / denom * 100 for c in counts[label]] if denom else [0] * 5
-        ok = (denom == exp_denom and all(abs(g - e) <= 0.02 for g, e in zip(got, exp_pct)))
+        exp_bps = _balance_bps(counts[label]) if denom else []
+        ok = (denom == exp_denom and exp_counts == counts[label]
+              and exp_pct == exp_bps and (sum(exp_bps) == 10000 if exp_bps else False))
         a.add("功能一", f"{label} 最新日逐指数复算", ok,
-              f"重建分母 {denom} / 报告 {exp_denom}；五区 "
-              f"{'/'.join(f'{v:.2f}' for v in got)} vs 报告 {'/'.join(f'{v:.2f}' for v in exp_pct)}"
-              f"；缓存缺失 {missing}；扫描 {seen}")
+              f"{target} 重建分母 {denom} / 报告 {exp_denom}；五区 "
+              f"{'/'.join(f'{v:.2f}' for v in got)} vs 报告 "
+              f"{'/'.join(f'{v / 100:.2f}' for v in exp_pct)}"
+              f"；原始只数 {counts[label]} / CSV {exp_counts}；缓存缺失 {missing}；扫描 {seen}")
 
 
 def main(argv: list[str] | None = None) -> int:

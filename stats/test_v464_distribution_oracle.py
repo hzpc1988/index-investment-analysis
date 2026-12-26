@@ -3,13 +3,14 @@
 
 覆盖：
   * 冻结输入 build_inputs / write_inputs / load_inputs 结构与原始值不变；
-  * 独立原语：估值序（非负在前、负值在后）、平均秩、100 日按交易日位置暖机、
+  * 独立原语：PC估值排序（非负在前、负值在后）、平均秩、100 日按交易日位置暖机、
     缺失不填充、门控端点、五区端点、偶数偏低中位数；
   * 小数据端到端：numpy 与纯 Python 两后端一致，并与测试内朴素重算一致，
-    含门控、五区、denom、中位数、中位分位、尾部裁剪与三指标末尾对齐；
+    含门控、五区、denom、中位数、中位分位、全市场单池、零值缺失、各指标
+    实际末端保留（不裁剪、不做三指标最小末日对齐）；
   * verify_distribution：正确通过；history / number_manifest / inputs 篡改可检出；
   * 真实仓库 cache/fundamental（14 只 pre-2000 用 raw_fundamental）重建 inputs，
-    与 reports_distribution/20261220 的 history_manifest / number_manifest 全量一致。
+    与 reports_distribution/20261225 的 history_manifest / number_manifest 全量一致。
 """
 from __future__ import annotations
 
@@ -28,7 +29,7 @@ import pytest
 import distribution_oracle as DO
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-REPORT_DAY = "20261220"
+REPORT_DAY = "20261225"
 HAS_NUMPY = getattr(DO, "_np", None) is not None
 BACKENDS = ["python"] + (["numpy"] if HAS_NUMPY else [])
 
@@ -42,7 +43,8 @@ def _days(n: int = 260, start: dt.date = dt.date(2024, 1, 1)) -> list[dt.date]:
 def _synth_datasets():
     """3 只指数：000001 为轴，000300 缺前两天，HSI 多一天轴外日期。
 
-    同时故意放入负值、并列、None；末尾分母骤降用于触发 PE/PS 尾部裁剪。
+    同时故意放入负值、零值、并列、None；末尾 PE 分母骤降到 1 仍保留，
+    PS 在轴末日无有效计入而保留到自己的实际末日 2024-09-15。
     """
     days = _days()
     a_dates = list(days)
@@ -55,6 +57,7 @@ def _synth_datasets():
     a_values["PE"][-1] = 5.0
     a_values["PS"][-1] = 6.0
     a_values["PS"][-2] = 6.0
+    a_values["PS"][-1] = None  # PS 在轴末日没有计入样本：保留到 09-15，不裁不齐
 
     b_dates = list(days[2:])
     b_values = {
@@ -106,7 +109,7 @@ def _ref_expanding(values, window=100):
     out = []
     ordered = []
     for day, value in enumerate(values):
-        if value is None:
+        if value is None or float(value) == 0.0:
             out.append(None)
             continue
         x = float(value)
@@ -125,11 +128,11 @@ def _ref_expanding(values, window=100):
 
 
 def _ref_history(inputs):
-    """测试内独立参考实现，返回 (final_end, history, removed_by_metric)。"""
+    """测试内独立参考实现，返回 (全指标较晚末日, end_by_metric, history)。"""
     axis = inputs["date_axis"]
     axis_pos = {d: i for i, d in enumerate(axis)}
     hist = {}
-    removed_by = {}
+    ends = {}
     for metric in DO.METRICS:
         counts = [[0, 0, 0, 0, 0] for _ in axis]
         samples = [[] for _ in axis]
@@ -167,21 +170,10 @@ def _ref_history(inputs):
         mp = _ref_expanding([r["median"] for r in rows])
         for r, p in zip(rows, mp):
             r["median_pct"] = p
-        removed = []
-        while len(rows) > 6:
-            prev = [r["denom"] for r in rows[-6:-1]]
-            if rows[-1]["denom"] < max(prev) * 0.95:
-                removed.append(rows[-1]["date"])
-                rows = rows[:-1]
-            else:
-                break
         hist[metric] = rows
-        removed_by[metric] = removed
-    ends = [hist[m][-1]["date"] for m in DO.METRICS if hist[m]]
-    final_end = min(ends) if ends else ""
-    for m in DO.METRICS:
-        hist[m] = [r for r in hist[m] if r["date"] <= final_end]
-    return final_end, hist, removed_by
+        ends[metric] = rows[-1]["date"] if rows else ""
+    final_end = max((d for d in ends.values() if d), default="")
+    return final_end, ends, hist
 
 
 def _history_manifest(result):
@@ -194,11 +186,14 @@ def _number_manifest(inputs, result):
     for metric in DO.METRICS:
         rows = result["history"][metric]
         if not rows:
-            metrics[metric] = {"denom": 0, "zones": [], "median": None, "median_pct": None}
+            metrics[metric] = {"date": None, "counts": [], "denom": 0, "zones": [],
+                               "median": None, "median_pct": None}
             continue
         last = rows[-1]
         denom = last["denom"]
         metrics[metric] = {
+            "date": last["date"],
+            "counts": list(last["zones"]),
             "denom": denom,
             "zones": [round(z / denom, 6) for z in last["zones"]],
             "median": last["median"],
@@ -214,7 +209,8 @@ def _number_manifest(inputs, result):
                        "zone": rec["zone"]}
         indices.append({"area": ix["area"], "code": ix["code"],
                         "name": ix.get("name", ""), "metrics": recs})
-    return {"feature": "功能一", "date": result["date"], "metrics": metrics,
+    return {"feature": "功能一", "date": result["date"],
+            "end_by_metric": result["end_by_metric"], "metrics": metrics,
             "indices": indices}
 
 
@@ -226,7 +222,7 @@ def _check_by_id(result, cid):
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_v464_expanding_percentile_order_ties_warmup_missing(backend):
-    # 估值序：5 < 10 < -20 < -5（负值不删、排后面）；窗口=3 仅测通用算法语义。
+    # PC估值排序：5 < 10 < -20 < -5（负值不删、排后面）；窗口=3 仅测通用算法语义。
     assert DO.expanding_percentiles_missing([5.0, 10.0, -20.0, -5.0, 5.0],
                                             window=3, backend=backend) == [
         None, None, 1.0, 1.0, 0.125]
@@ -238,9 +234,13 @@ def test_v464_expanding_percentile_order_ties_warmup_missing(backend):
     assert DO.expanding_percentiles_missing([5.0, 5.0, 5.0],
                                             window=2, backend=backend) == [
         None, 0.5, 0.5]
-    # 扩张窗口不是滚动窗口：day3 的 0 仍与前 3 个历史值一起排。
+    # 扩张窗口不是滚动窗口：重复值仍与更早历史一起排；零值按缺失不参与。
+    expanded = DO.expanding_percentiles_missing([1.0, 2.0, 3.0, 1.0],
+                                                window=3, backend=backend)
+    assert expanded[-1] == pytest.approx(1 / 6)
     assert DO.expanding_percentiles_missing([0.0, 1.0, 2.0, 0.0],
-                                            window=3, backend=backend)[-1] == pytest.approx(1 / 6)
+                                            window=3, backend=backend) == [
+        None, None, 1.0, None]
     # 长序列与朴素参考逐点一致（含负值、并列、缺失）。
     vals = [None if i % 17 == 8 else float((i * 7) % 13 - 5) for i in range(145)]
     ref = _ref_expanding(vals, 100)
@@ -254,14 +254,17 @@ def test_v464_expanding_percentile_order_ties_warmup_missing(backend):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_v464_expanding_rejects_nan_and_missing_is_not_zero(backend):
+def test_v464_expanding_rejects_nan_and_zero_is_missing(backend):
     with pytest.raises(ValueError):
         DO.expanding_percentiles_missing([1.0, float("nan")], backend=backend)
     with pytest.raises(ValueError):
         DO.expanding_percentiles_missing([1.0, float("inf")], backend=backend)
-    # 0.0 是合法数值；None 才是缺失。
-    got = DO.expanding_percentiles_missing([0.0, None, 0.0], window=2, backend=backend)
-    assert got[1] is None and got[-1] == 0.5
+    # 零值按缺失，不进入排序、不填充；负值仍为有效观测。
+    got = DO.expanding_percentiles_missing([0.0, None, 1.0, 2.0, 0.0],
+                                           window=2, backend=backend)
+    assert got == [None, None, None, 1.0, None]
+    assert DO.expanding_percentiles_missing([0.0, 2.0, 1.0],
+                                            window=2, backend=backend)[1] is None
 
 
 def test_v464_gate_and_zone_boundaries():
@@ -286,30 +289,26 @@ def test_v464_valuation_median_order_even_lower_middle():
     assert DO.valuation_median([5.0, 10.0, -20.0, -5.0]) == 10.0
     assert DO.valuation_median([5.0, 7.0, 10.0, -20.0, -5.0]) == 10.0
     assert DO.valuation_median([-5.0, -20.0]) == -20.0
-    assert DO.valuation_median([0.0, 5.0]) == 0.0
+    assert DO.valuation_median([0.0, 5.0]) == 5.0  # 零值缺失
+    assert DO.valuation_median([0.0, None]) is None
     assert DO.valuation_median([5.0, -1.0]) == 5.0  # 非负在前，不是自然升序取 -1
     assert DO.valuation_median([]) is None
     assert DO.valuation_median([None, None]) is None
 
 
-def test_v464_trim_incomplete_tail_threshold_and_length_guard():
-    # 仅当 len>lookback+1 才检查：6 行即使末行骤降也不裁。
-    rows6 = [{"date": f"d{i}", "denom": 10} for i in range(5)] + [{"date": "d5", "denom": 1}]
-    kept, removed = DO.trim_incomplete_tail(rows6)
-    assert len(kept) == 6 and removed == []
-    # 严格小于：9.5 == 10*0.95 不裁；9.49 裁。
-    boundary = [{"date": f"d{i}", "denom": 10} for i in range(6)] + [{"date": "d6", "denom": 9.5}]
-    assert DO.trim_incomplete_tail(boundary) == (boundary, [])
-    below = [{"date": f"d{i}", "denom": 10} for i in range(6)] + [{"date": "d6", "denom": 9.49}]
-    kept, removed = DO.trim_incomplete_tail(below)
-    assert len(kept) == 6 and removed == ["d6"]
-    # 可连续裁多行；兼容生产 row 字段名。
-    prod_rows = [{"日期": f"2024-01-{i + 1:02d}", "计入指数数": 10} for i in range(6)]
-    prod_rows += [{"日期": "2024-01-07", "计入指数数": 1},
-                  {"日期": "2024-01-08", "计入指数数": 1}]
-    kept, removed = DO.trim_incomplete_tail(prod_rows)
-    assert [r["日期"] for r in kept][-1] == "2024-01-06"
-    assert removed == ["2024-01-08", "2024-01-07"]
+def test_v464_tail_policy_is_keep_all_actual_dates():
+    rows = [{"date": f"2024-01-{i:02d}", "denom": den}
+            for i, den in enumerate([10, 10, 10, 10, 10, 10, 1], start=1)]
+    kept, removed = DO.trim_incomplete_tail(rows)
+    assert kept == rows and removed == []
+    params = DO.default_params("000001")
+    assert params["tail_policy"] == DO.TAIL_POLICY == "keep_all_actual_dates"
+    assert params["final_alignment"] == "none"
+    assert "trim" not in params
+    assert "threshold" not in params and "lookback" not in params
+    assert not hasattr(DO, "TRIM_THRESHOLD")
+    with pytest.raises(TypeError):
+        DO.trim_incomplete_tail(rows, threshold=0.95)
 
 
 # ------------------------------------------------------------------ build / 冻结输入
@@ -322,7 +321,8 @@ def test_v464_build_inputs_freezes_raw_values_and_contract(tmp_path):
     inputs = DO.build_inputs(
         datasets, axis_source="000001", date_axis=dates_axis,
         universe=list(infos) + [failed_info], failures=failures,
-        final_end="2024-09-14", partial_dates=["2024-09-15", "2024-09-16", "2024-09-15"],
+        final_end="2024-09-16",
+        end_by_metric={"PE": "2024-09-16", "PB": "2024-09-16", "PS": "2024-09-15"},
         meta={"total": 4, "loaded": 3})
 
     assert inputs["schema"] == DO.SCHEMA == "iia-distribution-oracle-inputs/1"
@@ -334,9 +334,11 @@ def test_v464_build_inputs_freezes_raw_values_and_contract(tmp_path):
     assert p["zone_bins_pct"] == [20.0, 35.0, 65.0, 80.0]
     assert p["zones"] == ["低估", "次低", "中", "次高", "高估"]
     assert p["median"] == {"order": "nonnegative_first_negative_last", "even": "lower_middle"}
-    assert p["trim"] == {"rule": "tail_denom_below_lookback_max",
-                         "lookback": 5, "threshold": 0.95}
-    assert p["final_alignment"] == "min_metric_last_date"
+    assert "trim" not in p and "threshold" not in p and "lookback" not in p
+    assert p["tail_policy"] == "keep_all_actual_dates"
+    assert p["final_alignment"] == "none"
+    assert p["market_scope"] == "global_merged_all_areas"
+    assert p["date_axis_policy"] == "single_common_axis_cn_primary"
     assert p["axis_source"] == "000001" and p["equal_weight"] is True
 
     assert len(inputs["indices"]) == 3
@@ -344,8 +346,11 @@ def test_v464_build_inputs_freezes_raw_values_and_contract(tmp_path):
     assert (first["area"], first["code"], first["name"]) == ("cn", "000001", "上证指数")
     assert first["dates"] == [d.isoformat() for d in datasets[0][1]]
     assert inputs["date_axis"] == first["dates"]
-    # 原始值不因 pcts/masks 假值而改变；None 保持 null，负值保持负值。
-    assert first["values"] == datasets[0][4]
+    # 原始值不因 pcts/masks 假值而改变；零值按缺失冻结为 null，负值仍保留。
+    expected_values = {m: [None if v == 0.0 else v for v in datasets[0][4][m]]
+                       for m in DO.METRICS}
+    assert first["values"] == expected_values
+    assert 0.0 in datasets[0][4]["PS"] and 0.0 not in first["values"]["PS"]
     assert first["values"]["PE"][0] == 5.0 and None in first["values"]["PE"]
     assert -20.0 in first["values"]["PE"]
     assert inputs["indices"][2]["dates"][-1] == "2024-09-17"  # 轴外日期仍保留在指数日期中
@@ -354,11 +359,17 @@ def test_v464_build_inputs_freezes_raw_values_and_contract(tmp_path):
     assert inputs["universe"]["total"] == 4 and inputs["universe"]["loaded"] == 3
     assert len(inputs["universe"]["codes"]) == 4
     assert inputs["universe"]["failures"] == failures
-    assert inputs["production"]["final_end"] == "2024-09-14"
-    assert inputs["production"]["partial_dates"] == ["2024-09-15", "2024-09-16"]
+    assert inputs["production"]["final_end"] == "2024-09-16"
+    assert inputs["production"]["end_by_metric"] == {
+        "PE": "2024-09-16", "PB": "2024-09-16", "PS": "2024-09-15"}
+    assert "partial_dates" not in inputs["production"]
     assert inputs["production"]["meta"] == {"total": 4, "loaded": 3}
     stats = DO.validate_inputs(inputs)
     assert stats["indices"] == 3 and stats["points"] == 2334
+    assert stats["valid_points"] == 2200 and stats["missing_points"] == 134
+    # 旧 v122 尾部裁剪参数不再被接受，防止静默带入旧口径。
+    with pytest.raises(DO.OracleInputError):
+        DO.build_inputs(datasets, axis_source="000001", params={"trim": {"lookback": 5}})
 
     # date_axis 与 axis_source 推导不一致 -> 拒绝，防止冻结错轴。
     with pytest.raises(DO.OracleInputError):
@@ -395,41 +406,49 @@ def test_v464_build_inputs_union_axis_sources():
 
 # ------------------------------------------------------------------ 端到端小数据
 
-def test_v464_recompute_matches_bruteforce_reference_and_alignment():
+def test_v464_recompute_matches_bruteforce_reference_and_preserves_each_tail():
     inputs = _synth_inputs()
     r_py = DO.recompute(inputs, backend="python", include_latest=True)
     r_np = (DO.recompute(inputs, backend="numpy", include_latest=True)
             if HAS_NUMPY else r_py)
 
-    final_end, ref_hist, ref_removed = _ref_history(inputs)
-    assert r_np["date"] == final_end == inputs["date_axis"][-3] == "2024-09-14"
+    final_end, ref_ends, ref_hist = _ref_history(inputs)
+    assert r_np["date"] == final_end == "2024-09-16"
+    assert r_np["end_by_metric"] == ref_ends == {
+        "PE": "2024-09-16", "PB": "2024-09-16", "PS": "2024-09-15"}
+    assert r_np["end_by_metric"] == r_py["end_by_metric"]
     assert r_np["history"] == ref_hist
     assert r_np["history"] == r_py["history"]
     assert r_np["latest"] == r_py["latest"]
-    assert r_np["partial_dates"] == ref_removed
-    assert r_np["partial_dates"] == {
-        "PE": ["2024-09-16"], "PB": [], "PS": ["2024-09-16", "2024-09-15"]}
-    assert r_np["partial_dates_union"] == ["2024-09-15", "2024-09-16"]
-    assert r_py["partial_dates"] == ref_removed
+    assert "partial_dates" not in r_np and "partial_dates_union" not in r_np
+    # 尾日 PE 分母仅1、PB正常3、PS自行停在9-15：全部保留，绝不删日也不把PS拖到9-16。
+    assert r_np["history"]["PE"][-1]["date"] == "2024-09-16"
+    assert r_np["history"]["PE"][-1]["denom"] == 1
+    assert r_np["history"]["PB"][-1]["denom"] == 3
+    assert r_np["history"]["PS"][-1]["date"] == "2024-09-15"
 
     cov = r_np["coverage"]
     assert cov["backend"] == ("numpy" if HAS_NUMPY else "python")
-    assert cov["rows_total"] == 465
-    assert cov["rows_by_metric"] == {"PE": 158, "PB": 153, "PS": 154}
-    assert cov["input_points"] == 2334 and cov["valid_points"] == 2294
-    # 裁剪/三指标对齐后的硬性质
+    assert cov["rows_total"] == 468
+    assert cov["rows_by_metric"] == {"PE": 160, "PB": 155, "PS": 153}
+    assert cov["input_points"] == 2334 and cov["valid_points"] == 2200
+    assert cov["market_scope"] == "global_merged_all_areas"
+    assert cov["areas"] == ["cn", "hk"]
+    assert cov["multi_area_days"]["PE"] > 0 and cov["multi_area_days"]["PB"] > 0
+    # 每指标保留全部实际末尾的硬性质
     for metric in DO.METRICS:
         rows = r_np["history"][metric]
-        assert rows and rows[-1]["date"] == final_end
+        assert rows and rows[-1]["date"] == ref_ends[metric]
         assert all(a["date"] < b["date"] for a, b in zip(rows, rows[1:]))
         assert all(sum(r["zones"]) == r["denom"] and len(r["zones"]) == 5 for r in rows)
         # 有 100 行以上，中位分位应已出值
         assert any(r["median_pct"] is not None for r in rows)
         assert rows[-1]["median_pct"] is not None
-    # 最新快照：轴末日=final_end，且只记录 gate 通过的指数/指标
+    # 最新快照：逐指标各取自己的实际末日，且只记录 gate 通过的指数/指标
     latest = r_np["latest"]
     assert "cn:000001" in latest and "PE" in latest["cn:000001"]
     assert latest["cn:000001"]["PE"]["date"] == final_end
+    assert latest["cn:000001"]["PS"]["date"] == "2024-09-15"
     assert 1 <= latest["cn:000001"]["PE"]["zone"] <= 5
     assert DO.recompute_history(inputs, backend="python") == ref_hist
 
@@ -441,7 +460,7 @@ def test_v464_auto_backend_falls_back_to_python_without_numpy(monkeypatch):
     assert DO._pick_backend("auto") == "python"
     got = DO.recompute(inputs)
     assert got["history"] == expected["history"]
-    assert got["partial_dates"] == expected["partial_dates"]
+    assert got["end_by_metric"] == expected["end_by_metric"]
     assert got["coverage"]["backend"] == "python"
 
 
@@ -454,14 +473,18 @@ def test_v464_verify_ok_and_history_number_manifest_checks():
     nm = _number_manifest(inputs, result)
     res = DO.verify_distribution(inputs, hm, nm)
     assert res["ok"] is True and res["bad_count"] == 0 and res["bad"] == []
-    assert res["final_end"] == result["date"] == "2024-09-14"
+    assert res["final_end"] == result["date"] == "2024-09-16"
     cov = res["coverage"]
-    assert cov["rows_total"] == 465 and cov["history_rows_compared"] == 465
+    assert cov["rows_total"] == 468 and cov["history_rows_compared"] == 468
     assert cov["latest_metrics_compared"] == 3
     assert cov["latest_indices_compared"] == cov["latest_indices_expected"] > 0
     for cid in ("inputs.valid", "recompute", "history.PE", "history.PB", "history.PS",
-                "number_manifest.date", "number_manifest.latest", "number_manifest.indices"):
+                "scope.single_global_pool", "production.tail_policy",
+                "history.tail_preserved", "number_manifest.date", "number_manifest.ends",
+                "number_manifest.latest", "number_manifest.indices"):
         assert _check_by_id(res, cid)["ok"] is True
+    assert cov["end_by_metric"] == result["end_by_metric"] == {
+        "PE": "2024-09-16", "PB": "2024-09-16", "PS": "2024-09-15"}
     assert res["max_abs_diff_by_field"]["history.median"] == 0.0
     assert res["max_abs_diff_by_field"]["history.median_pct"] == 0.0
     assert res["max_abs_diff"] <= 1e-6
@@ -469,7 +492,7 @@ def test_v464_verify_ok_and_history_number_manifest_checks():
     # number_manifest 可选：不传时仍核对全历史并 ok。
     res_no_nm = DO.verify_distribution(inputs, {"history": result["history"]})
     assert res_no_nm["ok"] is True and res_no_nm["bad_count"] == 0
-    assert res_no_nm["coverage"]["history_rows_compared"] == 465
+    assert res_no_nm["coverage"]["history_rows_compared"] == 468
     # 路径入参 + 纯 Python 后端也应通过
     assert DO.verify_distribution(inputs, hm, nm, backend="python")["ok"] is True
 
@@ -525,6 +548,21 @@ def test_v464_verify_detects_history_tampering():
     out = DO.verify_distribution(inputs, h3, nm)
     assert out["ok"] is False and _check_by_id(out, "history.date")["ok"] is False
 
+    # 停用旧 95% 尾部启发式后，暗删任一指标尾日/把三指标强行对齐均须失败。
+    h_trim = copy.deepcopy(hm)
+    h_trim["history"]["PE"].pop()
+    out = DO.verify_distribution(inputs, h_trim, nm)
+    assert out["ok"] is False
+    assert _check_by_id(out, "history.tail_preserved")["ok"] is False
+    assert _check_by_id(out, "history.PE")["ok"] is False
+
+    # 不是分市场多套：把历史改成按市场分桶（哪怕数值来自同一重算）必须失败。
+    h_market = copy.deepcopy(hm)
+    h_market["history"] = {"cn": hm["history"], "hk": {}}
+    out = DO.verify_distribution(inputs, h_market, nm)
+    assert out["ok"] is False
+    assert _check_by_id(out, "scope.single_global_pool")["ok"] is False
+
 
 def test_v464_verify_detects_number_manifest_tampering():
     inputs = _synth_inputs()
@@ -544,6 +582,18 @@ def test_v464_verify_detects_number_manifest_tampering():
     nm2["metrics"]["PB"]["denom"] += 1
     out = DO.verify_distribution(inputs, hm, nm2)
     assert out["ok"] is False and _check_by_id(out, "number_manifest.latest")["ok"] is False
+
+    # manifest 原始只数被改（占比不变）也必须检出
+    nm2c = copy.deepcopy(nm)
+    nm2c["metrics"]["PB"]["counts"][0] += 1
+    out = DO.verify_distribution(inputs, hm, nm2c)
+    assert out["ok"] is False and _check_by_id(out, "number_manifest.latest")["ok"] is False
+
+    # 三指标末尾映射被篡改
+    nm2e = copy.deepcopy(nm)
+    nm2e["end_by_metric"]["PS"] = nm2e["date"]
+    out = DO.verify_distribution(inputs, hm, nm2e)
+    assert out["ok"] is False and _check_by_id(out, "number_manifest.ends")["ok"] is False
 
     # 最新逐指数 pct 被改
     nm3 = copy.deepcopy(nm)
@@ -575,12 +625,15 @@ def test_v464_verify_detects_inputs_tampering_and_validation():
     nm = _number_manifest(inputs, result)
     assert DO.verify_distribution(inputs, hm, nm)["ok"] is True
 
-    # 改 params（window / gate / zone bins / trim）-> 输入校验拒绝
+    # 改 params（window / gate / zone bins / 新口径字段）-> 输入校验拒绝
     for mutator, word in (
         (lambda p: p.__setitem__("window", 99), "window"),
         (lambda p: p["gate"].__setitem__("high", 0.81), "high"),
         (lambda p: p["zone_bins_pct"].__setitem__(0, 19.0), "zone_bins_pct"),
-        (lambda p: p["trim"].__setitem__("threshold", 0.90), "threshold"),
+        (lambda p: p.__setitem__("tail_policy", "trim_incomplete_tail"), "tail_policy"),
+        (lambda p: p.__setitem__("final_alignment", "min_metric_last_date"), "final_alignment"),
+        (lambda p: p.__setitem__("market_scope", "per_market"), "market_scope"),
+        (lambda p: p.__setitem__("trim", {"lookback": 5, "threshold": 0.95}), "trim"),
     ):
         bad = copy.deepcopy(inputs)
         mutator(bad["params"])
@@ -679,14 +732,19 @@ def test_v464_real_cache_20261220_matches_history_and_number_manifest():
     assert res["bad_count"] == 0
     cov = res["coverage"]
     assert cov["indices"] == 557 and cov["metric_series"] == 1671
-    assert cov["input_points"] == 4554342
-    assert cov["valid_points"] == 4550022 and cov["missing_points"] == 4320
-    assert cov["rows_by_metric"] == {"PE": 8430, "PB": 8480, "PS": 7846}
-    assert cov["rows_total"] == 24756
-    assert cov["history_rows_compared"] == 24756
+    assert cov["input_points"] > 4_500_000  # 缓存随时点增加数据点；不写死旧快照点数
+    # 冻结输入中零值已按缺失规范化；以报告清单的逐日实际末端为准，不写死旧的裁剪后行数。
+    assert cov["valid_points"] + cov["missing_points"] == cov["input_points"]
+    assert cov["rows_by_metric"] == {m: len(hm["history"][m]) for m in DO.METRICS}
+    assert cov["rows_total"] == sum(cov["rows_by_metric"].values())
+    assert cov["history_rows_compared"] == cov["rows_total"]
+    assert all(len(hm["history"][m]) > 0 for m in DO.METRICS)
     assert cov["latest_metrics_compared"] == 3
-    assert cov["latest_indices_expected"] == cov["latest_indices_compared"] == 1603
-    assert res["final_end"] == hm["date"] == nm["date"] == "2026-12-18"
+    assert cov["latest_indices_expected"] == cov["latest_indices_compared"] > 0
+    assert res["final_end"] == hm["date"] == nm["date"] == max(
+        v for v in hm["end_by_metric"].values() if v)
+    assert cov["end_by_metric"] == hm["end_by_metric"] == nm["end_by_metric"]
+    assert all(hm["history"][m][-1]["date"] == hm["end_by_metric"][m] for m in DO.METRICS)
     # 逐日数值逐位一致；最新占比/逐指数 pct 仅存在 6 位小数舍入差。
     fmax = res["max_abs_diff_by_field"]
     assert fmax["history.median"] == 0.0

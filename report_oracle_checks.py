@@ -7,9 +7,12 @@ audit_report；有 P0 应审行未覆盖即失败。
 """
 from __future__ import annotations
 
+import csv
 import gzip
+import html as html_lib
 import json
 import pathlib
+import re
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -18,6 +21,10 @@ import calc_oracle as CO
 import report_contract as C
 
 _ETF_PRUNED_TEXT = "规模比已选ETF小，其他没查；不等于不合格。"
+
+_DIST_ZONES = ("低估", "次低", "中", "次高", "高估")
+_DIST_COUNT_COLS = tuple(z + "只数" for z in _DIST_ZONES)
+_DIST_MD_HEADER = ("日期",) + _DIST_ZONES + _DIST_COUNT_COLS + ("计入指数数", "中位数")
 
 
 def _etf_dec(value: Any):
@@ -124,8 +131,351 @@ def _c5_evidence_issues(row: dict[str, Any], c6: dict[str, Any]) -> list[str]:
     return issues
 
 
+_DIST_METHOD_NOTES = (
+    "全市场合并：A股、港股、美股所有纳入本次取数的指数合为一套、同一池；"
+    "每指数一票，不按规模加权；PE、PB、PS 分母各自独立。",
+    "日期轴沿用现状：正常取上证指数000001的A股交易日；000001未成功加载时取"
+    "成功A股交易日并集，再无则取成功全市场并集；不是分市场三套。"
+    "三市场实际数据日仅说明取数日期与完整性：页头取该市场成功数据集末日的较早者，"
+    "逐指标最新实际日另列；已更新至较晚日期的尾日原样保留。",
+    "暖机与分区：100个交易日是自定义暖机，按每只指数自身日频序列的交易日位置计数"
+    "（缺失日也占位置）；满100个交易日后，历史分位曾≤20%且曾>80%才进入五区。",
+    "PC估值排序：非负值在前、负值在后，同号内升序；负值保留并按更高估值处理；"
+    "PE/PB/PS 倍数 0 视为无效（无定义、无法计算），按缺失处理、不排最低；"
+    "并列取平均秩。",
+    "零值与财务原值：PE/PB/PS 倍数 0 无定义（无法计算）；净利润为 0 是有效"
+    "财务事实，财务原值 0/负值原样保留，不因 PE 分母为 0 而删除或改写。",
+    "中位数：每日横截面中位按同一PC估值排序、偶数取中间偏低；中位历史分位是对"
+    "“每日横截面中位序列”再做扩张分位，不是各指数分位的中位数。",
+    "有效样本：暖机按每只指数日频序列第100行计（缺失行也占位），满100行后"
+    "至少2个有效观测才出分位；有效观测可能很少，极端仅2个有效点也会给出分位，"
+    "应结合有效样本数解读。",
+    "历史起点：分位从各指数实际最早可用有效日频起算，自实际上市日起取数，"
+    "不以2000-01-01作业务截断；上市日早于最早可用日时，最早可用日与缺口见"
+    "“数据起点与历史缺口”，不以上市日冒充数据起点。",
+    "计入：仅当该指数在该指标当日有有效分位且已进入五区时计入；PE、PB、PS"
+    "各自统计，缺失不补值、不沿用停牌值、不跨市场补日。",
+    "尾部与显示：每个实际交易日有非零分母即原样保留，不按95%阈值裁剪尾日，"
+    "也不做三指标最小末日截断；显示占比用最大余数法配平到合计100.00%，"
+    "只改显示值，不回写原始只数或原始占比；原始只数见CSV、工具提示和五区明细。",
+    "时间按钮仅截取显示窗口，不重算分位、分母或占比。",
+)
+
+
+def _dist_pct_bps(value: Any) -> int | None:
+    """把 41.03%/41.03/41.03% 文本或百分数点数值转为精确整数基点。"""
+    s = str(value).strip()
+    if s.endswith("%"):
+        s = s[:-1].strip()
+    try:
+        d = Decimal(s) * 100
+    except (InvalidOperation, ValueError):
+        return None
+    if not d.is_finite() or d != d.to_integral_value():
+        return None
+    return int(d)
+
+
+def _dist_balance_bps(counts: list[int]) -> list[int]:
+    """独立最大余数配平：整数基点，余数并列固定按低估→…→高估。"""
+    if len(counts) != 5 or any(isinstance(x, bool) or not isinstance(x, int) or x < 0
+                               for x in counts):
+        raise ValueError("counts 非法")
+    total = sum(counts)
+    if total <= 0:
+        raise ValueError("zero denominator")
+    quots: list[int] = []
+    rems: list[int] = []
+    for k in counts:
+        q, r = divmod(k * 10000, total)
+        quots.append(q)
+        rems.append(r)
+    left = 10000 - sum(quots)
+    for i in sorted(range(5), key=lambda idx: (-rems[idx], idx))[:left]:
+        quots[i] += 1
+    return quots
+
+
+def _dist_int(value: Any) -> int | None:
+    s = str(value).strip()
+    return int(s) if re.fullmatch(r"\d+", s) else None
+
+
+def _dist_clean_text(fragment: str) -> str:
+    text = html_lib.unescape(re.sub(r"<[^>]+>", " ", fragment))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _dist_md_tables(md: str) -> dict[str, dict[str, Any]]:
+    """独立解析 Markdown 的 PE/PB/PS 最近120日表。"""
+    out: dict[str, dict[str, Any]] = {}
+    for label in ("PE", "PB", "PS"):
+        m = re.search(rf"(?ms)^## {label}-TTM\s*\n(.*?)(?=^## |\Z)", md)
+        if not m:
+            continue
+        lines = m.group(1).splitlines()
+        hi = next((i for i, line in enumerate(lines)
+                   if line.strip().startswith("| 日期 |")), None)
+        if hi is None or hi + 1 >= len(lines):
+            continue
+        header = [x.strip() for x in lines[hi].strip().strip("|").split("|")]
+        rows: list[list[str]] = []
+        for line in lines[hi + 2:]:
+            if not line.strip().startswith("|"):
+                if rows:
+                    break
+                continue
+            rows.append([x.strip() for x in line.strip().strip("|").split("|")])
+        out[label] = {"header": header, "rows": rows}
+    return out
+
+
+def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
+                                manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    """独立核对报告格式：原始只数可复算、最大余数配平三面一致、说明存在。
+
+    不导入生产渲染器或分布函数；只读已封存的 CSV/Markdown/内嵌 HTML。
+    """
+    checks: list[dict[str, Any]] = []
+
+    def add(cid: str, ok: bool, **extra: Any) -> None:
+        _check(checks, cid, ok, **extra)
+
+    def role_bytes(role: str) -> bytes | None:
+        for ent in manifest.get("artifacts") or []:
+            if isinstance(ent, dict) and ent.get("role") == role:
+                return blobs.get(str(ent.get("path") or ""))
+        return None
+
+    hm_raw = role_bytes("distribution/history_manifest.json")
+    nm_raw = role_bytes("distribution/number_manifest.json")
+    try:
+        hm = json.loads((hm_raw or b"{}").decode("utf-8"))
+        nm = json.loads((nm_raw or b"{}").decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        add("distribution.format.inputs", False, error=f"{type(exc).__name__}: {exc}")
+        return checks
+    csv_bps: dict[str, dict[str, list[int]]] = {}
+    csv_counts: dict[str, dict[str, list[int]]] = {}
+    csv_dates: dict[str, list[str]] = {}
+    csv_rows_all: dict[str, list[dict[str, str]]] = {}
+    csv_errors: dict[str, list[str]] = {}
+
+    for label in ("PE", "PB", "PS"):
+        bad: list[str] = []
+        raw = role_bytes(f"distribution/distribution_{label}.csv")
+        if raw is None:
+            add(f"distribution.csv.raw_counts.{label}", False, error="CSV 缺失")
+            continue
+        rows = list(csv.DictReader(raw.decode("utf-8-sig").splitlines()))
+        required = {"日期", "计入指数数", *_DIST_COUNT_COLS, *[z + "占比" for z in _DIST_ZONES]}
+        if not rows:
+            bad.append("CSV 为空")
+        elif not required.issubset(set(rows[0].keys())):
+            bad.append("CSV 缺列：" + "、".join(sorted(required - set(rows[0].keys()))))
+        hrows = (hm.get("history") or {}).get(label) or []
+        hist_by_date = {str(r.get("date")): r for r in hrows if isinstance(r, dict)}
+        dates: list[str] = []
+        bps_by_date: dict[str, list[int]] = {}
+        cnt_by_date: dict[str, list[int]] = {}
+        for i, row in enumerate(rows, start=1):
+            d = str(row.get("日期") or "")
+            dates.append(d)
+            denom = _dist_int(row.get("计入指数数"))
+            counts = [_dist_int(row.get(col)) for col in _DIST_COUNT_COLS]
+            bps = [_dist_pct_bps(row.get(z + "占比")) for z in _DIST_ZONES]
+            if denom is None or denom <= 0:
+                bad.append(f"{d or i} 分母非正整数")
+                continue
+            if any(c is None for c in counts):
+                bad.append(f"{d or i} 五区原始只数不是非负整数")
+                continue
+            ints = [int(c) for c in counts]
+            if sum(ints) != denom:
+                bad.append(f"{d} 只数之和 {sum(ints)} != 分母 {denom}")
+            if any(b is None for b in bps):
+                bad.append(f"{d} 显示占比不是两位小数百分数")
+                continue
+            got_bps = [int(b) for b in bps]
+            exp_bps = _dist_balance_bps(ints)
+            if got_bps != exp_bps:
+                bad.append(f"{d} 占比 {got_bps} != 最大余数配平 {exp_bps}")
+            if sum(got_bps) != 10000:
+                bad.append(f"{d} 显示合计 {sum(got_bps) / 100:.2f}% != 100.00%")
+            hist = hist_by_date.get(d)
+            if hist is None:
+                bad.append(f"{d} 不在 history_manifest")
+            else:
+                if hist.get("zones") != ints or hist.get("denom") != denom:
+                    bad.append(f"{d} 原始只数与 history_manifest 不一致")
+            bps_by_date[d] = got_bps
+            cnt_by_date[d] = ints
+        if dates != list(hist_by_date.keys()):
+            missing_hist = sorted(set(hist_by_date) - set(dates))
+            extra_hist = sorted(set(dates) - set(hist_by_date))
+            bad.append("CSV 日期与 history 非逐日一致"
+                       + (f"；缺 {missing_hist[:3]}" if missing_hist else "")
+                       + (f"；多 {extra_hist[:3]}" if extra_hist else ""))
+        exp_ends = hm.get("end_by_metric") or {}
+        if dates and dates[-1] != (exp_ends.get(label) or ""):
+            bad.append(f"CSV 末日 {dates[-1]} != history.end_by_metric {exp_ends.get(label)}")
+        csv_bps[label] = bps_by_date
+        csv_counts[label] = cnt_by_date
+        csv_dates[label] = dates
+        csv_rows_all[label] = rows
+        csv_errors[label] = bad
+        add(f"distribution.csv.raw_counts.{label}", not bad,
+            **({"bad": bad[:10]} if bad else {"rows": len(rows), "raw_columns": list(_DIST_COUNT_COLS)}))
+
+    # ---------------- HTML：chart-data、最新 KPI、五区原始只数明细
+    try:
+        mchart = re.search(
+            r'<script[^>]*id=["\']chart-data["\'][^>]*>(.*?)</script>', dist_html, re.S)
+        chart = json.loads(mchart.group(1)) if mchart else {}
+    except Exception as exc:  # noqa: BLE001
+        chart = {}
+        add("distribution.html.chart_data", False, error=f"{type(exc).__name__}: {exc}")
+    for label in ("PE", "PB", "PS"):
+        if label not in csv_dates:
+            add(f"distribution.html.display.{label}", False, error="CSV 不可用，无法对账")
+            continue
+        bad = []
+        d = chart.get(label)
+        if not isinstance(d, dict):
+            bad.append("缺 chart-data")
+        else:
+            dates = list(d.get("dates") or [])
+            denoms = list(d.get("denom") or [])
+            counts_rows = d.get("counts") or []
+            bands = d.get("bands") or []
+            if dates != csv_dates[label]:
+                bad.append("chart-data dates 与 CSV 不一致")
+            if len(dates) != len(denoms) or len(dates) != len(counts_rows):
+                bad.append("chart-data 数组长度不一致")
+            if not isinstance(bands, list) or len(bands) != 5 or any(
+                    not isinstance(b, list) or len(b) != len(dates) for b in bands):
+                bad.append("chart-data bands 形状非法")
+                bands = []
+            for i, day in enumerate(dates):
+                cnt = csv_counts[label].get(day)
+                bps = csv_bps[label].get(day)
+                if _dist_int(denoms[i]) != sum(cnt or []):
+                    bad.append(f"{day} HTML 分母与 CSV 原始只数不一致")
+                got_cnt = counts_rows[i] if i < len(counts_rows) else None
+                if (not isinstance(got_cnt, list) or len(got_cnt) != 5
+                        or any(not isinstance(x, int) or isinstance(x, bool) for x in got_cnt)
+                        or got_cnt != cnt):
+                    bad.append(f"{day} HTML 五区原始只数与 CSV 不一致")
+                    continue
+                try:
+                    html_bps = [_dist_pct_bps(b[i]) for b in bands] if bands else []
+                except (IndexError, TypeError):
+                    html_bps = []
+                if html_bps != bps:
+                    bad.append(f"{day} HTML 图占比与 CSV 配平值不一致")
+                if html_bps and sum(x for x in html_bps if x is not None) != 10000:
+                    bad.append(f"{day} HTML 图显示合计非 100.00%")
+        # 最新 KPI 与可展开原始只数必须直接来自同一行。
+        ms = re.search(
+            rf'<section[^>]*id=["\']{label.lower()}["\'][^>]*>(.*?)</section>',
+            dist_html, re.S)
+        sec = ms.group(1) if ms else ""
+        last_csv = csv_rows_all[label][-1] if csv_rows_all[label] else {}
+        last_day = str(last_csv.get("日期") or "")
+        exp_kpi = [_dist_pct_bps(last_csv.get(z + "占比")) for z in _DIST_ZONES]
+        got_kpi = [_dist_pct_bps(v) for _, v in re.findall(
+            r'<span\s+data-kpi-zone="([^"]+)"[^>]*>([^<]+)</span>', sec)]
+        kpi_zones = [z for z, _ in re.findall(
+            r'<span\s+data-kpi-zone="([^"]+)"[^>]*>([^<]+)</span>', sec)]
+        if kpi_zones != list(_DIST_ZONES) or got_kpi != exp_kpi:
+            bad.append("HTML 最新 KPI 与 CSV 配平值不一致")
+        dm = re.search(r'data-kpi-denom="(\d+)"', sec)
+        last_cnt = csv_counts[label].get(last_day, [])
+        if not dm or int(dm.group(1)) != sum(last_cnt):
+            bad.append("HTML 最新分母与 CSV 原始只数不一致")
+        raw_ok = bool(sec) and str(last_day) in sec
+        got_raw = {z: _dist_int(v) for z, v in re.findall(
+            r'<b\s+data-raw-zone="([^"]+)"[^>]*>(\d+)</b>', sec)}
+        if (not raw_ok or list(got_raw) != list(_DIST_ZONES)
+                or [got_raw[z] for z in _DIST_ZONES] != last_cnt):
+            bad.append("HTML 缺少或错列最新五区原始只数明细")
+        rdm = re.search(r'data-raw-denom="(\d+)"', sec)
+        if not rdm or int(rdm.group(1)) != sum(last_cnt):
+            bad.append("HTML 原始只数明细分母不一致")
+        add(f"distribution.html.display.{label}", not bad,
+            **({"bad": bad[:10]} if bad else {"latest": last_day, "majority_tie_order": "ZONES"}))
+
+    # ---------------- Markdown：方法说明、最近120日原始只数与配平显示
+    md_raw = role_bytes("distribution/report.md")
+    md = md_raw.decode("utf-8", errors="replace") if md_raw is not None else ""
+    tables = _dist_md_tables(md)
+    for label in ("PE", "PB", "PS"):
+        if label not in csv_dates:
+            add(f"distribution.md.display.{label}", False, error="CSV 不可用，无法对账")
+            continue
+        bad = []
+        tab = tables.get(label)
+        if not tab:
+            bad.append("缺 Markdown 表")
+        else:
+            if tuple(tab["header"]) != _DIST_MD_HEADER:
+                bad.append("Markdown 表头缺五区原始只数列")
+            rows_md = tab["rows"]
+            exp_dates = csv_dates[label][-120:]
+            got_dates = [r[0] if r else "" for r in rows_md]
+            if got_dates != exp_dates:
+                bad.append("Markdown 表日期不是 CSV 最近120日")
+            for cells in rows_md:
+                if len(cells) != 13:
+                    bad.append("Markdown 行列数不为13")
+                    continue
+                day = cells[0]
+                csv_denom = sum(csv_counts[label].get(day, []))
+                try:
+                    mdbps = [_dist_pct_bps(x) for x in cells[1:6]]
+                    mdcnt = [int(x) for x in cells[6:11]]
+                    mdden = int(cells[11])
+                except ValueError:
+                    bad.append(f"{day} Markdown 数值非法")
+                    continue
+                if mdbps != csv_bps[label].get(day):
+                    bad.append(f"{day} Markdown 配平占比与 CSV 不一致")
+                if mdcnt != csv_counts[label].get(day) or mdden != csv_denom:
+                    bad.append(f"{day} Markdown 原始只数/分母与 CSV 不一致")
+        add(f"distribution.md.display.{label}", not bad,
+            **({"bad": bad[:10]} if bad else {"rows": len(tab["rows"]) if tab else 0}))
+
+    # ---------------- 方法说明必须实际出现在可见 HTML / Markdown 中
+    mm = re.search(
+        r'<section[^>]*class="[^"]*method-note[^"]*"[^>]*>(.*?)</section>',
+        dist_html, re.S)
+    html_method = _dist_clean_text(mm.group(1)) if mm else ""
+    md_method = md.split("## PE-TTM", 1)[0]
+    method_bad = []
+    for i, note in enumerate(_DIST_METHOD_NOTES, start=1):
+        norm_note = re.sub(r"\s+", " ", note).strip()
+        if norm_note not in html_method:
+            method_bad.append(f"HTML 方法说明缺第{i}条")
+        if norm_note not in md_method:
+            method_bad.append(f"MD 方法说明缺第{i}条")
+    add("distribution.method.explanations", not method_bad,
+        **({"bad": method_bad[:10]} if method_bad else {
+            "notes": len(_DIST_METHOD_NOTES),
+            "html": True, "markdown": True,
+            "scope": "global_merged / cn-primary-axis / definitions only",
+        }))
+
+    # 静态核对 tooltip 真正读取同一 counts/bands；它由 chart-data 驱动，不另行舍入。
+    tip_ok = bool(re.search(r"d\.bands\.map", dist_html)
+                  and re.search(r"d\.counts", dist_html)
+                  and "tip-n" in dist_html)
+    add("distribution.tooltip.raw_counts", tip_ok)
+    return checks
+
+
 def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
-        blobs: dict[str, bytes], results: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        blobs: dict[str, bytes], results: dict[str, Any],
+        embedded_texts: dict[str, str] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     root, out = pathlib.Path(root), pathlib.Path(out)
     checks: list[dict[str, Any]] = []
     coverage: dict[str, Any] = {}
@@ -561,6 +911,15 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
                     "bad_count": dres.get("bad_count"),
                     "scope": "full-history distribution (1992+ all 557 indices, raw pre-percentile PE/PB/PS frozen)",
                 }
+                # 新口径的格式/显示/说明独立对账：仅完整分布清单存在时强制。
+                if _nm is not None:
+                    dist_html = (embedded_texts or {}).get("distribution", "")
+                    fmt_checks = _audit_distribution_formats(dist_html, blobs, manifest)
+                    checks.extend(fmt_checks)
+                    coverage["distribution_format_audit"] = {
+                        "checks": len(fmt_checks),
+                        "ok": all(bool(c.get("ok")) for c in fmt_checks),
+                    }
         except Exception as exc:  # noqa: BLE001
             _check(checks, "oracle.distribution.available", False, error=f"{type(exc).__name__}: {exc}")
         # v464：C4/C5 收益与 C6 财务独立 oracle（冻结原始行情/费率/财务/缺口观测）。

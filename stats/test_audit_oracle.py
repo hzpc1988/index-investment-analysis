@@ -62,35 +62,39 @@ class TestLatestValuationPercentile:
     def test_empty_and_short_series_return_none(self):
         assert ao.latest_valuation_percentile([]) is None
         assert ao.latest_valuation_percentile([1.0] * 99) is None
-        assert ao.latest_valuation_percentile(list(range(99))) is None
-        assert ao.latest_valuation_percentile(range(99)) is None
+        assert ao.latest_valuation_percentile(list(range(1, 100))) is None
+        assert ao.latest_valuation_percentile(range(1, 100)) is None
 
     def test_first_score_appears_at_the_100th_point(self):
-        assert ao.latest_valuation_percentile(list(range(99))) is None
+        assert ao.latest_valuation_percentile(list(range(1, 100))) is None
         # 100 个点严格升序：最后一点 rank=100 -> (100-1)/(100-1)=1.0
-        assert ao.latest_valuation_percentile(list(range(100))) == pytest.approx(1.0)
+        assert ao.latest_valuation_percentile(list(range(1, 101))) == pytest.approx(1.0)
         # 100 个点严格降序：最后一点最小 rank=1 -> 0.0
         assert ao.latest_valuation_percentile(list(range(100, 0, -1))) == pytest.approx(0.0)
 
     def test_ties_use_average_rank(self):
-        # 0..49 互异，后面 50 个 50.0 并列：less=50, equal=50
-        values = list(range(50)) + [50.0] * 50
-        expected = ((50 + (50 + 1) / 2.0) - 1.0) / 99.0
+        # 1..49 互异，后面 51 个 50.0 并列：less=49, equal=51
+        values = list(range(1, 51)) + [50.0] * 50
+        expected = ((49 + (51 + 1) / 2.0) - 1.0) / 99.0
         assert ao.latest_valuation_percentile(values) == pytest.approx(expected)
         # 全部并列 -> 平均秩 (1+100)/2 = 50.5 -> 0.5
         assert ao.latest_valuation_percentile([7.0] * 100) == pytest.approx(0.5)
-        # +0.0 与 -0.0 视为并列
-        assert ao.latest_valuation_percentile([0.0] * 50 + [-0.0] * 50) == pytest.approx(0.5)
+        # 0 是无效估值倍数（PE/PB/PS 分母为 0 无定义），稠密口径直接拒绝，
+        # 不会排成最低；缺失感知口径才把它当缺失跳过。
+        with pytest.raises(ValueError):
+            ao.latest_valuation_percentile([0.0] * 50 + [-0.0] * 50)
+        assert ao.latest_valuation_percentile_missing(
+            [0.0] * 50 + [5.0] * 50) == pytest.approx(0.5)
 
     def test_negative_values_sort_after_non_negative(self):
-        # 估值序：0..94 在前，然后 -20 < -15 < -10 < -5 < -1
-        values = list(range(95)) + [-15.0, -10.0, -5.0, -1.0, -20.0]
+    # PC估值排序：1..95 在前，然后 -20 < -15 < -10 < -5 < -1
+        values = list(range(1, 96)) + [-15.0, -10.0, -5.0, -1.0, -20.0]
         got = ao.latest_valuation_percentile(values)
-        # 最后一点 -20 在估值序里排第 96（自然升序会排第 1）
+    # 最后一点 -20 在PC估值排序里排第 96（自然升序会排第 1）
         assert got == pytest.approx((96 - 1) / 99.0)
         assert got > 0.9
-        # 最后一点 -1 是估值序最大 -> rank=100 -> 1.0
-        values_max = list(range(95)) + [-20.0, -15.0, -10.0, -5.0, -1.0]
+    # 最后一点 -1 是PC估值排序最大 -> rank=100 -> 1.0
+        values_max = list(range(1, 96)) + [-20.0, -15.0, -10.0, -5.0, -1.0]
         assert ao.latest_valuation_percentile(values_max) == pytest.approx(1.0)
         # 负值不删：全负序列也能出分位（-5 最大 -> 1.0）
         negatives = [-10.0, -9.0, -8.0, -7.0, -6.0] * 19 + [-5.0, -4.0, -3.0, -2.0, -1.0]
@@ -98,8 +102,8 @@ class TestLatestValuationPercentile:
         assert ao.latest_valuation_percentile(negatives) == pytest.approx(1.0)
 
     def test_after_warmup_it_is_expanding_not_rolling_100(self):
-        # 150 个点：最后一点 0.0 与首个 0.0 并列；扩张窗口 rank=1.5 -> 0.5/149
-        values = list(range(149)) + [0.0]
+        # 150 个点：最后一点 1.0 与首个 1.0 并列；扩张窗口 rank=1.5 -> 0.5/149
+        values = [1.0] + list(range(2, 150)) + [1.0]
         got = ao.latest_valuation_percentile(values)
         assert got == pytest.approx((1.5 - 1.0) / 149.0)
         # 若错误地只取最近 100 个滚动点，最后一点会是 rank=1 -> 0.0
@@ -128,11 +132,13 @@ class TestLatestValuationPercentile:
         rng = random.Random(20261220)
         for _ in range(40):
             n = rng.choice([0, 1, 50, 98, 99, 100, 101, 137, 250])
-            pool = [round(rng.uniform(-30, 60), 2) for _ in range(rng.randint(1, 12))]
+            pool = [x if x else 0.01
+                    for x in (round(rng.uniform(-30, 60), 2) for _ in range(rng.randint(1, 12)))]
             values = [
                 rng.choice(pool) if rng.random() < 0.5 else round(rng.uniform(-30, 60), 3)
                 for _ in range(n)
             ]
+            values = [0.01 if v == 0 else v for v in values]   # 0 不是有效估值倍数
             got = ao.latest_valuation_percentile(values)
             want = sp.expanding_percentiles(values)[-1] if values else None
             if want is None:

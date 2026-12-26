@@ -584,7 +584,8 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
     # v449 起追加独立 oracle 检查（覆盖全部应审行；未覆盖即失败）。
     try:
         import report_oracle_checks
-        extra_checks, coverage = report_oracle_checks.run(root, out, manifest, blobs, results)
+        extra_checks, coverage = report_oracle_checks.run(
+            root, out, manifest, blobs, results, embedded_texts=emb_texts)
         checks.extend(extra_checks)
         ctx["coverage"] = coverage
     except ImportError:
@@ -973,7 +974,14 @@ def audit(root: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
         "coverage": ctx.get("coverage"),
         "passed": passed,
         "seal_issued": False,
-        "limitation": "独立只读审计签发（本地/离线）；是否已锚定由发布器外部锚回执与当前序号决定。",
+        "rule_status": {
+            "state": "pending_user_confirmation",
+            "reference_usable": False,
+            "note": "《指数投资分析口径规约》当前标为待用户正式确认、此前不作为仓库代码或文字依据；"
+                    "本审计按用户最终决定与冻结工件独立复核，不代表用户确认规约，也不宣称经用户验收。",
+        },
+        "limitation": "独立只读审计签发（本地/离线）；是否已锚定由发布器外部锚回执与当前序号决定。"
+                      "业务规约当前仅为待用户确认识别，本次通过不代表用户确认或独立验收。",
     }
     if not passed:
         report["schema"] = C.SCHEMA_AUDIT_FAILURE
@@ -1023,7 +1031,8 @@ def audit(root: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
         "audit_passed": True,
         "supersedes_seal_sha256": manifest.get("supersedes_seal_sha256"),
         "created_at": manifest.get("created_at"),
-        "note": "独立审计器签发；锚定状态不由 seal 自证，由外部锚当前序号/签名回执判定。",
+        "note": "独立审计器签发；锚定状态不由 seal 自证，由外部锚当前序号/签名回执判定。"
+                "业务规约当前待用户正式确认；本次签发不代表用户确认规约。",
     }
     sp = out / C.SEAL_NAME
     tmp = out / (C.SEAL_NAME + ".tmp")

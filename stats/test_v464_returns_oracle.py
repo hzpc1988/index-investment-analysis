@@ -233,7 +233,7 @@ class TestIndependentPrimitives(unittest.TestCase):
         self.assertIsNone(out[99])
         # 第 101 个交易日补足 100 个有效观测后出分位；最后一个是最大值
         self.assertAlmostEqual(out[100], 1.0, places=15)
-        # 估值序：非负在前、负值在后；-20 比 -5 更低（估值更便宜）
+    # PC估值排序：非负在前、负值在后；-20 比 -5 更低（估值更便宜）
         seq = [5.0, 10.0, -20.0, -5.0]
         series = (seq * 25)  # 100 个点，最后一个是 -5
         out = AO.expanding_percentiles_missing(series)

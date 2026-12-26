@@ -361,7 +361,7 @@ def expanding_percentiles_missing(
 ) -> list[float | None]:
     """扩张窗口估值分位（缺失不填充）：独立实现。
 
-    估值序 ``key=(x<0, x)``（非负在前、负值在后，同号升序）；第 ``warmup`` 个
+      PC估值排序 ``key=(x<0, x)``（非负在前、负值在后，同号升序）；第 ``warmup`` 个
     交易日（按原始日位置，默认 100）才出分位；并列取平均秩 ``(lo+1+hi)/2``；
     缺失日 None 且不进入排序。NaN 抛 ValueError。
     """
@@ -378,6 +378,9 @@ def expanding_percentiles_missing(
         x = float(v)
         if math.isnan(x):
             raise OracleInputError(f"values[{day}] 是 NaN")
+        if x == 0.0:
+            out.append(None)      # PE/PB/PS 倍数为 0 无定义：按缺失跳过、不排最低
+            continue
         key = (x < 0.0, x)
         bisect.insort_left(ordered, key)
         n = len(ordered)

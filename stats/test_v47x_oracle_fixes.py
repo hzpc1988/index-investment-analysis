@@ -503,7 +503,8 @@ def test_m2_coverage_follows_actual_assertions() -> None:
 
 
 def test_l2_zero_sentinel_zone_gate_matches_production_raw_percentiles() -> None:
-    # seed=7 是确定性含 0 原列反例：含 0 门控与去 0 门控的已投金额显著不同。
+    # seed=7 是确定性含 0 原列反例：生产估值层现在自己把 0 当缺失，不再需要调用方
+    # 先过滤；原列与显式过滤列必须给出同一门控/同一回测结果（与独立 oracle 一致）。
     rr = random.Random(7)
     rows: list[dict] = []
     for i, iso in enumerate(_business_days(160)):
@@ -522,7 +523,7 @@ def test_l2_zero_sentinel_zone_gate_matches_production_raw_percentiles() -> None
         pct_mod.expanding_percentiles_missing(raw))
     mask_filtered = pct_mod.zone_gate_mask(
         pct_mod.expanding_percentiles_missing(filtered))
-    assert mask_raw != mask_filtered
+    assert mask_raw == mask_filtered
 
     prod_rows = [{"date": r["date"], "cp": r["cp"],
                   "pe_ttm.mcw": r["pe"], "zone_ready": mask_raw[i]}
@@ -532,10 +533,10 @@ def test_l2_zero_sentinel_zone_gate_matches_production_raw_percentiles() -> None
     filtered_rows = [{"date": r["date"], "cp": r["cp"],
                       "pe_ttm.mcw": r["pe"], "zone_ready": mask_filtered[i]}
                      for i, r in enumerate(rows)]
-    old_style = bt_mod.run(filtered_rows, metric="PE",
-                           bounds=A.BT_PRODUCTION_BOUNDS)
-    assert not AO.close_enough(old_style.invested, prod.invested,
-                               abs_tol=1e-9, rel_tol=1e-9)
+    filtered_style = bt_mod.run(filtered_rows, metric="PE",
+                                bounds=A.BT_PRODUCTION_BOUNDS)
+    assert AO.close_enough(filtered_style.invested, prod.invested,
+                           abs_tol=1e-9, rel_tol=1e-9)
 
     inp = _freeze(rows)
     replay = A.replay_backtest(inp["daily"], "PE", inp["backtest"])

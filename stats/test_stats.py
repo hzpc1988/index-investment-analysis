@@ -121,20 +121,20 @@ def test_ties_avg_rank():
 
 
 def test_bounds():
-    """最小值 → 0.0，最大值 → 1.0（自然序下等价 PERCENTRANK.INC 端点（估值 B 序不适用））。"""
+    """最小值 → 0.0，最大值 → 1.0（自然序下等价 PERCENTRANK.INC 端点（PC估值排序不适用））。"""
     import stats.percentile as P
 
     saved = P.WINDOW
     try:
         P.WINDOW = 100
-        s = list(range(101))                 # 101 个点，末点是最大值
+        s = list(range(1, 102))              # 101 个点，末点是最大值
         p = expanding_percentiles(s)
         assert abs(p[99] - 1.0) < 1e-12, f"第100点在 100 点窗口是最大 → 1.0，实际 {p[99]}"
         assert abs(p[100] - 1.0) < 1e-12, f"第101点仍最大 → 1.0，实际 {p[100]}"
 
-        s2 = list(range(1, 100)) + [0]       # 0 落在第 100 个点（窗口末位）
+        s2 = list(range(1, 100)) + [0.5]     # 0.5 落在第 100 个点（窗口末位）
         p2 = expanding_percentiles(s2)
-        assert abs(p2[99] - 0.0) < 1e-12, f"0 是窗口最小值 → 0.0，实际 {p2[99]}"
+        assert abs(p2[99] - 0.0) < 1e-12, f"0.5 是窗口最小值 → 0.0，实际 {p2[99]}"
     finally:
         P.WINDOW = saved
 

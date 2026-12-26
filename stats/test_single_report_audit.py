@@ -11,9 +11,10 @@ import single_report_audit
 
 
 def _write_manifest(tmp_path, *, xirr_override=None):
-    series = {"PE": [float(x) for x in range(99, -1, -1)],
+    # PE/PB/PS 倍数 0 无定义、按缺失跳过；夹具用 100..1（末值 1 → 分位 0%）。
+    series = {"PE": [float(x) for x in range(100, 0, -1)],
               "PB": [float(x) for x in range(100, 0, -1)],
-              "PS": [float(x) for x in range(99, -1, -1)]}
+              "PS": [float(x) for x in range(100, 0, -1)]}
     pct = {m: AO.latest_available_valuation_percentile_missing(v) for m, v in series.items()}
     flows = [("2021-01-01", -1000.0), ("2022-01-01", 1100.0)]
     x = AO.xirr([(dt.date.fromisoformat(d), f) for d, f in flows])
@@ -31,7 +32,7 @@ def _write_manifest(tmp_path, *, xirr_override=None):
         json.dumps(ev, ensure_ascii=False), encoding="utf-8")
     manifest = {
         "feature": "功能三",
-        "latest": {"PE": 0.0, "PB": 1.0, "PS": 0.0, "DYR": 0.0, "cp": 4000.0, "pct": pct},
+        "latest": {"PE": 1.0, "PB": 1.0, "PS": 1.0, "DYR": 0.0, "cp": 4000.0, "pct": pct},
         "backtest": {"PE": {"xirr": x if xirr_override is None else xirr_override,
                              "bh_same_start": bh, "annualized_bh": ann}},
         "files": ["x.html"], "oracle_evidence": "single_oracle_evidence_000300_20261218.json",

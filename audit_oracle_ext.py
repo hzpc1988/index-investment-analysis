@@ -1513,7 +1513,8 @@ def _add_months(day: dt.date, months: int) -> dt.date:
 def _expanding_percentiles_missing(
     values: Sequence[Any],
 ) -> list[float | None]:
-    """独立扩张分位：估值序 (x<0,x)、平均秩、100 日暖机、缺失不填充。"""
+    """独立扩张分位：PC估值排序（非负在前、负值在后、同号升序；key=(x<0,x)）、
+    平均秩、100 日暖机、缺失与零值不填充。"""
     out: list[float | None] = []
     ordered: list[tuple[bool, float]] = []
     for day, value in enumerate(values):
@@ -1523,6 +1524,9 @@ def _expanding_percentiles_missing(
         x = float(value)
         if math.isnan(x):
             raise ValueError(f"values[{day}] 是 NaN")
+        if x == 0.0:
+            out.append(None)      # PE/PB/PS 倍数为 0 无定义：按缺失跳过、不排最低
+            continue
         key = (x < 0.0, x)
         bisect.insort_left(ordered, key)
         n = len(ordered)

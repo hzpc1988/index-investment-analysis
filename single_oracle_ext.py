@@ -15,7 +15,8 @@
     只用冻结输入独立复算，与 ``number_manifest.json`` 中报告的数字核对：
 
     * 估值：PE/PB/PS/DYR/cp 的**最后有效值**；PE/PB/PS 完整扩张分位历史
-      （估值序 B、100 个交易日按交易日暖机、缺失保留 None、并列取平均秩）
+      （PC估值排序：非负值在前、负值在后、同号内升序，负值按更高估值处理；
+      100 个交易日按交易日暖机、缺失保留 None、并列取平均秩）
       及 DYR 自然序（取负）完整历史；三项估值指标必须齐全。
     * 回测：按原始日频价格、估值序列与冻结策略参数**完整重放** T 日信号 /
       T+1 日收盘成交状态机，从重放得到的带日期现金流独立求 XIRR（不信任
@@ -257,7 +258,7 @@ def _default_strategy() -> dict[str, str]:
         "signal": "T日收盘估值分位与P50；T+1日收盘成交",
         "buy": "pct<=buy_max(默认L1) 且P50与估值同号非零且zone_ready：份额=P50/v_now；同号负值倒数式=v_now/P50；金额=份额×当日收盘价",
         "sell": "pct>sell_min(默认L4) 且有持仓且可比：份额=min(v_now/P50,持仓)；同号负值倒数式=min(P50/v_now,持仓)；金额=份额×当日收盘价",
-        "p50": "截至当日(含)有效估值的P50中位：估值序B(非负在前、负值在后)取中间偏低；DYR取负后自然序、偶数取中间两值平均",
+                    "p50": "截至当日(含)有效估值的P50中位：PC估值排序(非负在前、负值在后)取中间偏低；DYR取负后自然序、偶数取中间两值平均",
         "missing_price": "缺cp日不成交；待执行信号顺延到下一有效收盘价日，若当日产生新信号则以最新信号覆盖；缺价日照常参与分位/暖机/门控",
         "zone_ready": "满 zone_gate.warmup 个交易日后，历史分位曾<=low且曾>high（先后不限），自满足当日起生效",
         "terminal": "期末持仓按最后有效收盘价计市值，作为最后一笔正现金流参与XIRR",
@@ -456,8 +457,8 @@ def _last_present_index(values: Sequence[Any]) -> int | None:
 
 # ------------------------------------------------------------------ 回测重放
 def _valuation_median(values: Sequence[float]) -> float | None:
-    """估值序 B（非负在前、负值在后）中位；偶数取中间偏低（同生产口径）。"""
-    xs = sorted((float(v) for v in values if v is not None),
+    """PC估值排序（非负在前、负值在后）中位；偶数取中间偏低；零值按无效缺失跳过（同生产口径）。"""
+    xs = sorted((float(v) for v in values if v is not None and float(v) != 0.0),
                 key=lambda x: (x < 0.0, x))
     if not xs:
         return None
