@@ -1155,6 +1155,16 @@ def _recompute_validated(inputs: Mapping[str, Any], route: str, include_latest: 
     # 不删除任何指标的实际末端；顶层 date 取各指标真实末日的较晚者。
     final_end = max((d for d in end_by_metric.values() if d), default="")
     areas = sorted({str(e["area"]) for e in entries})
+    try:
+        import valuation_window as _vw_bench
+        _obs: dict[str, Any] = {}
+        for _e in entries:
+            if (_e.get("area"), _e.get("code")) in (("cn", "000001"), ("hk", "HSI")):
+                _obs[_e["area"]] = {"code": _e.get("code"), "name": _e.get("name"),
+                                     "dates": list(_e.get("dates") or [])}
+        _vw_bench.register_benchmark_open(_obs)
+    except Exception:  # noqa: BLE001
+        pass
     stats_days = _stats_days_from_history(rows_by_metric)
 
     history = {metric: rows_by_metric[metric] for metric in METRICS}

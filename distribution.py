@@ -2238,6 +2238,14 @@ def main(argv: list[str] | None = None) -> int:
         for label, _ in METRICS
     }
     final_end = max((d for d in end_by_metric.values() if d), default="")
+    # 用户方案：2020 以前 exchange_calendars 快照不覆盖的日期，用市场基准指数
+    # 实际日频观测日期作为开市证据（明确来源；非官方日历，绝不从 area 汇总推断）。
+    _bench_obs: dict[str, Any] = {}
+    for _info, _dates, *_rest in datasets:
+        if (_info.area, _info.code) in (("cn", "000001"), ("hk", "HSI")):
+            _bench_obs[_info.area] = {"code": _info.code, "name": _info.name,
+                                      "dates": list(_dates)}
+    _vw.register_benchmark_open(_bench_obs)
     stats = compute_stats_days(counts_by_area)
     attach_market_metadata(rows_by_metric, counts_by_area, stats)
     latest_stats_day = stats.get("latest_stats_day")

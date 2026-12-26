@@ -307,9 +307,13 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
                     a_h_two = area_nums[0] > 0 and area_nums[1] > 0
                     if (row.get("A_H共同日") or "") != ("是" if a_h_two else "否"):
                         bad.append(f"{d} A_H共同日列 {row.get('A_H共同日')!r} 与A/港贡献不一致")
-                    import valuation_window as _vw_chk
-                    both_open = (_vw_chk.market_open("cn", d) is True
-                                 and _vw_chk.market_open("hk", d) is True)
+                    _hist0 = hist_by_date.get(d) or {}
+                    if "both_markets_open" in _hist0:
+                        both_open = bool(_hist0.get("both_markets_open"))
+                    else:
+                        import valuation_window as _vw_chk
+                        both_open = (_vw_chk.market_open("cn", d) is True
+                                     and _vw_chk.market_open("hk", d) is True)
                     exp_main = ("是" if (stats_by.get(label) and d <= stats_by[label]
                                          and a_h_two and both_open)
                                 else "否")
@@ -380,6 +384,9 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
 
             import valuation_window as _vw
             def _both_open(d: str) -> bool:
+                h = hist_by_date.get(d) or {}
+                if "both_markets_open" in h:
+                    return bool(h.get("both_markets_open"))
                 return (_vw.market_open("cn", d) is True
                         and _vw.market_open("hk", d) is True)
 
