@@ -481,15 +481,9 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
         if not (new_mode and not main_rows_all.get(label)):
             if not dm or int(dm.group(1)) != sum(last_cnt):
                 bad.append("HTML 主统计分母与 CSV 原始只数不一致")
-            raw_ok = bool(sec) and str(last_day) in sec
-            got_raw = {z: _dist_int(v) for z, v in re.findall(
-                r'<b\s+data-raw-zone="([^"]+)"[^>]*>(\d+)</b>', sec)}
-            if (not raw_ok or list(got_raw) != list(_DIST_ZONES)
-                    or [got_raw[z] for z in _DIST_ZONES] != last_cnt):
-                bad.append("HTML 缺少或错列主统计五区原始只数明细")
-            rdm = re.search(r'data-raw-denom="(\d+)"', sec)
-            if not rdm or int(rdm.group(1)) != sum(last_cnt):
-                bad.append("HTML 原始只数明细分母不一致")
+            if any(x in sec for x in ("data-raw-zone", "data-raw-denom", "raw-counts",
+                                       "五区原始只数", "计入指数（分母）", "当日计入指数（分母）")):
+                bad.append("HTML 仍显示原始只数/分母面板（用户要求只删HTML可见UI）")
         add(f"distribution.html.display.{label}", not bad,
             **({"bad": bad[:10]} if bad else {"latest": last_day, "majority_tie_order": "ZONES"}))
 
@@ -585,11 +579,19 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
         add("distribution.hidden_blocks_absent", not block_bad,
             **({"bad": block_bad[:10]} if block_bad else {"hidden_blocks": 0}))
 
-    # 静态核对 tooltip 真正读取同一 counts/bands；它由 chart-data 驱动，不另行舍入。
-    tip_ok = bool(re.search(r"d\.bands\.map", dist_html)
-                  and re.search(r"d\.counts", dist_html)
-                  and "tip-n" in dist_html)
-    add("distribution.tooltip.raw_counts", tip_ok)
+    # tooltip 仅保留日期、五区占比、中位数/中位历史分位；不得含原始只数/市场只数/分母。
+    mt = re.search(r"function showTip\(.*?function axisLineX", dist_html, re.S)
+    tiptext = mt.group(0) if mt else ""
+    tip_bad = []
+    for need in ("d.dates[i]", "d.bands.map", "d.median", "d.median_pct", "tip-grid"):
+        if need not in tiptext:
+            tip_bad.append("tooltip 缺少必要内容 " + need)
+    for no in ("d.counts", "cnt[", "tip-n", "d.denom", "area_counts", " d.denom[i]",
+               " 只", "只</", "原始只数", "分母", "市场只数"):
+        if no in tiptext:
+            tip_bad.append("tooltip 仍含 " + no)
+    add("distribution.tooltip.clean", not tip_bad,
+        **({"bad": tip_bad[:10]} if tip_bad else {"tooltip": "date/bands/median only"}))
     return checks
 
 

@@ -107,11 +107,15 @@ def test_pb_9999_fixed_by_largest_remainder_in_html_md_csv(tmp_path):
     pb_section = re.search(r'<section[^>]*id="pb"[^>]*>(.*?)</section>', html, re.S).group(1)
     assert re.findall(r'data-kpi-zone="[^"]+"[^>]*>([^<]+)<', pb_section) == PB_DISPLAY
     assert re.search(r'data-kpi-denom="524">524<', pb_section)
-    raw = {z: int(v) for z, v in re.findall(
-        r'data-raw-zone="([^"]+)"[^>]*>(\d+)<', pb_section)}
-    assert raw == dict(zip(distribution.ZONES, PB_524))
-    assert 'data-raw-denom="524"' in pb_section
-    assert "d.counts" in html and "tip-n" in html
+    # 用户要求只删HTML可见UI：原始只数面板/分母块不再在HTML；CSV/JSON/manifest仍保留。
+    for no in ('data-raw-zone', 'data-raw-denom', 'class="raw-counts"',
+               '计入指数（分母）', '五区原始只数'):
+        assert no not in pb_section and no not in html
+    m_tip = re.search(r"function showTip\(.*?function axisLineX", html, re.S)
+    tip = m_tip.group(0) if m_tip else ""
+    assert "d.bands.map" in tip and "d.median" in tip and "d.median_pct" in tip
+    for no in ("d.counts", "tip-n", "d.denom", "area_counts", " 只", "只</", "分母"):
+        assert no not in tip
 
     md = (tmp_path / "report.md").read_text(encoding="utf-8")
     pb_md = md.split("## PB-TTM", 1)[1].split("## PS-TTM", 1)[0]
@@ -163,7 +167,7 @@ def test_format_audit_passes_and_catches_counts_display_method_tamper(tmp_path):
     ids = {c["id"] for c in checks}
     for needed in ("distribution.csv.raw_counts.PB", "distribution.html.display.PB",
                    "distribution.md.display.PB", "distribution.method.removed_from_report",
-                   "distribution.tooltip.raw_counts"):
+                   "distribution.tooltip.clean"):
         assert needed in ids and next(c for c in checks if c["id"] == needed)["ok"]
 
     # CSV 显示值被篡改 -> 配平/与 HTML/MD 对账失败。
@@ -186,9 +190,14 @@ def test_format_audit_passes_and_catches_counts_display_method_tamper(tmp_path):
         blobs, manifest)
     assert "distribution.method.removed_from_report" in bad4
 
-    # HTML 原始只数明细被删 -> HTML 展示检查失败。
-    bad5, _ = _audit_bad(re.sub(r'<details[^>]*class="raw-counts".*?</details>',
-                               "", html, flags=re.S), blobs, manifest)
+    # HTML 被塞回原始只数/分母面板 -> HTML 展示检查失败（用户要求只删HTML可见UI）。
+    injected = html.replace(
+        '<section class="panel" id="pe">',
+        '<section class="panel" id="pe">'
+        '<details class="raw-counts" data-metric="PE"><b data-raw-zone="低估">1</b>'
+        '<b data-raw-denom="524">524</b>五区原始只数 计入指数（分母）</details>',
+        1)
+    bad5, _ = _audit_bad(injected, blobs, manifest)
     assert "distribution.html.display.PE" in bad5
 
 
