@@ -54,10 +54,13 @@ def test_v389_distribution_tooltip_really_more_translucent_and_readable():
     assert "border-bottom:1px solid rgba(255,255,255,.30)" in tip
     assert "border-top:1px solid rgba(255,255,255,.28)" in tip
     assert "background:linear-gradient(135deg,rgba(12,32,21,.86),rgba(4,16,10,.80))" in tip
-    # 美观/可读性同时提升：字号、行距、内边距、宽度、分隔线和图例色块都更有呼吸感
-    for decl in ("width:188px", "padding:9px 11px", "font-size:11px", "line-height:1.50", "gap:2px 8px"):
+    # 用户要求tooltip横向紧凑、等宽数字、窄屏可用、不重叠；旧固定宽188px/两列布局删除。
+    for decl in ("width:max-content", "max-width:calc(100vw - 24px)",
+                 "padding:8px 10px", "font-size:11px", "line-height:1.40",
+                 "gap:3px 10px", "display:flex;flex-wrap:wrap", "font-variant-numeric:tabular-nums"):
         assert decl in tip
-    # 定位仍按真实渲染宽度动态测量（188+22+2=212 只是极端兜底）
+    assert "width:188px" not in tip and "grid-template-columns:1fr 1fr" not in tip
+    # 定位仍按真实渲染宽度动态测量（极端兜底值不改定位公式）
     js = distribution._JS
     assert "function tipPlacement(px, mid, boxW, tipW, gap)" in js
     assert "const tipW=tip.offsetWidth||212;" in js

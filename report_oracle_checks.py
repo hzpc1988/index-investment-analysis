@@ -307,7 +307,15 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
                     a_h_two = area_nums[0] > 0 and area_nums[1] > 0
                     if (row.get("A_H共同日") or "") != ("是" if a_h_two else "否"):
                         bad.append(f"{d} A_H共同日列 {row.get('A_H共同日')!r} 与A/港贡献不一致")
-                    exp_main = ("是" if stats_by.get(label) and d <= stats_by[label] and a_h_two
+                    _hist0 = hist_by_date.get(d) or {}
+                    if "both_markets_open" in _hist0:
+                        both_open = bool(_hist0.get("both_markets_open"))
+                    else:
+                        import valuation_window as _vw_chk
+                        both_open = (_vw_chk.market_open("cn", d) is True
+                                     and _vw_chk.market_open("hk", d) is True)
+                    exp_main = ("是" if (stats_by.get(label) and d <= stats_by[label]
+                                         and a_h_two and both_open)
                                 else "否")
                     if (row.get("纳入主统计") or "") != exp_main:
                         bad.append(f"{d} 纳入主统计列 {row.get('纳入主统计')!r} != {exp_main!r}")
@@ -318,7 +326,8 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
                     elif d > stats_by[label]:
                         exp_relation = "尾部观察段"
                     else:
-                        exp_relation = "非主统计（A/H缺一，部分市场）"
+                        exp_relation = ("非主统计（A/H市场休市）" if not both_open
+                                        else "非主统计（A/H缺一，部分市场）")
                     if (row.get("主统计归类") or "") != exp_relation:
                         bad.append(f"{d} 主统计归类列 {row.get('主统计归类')!r} != {exp_relation!r}")
                     hist0 = hist_by_date.get(d)
@@ -373,8 +382,17 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
                 ac = h.get("area_counts") or {}
                 return int(ac.get("cn") or 0) > 0 and int(ac.get("hk") or 0) > 0
 
+            import valuation_window as _vw
+            def _both_open(d: str) -> bool:
+                h = hist_by_date.get(d) or {}
+                if "both_markets_open" in h:
+                    return bool(h.get("both_markets_open"))
+                return (_vw.market_open("cn", d) is True
+                        and _vw.market_open("hk", d) is True)
+
             exp_main_dates = ([d for d in dates
-                               if stats_by.get(label) and d <= stats_by[label] and _hist_ah(d)]
+                               if stats_by.get(label) and d <= stats_by[label]
+                               and _hist_ah(d) and _both_open(d)]
                               if stats_by.get(label) else [])
             if mdates != exp_main_dates:
                 mbad.append(f"主统计CSV日期 {mdates[:3]}... 与统计日 {stats_by.get(label)!r} 推导不一致")
@@ -481,15 +499,9 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
         if not (new_mode and not main_rows_all.get(label)):
             if not dm or int(dm.group(1)) != sum(last_cnt):
                 bad.append("HTML 主统计分母与 CSV 原始只数不一致")
-            raw_ok = bool(sec) and str(last_day) in sec
-            got_raw = {z: _dist_int(v) for z, v in re.findall(
-                r'<b\s+data-raw-zone="([^"]+)"[^>]*>(\d+)</b>', sec)}
-            if (not raw_ok or list(got_raw) != list(_DIST_ZONES)
-                    or [got_raw[z] for z in _DIST_ZONES] != last_cnt):
-                bad.append("HTML 缺少或错列主统计五区原始只数明细")
-            rdm = re.search(r'data-raw-denom="(\d+)"', sec)
-            if not rdm or int(rdm.group(1)) != sum(last_cnt):
-                bad.append("HTML 原始只数明细分母不一致")
+            if any(x in sec for x in ("data-raw-zone", "data-raw-denom", "raw-counts",
+                                       "五区原始只数", "计入指数（分母）", "当日计入指数（分母）")):
+                bad.append("HTML 仍显示原始只数/分母面板（用户要求只删HTML可见UI）")
         add(f"distribution.html.display.{label}", not bad,
             **({"bad": bad[:10]} if bad else {"latest": last_day, "majority_tie_order": "ZONES"}))
 
@@ -585,11 +597,25 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
         add("distribution.hidden_blocks_absent", not block_bad,
             **({"bad": block_bad[:10]} if block_bad else {"hidden_blocks": 0}))
 
-    # 静态核对 tooltip 真正读取同一 counts/bands；它由 chart-data 驱动，不另行舍入。
-    tip_ok = bool(re.search(r"d\.bands\.map", dist_html)
-                  and re.search(r"d\.counts", dist_html)
-                  and "tip-n" in dist_html)
-    add("distribution.tooltip.raw_counts", tip_ok)
+    # 用户最终要求：tooltip 保留并数（日期分母、五区占比后只数、中位数/中位分位），
+    # 只重做版式（紧凑横向、等宽数字、窄屏不溢出）；不显示市场只数（若有）。
+    mt = re.search(r"function showTip\(.*?function axisLineX", dist_html, re.S)
+    tiptext = mt.group(0) if mt else ""
+    tip_bad = []
+    for need in ("d.dates[i]", "d.denom[i]", "d.bands.map", "d.median", "d.median_pct",
+                 "const cnt=", "tip-n", "tip-grid"):
+        if need not in tiptext:
+            tip_bad.append("tooltip 缺少必要内容 " + need)
+    for no in ("area_counts", "市场只数"):
+        if no in tiptext:
+            tip_bad.append("tooltip 仍含 " + no)
+    for css_decl in ("width:max-content", "max-width:calc(100vw - 24px)",
+                     "display:flex;flex-wrap:wrap", "gap:3px 10px",
+                     "font-variant-numeric:tabular-nums"):
+        if css_decl not in dist_html:
+            tip_bad.append("tooltip 版式缺少 " + css_decl)
+    add("distribution.tooltip.clean", not tip_bad,
+        **({"bad": tip_bad[:10]} if tip_bad else {"tooltip": "date+denom/bands+counts/median"}))
     return checks
 
 

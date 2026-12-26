@@ -111,9 +111,26 @@ def test_stats_day_falls_back_to_per_metric_latest_available_day():
         _inc({}, cba, metric, day, "hk", 0)
     out = distribution.compute_stats_days(cba)
     assert out["latest_stats_day"] is None
-    assert out["stats_day_status"] == "per_metric"
-    assert out["stats_day_by_metric"] == {"PE": "2026-12-25", "PB": "2026-12-24",
+    # 2026-12-25 港股休市：即使 A/H 都有样本，也不得作为主统计日（真实开市门槛）。
+    assert out["stats_day_status"] == "partial"
+    assert out["stats_day_by_metric"] == {"PE": None, "PB": "2026-12-24",
                                           "PS": "2026-12-23"}
+
+
+def test_stats_day_excludes_fake_jumps_on_market_holidays():
+    # 真实休市日（A股春节/中秋/国庆）即使有 area=cn 观测也不得成为主统计日。
+    cba = {}
+    for d in (dt.date(2016, 2, 12), dt.date(2021, 9, 21), dt.date(2024, 10, 7)):
+        for metric in ("PE", "PB", "PS"):
+            _inc({}, cba, metric, d, "cn", 0)
+            _inc({}, cba, metric, d, "hk", 0)
+    out = distribution.compute_stats_days(cba)
+    assert out["latest_stats_day"] is None
+    assert all(v is None for v in out["stats_day_by_metric"].values())
+    # 2020 是 exchange_calendars 快照对 CN/HK 共同覆盖的起点；此前日期不得进入门槛。
+    _inc({}, cba, "PE", dt.date(2019, 12, 31), "cn", 0)
+    _inc({}, cba, "PE", dt.date(2019, 12, 31), "hk", 0)
+    assert distribution.compute_stats_days(cba)["stats_day_by_metric"]["PE"] is None
 
 
 def test_full_axis_is_valid_vote_union_not_000001_or_a_first():
@@ -188,7 +205,8 @@ def test_main_kpi_chart_and_md_stop_at_stats_day_but_tail_is_retained(tmp_path):
         sec = re.search(rf'<section[^>]*id="{label}"[^>]*>(.*?)</section>', html, re.S).group(1)
         main_row = next(r for r in rows[label.upper()] if r["日期"] == d1.isoformat())
         assert f'data-kpi-denom="{main_row["计入指数数"]}">{main_row["计入指数数"]}<' in sec
-        assert f'data-raw-denom="{main_row["计入指数数"]}"' in sec
+        assert "data-raw-denom" not in sec and "data-raw-zone" not in sec
+        assert "五区原始只数" not in sec and "计入指数（分母）" not in sec
         assert str(d2) not in sec and str(d0) not in sec
     # 默认主图只含 A/H 共同有效日；12-25/历史单边日不进图，页面不另设区块。
     chart = json.loads(re.search(
@@ -240,7 +258,11 @@ def test_main_kpi_chart_and_md_stop_at_stats_day_but_tail_is_retained(tmp_path):
 
 def test_oracle_valid_vote_union_axis_and_stats_day():
     start = dt.date(2026, 1, 1)
-    dates = [start + dt.timedelta(days=i) for i in range(102)]
+    import valuation_window as _vw
+    all_days = [start + dt.timedelta(days=i) for i in range(220)]
+    dates = [d for d in all_days
+             if _vw.market_open("cn", d) is True and _vw.market_open("hk", d) is True][:102]
+    assert len(dates) == 102
     vals = [float(i + 1) for i in range(100)] + [0.1, 2.0]
     cn = ("cn", "000300", "沪深300")
     hk = ("hk", "HSI", "恒生指数")
@@ -258,7 +280,7 @@ def test_oracle_valid_vote_union_axis_and_stats_day():
     inputs = DO.build_inputs(datasets, axis_source="valid_vote_union")
     assert inputs["params"]["date_axis_policy"] == DO.DATE_AXIS_POLICY
     assert inputs["params"]["axis_source"] == "valid_vote_union"
-    assert "2026-04-11" in inputs["date_axis"]  # 第101个交易日实测有有效计票
+    assert dates[100].isoformat() in inputs["date_axis"]  # 第101个A/H共同开市日实测有有效计票
     res = DO.recompute(inputs, backend="python")
     assert res["latest_stats_day"] is not None
     assert res["stats_day_by_metric"]["PE"] == res["latest_stats_day"]

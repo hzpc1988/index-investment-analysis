@@ -22,8 +22,10 @@ etf_data.market_trading_dates（本地基准日频反推的交易日）——两
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import math
+import pathlib
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -33,6 +35,116 @@ WINDOW_SIZE = 3
 MAX_FALLBACK = 2
 EMPTY_REASON = "T/T-1/T-2均无有效数据"
 FALLBACK_LABELS: tuple[str, ...] = ("T", "T-1", "T-2")
+
+_EXCHANGE_CAL_CACHE: dict[str, tuple[dt.date, dt.date, frozenset[dt.date], str] | None] = {}
+_BENCHMARK_OPEN: dict[str, dict[str, Any]] = {}
+
+
+def register_benchmark_open(observed: Mapping[str, Any]) -> None:
+    """Register market-benchmark observed dates as open-day evidence for historical
+    years outside the exchange_calendars snapshot (clearly labelled, not official).
+    observed: {area: {"code": str, "name": str, "dates": iterable[date|str]}}
+    """
+    for area, item in (observed or {}).items():
+        if not isinstance(item, Mapping):
+            continue
+        dates = {_as_date(x) for x in (item.get("dates") or [])}
+        dates.discard(None)
+        if dates:
+            _BENCHMARK_OPEN[str(area)] = {
+                "code": str(item.get("code") or ""),
+                "name": str(item.get("name") or ""),
+                "dates": frozenset(dates),
+                "start": min(dates), "end": max(dates),
+            }
+
+
+def _exchange_calendar(area: str) -> tuple[dt.date, dt.date, frozenset[dt.date], str] | None:
+    """Historical exchange calendar from the repo's exchange_calendars snapshot.
+
+    This is a declarative exchange calendar (holidays, not inferred from index
+    observations) and is NOT claimed to be an official exchange notice. CN
+    official_calendar (2026-2027) takes precedence where it covers the date.
+    """
+    if area in _EXCHANGE_CAL_CACHE:
+        return _EXCHANGE_CAL_CACHE[area]
+    res = None
+    try:
+        p = pathlib.Path(__file__).resolve().parent / "market_holidays.json"
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        spec = (obj.get("markets") or {}).get(area) or {}
+        hol = spec.get("holidays") or {}
+        years = sorted(int(y) for y in hol if str(y).isdigit())
+        if years and spec.get("through"):
+            hols = frozenset(dt.date.fromisoformat(str(x)[:10])
+                             for vals in hol.values() for x in (vals or []))
+            res = (dt.date(min(years), 1, 1), dt.date.fromisoformat(str(spec["through"])[:10]),
+                   hols, str(obj.get("source") or "exchange_calendars"))
+    except Exception:  # noqa: BLE001
+        res = None
+    _EXCHANGE_CAL_CACHE[area] = res
+    return res
+
+
+def market_open_state(area: str, day: Any) -> tuple[bool | None, str]:
+    """Deterministic A/H market-open gate for default chart/stats-day.
+
+    Official complete calendar is used where it actually covers the date
+    (currently CN 2026-2027); otherwise the repo's exchange_calendars snapshot
+    is used and explicitly labelled. Uncovered dates return None (unknown) and
+    must not enter the default chart / latest-stats-day gate.
+    """
+    d = _as_date(day)
+    if d is None:
+        return None, "invalid"
+    try:
+        import official_calendar as _ocal
+        cal = _ocal.load(area)
+    except Exception:  # noqa: BLE001
+        cal = None
+    if cal is not None and cal.coverage_start <= d <= cal.coverage_end:
+        return (d in cal.open_dates, "official_calendar")
+    ext = _exchange_calendar(area)
+    if ext and ext[0] <= d <= ext[1]:
+        return (d.weekday() < 5 and d not in ext[2], "exchange_calendars:" + ext[3])
+    bm = _BENCHMARK_OPEN.get(area)
+    if bm is not None:
+        return (d in bm["dates"],
+                f"benchmark_observation:{area}={bm['code']} {bm['name']}")
+    return (None, "uncovered")
+
+
+def market_open(area: str, day: Any) -> bool | None:
+    return market_open_state(area, day)[0]
+
+
+def market_open_coverage() -> dict[str, Any]:
+    """Coverage actually used by the gate, for manifests/audit (not report text)."""
+    try:
+        import official_calendar as _ocal
+    except Exception:  # noqa: BLE001
+        _ocal = None
+    out: dict[str, Any] = {}
+    for area in ("cn", "hk"):
+        ext = _exchange_calendar(area)
+        item: dict[str, Any] = {"exchange_calendar": list(map(str, ext[:2])) if ext else None,
+                                "exchange_source": ext[3] if ext else None}
+        try:
+            cal = _ocal.load(area) if _ocal is not None else None
+            if cal is not None:
+                item["official_coverage"] = [str(cal.coverage_start), str(cal.coverage_end)]
+        except Exception:  # noqa: BLE001
+            pass
+        bm = _BENCHMARK_OPEN.get(area)
+        if bm is not None:
+            item["benchmark_evidence"] = {
+                "code": bm["code"], "name": bm["name"],
+                "observed_start": str(bm["start"]), "observed_end": str(bm["end"]),
+                "observed_days": len(bm["dates"]),
+                "meaning": "actual benchmark index daily observation date; not official calendar",
+            }
+        out[area] = item
+    return out
 
 
 def _as_date(value: Any) -> dt.date | None:

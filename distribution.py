@@ -606,7 +606,11 @@ def compute_stats_days(counts_by_area: dict[str, dict[dt.date, dict[str, list[in
         for d, areas in sorted((counts_by_area.get(label) or {}).items()):
             cn_ok = sum((areas.get("cn") or [0])) > 0
             hk_ok = sum((areas.get("hk") or [0])) > 0
-            if cn_ok and hk_ok:
+            # 必须两个市场当日真实开市（官方日历优先；超出官方覆盖时用仓内
+            # exchange_calendars 声明式历史日历，来源写进 manifest，不冒充官方）。
+            open_ok = (_vw.market_open("cn", d) is True
+                       and _vw.market_open("hk", d) is True)
+            if cn_ok and hk_ok and open_ok:
                 dates.append(d)
         common_dates[label] = dates
     common_sets = [set(common_dates[label]) for label, _ in METRICS]
@@ -665,7 +669,14 @@ def attach_market_metadata(rows_by_metric: dict[str, list[dict[str, Any]]],
             row["_all_three_markets"] = all(area_counts[a] > 0 for a in areas_order)
             row["_partial_markets"] = not row["_all_three_markets"]
             a_h_two = area_counts["cn"] > 0 and area_counts["hk"] > 0
-            in_main = bool(main_day and row["日期"] <= main_day and a_h_two)
+            cn_open, cn_src = _vw.market_open_state("cn", d)
+            hk_open, hk_src = _vw.market_open_state("hk", d)
+            both_open = (cn_open is True and hk_open is True)
+            row["_market_open_cn"] = cn_open
+            row["_market_open_hk"] = hk_open
+            row["_market_open_sources"] = {"cn": cn_src, "hk": hk_src}
+            row["_both_markets_open"] = both_open
+            in_main = bool(main_day and row["日期"] <= main_day and a_h_two and both_open)
             row["_in_main_stats"] = in_main
             row["_main_stats_day"] = main_day or ""
             row["_a_h_two_markets"] = a_h_two
@@ -675,6 +686,8 @@ def attach_market_metadata(rows_by_metric: dict[str, list[dict[str, Any]]],
                 relation = "no_main_stats_day"
             elif row["日期"] > main_day:
                 relation = "after_stats_day"
+            elif not both_open:
+                relation = "before_stats_day_market_closed"
             else:
                 relation = "before_stats_day_missing_a_or_hk"
             row["_main_relation"] = relation
@@ -708,6 +721,7 @@ def main_relation_label(row: dict[str, Any]) -> str:
     return {
         "main": "主统计",
         "after_stats_day": "尾部观察段",
+        "before_stats_day_market_closed": "非主统计（A/H市场休市）",
         "before_stats_day_missing_a_or_hk": "非主统计（A/H缺一，部分市场）",
         "no_main_stats_day": "非主统计（无统计日）",
     }.get(rel, "主统计" if row.get("_in_main_stats") else "非主统计")
@@ -867,6 +881,8 @@ def _fmt_row(r: dict[str, Any]) -> dict[str, Any]:
         out["部分市场"] = "是" if r.get("_partial_markets") else "否"
         out["纳入主统计"] = "是" if r.get("_in_main_stats") else "否"
         out["A_H共同日"] = "是" if r.get("_a_h_two_markets") else "否"
+        out["A_HK开市"] = ("是" if r.get("_both_markets_open")
+                           else "否" if r.get("_both_markets_open") is False else "")
         out["主统计归类"] = main_relation_label(r)
     else:
         for area in ("cn", "hk", "us"):
@@ -876,6 +892,7 @@ def _fmt_row(r: dict[str, Any]) -> dict[str, Any]:
         out["部分市场"] = ""
         out["纳入主统计"] = ""
         out["A_H共同日"] = ""
+        out["A_HK开市"] = ""
         out["主统计归类"] = ""
     for z, pct in zip(ZONES, display_zone_pcts(r)):
         out[f"{z}占比"] = pct
@@ -886,7 +903,7 @@ def _fmt_row(r: dict[str, Any]) -> dict[str, Any]:
 def write_csv(path: pathlib.Path, rows: list[dict[str, Any]]) -> None:
     cols = (["日期"] + list(ZONE_COUNT_KEYS) + ["计入指数数"]
             + ["A股只数", "港股只数", "美股只数", "参与市场",
-               "三市场齐全", "部分市场", "纳入主统计", "A_H共同日", "主统计归类"]
+               "三市场齐全", "部分市场", "纳入主统计", "A_H共同日", "A_HK开市", "主统计归类"]
             + [f"{z}占比" for z in ZONES] + ["中位数"])
     # 上次失败/回滚可能留下只读的新产物；重生成时先解除只读，避免 PermissionError。
     try:
@@ -1036,8 +1053,9 @@ section.panel{margin:0 0 54px}
   color:#fff;
   -webkit-backdrop-filter:blur(26px) saturate(1.45) brightness(.80);
   backdrop-filter:blur(26px) saturate(1.45) brightness(.80);
-  border:1px solid rgba(255,255,255,.40);border-radius:12px;padding:9px 11px;font-size:11px;
-  line-height:1.50;width:188px;z-index:8;letter-spacing:.01em;
+  border:1px solid rgba(255,255,255,.40);border-radius:12px;padding:8px 10px;font-size:11px;
+  line-height:1.40;width:max-content;max-width:calc(100vw - 24px);box-sizing:border-box;
+  z-index:8;letter-spacing:.01em;
   box-shadow:0 18px 42px rgba(4,16,10,.16),inset 0 1px 0 rgba(255,255,255,.34),inset 0 0 0 1px rgba(255,255,255,.04);
   opacity:.96;transition:opacity .1s ease;
   text-shadow:0 1px 2px rgba(0,0,0,.78),0 0 10px rgba(0,0,0,.42);
@@ -1046,13 +1064,14 @@ section.panel{margin:0 0 54px}
   font-size:10px;color:#f3f8f4;letter-spacing:.02em;margin-bottom:5px;
   padding-bottom:5px;border-bottom:1px solid rgba(255,255,255,.30)}
 .tip .tip-date b{font-size:11px;color:#fff;font-weight:700}
-.tip .tip-grid{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px}
-.tip .tip-item{display:flex;align-items:center;justify-content:space-between;gap:3px;min-width:0}
+.tip .tip-date span{font-variant-numeric:tabular-nums;white-space:nowrap;color:#eef6f1}
+.tip .tip-grid{display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px}
+.tip .tip-item{display:inline-flex;align-items:center;gap:3px;flex:0 0 auto;min-width:0;white-space:nowrap}
 .tip .tip-item span{display:inline-flex;align-items:center;gap:4px;color:#eef6f1;white-space:nowrap;font-weight:600}
 .tip .tip-item b{color:#fff;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
-.tip .tip-item .tip-n{font-style:normal;color:#d5e7da;font-size:9.5px;font-weight:500;white-space:nowrap;margin-left:2px}
+.tip .tip-item .tip-n{font-style:normal;color:#d5e7da;font-size:10px;font-weight:600;white-space:nowrap;margin-left:1px;font-variant-numeric:tabular-nums}
 .tip i{display:inline-block;width:7px;height:7px;border-radius:2px;flex:0 0 auto;box-shadow:0 0 0 1px rgba(255,255,255,.30),0 1px 2px rgba(0,0,0,.20)}
-.tip .tip-med{grid-column:1/-1;border-top:1px solid rgba(255,255,255,.28);padding-top:4px;margin-top:3px}
+.tip .tip-med{flex:0 0 100%;border-top:1px solid rgba(255,255,255,.28);padding-top:4px;margin-top:3px}
 /* 不支持 backdrop-filter 的老浏览器自动退回较实的底色，保证白字仍可读（现代浏览器不会命中） */
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
   .tip{background:linear-gradient(135deg,rgba(12,32,21,.86),rgba(4,16,10,.80))}
@@ -1577,6 +1596,7 @@ function drawArea(metric, years, hoverIndex, opt){
 }
 function drawDenom(metric, years, hoverIndex, opt){
   const cv=document.getElementById("den-"+metric);
+  if(!cv) return;
   const {ctx,w,h}=fit(cv,90);
   const d=filtered(metric,years,opt);
   const x0=58,y0=4,padR=58,pw=w-x0-padR,ph=h-24;
@@ -1845,14 +1865,12 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         kpis.append(
             f'<div class="kpi kpi--denom"><div class="kpi-label"><b>计入指数</b>{gap_fold}</div>'
             f'<span data-kpi-denom="{l["计入指数数"]}">{l["计入指数数"]}</span></div>')
-        raw_counts = _raw_counts_html(label, l)
         sections.append(f'''
 <section class="panel" id="{label.lower()}">
   <div class="panel-head">
     <div class="panel-title"><h2>{label}-TTM 五分区占比</h2></div>
   </div>
   <div class="kpis">{"".join(kpis)}</div>
-  {raw_counts}
   <div class="chart-card">
     <div class="chart-top">
       <div class="range" data-range="{label}">
@@ -1865,8 +1883,6 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     </div>
     <div class="chart-stack">
     <div class="canvas-box chart-main"><canvas id="area-{label}"></canvas><div class="tip"></div></div>
-    <div class="denom-head"><span>当日计入指数（分母）</span><span class="denom-live" id="den-live-{label}">{html.escape(str(l["日期"]))} · <b>{l["计入指数数"]}</b> / 最高 {max(r["计入指数数"] for r in main_rows)}</span></div>
-    <div class="canvas-box chart-denom"><canvas id="den-{label}"></canvas></div>
     <div class="hover-line"></div>
     </div>
   </div>
@@ -2222,6 +2238,14 @@ def main(argv: list[str] | None = None) -> int:
         for label, _ in METRICS
     }
     final_end = max((d for d in end_by_metric.values() if d), default="")
+    # 用户方案：2020 以前 exchange_calendars 快照不覆盖的日期，用市场基准指数
+    # 实际日频观测日期作为开市证据（明确来源；非官方日历，绝不从 area 汇总推断）。
+    _bench_obs: dict[str, Any] = {}
+    for _info, _dates, *_rest in datasets:
+        if (_info.area, _info.code) in (("cn", "000001"), ("hk", "HSI")):
+            _bench_obs[_info.area] = {"code": _info.code, "name": _info.name,
+                                      "dates": list(_dates)}
+    _vw.register_benchmark_open(_bench_obs)
     stats = compute_stats_days(counts_by_area)
     attach_market_metadata(rows_by_metric, counts_by_area, stats)
     latest_stats_day = stats.get("latest_stats_day")
@@ -2263,6 +2287,7 @@ def main(argv: list[str] | None = None) -> int:
         "date_axis_policy": DATE_AXIS_POLICY,
         "market_scope": MARKET_SCOPE,
         "tail_policy": TAIL_POLICY,
+        "market_open_gate": _vw.market_open_coverage(),
         "primary_baseline_ok": False,
         "primary_index_used_for_axis": False,
         "params": {"window": percentile.WINDOW,
@@ -2313,6 +2338,7 @@ def main(argv: list[str] | None = None) -> int:
         "latest_trading_day_by_area": latest_trading_day_by_area,
         "date_mode": date_mode,
         "market_scope": MARKET_SCOPE,
+        "market_open_gate": _vw.market_open_coverage(),
         "date_axis_source": axis_source,
         "date_axis_policy": DATE_AXIS_POLICY,
         "tail_policy": TAIL_POLICY,
@@ -2384,6 +2410,10 @@ def main(argv: list[str] | None = None) -> int:
                          "all_three_markets": bool(row.get("_all_three_markets")),
                          "partial_markets": bool(row.get("_partial_markets")),
                          "a_h_two_markets": bool(row.get("_a_h_two_markets")),
+                         "market_open_cn": row.get("_market_open_cn"),
+                         "market_open_hk": row.get("_market_open_hk"),
+                         "market_open_sources": dict(row.get("_market_open_sources") or {}),
+                         "both_markets_open": bool(row.get("_both_markets_open")),
                          "in_main_stats": bool(row.get("_in_main_stats")),
                          "main_relation": str(row.get("_main_relation") or ""),
                          "tail_stats": bool(row.get("_tail_stats"))})
@@ -2397,6 +2427,7 @@ def main(argv: list[str] | None = None) -> int:
                     "latest_trading_day_by_area": latest_trading_day_by_area,
                     "date_mode": date_mode,
                     "axis_source": axis_source, "market_scope": MARKET_SCOPE,
+                    "market_open_gate": _vw.market_open_coverage(),
                     "date_axis_policy": DATE_AXIS_POLICY,
                     "tail_policy": TAIL_POLICY,
                     "history_start": history_start, "history": history},
@@ -2413,8 +2444,9 @@ def main(argv: list[str] | None = None) -> int:
         "latest_stats_day": latest_stats_day,
         "stats_day_by_metric": dict(stats_day_by_metric),
         "stats_day_status": stats_day_status,
-        "definition": ("A股和港股在当日对PE/PB/PS都有至少一个有效计入样本（当日有效分位"
-                       "且已取得进入分区资格，分母>0）的最近一个共同交易日；美股仅1只，"
+        "definition": ("A股和港股当日均真实开市（官方日历优先，历史不足时仓内exchange_calendars）"
+                       "且对PE/PB/PS都有至少一个有效计入样本（当日有效分位且已取得进入分区资格，"
+                       "分母>0）的最近一个共同交易日；美股仅1只，"
                        "不作为决定门槛，当日有真实有效计入样本才参与，无则标未参与，"
                        "不前填/不复制/不补票。三指标无同一可用日时按指标分别取最新可用日。"),
         "main_metrics": manifest["main_metrics"],
@@ -2422,6 +2454,11 @@ def main(argv: list[str] | None = None) -> int:
         "excluded_partial_history_dates_by_metric": {
             label: [r["日期"] for r in rows_by_metric[label]
                     if str(r.get("_main_relation") or "") == "before_stats_day_missing_a_or_hk"]
+            for label, _ in METRICS
+        },
+        "excluded_market_closed_dates_by_metric": {
+            label: [r["日期"] for r in rows_by_metric[label]
+                    if str(r.get("_main_relation") or "") == "before_stats_day_market_closed"]
             for label, _ in METRICS
         },
         "source": {"full_csv": "distribution_<metric>.csv（原始全量，含尾部）",
