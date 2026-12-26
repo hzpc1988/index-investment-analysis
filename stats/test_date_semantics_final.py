@@ -188,7 +188,8 @@ def test_main_kpi_chart_and_md_stop_at_stats_day_but_tail_is_retained(tmp_path):
         sec = re.search(rf'<section[^>]*id="{label}"[^>]*>(.*?)</section>', html, re.S).group(1)
         main_row = next(r for r in rows[label.upper()] if r["日期"] == d1.isoformat())
         assert f'data-kpi-denom="{main_row["计入指数数"]}">{main_row["计入指数数"]}<' in sec
-        assert f'data-raw-denom="{main_row["计入指数数"]}"' in sec
+        assert "data-raw-denom" not in sec and "data-raw-zone" not in sec
+        assert "五区原始只数" not in sec and "计入指数（分母）" not in sec
         assert str(d2) not in sec and str(d0) not in sec
     # 默认主图只含 A/H 共同有效日；12-25/历史单边日不进图，页面不另设区块。
     chart = json.loads(re.search(

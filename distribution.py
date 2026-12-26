@@ -1036,23 +1036,23 @@ section.panel{margin:0 0 54px}
   color:#fff;
   -webkit-backdrop-filter:blur(26px) saturate(1.45) brightness(.80);
   backdrop-filter:blur(26px) saturate(1.45) brightness(.80);
-  border:1px solid rgba(255,255,255,.40);border-radius:12px;padding:9px 11px;font-size:11px;
-  line-height:1.50;width:188px;z-index:8;letter-spacing:.01em;
+  border:1px solid rgba(255,255,255,.40);border-radius:12px;padding:8px 10px;font-size:11px;
+  line-height:1.40;width:max-content;max-width:min(340px,calc(100vw - 24px));box-sizing:border-box;
+  z-index:8;letter-spacing:.01em;
   box-shadow:0 18px 42px rgba(4,16,10,.16),inset 0 1px 0 rgba(255,255,255,.34),inset 0 0 0 1px rgba(255,255,255,.04);
   opacity:.96;transition:opacity .1s ease;
   text-shadow:0 1px 2px rgba(0,0,0,.78),0 0 10px rgba(0,0,0,.42);
   -webkit-font-smoothing:antialiased}
-.tip .tip-date{display:flex;align-items:baseline;justify-content:space-between;gap:8px;
+.tip .tip-date{display:block;
   font-size:10px;color:#f3f8f4;letter-spacing:.02em;margin-bottom:5px;
   padding-bottom:5px;border-bottom:1px solid rgba(255,255,255,.30)}
 .tip .tip-date b{font-size:11px;color:#fff;font-weight:700}
-.tip .tip-grid{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px}
-.tip .tip-item{display:flex;align-items:center;justify-content:space-between;gap:3px;min-width:0}
+.tip .tip-grid{display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px}
+.tip .tip-item{display:inline-flex;align-items:center;gap:3px;flex:0 0 auto;min-width:0}
 .tip .tip-item span{display:inline-flex;align-items:center;gap:4px;color:#eef6f1;white-space:nowrap;font-weight:600}
 .tip .tip-item b{color:#fff;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
-.tip .tip-item .tip-n{font-style:normal;color:#d5e7da;font-size:9.5px;font-weight:500;white-space:nowrap;margin-left:2px}
 .tip i{display:inline-block;width:7px;height:7px;border-radius:2px;flex:0 0 auto;box-shadow:0 0 0 1px rgba(255,255,255,.30),0 1px 2px rgba(0,0,0,.20)}
-.tip .tip-med{grid-column:1/-1;border-top:1px solid rgba(255,255,255,.28);padding-top:4px;margin-top:3px}
+.tip .tip-med{flex:0 0 100%;border-top:1px solid rgba(255,255,255,.28);padding-top:4px;margin-top:3px}
 /* 不支持 backdrop-filter 的老浏览器自动退回较实的底色，保证白字仍可读（现代浏览器不会命中） */
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
   .tip{background:linear-gradient(135deg,rgba(12,32,21,.86),rgba(4,16,10,.80))}
@@ -1421,13 +1421,12 @@ function showTip(metric, years, i, px, opt){
   const tip=box.querySelector(".tip");
   if(!tip) return;
   const vals=d.bands.map(b=>b[i].toFixed(2)+"%");
-  const cnt=(d.counts||[])[i]||[];
   const mv=(d.median||[])[i];
   const mtext=(mv===null||mv===undefined||!Number.isFinite(mv))?"—":mv.toFixed(2)+" 倍";
   const mp=(d.median_pct||[])[i];
   const mptext=(mp===null||mp===undefined||!Number.isFinite(mp))?"—":(mp*100).toFixed(1)+"%";
-  tip.innerHTML="<div class='tip-date'><b>"+d.dates[i]+"</b><span>"+d.denom[i]+" 只</span></div>"+
-    "<div class='tip-grid'>"+LABELS.map((l,j)=>`<div class='tip-item'><span><i style='background:${COLORS[j]}'></i>${l}</span><b>${vals[j]}</b><em class='tip-n'>${cnt[j]===undefined?"—":cnt[j]}只</em></div>`).join("")+
+  tip.innerHTML="<div class='tip-date'><b>"+d.dates[i]+"</b></div>"+
+    "<div class='tip-grid'>"+LABELS.map((l,j)=>`<div class='tip-item'><span><i style='background:${COLORS[j]}'></i>${l}</span><b>${vals[j]}</b></div>`).join("")+
     `<div class='tip-item tip-med'><span><i style='background:#2A5472'></i>中位${metric}</span><b>${mtext}</b></div>`+
     `<div class='tip-item tip-med'><span>中位${metric}历史分位</span><b>${mptext}</b></div>`+
     "</div>";
@@ -1577,6 +1576,7 @@ function drawArea(metric, years, hoverIndex, opt){
 }
 function drawDenom(metric, years, hoverIndex, opt){
   const cv=document.getElementById("den-"+metric);
+  if(!cv) return;
   const {ctx,w,h}=fit(cv,90);
   const d=filtered(metric,years,opt);
   const x0=58,y0=4,padR=58,pw=w-x0-padR,ph=h-24;
@@ -1845,14 +1845,12 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         kpis.append(
             f'<div class="kpi kpi--denom"><div class="kpi-label"><b>计入指数</b>{gap_fold}</div>'
             f'<span data-kpi-denom="{l["计入指数数"]}">{l["计入指数数"]}</span></div>')
-        raw_counts = _raw_counts_html(label, l)
         sections.append(f'''
 <section class="panel" id="{label.lower()}">
   <div class="panel-head">
     <div class="panel-title"><h2>{label}-TTM 五分区占比</h2></div>
   </div>
   <div class="kpis">{"".join(kpis)}</div>
-  {raw_counts}
   <div class="chart-card">
     <div class="chart-top">
       <div class="range" data-range="{label}">
@@ -1865,8 +1863,6 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     </div>
     <div class="chart-stack">
     <div class="canvas-box chart-main"><canvas id="area-{label}"></canvas><div class="tip"></div></div>
-    <div class="denom-head"><span>当日计入指数（分母）</span><span class="denom-live" id="den-live-{label}">{html.escape(str(l["日期"]))} · <b>{l["计入指数数"]}</b> / 最高 {max(r["计入指数数"] for r in main_rows)}</span></div>
-    <div class="canvas-box chart-denom"><canvas id="den-{label}"></canvas></div>
     <div class="hover-line"></div>
     </div>
   </div>
