@@ -1208,7 +1208,7 @@ details.gap-fold>summary:focus-visible{outline:2px solid #2f5d8a;outline-offset:
   line-height:1.5;font-variant-numeric:tabular-nums;white-space:nowrap}
 .gap-date time{color:#5f7365;font-weight:650}
 .gap-empty{margin:0;padding:24px 18px;color:#617468;font-size:12.5px;line-height:1.6;text-align:center}
-/* 估值分布方法说明与五区原始只数：短段落，不遮挡主图。 */
+/* raw counts and chart helpers */
 .method-note{margin:0 0 16px;padding:11px 15px;border:1px solid var(--line);border-radius:12px;
   background:rgba(255,253,247,.82);color:#4e5e52;font-size:11.5px;line-height:1.65}
 .method-note h2{font-size:12px;letter-spacing:.08em;color:#344b3d;margin:0 0 5px}
@@ -1325,18 +1325,10 @@ function parseDate(s){return new Date(s+"T00:00:00").getTime();}
 const _filteredCache = new Map();
 function filtered(metric, years, opt){
   const o=opt||opts[metric]||{};
-  const key=metric+"|"+years+"|"+(o.allThree?1:0)+"|"+(o.includeTail?1:0);
+  const key=metric+"|"+years+"|"+(o.allThree?1:0);
   if(_filteredCache.has(key)) return _filteredCache.get(key);
   const d=DATA[metric];
   let dd=d;
-  if(o.includeTail && d.tail && d.tail.dates && d.tail.dates.length){
-    dd={dates:d.dates.concat(d.tail.dates),denom:d.denom.concat(d.tail.denom),
-        bands:d.bands.map((b,k)=>b.concat((d.tail.bands||[])[k]||[])),
-        counts:(d.counts||[]).concat(d.tail.counts||[]),
-        median:(d.median||[]).concat(d.tail.median||[]),
-        median_pct:(d.median_pct||[]).concat(d.tail.median_pct||[]),
-        all_three:(d.all_three||[]).concat(d.tail.all_three||[])};
-  }
   let idx=dd.dates.map((_,i)=>i);
   // 非默认显示开关：只过滤显示，不改原始数据、不重算分位/分母/占比。
   if(o.allThree && Array.isArray(dd.all_three) && dd.all_three.length){
@@ -1532,7 +1524,7 @@ function drawArea(metric, years, hoverIndex, opt){
   ctx.fillStyle="rgba(47,85,61,.72)";
   ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
   ctx.textAlign="right";ctx.textBaseline="top";
-  ctx.fillText("主统计日",lx-4,y0+2);
+  // 最新统计日仅由数据日期与图/KPI体现，不写额外名称。
   // 悬停十字线
   if(hoverIndex!==undefined && hoverIndex!==null && n>1){
     const hx=xs(hoverIndex);
@@ -1551,7 +1543,7 @@ function drawArea(metric, years, hoverIndex, opt){
     }
     ctx.restore();
   }
-  // 提示
+  // hover tooltip
   cv.onmousemove=(ev)=>{
     if(cv._raf) cancelAnimationFrame(cv._raf);
     cv._raf=requestAnimationFrame(()=>{
@@ -1821,43 +1813,29 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     if stats_day:
         _stats_text = f"全市场估值分布最新统计日：{stats_day}"
     else:
-        _by = "、".join(f"{label} {stats_by.get(label) or '无A/H股共同可用日'}"
-                        for label, _ in METRICS)
-        _stats_text = ("全市场估值分布最新统计日：无三指标同一可用日，按指标列示各自最新可用日（"
-                       + _by + "）")
+        # 没有三指标同一可用日：页面不写第2个日期、不写占位/提示；
+        # 各指标各自是否有 A+HK 共同日只体现在该指标区块是否显示。
+        _stats_text = ""
 
-    data = {label: _chart_data(rows, main_day=str(stats_by.get(label) or ""))
+    # 用户可见报告只带默认主图数据（A/H双市场、<=最新统计日）；完整原始日期轴仍在
+    # 原始全量CSV与history清单，不把尾部/非主统计区块塞进页面。
+    data = {label: {k: v for k, v in _chart_data(
+                        rows, main_day=str(stats_by.get(label) or "")).items()
+                    if k != "tail"}
             for label, rows in rows_by_metric.items()}
     metric_gaps = meta.get("metric_gaps") or []
 
     sections = []
     for label, _ in METRICS:
         rows = rows_by_metric.get(label) or []
-        gaps_for = _metric_gaps_for(label, metric_gaps)
-        gap_fold_title = _gap_fold_html(label, gaps_for)
         main_day = str(stats_by.get(label) or "")
         main_rows = [r for r in rows if main_day and is_main_stats_row(r, main_day)]
-        tail_rows = [r for r in rows if not main_day or r["日期"] > main_day]
-        partial_rows = [r for r in rows
-                        if r not in main_rows and r not in tail_rows]
-        tail_fold = _tail_fold_html(label, tail_rows)
-        partial_fold = _partial_history_fold_html(label, partial_rows)
-        if not rows:
-            sections.append(
-                f'<section class="panel" id="{label.lower()}">'
-                f'<div class="panel-head"><div class="panel-title"><h2>{label}-TTM</h2>{gap_fold_title}</div></div>'
-                f'<p class="note">（无数据）</p></section>')
-            continue
         if not main_rows:
-            sections.append(
-                f'<section class="panel" id="{label.lower()}">'
-                f'<div class="panel-head"><div class="panel-title"><h2>{label}-TTM 五分区占比</h2>{gap_fold_title}</div></div>'
-                f'<p class="note">（全市场主统计段无数据：A股与港股在该指标无共同可用日，'
-                '不硬凑统一统计日；以下仅列尾部观察段明细，不进入主KPI或主结论。）</p>'
-                + tail_fold + partial_fold + '</section>')
+            # 该指标没有 A股+港股共同有效日：整个指标区块不显示（无占位/提示）。
             continue
         l = main_rows[-1]
-        gap_fold = _gap_fold_html(label, gaps_for, inline=True)
+        gap_fold = _gap_fold_html(
+            label, _metric_gaps_for(label, metric_gaps), inline=True)
         latest_pcts = display_zone_pcts(l)
         kpis = []
         for z, color, pct in zip(
@@ -1868,34 +1846,12 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
             f'<div class="kpi kpi--denom"><div class="kpi-label"><b>计入指数</b>{gap_fold}</div>'
             f'<span data-kpi-denom="{l["计入指数数"]}">{l["计入指数数"]}</span></div>')
         raw_counts = _raw_counts_html(label, l)
-        _areas = l.get("_areas") or []
-        _us_line = ""
-        if _areas:
-            if "us" in _areas:
-                _us_line = (f'<p class="note tail-us">主统计日参与市场：'
-                            + html.escape("、".join(market_label(a) for a in _areas))
-                            + '；美股当日有真实有效计入样本，已参与。</p>')
-            else:
-                _us_line = (f'<p class="note tail-us">主统计日参与市场：'
-                            + html.escape("、".join(market_label(a) for a in _areas))
-                            + '；美股当日无真实有效计入样本，未参与（不前填/不复制/不补票）。</p>')
-        _main_note = (f'<p class="note main-scope">主统计段：仅含该指标当日A股与港股均有有效计入样本的交易日；'
-                      f'最新统计日 {html.escape(str(l["日期"]))}（全市场估值分布最新统计日）。'
-                      '主KPI、主结论与默认主图不使用其后日期，也不使用历史A/H缺一的单边日。</p>')
-        _opts = (
-            f'<div class="chart-opts" data-opts="{label}">'
-            f'<label><input type="checkbox" data-toggle-metric="{label}" data-opt="allThree"> 仅三市场共同日</label>'
-            f'<label><input type="checkbox" data-toggle-metric="{label}" data-opt="includeTail"> '
-            '含尾部观察段（未纳入主统计）</label>'
-            '<span class="opts-hint">仅切换显示，不重算分位/分母/占比</span></div>')
         sections.append(f'''
 <section class="panel" id="{label.lower()}">
   <div class="panel-head">
     <div class="panel-title"><h2>{label}-TTM 五分区占比</h2></div>
   </div>
   <div class="kpis">{"".join(kpis)}</div>
-  {_main_note}
-  {_us_line}
   {raw_counts}
   <div class="chart-card">
     <div class="chart-top">
@@ -1907,16 +1863,13 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         <button data-years="5">近 5 年</button>
       </div>
     </div>
-    {_opts}
     <div class="chart-stack">
     <div class="canvas-box chart-main"><canvas id="area-{label}"></canvas><div class="tip"></div></div>
-    <div class="denom-head"><span>当日计入指数（分母）</span><span class="denom-live" id="den-live-{label}">主统计日 {html.escape(str(l["日期"]))} · <b>{l["计入指数数"]}</b> / 最高 {max(r["计入指数数"] for r in main_rows)}</span></div>
+    <div class="denom-head"><span>当日计入指数（分母）</span><span class="denom-live" id="den-live-{label}">{html.escape(str(l["日期"]))} · <b>{l["计入指数数"]}</b> / 最高 {max(r["计入指数数"] for r in main_rows)}</span></div>
     <div class="canvas-box chart-denom"><canvas id="den-{label}"></canvas></div>
     <div class="hover-line"></div>
     </div>
   </div>
-  {tail_fold}
-  {partial_fold}
 </section>''')
 
     css = _CSS + _POLISH
@@ -1937,7 +1890,8 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         _vw.area_date_fact(_labels.get(a, a), _ac[a], _eb.get(a, "—"), _wb.get(a),
                            unconfirmed=(a in _unconf), mode=_mode)
         for a in ("cn", "hk", "us") if a in _ac)
-    _hero_line = (_hero_date + "；" if _hero_date else "") + _stats_text + "。"
+    _hero_line = ((_hero_date + ("；" + _stats_text if _stats_text else "") + "。")
+                  if _hero_date else (_stats_text + "。" if _stats_text else ""))
     _report_date = dt.date.today().isoformat()
     _fb = meta.get("fallback_indices") or []
     _mg = meta.get("metric_gaps") or []
@@ -1965,8 +1919,9 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
             f'<p class="note">{html.escape(str(_hs.get("policy") or ""))}</p>'
             '<p class="note">表内首日不是任何指数的数据起点；逐指数最早可用日与上市日缺口如下。</p>'
             f'<ul>{_history_items}</ul></details>')
-    # 用户可见报告不再放“口径/完整性”大段说明；方法说明保留在代码/内部文档。
-    _method_html = _failure_box + _history_box
+    # 用户可见报告只保留日期、KPI、图、清单、明细、原始只数；说明/完整性/缺口
+    # 区块全部不塞进报告（数据仍在CSV/history/内部记录）。
+    _method_html = ""
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>估值分布 {_report_date}</title><style>{css}</style></head><body>
@@ -1976,12 +1931,6 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
       <h1>估值分布</h1>
       <p>{_hero_line}</p>
     </div>
-  </div>
-  <div class="meta">
-    <div class="card"><b>指数总数</b><span>{meta["total"]}</span></div>
-    <div class="card"><b>成功取数</b><span>{meta["loaded"]}</span></div>
-    <div class="card"><b>表内首日（已出分区）</b><span>{meta.get("start","—")}</span></div>
-    <div class="card"><b>取数失败</b><span>{len(meta["failures"])}</span></div>
   </div>
   {_method_html}
   {"".join(sections)}
@@ -2001,111 +1950,43 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     except Exception:  # noqa: BLE001
         pass
 
-    lines = [f"# 估值分布 {dt.date.today().isoformat()}", ""]
+    lines = ["# 估值分布", ""]
     _area_bits = "；".join(
         _vw.area_date_fact(_labels.get(a, a), _ac.get(a, "—"), _eb[a], _wb.get(a),
                            unconfirmed=(a in _unconf), mode=_mode)
         for a in ("cn", "hk", "us") if a in _eb and a in _ac)
-    lines += [
-             f"- 重点：{labels.get(focus, '全部')}",
-             f"- 指数总数 {meta['total']}；成功取数 {meta['loaded']}；取数失败 {len(meta['failures'])}",
-             f"- 日期范围 {meta.get('start', '—')} 至 {meta.get('end', '—')}（完整日期轴，含尾部观察段）",
-             (f"- {_area_bits}" if _area_bits else ""),
-             (f"- {_stats_text}"),
-             f"- 参数：{meta['params']}", ""]
+    if _area_bits:
+        lines += [_area_bits, ""]
     if stats_day:
-        lines.insert(-1, f"- 主统计段：≤ {stats_day} 且该指标当日A股与港股均有有效计入样本的交易日；"
-                      "主KPI/主结论/默认主图不含历史A/H缺一的单边日与统计日后日期；"
-                      f"统计日后日期另列尾部观察段，未纳入全市场主统计")
-    else:
-        lines.insert(-1, "- 主统计段：无三指标同一可用日；按指标最新可用日分别为 " +
-                      "、".join(f"{m} {stats_by.get(m) or '无A/H股共同可用日'}" for m, _ in METRICS) +
-                      "；其后日期仅列尾部观察段")
-    if _fb_lines:
-        lines += ["- 最新数据日期取数指数（按实际日期计入）：" +
-                  "；".join(_fb_lines[:80]) +
-                  (f"；等 {len(_fb_lines)} 只" if len(_fb_lines) > 80 else ""), ""]
-    if meta.get("failures"):
-        lines += ["- 未计入指数（取数失败/超出窗口）：" + "；".join(
-            f"{_labels.get(str(x.get('area') or ''), str(x.get('area') or ''))} "
-            f"{x.get('code', '')} {x.get('name', '')}：{x.get('reason', '')}"
-            for x in meta["failures"][:40]) +
-            (f"；等 {len(meta['failures'])} 只" if len(meta["failures"]) > 40 else ""), ""]
-    lines += [
-        f"- 数据起点口径：表内首日 {meta.get('start', '—')} 是首个有指数进入五区的"
-        "交易日，不是任何指数的数据起点；逐指数最早可用日与上市日缺口见下方清单。", ""]
-    if _hs_gaps:
-        lines += [f"### 数据起点与历史缺口（{len(_hs_gaps)} 只）", "",
-                  f"> {_hs.get('policy', '')}", ""]
-        lines += [f"- {_history_gap_text(g)}" for g in _hs_gaps] + [""]
+        lines += [f"全市场估值分布最新统计日：{stats_day}", ""]
     for label, _ in METRICS:
         rows = rows_by_metric.get(label) or []
         gaps = _metric_gaps_for(label, _mg)
         main_day = str(stats_by.get(label) or "")
         main_rows = [r for r in rows if main_day and is_main_stats_row(r, main_day)]
-        tail_rows = [r for r in rows if not main_day or r["日期"] > main_day]
-        partial_rows = [r for r in rows if r not in main_rows and r not in tail_rows]
-        lines += [f"## {label}-TTM", ""]
-        if not rows:
-            lines += ["（无数据）", ""]
-            if gaps:
-                lines += [f"### {label} 未计入", ""]
-                lines += [f"- {_gap_item_text(x)}" for x in gaps]
-                lines += [""]
-            continue
         if not main_rows:
-            lines += [f"主统计日：无A/H股共同可用日（不硬凑统一日期）；不进入主KPI或主结论。", ""]
-        else:
-            latest = main_rows[-1]
-            _med = latest.get("中位数")
-            _med_txt = "—" if _med is None else f"{_med:.2f}"
-            _which = ("全市场估值分布最新统计日" if stats_day and str(latest["日期"]) == stats_day
-                      else "该指标最新可用主统计日")
-            lines += [f"主统计日（{_which}）：{latest['日期']}；计入指数 {latest['计入指数数']}；"
-                      f"中位 {label} {_med_txt}；"
-                      f"低估 {raw_zone_counts(latest)[0]} 只（{display_zone_pcts(latest)[0]}）；"
-                      f"高估 {raw_zone_counts(latest)[4]} 只（{display_zone_pcts(latest)[4]}）。", "",
-                      "| 日期 | 低估 | 次低 | 中 | 次高 | 高估 | 低估只数 | 次低只数 | 中只数 | "
-                      "次高只数 | 高估只数 | 计入指数数 | 中位数 |",
-                      "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
-            for r in main_rows[-120:]:
-                _mv = r.get("中位数")
-                _mvt = "—" if _mv is None else f"{_mv:.2f}"
-                _disp = display_zone_pcts(r)
-                _cnt = raw_zone_counts(r)
-                lines.append(
-                    f"| {r['日期']} | " + " | ".join(_disp) + " | "
-                    + " | ".join(str(x) for x in _cnt) + f" | {r['计入指数数']} | {_mvt} |")
-            lines += ["", "> 主统计段表内只列出最近120个A/H共同主统计日；完整逐日只数与占比见原始全量CSV"
-                      "（distribution_*）与主统计CSV（distribution_*_main），交互图与悬浮提示见HTML报告。", ""]
-        if tail_rows:
-            lines += [f"### {label}-TTM 尾部观察段（未纳入全市场主统计）", "",
-                      "| 日期 | 计入指数数 | A股只数 | 港股只数 | 美股只数 | 参与市场 | 纳入状态 |",
-                      "|---|---:|---:|---:|---:|---|---|"]
-            for r in tail_rows:
-                ac = r.get("_area_counts") or {}
-                lines.append(
-                    f"| {r['日期']} | {r['计入指数数']} | {int(ac.get('cn', 0))} | "
-                    f"{int(ac.get('hk', 0))} | {int(ac.get('us', 0))} | "
-                    f"{'、'.join(market_label(a) for a in (r.get('_areas') or [])) or '—'} | "
-                    f"{tail_note_for(r)} |")
-            lines += ["", "> 尾部观察段保留于完整日期轴/原始全量CSV/历史清单/审计；"
-                      "不进入主KPI、主标题结论、默认主图，也不重算分位/分母/占比。", ""]
-        if partial_rows:
-            lines += [f"### {label}-TTM 主统计段内A/HK非共同日（未纳入主统计/主图）", "",
-                      f"共 {len(partial_rows)} 个交易日；以下列最近20条，完整见原始全量CSV"
-                      "（纳入主统计=否、A_H共同日=否、主统计归类=非主统计（A/H缺一，部分市场））。", "",
-                      "| 日期 | 计入指数数 | A股只数 | 港股只数 | 美股只数 | 参与市场 | 主统计状态 |",
-                      "|---|---:|---:|---:|---:|---|---|"]
-            for r in partial_rows[-20:]:
-                ac = r.get("_area_counts") or {}
-                lines.append(
-                    f"| {r['日期']} | {r['计入指数数']} | {int(ac.get('cn', 0))} | "
-                    f"{int(ac.get('hk', 0))} | {int(ac.get('us', 0))} | "
-                    f"{'、'.join(market_label(a) for a in (r.get('_areas') or [])) or '—'} | "
-                    "A/H缺一，未纳入主统计/主图 |")
-            lines += ["", "> 这些历史日该指标只有A股或港股单边有效样本；不进主统计CSV/主KPI/默认主图，"
-                      "保留完整轴与原始全量CSV，不前填/补值。", ""]
+            # 无 A股+港股共同有效日 → 整个指标区块不显示（无占位、无提示）。
+            continue
+        latest = main_rows[-1]
+        _med = latest.get("中位数")
+        _med_txt = "—" if _med is None else f"{_med:.2f}"
+        lines += [f"## {label}-TTM", "",
+                  f"{latest['日期']}；计入指数 {latest['计入指数数']}；"
+                  f"中位 {label} {_med_txt}；"
+                  f"低估 {raw_zone_counts(latest)[0]} 只（{display_zone_pcts(latest)[0]}）；"
+                  f"高估 {raw_zone_counts(latest)[4]} 只（{display_zone_pcts(latest)[4]}）。", "",
+                  "| 日期 | 低估 | 次低 | 中 | 次高 | 高估 | 低估只数 | 次低只数 | 中只数 | "
+                  "次高只数 | 高估只数 | 计入指数数 | 中位数 |",
+                  "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+        for r in main_rows[-120:]:
+            _mv = r.get("中位数")
+            _mvt = "—" if _mv is None else f"{_mv:.2f}"
+            _disp = display_zone_pcts(r)
+            _cnt = raw_zone_counts(r)
+            lines.append(
+                f"| {r['日期']} | " + " | ".join(_disp) + " | "
+                + " | ".join(str(x) for x in _cnt) + f" | {r['计入指数数']} | {_mvt} |")
+        lines += [""]
         if gaps:
             lines += [f"### {label} 未计入", ""]
             lines += [f"- {_gap_item_text(x)}" for x in gaps]

@@ -307,8 +307,8 @@ def test_distribution_main_counts_actual_dates_and_reports_fallback(monkeypatch,
     # 低分母尾日如实保留，不因前几日分母更大而删。
     assert any(r["日期"] == "2026-12-15" for r in csv_rows)
     md = (out / "report.md").read_text(encoding="utf-8")
-    assert "最新数据日期取数指数" in md and "000300" in md and "T-1" in md
-    assert "000905" in md and "T-2" in md and "000906" in md
+    assert "最新数据日期取数指数" not in md and "000300" not in md
+    assert "T-1" not in md and "000905" not in md and "000906" not in md
     assert "指标窗口缺口（不计入）" not in md
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
     # v485：HTML 不再输出顶部重复的“最新数据日期取数”独立块；页头只留最新交易日。

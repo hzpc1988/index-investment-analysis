@@ -446,22 +446,14 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
                 if html_bps and sum(x for x in html_bps if x is not None) != 10000:
                     bad.append(f"{day} HTML 图显示合计非 100.00%")
             if new_mode:
-                tail = d.get("tail") or {}
-                exp_tail = ([x for x in csv_dates[label] if x > stats_by[label]]
-                            if stats_by.get(label) else list(csv_dates[label]))
-                tdates = list(tail.get("dates") or []) if isinstance(tail, dict) else []
-                if tdates != exp_tail:
-                    bad.append("chart-data tail 与完整CSV尾部不一致（尾部未另存或被暗删）")
-                for i, day in enumerate(tdates):
-                    if ((tail.get("counts") or [None] * len(tdates))[i] != csv_counts[label].get(day)
-                            or _dist_int((tail.get("denom") or [None] * len(tdates))[i])
-                            != sum(csv_counts[label].get(day, []))):
-                        bad.append(f"{day} 尾部观察段只数/分母与原始全量CSV不一致")
-                partial_dates = [x for x in csv_dates[label]
-                                 if x not in set(main_dates.get(label, []))
-                                 and x not in set(exp_tail)]
-                if any(x in set(dates) for x in partial_dates):
-                    bad.append("历史A/H缺一的部分市场日进入了默认主图")
+                if "tail" in d:
+                    bad.append("chart-data 仍含 tail（用户可见报告不得带尾部观察段）")
+                if stats_by.get(label):
+                    allowed = set(main_dates.get(label, []))
+                    for x in dates:
+                        if x not in allowed:
+                            bad.append(f"{x} 不在A/H共同日主统计序列")
+                            break
         # 最新 KPI 与可展开原始只数必须直接来自同一行。
         ms = re.search(
             rf'<section[^>]*id=["\']{label.lower()}["\'][^>]*>(.*?)</section>',
@@ -478,6 +470,8 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
         kpi_zones = [z for z, _ in re.findall(
             r'<span\s+data-kpi-zone="([^"]+)"[^>]*>([^<]+)</span>', sec)]
         if new_mode and not main_rows_all.get(label):
+            if ms:
+                bad.append("该指标无A股+港股共同有效日，仍渲染指标区块")
             if kpi_zones:
                 bad.append("无主统计行却出现KPI（不得以尾部/旧值冒充主统计）")
         elif kpi_zones != list(_DIST_ZONES) or got_kpi != exp_kpi:
@@ -509,6 +503,12 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
             continue
         bad = []
         tab = tables.get(label)
+        if new_mode and not main_rows_all.get(label):
+            if tab:
+                bad.append("该指标无A股+港股共同有效日，仍输出 Markdown 区块")
+            add(f"distribution.md.display.{label}", not bad,
+                **({"bad": bad[:10]} if bad else {"skipped": True}))
+            continue
         if not tab:
             bad.append("缺 Markdown 表")
         else:
@@ -560,6 +560,11 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
             method_bad.append(f"HTML 仍含方法说明第{i}条")
         if norm_note in md_method:
             method_bad.append(f"MD 仍含方法说明第{i}条")
+    for term in ("口径", "完整性", "生命周期", "主统计段", "主统计日", "主KPI",
+                 "尾部观察段", "非主统计", "主统计截止日", "指标最新计票日",
+                 "专家提醒", "注：", "说明：", "提示："):
+        if term in dist_html or term in md:
+            method_bad.append(f"用户可见HTML/MD仍含禁用文字：{term}")
     add("distribution.method.removed_from_report", not method_bad,
         **({"bad": method_bad[:10]} if method_bad else {
             "notes": len(_DIST_METHOD_NOTES),
@@ -568,31 +573,17 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
         }))
 
     if new_mode:
-        tail_bad: list[str] = []
+        block_bad: list[str] = []
         for label in ("PE", "PB", "PS"):
-            expected_tail = ([d for d in csv_dates.get(label, []) if d > stats_by[label]]
-                             if stats_by.get(label) else list(csv_dates.get(label, [])))
-            has_fold = (f'class="tail-fold" data-metric="{label}"' in dist_html)
-            if bool(expected_tail) != has_fold:
-                tail_bad.append(f"{label} 尾部观察段折叠块={'缺失' if expected_tail else '不应出现'}")
-            if expected_tail and "未纳入全市场主统计" not in dist_html:
-                tail_bad.append(f"{label} 尾部未标‘未纳入全市场主统计’")
-        add("distribution.tail.preserved", not tail_bad,
-            **({"bad": tail_bad[:10]} if tail_bad else {"tail_visible": True}))
-        partial_bad: list[str] = []
-        for label in ("PE", "PB", "PS"):
-            exp_tail = ([d for d in csv_dates.get(label, []) if d > stats_by[label]]
-                        if stats_by.get(label) else list(csv_dates.get(label, [])))
-            partial = [d for d in csv_dates.get(label, [])
-                       if d not in set(main_dates.get(label, [])) and d not in set(exp_tail)]
-            has_pfold = (f'class="partial-history-fold" data-metric="{label}"' in dist_html)
-            if bool(partial) != has_pfold:
-                partial_bad.append(f"{label} 历史A/H部分市场折叠块={'缺失' if partial else '不应出现'}")
-        add("distribution.partial_history.visible", not partial_bad,
-            **({"bad": partial_bad[:10]} if partial_bad else {"partial_history_visible": True}))
-        toggle_ok = ("仅三市场共同日" in dist_html and "含尾部观察段" in dist_html
-                     and "不重算分位" in dist_html)
-        add("distribution.display.toggles", toggle_ok)
+            if f'class="tail-fold" data-metric="{label}"' in dist_html:
+                block_bad.append(f"{label} 仍含尾部观察段区块")
+            if f'class="partial-history-fold" data-metric="{label}"' in dist_html:
+                block_bad.append(f"{label} 仍含非共同日区块")
+        for term in ("tail-fold", "partial-history-fold"):
+            if term in md:
+                block_bad.append(f"Markdown 仍含{term}")
+        add("distribution.hidden_blocks_absent", not block_bad,
+            **({"bad": block_bad[:10]} if block_bad else {"hidden_blocks": 0}))
 
     # 静态核对 tooltip 真正读取同一 counts/bands；它由 chart-data 驱动，不另行舍入。
     tip_ok = bool(re.search(r"d\.bands\.map", dist_html)
