@@ -135,6 +135,10 @@ OPTIONAL_ROLES: tuple[str, ...] = (
     "distribution/distribution_PE.csv",
     "distribution/distribution_PB.csv",
     "distribution/distribution_PS.csv",
+    "distribution/distribution_PE_main.csv",
+    "distribution/distribution_PB_main.csv",
+    "distribution/distribution_PS_main.csv",
+    "distribution/distribution_main_manifest.json",
 )
 EMBED_SCRIPTS: dict[str, str] = {"screen": "doc-scr", "distribution": "doc-dist"}
 REQUIRED_DISTRIBUTION_FILES = ("report.md", "history_manifest.json")

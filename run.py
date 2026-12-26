@@ -635,18 +635,9 @@ def run(
     # 若 end 落在周末/节假日，as-of 应是之前最后一个有行情的交易日。
     data_through = daily[-1].date
     cutoff = data_through
-    # v471：单指数与选指同一数据日期原则。默认运行取最新可用交易日；
-    # 若该日早于该市场最新完整交易日，必须在报告“降级/数据不足”区明确标注。
-    if end is None and not synthetic and not offline:
-        try:
-            _expected_day = etf_data.resolve_target_date(area, None)
-            if data_through < _expected_day:
-                degraded.append((
-                    "数据日期",
-                    f"最新完整交易日 {_expected_day} 的数据尚不可用，"
-                    f"本报告使用最近交易日 {data_through} 的数据"))
-        except Exception:  # noqa: BLE001
-            pass
+    # 最新交易日是日历事实（盘中可为当天、不要求已收盘），具体采用值所属日是最新
+    # 数据日期；默认运行按已取得的日终成品出报告，日频落到 T-1/T-2 属正常，不再
+    # 因为“还没到当天日终数据”而记为降级。页面页头用“最新数据日期”如实展示。
 
     # M-07：财务可见性统一入口。§5.7 只认 reportDate（contracts.FinPoint.visible_from），
     # 任何在 cutoff 当日尚未披露的记录都不能进入摘要/分位/环比或其它基本面路径。

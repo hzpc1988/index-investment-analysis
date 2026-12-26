@@ -149,14 +149,14 @@ def test_screen_missing_metric_beyond_t2_and_overall_date_guards(monkeypatch):
     # 整体早于 T-2：unjudged
     d3 = _daily_ending(target, cal)[:-3]
     r3, _ = _run_screen_one(monkeypatch, d3, target)
-    assert r3.status == "unjudged" and "未更新至目标截止日" in r3.fail_reason
+    assert r3.status == "unjudged" and "未更新至指定历史交易日" in r3.fail_reason
     assert not r3.current_pcts
 
     # 未来值一律排除
     cal_future = _weekdays(dt.date(2026, 6, 1), dt.date(2026, 12, 18))
     df = _daily_ending(dt.date(2026, 12, 16), cal_future)
     rf, _ = _run_screen_one(monkeypatch, df, target)
-    assert rf.status == "unjudged" and "晚于目标截止日" in rf.fail_reason
+    assert rf.status == "unjudged" and "晚于指定历史交易日" in rf.fail_reason
     assert not rf.current_pcts
 
 
@@ -173,7 +173,7 @@ def _fallback_row(area="cn", code="000300", target=dt.date(2026, 12, 15)):
         metric_dates={m: end for m in vw.METRICS},
         metric_fallback={m: True for m in vw.METRICS},
         metric_fallback_reason={m: "T-1" for m in vw.METRICS},
-        metric_detail=detail, fallback_note="估值实际数据日（目标交易日 T=" + tgt + "）：PE 等",
+        metric_detail=detail, fallback_note="估值最新数据日期（指定历史交易日 T=" + tgt + "）：PE 等",
         etf={"code": "510300", "name": "300ETF", "size": 3.0, "size_yi": 3.0,
              "trade_date": tgt, "shares_date": tgt, "nav_date": tgt,
              "expected_trade_date": tgt, "data_fresh": True, "tier": "L4",
@@ -244,7 +244,7 @@ def test_distribution_load_one_accepts_window_and_rejects_beyond_t2(monkeypatch)
     for last in (dt.date(2026, 12, 14), dt.date(2026, 12, 11)):
         dates, *_ = distribution.load_one(info, DS(_dist_daily(last, cal)))
         assert dates[-1] == last
-    with pytest.raises(RuntimeError, match="未达目标日"):
+    with pytest.raises(RuntimeError, match="未达最新交易日"):
         distribution.load_one(info, DS(_dist_daily(dt.date(2026, 12, 10), cal)))
     with pytest.raises(RuntimeError, match="降级"):
         distribution.load_one(info, DS(_dist_daily(dt.date(2026, 12, 14), cal), degraded=True))
@@ -284,7 +284,7 @@ def test_distribution_main_counts_actual_dates_and_reports_fallback(monkeypatch,
     assert rc == 0, rc
     failures = json.loads((out / "failures.json").read_text(encoding="utf-8"))
     assert len(failures) == 1 and failures[0]["code"] == "000906"
-    assert "未达目标日" in failures[0]["reason"]
+    assert "未达最新交易日" in failures[0]["reason"]
     manifest = json.loads((out / "number_manifest.json").read_text(encoding="utf-8"))
     assert manifest["date"] == "2026-12-15" and manifest["loaded"] == 3
     assert manifest["window_by_area"]["cn"] == ["2026-12-15", "2026-12-14", "2026-12-11"]
@@ -307,15 +307,15 @@ def test_distribution_main_counts_actual_dates_and_reports_fallback(monkeypatch,
     # 低分母尾日如实保留，不因前几日分母更大而删。
     assert any(r["日期"] == "2026-12-15" for r in csv_rows)
     md = (out / "report.md").read_text(encoding="utf-8")
-    assert "实际数据日取数指数" in md and "000300" in md and "T-1" in md
+    assert "最新数据日期取数指数" in md and "000300" in md and "T-1" in md
     assert "000905" in md and "T-2" in md and "000906" in md
     assert "指标窗口缺口（不计入）" not in md
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
-    # v485：HTML 不再输出顶部重复的“实际数据日取数”独立块；市场实际数据日页头事实保留。
-    assert "实际数据日取数" not in html and "fallback-summary" not in html
-    # 实际数据日是取数/完整性日期：成功 A 股末日分别为 12-15/12-14/12-11，取较早者；
-    # 各行仍保留到各自的真实末端（PE 到 12-15），不被这个完整性日期截断。
-    assert "实际数据日 2026-12-11" in html
+    # v485：HTML 不再输出顶部重复的“最新数据日期取数”独立块；页头只留最新交易日。
+    assert "最新数据日期取数" not in html and "fallback-summary" not in html
+    # 最新交易日是日历事实（环境指定 2026-12-15），不等同于任何指数的实际数据日；
+    # 各指标真实末端（PE 到 12-15）仍保留在完整日期轴/原始CSV，不按完整性日期截断。
+    assert "指定历史交易日 2026-12-15" in html
     assert manifest["data_end_by_area"]["cn"] == "2026-12-11"
     assert manifest["raw_data_end_by_area"]["cn"] == "2026-12-15"
     assert manifest["end_by_metric"]["PE"] == "2026-12-15"

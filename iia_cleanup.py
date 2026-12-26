@@ -84,6 +84,8 @@ REPORT_FILES = {
                        "selected.csv", "size_unknown.csv", "unjudged.csv"},
     "reports_distribution": {"birth_certificates.json", "build_info.json", "display_manifest.json",
                              "distribution_PB.csv", "distribution_PE.csv", "distribution_PS.csv",
+                             "distribution_PE_main.csv", "distribution_PB_main.csv",
+                             "distribution_PS_main.csv", "distribution_main_manifest.json",
                              "failures.json", "history_manifest.json", "number_manifest.json",
                              "report.md"},
 }

@@ -451,15 +451,14 @@ def resolve_target_date(area: str, requested: dt.date | None = None, *,
                         dates: list[dt.date] | None = None,
                         now: dt.datetime | None = None,
                         probe=None, status: dict | None = None) -> dt.date:
-    """把自然日目标解析为该市场“最近已完成交易日”。
+    """解析该市场的“最新交易日”（或显式指定的历史交易日）。
 
-    · 默认（未指定目标）：按市场当地时钟与收盘时刻求候选最近已完成交易日。
-      候选在日历/周末/已知休市中（含周五假期后的周末/周一盘前）统一用同一
-      交易日回退判定器；未覆盖的普通工作日先查 probe，probe 只可确认候选本身
-      （返回 candidate），不能以“成功但更早日期”证明休市（H-04）。没有确认的
-      普通工作日保持候选，由 R-06 把昨日旧数据判未判定。
+    · 默认（未指定目标）：按市场当地日期，取“不晚于当前当地日期”的最近一个
+      交易日；盘中可为当天，不要求已收盘。它是日历事实，不代表 T 日数据齐全。
+      周末/节假日用官方日历/休市目录回退到此前交易日；日历未覆盖时才用 probe
+      确认候选本身（成功但更早日期不能证明休市，H-04）。
     · 显式截止日：同样检查已知休市/日历覆盖/周末；仅已知休市或周末回退上一
-      交易日，普通工作日保留目标日（便于 R-06 拦截真正落后数据）。
+      交易日，普通工作日保留指定日（便于 R-06 拦截真正落后数据）。
     · probe 可选回调 `probe(area, candidate) -> date|None`；产品入口传入真实
       非降级、非派生缓存的 live probe。
     · status 可选可变字典：写入 `{confirmed: bool, reason: str}`，供直接入口
@@ -486,8 +485,10 @@ def resolve_target_date(area: str, requested: dt.date | None = None, *,
                     status.clear(); status.update({"confirmed": True, "reason": "official_calendar"})
                 return requested
         else:
+            # 用户最终口径：最新交易日只由当地日期与交易日历决定，盘中可为当天；
+            # 是否收盘、数据是否齐全由“最新数据日期”逐指数/指标/字段在明细标注。
             _local_date, _before_close = _market_clock(area, today, now)
-            _cand = _local_date - dt.timedelta(days=1) if _before_close else _local_date
+            _cand = _local_date
             _st = _ocal.status(area, _cand)
             if _st == "open":
                 if status is not None:
@@ -525,9 +526,10 @@ def resolve_target_date(area: str, requested: dt.date | None = None, *,
                         True, "explicit_holiday_calendar")
         # 显式普通工作日（含今天/历史）：保留目标日，数据未更新时应判旧。
         return _ret(req, True, "explicit")
-    # 默认目标：按市场当地日期与收盘时刻确定最近已完成交易日，不能拿缓存末日当目标。
+    # 默认目标：按市场当地日期与交易日历取最新交易日（盘中可为当天），
+    # 不能拿缓存末日当目标，也不能因未收盘把当天从“最新交易日”中删掉。
     local_date, before_close = _market_clock(area, today, now)
-    candidate = local_date - dt.timedelta(days=1) if before_close else local_date
+    candidate = local_date
     if candidate in cal:
         return _ret(candidate, True, "calendar")
     if any(d > candidate for d in cal):
@@ -535,6 +537,19 @@ def resolve_target_date(area: str, requested: dt.date | None = None, *,
         le = [d for d in cal if d <= candidate]
         return _ret(le[-1] if le else _previous_known_trading_day(area, candidate, cal),
                     True, "calendar_holiday")
+    # 缓存日历未覆盖候选日（常见于当天）：交易所休市目录有效覆盖内，周末/已知
+    # 休市即回退，普通工作日即交易日（日历事实，不再等收盘或等数据更新）。
+    try:
+        _through = _market_holiday_through(area)
+    except Exception:  # noqa: BLE001
+        _through = None
+    _covered = _through is not None and candidate <= _through
+    if candidate.weekday() >= 5 or _is_known_holiday(area, candidate):
+        if _covered or _through is None:
+            return _ret(_previous_known_trading_day(area, candidate, cal),
+                        True, "holiday_calendar")
+    elif _covered:
+        return _ret(candidate, True, "market_holiday_calendar")
 
     def _confirm(d: dt.date) -> dt.date | None:
         if probe is None:
@@ -691,7 +706,7 @@ def _refresh_premium(out: dict, end_iso: str) -> None:
 
 def _apply_freshness(out: dict, target: dt.date, *, area: str,
                      code: str, is_qdii: bool = False) -> dict:
-    """日频官方字段统一 T/T-1/T-2 取最近有效权威值（标实际数据日）。
+    """日频官方字段统一 T/T-1/T-2 取最近有效权威值（标最新数据日期）。
 
     估值另由 valuation_window 处理；这里覆盖 ETF 收盘价/成交量、官方单位净值
     （境内/QDII 统一）与正式日度总份额。T-2 仍无才资料不全；旧日期只写实际
@@ -720,7 +735,7 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
     # 价格：T 优先；T 无权威已完成收盘时只允许回退到 T-1/T-2，且必须仍是权威源。
     if not trade_date:
         bad.append("trade_date=缺失")
-        details.append(f"缺少收盘价日期（目标 T={expected_iso}，窗口 {window_iso}）")
+        details.append(f"缺少收盘价日期（最新交易日 T={expected_iso}，窗口 {window_iso}）")
     elif price_offset is None:
         bad.append(f"trade_date={trade_date}")
         details.append(
@@ -730,7 +745,7 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
         bad.append(f"trade_date={trade_date}")
         details.append(
             f"最近可取收盘价为 {trade_date}，但仅有腾讯日线单源（无硬决策权限）；"
-            f"目标 T={expected_iso} 与 T-1/T-2 {window_iso[1:]} 均无可用的权威已完成收盘价"
+            f"最新交易日 T={expected_iso} 与 T-1/T-2 {window_iso[1:]} 均无可用的权威已完成收盘价"
             f"（{_etf_sources_text(out)}）")
     try:
         import official_calendar as _ocal
@@ -741,10 +756,10 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
     if not shares_date or shares_date > expected_iso:
         bad.append(f"shares_date={shares_date or '缺失'}")
         details.append(
-            f"缺少目标 T={expected_iso} 及之前的正式份额日期"
+            f"缺少最新交易日 T={expected_iso} 及之前的正式份额日期"
             "（交易所官方日度份额接口未取得该代码的正式披露记录）"
             if not shares_date else
-            f"正式份额日期 {shares_date} 晚于目标 T={expected_iso}")
+            f"正式份额日期 {shares_date} 晚于最新交易日 T={expected_iso}")
     else:
         sd = dt.date.fromisoformat(shares_date)
         lag = None
@@ -758,7 +773,7 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
                 bad.append(f"shares_date={shares_date} 超出T/T-1/T-2窗口")
                 details.append(
                     f"正式份额日期 {shares_date} 超出 T/T-1/T-2 窗口"
-                    f"（目标 T={expected_iso}，T-2 仍无有效值；实际数据日 {shares_date}；"
+                    f"（最新交易日 T={expected_iso}，T-2 仍无有效值；最新数据日期 {shares_date}；"
                     "来源：交易所官方日度份额）")
             elif fs != "calendar_unverified":
                 bad.append(f"shares_date={shares_date} {fs}")
@@ -770,16 +785,16 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
                 bad.append(f"shares_date={shares_date} 超出T/T-1/T-2窗口")
                 details.append(
                     f"正式份额日期 {shares_date} 超出 T/T-1/T-2 窗口"
-                    f"（目标 T={expected_iso}，T-2 仍无有效值；实际数据日 {shares_date}；"
+                    f"（最新交易日 T={expected_iso}，T-2 仍无有效值；最新数据日期 {shares_date}；"
                     "来源：交易所官方日度份额）")
     # 净值：官方/镜像；境内与 QDII 统一 T/T-1/T-2。
     if not nav_date or nav_date > expected_iso:
         bad.append(f"nav_date={nav_date or '缺失'}")
         details.append(
-            f"缺少目标 T={expected_iso} 及之前的官方单位净值日期"
+            f"缺少最新交易日 T={expected_iso} 及之前的官方单位净值日期"
             f"（{_nav_sources_text(out)}）"
             if not nav_date else
-            f"官方单位净值日期 {nav_date} 晚于目标 T={expected_iso}")
+            f"官方单位净值日期 {nav_date} 晚于最新交易日 T={expected_iso}")
     else:
         nd = dt.date.fromisoformat(nav_date)
         nav_max = 2
@@ -791,7 +806,7 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
                 bad.append(f"nav_date={nav_date} 超出T/T-1/T-2窗口")
                 details.append(
                     f"官方单位净值日期 {nav_date} 超出 T/T-1/T-2 窗口"
-                    f"（目标 T={expected_iso}，T-2 仍无有效值；实际数据日 {nav_date}；"
+                    f"（最新交易日 T={expected_iso}，T-2 仍无有效值；最新数据日期 {nav_date}；"
                     f"{_nav_sources_text(out)}）")
             elif fs not in ("fresh", "calendar_unverified"):
                 bad.append(f"nav_date={nav_date} {fs}")
@@ -803,7 +818,7 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
                 bad.append(f"nav_date={nav_date} 超出T/T-1/T-2窗口")
                 details.append(
                     f"官方单位净值日期 {nav_date} 超出 T/T-1/T-2 窗口"
-                    f"（目标 T={expected_iso}，T-2 仍无有效值；实际数据日 {nav_date}；"
+                    f"（最新交易日 T={expected_iso}，T-2 仍无有效值；最新数据日期 {nav_date}；"
                     f"{_nav_sources_text(out)}）")
     # P1b 双源/单源权限结果：冲突或低权限单源不能支撑入选/否决。
     if out.get("price_conflict"):
@@ -832,7 +847,7 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
             labels[price_offset] if price_offset < len(labels) else f"T-{price_offset}")
         if out["price_fallback"]:
             out["price_fallback_reason"] = (
-                f"目标交易日 T={expected_iso} 无可用权威收盘价，使用实际数据日 "
+                f"最新交易日 T={expected_iso} 无可用权威收盘价，使用最新数据日期 "
                 f"{trade_date}（{out['price_fallback_label']}）已完成收盘价")
         else:
             out.pop("price_fallback_reason", None)
@@ -1517,8 +1532,9 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
             "errors": list(_off_err),
         }
         out["nav_observations"]["custodian_official"] = _off.get("custodian") or {
-            "state": "not_available",
-            "reason": "本次未取得可核实的托管人官网对应日期净值",
+            "state": "optional_not_required",
+            "optional": True,
+            "reason": "托管人官网为可选补充来源，不要求取得",
         }
         if _off_ok:
             _off_d = str(_off.get("date") or "")[:10]

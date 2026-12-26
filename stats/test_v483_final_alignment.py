@@ -31,7 +31,7 @@ def test_lifecycle_evidence_is_archived_and_verified():
     assert lc.lookup("512970", "2026-12-02")["hard_disqualified"] is False
 
 
-def test_official_nav_archive_real_values_and_custodian_honest():
+def test_official_nav_archive_real_values_and_custodian_optional():
     import official_nav as on
     expected = {"159936": "1.8524", "159839": "0.3266",
                 "159859": "0.3501", "159508": "0.7217"}
@@ -43,7 +43,9 @@ def test_official_nav_archive_real_values_and_custodian_honest():
         assert got["access"] == "archived_official_snapshot"
         assert got["evidence_file"].startswith("official_evidence/etf_20261224/")
         assert got["evidence_sha256"]
-        assert got["custodian"]["state"] == "not_available"
+        # 托管人官网仅为可选补充来源：不要求取得、不作为缺失/待办。
+        assert got["custodian"]["optional"] is True
+        assert got["custodian"]["state"] == "optional_not_required"
     # 159508 PCF 公告日 12-24 对应的内容日期是 12-23，不能把公告日当净值日。
     got = on.fetch_official_nav("159508", "2026-12-22", live=False)
     assert got["date"] == "2026-12-22" and got["value"] == "0.7296"

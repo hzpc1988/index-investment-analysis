@@ -133,9 +133,11 @@ def _ref_history(inputs):
     axis_pos = {d: i for i, d in enumerate(axis)}
     hist = {}
     ends = {}
+    area_names = sorted({str(ix["area"]) for ix in inputs["indices"]})
     for metric in DO.METRICS:
         counts = [[0, 0, 0, 0, 0] for _ in axis]
         samples = [[] for _ in axis]
+        area_counts = [{a: 0 for a in area_names} for _ in axis]
         for ix in inputs["indices"]:
             vals = ix["values"][metric]
             pcts = _ref_expanding(vals)
@@ -159,6 +161,7 @@ def _ref_history(inputs):
                 z = 1 if x <= 20 else 2 if x <= 35 else 3 if x <= 65 else 4 if x <= 80 else 5
                 counts[j][z - 1] += 1
                 samples[j].append(float(raw))
+                area_counts[j][str(ix["area"])] += 1
         rows = []
         for j, arr in enumerate(counts):
             denom = sum(arr)
@@ -166,6 +169,8 @@ def _ref_history(inputs):
                 continue
             xs = sorted(samples[j], key=lambda x: (x < 0.0, x))
             rows.append({"date": axis[j], "denom": denom, "zones": list(arr),
+                         "area_counts": {a: area_counts[j][a] for a in area_names},
+                         "areas": [a for a in area_names if area_counts[j][a] > 0],
                          "median": xs[(len(xs) - 1) // 2], "median_pct": None})
         mp = _ref_expanding([r["median"] for r in rows])
         for r, p in zip(rows, mp):
