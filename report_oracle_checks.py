@@ -307,7 +307,11 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
                     a_h_two = area_nums[0] > 0 and area_nums[1] > 0
                     if (row.get("A_H共同日") or "") != ("是" if a_h_two else "否"):
                         bad.append(f"{d} A_H共同日列 {row.get('A_H共同日')!r} 与A/港贡献不一致")
-                    exp_main = ("是" if stats_by.get(label) and d <= stats_by[label] and a_h_two
+                    import valuation_window as _vw_chk
+                    both_open = (_vw_chk.market_open("cn", d) is True
+                                 and _vw_chk.market_open("hk", d) is True)
+                    exp_main = ("是" if (stats_by.get(label) and d <= stats_by[label]
+                                         and a_h_two and both_open)
                                 else "否")
                     if (row.get("纳入主统计") or "") != exp_main:
                         bad.append(f"{d} 纳入主统计列 {row.get('纳入主统计')!r} != {exp_main!r}")
@@ -318,7 +322,8 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
                     elif d > stats_by[label]:
                         exp_relation = "尾部观察段"
                     else:
-                        exp_relation = "非主统计（A/H缺一，部分市场）"
+                        exp_relation = ("非主统计（A/H市场休市）" if not both_open
+                                        else "非主统计（A/H缺一，部分市场）")
                     if (row.get("主统计归类") or "") != exp_relation:
                         bad.append(f"{d} 主统计归类列 {row.get('主统计归类')!r} != {exp_relation!r}")
                     hist0 = hist_by_date.get(d)
@@ -373,8 +378,14 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
                 ac = h.get("area_counts") or {}
                 return int(ac.get("cn") or 0) > 0 and int(ac.get("hk") or 0) > 0
 
+            import valuation_window as _vw
+            def _both_open(d: str) -> bool:
+                return (_vw.market_open("cn", d) is True
+                        and _vw.market_open("hk", d) is True)
+
             exp_main_dates = ([d for d in dates
-                               if stats_by.get(label) and d <= stats_by[label] and _hist_ah(d)]
+                               if stats_by.get(label) and d <= stats_by[label]
+                               and _hist_ah(d) and _both_open(d)]
                               if stats_by.get(label) else [])
             if mdates != exp_main_dates:
                 mbad.append(f"主统计CSV日期 {mdates[:3]}... 与统计日 {stats_by.get(label)!r} 推导不一致")
@@ -579,19 +590,25 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
         add("distribution.hidden_blocks_absent", not block_bad,
             **({"bad": block_bad[:10]} if block_bad else {"hidden_blocks": 0}))
 
-    # tooltip 仅保留日期、五区占比、中位数/中位历史分位；不得含原始只数/市场只数/分母。
+    # 用户最终要求：tooltip 保留并数（日期分母、五区占比后只数、中位数/中位分位），
+    # 只重做版式（紧凑横向、等宽数字、窄屏不溢出）；不显示市场只数（若有）。
     mt = re.search(r"function showTip\(.*?function axisLineX", dist_html, re.S)
     tiptext = mt.group(0) if mt else ""
     tip_bad = []
-    for need in ("d.dates[i]", "d.bands.map", "d.median", "d.median_pct", "tip-grid"):
+    for need in ("d.dates[i]", "d.denom[i]", "d.bands.map", "d.median", "d.median_pct",
+                 "const cnt=", "tip-n", "tip-grid"):
         if need not in tiptext:
             tip_bad.append("tooltip 缺少必要内容 " + need)
-    for no in ("d.counts", "cnt[", "tip-n", "d.denom", "area_counts", " d.denom[i]",
-               " 只", "只</", "原始只数", "分母", "市场只数"):
+    for no in ("area_counts", "市场只数"):
         if no in tiptext:
             tip_bad.append("tooltip 仍含 " + no)
+    for css_decl in ("width:max-content", "max-width:min(340px,calc(100vw - 24px))",
+                     "display:flex;flex-wrap:wrap", "gap:3px 10px",
+                     "font-variant-numeric:tabular-nums"):
+        if css_decl not in dist_html:
+            tip_bad.append("tooltip 版式缺少 " + css_decl)
     add("distribution.tooltip.clean", not tip_bad,
-        **({"bad": tip_bad[:10]} if tip_bad else {"tooltip": "date/bands/median only"}))
+        **({"bad": tip_bad[:10]} if tip_bad else {"tooltip": "date+denom/bands+counts/median"}))
     return checks
 
 

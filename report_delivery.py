@@ -425,7 +425,7 @@ def freeze_generation(root: pathlib.Path, out_dir: pathlib.Path,
             elif src.is_file():
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
-        for name in ("VERSION", "market_calendar.json", C.PLAN_RELPATH,
+        for name in ("VERSION", "market_calendar.json", "market_holidays.json", C.PLAN_RELPATH,
                      C.LEGACY_PLAN_RELPATH, *C.CHECKER_FILES):
             src = root / name
             if src.is_file():

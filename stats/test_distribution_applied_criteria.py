@@ -114,7 +114,10 @@ def test_pb_9999_fixed_by_largest_remainder_in_html_md_csv(tmp_path):
     m_tip = re.search(r"function showTip\(.*?function axisLineX", html, re.S)
     tip = m_tip.group(0) if m_tip else ""
     assert "d.bands.map" in tip and "d.median" in tip and "d.median_pct" in tip
-    for no in ("d.counts", "tip-n", "d.denom", "area_counts", " 只", "只</", "分母"):
+    # 用户最终决定：tooltip 保留并数（分母、五区占比后只数），只重做紧凑版式。
+    for need in ("d.denom[i]", "const cnt=", "tip-n", "只</em>"):
+        assert need in tip
+    for no in ("area_counts", "市场只数"):
         assert no not in tip
 
     md = (tmp_path / "report.md").read_text(encoding="utf-8")
