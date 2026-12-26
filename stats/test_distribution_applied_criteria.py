@@ -76,11 +76,13 @@ def test_pb_9999_fixed_by_largest_remainder_in_html_md_csv(tmp_path):
     assert [last[f"{z}只数"] for z in distribution.ZONES] == PB_524
     assert sum(last[f"{z}只数"] for z in distribution.ZONES) == last["计入指数数"] == 524
     assert [last[z] for z in distribution.ZONES] == [k / 524 for k in PB_524]
-    assert sum(last[z] for z in distribution.ZONES) == 1.0
+    # Binary floats in Python 3.11 may sum to 0.9999999999999999;
+    # this checks the mathematical identity of the unrounded shares.
+    assert abs(sum(last[z] for z in distribution.ZONES) - 1.0) < 1e-12
     naive = [float(f"{k / 524 * 100:.2f}") for k in PB_524]
     assert round(sum(naive), 2) == 99.99
     assert distribution.display_zone_pcts(last) == PB_DISPLAY
-    assert sum(float(x.rstrip("%")) for x in PB_DISPLAY) == 100.0
+    assert abs(sum(float(x.rstrip("%")) for x in PB_DISPLAY) - 100.0) < 1e-12
 
     # CSV：逐行原始只数、分母、同一配平值。
     with (tmp_path / "distribution_PB.csv").open(encoding="utf-8-sig") as f:
