@@ -1,6 +1,6 @@
 {
  "as_of": "2026-12-25",
- "canonical_payload_sha256": "7cb8b222d25db2e4ca9e26f8f6365d499c1a229f1258194d165bdd1b522b749d",
+ "canonical_payload_sha256": "91219f304688df746030d4b2910789983e2072005a53bd11fbf345a32709dfed",
  "coverage": {
   "exchange_fund_count": 1762,
   "index_company_non_exchange_rows": 6,
@@ -676,7 +676,7 @@
   ]
  },
  "schema": "iia-p1b0-candidate-b-feasibility/1",
- "snapshot_fetched_at": "2026-12-26T23:31:28+08:00",
+ "snapshot_fetched_at": "2026-12-27T00:21:16+08:00",
  "source_components": {
   "csindex_product_table": {
    "errors": 0,

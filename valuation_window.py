@@ -37,6 +37,26 @@ EMPTY_REASON = "T/T-1/T-2均无有效数据"
 FALLBACK_LABELS: tuple[str, ...] = ("T", "T-1", "T-2")
 
 _EXCHANGE_CAL_CACHE: dict[str, tuple[dt.date, dt.date, frozenset[dt.date], str] | None] = {}
+_BENCHMARK_OPEN: dict[str, dict[str, Any]] = {}
+
+
+def register_benchmark_open(observed: Mapping[str, Any]) -> None:
+    """Register market-benchmark observed dates as open-day evidence for historical
+    years outside the exchange_calendars snapshot (clearly labelled, not official).
+    observed: {area: {"code": str, "name": str, "dates": iterable[date|str]}}
+    """
+    for area, item in (observed or {}).items():
+        if not isinstance(item, Mapping):
+            continue
+        dates = {_as_date(x) for x in (item.get("dates") or [])}
+        dates.discard(None)
+        if dates:
+            _BENCHMARK_OPEN[str(area)] = {
+                "code": str(item.get("code") or ""),
+                "name": str(item.get("name") or ""),
+                "dates": frozenset(dates),
+                "start": min(dates), "end": max(dates),
+            }
 
 
 def _exchange_calendar(area: str) -> tuple[dt.date, dt.date, frozenset[dt.date], str] | None:
@@ -87,6 +107,10 @@ def market_open_state(area: str, day: Any) -> tuple[bool | None, str]:
     ext = _exchange_calendar(area)
     if ext and ext[0] <= d <= ext[1]:
         return (d.weekday() < 5 and d not in ext[2], "exchange_calendars:" + ext[3])
+    bm = _BENCHMARK_OPEN.get(area)
+    if bm is not None:
+        return (d in bm["dates"],
+                f"benchmark_observation:{area}={bm['code']} {bm['name']}")
     return (None, "uncovered")
 
 
@@ -111,6 +135,14 @@ def market_open_coverage() -> dict[str, Any]:
                 item["official_coverage"] = [str(cal.coverage_start), str(cal.coverage_end)]
         except Exception:  # noqa: BLE001
             pass
+        bm = _BENCHMARK_OPEN.get(area)
+        if bm is not None:
+            item["benchmark_evidence"] = {
+                "code": bm["code"], "name": bm["name"],
+                "observed_start": str(bm["start"]), "observed_end": str(bm["end"]),
+                "observed_days": len(bm["dates"]),
+                "meaning": "actual benchmark index daily observation date; not official calendar",
+            }
         out[area] = item
     return out
 

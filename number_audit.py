@@ -177,12 +177,15 @@ def audit_f3_history(folder: pathlib.Path, a: Audit) -> None:
                         bad.append(f"{label} {r['日期']} 市场贡献与 history 不一致")
                 hac = h.get("area_counts") or {}
                 ah_two = int(hac.get("cn") or 0) > 0 and int(hac.get("hk") or 0) > 0
-                try:
-                    import valuation_window as _vw_na
-                    both_open = (_vw_na.market_open("cn", r["日期"]) is True
-                                 and _vw_na.market_open("hk", r["日期"]) is True)
-                except Exception:  # noqa: BLE001
-                    both_open = False
+                if "both_markets_open" in h:
+                    both_open = bool(h.get("both_markets_open"))
+                else:
+                    try:
+                        import valuation_window as _vw_na
+                        both_open = (_vw_na.market_open("cn", r["日期"]) is True
+                                     and _vw_na.market_open("hk", r["日期"]) is True)
+                    except Exception:  # noqa: BLE001
+                        both_open = False
                 exp_main = (bool(stats_by.get(label)) and r["日期"] <= stats_by[label]
                             and ah_two and both_open)
                 if (r.get("纳入主统计") == "是") != exp_main or bool(h.get("in_main_stats")) != exp_main:
