@@ -189,38 +189,30 @@ def test_main_kpi_chart_and_md_stop_at_stats_day_but_tail_is_retained(tmp_path):
         main_row = next(r for r in rows[label.upper()] if r["日期"] == d1.isoformat())
         assert f'data-kpi-denom="{main_row["计入指数数"]}">{main_row["计入指数数"]}<' in sec
         assert f'data-raw-denom="{main_row["计入指数数"]}"' in sec
-        assert str(d2) in sec and "未纳入全市场主统计" in sec
-    # 默认主图数据只到主统计日；12-25 仅存于 tail，未删除。
+        assert str(d2) not in sec and str(d0) not in sec
+    # 默认主图只含 A/H 共同有效日；12-25/历史单边日不进图，页面不另设区块。
     chart = json.loads(re.search(
         r'<script[^>]*id=["\']chart-data["\'][^>]*>(.*?)</script>', html, re.S).group(1))
     for label in ("PE", "PB", "PS"):
         assert chart[label]["dates"] == [d1.isoformat()]
-        assert chart[label]["tail"]["dates"] == [d2.isoformat()]
-        assert chart[label]["tail"]["denom"] == [1]
-        assert sum(chart[label]["tail"]["counts"][0]) == 1
-        # 历史A/H缺一的d0不进默认主图/尾部；仅保留在完整轴/原始CSV与部分市场折叠。
+        assert "tail" not in chart[label]
+        # 历史A/H缺一的d0与统计日后的d2都不进默认主图。
         assert d0.isoformat() not in chart[label]["dates"]
-        assert d0.isoformat() not in chart[label]["tail"]["dates"]
-    # 美股真实样本参与/无样本未参与；不前填。
-    pe_sec = re.search(r'<section[^>]*id="pe"[^>]*>(.*?)</section>', html, re.S).group(1)
-    pb_sec = re.search(r'<section[^>]*id="pb"[^>]*>(.*?)</section>', html, re.S).group(1)
-    assert "美股当日有真实有效计入样本，已参与" in pe_sec
-    assert "美股当日无真实有效计入样本，未参与" in pb_sec
-    # 尾部观察段有明确标签且可展开；不静默隐去。
-    assert 'class="tail-fold" data-metric="PE"' in html
-    assert 'class="partial-history-fold" data-metric="PE"' in html
-    assert "A/H缺一，未纳入主统计/主图" in html
-    assert "仅A股部分更新；未纳入全市场主统计" in html
-    assert "仅三市场共同日" in html and "含尾部观察段（未纳入主统计）" in html
-    # Markdown 主表只到 d1，尾部观察段另列 d2。
+        assert d2.isoformat() not in chart[label]["dates"]
+    # 用户可见报告不带尾段/非共同日区块/提示词/说明词。
+    for bad in ('class="tail-fold"', 'class="partial-history-fold"',
+                "尾部观察段", "非主统计", "主统计段", "主统计日", "主KPI",
+                "仅A股部分更新", "未纳入全市场主统计", "口径", "完整性",
+                "生命周期", "说明", "提示", "注："):
+        assert bad not in html, bad
+    # Markdown 只有A/H共同日的表；d0/d2不出现，说明/尾段/旁注全部删除。
     pe_md = md.split("## PE-TTM", 1)[1].split("## PB-TTM", 1)[0]
-    main_part, tail_part = pe_md.split("尾部观察段", 1)
-    assert f"| {d1.isoformat()} |" in main_part
-    assert f"| {d2.isoformat()} |" not in main_part
-    assert f"| {d0.isoformat()} |" not in main_part
-    assert f"| {d2.isoformat()} |" in tail_part
-    assert "仅A股部分更新；未纳入全市场主统计" in tail_part
-    assert f"| {d0.isoformat()} |" in tail_part  # 同属主统计段之前的A/H非共同日分节
+    assert f"| {d1.isoformat()} |" in pe_md
+    assert f"| {d2.isoformat()} |" not in pe_md
+    assert f"| {d0.isoformat()} |" not in pe_md
+    for bad in ("主统计", "尾部观察段", "非主统计", "主KPI", "口径", "完整性",
+                "生命周期", "说明", "提示", "注："):
+        assert bad not in md, bad
     # 原始全量CSV保留 12-25；主统计CSV只到 12-24；A/港/美贡献求和=总分母。
     for label in ("PE", "PB", "PS"):
         with (tmp_path / f"distribution_{label}.csv").open(encoding="utf-8-sig") as fh:

@@ -204,13 +204,13 @@ def test_report_renders_history_start_gaps_in_html_and_markdown(tmp_path):
     distribution.write_report(tmp_path, rows_by_metric, meta, "all")
     html = next(tmp_path.glob("估值分布_*.html")).read_text(encoding="utf-8")
     md = (tmp_path / "report.md").read_text(encoding="utf-8")
+    # 用户可见HTML/MD只保留日期/KPI/图/清单/明细/原始只数；历史起点说明与缺口
+    # 列表不再塞进报告（仍在 manifest/内部记录里供审计）。
     for text in (html, md):
-        assert "数据起点与历史缺口" in text
-        assert "1957-03-04" in text and "2000-01-04" in text and "15646" in text
-        assert "上游无更早数据（实测）" in text
-        assert "不是任何指数的数据起点" in text
-    assert "表内首日（已出分区）" in html
-    assert "数据起点</b>" not in html
+        for bad in ("数据起点与历史缺口", "1957-03-04", "2000-01-04", "15646",
+                    "上游无更早数据（实测）", "不是任何指数的数据起点",
+                    "表内首日", "有效性", "口径", "说明", "提示", "注："):
+            assert bad not in text, bad
 
 
 # ------------------------------------------------------------------ C 零值

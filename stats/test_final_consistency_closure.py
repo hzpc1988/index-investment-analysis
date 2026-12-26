@@ -74,8 +74,9 @@ def test_a_rank_is_global_descending_with_continuous_numbers(monkeypatch, tmp_pa
     main = html[html.index("<table class='selected'>"):]
     assert main.index("全市场 A 第 1 名") < main.index("乙快") < main.index("全市场 A 第 2 名") < main.index("丙中")
     assert md.index("| 1 | 乙快") < md.index("| 2 | 丙中") < md.index("| 3 | 甲慢")
-    assert "全市场入选清单按 A 值统一降序、连续编号" in html
-    assert "不再按区域先排或分区重置名次" in html
+    # 排序说明属于报告旁注，已从用户可见HTML/MD删除；排序事实由表格本身验证。
+    assert "全市场入选清单按 A 值统一降序、连续编号" not in html
+    assert "不再按区域先排或分区重置名次" not in html
 
 
 def test_legacy_screen_copy_and_three_face_size_warning_are_consistent(monkeypatch, tmp_path):

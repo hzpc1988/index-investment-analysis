@@ -3002,8 +3002,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
           "持有", "A 综合/季", "当下估值/分位",
           "历史当下估值买入统计", "历史低估区买入统计", "业绩增长", "规模最大核验"])
     _csv("rejected.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
-                           "否决原因": r.fail_reason, "说明": r.note} for r in rejected],
-         ["区域", "代码", "名称", "否决原因", "说明"])
+                           "否决原因": r.fail_reason, "补充": r.note} for r in rejected],
+         ["区域", "代码", "名称", "否决原因", "补充"])
     try:
         (out_dir / "build_info.json").write_text(json.dumps({
             "build_id": os.environ.get("IIA_BUILD_ID", ""),
@@ -3019,8 +3019,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
          ["区域", "代码", "名称", "原因"])
     _csv("size_unknown.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
                                "已确认ETF": (r.etf or {}).get("code", ""),
-                               "说明": r.note} for r in size_unknown],
-         ["区域", "代码", "名称", "已确认ETF", "说明"])
+                               "补充": r.note} for r in size_unknown],
+         ["区域", "代码", "名称", "已确认ETF", "补充"])
 
     _write_md(out_dir, rows, counts)
     _write_html(out_dir, rows, counts)
@@ -3066,7 +3066,6 @@ def _write_md(out_dir, rows, counts):
         lines += ["**最新数据日期落后/不一致行（不计入已判定）**：" + "、".join(
             f"{x.get('area')}:{x.get('code')}（{x.get('data_end') or '缺失'} vs 目标 {x.get('target')}）"
             for x in _lag[:50]) + "。", ""]
-    lines += ["第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。基金净资产规模（估算）=最新正式披露总份额×最新已公布官方单位净值，并标注最新正式份额日期与最新官方净值日期；最新官方净值可早于最新交易日，但按最新数据日期展示。规模最大核验：只在资料完整且全部条件达标的ETF中按未舍入规模选最大；存在资料不全且无法排除规模更大或同规模更优的候选时，仍入选但标“未证实为该指数规模最大的合格 ETF”。PC估值排序：非负值在前、负值在后、同号内升序，负值按更高估值处理。", ""]
     lines += [f"- 本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、"
               f"资料不全 {counts['unjudged']}（其中规模未核实 {counts['size_unknown']}）。",
               f"- 参数：{json.dumps(PARAMS, ensure_ascii=False)}", ""]
@@ -3090,7 +3089,7 @@ def _write_md(out_dir, rows, counts):
         lines += ["", f"## {title}", ""]
         items = [r for r in rows if r.status == st]
         if items:
-            lines.append("| 指数 | 代码 | 原因 | 说明 |")
+            lines.append("| 指数 | 代码 | 原因 | 补充 |")
             lines.append("|---|---|---|---|")
             for r in items:
                 lines.append(f"| {r.name} | {r.code} | {r.fail_reason} | {r.note} |")
@@ -3099,7 +3098,7 @@ def _write_md(out_dir, rows, counts):
     lines += ["", "## 规模未核实清单", ""]
     items = [r for r in rows if r.status == "size_unknown"]
     if items:
-        lines.append("| 指数 | 代码 | 已确认 ETF | 说明 |")
+        lines.append("| 指数 | 代码 | 已确认 ETF | 补充 |")
         lines.append("|---|---|---|---|")
         for r in items:
             lines.append(f"| {r.name} | {r.code} | {(r.etf or {}).get('code', '')} | {r.note} |")
@@ -3193,7 +3192,6 @@ def _write_html(out_dir, rows, counts):
         change_section = (
             "<div class='section'><h2>本期变化 <span class='count'>" +
             str(len(change_rows)) + "</span></h2>"
-            f"<p class='sub'>对比上期：{esc(prev_date)}；新进 {len(new_codes)}，掉出 {len(drop_codes)}。</p>"
             "<div class='hold-scroll'><table class='holdtable'><thead><tr>"
             "<th>指数</th><th>代码</th><th>类型</th><th>变化</th></tr></thead><tbody>"
             + ("".join(change_rows) if change_rows else
@@ -3292,7 +3290,7 @@ def _write_html(out_dir, rows, counts):
             + f"<div class='hold-overlap'>{esc(overlap)}</div>"
             "<div class='hold-scroll'><table class='holdtable'><thead><tr>"
             "<th>持仓标的</th><th>跟踪标的</th><th>本次状态</th><th>A 综合/季</th>"
-            "<th>低估值指标</th><th>变化 / 说明</th>"
+            "<th>低估值指标</th><th>变化 / 补充</th>"
             "</tr></thead><tbody>" + "".join(hrows) + "</tbody></table></div>"
             + overlap_html + "</div>"
         )
@@ -3314,7 +3312,6 @@ def _write_html(out_dir, rows, counts):
                 esc(code) + "'>移除</button></td></tr>")
         watch_section = (
             "<div class='section'><h2>我的关注 <span class='count'>" + str(len(watch_items)) + "</span></h2>"
-            "<p class='sub'>仅观察，不代表持仓。点入选清单星标可临时加入本页关注。</p>"
             "<div class='hold-scroll'><table class='holdtable'><thead><tr>"
             "<th>关注标的</th><th>跟踪标的</th><th>本次状态</th><th>A 综合/季</th><th>操作</th>"
             "</tr></thead><tbody>" + "".join(wrows) + "</tbody></table></div></div>"
@@ -3334,12 +3331,12 @@ def _write_html(out_dir, rows, counts):
     held_json = json.dumps(sorted(held_codes), ensure_ascii=False)
 
     sel = _selected_rows(sel_rows)
-    rej = [{"名称/代码": f"{r.name} {r.code}", "否决原因": r.fail_reason, "说明": r.note}
+    rej = [{"名称/代码": f"{r.name} {r.code}", "否决原因": r.fail_reason, "补充": r.note}
            for r in rows if r.status == "rejected"]
     unj = [{"名称/代码": f"{r.name} {r.code}", "原因": r.fail_reason}
            for r in rows if r.status == "unjudged"]
     unk = [{"名称/代码": f"{r.name} {r.code}", "已确认ETF": (r.etf or {}).get("code", ""),
-            "说明": r.note} for r in rows if r.status == "size_unknown"]
+            "补充": r.note} for r in rows if r.status == "size_unknown"]
 
     def _pct_cell(txt):
         raw = str(txt or "").strip()
@@ -3637,11 +3634,11 @@ def _write_html(out_dir, rows, counts):
 
     tail = []
     if rej:
-        tail.append(fold("否决清单", len(rej), table(rej, ["名称/代码", "否决原因", "说明"])))
+        tail.append(fold("否决清单", len(rej), table(rej, ["名称/代码", "否决原因", "补充"])))
     if unj:
         tail.append("<div id='gap-list'>" + fold("资料不全清单", len(unj), table(unj, ["名称/代码", "原因"])) + "</div>")
     if unk:
-        tail.append(fold("规模未核实清单", len(unk), table(unk, ["名称/代码", "已确认ETF", "说明"])))
+        tail.append(fold("规模未核实清单", len(unk), table(unk, ["名称/代码", "已确认ETF", "补充"])))
     empty_n = []
     if not unj:
         empty_n.append("资料不全 <b>0</b>")
@@ -4042,7 +4039,7 @@ def _write_html(out_dir, rows, counts):
                    f"<ul>{gap_items}</ul>"
                    + (f"<div class='tip-foot'>{esc(gap_foot)}</div>" if gap_foot else "")
                    + "</div>")
-        gap_card = (f"<div class='kpi gap' tabindex='0' role='group' aria-label='资料不全 {counts['unjudged']} 只，详情请见悬浮说明' aria-describedby='gap-tip'>"
+        gap_card = (f"<div class='kpi gap' tabindex='0' role='group' aria-label='资料不全 {counts['unjudged']} 只，详情请见浮层' aria-describedby='gap-tip'>"
                     f"<b>资料不全 <span class='gap-info' aria-hidden='true'>i</span></b><strong><span data-claim='counts.unjudged' data-claim-value='{counts['unjudged']}'>{counts['unjudged']}</span> 只</strong>"
                     f"<a class='gap-more' href='#gap-list'>查看明细 ↓</a>{gap_tip}</div>")
     else:
@@ -4054,7 +4051,7 @@ def _write_html(out_dir, rows, counts):
         "<div class='wrap'>"
         "<div class='top'><div>"
         "<h1>选指报告</h1>"
-        f"<p class='sub'>{_date_text}。数据完整度：{_complete}。</p>"
+        f"<p class='sub'>{_date_text}。</p>"
         + "</div></div>"
         + "<div class='kpis'>"
         f"<div class='kpi'><b>扫描指数</b><strong><span data-claim='counts.total' data-claim-value='{counts['total']}'>{counts['total']}</span></strong></div>"
@@ -4064,7 +4061,6 @@ def _write_html(out_dir, rows, counts):
         "</div>"
         + hold_strip
         + f"<div class='section'><h2><button type='button' class='list-toggle' onclick='toggleRank(this)'>入选清单 <span class='count'>{counts['selected']}</span></button></h2>"
-        "<p class='sub'>全市场入选清单按 A 值统一降序、连续编号（不再按区域先排或分区重置名次）。第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。基金净资产规模（估算）=最新正式披露总份额×最新已公布官方单位净值，并标注最新正式份额日期与最新官方净值日期；最新官方净值可早于最新交易日，但按最新数据日期展示。规模最大核验：只在资料完整且全部条件达标的 ETF 中按未舍入规模选最大；若有资料不全候选无法排除规模更大或同规模更优，仍入选但标记“未证实为该指数规模最大的合格 ETF”。</p>"
         + rank_panel
         + _sel_tools()
         + "<div class='table-wrap'><table class='selected'><thead>"

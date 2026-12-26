@@ -1691,7 +1691,7 @@ def test_h04_distribution_main_degraded_primary_does_not_truncate_axis(monkeypat
     csv_lines = (out / "distribution_PE.csv").read_text(encoding="utf-8-sig").splitlines()
     assert csv_lines[-1].split(",")[0] == "2026-12-10"
     md = (out / "report.md").read_text(encoding="utf-8")
-    assert "成功取数 1" in md and "取数失败 1" in md
+    assert "成功取数" not in md and "取数失败" not in md
     assert "2026-12-10" in md and "A股 2026-12-08" not in md
     html_files = list(out.glob("估值分布_*.html"))
     assert html_files and "2026-12-10" in html_files[0].read_text(encoding="utf-8")
@@ -3212,16 +3212,19 @@ def test_m05_distribution_keeps_metric_tails_and_reports_fetch_dates(monkeypatch
         assert lines[-1].split(",")[0] == expected_end, (label, lines[-1])
     md = (out / "report.md").read_text(encoding="utf-8")
     assert "A股（2）指定历史交易日 2026-12-16" in md
-    ps_md = md.split("## PS-TTM", 1)[1]
-    assert "### PS-TTM 尾部观察段（未纳入全市场主统计）" in ps_md
-    assert "| 2026-12-10 |" in ps_md
     assert "目标日未确认最新" not in md
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
     assert "A股（2）指定历史交易日 2026-12-16" in html
-    # 该查询只有A股、无港股，没有A/H共同统计日：不进入全市场主统计；
-    # 原始末端仍保留在完整CSV/history与尾部观察段，不伪造主KPI。
-    assert "无三指标同一可用日" in html
-    assert "尾部观察段" in html and "2026-12-10" in html
+    # 该查询只有A股、无港股，三指标都没有A+HK共同有效日：整个指标区块不显示，
+    # 不出现“暂无/无数据/尾段/主统计”等占位句或名称；原始CSV/history仍保留2026-12-10。
+    for label in ("PE", "PB", "PS"):
+        assert f"## {label}-TTM" not in md
+        assert f'<section class="panel" id="{label.lower()}">' not in html
+    for bad in ("无三指标同一可用日", "无数据", "暂无", "尾部观察段", "非主统计",
+                "主统计", "主KPI", "口径", "完整性", "说明", "提示", "注："):
+        assert bad not in html, bad
+        assert bad not in md, bad
+    assert "2026-12-10" not in html and "2026-12-10" not in md
     assert "目标日未确认最新" not in html
 
 
