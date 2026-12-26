@@ -11,12 +11,19 @@
     distribution_PE.csv / distribution_PB.csv / distribution_PS.csv
 
 口径：
-  - 全市场所有指数；每只指数等权；
-  - 日期轴 = 上证指数 000001 的交易日；不补自然日、不补非交易日；
+  - 全市场合并：A股、港股、美股所有纳入本次取数的指数合为一套、同一池；
+    每只指数一票，不按规模加权；PE/PB/PS 各自独立分母；
+  - 日期轴沿用现状：正常取上证指数 000001 的 A 股交易日；000001 未成功加载时
+    取成功 A 股交易日并集，再无则取成功全市场并集。不是分市场三套分布；
+    三市场实际数据日仅说明取数日期与完整性；
   - 单指数只在“有该指标分位 + 满 100 个交易日 + 已进入估值分区”时计入；
   - PE/PB/PS 三套独立分母；
   - 五分区与功能三一致：[0,20] 低估，(20,35] 次低，(35,65] 中，
     (65,80] 次高，(80,100] 高估；端点归左档。
+  - PE/PB/PS 倍数 0 视为无效（无定义、无法计算），按缺失处理、不排最低；
+    负值保留并按更高估值处理；净利润为 0 是有效财务事实，财务原值 0/负不删改；
+    每个实际交易日原样保留，不做 95% 尾部裁剪，也不做三指标最小末日截断；
+  - 显示占比按最大余数法配平到 100.00%，只改显示值；原始只数/原始占比不改。
 """
 
 from __future__ import annotations
@@ -54,6 +61,69 @@ GAP_REASON_NO_PERCENTILE = "有有效值但无可用分位"
 GAP_REASON_NOT_IN_ZONE = "未进入估值分区"
 DEFAULT_OUT = BASE / "reports_distribution"
 AREA_NAMES = {"cn": "A股", "hk": "港股", "us": "美股"}
+MARKET_SCOPE = "global_merged_all_areas"
+DATE_AXIS_POLICY = "single_common_axis_cn_primary"
+TAIL_POLICY = "keep_all_actual_dates"
+ZONE_COUNT_KEYS = tuple(f"{z}只数" for z in ZONES)
+
+#: 主 fundamental 日频缓存的技术起点（历史遗留）。只作为「哪些指数需要走
+#: raw 补数通道」的缓存分层判据；**不是业务起点**，不得用来截断历史。
+MAIN_CACHE_FLOOR = dt.date(2000, 1, 1)
+#: 上市日缺失时的技术查询下限：只用于向数据源询问「最早可得的数据」，
+#: 实际返回的最早数据日才是业务起点；不得把该下限写进报告日期。
+TECHNICAL_FETCH_FLOOR = dt.date(1900, 1, 1)
+
+#: 报告方法说明的唯一文本源（HTML 与 Markdown 共用，审计按这些定义逐项核对）。
+METHOD_NOTES = (
+    "全市场合并：A股、港股、美股所有纳入本次取数的指数合为一套、同一池；"
+    "每指数一票，不按规模加权；PE、PB、PS 分母各自独立。",
+    "日期轴沿用现状：正常取上证指数000001的A股交易日；000001未成功加载时取"
+    "成功A股交易日并集，再无则取成功全市场并集；不是分市场三套。"
+    "三市场实际数据日仅说明取数日期与完整性：页头取该市场成功数据集末日的较早者，"
+    "逐指标最新实际日另列；已更新至较晚日期的尾日原样保留。",
+    "暖机与分区：100个交易日是自定义暖机，按每只指数自身日频序列的交易日位置计数"
+    "（缺失日也占位置）；满100个交易日后，历史分位曾≤20%且曾>80%才进入五区。",
+    "PC估值排序：非负值在前、负值在后，同号内升序；负值保留并按更高估值处理；"
+    "PE/PB/PS 倍数 0 视为无效（无定义、无法计算），按缺失处理、不排最低；"
+    "并列取平均秩。",
+    "零值与财务原值：PE/PB/PS 倍数 0 无定义（无法计算）；净利润为 0 是有效"
+    "财务事实，财务原值 0/负值原样保留，不因 PE 分母为 0 而删除或改写。",
+    "中位数：每日横截面中位按同一PC估值排序、偶数取中间偏低；中位历史分位是对"
+    "“每日横截面中位序列”再做扩张分位，不是各指数分位的中位数。",
+    "有效样本：暖机按每只指数日频序列第100行计（缺失行也占位），满100行后"
+    "至少2个有效观测才出分位；有效观测可能很少，极端仅2个有效点也会给出分位，"
+    "应结合有效样本数解读。",
+    "历史起点：分位从各指数实际最早可用有效日频起算，自实际上市日起取数，"
+    "不以2000-01-01作业务截断；上市日早于最早可用日时，最早可用日与缺口见"
+    "“数据起点与历史缺口”，不以上市日冒充数据起点。",
+    "计入：仅当该指数在该指标当日有有效分位且已进入五区时计入；PE、PB、PS"
+    "各自统计，缺失不补值、不沿用停牌值、不跨市场补日。",
+    "尾部与显示：每个实际交易日有非零分母即原样保留，不按95%阈值裁剪尾日，"
+    "也不做三指标最小末日截断；显示占比用最大余数法配平到合计100.00%，"
+    "只改显示值，不回写原始只数或原始占比；原始只数见CSV、工具提示和五区明细。",
+    "时间按钮仅截取显示窗口，不重算分位、分母或占比。",
+)
+
+_FRONT_PROBE_LABELS = {
+    "upstream_empty": "上游无更早数据（实测）",
+    "backfilled": "已从上游补回更早数据",
+    "unconfirmed": "早期数据未核实",
+    "requested_from_launch": "自上市日请求，最早返回此日",
+    "not_needed": "无需前置补数",
+    "technical_floor": "上市日缺失，按最早可得",
+    "unknown": "未记录",
+}
+
+
+def _history_gap_text(g: dict[str, Any]) -> str:
+    """一条“上市日 → 最早可用日”缺口说明（HTML/Markdown 共用）。"""
+    return (
+        f"{AREA_NAMES.get(str(g.get('area') or ''), str(g.get('area') or ''))} "
+        f"{g.get('code', '')} {g.get('name', '')}：上市日 {g.get('launch_date', '')}，"
+        f"最早可用 {g.get('first_date', '')}"
+        f"（缺口 {g.get('gap_days', 0)} 天；前置探测："
+        f"{_FRONT_PROBE_LABELS.get(str(g.get('front_probe') or 'unknown'), str(g.get('front_probe') or 'unknown'))}）"
+    )
 
 
 def _window_error(last: Any, target: dt.date, window: list[dt.date]) -> str:
@@ -226,12 +296,12 @@ def _focus_of(argv: list[str]) -> str:
 
 
 def _fetch_start(info: index_universe.IndexInfo) -> dt.date:
-    raw = str(getattr(info, "launch_date", "") or "")[:10]
-    try:
-        d = dt.date.fromisoformat(raw)
-    except ValueError:
-        return dt.date(2000, 1, 1)
-    return max(d, dt.date(2000, 1, 1))
+    """取数起点：指数实际上市日；上市日缺失时只用技术下限向数据源问最早可得。
+
+    2000-01-01 只是主缓存技术分段（``MAIN_CACHE_FLOOR``），不再作为业务截断。
+    """
+    launch = _launch_date(info)
+    return launch if launch is not None else TECHNICAL_FETCH_FLOOR
 
 
 AREA_TARGETS: dict[str, dt.date] = {}
@@ -288,19 +358,84 @@ def _launch_date(info: index_universe.IndexInfo) -> dt.date | None:
         return None
 
 
+def _history_info(launch: dt.date | None, dates: list[dt.date],
+                  front_probe: str) -> dict[str, Any]:
+    """逐指数最早可用数据日与前置补数探测状态（供报告“数据起点与历史缺口”）。"""
+    return {
+        "launch_date": launch.isoformat() if launch else None,
+        "first_date": dates[0].isoformat() if dates else None,
+        "front_probe": front_probe,
+    }
+
+
+def _front_probe(raw_ds: data_source.DataSource, info: index_universe.IndexInfo,
+                 launch: dt.date, first: dt.date) -> tuple[list[dict[str, Any]], str]:
+    """向数据源实测 [上市日, 最早缓存日的前一日] 是否有更早的日频数据。
+
+    只读探测（``use_cache=False``）；有数据则返回给调用方合并进 raw 缓存；
+    上游明确无数据记 ``upstream_empty``（报告如实标最早可用日与缺口）；
+    网络/降级异常记 ``unconfirmed``，不冒充已补到更早历史。
+    """
+    if first <= launch:
+        return [], "not_needed"
+    try:
+        r = raw_ds.fetch_fundamental(info.code, launch,
+                                     first - dt.timedelta(days=1),
+                                     area=info.area, need_data=True)
+    except Exception:  # noqa: BLE001
+        return [], "unconfirmed"
+    if getattr(r, "degraded", False):
+        return [], "unconfirmed"
+    if r.ok and getattr(r, "data", None):
+        return list(r.data), "backfilled"
+    return [], "upstream_empty"
+
+
+def _history_start_facts(datasets: list[tuple]) -> dict[str, Any]:
+    """汇总「上市日早于最早可用日频」的缺口；不把上市日冒充数据起点。"""
+    gaps: list[dict[str, Any]] = []
+    for item in datasets:
+        info, dates = item[0], item[1]
+        hist = item[5] if len(item) > 5 and isinstance(item[5], dict) else {}
+        if not dates:
+            continue
+        first = dates[0].isoformat()
+        launch_d = _launch_date(info)
+        launch = launch_d.isoformat() if launch_d else (
+            str(hist.get("launch_date") or "")[:10] or None)
+        if not launch or first <= launch:
+            continue
+        gaps.append({
+            "area": info.area, "code": info.code, "name": info.name,
+            "launch_date": launch, "first_date": first,
+            "gap_days": (dt.date.fromisoformat(first) - dt.date.fromisoformat(launch)).days,
+            "front_probe": hist.get("front_probe") or "unknown",
+        })
+    gaps.sort(key=lambda x: (-int(x["gap_days"]), x["area"], x["code"]))
+    return {
+        "policy": ("逐指数分位从各自实际最早可用有效日频起算；自实际上市日起取数，"
+                   "2000-01-01 仅为主缓存技术分段、不是业务截断；以下为上市日早于"
+                   "最早可用日频的指数，最早可用日不等于上市日；表内首日不是任何"
+                   "指数的数据起点。"),
+        "gap_count": len(gaps),
+        "gaps": gaps,
+    }
+
+
 def load_one(info: index_universe.IndexInfo,
              ds: data_source.DataSource,
              raw_ds: data_source.DataSource | None = None) -> tuple[list[dt.date],
                                                                    dict[str, list[float | None]],
                                                                    dict[str, list[bool]],
-                                                                   dict[str, list[float | None]]]:
+                                                                   dict[str, list[float | None]],
+                                                                   dict[str, Any]]:
     launch = _launch_date(info)
     from stats import distribution_cache
     _sig = distribution_cache.signature(
         info.area, info.code, launch.isoformat() if launch else None,
         [label for label, _ in METRICS], str(_cached_end(info) or ""))
     _hit = distribution_cache.load(info.area, info.code, _sig)
-    if _hit is not None:
+    if _hit is not None and len(_hit) == 5:
         _end_hit = _cached_end(info) or dt.date.today()
         _dates_hit = _hit[0] if _hit else []
         _window_hit = _vw.trading_window(info.area, _end_hit, code=info.code)
@@ -312,9 +447,9 @@ def load_one(info: index_universe.IndexInfo,
         distribution_cache.save(info.area, info.code, _sig, value)
         return value
 
-    # 功能一要求从最早发布日算起；2000 年前上市的 14 只指数，本地缓存从 2000 开始，
-    # 必须绕过缓存补真实早期数据；独立 raw 缓存会按最近工作日补尾部，不改功能三/二缓存。
-    if raw_ds is not None and launch is not None and launch < dt.date(2000, 1, 1):
+    # 功能一要求从实际最早可用数据日算起；主缓存技术起点（MAIN_CACHE_FLOOR）之前
+    # 上市的指数必须绕过主缓存补真实早期数据：raw 缓存补前置缺口与尾部，不改功能三/二缓存。
+    if raw_ds is not None and launch is not None and launch < MAIN_CACHE_FLOOR:
         try:
             cached = data_source._read_cache("raw_fundamental", info.area,
                                              info.code, ttl=float("inf"))
@@ -326,7 +461,19 @@ def load_one(info: index_universe.IndexInfo,
             # raw cache has already advanced to a later latest trading day.
             rows = [r for r in rows if isinstance(r, dict)
                     and (not r.get("date") or str(r.get("date"))[:10] <= raw_end.isoformat())]
+            front_probe = "not_needed"
+            cache_dirty = False
             if rows:
+                # 前置缺口补数：raw 缓存若从技术分段（如 2000）开始，仍向数据源
+                # 实测上市日至缓存首日前一日；有更早数据就合并，没有就如实记缺口。
+                _firsts = [str(r.get("date", ""))[:10] for r in rows if r.get("date")]
+                first = min(_firsts) if _firsts else ""
+                if first and dt.date.fromisoformat(first) > launch:
+                    _p_rows, front_probe = _front_probe(
+                        raw_ds, info, launch, dt.date.fromisoformat(first))
+                    if _p_rows:
+                        rows = data_source._merge_daily_rows(rows, _p_rows)
+                        cache_dirty = True
                 last = max((str(r.get("date", ""))[:10] for r in rows
                             if r.get("date")), default="")
                 if last and last < raw_end.isoformat():
@@ -340,16 +487,19 @@ def load_one(info: index_universe.IndexInfo,
                         rows = data_source._merge_daily_rows(rows, r2.data)
                         rows = [r for r in rows if isinstance(r, dict)
                                 and (not r.get("date") or str(r.get("date"))[:10] <= raw_end.isoformat())]
-                        data_source._write_cache(
-                            "raw_fundamental", info.area, info.code,
-                            {"saved": dt.datetime.now().isoformat(), "data": rows})
+                        cache_dirty = True
+                if cache_dirty:
+                    data_source._write_cache(
+                        "raw_fundamental", info.area, info.code,
+                        {"saved": dt.datetime.now().isoformat(), "data": rows})
                 daily = contracts.normalize_daily(rows, code=info.code)
                 dates = [p.date for p in daily]
                 if not dates or _vw.window_offset(dates[-1], raw_window) is None:
                     raise RuntimeError(_window_error(dates[-1] if dates else None,
                                                      raw_end, raw_window))
                 pcts, masks = _pcts(daily, f"{info.area}_{info.code}")
-                return _ret((dates, pcts, masks, _metric_values(daily)))
+                return _ret((dates, pcts, masks, _metric_values(daily),
+                             _history_info(launch, dates, front_probe)))
             r = raw_ds.fetch_fundamental(info.code, launch, raw_end,
                                          area=info.area, need_data=True)
             if getattr(r, "degraded", False):
@@ -364,7 +514,8 @@ def load_one(info: index_universe.IndexInfo,
                                          {"saved": dt.datetime.now().isoformat(),
                                           "data": r.data})
                 pcts, masks = _pcts(r.daily, f"{info.area}_{info.code}")
-                return _ret((dates, pcts, masks, _metric_values(r.daily)))
+                return _ret((dates, pcts, masks, _metric_values(r.daily),
+                             _history_info(launch, dates, "requested_from_launch")))
         except RuntimeError:
             raise
         except Exception:  # noqa: BLE001
@@ -382,7 +533,9 @@ def load_one(info: index_universe.IndexInfo,
     if not dates or _vw.window_offset(dates[-1], window) is None:
         raise RuntimeError(_window_error(dates[-1] if dates else None, end, window))
     pcts, masks = _pcts(r.daily, f"{info.area}_{info.code}")
-    return _ret((dates, pcts, masks, _metric_values(r.daily)))
+    return _ret((dates, pcts, masks, _metric_values(r.daily),
+                 _history_info(launch, dates,
+                               "requested_from_launch" if launch else "technical_floor")))
 
 
 def add_counts(counts: dict[str, dict[dt.date, list[int]]],
@@ -417,7 +570,7 @@ def add_medians(medians: dict[str, dict[dt.date, list[float]]],
 
 
 def median_value(vals: list[float]) -> float | None:
-    """非负段在前、负值段在后，同号内升序；偶数取中间偏低。"""
+    """非负段在前、负值段在后，同号内升序；偶数取中间偏低；零值按缺失。"""
     return percentile.valuation_median(vals)
 
 
@@ -434,6 +587,11 @@ def build_rows(counts: dict[dt.date, list[int]],
             continue
         rows.append({
             "日期": d.isoformat(),
+            "低估只数": int(arr[0]),
+            "次低只数": int(arr[1]),
+            "中只数": int(arr[2]),
+            "次高只数": int(arr[3]),
+            "高估只数": int(arr[4]),
             "低估": arr[0] / denom,
             "次低": arr[1] / denom,
             "中": arr[2] / denom,
@@ -450,32 +608,54 @@ def build_rows(counts: dict[dt.date, list[int]],
     return rows
 
 
-def trim_incomplete_tail(rows: list[dict[str, Any]], *, lookback: int = 5,
-                         threshold: float = 0.95) -> tuple[list[dict[str, Any]],
-                                                            list[str]]:
-    """去掉尾部“只有少数指数更新”的未完成交易日。
+def trim_incomplete_tail(rows: list[dict[str, Any]]
+                         ) -> tuple[list[dict[str, Any]], list[str]]:
+    """已停用：不按分母阈值删除任何实际交易日。
 
-    数据源在当天收盘后逐只更新；最新日分母若明显低于前几日，不是市场变化，
-    而是数据未齐。只裁尾部，不影响历史真实缺口。
+    仅为旧调用保留兼容名称；已删除 ``lookback``/``threshold`` 参数，不再存在
+    95% 尾部启发式。原样返回行与空删除清单。
     """
-    removed: list[str] = []
-    while len(rows) > lookback + 1:
-        prev = [r["计入指数数"] for r in rows[-lookback - 1:-1]]
-        if prev and rows[-1]["计入指数数"] < max(prev) * threshold:
-            removed.append(rows[-1]["日期"])
-            rows = rows[:-1]
-        else:
-            break
-    return rows, removed
+    return list(rows), []
+
+
+def raw_zone_counts(row: dict[str, Any]) -> list[int]:
+    """取该行五区原始只数；优先读取落盘只数，仅旧测试夹具才从占比还原。
+
+    真实 ``build_rows`` 行总带五区只数。还原路径要求分母为正整数、各区由
+    ``k_i/N`` 四舍五入回整数后恰好加回分母；任何不一致都报错，不静默凑数。
+    """
+    keys_ok = all(k in row for k in ZONE_COUNT_KEYS)
+    if keys_ok:
+        vals = [row.get(k) for k in ZONE_COUNT_KEYS]
+        if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in vals):
+            raise ValueError(f"{row.get('日期')} 五区原始只数必须是非负整数：{vals!r}")
+        denom = row.get("计入指数数")
+        if isinstance(denom, bool) or not isinstance(denom, int) or denom <= 0:
+            raise ValueError(f"{row.get('日期')} 计入指数数必须为正整数：{denom!r}")
+        if sum(vals) != denom:
+            raise ValueError(
+                f"{row.get('日期')} 五区只数之和 {sum(vals)} != 计入指数数 {denom}")
+        return list(vals)
+    denom = row.get("计入指数数")
+    if isinstance(denom, bool) or not isinstance(denom, int) or denom <= 0:
+        raise ValueError(f"{row.get('日期')} 缺少可复算的计入指数数：{denom!r}")
+    vals = [row.get(z) for z in ZONES]
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in vals):
+        raise ValueError(f"{row.get('日期')} 缺少五区占比，无法还原原始只数")
+    counts = [int(round(float(v) * denom)) for v in vals]
+    if any(c < 0 for c in counts) or sum(counts) != denom:
+        raise ValueError(f"{row.get('日期')} 五区占比无法还原为整数只数")
+    return counts
+
+
+def display_zone_pcts(row: dict[str, Any]) -> list[str]:
+    """该行五区显示占比的唯一入口：同一最大余数配平，供 CSV/HTML/MD 共用。"""
+    return _pct_row(raw_zone_counts(row))
 
 
 def _report_path(out_dir: pathlib.Path, date: str | None = None) -> pathlib.Path:
     d = date or dt.date.today().isoformat()
     return out_dir / f"估值分布_{d}.html"
-
-
-def _pct(v: float) -> str:
-    return f"{v * 100:.2f}%"
 
 
 def _pct_row(values: list[float]) -> list[str]:
@@ -512,22 +692,21 @@ def _pct_row(values: list[float]) -> list[str]:
 
 
 def _fmt_row(r: dict[str, Any]) -> dict[str, Any]:
-    out = {"日期": r["日期"], "计入指数数": r["计入指数数"],
-           "中位数": "" if r.get("中位数") is None else f"{r['中位数']:.4f}"}
-    values = [r[z] for z in ZONES]
-    denom = r.get("计入指数数")
-    if isinstance(denom, int) and not isinstance(denom, bool) and denom > 0:
-        counts = [int(round(v * denom)) for v in values]
-        # build_rows 中 k_i/N 的浮点值还原为整数只数，用整数 k_i/N 精确配平。
-        if all(c >= 0 for c in counts) and sum(counts) == denom:
-            values = counts
-    for z, pct in zip(ZONES, _pct_row(values)):
+    counts = raw_zone_counts(r)
+    out: dict[str, Any] = {
+        "日期": r["日期"],
+        **{key: count for key, count in zip(ZONE_COUNT_KEYS, counts)},
+        "计入指数数": int(r["计入指数数"]),
+    }
+    for z, pct in zip(ZONES, display_zone_pcts(r)):
         out[f"{z}占比"] = pct
+    out["中位数"] = "" if r.get("中位数") is None else f"{r['中位数']:.4f}"
     return out
 
 
 def write_csv(path: pathlib.Path, rows: list[dict[str, Any]]) -> None:
-    cols = ["日期"] + [f"{z}占比" for z in ZONES] + ["计入指数数", "中位数"]
+    cols = (["日期"] + list(ZONE_COUNT_KEYS) + ["计入指数数"]
+            + [f"{z}占比" for z in ZONES] + ["中位数"])
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=cols)
         w.writeheader()
@@ -535,12 +714,16 @@ def write_csv(path: pathlib.Path, rows: list[dict[str, Any]]) -> None:
 
 
 def _chart_data(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    counts = [raw_zone_counts(r) for r in rows]
+    displays = [display_zone_pcts(r) for r in rows]
     return {
         "dates": [r["日期"] for r in rows],
         "denom": [r["计入指数数"] for r in rows],
         "bands": [
-            [round(r[z] * 100, 4) for r in rows] for z in ZONES
+            [float(displays[i][j].rstrip("%")) for i in range(len(rows))]
+            for j in range(len(ZONES))
         ],
+        "counts": counts,
         "median": [None if r.get("中位数") is None else round(r["中位数"], 6) for r in rows],
         "median_pct": [None if r.get("中位分位") is None else round(r["中位分位"], 8) for r in rows],
     }
@@ -637,6 +820,7 @@ section.panel{margin:0 0 54px}
 .tip .tip-item{display:flex;align-items:center;justify-content:space-between;gap:3px;min-width:0}
 .tip .tip-item span{display:inline-flex;align-items:center;gap:4px;color:#eef6f1;white-space:nowrap;font-weight:600}
 .tip .tip-item b{color:#fff;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tip .tip-item .tip-n{font-style:normal;color:#d5e7da;font-size:9.5px;font-weight:500;white-space:nowrap;margin-left:2px}
 .tip i{display:inline-block;width:7px;height:7px;border-radius:2px;flex:0 0 auto;box-shadow:0 0 0 1px rgba(255,255,255,.30),0 1px 2px rgba(0,0,0,.20)}
 .tip .tip-med{grid-column:1/-1;border-top:1px solid rgba(255,255,255,.28);padding-top:4px;margin-top:3px}
 /* 不支持 backdrop-filter 的老浏览器自动退回较实的底色，保证白字仍可读（现代浏览器不会命中） */
@@ -794,6 +978,22 @@ details.gap-fold>summary:focus-visible{outline:2px solid #2f5d8a;outline-offset:
   line-height:1.5;font-variant-numeric:tabular-nums;white-space:nowrap}
 .gap-date time{color:#5f7365;font-weight:650}
 .gap-empty{margin:0;padding:24px 18px;color:#617468;font-size:12.5px;line-height:1.6;text-align:center}
+/* 估值分布方法说明与五区原始只数：短段落，不遮挡主图。 */
+.method-note{margin:0 0 16px;padding:11px 15px;border:1px solid var(--line);border-radius:12px;
+  background:rgba(255,253,247,.82);color:#4e5e52;font-size:11.5px;line-height:1.65}
+.method-note h2{font-size:12px;letter-spacing:.08em;color:#344b3d;margin:0 0 5px}
+.method-note ul{margin:0;padding-left:1.25em;display:grid;gap:2px}
+.method-note li{margin:0}
+details.raw-counts{margin:4px 0 4px;padding:0;border:1px solid var(--line);border-radius:10px;
+  background:rgba(255,253,247,.72);font-size:11px;color:#4f6154}
+details.raw-counts>summary{list-style:none;cursor:pointer;padding:7px 11px;color:#31513e;font-weight:650}
+details.raw-counts>summary::-webkit-details-marker{display:none}
+details.raw-counts>summary::before{content:"▸";display:inline-block;margin-right:6px;color:#4f8f69}
+details.raw-counts[open]>summary::before{content:"▾"}
+.raw-counts-body{display:flex;flex-wrap:wrap;gap:5px 8px;padding:0 11px 9px}
+.raw-counts-body>span{display:inline-flex;align-items:baseline;gap:3px;padding:2px 7px;
+  background:#f4f1e7;border-radius:999px;white-space:nowrap}
+.raw-counts-body b{color:#1b3325;font-variant-numeric:tabular-nums}
 /* v484: 六列 KPI 卡片——小标签/大数字；等宽居中、轻底细边圆角；手机 3×2，打印六列。 */
 .kpis{display:grid!important;grid-template-columns:repeat(6,minmax(0,1fr))!important;gap:10px!important;
   background:transparent!important;border:0!important;border-radius:0!important;
@@ -902,6 +1102,7 @@ function filtered(metric, years){
   let i=d.dates.findIndex(s=>parseDate(s)>=cut);
   if(i<0) i=0;
   const out={dates:d.dates.slice(i),denom:d.denom.slice(i),bands:d.bands.map(b=>b.slice(i)),
+             counts:(d.counts||[]).slice(i),
              median:(d.median||[]).slice(i),median_pct:(d.median_pct||[]).slice(i)};
   _filteredCache.set(key,out);
   return out;
@@ -980,12 +1181,13 @@ function showTip(metric, years, i, px){
   const tip=box.querySelector(".tip");
   if(!tip) return;
   const vals=d.bands.map(b=>b[i].toFixed(2)+"%");
+  const cnt=(d.counts||[])[i]||[];
   const mv=(d.median||[])[i];
   const mtext=(mv===null||mv===undefined||!Number.isFinite(mv))?"—":mv.toFixed(2)+" 倍";
   const mp=(d.median_pct||[])[i];
   const mptext=(mp===null||mp===undefined||!Number.isFinite(mp))?"—":(mp*100).toFixed(1)+"%";
   tip.innerHTML="<div class='tip-date'><b>"+d.dates[i]+"</b><span>"+d.denom[i]+" 只</span></div>"+
-    "<div class='tip-grid'>"+LABELS.map((l,j)=>`<div class='tip-item'><span><i style='background:${COLORS[j]}'></i>${l}</span><b>${vals[j]}</b></div>`).join("")+
+    "<div class='tip-grid'>"+LABELS.map((l,j)=>`<div class='tip-item'><span><i style='background:${COLORS[j]}'></i>${l}</span><b>${vals[j]}</b><em class='tip-n'>${cnt[j]===undefined?"—":cnt[j]}只</em></div>`).join("")+
     `<div class='tip-item tip-med'><span><i style='background:#2A5472'></i>中位${metric}</span><b>${mtext}</b></div>`+
     `<div class='tip-item tip-med'><span>中位${metric}历史分位</span><b>${mptext}</b></div>`+
     "</div>";
@@ -1258,6 +1460,27 @@ _GAP_JS = r'''
 })();
 '''
 
+def _method_note_html() -> str:
+    items = "".join(f"<li>{html.escape(note)}</li>" for note in METHOD_NOTES)
+    return f'<section class="method-note" aria-label="估值分布口径"><h2>口径</h2><ul>{items}</ul></section>'
+
+
+def _raw_counts_html(label: str, row: dict[str, Any]) -> str:
+    counts = raw_zone_counts(row)
+    parts = [
+        f'<span>{html.escape(z)} <b data-raw-zone="{html.escape(z)}">{count}</b> 只</span>'
+        for z, count in zip(ZONES, counts)
+    ]
+    parts.append(
+        f'<span>计入指数（分母） <b data-raw-denom="{row["计入指数数"]}">'
+        f'{row["计入指数数"]}</b> 只</span>')
+    return (
+        f'<details class="raw-counts" data-metric="{label}" id="raw-{label.lower()}">'
+        f'<summary>{label}-TTM 五区原始只数（{html.escape(str(row["日期"]))}）</summary>'
+        f'<div class="raw-counts-body" data-date="{html.escape(str(row["日期"]))}">'
+        + "".join(parts) + "</div></details>"
+    )
+
 
 def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str, Any]]],
                  meta: dict[str, Any], focus: str) -> None:
@@ -1266,17 +1489,12 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     data = {label: _chart_data(rows) for label, rows in rows_by_metric.items()}
     metric_gaps = meta.get("metric_gaps") or []
 
-    cards = []
     sections = []
     for label, _ in METRICS:
         rows = rows_by_metric.get(label) or []
         gaps_for = _metric_gaps_for(label, metric_gaps)
         gap_fold_title = _gap_fold_html(label, gaps_for)
         latest = rows[-1] if rows else None
-        if latest:
-            cards.append(
-                f'<div class="card"><b>{label}-TTM 最新低估</b>'
-                f'<span>{latest["低估"]*100:.1f}%</span></div>')
         if not rows:
             sections.append(
                 f'<section class="panel" id="{label.lower()}">'
@@ -1285,19 +1503,23 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
             continue
         l = latest
         gap_fold = _gap_fold_html(label, gaps_for, inline=True)
+        latest_pcts = display_zone_pcts(l)
         kpis = []
-        for z, color in zip(ZONES, ("#5E9476","#9DC3AC","#D6BF7E","#D9A9A2","#C17C77")):
+        for z, color, pct in zip(
+                ZONES, ("#5E9476","#9DC3AC","#D6BF7E","#D9A9A2","#C17C77"), latest_pcts):
             kpis.append(f'<div class="kpi"><b><i class="sw" style="background:{color}"></i>{z}</b>'
-                        f'<span>{l[z]*100:.2f}%</span></div>')
+                        f'<span data-kpi-zone="{z}">{pct}</span></div>')
         kpis.append(
             f'<div class="kpi kpi--denom"><div class="kpi-label"><b>计入指数</b>{gap_fold}</div>'
-            f'<span>{l["计入指数数"]}</span></div>')
+            f'<span data-kpi-denom="{l["计入指数数"]}">{l["计入指数数"]}</span></div>')
+        raw_counts = _raw_counts_html(label, l)
         sections.append(f'''
 <section class="panel" id="{label.lower()}">
   <div class="panel-head">
     <div class="panel-title"><h2>{label}-TTM 五分区占比</h2></div>
   </div>
   <div class="kpis">{"".join(kpis)}</div>
+  {raw_counts}
   <div class="chart-card">
     <div class="chart-top">
       <div class="range" data-range="{label}">
@@ -1332,7 +1554,35 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     _report_date = dt.date.today().isoformat()
     _fb = meta.get("fallback_indices") or []
     _mg = meta.get("metric_gaps") or []
+    _hs = meta.get("history_start") or {}
+    _hs_gaps = _hs.get("gaps") or []
     _fb_lines = _fallback_summary_lines(_fb)
+    _failures = meta.get("failures") or []
+    _failure_box = ""
+    if _failures:
+        _failure_items = "".join(
+            "<li>" + html.escape(
+                f"{_labels.get(str(x.get('area') or ''), str(x.get('area') or ''))} "
+                f"{x.get('code', '')} {x.get('name', '')}：{x.get('reason', '')}")
+            + "</li>" for x in _failures[:80])
+        _failure_box = (
+            f'<details class="failure-note"><summary>取数失败与完整性（{len(_failures)} 只）</summary>'
+            f'<ul>{_failure_items}</ul></details>')
+    _completeness = (
+        f'<p class="note">完整性：成功取数 {meta["loaded"]}/{meta["total"]}，'
+        f'取数失败 {len(_failures)}；各指标未计入原因见“计入指数”旁明细与下方未计入清单。'
+        '每个实际交易日原样保留，最后交易日分母偏低也不裁剪。</p>')
+    _history_box = ""
+    if _hs_gaps:
+        _history_items = "".join(
+            "<li>" + html.escape(_history_gap_text(g)) + "</li>" for g in _hs_gaps)
+        _history_box = (
+            f'<details class="failure-note history-start" id="history-start">'
+            f'<summary>数据起点与历史缺口（{len(_hs_gaps)} 只；最早可用日不等于上市日）</summary>'
+            f'<p class="note">{html.escape(str(_hs.get("policy") or ""))}</p>'
+            '<p class="note">表内首日不是任何指数的数据起点；逐指数最早可用日与上市日缺口如下。</p>'
+            f'<ul>{_history_items}</ul></details>')
+    _method_html = _method_note_html() + _completeness + _failure_box + _history_box
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>估值分布 {_report_date}</title><style>{css}</style></head><body>
@@ -1346,9 +1596,10 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
   <div class="meta">
     <div class="card"><b>指数总数</b><span>{meta["total"]}</span></div>
     <div class="card"><b>成功取数</b><span>{meta["loaded"]}</span></div>
-    <div class="card"><b>数据起点</b><span>{meta.get("start","—")}</span></div>
+    <div class="card"><b>表内首日（已出分区）</b><span>{meta.get("start","—")}</span></div>
     <div class="card"><b>取数失败</b><span>{len(meta["failures"])}</span></div>
   </div>
+  {_method_html}
   {"".join(sections)}
 </div>
 <script type="application/json" id="chart-data">{data_json}</script>
@@ -1366,16 +1617,20 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     except Exception:  # noqa: BLE001
         pass
 
-    lines = [f"# 估值分布 {dt.date.today().isoformat()}", ""]
+    lines = [f"# 估值分布 {dt.date.today().isoformat()}", "", "## 口径", ""]
+    lines += [f"- {note}" for note in METHOD_NOTES] + [""]
     lines += [
              f"- 重点：{labels.get(focus, '全部')}",
              f"- 指数总数 {meta['total']}；成功取数 {meta['loaded']}；取数失败 {len(meta['failures'])}",
              f"- 日期范围 {meta.get('start', '—')} 至 {meta.get('end', '—')}",
              (f"- 分区最新数据：{'；'.join(_vw.area_date_fact(_labels.get(a, a), _ac.get(a, '—'), _eb[a], _wb.get(a), unconfirmed=(a in _unconf)) for a in ('cn','hk','us') if a in _eb)}"
               if _eb else ""),
-             (f"- 已剔除尾部未完全更新日期：{'、'.join(meta['partial_dates'])}"
-              if meta.get("partial_dates") else ""),
              f"- 参数：{meta['params']}", ""]
+    _end_by_metric = meta.get("end_by_metric") or {}
+    if _end_by_metric:
+        lines.insert(-1, "- 各指标最新实际交易日：" + "；".join(
+            f"{label} {_end_by_metric.get(label) or '—'}" for label, _ in METRICS))
+        lines.insert(-1, "")
     if _fb_lines:
         lines += ["- 实际数据日取数指数（按实际日期计入）：" +
                   "；".join(_fb_lines[:80]) +
@@ -1386,6 +1641,13 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
             f"{x.get('code', '')} {x.get('name', '')}：{x.get('reason', '')}"
             for x in meta["failures"][:40]) +
             (f"；等 {len(meta['failures'])} 只" if len(meta["failures"]) > 40 else ""), ""]
+    lines += [
+        f"- 数据起点口径：表内首日 {meta.get('start', '—')} 是首个有指数进入五区的"
+        "交易日，不是任何指数的数据起点；逐指数最早可用日与上市日缺口见下方清单。", ""]
+    if _hs_gaps:
+        lines += [f"### 数据起点与历史缺口（{len(_hs_gaps)} 只）", "",
+                  f"> {_hs.get('policy', '')}", ""]
+        lines += [f"- {_history_gap_text(g)}" for g in _hs_gaps] + [""]
     for label, _ in METRICS:
         rows = rows_by_metric.get(label) or []
         gaps = _metric_gaps_for(label, _mg)
@@ -1402,16 +1664,20 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         _med_txt = "—" if _med is None else f"{_med:.2f}"
         lines += [f"最新有效交易日：{latest['日期']}；计入指数 {latest['计入指数数']}；"
                   f"中位 {label} {_med_txt}；"
-                  f"低估 {_pct(latest['低估'])}；高估 {_pct(latest['高估'])}。", "",
-                  "| 日期 | 低估 | 次低 | 中 | 次高 | 高估 | 计入指数数 | 中位数 |",
-                  "|---|---:|---:|---:|---:|---:|---:|---:|"]
+                  f"低估 {raw_zone_counts(latest)[0]} 只（{display_zone_pcts(latest)[0]}）；"
+                  f"高估 {raw_zone_counts(latest)[4]} 只（{display_zone_pcts(latest)[4]}）。", "",
+                  "| 日期 | 低估 | 次低 | 中 | 次高 | 高估 | 低估只数 | 次低只数 | 中只数 | "
+                  "次高只数 | 高估只数 | 计入指数数 | 中位数 |",
+                  "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
         for r in rows[-120:]:
             _mv = r.get("中位数")
             _mvt = "—" if _mv is None else f"{_mv:.2f}"
-            lines.append(f"| {r['日期']} | {_pct(r['低估'])} | {_pct(r['次低'])} | "
-                         f"{_pct(r['中'])} | {_pct(r['次高'])} | {_pct(r['高估'])} | "
-                         f"{r['计入指数数']} | {_mvt} |")
-        lines += ["", "> 完整每日数据见 CSV；交互图见 HTML 报告。", ""]
+            _disp = display_zone_pcts(r)
+            _cnt = raw_zone_counts(r)
+            lines.append(
+                f"| {r['日期']} | " + " | ".join(_disp) + " | "
+                + " | ".join(str(x) for x in _cnt) + f" | {r['计入指数数']} | {_mvt} |")
+        lines += ["", "> 表内只列出最近120个实际交易日；完整逐日只数与占比见CSV，交互图与悬浮提示见HTML报告。", ""]
         if gaps:
             lines += [f"### {label} 未计入", ""]
             lines += [f"- {_gap_item_text(x)}" for x in gaps]
@@ -1499,7 +1765,8 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001
             DIRECT_TARGET_UNCONFIRMED.add(_area)
     datasets: list[tuple[Any, list[dt.date], dict[str, list[float | None]],
-                         dict[str, list[bool]], dict[str, list[float | None]]]] = []
+                         dict[str, list[bool]], dict[str, list[float | None]],
+                         dict[str, Any]]] = []
     cn_dates: set[dt.date] = set()
     primary_cn_dates: set[dt.date] = set()
     all_dates: set[dt.date] = set()
@@ -1524,7 +1791,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}  跳过：{err}",
                       file=sys.stderr)
                 continue
-            dates, pcts, masks, values = loaded
+            if len(loaded) == 5:
+                dates, pcts, masks, values, history = loaded
+            else:
+                dates, pcts, masks, values = loaded
+                history = {}
             # H-04：即使 load_one 被替换/缓存命中，也要再次核对数据集末日落在
             # [T,T-1,T-2]（该市场交易日历）；超窗/旧主基准/前视不得进入成功数据集。
             _end_info = _cached_end(info) or dt.date.today()
@@ -1613,7 +1884,7 @@ def main(argv: list[str] | None = None) -> int:
                 if info.code == "000001":
                     primary_cn_dates.update(dates)
             all_dates.update(dates)
-            datasets.append((info, dates, pcts, masks, values))
+            datasets.append((info, dates, pcts, masks, values, history))
             print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}")
 
     # 港股相关必须全量进入估值分布；此处只校验，不做筛选。
@@ -1628,7 +1899,7 @@ def main(argv: list[str] | None = None) -> int:
     # 日期轴只取 A 股交易日；港股/美股单独开市的日期不画，避免节假日尖刺。
     counts: dict[str, dict[dt.date, list[int]]] = {}
     medians: dict[str, dict[dt.date, list[float]]] = {}
-    for info, dates, pcts, masks, values in datasets:
+    for info, dates, pcts, masks, values, *_rest in datasets:
         add_counts(counts, dates, pcts, masks)
         add_medians(medians, dates, values, pcts, masks)
     # H-04：主基准 000001 只有本次新鲜加载成功时才可作为日期轴；否则采用
@@ -1648,59 +1919,55 @@ def main(argv: list[str] | None = None) -> int:
         label: build_rows(counts.get(label, {}), medians.get(label), allowed_dates=date_axis)
         for label, _ in METRICS
     }
-    partial_dates: list[str] = []
-    for label, _ in METRICS:
-        rows_by_metric[label], removed = trim_incomplete_tail(rows_by_metric[label])
-        partial_dates.extend(removed)
     if not any(rows_by_metric.values()):
         print("❌ 没有任何有效数据，未输出报告。", file=sys.stderr)
         AREA_TARGETS.clear()
         DIRECT_TARGET_UNCONFIRMED.clear()
         return 1
-    # 报告头 / CSV / number_manifest 统一到同一最终有效日期（各指标尾部对齐）。
-    _metric_ends = [rows[-1]["日期"] for rows in rows_by_metric.values() if rows]
-    final_end = min(_metric_ends) if _metric_ends else ""
-    if final_end:
-        for label, _ in METRICS:
-            rows_by_metric[label] = [r for r in rows_by_metric[label]
-                                     if r["日期"] <= final_end]
+    # v122 的 95% 尾部裁剪与三指标最小末日对齐均已停用：每个实际交易日保留原始
+    # 计数，PE/PB/PS 各自保留自己的末端，不因另一指标分母低或更新慢而删行。
+    end_by_metric = {
+        label: (rows_by_metric[label][-1]["日期"] if rows_by_metric[label] else "")
+        for label, _ in METRICS
+    }
+    final_end = max((d for d in end_by_metric.values() if d), default="")
 
     all_dates = [r["日期"] for rows in rows_by_metric.values() for r in rows]
     raw_area_end: dict[str, str] = {}
     area_count: dict[str, int] = {}
     for info in items:
         area_count[info.area] = area_count.get(info.area, 0) + 1
-    for info, dates, _pcts_, _masks_, _values_ in datasets:
+    for info, dates, _pcts_, _masks_, _values_, *_rest in datasets:
         if dates:
             raw_area_end[info.area] = max(raw_area_end.get(info.area, ""), str(dates[-1]))
-    # R3/M-05：报告头逐市场日期必须落在最终保留的统计日期轴/三指标共同有效范围内；
-    # 原始 datasets 末日另存 raw_data_end_by_area，不外显为“数据日期”。
-    _kept_dates = {dt.date.fromisoformat(r["日期"])
-                   for _rows in rows_by_metric.values() for r in _rows
-                   if r.get("日期")}
+    # 三市场“实际数据日”只说明取数日期/完整性：与选指报告一致，取该市场成功
+    # 数据集末日的较早者（避免个别已更新到 T 的指数遮住 T-1/T-2 的落后指数）；
+    # 分布行本身仍保留各实际交易日，逐指标最新实际日见 end_by_metric，已观察到的
+    # 较晚原始末日另存 raw_data_end_by_area。不能拿“完整性日期”去裁掉真实尾日。
     area_end: dict[str, str] = {}
-    for info, dates, _pcts_, _masks_, _values_ in datasets:
+    for info, dates, _pcts_, _masks_, _values_, *_rest in datasets:
         if not dates:
             continue
-        _kept_market = [d for d in dates
-                        if d in _kept_dates
-                        and (not final_end or d.isoformat() <= final_end)]
-        if _kept_market:
-            area_end[info.area] = max(area_end.get(info.area, ""),
-                                      max(_kept_market).isoformat())
+        _last = dates[-1].isoformat()
+        area_end[info.area] = min(area_end.get(info.area, _last), _last)
     _unconf = _unconfirmed_areas()
+    history_start = _history_start_facts(datasets)
     meta = {
         "total": len(items), "loaded": len(items) - len(failures),
         "failures": failures, "start": min(all_dates) if all_dates else "",
         "end": max(all_dates) if all_dates else "",
+        "end_by_metric": end_by_metric,
         "date_axis_source": axis_source,
+        "date_axis_policy": DATE_AXIS_POLICY,
+        "market_scope": MARKET_SCOPE,
+        "tail_policy": TAIL_POLICY,
         "primary_baseline_ok": bool(primary_cn_dates and primary_loaded),
         "params": {"window": percentile.WINDOW,
                    "bins": [0, 20, 35, 65, 80, 100],
-                   "equal_weight": True},
+                   "equal_weight": True, "market_scope": MARKET_SCOPE,
+                   "tail_policy": TAIL_POLICY},
         "version": (BASE / "VERSION").read_text(encoding="utf-8").strip()
                    if (BASE / "VERSION").is_file() else "—",
-        "partial_dates": sorted(set(partial_dates)),
         "data_end_by_area": area_end,
         "raw_data_end_by_area": raw_area_end,
         "window_by_area": window_by_area,
@@ -1709,18 +1976,22 @@ def main(argv: list[str] | None = None) -> int:
         "counts_by_area": area_count,
         "target_unconfirmed": _unconf,
         "target_confirmed": not _unconf,
+        "history_start": history_start,
     }
     # 数字血缘清单：记录最新日每只指数的分位与落区，供独立审计核对分母/五区。
     # 报告 CSV 的每个占比都可以回到这里的 index 级原始数字。
-    end_date = meta.get("end", "")
+    end_date = final_end
     manifest_indices = []
-    for info, dates, pcts, masks, values in datasets:
+    for info, dates, pcts, masks, values, *_rest in datasets:
         item = {"area": info.area, "code": info.code, "name": info.name,
                 "metrics": {}}
         for label, _ in METRICS:
+            metric_end = end_by_metric.get(label) or ""
+            if not metric_end:
+                continue
             seq, gate = pcts.get(label) or [], masks.get(label) or []
             for d, p, ok in zip(dates, seq, gate):
-                if d.isoformat() == end_date and p is not None and ok:
+                if d.isoformat() == metric_end and p is not None and ok:
                     x = float(p) * 100.0
                     zone = 1 if x <= 20 else 2 if x <= 35 else 3 if x <= 65 else 4 if x <= 80 else 5
                     item["metrics"][label] = {"date": d.isoformat(),
@@ -1732,11 +2003,17 @@ def main(argv: list[str] | None = None) -> int:
         "generated_at": f"{end_date}T00:00:00",
         "generated_at_note": "deterministic data-date timestamp; actual build time in build_info.json",
         "date": end_date,
+        "end_by_metric": end_by_metric,
+        "market_scope": MARKET_SCOPE,
+        "date_axis_source": axis_source,
+        "date_axis_policy": DATE_AXIS_POLICY,
+        "tail_policy": TAIL_POLICY,
         "data_end_by_area": area_end,
         "raw_data_end_by_area": raw_area_end,
         "counts_by_area": area_count,
         "target_unconfirmed": _unconf,
         "target_confirmed": not _unconf,
+        "history_start": history_start,
         "total": meta["total"], "loaded": meta["loaded"],
         "failures": meta["failures"],
         "window_by_area": window_by_area,
@@ -1744,6 +2021,10 @@ def main(argv: list[str] | None = None) -> int:
         "metric_gaps": metric_gaps,
         "metrics": {
             label: {
+                "date": (rows_by_metric[label][-1]["日期"]
+                         if rows_by_metric[label] else None),
+                "counts": (list(raw_zone_counts(rows_by_metric[label][-1]))
+                           if rows_by_metric[label] else []),
                 "denom": (rows_by_metric[label][-1]["计入指数数"]
                           if rows_by_metric[label] else 0),
                 "zones": [round(rows_by_metric[label][-1][z], 6)
@@ -1780,7 +2061,11 @@ def main(argv: list[str] | None = None) -> int:
                          "median": row.get("中位数"), "median_pct": row.get("中位分位")})
         history[label] = hist
     (out_dir / "history_manifest.json").write_text(
-        json.dumps({"feature": "功能一", "date": end_date, "history": history},
+        json.dumps({"feature": "功能一", "date": end_date,
+                    "end_by_metric": end_by_metric,
+                    "axis_source": axis_source, "market_scope": MARKET_SCOPE,
+                    "tail_policy": TAIL_POLICY,
+                    "history_start": history_start, "history": history},
                    ensure_ascii=False, separators=(",", ":")),
         encoding="utf-8", newline="\n")
 
@@ -1791,7 +2076,7 @@ def main(argv: list[str] | None = None) -> int:
             _oi = _DO.build_inputs(
                 datasets, axis_source=axis_source, date_axis=date_axis,
                 universe=items, failures=failures, final_end=final_end,
-                partial_dates=sorted(set(partial_dates)),
+                end_by_metric=end_by_metric,
                 meta={"params": meta.get("params") or {}})
             _DO.write_inputs(out_dir / _DO.INPUTS_FILENAME, _oi)
     except Exception as _do_exc:  # noqa: BLE001

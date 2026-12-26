@@ -19,9 +19,10 @@
         "zones": ["低估", "次低", "中", "次高", "高估"],
         "median": {"order": "nonnegative_first_negative_last",
                    "even": "lower_middle"},
-        "trim": {"rule": "tail_denom_below_lookback_max",
-                 "lookback": 5, "threshold": 0.95},
-        "final_alignment": "min_metric_last_date",
+        "market_scope": "global_merged_all_areas",
+        "date_axis_policy": "single_common_axis_cn_primary",
+        "tail_policy": "keep_all_actual_dates",
+        "final_alignment": "none",
         "axis_source": "000001",
         "equal_weight": true
       },
@@ -36,15 +37,18 @@
       "universe": {"total": 557, "loaded": 557,
                    "codes": [{"area": "cn", "code": "000001", "name": "..."}],
                    "failures": [...]},
-      "production": {...}               # 可选：final_end / partial_dates 等摘要
+      "production": {...}               # 可选：final_end / end_by_metric 等摘要
     }
 
-``null`` 表示该交易日观测缺失（不得用 0 或前值填充）。``dates`` 按升序排列。
+``null`` 表示该交易日观测缺失；零值也按缺失规范化为 ``null``（不得用 0 或前值填充）。
+``dates`` 按升序排列。
 日期必须是 ``YYYY-MM-DD``；缺失日仍占一个交易日位置（100 日暖机按位置计）。
 
 重算口径（与功能一一致，独立实现）：
 
-* 估值序：非负值在前、负值在后；同号内升序，``5 < 10 < -20 < -5``；
+* PC估值排序：非负值在前、负值在后；同号内升序，``5 < 10 < -20 < -5``；
+  PE/PB/PS 倍数 0 视为无效（无定义、无法计算）、按缺失处理、不排最低；
+  负值保留并视为更高估值；净利润为 0 是有效财务事实，财务原值 0/负不删改；
 * 扩张分位：第 100 个交易日才出第一个分位（按索引自己的交易日位置暖机）；
   缺失日输出 None、不进入排序、不填充；有效观测数 n<2 也不出分位；
   并列取平均秩，``pct = (avg_rank - 1) / (n - 1)``；
@@ -53,15 +57,16 @@
 * 分区：``x = pct * 100``；``x <= 20`` 低区，``<= 35`` 次低区，``<= 65`` 中区，
   ``<= 80`` 次高区，其余高区（端点归左档）；
 * 每日样本：只有当日分位非 None 且门控通过的指数计入；PE/PB/PS 独立分母；
-* 中位数：样本按估值序排序（非负在前、负值在后），偶数取中间偏低；
+* 中位数：样本按PC估值排序（非负在前、负值在后），偶数取中间偏低；
 * 中位分位：对“已进入 date_axis 且 denom>0”的每日中位数序列再做一次
-  扩张分位（同一估值序，100 日前不出值、缺失不填充）；
-* 尾部裁剪：每条指标独立对最后一行检查“denom < 前 lookback 行最大 denom ×
-  threshold（严格小于）”，循环删除；裁剪先于三指标末尾对齐；最后取三个指标
-  末日的较小者作为 final_end，删掉各指标晚于它的行。
+扩张分位（同一PC估值排序，100 日前不出值、缺失不填充）；
+* 全市场合并：A/港/美所有指数进入同一池，共用 ``date_axis``（正常为 000001
+  A股交易日）；每只指数一票，PE/PB/PS 各自独立分母；不是分市场三套；
+* 尾部如实保留：有非零分母的实际交易日全部保留，不做任何分母阈值裁剪，
+  也不做三指标最小末日对齐；每个指标保留自己的实际末端，顶层 ``date`` 为
+  各指标末日的较晚者，``end_by_metric`` 逐项记录真实末日。
 
-注意：``trim_incomplete_tail`` 的裁剪发生在计算 median_pct 之后（只删后缀，
-不影响保留下来的行的 median_pct），与生产执行的先后顺序一致。
+注意：``trim_incomplete_tail`` 仅为停用后的兼容空操作；正式重算从不调用它。
 """
 from __future__ import annotations
 
@@ -92,9 +97,11 @@ GATE_LOW = 0.20
 GATE_HIGH = 0.80
 ZONE_BINS_PCT: tuple[float, ...] = (20.0, 35.0, 65.0, 80.0)
 ZONE_NAMES: tuple[str, ...] = ("低估", "次低", "中", "次高", "高估")
-TRIM_LOOKBACK = 5
-TRIM_THRESHOLD = 0.95
 AXIS_SOURCES: tuple[str, ...] = ("000001", "cn_union", "all_union")
+MARKET_SCOPE = "global_merged_all_areas"
+DATE_AXIS_POLICY = "single_common_axis_cn_primary"
+TAIL_POLICY = "keep_all_actual_dates"
+METRIC_TAIL_POLICY = "none"
 
 __all__ = [
     "SCHEMA",
@@ -107,9 +114,11 @@ __all__ = [
     "GATE_HIGH",
     "ZONE_BINS_PCT",
     "ZONE_NAMES",
-    "TRIM_LOOKBACK",
-    "TRIM_THRESHOLD",
     "AXIS_SOURCES",
+    "MARKET_SCOPE",
+    "DATE_AXIS_POLICY",
+    "TAIL_POLICY",
+    "METRIC_TAIL_POLICY",
     "OracleInputError",
     "default_params",
     "build_inputs",
@@ -151,12 +160,10 @@ def default_params(axis_source: str = "000001") -> dict[str, Any]:
             "order": "nonnegative_first_negative_last",
             "even": "lower_middle",
         },
-        "trim": {
-            "rule": "tail_denom_below_lookback_max",
-            "lookback": TRIM_LOOKBACK,
-            "threshold": TRIM_THRESHOLD,
-        },
-        "final_alignment": "min_metric_last_date",
+        "market_scope": MARKET_SCOPE,
+        "date_axis_policy": DATE_AXIS_POLICY,
+        "tail_policy": TAIL_POLICY,
+        "final_alignment": METRIC_TAIL_POLICY,
         "axis_source": axis_source,
         "equal_weight": True,
     }
@@ -210,18 +217,17 @@ def _validate_params(params: Any, axis_source: str | None = None) -> Mapping[str
     if median.get("even") != "lower_middle":
         raise OracleInputError("params.median.even 必须为 lower_middle")
 
-    trim = params.get("trim")
-    if not isinstance(trim, Mapping):
-        raise OracleInputError("params.trim 必须是 mapping")
-    if trim.get("rule") != "tail_denom_below_lookback_max":
-        raise OracleInputError("params.trim.rule 必须为 tail_denom_below_lookback_max")
-    lb = trim.get("lookback")
-    if isinstance(lb, bool) or not isinstance(lb, int) or lb != TRIM_LOOKBACK:
-        raise OracleInputError(f"params.trim.lookback 必须为 {TRIM_LOOKBACK}，得到 {lb!r}")
-    _check_num(trim, "threshold", TRIM_THRESHOLD, "params.trim")
-
-    if params.get("final_alignment") != "min_metric_last_date":
-        raise OracleInputError("params.final_alignment 必须为 min_metric_last_date")
+    if "trim" in params:
+        raise OracleInputError(
+            "旧 params.trim 尾部裁剪已停用；当前口径 tail_policy=keep_all_actual_dates")
+    if params.get("tail_policy") != TAIL_POLICY:
+        raise OracleInputError(f"params.tail_policy 必须为 {TAIL_POLICY}")
+    if params.get("final_alignment") != METRIC_TAIL_POLICY:
+        raise OracleInputError(f"params.final_alignment 必须为 {METRIC_TAIL_POLICY}")
+    if params.get("market_scope") != MARKET_SCOPE:
+        raise OracleInputError(f"params.market_scope 必须为 {MARKET_SCOPE}")
+    if params.get("date_axis_policy") != DATE_AXIS_POLICY:
+        raise OracleInputError(f"params.date_axis_policy 必须为 {DATE_AXIS_POLICY}")
     if params.get("equal_weight") is not True:
         raise OracleInputError("params.equal_weight 必须为 true")
     src = params.get("axis_source")
@@ -276,19 +282,12 @@ def _resolve_params(axis_source: str, overrides: Mapping[str, Any] | None) -> di
         for key in ("order", "even"):
             if key in median:
                 cand["median"][key] = median[key]
-    trim = overrides.get("trim")
-    if trim is not None:
-        if not isinstance(trim, Mapping):
-            raise OracleInputError("params.trim 必须是 mapping")
-        for key in ("rule", "lookback", "threshold"):
-            if key in trim:
-                cand["trim"][key] = trim[key]
-    if "trim_lookback" in overrides:
-        cand["trim"]["lookback"] = overrides["trim_lookback"]
-    if "trim_threshold" in overrides:
-        cand["trim"]["threshold"] = overrides["trim_threshold"]
-    if "final_alignment" in overrides:
-        cand["final_alignment"] = overrides["final_alignment"]
+    if any(k in overrides for k in ("trim", "trim_lookback", "trim_threshold")):
+        raise OracleInputError(
+            "旧尾部裁剪参数已停用；当前口径 tail_policy=keep_all_actual_dates")
+    for key in ("tail_policy", "final_alignment", "market_scope", "date_axis_policy"):
+        if key in overrides:
+            cand[key] = overrides[key]
     if "equal_weight" in overrides:
         cand["equal_weight"] = overrides["equal_weight"]
     if "axis_source" in overrides and overrides["axis_source"] != axis_source:
@@ -348,23 +347,26 @@ def _entry_attr(obj: Any, name: str, default: Any = None) -> Any:
 
 
 def _serialize_index_entry(entry: Any) -> dict[str, Any]:
-    """接受 distribution 的 (info, dates, pcts, masks, values) 或 dict。"""
+    """接受 distribution 的 (info, dates, pcts, masks, values[, history]) 或 dict。"""
     if isinstance(entry, Mapping):
         info = entry
         dates = entry.get("dates")
         values = entry.get("values")
     else:
         if not isinstance(entry, Sequence) or isinstance(entry, (str, bytes)):
-            raise OracleInputError("datasets 每项必须是 (info, dates, pcts, masks, values) 或 mapping")
+            raise OracleInputError("datasets 每项必须是 (info, dates, pcts, masks, values[, history]) 或 mapping")
         if len(entry) == 5:
             info, dates, _pcts, _masks, values = entry
+        elif len(entry) == 6:
+            # distribution.main 的 (info, dates, pcts, masks, values, history_info)
+            info, dates, _pcts, _masks, values, _history = entry
         elif len(entry) == 3:
             info, dates, values = entry
         elif len(entry) == 2:
             info, dates = entry
             values = info.get("values") if isinstance(info, Mapping) else None
         else:
-            raise OracleInputError("datasets 元组项长度须为 2/3/5（info, dates, ..., values）")
+            raise OracleInputError("datasets 元组项长度须为 2/3/5/6（info, dates, ..., values[ , history]）")
     if values is None or not isinstance(values, Mapping):
         raise OracleInputError("dataset 缺少 values（PE/PB/PS 原始观测 mapping）")
     area = _entry_attr(info, "area")
@@ -398,7 +400,8 @@ def _serialize_index_entry(entry: Any) -> dict[str, Any]:
             if not math.isfinite(num):
                 raise OracleInputError(
                     f"{area}:{code}.values[{label}][{k}] 不是有限数：{value!r}")
-            converted.append(num)
+            # 零值按估值口径视为缺失；冻结时统一为 null，避免下游把 0 当有效低估值。
+            converted.append(None if num == 0.0 else num)
         out_values[label] = converted
     return {"area": area, "code": code, "name": str(name), "dates": iso_dates,
             "values": out_values}
@@ -465,7 +468,7 @@ def build_inputs(datasets: Iterable[Any], *, axis_source: str = "000001",
                  universe: Iterable[Any] | None = None,
                  failures: Iterable[Any] | None = None,
                  final_end: Any = None,
-                 partial_dates: Iterable[Any] | None = None,
+                 end_by_metric: Mapping[str, Any] | None = None,
                  meta: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """从 distribution 生产内存里的原始序列构造冻结输入（不碰 history_manifest）。
 
@@ -476,8 +479,9 @@ def build_inputs(datasets: Iterable[Any], *, axis_source: str = "000001",
 
     ``date_axis`` 可传 distribution.main 里的 date_axis 集合；若提供会校验它与
     ``axis_source`` 应有的日期轴完全一致。``universe`` 传全部 items（失败项也在内），
-    ``failures`` 传失败列表。``final_end`` / ``partial_dates`` 是生产裁剪后的摘要，
-    可选；oracle 会独立重算并与之一致性核对。
+    ``failures`` 传失败列表。``final_end`` / ``end_by_metric`` 是生产保留各指标
+    实际末端后的摘要（可选）；oracle 会独立重算并与之一致性核对。旧
+    ``partial_dates`` 裁剪摘要已删除，不再接受。
     """
     if axis_source not in AXIS_SOURCES:
         raise OracleInputError(f"未知 axis_source：{axis_source!r}")
@@ -502,7 +506,10 @@ def build_inputs(datasets: Iterable[Any], *, axis_source: str = "000001",
     result: dict[str, Any] = {
         "schema": SCHEMA,
         "feature": "功能一",
-        "frozen_meaning": "raw pre-percentile PE/PB/PS observations; null=missing; dates are each index's loaded trading-day rows",
+        "frozen_meaning": (
+            "raw pre-percentile PE/PB/PS observations; null=missing (zero normalized "
+            "to missing); dates are each index's loaded trading-day rows; one global "
+            "merged pool of all areas on a single common date axis"),
         "params": resolved,
         "axis_source": axis_source,
         "date_axis": derived_axis,
@@ -512,8 +519,13 @@ def build_inputs(datasets: Iterable[Any], *, axis_source: str = "000001",
     production: dict[str, Any] = {}
     if final_end is not None:
         production["final_end"] = _iso_date(final_end)
-    if partial_dates is not None:
-        production["partial_dates"] = sorted({str(_iso_date(x)) for x in partial_dates})
+    if end_by_metric is not None:
+        if not isinstance(end_by_metric, Mapping):
+            raise OracleInputError("end_by_metric 必须是 mapping")
+        production["end_by_metric"] = {
+            str(k): ("" if v in (None, "") else _iso_date(v))
+            for k, v in end_by_metric.items()
+        }
     if meta is not None:
         # meta 只作旁证保存，不参与重算；确保可 JSON 序列化。
         production["meta"] = json.loads(json.dumps(meta, ensure_ascii=False, default=str))
@@ -614,6 +626,9 @@ def validate_inputs(inputs: Any) -> dict[str, Any]:
                 if not math.isfinite(fv):
                     raise OracleInputError(
                         f"indices[{i}]({area}:{code}).values[{metric}][{k}] 非有限数：{v!r}")
+                if fv == 0.0:
+                    n_missing += 1
+                    continue
                 n_valid += 1
             n_points += n
     derived = _derive_axis(entries, axis_source)
@@ -675,13 +690,14 @@ def _expanding_array(raw, window: int):
     np = _np
     n = int(raw.size)
     out = np.full(n, np.nan, dtype=np.float64)
-    valid = ~np.isnan(raw)
+    # 零值按估值口径视为缺失（NaN 输出，不占有效样本、不进排序）；负值保留。
+    valid = ~np.isnan(raw) & (raw != 0.0)
     m = int(valid.sum())
     if m < 2:
         return out
     v = raw[valid]
     neg = v < 0.0
-    # 估值序：先按 (x<0) 分组，再同组按数值升序；np.lexsort 最后一个 key 为主键。
+    # PC估值排序：先按 (x<0) 分组，再同组按数值升序；np.lexsort 最后一个 key 为主键。
     order = np.lexsort((v, neg))
     sv = v[order]
     sn = neg[order]
@@ -734,7 +750,7 @@ def _gate_numpy(pct, warmup: int, low: float, high: float):
 
 
 def _expanding_python(values: Sequence[Any], window: int) -> list[float | None]:
-    """纯 Python 参考路径（估值序 + 平均秩 + 按交易日位置暖机 100 日）。"""
+    """纯 Python 参考路径（PC估值排序 + 平均秩 + 按交易日位置暖机 100 日）。"""
     out: list[float | None] = []
     ordered: list[tuple[bool, float]] = []
     for day, value in enumerate(values):
@@ -744,6 +760,9 @@ def _expanding_python(values: Sequence[Any], window: int) -> list[float | None]:
         x = float(value)
         if not math.isfinite(x):
             raise ValueError(f"values[{day}] 不是有限数：{value!r}")
+        if x == 0.0:
+            out.append(None)
+            continue
         key = (x < 0.0, x)
         bisect.insort_left(ordered, key)
         n = len(ordered)
@@ -761,8 +780,8 @@ def expanding_percentiles_missing(values: Iterable[Any], *, window: int = WINDOW
                                   backend: str = "auto") -> list[float | None]:
     """独立复算整条扩张分位序列（与生产 ``expanding_percentiles_missing`` 同口径）。
 
-    None 为缺失；缺失日输出 None、不进入排序；100 日暖机按序列位置计。
-    非 None 非有限值/非法类型抛 ValueError。
+    None 与零值为缺失；缺失日输出 None、不进入排序；100 日暖机按序列位置计。
+    负值保留并视为更高估值；非 None 非有限值/非法类型抛 ValueError。
     """
     clean: list[float | None] = []
     for i, v in enumerate(values):
@@ -774,7 +793,7 @@ def expanding_percentiles_missing(values: Iterable[Any], *, window: int = WINDOW
         f = float(v)
         if not math.isfinite(f):
             raise ValueError(f"values[{i}] 不是有限数：{v!r}")
-        clean.append(f)
+        clean.append(None if f == 0.0 else f)
     route = _pick_backend(backend)
     if route == "numpy":
         arr = _expanding_array(_as_float_array(clean), window)
@@ -823,7 +842,7 @@ def zone_index(pct: float | None) -> int:
 
 
 def valuation_median(values: Iterable[Any]) -> float | None:
-    """估值序中位数：非负前、负值后；偶数取中间偏低；空样本 None。"""
+    """PC估值排序中位数：非负前、负值后；偶数取中间偏低；零值按缺失跳过。"""
     xs: list[float] = []
     for v in values:
         if v is None:
@@ -831,6 +850,8 @@ def valuation_median(values: Iterable[Any]) -> float | None:
         f = float(v)
         if not math.isfinite(f):
             raise ValueError(f"中位数样本非有限：{v!r}")
+        if f == 0.0:
+            continue
         xs.append(f)
     if not xs:
         return None
@@ -838,39 +859,13 @@ def valuation_median(values: Iterable[Any]) -> float | None:
     return xs[(len(xs) - 1) // 2]
 
 
-def _row_denom(row: Mapping[str, Any]) -> Any:
-    if "计入指数数" in row:
-        return row["计入指数数"]
-    return row.get("denom")
-
-
-def _row_date(row: Mapping[str, Any]) -> Any:
-    if "日期" in row:
-        return row["日期"]
-    return row.get("date")
-
-
-def trim_incomplete_tail(rows: Sequence[Mapping[str, Any]], *,
-                         lookback: int = TRIM_LOOKBACK,
-                         threshold: float = TRIM_THRESHOLD
+def trim_incomplete_tail(rows: Sequence[Mapping[str, Any]]
                          ) -> tuple[list[Mapping[str, Any]], list[str]]:
-    """独立实现尾部未完成交易日裁剪（可接生产 row 或 oracle row）。
+    """已停用：保留每个实际交易日，原样返回与空删除清单。
 
-    ``while len(rows) > lookback + 1``：若末行 denom 严格小于前 lookback 行
-    最大 denom × threshold，则删末行并记录日期；否则停止。
+    历史 95% 分母阈值及 ``lookback/threshold`` 参数已移除，不再参与正式口径。
     """
-    kept = list(rows)
-    removed: list[str] = []
-    while len(kept) > lookback + 1:
-        prev = [_row_denom(r) for r in kept[-lookback - 1:-1]]
-        last = _row_denom(kept[-1])
-        if prev and last is not None and max(prev) is not None \
-                and last < max(prev) * threshold:
-            removed.append(str(_row_date(kept[-1])))
-            kept = kept[:-1]
-        else:
-            break
-    return kept, removed
+    return list(rows), []
 
 
 # ------------------------------------------------------------------ 重算
@@ -886,12 +881,6 @@ def _attach_median_pct(rows: list[dict[str, Any]], route: str, window: int) -> N
         vals = _expanding_python(seq, window)
     for row, val in zip(rows, vals):
         row["median_pct"] = val
-
-
-def _trim_oracle_rows(rows: list[dict[str, Any]], lookback: int,
-                      threshold: float) -> tuple[list[dict[str, Any]], list[str]]:
-    kept, removed = trim_incomplete_tail(rows, lookback=lookback, threshold=threshold)
-    return list(kept), [str(x) for x in removed]
 
 
 def _prepare_numpy_position(entries: Sequence[Mapping[str, Any]], axis: Sequence[str]):
@@ -911,12 +900,15 @@ def _prepare_numpy_position(entries: Sequence[Mapping[str, Any]], axis: Sequence
 
 def _compute_metric_numpy(entries: Sequence[Mapping[str, Any]], axis_dates: Sequence[str],
                           metric: str, params: Mapping[str, Any],
-                          prepared) -> tuple[list[dict[str, Any]], list[str]]:
+                          prepared) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     np = _np
     n_axis = len(axis_dates)
     n_idx = len(entries)
     dense = np.full((n_idx, n_axis), np.nan, dtype=np.float64)
     counts = np.zeros((5, n_axis), dtype=np.int32)
+    area_names = sorted({str(ix["area"]) for ix in entries})
+    area_positions = {a: k for k, a in enumerate(area_names)}
+    area_present = np.zeros((len(area_names), n_axis), dtype=bool)
     bins = np.asarray(ZONE_BINS_PCT, dtype=np.float64)
     window = int(params["window"])
     gate_cfg = params["gate"]
@@ -929,6 +921,7 @@ def _compute_metric_numpy(entries: Sequence[Mapping[str, Any]], axis_dates: Sequ
         if not gate.any():
             continue
         ap = pos[gate]
+        area_present[area_positions[str(ix["area"])], ap] = True
         pct_g = pct[gate]
         zone = np.searchsorted(bins, pct_g * 100.0, side="left")
         flat = np.bincount(zone * n_axis + ap, minlength=5 * n_axis)
@@ -957,17 +950,23 @@ def _compute_metric_numpy(entries: Sequence[Mapping[str, Any]], axis_dates: Sequ
             "median_pct": None,
         })
     _attach_median_pct(rows, "numpy", window)
-    trim_cfg = params["trim"]
-    return _trim_oracle_rows(rows, int(trim_cfg["lookback"]), float(trim_cfg["threshold"]))
+    summary = {
+        "areas": area_names,
+        "multi_area_days": int((area_present.sum(axis=0) >= 2).sum()),
+        "area_days": {a: int(area_present[k].sum()) for k, a in enumerate(area_names)},
+    }
+    return rows, summary
 
 
 def _compute_metric_python(entries: Sequence[Mapping[str, Any]], axis_dates: Sequence[str],
                            metric: str, params: Mapping[str, Any]
-                           ) -> tuple[list[dict[str, Any]], list[str]]:
+                           ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     n_axis = len(axis_dates)
     pos_map = {d: i for i, d in enumerate(axis_dates)}
     counts = [[0, 0, 0, 0, 0] for _ in range(n_axis)]
     samples: list[list[float]] = [[] for _ in range(n_axis)]
+    area_names = sorted({str(ix["area"]) for ix in entries})
+    area_present: list[set[str]] = [set() for _ in range(n_axis)]
     window = int(params["window"])
     gate_cfg = params["gate"]
     low, high, warmup = float(gate_cfg["low"]), float(gate_cfg["high"]), int(gate_cfg["warmup"])
@@ -984,6 +983,7 @@ def _compute_metric_python(entries: Sequence[Mapping[str, Any]], axis_dates: Seq
             z = _zone_index_unchecked(pv)
             counts[j][z - 1] += 1
             samples[j].append(float(raw))
+            area_present[j].add(str(ix["area"]))
     rows: list[dict[str, Any]] = []
     for j in range(n_axis):
         arr = counts[j]
@@ -998,11 +998,16 @@ def _compute_metric_python(entries: Sequence[Mapping[str, Any]], axis_dates: Seq
             "median_pct": None,
         })
     _attach_median_pct(rows, "python", window)
-    trim_cfg = params["trim"]
-    return _trim_oracle_rows(rows, int(trim_cfg["lookback"]), float(trim_cfg["threshold"]))
+    summary = {
+        "areas": area_names,
+        "multi_area_days": sum(1 for areas in area_present if len(areas) >= 2),
+        "area_days": {a: sum(1 for areas in area_present if a in areas) for a in area_names},
+    }
+    return rows, summary
 
 
-def _latest_index_snapshot(entries: Sequence[Mapping[str, Any]], end_date: str,
+def _latest_index_snapshot(entries: Sequence[Mapping[str, Any]],
+                           end_by_metric: Mapping[str, str],
                            route: str, params: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     window = int(params["window"])
@@ -1010,12 +1015,15 @@ def _latest_index_snapshot(entries: Sequence[Mapping[str, Any]], end_date: str,
     low, high, warmup = float(gate_cfg["low"]), float(gate_cfg["high"]), int(gate_cfg["warmup"])
     for ix in entries:
         dates = ix["dates"]
-        try:
-            j = dates.index(end_date)
-        except ValueError:
-            continue
         rec: dict[str, Any] = {}
         for metric in METRICS:
+            end_date = str(end_by_metric.get(metric) or "")
+            if not end_date:
+                continue
+            try:
+                j = dates.index(end_date)
+            except ValueError:
+                continue
             vals = ix["values"][metric]
             if route == "numpy":
                 raw = _as_float_array(vals)
@@ -1046,25 +1054,26 @@ def _recompute_validated(inputs: Mapping[str, Any], route: str, include_latest: 
     axis = list(inputs["date_axis"])
     entries = inputs["indices"]
     rows_by_metric: dict[str, list[dict[str, Any]]] = {}
-    removed_by_metric: dict[str, list[str]] = {}
+    area_by_metric: dict[str, dict[str, Any]] = {}
     if route == "numpy":
         _, prepared = _prepare_numpy_position(entries, axis)
         for metric in METRICS:
-            rows, removed = _compute_metric_numpy(entries, axis, metric, params, prepared)
+            rows, summary = _compute_metric_numpy(entries, axis, metric, params, prepared)
             rows_by_metric[metric] = rows
-            removed_by_metric[metric] = removed
+            area_by_metric[metric] = summary
     else:
         for metric in METRICS:
-            rows, removed = _compute_metric_python(entries, axis, metric, params)
+            rows, summary = _compute_metric_python(entries, axis, metric, params)
             rows_by_metric[metric] = rows
-            removed_by_metric[metric] = removed
+            area_by_metric[metric] = summary
 
-    ends = [rows[-1]["date"] for rows in rows_by_metric.values() if rows]
-    final_end = min(ends) if ends else ""
-    if final_end:
-        for metric in METRICS:
-            rows_by_metric[metric] = [r for r in rows_by_metric[metric]
-                                      if r["date"] <= final_end]
+    end_by_metric = {
+        metric: (rows_by_metric[metric][-1]["date"] if rows_by_metric[metric] else "")
+        for metric in METRICS
+    }
+    # 不删除任何指标的实际末端；顶层 date 取各指标真实末日的较晚者。
+    final_end = max((d for d in end_by_metric.values() if d), default="")
+    areas = sorted({str(e["area"]) for e in entries})
 
     history = {metric: rows_by_metric[metric] for metric in METRICS}
     coverage = {
@@ -1075,6 +1084,10 @@ def _recompute_validated(inputs: Mapping[str, Any], route: str, include_latest: 
         "missing_points": int(stats["missing_points"]),
         "axis_dates": len(axis),
         "axis_source": inputs["axis_source"],
+        "market_scope": MARKET_SCOPE,
+        "areas": areas,
+        "multi_area_days": {m: area_by_metric[m]["multi_area_days"] for m in METRICS},
+        "area_days": {m: area_by_metric[m]["area_days"] for m in METRICS},
         "rows_by_metric": {m: len(history[m]) for m in METRICS},
         "rows_total": sum(len(history[m]) for m in METRICS),
         "backend": route,
@@ -1084,23 +1097,23 @@ def _recompute_validated(inputs: Mapping[str, Any], route: str, include_latest: 
         "feature": "功能一",
         "date": final_end,
         "final_end": final_end,
+        "end_by_metric": end_by_metric,
         "axis_source": inputs["axis_source"],
+        "market_scope": MARKET_SCOPE,
         "history": history,
-        "partial_dates": removed_by_metric,
-        "partial_dates_union": sorted({d for v in removed_by_metric.values() for d in v}),
         "coverage": coverage,
     }
     if include_latest:
-        result["latest"] = _latest_index_snapshot(entries, final_end, route, params)
+        result["latest"] = _latest_index_snapshot(entries, end_by_metric, route, params)
     return result
 
 
 def recompute(inputs: Any, *, backend: str = "auto", include_latest: bool = False) -> dict[str, Any]:
-    """从冻结输入独立重算；返回 ``{date, final_end, history, partial_dates, coverage, ...}``。
+    """从冻结输入独立重算；返回 ``{date, end_by_metric, history, coverage, ...}``。
 
-    ``history`` 与 ``history_manifest.json`` 的 ``history`` 同形；``date`` 为
-    三指标尾部对齐后的最终日。``backend`` = auto/numpy/python（可强制纯 Python
-    参考路径做交叉验证）。
+    ``history`` 与 ``history_manifest.json`` 的 ``history`` 同形；每项指标均保留
+    自己全部实际交易日，不做尾部裁剪或最小末日日对齐。``date`` 为各指标真实末日
+    的较晚者，逐指标末日见 ``end_by_metric``。``backend`` = auto/numpy/python。
     """
     if isinstance(inputs, (str, pathlib.Path)):
         inputs = load_inputs(inputs)
@@ -1156,6 +1169,7 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
     except Exception as exc:  # noqa: BLE001
         return _error_result(f"冻结输入校验失败：{type(exc).__name__}: {exc}")
 
+    params = inputs["params"]
     checks: list[dict[str, Any]] = []
     bad: list[str] = []
     bad_count = 0
@@ -1234,7 +1248,24 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
     elif hm_date is not None:
         add_check("history.date", True, date=result["date"])
 
-    # ---- 可选 production 摘要核对
+    # ---- 全市场合并口径：三指标同一池、同一共同日期轴，绝不能是分市场多套
+    areas = sorted({str(e["area"]) for e in inputs["indices"]})
+    scope_ok = (
+        params.get("market_scope") == MARKET_SCOPE
+        and params.get("date_axis_policy") == DATE_AXIS_POLICY
+        and set(hist.keys()) == set(METRICS)
+        and result["coverage"].get("areas") == areas
+        and result["market_scope"] == MARKET_SCOPE
+    )
+    if not scope_ok:
+        add_bad("scope.single_global_pool：输入/历史不是全市场合并的三指标单池结构")
+    add_check("scope.single_global_pool", scope_ok,
+              market_scope=params.get("market_scope"),
+              date_axis_policy=params.get("date_axis_policy"),
+              axis_source=inputs.get("axis_source"), areas=areas,
+              multi_area_days=result["coverage"].get("multi_area_days"))
+
+    # ---- 可选 production 摘要核对（不再有部分日裁剪；每指标实际末端独立保留）
     prod = inputs.get("production")
     if isinstance(prod, Mapping):
         if "final_end" in prod:
@@ -1243,13 +1274,22 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
                 add_bad(f"production.final_end：重算 {result['date']!r} != 冻结 {prod.get('final_end')!r}")
             add_check("production.final_end", ok, expected=result["date"],
                       got=prod.get("final_end"))
-        if "partial_dates" in prod:
-            got = sorted({str(x) for x in (prod.get("partial_dates") or [])})
-            ok = got == result["partial_dates_union"]
+        if "end_by_metric" in prod:
+            got_ends = prod.get("end_by_metric")
+            ok = isinstance(got_ends, Mapping) and dict(got_ends) == result["end_by_metric"]
             if not ok:
-                add_bad("production.partial_dates 与重算的裁剪日期不一致")
-            add_check("production.partial_dates", ok, expected=result["partial_dates_union"],
-                      got=got)
+                add_bad(f"production.end_by_metric：重算 {result['end_by_metric']!r} != 冻结 {got_ends!r}")
+            add_check("production.end_by_metric", ok,
+                      expected=result["end_by_metric"], got=got_ends)
+        legacy_partial = prod.get("partial_dates")
+        if legacy_partial:
+            add_bad("production.partial_dates 非空：旧尾部裁剪摘要已停用，必须保留实际交易日")
+            add_check("production.tail_policy", False, legacy_partial_dates=legacy_partial)
+    add_check("production.tail_policy",
+              params.get("tail_policy") == TAIL_POLICY
+              and params.get("final_alignment") == METRIC_TAIL_POLICY,
+              tail_policy=params.get("tail_policy"),
+              final_alignment=params.get("final_alignment"))
 
     def cmp_float(got: Any, exp: Any, *, tol: float, field: str, loc: str) -> bool:
         if got is None or exp is None:
@@ -1347,6 +1387,24 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
         add_check(check["id"], check["ok"],
                   **{k: v for k, v in check.items() if k not in ("id", "ok")})
 
+    # 不暗删尾：逐指标实际末日必须与冻结输入独立重算的最后一行一致；
+    # 任何 95% 阈值、三指标最小末日截断或空尾都会使末尾日期不同并失败。
+    got_ends: dict[str, str] = {}
+    for metric in METRICS:
+        got_rows = hist.get(metric)
+        got_ends[metric] = (
+            str(got_rows[-1].get("date") or "")
+            if isinstance(got_rows, list) and got_rows and isinstance(got_rows[-1], Mapping)
+            else "")
+    tail_ok = (got_ends == result["end_by_metric"]
+               and params.get("tail_policy") == TAIL_POLICY
+               and params.get("final_alignment") == METRIC_TAIL_POLICY)
+    if not tail_ok:
+        add_bad(f"history.tail_preserved：重算末日 {result['end_by_metric']!r} != manifest {got_ends!r}")
+    add_check("history.tail_preserved", tail_ok,
+              expected=result["end_by_metric"], got=got_ends,
+              tail_policy=params.get("tail_policy"))
+
     # ---- number_manifest：最新占比/中位数/中位分位/可选逐指数最新分位
     latest_metrics_compared = 0
     latest_indices_expected = 0
@@ -1361,6 +1419,12 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
             if not ok:
                 add_bad(f"number_manifest.date：{nm_date!r} != 重算 {result['date']!r}")
             add_check("number_manifest.date", ok, expected=result["date"], got=nm_date)
+        nm_ends = nm_obj.get("end_by_metric")
+        ends_ok = isinstance(nm_ends, Mapping) and dict(nm_ends) == result["end_by_metric"]
+        if not ends_ok:
+            add_bad(f"number_manifest.end_by_metric：{nm_ends!r} != 重算 {result['end_by_metric']!r}")
+        add_check("number_manifest.ends", ends_ok,
+                  expected=result["end_by_metric"], got=nm_ends)
         nm_metrics = nm_obj.get("metrics")
         start_bad = bad_count
         if not isinstance(nm_metrics, Mapping):
@@ -1380,11 +1444,24 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
                         add_bad(f"{loc} denom: 期望 0，got {rec.get('denom')!r}")
                     if rec.get("zones") not in ([], None):
                         add_bad(f"{loc} zones: 期望 []，got {rec.get('zones')!r}")
+                    if rec.get("date") not in (None, ""):
+                        add_bad(f"{loc} date: 无行时期望空，got {rec.get('date')!r}")
+                    if rec.get("counts") not in ([], None):
+                        add_bad(f"{loc} counts: 无行时期望 []，got {rec.get('counts')!r}")
                     continue
                 latest_metrics_compared += 1
+                if rec.get("date") != last["date"]:
+                    add_bad(f"{loc} date: expected {last['date']!r}, got {rec.get('date')!r}")
                 gd = rec.get("denom")
                 if not is_int(gd) or gd != last["denom"]:
                     add_bad(f"{loc} denom: expected {last['denom']!r}, got {gd!r}")
+                gc = rec.get("counts")
+                if (not isinstance(gc, (list, tuple)) or len(gc) != 5
+                        or any(not is_int(x) or x < 0 for x in gc)
+                        or list(gc) != last["zones"]):
+                    add_bad(f"{loc} counts: expected {last['zones']!r}, got {gc!r}")
+                elif is_int(gd) and sum(gc) != gd:
+                    add_bad(f"{loc} counts 之和 {sum(gc)} != denom {gd}")
                 gz = rec.get("zones")
                 if not isinstance(gz, (list, tuple)) or len(gz) != 5:
                     add_bad(f"{loc} zones 长度/类型非法：{gz!r}")
@@ -1458,8 +1535,8 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
                         continue
                     compared += 1
                     loc = f"number_manifest.indices {key} {metric}"
-                    if rec.get("date") != result["date"]:
-                        add_bad(f"{loc} date: expected {result['date']!r}, got {rec.get('date')!r}")
+                    if rec.get("date") != exp["date"]:
+                        add_bad(f"{loc} date: expected {exp['date']!r}, got {rec.get('date')!r}")
                     gp = rec.get("pct")
                     if isinstance(gp, bool) or not isinstance(gp, (int, float)) \
                             or not math.isfinite(float(gp)):
@@ -1482,6 +1559,7 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
 
     coverage = dict(result["coverage"])
     coverage.update({
+        "end_by_metric": result["end_by_metric"],
         "history_rows_compared": history_rows_compared,
         "latest_metrics_compared": latest_metrics_compared,
         "latest_indices_expected": latest_indices_expected,

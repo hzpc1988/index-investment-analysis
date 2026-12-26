@@ -101,7 +101,7 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
         assert (f'<div class="kpi kpi--denom"><div class="kpi-label"><b>计入指数</b>'
                 f'<details class="gap-fold kpi-fold" data-metric="{label}" '
                 f'id="gaps-{label.lower()}">') in html
-        assert f'</details></div><span>3</span></div>' in html
+        assert f'</details></div><span data-kpi-denom="3">3</span></div>' in html
     assert (f'<div class="panel-title"><h2>PE-TTM 五分区占比</h2><details') not in html
     assert "justify-content:center;width:30px;height:30px;padding:0;border:0;border-radius:50%" in html
     assert ".gap-chevron{display:block;width:15px;height:15px;fill:none;stroke:currentColor" in html

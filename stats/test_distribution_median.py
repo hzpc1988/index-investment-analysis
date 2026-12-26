@@ -31,5 +31,7 @@ def test_median_value_edges():
     assert distribution.median_value([20.0]) == 20.0
     assert distribution.median_value([5.0, 10.0, 20.0]) == 10.0
     assert distribution.median_value([-20.0, -5.0]) == -20.0
-    assert distribution.median_value([0.0, 5.0]) == 0.0
+    # PE/PB/PS 倍数 0 无定义、按无效缺失跳过，不再作为最低估值进中位。
+    assert distribution.median_value([0.0, 5.0]) == 5.0
+    assert distribution.median_value([0.0, 0.0]) is None
     assert distribution.median_value([]) is None

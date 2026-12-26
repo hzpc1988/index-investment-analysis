@@ -9,7 +9,7 @@
 
 口径来源（这里是独立复算，不调用生产实现）：
 
-* :func:`latest_valuation_percentile` —— ``stats/percentile.py`` 的估值序
+* :func:`latest_valuation_percentile` —— ``stats/percentile.py`` 的PC估值排序
   （非负在前、负值在后）、平均秩、100 点暖机、扩张窗口；
 * :func:`xirr` —— ``stats/backtest.py::_xirr`` 的区间二分法；
 * :func:`same_start_buy_hold` —— ``stats/backtest.py`` 的 ``bh_same_start``；
@@ -84,7 +84,7 @@ def latest_valuation_percentile(values: Sequence[float]) -> float | None:
 
     与 ``stats/percentile.py::valuation_percentile_inc`` 同口径：
 
-    * 估值序 ``key = (x < 0, x)``：非负值在前、负值在后，同号内升序
+* PC估值排序 ``key = (x < 0, x)``：非负值在前、负值在后，同号内升序
       （即 ``5 < 10 < -20 < -5``）；
     * 并列取平均秩：并列值占据 ``less+1 … less+equal``，秩为
       ``less + (equal + 1) / 2``；
@@ -93,8 +93,10 @@ def latest_valuation_percentile(values: Sequence[float]) -> float | None:
       是**扩张窗口**（使用序列全部点到当前点），不是只保留最近 100 个的
       滚动窗口。
 
-    任一元素为 ``None`` 或 NaN、或 ``values`` 本身为 ``None`` 时抛
+    任一元素为 ``None``、NaN 或 0、或 ``values`` 本身为 ``None`` 时抛
     ``ValueError``（先逐项校验，短序列里的坏数据也不静默当作 ``None``）。
+    PE/PB/PS 倍数为 0 无定义（无法计算），不得排最低；缺失感知路径
+    ``latest_valuation_percentile_missing`` 才把 0 当缺失跳过。
 
     独立实现：排序后的 ``(x < 0, x)`` 键列表 + ``bisect`` 找并列区间。
     """
@@ -109,6 +111,9 @@ def latest_valuation_percentile(values: Sequence[float]) -> float | None:
         if math.isnan(x):
             raise ValueError(
                 f"values[{index}] 是 NaN；估值分位不接受缺失值")
+        if x == 0.0:
+            raise ValueError(
+                f"values[{index}] 是 0；PE/PB/PS 倍数为 0 无定义（无法计算）")
         xs.append(x)
 
     n = len(xs)
@@ -141,6 +146,9 @@ def latest_valuation_percentile_missing(values: Sequence[float | None]) -> float
         x = float(value)
         if math.isnan(x):
             raise ValueError(f"values[{day}] 是 NaN；估值分位不接受缺失值")
+        if x == 0.0:
+            result = None
+            continue
         key = (x < 0.0, x)
         bisect.insort_left(ordered, key)
         n = len(ordered)
@@ -167,6 +175,8 @@ def latest_available_valuation_percentile_missing(
         x = float(value)
         if math.isnan(x):
             raise ValueError(f"values[{day}] 是 NaN；估值分位不接受缺失值")
+        if x == 0.0:
+            continue
         key = (x < 0.0, x)
         bisect.insort_left(ordered, key)
         n = len(ordered)
@@ -198,6 +208,9 @@ def full_valuation_percentiles_missing(values: Sequence[float | None]) -> list[f
         x = float(value)
         if math.isnan(x):
             raise ValueError(f"values[{day}] 是 NaN")
+        if x == 0.0:
+            out.append(None)
+            continue
         key = (x < 0.0, x)
         bisect.insort_left(ordered, key)
         n = len(ordered)

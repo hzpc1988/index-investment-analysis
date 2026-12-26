@@ -1155,6 +1155,9 @@ def test_r08_targeted_single_index_still_uses_fallback(monkeypatch, tmp):
 
     # 估值分布单指数/调试查询同样可用退回清单（--codes 跑通并输出报告）。
     today = dt.date.today()
+    # 测试用“今天已完成”的假时钟；周末回退到最近工作日，避免跨午夜/周末运行失败。
+    while today.weekday() >= 5:
+        today -= dt.timedelta(days=1)
     clock = dt.datetime.combine(today, dt.time(16, 30))
     monkeypatch.setattr(etf_data, "_clock", lambda: clock)
     _pin_trading_days(monkeypatch, {"cn": _weekdays(today - dt.timedelta(days=40), today)})
@@ -2236,9 +2239,7 @@ def test_r3_distribution_per_market_area_end_keeps_real_dates(monkeypatch, tmp):
     from stats import distribution_cache
     monkeypatch.setattr(distribution_cache, "load", lambda *a, **k: None)
     monkeypatch.setattr(distribution_cache, "save", lambda *a, **k: None)
-    # 本用例聚焦逐市场日期/共享末日一致性，关闭尾部未齐日期裁剪避免 2 只指数分母差。
-    monkeypatch.setattr(distribution, "trim_incomplete_tail",
-                        lambda rows, **k: (rows, []))
+    # 本用例聚焦逐市场实际数据日与单一共同 A 股轴的一致性，不再关闭任何尾部裁剪。
     monkeypatch.setenv("IIA_ATLAS_CHILD", "1")
     monkeypatch.setenv("IIA_DATA_END_CN", "2026-12-16")
     monkeypatch.setenv("IIA_DATA_END_US", "2026-12-15")
@@ -3158,7 +3159,7 @@ def test_m04_resume_revalidates_selected_official_dates(monkeypatch, tmp):
     assert calls["screen_one"] == 0
 
 
-def test_m05_distribution_area_end_uses_effective_trimmed_dates(monkeypatch, tmp):
+def test_m05_distribution_keeps_metric_tails_and_reports_fetch_dates(monkeypatch, tmp):
     import distribution
     import index_universe as iu
     from stats import distribution_cache
@@ -3191,22 +3192,28 @@ def test_m05_distribution_area_end_uses_effective_trimmed_dates(monkeypatch, tmp
                             "--out", str(out), "--workers", "1"])
     assert rc == 0, rc
     manifest = json.loads((out / "number_manifest.json").read_text(encoding="utf-8"))
-    assert manifest["date"] == "2026-12-10"
+    # v122 裁剪/最小末日对齐已停用：PE/PB 保留到 12-16，PS 保留自己的实际末日 12-10；
+    # 三市场取数日只说明取数日期与完整性，不再把分布统计强行截到 PS 的末日。
+    assert manifest["date"] == "2026-12-16"
+    assert manifest["end_by_metric"] == {
+        "PE": "2026-12-16", "PB": "2026-12-16", "PS": "2026-12-10"}
+    assert manifest["market_scope"] == "global_merged_all_areas"
+    assert manifest["tail_policy"] == "keep_all_actual_dates"
     assert manifest["failures"] == []
     assert manifest["target_unconfirmed"] == ["cn"]
     assert manifest["target_confirmed"] is False
     bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
     assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
-    for label in ("PE", "PB", "PS"):
+    for label, expected_end in (("PE", "2026-12-16"), ("PB", "2026-12-16"), ("PS", "2026-12-10")):
         lines = (out / f"distribution_{label}.csv").read_text(encoding="utf-8-sig").splitlines()
-        assert lines[-1].split(",")[0] == "2026-12-10", (label, lines[-1])
+        assert lines[-1].split(",")[0] == expected_end, (label, lines[-1])
     md = (out / "report.md").read_text(encoding="utf-8")
-    assert "A股（2）实际数据日 2026-12-10" in md
-    assert "A股（2）实际数据日 2026-12-16" not in md
+    assert "A股（2）实际数据日 2026-12-16" in md
+    assert "PE 2026-12-16；PB 2026-12-16；PS 2026-12-10" in md
     assert "目标日未确认最新" not in md
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
-    assert "A股（2）实际数据日 2026-12-10" in html
-    assert "A股（2）实际数据日 2026-12-16" not in html
+    assert "A股（2）实际数据日 2026-12-16" in html
+    assert "PS-TTM 五区原始只数（2026-12-10）" in html
     assert "目标日未确认最新" not in html
 
 

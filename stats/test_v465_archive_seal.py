@@ -92,11 +92,14 @@ def _number_manifest(inputs: dict, result: dict) -> dict:
     for metric in DO.METRICS:
         rows = result["history"][metric]
         if not rows:
-            metrics[metric] = {"denom": 0, "zones": [], "median": None, "median_pct": None}
+            metrics[metric] = {"date": None, "counts": [], "denom": 0, "zones": [],
+                               "median": None, "median_pct": None}
             continue
         last = rows[-1]
         denom = last["denom"]
         metrics[metric] = {
+            "date": last["date"],
+            "counts": list(last["zones"]),
             "denom": denom,
             "zones": [round(z / denom, 6) for z in last["zones"]],
             "median": last["median"], "median_pct": last["median_pct"],
@@ -110,7 +113,8 @@ def _number_manifest(inputs: dict, result: dict) -> dict:
             recs[m] = {"date": rec["date"], "pct": round(rec["pct"], 6), "zone": rec["zone"]}
         indices.append({"area": ix["area"], "code": ix["code"],
                         "name": ix.get("name", ""), "metrics": recs})
-    return {"feature": "功能一", "date": result["date"], "metrics": metrics,
+    return {"feature": "功能一", "date": result["date"],
+            "end_by_metric": result["end_by_metric"], "metrics": metrics,
             "indices": indices}
 
 
@@ -134,8 +138,39 @@ def _write_v464_oracle_artifacts(root: pathlib.Path) -> dict:
     dist = root / "reports_distribution" / DAY
     DO.write_inputs(dist / "distribution_oracle_inputs.json.gz", inputs)
     _write_json(dist / "history_manifest.json",
-                {"feature": "功能一", "date": result["date"], "history": result["history"]})
+                {"feature": "功能一", "date": result["date"],
+                 "end_by_metric": result["end_by_metric"], "history": result["history"]})
     _write_json(dist / "number_manifest.json", _number_manifest(inputs, result))
+    # 真实格式工件：使独立审计能对 CSV/Markdown/HTML 的原始只数、配平与口径说明
+    # 做同源对账（不是用一句话占位冒充完整分布报告）。
+    import distribution as _dist
+
+    def _prod_rows(oracle_rows):
+        out_rows = []
+        for rr in oracle_rows:
+            den = rr["denom"]
+            zz = rr["zones"]
+            rec = {"日期": rr["date"], "计入指数数": den,
+                   "中位数": rr["median"], "中位分位": rr["median_pct"]}
+            for z, count, ratio in zip(_dist.ZONES, zz, [x / den for x in zz]):
+                rec[z + "只数"] = count
+                rec[z] = ratio
+            out_rows.append(rec)
+        return out_rows
+
+    rows_by_metric = {m: _prod_rows(result["history"][m]) for m in DO.METRICS}
+    all_rows = [r["日期"] for rows in rows_by_metric.values() for r in rows]
+    report_meta = {
+        "total": 1, "loaded": 1, "failures": [],
+        "start": min(all_rows) if all_rows else "", "end": result["date"],
+        "end_by_metric": result["end_by_metric"],
+        "params": {"window": DO.WINDOW}, "data_end_by_area": {},
+        "counts_by_area": {}, "window_by_area": {}, "fallback_indices": [],
+        "metric_gaps": [], "target_unconfirmed": [],
+    }
+    for m in DO.METRICS:
+        _dist.write_csv(dist / f"distribution_{m}.csv", rows_by_metric[m])
+    _dist.write_report(dist, rows_by_metric, report_meta, "all")
 
     # ---- returns/c6 oracle：无 c4/c5 行；仅一个含 c6 的行 ----
     fin_points = [
@@ -211,11 +246,13 @@ def _make_repo(tmp_path: pathlib.Path, monkeypatch, *, version: int = 465,
         "<span data-claim='counts.rejected' data-claim-value='2'>2</span>"
         "<span data-claim='counts.unjudged' data-claim-value='0'>0</span>"
         "</div></body></html>")
-    dist_html = "<html><body>distribution</body></html>"
+    # 使用上面按新口径实际生成并封入夹具的分布 HTML（内嵌 JSON 不改写、不夹带脚本）。
+    _dist_report = next((root / "reports_distribution" / DAY).glob("估值分布_*.html"))
+    dist_html = _dist_report.read_text(encoding="utf-8")
     html = (
         "<!doctype html><html><head><meta charset='utf-8'></head><body>"
-        "<script type='application/json' id='doc-scr'>" + json.dumps(screen_html) + "</script>"
-        "<script type='application/json' id='doc-dist'>" + json.dumps(dist_html) + "</script>"
+        "<script type='application/json' id='doc-scr'>" + json.dumps(screen_html).replace("</", "<\\/") + "</script>"
+        "<script type='application/json' id='doc-dist'>" + json.dumps(dist_html).replace("</", "<\\/") + "</script>"
         "</body></html>")
     (out / "估值分布与选指报告_2026-12-19.html").write_text(html, encoding="utf-8")
     cl = claims_mod.claims_from_results(results, version=str(version),

@@ -281,8 +281,8 @@ def test_dyr_expensive_sells_clear_position_and_close_trade():
 
 
 def test_negative_pe_share_direction_and_positive_pe_unchanged():
-    """全负 PE/PB/PS 走 B 序（越负越便宜）也要低价多买、高价少买；正数路径不变。"""
-    # 全负 PE：-10 → -12 → -15 → -20，按估值序 B 数值越负越低（越便宜）
+    """全负 PE/PB/PS 走PC估值排序（越负越便宜）也要低价多买、高价少买；正数路径不变。"""
+    # 全负 PE：-10 → -12 → -15 → -20，按PC估值排序数值越负越低（越便宜）
     neg = bt.run(_days([-10.0] * 100 + [-12.0, -15.0, -20.0, -20.0],
                        "pe_ttm.mcw"), metric="PE")
     buys_neg = [r for r in neg.rows if r.action == "买入"]
@@ -303,7 +303,7 @@ def test_negative_pe_share_direction_and_positive_pe_unchanged():
 
 
 def test_pe_pb_ps_percentile_direction_unchanged():
-    """PE/PB/PS 仍走估值序 B：越高分位越高（卖），越低分位越低（买）。"""
+    """PE/PB/PS 仍走PC估值排序：越高分位越高（卖），越低分位越低（买）。"""
     n = 130
     for metric, fld in (("PE", "pe_ttm.mcw"), ("PB", "pb.mcw"),
                         ("PS", "ps_ttm.mcw")):
