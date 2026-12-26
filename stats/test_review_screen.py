@@ -488,10 +488,10 @@ def test_v399_outputs_label_official_dates_and_not_old_formula(monkeypatch, tmp)
     for label in labels:
         assert label in md, ("md", label)
         assert label in html, ("html", label)
-    # 新脚注：基金净资产规模（估算）=最新正式披露总份额×最新已公布官方单位净值。
+    # 说明/公式旁注不再进入用户可见HTML/MD（字段标签与官方日期仍保留）。
     new_formula = "最新正式披露总份额×最新已公布官方单位净值"
-    assert "基金净资产规模（估算）" in md and new_formula in md
-    assert "基金净资产规模（估算）" in html and new_formula in html
+    assert "基金净资产规模（估算）" not in md and new_formula not in md
+    assert "基金净资产规模（估算）" not in html and new_formula not in html
     for name, text in (("selected.csv", csv_text), ("report.md", md), ("html", html)):
         assert "份额×收盘价" not in text, name
         assert "IOPV" not in text, name
