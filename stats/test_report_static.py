@@ -55,7 +55,7 @@ def test_v389_distribution_tooltip_really_more_translucent_and_readable():
     assert "border-top:1px solid rgba(255,255,255,.28)" in tip
     assert "background:linear-gradient(135deg,rgba(12,32,21,.86),rgba(4,16,10,.80))" in tip
     # 用户要求tooltip横向紧凑、等宽数字、窄屏可用、不重叠；旧固定宽188px/两列布局删除。
-    for decl in ("width:max-content", "max-width:min(340px,calc(100vw - 24px))",
+    for decl in ("width:max-content", "max-width:calc(100vw - 24px)",
                  "padding:8px 10px", "font-size:11px", "line-height:1.40",
                  "gap:3px 10px", "display:flex;flex-wrap:wrap", "font-variant-numeric:tabular-nums"):
         assert decl in tip

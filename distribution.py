@@ -1054,7 +1054,7 @@ section.panel{margin:0 0 54px}
   -webkit-backdrop-filter:blur(26px) saturate(1.45) brightness(.80);
   backdrop-filter:blur(26px) saturate(1.45) brightness(.80);
   border:1px solid rgba(255,255,255,.40);border-radius:12px;padding:8px 10px;font-size:11px;
-  line-height:1.40;width:max-content;max-width:min(340px,calc(100vw - 24px));box-sizing:border-box;
+  line-height:1.40;width:max-content;max-width:calc(100vw - 24px);box-sizing:border-box;
   z-index:8;letter-spacing:.01em;
   box-shadow:0 18px 42px rgba(4,16,10,.16),inset 0 1px 0 rgba(255,255,255,.34),inset 0 0 0 1px rgba(255,255,255,.04);
   opacity:.96;transition:opacity .1s ease;
@@ -1066,7 +1066,7 @@ section.panel{margin:0 0 54px}
 .tip .tip-date b{font-size:11px;color:#fff;font-weight:700}
 .tip .tip-date span{font-variant-numeric:tabular-nums;white-space:nowrap;color:#eef6f1}
 .tip .tip-grid{display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px}
-.tip .tip-item{display:inline-flex;align-items:center;gap:3px;flex:0 0 auto;min-width:0}
+.tip .tip-item{display:inline-flex;align-items:center;gap:3px;flex:0 0 auto;min-width:0;white-space:nowrap}
 .tip .tip-item span{display:inline-flex;align-items:center;gap:4px;color:#eef6f1;white-space:nowrap;font-weight:600}
 .tip .tip-item b{color:#fff;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 .tip .tip-item .tip-n{font-style:normal;color:#d5e7da;font-size:10px;font-weight:600;white-space:nowrap;margin-left:1px;font-variant-numeric:tabular-nums}

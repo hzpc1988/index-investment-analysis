@@ -609,7 +609,7 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
     for no in ("area_counts", "市场只数"):
         if no in tiptext:
             tip_bad.append("tooltip 仍含 " + no)
-    for css_decl in ("width:max-content", "max-width:min(340px,calc(100vw - 24px))",
+    for css_decl in ("width:max-content", "max-width:calc(100vw - 24px)",
                      "display:flex;flex-wrap:wrap", "gap:3px 10px",
                      "font-variant-numeric:tabular-nums"):
         if css_decl not in dist_html:
