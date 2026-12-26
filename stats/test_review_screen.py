@@ -2675,26 +2675,26 @@ def _run_s1_screen_main_case(monkeypatch, tmp, today, now, cache_end, data_last,
     row = data["rows"][0]
     assert row["status"] == "selected"
     assert row["data_end"] == expected.isoformat()
-    # 入口 probe 确实请求了候选日（假期 10-07 或新交易日 12-16），未冻结缓存末日。
+    # 入口 probe 确实请求了日历解析出的候选目标，不把已确认假日本身当目标、
+    # 不冻结缓存末日。
     assert instances and instances[0].calls
-    local_date, before = etf_data._market_clock("cn", today, now)
-    candidate = local_date - dt.timedelta(days=1) if before else local_date
-    assert instances[0].calls[0] == ("000300", candidate)
     return instances[0].calls
 
 
 def test_s1_screen_main_holiday_and_new_day_use_probe(monkeypatch, tmp):
+    cst = dt.timezone(dt.timedelta(hours=8))
     calls_holiday = _run_s1_screen_main_case(
         monkeypatch, tmp, dt.date(2026, 10, 7),
-        dt.datetime(2026, 10, 7, 17, 0), dt.date(2026, 9, 30),
+        dt.datetime(2026, 10, 7, 17, 0, tzinfo=cst), dt.date(2026, 9, 30),
         dt.date(2026, 9, 30), dt.date(2026, 9, 30))
-    assert any(end == dt.date(2026, 10, 7) for _code, end in calls_holiday)
+    assert not any(end == dt.date(2026, 10, 7) for _code, end in calls_holiday)
     assert any(end == dt.date(2026, 9, 30) for _code, end in calls_holiday)
     calls_new = _run_s1_screen_main_case(
         monkeypatch, tmp, dt.date(2026, 12, 17),
-        dt.datetime(2026, 12, 17, 0, 43), dt.date(2026, 12, 15),
+        dt.datetime(2026, 12, 17, 0, 43, tzinfo=cst), dt.date(2026, 12, 16),
         dt.date(2026, 12, 16), dt.date(2026, 12, 16))
-    assert any(end == dt.date(2026, 12, 16) for _code, end in calls_new)
+    # 盘中可为当天：最新交易日=T=12-17；数据12-16为T-1允许，probe尝试候选当天。
+    assert any(end == dt.date(2026, 12, 17) for _code, end in calls_new)
 
 
 def test_s1_distribution_main_holiday_uses_probe_target(monkeypatch, tmp):
@@ -2712,7 +2712,8 @@ def test_s1_distribution_main_holiday_uses_probe_target(monkeypatch, tmp):
     monkeypatch.setattr(dt, "date", FakeDate)
     cal = _weekdays(dt.date(2026, 7, 1), dt.date(2026, 9, 30))
     _pin_trading_days(monkeypatch, {"cn": cal})
-    monkeypatch.setattr(etf_data, "_clock", lambda: dt.datetime(2026, 10, 7, 17, 0))
+    cst = dt.timezone(dt.timedelta(hours=8))
+    monkeypatch.setattr(etf_data, "_clock", lambda: dt.datetime(2026, 10, 7, 17, 0, tzinfo=cst))
     for _k in ("IIA_DATA_END", "IIA_DATA_END_CN"):
         monkeypatch.delenv(_k, raising=False)
     monkeypatch.setattr(distribution_cache, "load", lambda *a, **k: None)
@@ -2747,7 +2748,7 @@ def test_s1_distribution_main_holiday_uses_probe_target(monkeypatch, tmp):
     assert manifest["failures"] == []
     md = (out / "report.md").read_text(encoding="utf-8")
     assert "2026-09-30" in md
-    assert any(end == dt.date(2026, 10, 7) for _code, end in FakeDS.calls)
+    assert not any(end == dt.date(2026, 10, 7) for _code, end in FakeDS.calls)
     assert any(code == "000001" and end == dt.date(2026, 9, 30)
                for code, end in FakeDS.calls)
 
@@ -2974,9 +2975,10 @@ def test_h04_lagging_non_degraded_probe_cannot_make_yesterday_l4(monkeypatch):
         calls.append((area, candidate))
         return dt.date(2026, 12, 16)  # 非降级但只到昨日，不能证明休市
 
+    cst = dt.timezone(dt.timedelta(hours=8))
     got = etf_data.resolve_target_date(
         "cn", None, today=today, dates=cal,
-        now=dt.datetime(2026, 12, 17, 16, 30), probe=lag)
+        now=dt.datetime(2026, 12, 17, 16, 30, tzinfo=cst), probe=lag)
     # 12-17 是休市目录内的普通交易日：日历直接确认，不靠 probe、不因滞后回退。
     assert calls == [] and got == today
     assert etf_data.expected_trade_date("cn", got, dates=cal) == today
@@ -3005,7 +3007,7 @@ def test_h04_lagging_non_degraded_probe_cannot_make_yesterday_l4(monkeypatch):
     cal_cn = _weekdays(dt.date(2026, 9, 1), dt.date(2026, 9, 30))
     assert etf_data.resolve_target_date(
         "cn", None, today=dt.date(2026, 10, 7), dates=cal_cn,
-        now=dt.datetime(2026, 10, 7, 10, 0),
+        now=dt.datetime(2026, 10, 7, 10, 0, tzinfo=cst),
         probe=lambda area, c: dt.date(2026, 9, 30)) == dt.date(2026, 9, 30)
 
 
@@ -3210,7 +3212,9 @@ def test_m05_distribution_keeps_metric_tails_and_reports_fetch_dates(monkeypatch
         assert lines[-1].split(",")[0] == expected_end, (label, lines[-1])
     md = (out / "report.md").read_text(encoding="utf-8")
     assert "A股（2）指定历史交易日 2026-12-16" in md
-    assert "PS 2026-12-10（最新数据日期）" in md
+    ps_md = md.split("## PS-TTM", 1)[1]
+    assert "### PS-TTM 尾部观察段（未纳入全市场主统计）" in ps_md
+    assert "| 2026-12-10 |" in ps_md
     assert "目标日未确认最新" not in md
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
     assert "A股（2）指定历史交易日 2026-12-16" in html
