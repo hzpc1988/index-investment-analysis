@@ -120,15 +120,15 @@ def test_pb_9999_fixed_by_largest_remainder_in_html_md_csv(tmp_path):
     assert cells[1:6] == PB_DISPLAY
     assert cells[6:11] == [str(x) for x in PB_524]
     assert cells[11] == "524"
-    # 口径说明（含 PC估值排序、零值/财务原值、有效样本、历史起点）在 HTML 可见区与 Markdown 引言均存在。
-    assert len(distribution.METHOD_NOTES) == 11
+    # 口径/方法说明不再塞进用户可见 HTML/MD（保留代码内部）；报告必须不含该大段。
+    assert len(distribution.METHOD_NOTES) == 13
     for note in distribution.METHOD_NOTES:
-        assert note in md
-    visible = html_lib.unescape(re.sub(r"<[^>]+>", " ", re.search(
-        r'<section[^>]*class="[^"]*method-note[^"]*"[^>]*>(.*?)</section>',
-        html, re.S).group(1)))
-    for note in distribution.METHOD_NOTES:
-        assert note in visible
+        assert note not in md
+        assert note not in html
+    assert "## 口径" not in md
+    assert not re.search(r'<section[^>]*class="[^"]*method-note[^"]*"', html)
+    assert "完整性：成功取数" not in html and "完整性：成功取数" not in md
+    assert "生命周期口径" not in html and "生命周期口径" not in md
 
 
 def test_zero_denominator_no_row_and_nonnegative_balance_guard():
@@ -162,7 +162,7 @@ def test_format_audit_passes_and_catches_counts_display_method_tamper(tmp_path):
     assert not bad, bad
     ids = {c["id"] for c in checks}
     for needed in ("distribution.csv.raw_counts.PB", "distribution.html.display.PB",
-                   "distribution.md.display.PB", "distribution.method.explanations",
+                   "distribution.md.display.PB", "distribution.method.removed_from_report",
                    "distribution.tooltip.raw_counts"):
         assert needed in ids and next(c for c in checks if c["id"] == needed)["ok"]
 
@@ -180,10 +180,11 @@ def test_format_audit_passes_and_catches_counts_display_method_tamper(tmp_path):
     bad3, _ = _audit_bad(html, b3, manifest)
     assert "distribution.csv.raw_counts.PE" in bad3
 
-    # HTML 方法说明被删 -> 说明存在性检查失败。
-    bad4, _ = _audit_bad(re.sub(r'<section[^>]*class="[^"]*method-note[^"]*".*?</section>',
-                               "", html, flags=re.S), blobs, manifest)
-    assert "distribution.method.explanations" in bad4
+    # 用户可见 HTML 被塞回“口径”方法说明块 -> 用户报告删除要求检查失败。
+    bad4, _ = _audit_bad(
+        html + '<section class="method-note"><h2>口径</h2><p>不该出现的方法说明</p></section>',
+        blobs, manifest)
+    assert "distribution.method.removed_from_report" in bad4
 
     # HTML 原始只数明细被删 -> HTML 展示检查失败。
     bad5, _ = _audit_bad(re.sub(r'<details[^>]*class="raw-counts".*?</details>',

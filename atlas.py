@@ -113,8 +113,7 @@ def _previous_trading_day_before(area: str, base: dt.date) -> dt.date | None:
         probe_day = base - dt.timedelta(days=1)
         if probe_day < dt.date(2000, 1, 1):
             return None
-        _now = dt.datetime.combine(probe_day, dt.time(23, 59), tzinfo=dt.timezone.utc)
-        d = etf_data.resolve_target_date(area, None, today=probe_day, now=_now)
+        d = etf_data.resolve_target_date(area, probe_day)
         return d if isinstance(d, dt.date) and d < base else None
     except Exception:  # noqa: BLE001
         return None
@@ -237,11 +236,14 @@ def _cache_can_reuse(out: pathlib.Path, scr_dir: pathlib.Path,
 
 
 def _targets_ok(out: pathlib.Path, targets: dict | None) -> bool:
-    """报告数据截止日是否已覆盖探测目标日。"""
+    """报告是否已按本次各市场最新交易日（或指定历史交易日）生成。"""
     if not targets:
         return True
     try:
         meta = json.loads(_meta_path(out).read_text(encoding="utf-8"))
+        known = meta.get("latest_trading_day_by_area") or {}
+        if known:
+            return all(str(targets.get(a)) == str(known.get(a, "")) for a in targets)
         ends = meta.get("data_end_by_area") or {}
         for area, target in targets.items():
             if str(target) > str(ends.get(area, "")):
@@ -273,10 +275,19 @@ def _write_meta(out: pathlib.Path, scr_dir: pathlib.Path, dist_dir: pathlib.Path
         "counts": counts,
         "params_hash": _r.get("params_hash") if "_r" in locals() else "",
         "data_end_by_area": counts.get("data_end_by_area") or {},
+        "latest_trading_day_by_area": counts.get("latest_trading_day_by_area") or {},
         "counts_by_area": counts.get("counts_by_area") or {},
         "target_unconfirmed": list(target_unconfirmed or []),
         "target_confirmed": not bool(target_unconfirmed),
     }
+    try:
+        _dm = json.loads((dist_dir / "number_manifest.json").read_text(encoding="utf-8"))
+        meta["latest_stats_day"] = _dm.get("latest_stats_day")
+        meta["stats_day_by_metric"] = _dm.get("stats_day_by_metric") or {}
+        meta["stats_day_status"] = _dm.get("stats_day_status")
+        meta["date_mode"] = _dm.get("date_mode") or "latest"
+    except Exception:  # noqa: BLE001
+        pass
     tmp = _meta_path(out).with_name(".atlas_meta.json.tmp")
     tmp.write_text(_json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(_meta_path(out))
@@ -339,24 +350,32 @@ def _write_combined(out: pathlib.Path, trigger: str,
         pass
     _scr_ends = counts.get("data_end_by_area") or {}
     _dist_ends = _dist_meta.get("data_end_by_area") or {}
-    if _scr_ends and _dist_ends and _scr_ends != _dist_ends:
+    _scr_days = counts.get("latest_trading_day_by_area") or {}
+    _dist_days = _dist_meta.get("latest_trading_day_by_area") or {}
+    if _scr_days and _dist_days and _scr_days != _dist_days:
         raise ValueError(
-            "两份子报告实际数据日不一致，拒绝合并：" +
-            "；".join(f"{a}: screen={_scr_ends.get(a)} distribution={_dist_ends.get(a)}"
-                      for a in sorted(set(_scr_ends) | set(_dist_ends))
-                      if _scr_ends.get(a) != _dist_ends.get(a)))
+            "两份子报告最新交易日不一致，拒绝合并：" +
+            "；".join(f"{a}: screen={_scr_days.get(a)} distribution={_dist_days.get(a)}"
+                      for a in sorted(set(_scr_days) | set(_dist_days))
+                      if _scr_days.get(a) != _dist_days.get(a)))
     _unconf = sorted(set(target_unconfirmed or [])
                      | set(_results_obj.get("target_unconfirmed") or []))
     _date_text = ""
-    if _scr_ends:
+    if _scr_days or _scr_ends:
         import valuation_window as _vw
         _labels = {"cn": "A股", "hk": "港股", "us": "美股"}
         _wb = _dist_meta.get("window_by_area") or {}
         _area_counts = counts.get("counts_by_area") or {}
+        _mode = _dist_meta.get("date_mode") or "latest"
+        _shown = _scr_days or _scr_ends
         _date_text = " · ".join(
             _vw.area_date_fact(_labels.get(a, a), _area_counts.get(a, "—"),
-                               _scr_ends[a], _wb.get(a), unconfirmed=(a in _unconf))
-            for a in ("cn", "hk", "us") if a in _scr_ends)
+                               _shown[a], _wb.get(a), unconfirmed=(a in _unconf),
+                               mode=_mode)
+            for a in ("cn", "hk", "us") if a in _shown)
+        _stats_day = _dist_meta.get("latest_stats_day")
+        if _stats_day:
+            _date_text += f"；全市场估值分布最新统计日：{_stats_day}"
     selected = counts.get("selected", "—")
     total = counts.get("total", "—")
     cutoff = counts.get("data_cutoff", "—")
@@ -628,6 +647,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
     _old_area_ends = {a: os.environ.get(f"IIA_DATA_END_{a.upper()}") for a in ("cn", "hk", "us")}
     _old_auto = os.environ.get("IIA_TARGETS_FROM_AUTO")
     _old_unconfirmed = os.environ.get("IIA_TARGETS_UNCONFIRMED")
+    _old_date_mode = os.environ.get("IIA_DATE_MODE")
 
     def _restore_env() -> None:
         if _old_end is None:
@@ -651,6 +671,13 @@ def _main_impl(argv: list[str] | None = None) -> int:
             os.environ.pop("IIA_TARGETS_UNCONFIRMED", None)
         else:
             os.environ["IIA_TARGETS_UNCONFIRMED"] = _old_unconfirmed
+        if _old_date_mode is None:
+            os.environ.pop("IIA_DATE_MODE", None)
+        else:
+            os.environ["IIA_DATE_MODE"] = _old_date_mode
+
+    # 日期口径：显式 --data-end 叫“指定历史交易日”；自动探索叫“最新交易日”。
+    os.environ["IIA_DATE_MODE"] = "historical" if data_end else "latest"
 
     if targets:
         os.environ["IIA_DATA_END"] = max(targets.values()).isoformat()

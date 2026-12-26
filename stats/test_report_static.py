@@ -74,8 +74,8 @@ def test_v389_distribution_axis_line_is_clamped_to_x_axis_range_inclusive():
     assert 'line.style.left=(rect.left-sr.left+lineX)+"px";' in js  # 主图
     assert "line.style.left=(rect.left-sr.left+lineX)+\"px\";line.style.display=\"block\";}" in js  # 分母图
     # 悬浮框锚点与竖线完全一致：左半轴在竖线右，右半轴在竖线左（含钳到端点后的情形）
-    assert "showTip(metric,years,i,lineX);" in js
-    assert "showTip(metric,years,i,lineX+(rect.left-ar.left));" in js
+    assert "showTip(metric,years,i,lineX,opt);" in js
+    assert "showTip(metric,years,i,lineX+(rect.left-ar.left),opt);" in js
     # 旧的“竖线用原始鼠标 px、可跑进轴外留白”写法必须消失
     assert "Math.min(rect.left-sr.left+px,rect.width)" not in js
     assert "showTip(metric,years,i,px);" not in js

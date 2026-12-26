@@ -827,7 +827,7 @@ def render_header(d: ReportData) -> str:
     point_txt = f"{d.latest_cp:.2f}" if d.latest_cp is not None else "—"
     dyr_txt = f"{dy:.2f}%" if (dy is not None and dy == dy) else "—"
     cards = [
-        f'<div class="kpi metric"><div class="k">最新交易日</div>'
+        f'<div class="kpi metric"><div class="k">最新数据日期</div>'
         f'<div class="v">{esc(d.latest_date.isoformat()) if d.latest_date else "—"}</div>'
         f'<div class="line"><span class="sub">点位</span> <b class="mono">{point_txt}</b>'
         f'　<span class="sub">股息率</span> <b class="mono">{dyr_txt}</b></div></div>'

@@ -29,8 +29,8 @@ _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
 _LIVE_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
 
-#: 托管人官网官方净值适配器登记处。只有经过原始响应核验的托管人来源才能登记；
-#: 本轮核查没有取得可核实对应日期值，所以保持为空并在观测中如实标 not_available。
+#: 托管人官网官方净值适配器登记处：仅为可选补充来源，不要求取得，不因缺它阻塞或标缺失。
+#: 只有经过原始响应核验且真实取得的托管人来源才能登记；没有核验值就保持为空。
 _CUSTODIAN_ADAPTERS: dict[str, Any] = {}
 
 
@@ -227,18 +227,21 @@ _MANAGER_NAMES = {"159936": "广发基金", "159839": "汇添富基金", "159859
 
 
 def custodian_status(code: str, target_date: Any) -> dict[str, Any]:
-    """托管人官网来源状态：无核实适配器/无对应日期原始值就如实标不可用。"""
+    """托管人官网来源状态：可选补充源，不要求取得；已有真实核验值才返回可用值。"""
     if code in _CUSTODIAN_ADAPTERS:
         try:
             got = _CUSTODIAN_ADAPTERS[code](code, _iso(target_date) or str(target_date)[:10])
             if got:
                 return got
         except Exception as exc:  # noqa: BLE001
-            return {"state": "error", "reason": f"托管人官网适配器失败：{type(exc).__name__}"}
+            return {"state": "optional_error", "optional": True,
+                    "reason": f"托管人官网可选适配器异常：{type(exc).__name__}",
+                    "code": code,
+                    "target_date": _iso(target_date) or str(target_date)[:10]}
     return {
-        "state": "not_available",
-        "reason": ("本次未取得可核实的托管人官网对应日期净值；"
-                   "不以管理人页面或第三方数据冒充托管人来源"),
+        "state": "optional_not_required",
+        "optional": True,
+        "reason": "托管人官网为可选补充来源，不要求取得",
         "code": code,
         "target_date": _iso(target_date) or str(target_date)[:10],
     }
