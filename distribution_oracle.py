@@ -1095,13 +1095,25 @@ def _latest_index_snapshot(entries: Sequence[Mapping[str, Any]],
 
 def _stats_days_from_history(rows_by_metric: Mapping[str, Sequence[Mapping[str, Any]]]
                               ) -> dict[str, Any]:
-    """由独立重算的逐日 A/港/美贡献复算全市场主统计日（A/H 双市场门槛）。"""
+    """由独立重算的逐日 A/港/美贡献复算全市场主统计日（A/H 双市场 + 当日真实开市门槛）。"""
+    try:
+        import valuation_window as _vw_o
+    except Exception:  # noqa: BLE001
+        _vw_o = None
+
+    def _both_open(day: str) -> bool:
+        if _vw_o is None:
+            return False
+        return (_vw_o.market_open("cn", day) is True
+                and _vw_o.market_open("hk", day) is True)
+
     common: dict[str, list[str]] = {}
     for metric in METRICS:
         dates: list[str] = []
         for row in rows_by_metric.get(metric) or []:
             ac = row.get("area_counts") or {}
-            if int(ac.get("cn") or 0) > 0 and int(ac.get("hk") or 0) > 0:
+            if (int(ac.get("cn") or 0) > 0 and int(ac.get("hk") or 0) > 0
+                    and _both_open(str(row.get("date") or ""))):
                 dates.append(str(row.get("date") or ""))
         common[metric] = dates
     inter = set(common.get("PE") or []) & set(common.get("PB") or []) & set(common.get("PS") or [])
@@ -1446,7 +1458,13 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
             ac_exp = r_exp.get("area_counts") or {}
             a_h_two = int(ac_exp.get("cn") or 0) > 0 and int(ac_exp.get("hk") or 0) > 0
             sd_metric = result.get("stats_day_by_metric", {}).get(metric)
-            exp_main = bool(sd_metric and d <= sd_metric and a_h_two)
+            try:
+                import valuation_window as _vw_oracle
+                both_open = (_vw_oracle.market_open("cn", d) is True
+                             and _vw_oracle.market_open("hk", d) is True)
+            except Exception:  # noqa: BLE001
+                both_open = False
+            exp_main = bool(sd_metric and d <= sd_metric and a_h_two and both_open)
             if "a_h_two_markets" in r_got and bool(r_got.get("a_h_two_markets")) != a_h_two:
                 add_bad(f"{loc} a_h_two_markets: expected {a_h_two!r}, got {r_got.get('a_h_two_markets')!r}")
             if "in_main_stats" in r_got and bool(r_got.get("in_main_stats")) != exp_main:
@@ -1456,6 +1474,7 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
                 exp_rel = ("main" if exp_main else
                            "no_main_stats_day" if not sd_metric else
                            "after_stats_day" if d > sd_metric else
+                           "before_stats_day_market_closed" if not both_open else
                            "before_stats_day_missing_a_or_hk")
                 if str(r_got.get("main_relation") or "") != exp_rel:
                     add_bad(f"{loc} main_relation: expected {exp_rel!r}, got {r_got.get('main_relation')!r}")
@@ -1463,6 +1482,8 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
                 exp_tail = bool((not sd_metric) or d > sd_metric)
                 if bool(r_got.get("tail_stats")) != exp_tail:
                     add_bad(f"{loc} tail_stats: expected {exp_tail!r}, got {r_got.get('tail_stats')!r}")
+            if "both_markets_open" in r_got and bool(r_got.get("both_markets_open")) != both_open:
+                add_bad(f"{loc} both_markets_open: expected {both_open!r}, got {r_got.get('both_markets_open')!r}")
             cmp_float(r_got.get("median"), r_exp["median"], tol=float_tol,
                       field="history.median", loc=loc)
             cmp_float(r_got.get("median_pct"), r_exp["median_pct"], tol=float_tol,
