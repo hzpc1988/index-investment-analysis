@@ -90,9 +90,9 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
     assert "目标日未确认最新" not in html
     assert "目标日未确认最新" not in md
     assert "不能视为已确认最新" not in html and "不能视为已确认最新" not in md
-    assert "A股（6）实际数据日 2026-12-15（T）" in html
-    assert "美股（1）实际数据日 2026-12-14（T-1）" in html
-    assert "美股（1）实际数据日 2026-12-14（T-1）" in md
+    assert "A股（6）最新交易日 2026-12-15" in html
+    assert "美股（1）最新交易日 2026-12-15" in html
+    assert "美股（1）最新交易日 2026-12-15" in md
     assert "无可用分位/未进入估值分区" not in html
     assert "无可用分位/未进入估值分区" not in md
     # v482：标题旁不再放箭头；箭头+浮层移到“计入指数 [▾] 539”的标签与数字之间。
@@ -228,12 +228,12 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
         assert "最近有效值日 2026-12-" in line
     assert "最近有效值日" not in ps[-1]
 
-    # v485：删除顶部独立“实际数据日取数”重复块；市场实际数据日页头事实与 Markdown 信息保留。
+    # 最新数据日期取数清单/说明不再进入用户可见HTML或Markdown（明细在CSV/history）。
     assert "fallback-summary" not in html
-    assert "实际数据日取数（按实际日期计入）" not in html
-    assert "美股.INX 标普500：T-1（实际数据日 2026-12-14）" not in html
-    assert "实际数据日取数指数（按实际日期计入）" in md
-    assert "美股.INX 标普500：T-1（实际数据日 2026-12-14）" in md
+    assert "最新数据日期取数指数（按实际日期计入）" not in html
+    assert "美股.INX 标普500：T-1（最新数据日期 2026-12-14）" not in html
+    assert "最新数据日期取数指数（按实际日期计入）" not in md
+    assert "美股.INX 标普500：T-1（最新数据日期 2026-12-14）" not in md
     for body in folds.values():
         assert ".INX" not in body
 
@@ -325,21 +325,19 @@ def test_distribution_main_writes_mutually_exclusive_reason_categories(monkeypat
 
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
     md = (out / "report.md").read_text(encoding="utf-8")
-    folds = _fold_bodies(html)
-    assert _visible_lines(folds["PE"]) == [
-        "A股.000300 沪深300 PE 未计入 有有效值但无可用分位 最近有效值日 2026-12-15"]
-    assert _visible_lines(folds["PB"]) == [
-        "A股.000905 中证500 PB 未计入 未进入估值分区 最近有效值日 2026-12-15"]
-    assert _visible_lines(folds["PS"]) == [
-        "A股.000906 中证800 PS 未计入 无可用分位（T/T-1/T-2均无有效数据）"]
+    # 本查询只有A股、无港股：三指标都没有A+HK共同有效日 → 整个指标区块不显示，
+    # 不出现未计入折叠/占位/提示；原因明细仍在 manifest.metric_gaps（上文已核对）。
+    for label in ("PE", "PB", "PS"):
+        assert f'<section class="panel" id="{label.lower()}">' not in html
+        assert f"## {label}-TTM" not in md
+    for text in (html, md):
+        for bad in ("未计入", "指标窗口缺口", "无可用分位", "无数据",
+                    "暂无", "主统计", "尾部观察段", "非主统计", "主KPI",
+                    "口径", "说明", "提示", "注："):
+            assert bad not in text, bad
     assert "指标窗口缺口（不计入）" not in html and "指标窗口缺口（不计入）" not in md
     assert "目标日未确认最新" not in html and "目标日未确认最新" not in md
     assert "无可用分位/未进入估值分区" not in html
-    # T-1 回退只保留在 Markdown/页头市场事实中，不再输出 HTML 独立块，也不进入未计入卡。
-    assert "实际数据日取数（按实际日期计入）" not in html
-    assert "A股.000016 上证50：T-1（实际数据日 2026-12-14）" not in html
-    assert "A股.000016 上证50：T-1（实际数据日 2026-12-14）" in md
-    assert all("000016" not in body for body in folds.values())
 
 
 def test_gap_fold_empty_state_and_escaping():

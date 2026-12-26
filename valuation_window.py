@@ -1,14 +1,18 @@
 # -*- coding: utf-8 -*-
-"""估值取数日期窗口：目标交易日 T 起，至多回退 2 个市场交易日。
+"""估值取数日期窗口：最新交易日 T 起，至多回退 2 个市场交易日。
 
 规则（用户口径）：
-  - T 为对应市场最近已完成交易日，按该市场交易日历取 T-1、T-2（不是自然日）；
+  - T 为对应市场按官方/该市场交易日历、不晚于当前当地日期的最新交易日；
+    盘中可为当天，不要求已收盘。T 是日历事实，不代表 T 日数据已经齐全；
+    历史指定日期时对外叫“指定历史交易日”；
+  - 按该市场交易日历取 T-1、T-2（不是自然日）；
   - 每只指数、每个指标（PE/PB/PS）在 [T, T-1, T-2] 内找最近一个有有效数值的
     交易日；T 有就用 T，否则 T-1，再否则 T-2；
   - T-2 仍无有效值 → 停止，不向 T-3 继续回退，标记
     “T/T-1/T-2均无有效数据”，该指标无有效值（资料不全）；
-  - 取到的值必须归到实际日期；对外正文只写“实际数据日 YYYY-MM-DD（T-1/T-2）”，
-    不写“回退”，不冒充 T 日。
+  - 取到的值必须归到实际日期；对外明细只写“最新数据日期 YYYY-MM-DD（T-1/T-2）”
+    （即该字段实际采用值所属日，不晚于该市场最新交易日），不写“回退”，不冒充 T 日。
+    不得把旧值冒充 T 日，也不得把盘中未完成/实时估值当作日终成品。
 
 本模块只做日期/取值判定，不写盘、不取数。交易日历优先使用现有
 official_calendar.previous_open（官方完整日历），其次使用
@@ -18,6 +22,7 @@ etf_data.market_trading_dates（本地基准日频反推的交易日）——两
 from __future__ import annotations
 
 import datetime as dt
+import os
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
@@ -95,7 +100,7 @@ def trading_window(area: str, target: dt.date | str, *, code: str | None = None,
     """
     t = _as_date(target)
     if t is None:
-        raise ValueError(f"非法目标交易日：{target!r}")
+        raise ValueError(f"非法最新交易日：{target!r}")
     out = [t]
     explicit = list(dates) if dates is not None else None
     for _ in range(MAX_FALLBACK):
@@ -126,7 +131,7 @@ def window_offset(value: Any, window: Sequence[dt.date]) -> int | None:
 
 
 def actual_date_label(value: Any, window: Sequence[Any]) -> str:
-    """实际采用日期在 [T,T-1,T-2] 窗口内的标记：T / T-1 / T-2；窗外返回空。"""
+    """最新数据日期在 [T,T-1,T-2] 窗口内的标记：T / T-1 / T-2；窗外返回空。"""
     off = window_offset(value, window)
     if off is None:
         return ""
@@ -135,16 +140,36 @@ def actual_date_label(value: Any, window: Sequence[Any]) -> str:
     return f"T-{off}"
 
 
-def area_date_fact(area_label: str, count: Any, actual: Any,
-                   window: Sequence[Any] | None, *,
-                   unconfirmed: bool = False) -> str:
-    """报告头事实句：A股（520）实际数据日 2026-12-23（T）；
-    美股（1）实际数据日 2026-12-22（T-1）。正常只显示实际日期；仅日历未确认
-    时在实际数据日旁追加短标记“交易日未核实”，不恢复长警告。"""
-    actual_s = str(actual or "—")
-    label = actual_date_label(actual_s, window or [])
-    suffix = f"（{label}）" if label else ""
-    fact = f"{area_label}（{count}）实际数据日 {actual_s}{suffix}"
+def date_mode(explicit: bool | None = None) -> str:
+    """本次对外日期口径：``latest``=最新交易日，``historical``=指定历史交易日。
+
+    atlas 显式 ``--data-end`` 时写 ``IIA_DATE_MODE=historical``；直接入口只设置了
+    ``IIA_DATA_END`` 且不是自动探测时同样视为历史快照。缺省为最新交易日模式。
+    """
+    env = str(os.environ.get("IIA_DATE_MODE") or "").strip().lower()
+    if env in ("latest", "historical"):
+        return env
+    if explicit:
+        return "historical"
+    _per_area = any(os.environ.get(f"IIA_DATA_END_{a}") for a in ("CN", "HK", "US"))
+    if ((os.environ.get("IIA_DATA_END") or _per_area)
+            and os.environ.get("IIA_TARGETS_FROM_AUTO") != "1"):
+        return "historical"
+    return "latest"
+
+
+def area_date_fact(area_label: str, count: Any, trading_day: Any,
+                   window: Sequence[Any] | None = None, *,
+                   unconfirmed: bool = False, mode: str = "latest") -> str:
+    """报告头事实句：A股（520）最新交易日 2026-12-25；
+    历史模式：A股（520）指定历史交易日 2026-12-24。
+
+    页头只写最新交易日（或指定历史交易日）；具体指数/指标/字段实际采用值所属日
+    是“最新数据日期”，只在明细标，不放在页头冒充交易日。仅日历未确认时在
+    交易日旁追加短标记“交易日未核实”。"""
+    day_s = str(trading_day or "—")
+    label = "指定历史交易日" if mode == "historical" else "最新交易日"
+    fact = f"{area_label}（{count}）{label} {day_s}"
     return fact + ("，交易日未核实" if unconfirmed else "")
 
 
@@ -219,8 +244,9 @@ def pick_metrics(daily: Sequence[Any], window: Sequence[dt.date]
     return out
 
 
-def fallback_summary(picks: Mapping[str, Mapping[str, Any]], target: Any) -> str:
-    """生成报告可读的实际数据日说明；只有非 T 取值或缺失指标才出现文字。"""
+def fallback_summary(picks: Mapping[str, Mapping[str, Any]], target: Any,
+                     *, mode: str = "latest") -> str:
+    """生成报告可读的最新数据日期说明；只有非 T 取值或缺失指标才出现文字。"""
     parts: list[str] = []
     for metric in METRICS:
         rec = picks.get(metric) or {}
@@ -231,7 +257,8 @@ def fallback_summary(picks: Mapping[str, Mapping[str, Any]], target: Any) -> str
     if not parts:
         return ""
     t = _as_date(target)
-    return f"估值实际数据日（目标交易日 T={t.isoformat() if t else target}）：" + "；".join(parts)
+    word = "指定历史交易日" if mode == "historical" else "最新交易日"
+    return f"估值最新数据日期（{word} T={t.isoformat() if t else target}）：" + "；".join(parts)
 
 
 def _get(obj: Any, key: str, default: Any = None) -> Any:

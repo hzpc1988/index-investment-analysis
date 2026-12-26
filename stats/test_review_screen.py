@@ -488,10 +488,10 @@ def test_v399_outputs_label_official_dates_and_not_old_formula(monkeypatch, tmp)
     for label in labels:
         assert label in md, ("md", label)
         assert label in html, ("html", label)
-    # 新脚注：基金净资产规模（估算）=最新正式披露总份额×最新已公布官方单位净值。
+    # 说明/公式旁注不再进入用户可见HTML/MD（字段标签与官方日期仍保留）。
     new_formula = "最新正式披露总份额×最新已公布官方单位净值"
-    assert "基金净资产规模（估算）" in md and new_formula in md
-    assert "基金净资产规模（估算）" in html and new_formula in html
+    assert "基金净资产规模（估算）" not in md and new_formula not in md
+    assert "基金净资产规模（估算）" not in html and new_formula not in html
     for name, text in (("selected.csv", csv_text), ("report.md", md), ("html", html)):
         assert "份额×收盘价" not in text, name
         assert "IOPV" not in text, name
@@ -679,15 +679,15 @@ def test_r06_screen_one_rejects_degraded_and_stale_daily(monkeypatch):
     assert row.data_end == "2026-12-15"
     assert not row.current_pcts  # 未进入统计
 
-    # 非降级但末日落后于目标截止日：旧快照不得当当日。
+    # 非降级但末日落后于指定历史交易日：旧快照不得当当日。
     row = screen.screen_one(info, DS(_daily_ending(dt.date(2026, 12, 1)), degraded=False))
-    assert row.status == "unjudged" and "未更新至目标截止日" in row.fail_reason
+    assert row.status == "unjudged" and "未更新至指定历史交易日" in row.fail_reason
     assert row.data_end == "2026-12-01"
     assert not row.current_pcts
 
-    # 未来日频（晚于目标截止日）：同样拒绝。
+    # 未来日频（晚于指定历史交易日）：同样拒绝。
     row = screen.screen_one(info, DS(_daily_ending(dt.date(2026, 12, 20)), degraded=False))
-    assert row.status == "unjudged" and "晚于目标截止日" in row.fail_reason
+    assert row.status == "unjudged" and "晚于指定历史交易日" in row.fail_reason
 
 
 def test_r06_screen_one_rejects_degraded_financials(monkeypatch):
@@ -745,7 +745,7 @@ def test_r06_write_outputs_downgrades_lagging_and_reports_min_cutoff(monkeypatch
     assert len(lag) == 1 and lag[0]["code"] == "111111" and lag[0]["target"] == "2026-12-15"
     data = json.loads((tmp / "out" / "results.json").read_text(encoding="utf-8"))
     assert any(r["code"] == "111111" and r["status"] == "unjudged" for r in data["rows"])
-    assert "数据截止落后" in (tmp / "out" / "report.md").read_text(encoding="utf-8")
+    assert "最新数据日期落后" in (tmp / "out" / "report.md").read_text(encoding="utf-8")
 
 
 # ====================================================================== R-07
@@ -1639,7 +1639,7 @@ def test_h04_load_one_rejects_degraded_and_stale(monkeypatch):
     assert "降级" in str(ei.value)
     with pytest.raises(RuntimeError) as ei2:
         distribution.load_one(info, DS(False))
-    assert "未达目标日" in str(ei2.value)
+    assert "未达最新交易日" in str(ei2.value)
 
 
 def test_h04_distribution_main_degraded_primary_does_not_truncate_axis(monkeypatch, tmp):
@@ -1691,7 +1691,7 @@ def test_h04_distribution_main_degraded_primary_does_not_truncate_axis(monkeypat
     csv_lines = (out / "distribution_PE.csv").read_text(encoding="utf-8-sig").splitlines()
     assert csv_lines[-1].split(",")[0] == "2026-12-10"
     md = (out / "report.md").read_text(encoding="utf-8")
-    assert "成功取数 1" in md and "取数失败 1" in md
+    assert "成功取数" not in md and "取数失败" not in md
     assert "2026-12-10" in md and "A股 2026-12-08" not in md
     html_files = list(out.glob("估值分布_*.html"))
     assert html_files and "2026-12-10" in html_files[0].read_text(encoding="utf-8")
@@ -1737,20 +1737,20 @@ def test_m02_cached_end_resolves_holiday_weekend_and_markets(monkeypatch):
     assert screen._cached_end(cn_info) == dt.date(2026, 9, 30)
     monkeypatch.setattr(screen, "RUN_END", dt.date(2026, 11, 1))
     assert screen._cached_end(cn_info) == dt.date(2026, 10, 30)
-    # R2：默认目标按市场当地时钟与收盘时刻求最近已完成交易日，不再取缓存末日。
+    # 最新交易日按各市场当地日历日期（盘中可为当天、不要求已收盘），不再取缓存末日。
     import etf_data
     today = dt.date(2026, 12, 17)
     cal_cn = [d for d in cn_cal if d <= dt.date(2026, 12, 15)]
     cal_hk = _weekdays(dt.date(2026, 9, 1), dt.date(2026, 12, 15))
     cal_us = _weekdays(dt.date(2026, 9, 1), dt.date(2026, 12, 14))
     bjt = dt.timezone(dt.timedelta(hours=8))
-    now_pre = dt.datetime(2026, 12, 17, 0, 43, tzinfo=bjt)  # 北京时间：A/HK 盘前，US 仍在 12-16 盘中
-    assert etf_data.resolve_target_date("cn", None, today=today, dates=cal_cn, now=now_pre) == dt.date(2026, 12, 16)
-    assert etf_data.resolve_target_date("hk", None, today=today, dates=cal_hk, now=now_pre) == dt.date(2026, 12, 16)
-    assert etf_data.resolve_target_date("us", None, today=today, dates=cal_us, now=now_pre) == dt.date(2026, 12, 15)
-    now_cn_close = dt.datetime(2026, 12, 17, 16, 0, tzinfo=bjt)  # A股收盘后：今日已完成；US 当地仍 03:00 盘前
+    now_pre = dt.datetime(2026, 12, 17, 0, 43, tzinfo=bjt)  # 北京时间：A/HK 当地已到 12-17，US 当地 12-16
+    assert etf_data.resolve_target_date("cn", None, today=today, dates=cal_cn, now=now_pre) == dt.date(2026, 12, 17)
+    assert etf_data.resolve_target_date("hk", None, today=today, dates=cal_hk, now=now_pre) == dt.date(2026, 12, 17)
+    assert etf_data.resolve_target_date("us", None, today=today, dates=cal_us, now=now_pre) == dt.date(2026, 12, 16)
+    now_cn_close = dt.datetime(2026, 12, 17, 16, 0, tzinfo=bjt)  # US 当地也已是 12-17（当日可为最新交易日）
     assert etf_data.resolve_target_date("cn", None, today=today, dates=cal_cn, now=now_cn_close) == dt.date(2026, 12, 17)
-    assert etf_data.resolve_target_date("us", None, today=today, dates=cal_us, now=now_cn_close) == dt.date(2026, 12, 16)
+    assert etf_data.resolve_target_date("us", None, today=today, dates=cal_us, now=now_cn_close) == dt.date(2026, 12, 17)
     # 周中假期（2026-10-07）：默认目标回退到节前最后交易日 09-30。
     assert etf_data.resolve_target_date(
         "cn", None, today=dt.date(2026, 10, 7),
@@ -1815,7 +1815,9 @@ def test_m02_direct_main_uses_per_market_targets(monkeypatch, tmp):
     from zoneinfo import ZoneInfo
     today = dt.date.today()
     week = _weekdays(today - dt.timedelta(days=40), today)
-    calendars = {"cn": week, "hk": week, "us": week}
+    # 2026-12-25：A股开市，港股/美股圣诞休市；用真实休市的市场日历。
+    calendars = {"cn": week, "hk": [d for d in week if d != dt.date(2026, 12, 25)],
+                 "us": [d for d in week if d != dt.date(2026, 12, 25)]}
     _pin_trading_days(monkeypatch, calendars)
     clock = dt.datetime.combine(today, dt.time(0, 43))
     monkeypatch.setattr(etf_data, "_clock",
@@ -1845,16 +1847,13 @@ def test_m02_direct_main_uses_per_market_targets(monkeypatch, tmp):
                       "--out", str(tmp / "out_direct")])
     assert rc == 0, rc
     assert screen.RUN_END is None
-    # 独立按各市场当地时钟+收盘时刻推期望（不依赖测试运行日 weekday）
+    # 各市场按当地日期取不晚于该日期的最新交易日（不要求已收盘，不因未收盘回退）。
     local_tz = clock.astimezone().tzinfo
     tzmap = {"cn": "Asia/Shanghai", "hk": "Asia/Hong_Kong", "us": "America/New_York"}
-    closemap = {"cn": (15, 0), "hk": (16, 0), "us": (16, 0)}
     for area in ("cn", "hk", "us"):
         aware = clock.replace(tzinfo=local_tz).astimezone(ZoneInfo(tzmap[area]))
         cand = aware.date()
-        if (aware.hour, aware.minute) < closemap[area]:
-            cand -= dt.timedelta(days=1)
-        exp = max(d for d in week if d <= cand)
+        exp = max(d for d in calendars[area] if d <= cand)
         assert seen[area] == exp, (area, seen[area], exp, aware)
 
 
@@ -2239,7 +2238,7 @@ def test_r3_distribution_per_market_area_end_keeps_real_dates(monkeypatch, tmp):
     from stats import distribution_cache
     monkeypatch.setattr(distribution_cache, "load", lambda *a, **k: None)
     monkeypatch.setattr(distribution_cache, "save", lambda *a, **k: None)
-    # 本用例聚焦逐市场实际数据日与单一共同 A 股轴的一致性，不再关闭任何尾部裁剪。
+    # 本用例聚焦显式历史模式下逐市场指定历史交易日与最新数据日期的区分。
     monkeypatch.setenv("IIA_ATLAS_CHILD", "1")
     monkeypatch.setenv("IIA_DATA_END_CN", "2026-12-16")
     monkeypatch.setenv("IIA_DATA_END_US", "2026-12-15")
@@ -2278,11 +2277,11 @@ def test_r3_distribution_per_market_area_end_keeps_real_dates(monkeypatch, tmp):
     csv_lines = (out / "distribution_PE.csv").read_text(encoding="utf-8-sig").splitlines()
     assert csv_lines[-1].split(",")[0] == "2026-12-16"
     md = (out / "report.md").read_text(encoding="utf-8")
-    assert "A股（1）实际数据日 2026-12-16（T）" in md and "美股（1）实际数据日 2026-12-15（T）" in md
+    assert "A股（1）指定历史交易日 2026-12-16" in md and "美股（1）指定历史交易日 2026-12-15" in md
     html_files = list(out.glob("估值分布_*.html"))
     assert html_files
     html = html_files[0].read_text(encoding="utf-8")
-    assert "A股（1）实际数据日 2026-12-16（T）" in html and "美股（1）实际数据日 2026-12-15（T）" in html
+    assert "A股（1）指定历史交易日 2026-12-16" in html and "美股（1）指定历史交易日 2026-12-15" in html
 
 
 def test_r4_resume_old_selected_invalidated_by_etf_metric_change(monkeypatch, tmp):
@@ -2578,26 +2577,26 @@ def test_s1_holiday_target_when_cached_calendar_ends_before_holiday():
     assert etf_data.resolve_target_date(
         "cn", None, today=today, dates=cal,
         now=dt.datetime(2026, 10, 7, 17, 0, tzinfo=cst)) == dt.date(2026, 9, 30)
-    # 节后首日盘前：最近已完成交易日仍是节前 09-30（10-07 是假期）。
+    # 节后首日（10-08 已是新交易日，盘前也可作为最新交易日）。
     assert etf_data.resolve_target_date(
         "cn", None, today=dt.date(2026, 10, 8), dates=cal,
-        now=dt.datetime(2026, 10, 8, 10, 0, tzinfo=cst)) == dt.date(2026, 9, 30)
-    # R2：普通新交易日不能被冻结到缓存末日；live probe 发现 12-16 仍主动推进。
+        now=dt.datetime(2026, 10, 8, 10, 0, tzinfo=cst)) == dt.date(2026, 10, 8)
+    # 普通新交易日按日历推进到当地日期当天，不被缓存末日冻结，也不等 live probe。
     cal_new = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 12, 15))
     assert etf_data.resolve_target_date(
         "cn", None, today=dt.date(2026, 12, 17), dates=cal_new,
-        now=dt.datetime(2026, 12, 17, 0, 43, tzinfo=cst)) == dt.date(2026, 12, 16)
+        now=dt.datetime(2026, 12, 17, 0, 43, tzinfo=cst)) == dt.date(2026, 12, 17)
     probe_calls = []
     assert etf_data.resolve_target_date(
         "cn", None, today=today, dates=cal,
         now=dt.datetime(2026, 10, 7, 10, 0, tzinfo=cst),
         probe=lambda area, cand: (probe_calls.append((area, cand)) or dt.date(2026, 9, 30))
     ) == dt.date(2026, 9, 30)
-    assert probe_calls == [("cn", dt.date(2026, 10, 6))]
+    assert probe_calls == []  # 已知休市由休市目录直接回退，不再依赖 probe
     assert etf_data.resolve_target_date(
         "cn", None, today=dt.date(2026, 12, 17), dates=cal_new,
         now=dt.datetime(2026, 12, 17, 0, 43, tzinfo=cst),
-        probe=lambda area, cand: dt.date(2026, 12, 16)) == dt.date(2026, 12, 16)
+        probe=lambda area, cand: dt.date(2026, 12, 16)) == dt.date(2026, 12, 17)
     # 探测失败但属于已知休市：仍回退节前日；非休市则按待确认交易日保守尝试。
     assert etf_data.resolve_target_date(
         "cn", None, today=today, dates=cal,
@@ -2676,26 +2675,26 @@ def _run_s1_screen_main_case(monkeypatch, tmp, today, now, cache_end, data_last,
     row = data["rows"][0]
     assert row["status"] == "selected"
     assert row["data_end"] == expected.isoformat()
-    # 入口 probe 确实请求了候选日（假期 10-07 或新交易日 12-16），未冻结缓存末日。
+    # 入口 probe 确实请求了日历解析出的候选目标，不把已确认假日本身当目标、
+    # 不冻结缓存末日。
     assert instances and instances[0].calls
-    local_date, before = etf_data._market_clock("cn", today, now)
-    candidate = local_date - dt.timedelta(days=1) if before else local_date
-    assert instances[0].calls[0] == ("000300", candidate)
     return instances[0].calls
 
 
 def test_s1_screen_main_holiday_and_new_day_use_probe(monkeypatch, tmp):
+    cst = dt.timezone(dt.timedelta(hours=8))
     calls_holiday = _run_s1_screen_main_case(
         monkeypatch, tmp, dt.date(2026, 10, 7),
-        dt.datetime(2026, 10, 7, 17, 0), dt.date(2026, 9, 30),
+        dt.datetime(2026, 10, 7, 17, 0, tzinfo=cst), dt.date(2026, 9, 30),
         dt.date(2026, 9, 30), dt.date(2026, 9, 30))
-    assert any(end == dt.date(2026, 10, 7) for _code, end in calls_holiday)
+    assert not any(end == dt.date(2026, 10, 7) for _code, end in calls_holiday)
     assert any(end == dt.date(2026, 9, 30) for _code, end in calls_holiday)
     calls_new = _run_s1_screen_main_case(
         monkeypatch, tmp, dt.date(2026, 12, 17),
-        dt.datetime(2026, 12, 17, 0, 43), dt.date(2026, 12, 15),
+        dt.datetime(2026, 12, 17, 0, 43, tzinfo=cst), dt.date(2026, 12, 16),
         dt.date(2026, 12, 16), dt.date(2026, 12, 16))
-    assert any(end == dt.date(2026, 12, 16) for _code, end in calls_new)
+    # 盘中可为当天：最新交易日=T=12-17；数据12-16为T-1允许，probe尝试候选当天。
+    assert any(end == dt.date(2026, 12, 17) for _code, end in calls_new)
 
 
 def test_s1_distribution_main_holiday_uses_probe_target(monkeypatch, tmp):
@@ -2713,7 +2712,8 @@ def test_s1_distribution_main_holiday_uses_probe_target(monkeypatch, tmp):
     monkeypatch.setattr(dt, "date", FakeDate)
     cal = _weekdays(dt.date(2026, 7, 1), dt.date(2026, 9, 30))
     _pin_trading_days(monkeypatch, {"cn": cal})
-    monkeypatch.setattr(etf_data, "_clock", lambda: dt.datetime(2026, 10, 7, 17, 0))
+    cst = dt.timezone(dt.timedelta(hours=8))
+    monkeypatch.setattr(etf_data, "_clock", lambda: dt.datetime(2026, 10, 7, 17, 0, tzinfo=cst))
     for _k in ("IIA_DATA_END", "IIA_DATA_END_CN"):
         monkeypatch.delenv(_k, raising=False)
     monkeypatch.setattr(distribution_cache, "load", lambda *a, **k: None)
@@ -2748,7 +2748,7 @@ def test_s1_distribution_main_holiday_uses_probe_target(monkeypatch, tmp):
     assert manifest["failures"] == []
     md = (out / "report.md").read_text(encoding="utf-8")
     assert "2026-09-30" in md
-    assert any(end == dt.date(2026, 10, 7) for _code, end in FakeDS.calls)
+    assert not any(end == dt.date(2026, 10, 7) for _code, end in FakeDS.calls)
     assert any(code == "000001" and end == dt.date(2026, 9, 30)
                for code, end in FakeDS.calls)
 
@@ -2975,10 +2975,12 @@ def test_h04_lagging_non_degraded_probe_cannot_make_yesterday_l4(monkeypatch):
         calls.append((area, candidate))
         return dt.date(2026, 12, 16)  # 非降级但只到昨日，不能证明休市
 
+    cst = dt.timezone(dt.timedelta(hours=8))
     got = etf_data.resolve_target_date(
         "cn", None, today=today, dates=cal,
-        now=dt.datetime(2026, 12, 17, 16, 30), probe=lag)
-    assert calls == [("cn", today)] and got == today
+        now=dt.datetime(2026, 12, 17, 16, 30, tzinfo=cst), probe=lag)
+    # 12-17 是休市目录内的普通交易日：日历直接确认，不靠 probe、不因滞后回退。
+    assert calls == [] and got == today
     assert etf_data.expected_trade_date("cn", got, dates=cal) == today
     out = {"trade_date": "2026-12-16", "nav_date": "2026-12-16",
            "shares_date": "2026-12-16",
@@ -3005,7 +3007,7 @@ def test_h04_lagging_non_degraded_probe_cannot_make_yesterday_l4(monkeypatch):
     cal_cn = _weekdays(dt.date(2026, 9, 1), dt.date(2026, 9, 30))
     assert etf_data.resolve_target_date(
         "cn", None, today=dt.date(2026, 10, 7), dates=cal_cn,
-        now=dt.datetime(2026, 10, 7, 10, 0),
+        now=dt.datetime(2026, 10, 7, 10, 0, tzinfo=cst),
         probe=lambda area, c: dt.date(2026, 9, 30)) == dt.date(2026, 9, 30)
 
 
@@ -3033,8 +3035,8 @@ def test_m01_unified_explicit_weekend_holiday_targets():
         "us", None, today=dt.date(2026, 12, 28), dates=us_cal,
         now=dt.datetime(2026, 12, 28, 14, 0, tzinfo=dt.timezone.utc),
         probe=probe)
-    assert got == dt.date(2026, 12, 24)
-    assert calls == [("us", dt.date(2026, 12, 25))]
+    assert got == dt.date(2026, 12, 28)
+    assert calls == []
     assert etf_data.expected_trade_date(
         "us", dt.date(2026, 12, 25), dates=us_cal) == dt.date(2026, 12, 24)
     calls.clear()
@@ -3043,7 +3045,7 @@ def test_m01_unified_explicit_weekend_holiday_targets():
         now=dt.datetime(2026, 12, 26, 22, 0, tzinfo=dt.timezone.utc),
         probe=probe)
     assert got2 == dt.date(2026, 12, 24)
-    assert calls == [("us", dt.date(2026, 12, 25))]
+    assert calls == []
     assert etf_data.resolve_target_date(
         "us", dt.date(2026, 12, 25), today=dt.date(2026, 12, 28),
         dates=us_cal) == dt.date(2026, 12, 24)
@@ -3094,8 +3096,9 @@ def test_m03_detect_targets_probe_failure_falls_back_to_cache_not_today(monkeypa
     monkeypatch.setattr(snapshot, "last_data_date", lambda area, code: cached)
     monkeypatch.setattr(snapshot, "_probe_date", lambda info, e: (None, False))
     out = snapshot.detect_targets(items=[item], end=end)
-    assert out == {"cn": cached}
-    assert "cn" in snapshot.LAST_PROBE_UNCONFIRMED
+    # 显式历史日按“指定历史交易日”解析：官方日历确认 12-17，不因 probe 失败回退缓存。
+    assert out == {"cn": end}
+    assert "cn" not in snapshot.LAST_PROBE_UNCONFIRMED
 
 
 def test_m04_resume_revalidates_selected_official_dates(monkeypatch, tmp):
@@ -3208,12 +3211,20 @@ def test_m05_distribution_keeps_metric_tails_and_reports_fetch_dates(monkeypatch
         lines = (out / f"distribution_{label}.csv").read_text(encoding="utf-8-sig").splitlines()
         assert lines[-1].split(",")[0] == expected_end, (label, lines[-1])
     md = (out / "report.md").read_text(encoding="utf-8")
-    assert "A股（2）实际数据日 2026-12-16" in md
-    assert "PE 2026-12-16；PB 2026-12-16；PS 2026-12-10" in md
+    assert "A股（2）指定历史交易日 2026-12-16" in md
     assert "目标日未确认最新" not in md
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
-    assert "A股（2）实际数据日 2026-12-16" in html
-    assert "PS-TTM 五区原始只数（2026-12-10）" in html
+    assert "A股（2）指定历史交易日 2026-12-16" in html
+    # 该查询只有A股、无港股，三指标都没有A+HK共同有效日：整个指标区块不显示，
+    # 不出现“暂无/无数据/尾段/主统计”等占位句或名称；原始CSV/history仍保留2026-12-10。
+    for label in ("PE", "PB", "PS"):
+        assert f"## {label}-TTM" not in md
+        assert f'<section class="panel" id="{label.lower()}">' not in html
+    for bad in ("无三指标同一可用日", "无数据", "暂无", "尾部观察段", "非主统计",
+                "主统计", "主KPI", "口径", "完整性", "说明", "提示", "注："):
+        assert bad not in html, bad
+        assert bad not in md, bad
+    assert "2026-12-10" not in html and "2026-12-10" not in md
     assert "目标日未确认最新" not in html
 
 
@@ -3287,7 +3298,8 @@ def test_h4_snapshot_lagging_success_to_atlas_chain_never_fresh_l4(monkeypatch, 
     # 1) 主入口目标探测：非降级但只到昨日的成功响应不能把目标降回 cached。
     got = snapshot.detect_targets()
     assert got["cn"] == target, (got, target, cached)
-    assert "cn" in snapshot.LAST_PROBE_UNCONFIRMED
+    # 日历（官方）已确认最新交易日：probe 只到昨日并不使交易日“未确认”。
+    assert "cn" not in snapshot.LAST_PROBE_UNCONFIRMED
     assert calls and calls[0][1] == today
     # 2) atlas 主链：真实 detect_targets → 子任务 env 自动目标/未确认标记。
     monkeypatch.setattr(atlas, "BASE", tmp)
@@ -3358,7 +3370,7 @@ def test_h4_snapshot_lagging_success_to_atlas_chain_never_fresh_l4(monkeypatch, 
     assert rc == 3, rc
     assert seen["auto_flag"] == "1"
     assert seen["env_target"] == target.isoformat()
-    assert "cn" in (seen["env_unconfirmed"] or "")
+    assert not (seen["env_unconfirmed"] or "")
     assert seen["child_target"] == target
     assert seen["fresh"]["data_fresh"] is False
     assert seen["fresh"]["tier"] != "L4"
@@ -3367,8 +3379,8 @@ def test_h4_snapshot_lagging_success_to_atlas_chain_never_fresh_l4(monkeypatch, 
     # N3：未确认状态真正进入 meta/build_info/合并页，不复用时不静默。
     meta = json.loads((out / ".atlas_meta.json").read_text(encoding="utf-8"))
     bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
-    assert meta["target_unconfirmed"] == ["cn"] and meta["target_confirmed"] is False
-    assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
+    assert meta["target_unconfirmed"] == [] and meta["target_confirmed"] is True
+    assert bi["target_unconfirmed"] == [] and bi["target_confirmed"] is True
     html_out = next(out.glob("估值分布与选指报告_*.html")).read_text(encoding="utf-8")
     assert "目标日未确认最新" not in html_out and "不能视为已确认最新" not in html_out
     assert "hero-facts" not in html_out
@@ -3483,11 +3495,11 @@ def test_n2_n3_unconfirmed_propagates_to_screen_outputs(monkeypatch, tmp):
     assert bi["target_unconfirmed"] == ["cn", "hk"] and bi["target_confirmed"] is False
     md = (out / "report.md").read_text(encoding="utf-8")
     assert "目标日未确认最新" not in md and "不能视为已确认最新" not in md
-    assert "实际数据日" in md
+    assert "最新交易日" in md
     html_file = next(out.glob("选指报告_*.html"))
     html_txt = html_file.read_text(encoding="utf-8")
     assert "目标日未确认最新" not in html_txt and "不能视为已确认最新" not in html_txt
-    assert "实际数据日" in html_txt
+    assert "最新交易日" in html_txt
 
 
 # ===================================================== v396 最终传播缺口 N4/R1
@@ -3532,20 +3544,20 @@ def test_n4_direct_screen_probe_unconfirmed_and_lag_propagate(monkeypatch, tmp, 
         out = tmp / f"out_direct_{mode}"
         capsys.readouterr()
         rc = screen.main(["--screen-only", "--codes", "000300", "--out", str(out)])
-        # v471：探针未确认只传播警告/未判定，不按比例中止；本用例 1 只未判定 → 3。
+        # 最新交易日由官方/权威日历确认：probe 滞后或失败不再把日历事实改成未确认。
         assert rc == 3, mode
         assert seen_target["target"] == target
         res = json.loads((out / "results.json").read_text(encoding="utf-8"))
-        assert res["target_unconfirmed"] == ["cn"], (mode, res.get("target_unconfirmed"))
-        assert res["target_confirmed"] is False
+        assert res["target_unconfirmed"] == [], (mode, res.get("target_unconfirmed"))
+        assert res["target_confirmed"] is True
         bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
-        assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
+        assert bi["target_unconfirmed"] == [] and bi["target_confirmed"] is True
         md = (out / "report.md").read_text(encoding="utf-8")
         assert "目标日未确认最新" not in md and "不能视为已确认最新" not in md
-        assert "实际数据日" in md
+        assert "最新交易日" in md
         html = next(out.glob("选指报告_*.html")).read_text(encoding="utf-8")
         assert "目标日未确认最新" not in html and "不能视为已确认最新" not in html
-        assert "实际数据日" in html
+        assert "最新交易日" in html
         assert "目标日未确认最新" not in capsys.readouterr().out
     # 显式历史目标不算未确认；也不因 probe 未确认污染。
     monkeypatch.setenv("IIA_DATA_END_CN", cached.isoformat())
@@ -3603,10 +3615,10 @@ def test_n4_direct_distribution_probe_unconfirmed_propagates(monkeypatch, tmp, c
                             "--out", str(out), "--workers", "1"])
     assert rc == 0, rc
     manifest = json.loads((out / "number_manifest.json").read_text(encoding="utf-8"))
-    assert manifest["target_unconfirmed"] == ["cn"]
-    assert manifest["target_confirmed"] is False
+    assert manifest["target_unconfirmed"] == []
+    assert manifest["target_confirmed"] is True
     bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
-    assert bi["target_unconfirmed"] == ["cn"] and bi["target_confirmed"] is False
+    assert bi["target_unconfirmed"] == [] and bi["target_confirmed"] is True
     md = (out / "report.md").read_text(encoding="utf-8")
     assert "目标日未确认最新" not in md
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")

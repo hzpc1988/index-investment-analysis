@@ -750,7 +750,7 @@ def _cached_end_date_text(area: str) -> str:
 
 
 def _candidate_unverified_text(info: index_universe.IndexInfo, cb: dict[str, Any]) -> str:
-    t = _cached_end_date_text(info.area) or "目标日"
+    t = _cached_end_date_text(info.area) or "最新交易日"
     try:
         win = _vw.trading_window(info.area, dt.date.fromisoformat(t), code=info.code)
         win_txt = "/".join(d.isoformat() for d in win)
@@ -1166,7 +1166,7 @@ def _etf_judge(info: index_universe.IndexInfo, ds: data_source.DataSource) -> di
         return {"status": "unjudged", "reason": "tracking_degraded",
                 "reason_text": ("资料不全：跟踪基金关系来自降级缓存（"
                                 f"{getattr(r, 'reason', '') or '数据未更新'}），"
-                                "不是目标交易日有效关系，不能判定 ETF"),
+                                "不是最新交易日有效关系，不能判定 ETF"),
                 "etf": None, "etfs": [],
                 "note": f"跟踪基金关系来自降级缓存：{getattr(r, 'reason', '') or '数据未更新'}"}
     if not r.ok:
@@ -1687,7 +1687,7 @@ class Row:
     current_pcts: dict[str, float | None] = field(default_factory=dict)
     current_values: dict[str, float | None] = field(default_factory=dict)
     data_end: str = ""                    # 实际最后交易日；不是运行日
-    target_date: str = ""                 # 目标交易日 T（市场最近已完成交易日）
+    target_date: str = ""                 # 最新交易日 T（该市场日历最近交易日；历史模式为指定历史交易日）
     valuation_window: list[str] = field(default_factory=list)  # [T, T-1, T-2]
     # 每指标实际采用日期/值/分位与回退标记：非 T 取值必须标 T-1回退/T-2回退；
     # 窗口内无有效值标 EMPTY_REASON（T/T-1/T-2均无有效数据）。
@@ -1918,10 +1918,10 @@ def _current_market_target(area: str) -> dt.date | None:
 
 
 def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
-    """数据请求终点：按该市场实际交易日历解析最近已完成交易日（M-02）。
+    """数据请求终点：按该市场交易日历解析最新交易日（历史模式为指定历史交易日）。
 
-    显式历史截止日为周末/节假日时回退到此前最近交易日；未指定目标时
-    取该市场日历最近已完成交易日（不再用 A 股 items[0] 外推 HK/US）。
+    显式历史日期为周末/节假日时回退到此前最近交易日；未指定目标时
+    按该市场日历取最新交易日（盘中可为当天；不再用 A 股 items[0] 外推 HK/US）。
     """
     requested: dt.date | None = None
     if RUN_END is not None:
@@ -2120,15 +2120,17 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
 
     last = daily[-1]
     row.data_end = str(getattr(last, "date", "") or "")
-    # R-06：降级缓存（ok=True,degraded=True 的旧缓存）不得当作目标截止日快照。
+    _mode_word = ("指定历史交易日" if _vw.date_mode(RUN_END is not None) == "historical"
+                  else "最新交易日")
+    # R-06：降级缓存（ok=True,degraded=True 的旧缓存）不得当作最新交易日快照。
     if getattr(r, "degraded", False):
         row.status = "unjudged"
         row.fail_reason = "日频使用降级缓存"
         row.note = (f"{getattr(r, 'reason', '') or '数据源返回降级缓存'}；"
-                    f"末个交易日 {row.data_end or '缺失'}，目标截止日 {end.isoformat()}")
+                    f"末个交易日 {row.data_end or '缺失'}，{_mode_word} {end.isoformat()}")
         return row
     row.target_date = end.isoformat()
-    # 目标交易日 T 及其前两个市场交易日（T-1/T-2，不是自然日，不向 T-3 扩展）。
+    # 最新交易日 T 及其前两个市场交易日（T-1/T-2，不是自然日，不向 T-3 扩展）。
     window = _vw.trading_window(info.area, end, code=info.code)
     row.valuation_window = [d.isoformat() for d in window]
     _last_date = _date(row.data_end)
@@ -2136,16 +2138,16 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     # 未来数据仍一律排除：不得用晚于 T 的任何日频行计算当前分位与条件。
     if _last_date is None or _last_date > end or _future:
         row.status = "unjudged"
-        row.fail_reason = f"日频数据晚于目标截止日（{row.data_end} > {end.isoformat()}）"
-        row.note = "未来日频不得用于目标交易日计算（前视排除）"
+        row.fail_reason = f"日频数据晚于{_mode_word}（{row.data_end} > {end.isoformat()}）"
+        row.note = "未来日频不得用于最新交易日计算（前视排除）"
         return row
     # 日频整体末日须落在 [T,T-1,T-2]；早于 T-2 不再回退，直接资料不全。
     if _last_date < window[-1] or _last_date not in set(window):
         row.status = "unjudged"
-        row.fail_reason = (f"日频数据未更新至目标截止日（末个交易日 "
-                           f"{row.data_end or '缺失'}，目标 {end.isoformat()}，"
+        row.fail_reason = (f"日频数据未更新至{_mode_word}（末个交易日 "
+                           f"{row.data_end or '缺失'}，{_mode_word} {end.isoformat()}，"
                            f"仅允许取至 {window[-1].isoformat()}）")
-        row.note = "旧日频/非目标日快照不用于计算当前分位与条件（超出 T/T-1/T-2 窗口）"
+        row.note = "旧日频/非最新交易日快照不用于计算当前分位与条件（超出 T/T-1/T-2 窗口）"
         return row
 
     pcts, masks, _legacy_current = _pcts(daily, f"{info.area}_{info.code}")
@@ -2179,7 +2181,8 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
         }
     row.current_pcts = current
     row.current_values = {m: picks[m]["value"] for m in _vw.METRICS}
-    _fallback_note = _vw.fallback_summary(picks, end)
+    _fallback_note = _vw.fallback_summary(
+        picks, end, mode=_vw.date_mode(RUN_END is not None))
     if _fallback_note:
         _prev_note = row.note or ""
         row.fallback_note = (_fallback_note if not _prev_note or _prev_note == _fallback_note
@@ -2242,9 +2245,9 @@ def screen_one(info: index_universe.IndexInfo, ds: data_source.DataSource) -> Ro
     _fb_txt = ""
     if isinstance(row.etf, dict) and row.etf.get("price_fallback"):
         _fb_lbl = str(row.etf.get("price_fallback_label") or "").replace("回退", "")
-        _fb_txt = (f"ETF {row.etf.get('code', '')} 收盘价实际数据日"
+        _fb_txt = (f"ETF {row.etf.get('code', '')} 收盘价最新数据日期"
                    f"{row.etf.get('trade_date', '')}（{_fb_lbl}，"
-                   f"目标 T={row.target_date}），来源 "
+                   f"最新交易日 T={row.target_date}），来源 "
                    f"{row.etf.get('price_fallback_source') or row.etf.get('trade_source') or ''}")
         if _fb_txt not in (row.fallback_note or ""):
             row.fallback_note = (f"{row.fallback_note}；{_fb_txt}"
@@ -2739,7 +2742,7 @@ def _condition_html(block: dict[str, Any], metrics: list[str]) -> str:
 def _valuation_text(r: Row) -> str:
     """当下估值/分位：PE/PB/PS 三行，供 CSV/MD 单列使用。
 
-    非 T 取值必须标出实际数据日与 T-1/T-2；窗口内无有效值标资料不全原因。
+    非 T 取值必须标出最新数据日期与 T-1/T-2；窗口内无有效值标资料不全原因。
     """
     lines = []
     for m in ("PE", "PB", "PS"):
@@ -2757,7 +2760,7 @@ def _valuation_text(r: Row) -> str:
         if not date:
             extra = f"  {_vw.EMPTY_REASON}"
         elif rec.get("fallback") or r.metric_fallback.get(m):
-            extra = f"  实际数据日 {date}（{label or 'T-1'}）"
+            extra = f"  最新数据日期 {date}（{label or 'T-1'}）"
         else:
             extra = ""
         lines.append(f"{m} {vs}  {ps}{extra}")
@@ -2796,7 +2799,7 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
         price_date = str(etf.get("trade_date") or "")
         if etf.get("price_fallback") and etf.get("price_fallback_label"):
             _lbl = str(etf.get("price_fallback_label") or "").replace("回退", "")
-            price_date = f"实际数据日{price_date}（{_lbl}）"
+            price_date = f"最新数据日期{price_date}（{_lbl}）"
         out.append({
             "名次": rank,
             "区域": r.area,
@@ -2818,7 +2821,7 @@ def _selected_rows(rows: list[Row]) -> list[dict[str, Any]]:
 
 def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    # R-06：逐行核对数据截止日；落后/超出目标截止日的 selected/rejected
+    # R-06：逐行核对最新数据日期；落后/超出最新交易日的 selected/rejected
     # 不得计入“已判定”，统一降为未判定并明确列出（不再用同市场单条最大日期掩盖）。
     area_max_end: dict[str, str] = {}
     for r in rows:
@@ -2876,13 +2879,15 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
                               "status": r.status, "data_end": r.data_end or "",
                               "target": target})
         r.status = "unjudged"
+        _mode_word = ("指定历史交易日" if _vw.date_mode(RUN_END is not None) == "historical"
+                      else "最新交易日")
         if not r.data_end:
-            r.fail_reason = f"数据截止日缺失（目标 {target}）"
+            r.fail_reason = f"最新数据日期缺失（{_mode_word} {target}）"
         elif r.data_end < target:
-            r.fail_reason = f"数据截止日落后（{r.data_end} < {target}）"
+            r.fail_reason = f"最新数据日期落后（{r.data_end} < {target}）"
         else:
-            r.fail_reason = f"数据截止日晚于目标截止日（{r.data_end} > {target}）"
-        r.note = (r.note + "；" if r.note else "") + "数据截止日与目标不一致，不计入已判定"
+            r.fail_reason = f"最新数据日期晚于{_mode_word}（{r.data_end} > {target}）"
+        r.note = (r.note + "；" if r.note else "") + f"最新数据日期与{_mode_word}不一致，不计入已判定"
         r.a_speed = 0.0
     selected = [r for r in rows if r.status == "selected"]
     rejected = [r for r in rows if r.status == "rejected"]
@@ -2899,6 +2904,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
             area_end_max[r.area] = max(area_end_max.get(r.area, ""), r.data_end)
     for r in selected:
         r.a_speed = _a_speed(r)
+    latest_trading_day_by_area = {a: area_target.get(a, "") for a in ("cn", "hk", "us")
+                                  if area_target.get(a)}
     counts = {"total": len(rows), "selected": len(selected),
               "rejected": len(rejected), "unjudged": len(unjudged),
               "size_unknown": len(size_unknown),
@@ -2906,6 +2913,9 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
               "data_cutoff": (min(area_end.values()) if area_end
                               else str(dt.date.today())),
               "data_end_by_area": area_end,
+              "latest_data_date_by_area": area_end,
+              "latest_trading_day_by_area": latest_trading_day_by_area,
+              "date_mode": _vw.date_mode(RUN_END is not None),
               "data_end_max_by_area": area_end_max,
               "data_lag_rows": data_lag_rows,
               "counts_by_area": area_count}
@@ -2992,8 +3002,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
           "持有", "A 综合/季", "当下估值/分位",
           "历史当下估值买入统计", "历史低估区买入统计", "业绩增长", "规模最大核验"])
     _csv("rejected.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
-                           "否决原因": r.fail_reason, "说明": r.note} for r in rejected],
-         ["区域", "代码", "名称", "否决原因", "说明"])
+                           "否决原因": r.fail_reason, "补充": r.note} for r in rejected],
+         ["区域", "代码", "名称", "否决原因", "补充"])
     try:
         (out_dir / "build_info.json").write_text(json.dumps({
             "build_id": os.environ.get("IIA_BUILD_ID", ""),
@@ -3009,8 +3019,8 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
          ["区域", "代码", "名称", "原因"])
     _csv("size_unknown.csv", [{"区域": r.area, "代码": r.code, "名称": r.name,
                                "已确认ETF": (r.etf or {}).get("code", ""),
-                               "说明": r.note} for r in size_unknown],
-         ["区域", "代码", "名称", "已确认ETF", "说明"])
+                               "补充": r.note} for r in size_unknown],
+         ["区域", "代码", "名称", "已确认ETF", "补充"])
 
     _write_md(out_dir, rows, counts)
     _write_html(out_dir, rows, counts)
@@ -3039,22 +3049,23 @@ def _write_md(out_dir, rows, counts):
     lines = [f"# 选指报告 {dt.date.today().isoformat()}", ""]
     _area_names = {"cn": "A股", "hk": "港股", "us": "美股"}
     _ends = counts.get("data_end_by_area") or {}
+    _days = counts.get("latest_trading_day_by_area") or {}
     _ac = counts.get("counts_by_area") or {}
     _wb = {r.area: r.valuation_window for r in rows if r.valuation_window}
     _unconf = set(_unconfirmed_areas())
+    _mode = counts.get("date_mode") or _vw.date_mode(RUN_END is not None)
+    _shown = _days or _ends
     _date_text = " · ".join(
-        _vw.area_date_fact(_area_names.get(a, a), _ac.get(a, "—"), _ends[a], _wb.get(a),
-                           unconfirmed=(a in _unconf))
-        for a in ("cn", "hk", "us") if a in _ends)
+        _vw.area_date_fact(_area_names.get(a, a), _ac.get(a, "—"), _shown[a], _wb.get(a),
+                           unconfirmed=(a in _unconf), mode=_mode)
+        for a in ("cn", "hk", "us") if a in _shown)
     lines += ["**五条同时满足才入选；有明确失败原因才否决；资料没取全记“资料不全”，不构成否决。**",
               f"**{_date_text or counts.get('data_cutoff', '')}。**", ""]
     _lag = counts.get("data_lag_rows") or []
     if _lag:
-        lines += ["**数据截止落后/不一致行（不计入已判定）**：" + "、".join(
+        lines += ["**最新数据日期落后/不一致行（不计入已判定）**：" + "、".join(
             f"{x.get('area')}:{x.get('code')}（{x.get('data_end') or '缺失'} vs 目标 {x.get('target')}）"
             for x in _lag[:50]) + "。", ""]
-    lines += ["第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。基金净资产规模（估算）=最新正式披露总份额×最新已公布官方单位净值，并标注最新正式份额日期与最新官方净值日期；最新官方净值可早于目标日，但按实际日期展示。规模最大核验：只在资料完整且全部条件达标的ETF中按未舍入规模选最大；存在资料不全且无法排除规模更大或同规模更优的候选时，仍入选但标“未证实为该指数规模最大的合格 ETF”。PC估值排序：非负值在前、负值在后、同号内升序，负值按更高估值处理。", ""]
-    lines += ["生命周期口径：只对截至目标交易日T已发布且已生效的终止/清算公告作硬性否决；覆盖完整且无公告记录只写“未发现终止/清算公告记录（不等于已确认正常存续）”，未覆盖或查无状态写“状态未核实”。当前台账仅2条已核实硬事实，不代表全市场存续状态已核验；未核实不据此改判。", ""]
     lines += [f"- 本次 {counts['total']} 只：判定 {counts['judged']}（入选 {counts['selected']} / 否决 {counts['rejected']}）、"
               f"资料不全 {counts['unjudged']}（其中规模未核实 {counts['size_unknown']}）。",
               f"- 参数：{json.dumps(PARAMS, ensure_ascii=False)}", ""]
@@ -3078,7 +3089,7 @@ def _write_md(out_dir, rows, counts):
         lines += ["", f"## {title}", ""]
         items = [r for r in rows if r.status == st]
         if items:
-            lines.append("| 指数 | 代码 | 原因 | 说明 |")
+            lines.append("| 指数 | 代码 | 原因 | 补充 |")
             lines.append("|---|---|---|---|")
             for r in items:
                 lines.append(f"| {r.name} | {r.code} | {r.fail_reason} | {r.note} |")
@@ -3087,7 +3098,7 @@ def _write_md(out_dir, rows, counts):
     lines += ["", "## 规模未核实清单", ""]
     items = [r for r in rows if r.status == "size_unknown"]
     if items:
-        lines.append("| 指数 | 代码 | 已确认 ETF | 说明 |")
+        lines.append("| 指数 | 代码 | 已确认 ETF | 补充 |")
         lines.append("|---|---|---|---|")
         for r in items:
             lines.append(f"| {r.name} | {r.code} | {(r.etf or {}).get('code', '')} | {r.note} |")
@@ -3181,7 +3192,6 @@ def _write_html(out_dir, rows, counts):
         change_section = (
             "<div class='section'><h2>本期变化 <span class='count'>" +
             str(len(change_rows)) + "</span></h2>"
-            f"<p class='sub'>对比上期：{esc(prev_date)}；新进 {len(new_codes)}，掉出 {len(drop_codes)}。</p>"
             "<div class='hold-scroll'><table class='holdtable'><thead><tr>"
             "<th>指数</th><th>代码</th><th>类型</th><th>变化</th></tr></thead><tbody>"
             + ("".join(change_rows) if change_rows else
@@ -3280,7 +3290,7 @@ def _write_html(out_dir, rows, counts):
             + f"<div class='hold-overlap'>{esc(overlap)}</div>"
             "<div class='hold-scroll'><table class='holdtable'><thead><tr>"
             "<th>持仓标的</th><th>跟踪标的</th><th>本次状态</th><th>A 综合/季</th>"
-            "<th>低估值指标</th><th>变化 / 说明</th>"
+            "<th>低估值指标</th><th>变化 / 补充</th>"
             "</tr></thead><tbody>" + "".join(hrows) + "</tbody></table></div>"
             + overlap_html + "</div>"
         )
@@ -3302,7 +3312,6 @@ def _write_html(out_dir, rows, counts):
                 esc(code) + "'>移除</button></td></tr>")
         watch_section = (
             "<div class='section'><h2>我的关注 <span class='count'>" + str(len(watch_items)) + "</span></h2>"
-            "<p class='sub'>仅观察，不代表持仓。点入选清单星标可临时加入本页关注。</p>"
             "<div class='hold-scroll'><table class='holdtable'><thead><tr>"
             "<th>关注标的</th><th>跟踪标的</th><th>本次状态</th><th>A 综合/季</th><th>操作</th>"
             "</tr></thead><tbody>" + "".join(wrows) + "</tbody></table></div></div>"
@@ -3322,12 +3331,12 @@ def _write_html(out_dir, rows, counts):
     held_json = json.dumps(sorted(held_codes), ensure_ascii=False)
 
     sel = _selected_rows(sel_rows)
-    rej = [{"名称/代码": f"{r.name} {r.code}", "否决原因": r.fail_reason, "说明": r.note}
+    rej = [{"名称/代码": f"{r.name} {r.code}", "否决原因": r.fail_reason, "补充": r.note}
            for r in rows if r.status == "rejected"]
     unj = [{"名称/代码": f"{r.name} {r.code}", "原因": r.fail_reason}
            for r in rows if r.status == "unjudged"]
     unk = [{"名称/代码": f"{r.name} {r.code}", "已确认ETF": (r.etf or {}).get("code", ""),
-            "说明": r.note} for r in rows if r.status == "size_unknown"]
+            "补充": r.note} for r in rows if r.status == "size_unknown"]
 
     def _pct_cell(txt):
         raw = str(txt or "").strip()
@@ -3625,11 +3634,11 @@ def _write_html(out_dir, rows, counts):
 
     tail = []
     if rej:
-        tail.append(fold("否决清单", len(rej), table(rej, ["名称/代码", "否决原因", "说明"])))
+        tail.append(fold("否决清单", len(rej), table(rej, ["名称/代码", "否决原因", "补充"])))
     if unj:
         tail.append("<div id='gap-list'>" + fold("资料不全清单", len(unj), table(unj, ["名称/代码", "原因"])) + "</div>")
     if unk:
-        tail.append(fold("规模未核实清单", len(unk), table(unk, ["名称/代码", "已确认ETF", "说明"])))
+        tail.append(fold("规模未核实清单", len(unk), table(unk, ["名称/代码", "已确认ETF", "补充"])))
     empty_n = []
     if not unj:
         empty_n.append("资料不全 <b>0</b>")
@@ -3944,14 +3953,17 @@ def _write_html(out_dir, rows, counts):
 
     _area_labels = {"cn": "A股", "hk": "港股", "us": "美股"}
     _ends = counts.get("data_end_by_area") or {}
+    _days = counts.get("latest_trading_day_by_area") or {}
     _area_counts = counts.get("counts_by_area") or {}
     _wb = {r.area: r.valuation_window for r in rows if r.valuation_window}
     _unconf = set(_unconfirmed_areas())
+    _mode = counts.get("date_mode") or _vw.date_mode(RUN_END is not None)
+    _shown = _days or _ends
     _date_bits = [_vw.area_date_fact(_area_labels.get(a, a), _area_counts[a],
-                                     _ends.get(a, "—"), _wb.get(a),
-                                     unconfirmed=(a in _unconf))
+                                     _shown.get(a, "—"), _wb.get(a),
+                                     unconfirmed=(a in _unconf), mode=_mode)
                   for a in ("cn", "hk", "us") if a in _area_counts]
-    _date_text = " · ".join(_date_bits) or f"实际数据日 {counts.get('data_cutoff', '')}"
+    _date_text = " · ".join(_date_bits) or f"最新交易日 {counts.get('data_cutoff', '')}"
     _complete = ("完整" if counts.get("unjudged", 0) == 0
                  else f"{counts['unjudged']} 只资料不全")
 
@@ -4027,7 +4039,7 @@ def _write_html(out_dir, rows, counts):
                    f"<ul>{gap_items}</ul>"
                    + (f"<div class='tip-foot'>{esc(gap_foot)}</div>" if gap_foot else "")
                    + "</div>")
-        gap_card = (f"<div class='kpi gap' tabindex='0' role='group' aria-label='资料不全 {counts['unjudged']} 只，详情请见悬浮说明' aria-describedby='gap-tip'>"
+        gap_card = (f"<div class='kpi gap' tabindex='0' role='group' aria-label='资料不全 {counts['unjudged']} 只，详情请见浮层' aria-describedby='gap-tip'>"
                     f"<b>资料不全 <span class='gap-info' aria-hidden='true'>i</span></b><strong><span data-claim='counts.unjudged' data-claim-value='{counts['unjudged']}'>{counts['unjudged']}</span> 只</strong>"
                     f"<a class='gap-more' href='#gap-list'>查看明细 ↓</a>{gap_tip}</div>")
     else:
@@ -4039,7 +4051,7 @@ def _write_html(out_dir, rows, counts):
         "<div class='wrap'>"
         "<div class='top'><div>"
         "<h1>选指报告</h1>"
-        f"<p class='sub'>{_date_text}。数据完整度：{_complete}。</p>"
+        f"<p class='sub'>{_date_text}。</p>"
         + "</div></div>"
         + "<div class='kpis'>"
         f"<div class='kpi'><b>扫描指数</b><strong><span data-claim='counts.total' data-claim-value='{counts['total']}'>{counts['total']}</span></strong></div>"
@@ -4049,8 +4061,6 @@ def _write_html(out_dir, rows, counts):
         "</div>"
         + hold_strip
         + f"<div class='section'><h2><button type='button' class='list-toggle' onclick='toggleRank(this)'>入选清单 <span class='count'>{counts['selected']}</span></button></h2>"
-        "<p class='sub'>全市场入选清单按 A 值统一降序、连续编号（不再按区域先排或分区重置名次）。第三列=当前低分位窗口；第四列=全历史低区。净期望=持有N季度平均收益（扣费后）；真实收益中位=样本中位数（扣费后）；实际收益=点位涨跌（扣费前）。归因Δln=估值贡献+反推基本面；反推基本面=真实基本面+残差；分红单列。基金净资产规模（估算）=最新正式披露总份额×最新已公布官方单位净值，并标注最新正式份额日期与最新官方净值日期；最新官方净值可早于目标日，但按实际日期展示。规模最大核验：只在资料完整且全部条件达标的 ETF 中按未舍入规模选最大；若有资料不全候选无法排除规模更大或同规模更优，仍入选但标记“未证实为该指数规模最大的合格 ETF”。</p>"
-        "<p class='sub'>生命周期口径：只对截至目标交易日 T 已发布且已生效的终止/清算公告作硬性否决；覆盖完整且无公告记录只写“未发现终止/清算公告记录（不等于已确认正常存续）”，未覆盖或查无状态写“状态未核实”。当前台账仅 2 条已核实硬事实，不代表全市场存续状态已核验；未核实不据此改判。</p>"
         + rank_panel
         + _sel_tools()
         + "<div class='table-wrap'><table class='selected'><thead>"

@@ -122,7 +122,14 @@ def audit_f3_history(folder: pathlib.Path, a: Audit) -> None:
     except Exception as e:  # noqa: BLE001
         a.add("功能一", "全历史计数 manifest 可读", False, f"{type(e).__name__}: {e}")
         return
+    try:
+        nm = json.loads((folder / "number_manifest.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        nm = {}
+    new_mode = ("latest_stats_day" in nm or "main_metrics" in nm)
+    stats_by = nm.get("stats_day_by_metric") or {}
     bad = []
+    main_bad: list[str] = []
     checked = 0
     for label in ("PE", "PB", "PS"):
         cp = folder / f"distribution_{label}.csv"
@@ -153,15 +160,63 @@ def audit_f3_history(folder: pathlib.Path, a: Audit) -> None:
                 bad.append(f"{label} {r['日期']} 五区只数之和≠分母")
             if list(h["zones"]) != counts or int(h["denom"]) != denom:
                 bad.append(f"{label} {r['日期']} 原始只数与 history 不一致")
+            if new_mode:
+                acols = ("A股只数", "港股只数", "美股只数")
+                avals = []
+                for col in acols:
+                    raw = r.get(col)
+                    if raw is None or not re.fullmatch(r"\d+", raw.strip()):
+                        bad.append(f"{label} {r['日期']} 缺合法市场贡献列 {col}")
+                        break
+                    avals.append(int(raw))
+                if len(avals) == 3:
+                    if sum(avals) != denom:
+                        bad.append(f"{label} {r['日期']} A/港/美贡献之和≠分母")
+                    hac = h.get("area_counts")
+                    if isinstance(hac, dict) and [int(hac.get(a, 0)) for a in ("cn", "hk", "us")] != avals:
+                        bad.append(f"{label} {r['日期']} 市场贡献与 history 不一致")
+                hac = h.get("area_counts") or {}
+                ah_two = int(hac.get("cn") or 0) > 0 and int(hac.get("hk") or 0) > 0
+                exp_main = bool(stats_by.get(label)) and r["日期"] <= stats_by[label] and ah_two
+                if (r.get("纳入主统计") == "是") != exp_main or bool(h.get("in_main_stats")) != exp_main:
+                    main_bad.append(f"{label} {r['日期']} 主统计标记与统计日 {stats_by.get(label)} 不一致")
             got = [_pct_bps(r[f"{z}占比"]) for z in _DIST_ZONES]
             exp = _balance_bps(counts) if denom > 0 else []
             if any(g is None for g in got) or got != exp:
                 bad.append(f"{label} {r['日期']} 占比不是最大余数配平值")
             elif sum(got) != 10000:
                 bad.append(f"{label} {r['日期']} 显示占比≠100.00%")
+        if new_mode:
+            mpath = folder / f"distribution_{label}_main.csv"
+            if not mpath.exists():
+                main_bad.append(f"{label} 缺主统计CSV {mpath.name}")
+                continue
+            with mpath.open(encoding="utf-8-sig") as fh:
+                mrows = list(csv.DictReader(fh))
+            exp_dates = [r["日期"] for r in rows
+                         if bool(stats_by.get(label)) and r["日期"] <= stats_by[label]
+                         and r.get("A_H共同日") == "是"]
+            if [r.get("日期") for r in mrows] != exp_dates:
+                main_bad.append(f"{label} 主统计CSV日期与统计日推导不一致")
+            if exp_dates and mrows:
+                full_by = {r["日期"]: r for r in rows}
+                for mr in mrows:
+                    fr = full_by.get(mr.get("日期", ""))
+                    if fr is None:
+                        main_bad.append(f"{label} 主统计CSV日期不在全量CSV")
+                    elif any((mr.get(k) or "") != (fr.get(k) or "") for k in (
+                            "计入指数数", *_DIST_COUNT_COLS, *[f"{z}占比" for z in _DIST_ZONES])):
+                        main_bad.append(f"{label} {mr.get('日期')} 主统计CSV数值与全量CSV不一致")
+            mm = ((nm.get("main_metrics") or {}).get(label)) if new_mode else None
+            if isinstance(mm, dict) and (mm.get("date") or "") != (exp_dates[-1] if exp_dates else ""):
+                main_bad.append(f"{label} main_metrics.date 与主统计CSV末日不一致")
     a.add("功能一", "全历史逐日计数复算", not bad,
           f"检查 {checked} 行（含原始只数、配平显示、不暗删尾）"
           + ("" if not bad else "；" + "；".join(bad[:3])))
+    if new_mode:
+        a.add("功能一", "主统计CSV与统计日一致", not main_bad,
+              "主统计段与全量CSV/统计日一致；尾部保留在原始全量CSV与history"
+              + ("" if not main_bad else "；" + "；".join(main_bad[:3])))
 
 
 def audit_display(folder: pathlib.Path, feature: str, a: Audit) -> None:

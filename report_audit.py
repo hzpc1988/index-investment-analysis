@@ -62,16 +62,21 @@ def _embedded(html_text: str) -> tuple[dict[str, str], dict[str, str], list[str]
 def _date_consistency_issues(results: dict[str, Any], dist_manifest: dict[str, Any],
                              emb_texts: dict[str, str], parent_text: str,
                              blobs: dict[str, bytes], manifest: dict[str, Any]) -> list[str]:
-    """逐市场核对 results、分布清单、两份子报告、父页头和 Markdown 的实际数据日。"""
+    """核对最新交易日、全市场估值分布最新统计日、主统计/尾部与旧术语清理。"""
     issues: list[str] = []
     counts = results.get("counts") or {}
-    se, de = counts.get("data_end_by_area") or {}, dist_manifest.get("data_end_by_area") or {}
-    # 旧式最小夹具/历史合成分布清单没有逐市场实际数据日字段：仅共享旧契约的
-    # 风险说明仍由原检查覆盖；真实新报告（distribution.py 已写该字段）强制核对。
-    if not se or not de:
+    st = counts.get("latest_trading_day_by_area") or {}
+    dt_ = dist_manifest.get("latest_trading_day_by_area") or {}
+    # 旧式最小夹具/历史合成分布清单没有最新交易日字段：不将其冒充新结构。
+    if not st or not dt_:
         return []
-    if de != se:
-        issues.append(f"分布清单实际数据日 {de!r} != results {se!r}")
+    if dt_ != st:
+        issues.append(f"分布清单最新交易日 {dt_!r} != results {st!r}")
+    targets = manifest.get("targets") or {}
+    if targets:
+        _tg = {str(k): str(v)[:10] for k, v in targets.items() if v}
+        if _tg != {str(k): str(v)[:10] for k, v in st.items()}:
+            issues.append(f"build_info targets {_tg!r} != results 最新交易日 {st!r}")
     if list(dist_manifest.get("target_unconfirmed") or []) != list(results.get("target_unconfirmed") or []):
         issues.append("分布/选指的交易日未确认市场不一致")
     texts = {
@@ -86,17 +91,63 @@ def _date_consistency_issues(results: dict[str, Any], dist_manifest: dict[str, A
         if rel and rel in blobs:
             texts[name] = blobs[rel].decode("utf-8", errors="replace")
     labels = {"cn": "A股", "hk": "港股", "us": "美股"}
+    mode = dist_manifest.get("date_mode") or counts.get("date_mode") or "latest"
+    label_word = "指定历史交易日" if mode == "historical" else "最新交易日"
     for name, txt in texts.items():
         for area, lab in labels.items():
-            if area not in se:
+            if area not in st:
                 continue
             found = re.findall(
-                re.escape(lab) + r"（\d+）实际数据日 (\d{4}-\d{2}-\d{2})", txt)
+                re.escape(lab) + r"（\d+）" + re.escape(label_word)
+                + r" (\d{4}-\d{2}-\d{2})", txt)
             if not found:
-                issues.append(f"{name} 缺少 {lab} 实际数据日页头")
-            elif any(d != se[area] for d in found):
+                issues.append(f"{name} 缺少 {lab} {label_word}页头")
+            elif any(d != st[area] for d in found):
                 issues.append(
-                    f"{name} {lab} 实际数据日 {sorted(set(found))} != results {se[area]}")
+                    f"{name} {lab} {label_word} {sorted(set(found))} != results {st[area]}")
+        if "实际数据日" in txt:
+            issues.append(f"{name} 仍残留旧术语“实际数据日”")
+
+    lsd = dist_manifest.get("latest_stats_day")
+    by_metric = dist_manifest.get("stats_day_by_metric") or {}
+    if lsd:
+        needle = f"全市场估值分布最新统计日：{lsd}"
+        for name in ("distribution_html", "parent_html", "dist_md"):
+            if needle not in texts.get(name, ""):
+                issues.append(f"{name} 缺少 {needle}")
+    else:
+        for name in ("distribution_html", "parent_html", "dist_md"):
+            if "全市场估值分布最新统计日：无三指标同一可用日" not in texts.get(name, ""):
+                issues.append(f"{name} 未披露“无三指标同一可用日”并按指标列示统计日")
+    # 历史清单与 number_manifest 的主统计日/逐指标统计日必须一致。
+    hist_rel = next((a["path"] for a in manifest.get("artifacts") or []
+                     if a.get("role") == "distribution/history_manifest.json"), "")
+    if hist_rel and hist_rel in blobs:
+        try:
+            hm = json.loads(blobs[hist_rel].decode("utf-8"))
+            if hm.get("latest_stats_day") != lsd or (hm.get("stats_day_by_metric") or {}) != by_metric:
+                issues.append("history_manifest 与 number_manifest 的统计日/逐指标统计日不一致")
+        except Exception as exc:  # noqa: BLE001
+            issues.append(f"history_manifest 统计日核对异常：{type(exc).__name__}: {exc}")
+    # 尾部不暗删：各指标原始末端必须仍在完整CSV与 tail_dates_by_metric 中。
+    ends = dist_manifest.get("end_by_metric") or {}
+    tails = dist_manifest.get("tail_dates_by_metric") or {}
+    for metric in ("PE", "PB", "PS"):
+        end = str(ends.get(metric) or "")
+        csv_rel = next((a["path"] for a in manifest.get("artifacts") or []
+                        if a.get("role") == f"distribution/distribution_{metric}.csv"), "")
+        if csv_rel and csv_rel in blobs and end:
+            try:
+                raw_rows = list(csv.DictReader(
+                    blobs[csv_rel].decode("utf-8-sig").splitlines()))
+                last = str(raw_rows[-1].get("日期") or "") if raw_rows else ""
+            except Exception as exc:  # noqa: BLE001
+                issues.append(f"{metric} 完整CSV读取异常：{type(exc).__name__}")
+                continue
+            if last != end:
+                issues.append(f"{metric} 完整CSV末日 {last!r} != end_by_metric {end!r}（尾日被删或未保留）")
+        if lsd and end and end > lsd and end not in (tails.get(metric) or []):
+            issues.append(f"{metric} 尾部日期 {end} 未登记在 tail_dates_by_metric（未纳入主统计但必须保留）")
     return issues
 
 
@@ -474,7 +525,7 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
         area_calc[r.get("area")] = area_calc.get(r.get("area"), 0) + 1
     _check(checks, "counts.by_area", bool(rows) and by_area == area_calc and sum(area_calc.values()) == int(counts.get("total", -1)))
 
-    # v486：两份子报告、父级页头、Markdown 与 results/seal 的实际数据日必须逐市场一致。
+    # v486：两份子报告、父级页头、Markdown 与 results/seal 的最新交易日/统计日必须一致。
     # 仅在冻结分布 number_manifest 存在时强制（最小交付夹具无分布清单时跳过）。
     date_issues: list[str] = []
     dist_nm_rel = next((a["path"] for a in manifest.get("artifacts") or []
@@ -486,7 +537,7 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
                 results, _dm, emb_texts, raw.decode("utf-8", errors="replace"),
                 blobs, manifest)
         except Exception as exc:  # noqa: BLE001
-            date_issues.append(f"实际数据日一致性检查异常：{type(exc).__name__}: {exc}")
+            date_issues.append(f"日期口径一致性检查异常：{type(exc).__name__}: {exc}")
     _check(checks, "dates.subreports", not date_issues,
            **({"issues": date_issues[:20]} if date_issues else {}))
 
@@ -974,14 +1025,7 @@ def audit(root: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
         "coverage": ctx.get("coverage"),
         "passed": passed,
         "seal_issued": False,
-        "rule_status": {
-            "state": "pending_user_confirmation",
-            "reference_usable": False,
-            "note": "《指数投资分析口径规约》当前标为待用户正式确认、此前不作为仓库代码或文字依据；"
-                    "本审计按用户最终决定与冻结工件独立复核，不代表用户确认规约，也不宣称经用户验收。",
-        },
-        "limitation": "独立只读审计签发（本地/离线）；是否已锚定由发布器外部锚回执与当前序号决定。"
-                      "业务规约当前仅为待用户确认识别，本次通过不代表用户确认或独立验收。",
+        "limitation": "独立只读审计签发（本地/离线）；是否已锚定由发布器外部锚回执与当前序号决定。",
     }
     if not passed:
         report["schema"] = C.SCHEMA_AUDIT_FAILURE
@@ -1031,8 +1075,7 @@ def audit(root: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
         "audit_passed": True,
         "supersedes_seal_sha256": manifest.get("supersedes_seal_sha256"),
         "created_at": manifest.get("created_at"),
-        "note": "独立审计器签发；锚定状态不由 seal 自证，由外部锚当前序号/签名回执判定。"
-                "业务规约当前待用户正式确认；本次签发不代表用户确认规约。",
+        "note": "独立审计器签发；锚定状态不由 seal 自证，由外部锚当前序号/签名回执判定。",
     }
     sp = out / C.SEAL_NAME
     tmp = out / (C.SEAL_NAME + ".tmp")

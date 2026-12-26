@@ -267,13 +267,13 @@ def _probe_date(info, end: dt.date) -> tuple[dt.date | None, bool]:
 
 def detect_targets(items=None, end: dt.date | None = None, *,
                    now: dt.datetime | None = None) -> dict[str, dt.date]:
-    """按市场时钟/权威休市日历确定候选日，并用每市场最多 3 只 live 探测确认。
+    """按各市场交易日历确定“最新交易日”（显式 ``end`` 时按指定历史交易日）。
 
-    · 显式 end（测试/指定目标日）：按该日已收盘口径求候选（周末/权威休市回退）；
-    · 默认 end=None：按当前各市场当地时钟与收盘时刻（etf_data 同口径）；
-    · 成功但滞后的响应不能确认候选日 → 保持候选日、标未确认，旧数据由 R-06 判旧；
-    · 全部 probe 失败且有缓存：回退 cache_max 并标未确认（不推 today，不静默）；
-    · 探测/更早日期都不能把“昨日”变成已确认最新；显式指定 end 时不再取缓存末日。
+    · 显式 end：指定历史交易日；周末/权威休市按该市场日历回退；
+    · 默认 end=None：不晚于当前当地日期的最新交易日，盘中可为当天，不要求已收盘；
+    · 最新交易日是日历事实，不依赖当日数据是否已发布，也不由 probe 的成功/滞后
+      或多少指数更新来改变。日历覆盖外才用 live probe 辅助确认，未确认标未核实；
+    · 不再用 cache_max 覆盖日历候选（旧数据由 screen 的 T/T-1/T-2 窗口判旧/资料不全）。
     """
     end_explicit = end is not None
     end = end or dt.date.today()
@@ -293,18 +293,17 @@ def detect_targets(items=None, end: dt.date | None = None, *,
     LAST_PROBE_UNCONFIRMED.clear()
     for area, group in by_area.items():
         dates = [last_data_date(area, x.code) for x in group]
-        if now is not None:
-            candidate = etf_data.resolve_target_date(area, None, today=end, now=now)
-        elif end_explicit:
-            # 指定 end 视为该日已收盘（跨市场用 UTC 23:59：CN/HK 次日盘前回退 end，
-            # US 当地 end 日已收盘），仍经权威休市/周末统一回退。
-            _synth_now = dt.datetime.combine(end, dt.time(23, 59),
-                                             tzinfo=dt.timezone.utc)
+        _tst: dict = {}
+        if end_explicit:
+            # 显式指定日期：按“指定历史交易日”口径解析，不按今天时钟推导。
             candidate = etf_data.resolve_target_date(
-                area, None, today=end, now=_synth_now)
+                area, end, status=_tst)
+        elif now is not None:
+            candidate = etf_data.resolve_target_date(
+                area, None, today=end, now=now, status=_tst)
         else:
             candidate = etf_data.resolve_target_date(
-                area, None, today=end, now=None)
+                area, None, today=end, now=None, status=_tst)
         code_map = {x.code: x for x in group}
         probes = [code_map[c] for c in _PROBE_CODES.get(area, ()) if c in code_map]
         if not probes:
@@ -317,17 +316,15 @@ def detect_targets(items=None, end: dt.date | None = None, *,
             if d:
                 probe_dates.append(d)
         cache_max = max([d for d in dates if d], default=None)
-        confirmed = bool(
-            probe_ok and (
-                (cache_max is not None and cache_max >= candidate)
-                or any(d >= candidate for d in probe_dates)))
-        out[area] = _target_for(area, dates, probe_dates, end, probe_ok,
-                                candidate=candidate)
+        # 日历已确认（官方日历/休市目录/缓存日历）即 T；probe 只作额外旁证，
+        # 不得因为当日数据未发布或 probe 未及候选日而把日历上的最新交易日改掉。
+        confirmed = bool(_tst.get("confirmed", False)
+                         or (probe_ok and any(d >= candidate for d in probe_dates)))
+        out[area] = candidate
         if not confirmed:
             LAST_PROBE_UNCONFIRMED.add(area)
         _why = ("" if confirmed else
-                ("，探测未及候选日（回退缓存）" if not probe_ok
-                 else "，探测未及候选日（保持候选日）"))
+                "，交易日历未确认（保持候选日）")
         print(f"目标日期 {area}：{out[area]}（缓存 {max([d for d in dates if d], default='—')}，"
               f"探测 {max(probe_dates) if probe_dates else '—'}，候选 {candidate}"
               f"{_why}）", flush=True)

@@ -74,8 +74,9 @@ def test_a_rank_is_global_descending_with_continuous_numbers(monkeypatch, tmp_pa
     main = html[html.index("<table class='selected'>"):]
     assert main.index("全市场 A 第 1 名") < main.index("乙快") < main.index("全市场 A 第 2 名") < main.index("丙中")
     assert md.index("| 1 | 乙快") < md.index("| 2 | 丙中") < md.index("| 3 | 甲慢")
-    assert "全市场入选清单按 A 值统一降序、连续编号" in html
-    assert "不再按区域先排或分区重置名次" in html
+    # 排序说明属于报告旁注，已从用户可见HTML/MD删除；排序事实由表格本身验证。
+    assert "全市场入选清单按 A 值统一降序、连续编号" not in html
+    assert "不再按区域先排或分区重置名次" not in html
 
 
 def test_legacy_screen_copy_and_three_face_size_warning_are_consistent(monkeypatch, tmp_path):
@@ -102,9 +103,9 @@ def test_unconfirmed_marker_is_short_and_normal_date_has_none(monkeypatch, tmp_p
     import screen
     import valuation_window as vw
     assert vw.area_date_fact("A股", 1, "2026-12-24", ["2026-12-24"],
-                             unconfirmed=True) == "A股（1）实际数据日 2026-12-24（T），交易日未核实"
+                             unconfirmed=True) == "A股（1）最新交易日 2026-12-24，交易日未核实"
     normal = vw.area_date_fact("A股", 1, "2026-12-24", ["2026-12-24"])
-    assert normal == "A股（1）实际数据日 2026-12-24（T）"
+    assert normal == "A股（1）最新交易日 2026-12-24"
     assert "交易日未核实" not in normal
 
     monkeypatch.setenv("IIA_TARGETS_UNCONFIRMED", "cn")
@@ -113,7 +114,7 @@ def test_unconfirmed_marker_is_short_and_normal_date_has_none(monkeypatch, tmp_p
     md = (out / "report.md").read_text(encoding="utf-8")
     html = next(out.glob("选指报告_*.html")).read_text(encoding="utf-8")
     for text in (md, html):
-        assert "A股（1）实际数据日 2026-12-24（T），交易日未核实" in text
+        assert "A股（1）指定历史交易日 2026-12-24，交易日未核实" in text
         assert "目标日未确认最新" not in text and "不能视为已确认最新" not in text
 
 
@@ -340,60 +341,59 @@ def test_parent_combined_header_and_audit_use_same_market_dates(tmp_path):
     counts = {"total": 1, "selected": 0, "rejected": 0, "unjudged": 1,
               "judged": 0, "data_cutoff": "2026-12-24",
               "data_end_by_area": {"cn": "2026-12-24", "us": "2026-12-24"},
+              "latest_trading_day_by_area": {"cn": "2026-12-25", "us": "2026-12-25"},
               "counts_by_area": {"cn": 1, "us": 1}}
     (scr / "results.json").write_text(json.dumps(
         {"counts": counts, "target_unconfirmed": []}), encoding="utf-8")
     dm = {"date": "2026-12-24", "data_end_by_area": counts["data_end_by_area"],
+          "latest_trading_day_by_area": {"cn": "2026-12-25", "us": "2026-12-25"},
+          "latest_stats_day": "2026-12-24",
           "target_unconfirmed": [],
           "window_by_area": {"cn": ["2026-12-24", "2026-12-23", "2026-12-22"],
                              "us": ["2026-12-24", "2026-12-23", "2026-12-22"]}}
     (dist / "number_manifest.json").write_text(json.dumps(dm), encoding="utf-8")
     atlas._write_combined(out, "选指", scr, dist, build_id="b")
     html = next(out.glob("估值分布与选指报告_*.html")).read_text(encoding="utf-8")
-    assert "A股（1）实际数据日 2026-12-24（T）" in html
-    assert "美股（1）实际数据日 2026-12-24（T）" in html
-    # 分布开始日与 screen/results 不一致时拒绝合并，不能用父页头掩盖差异。
-    dm["data_end_by_area"] = {**counts["data_end_by_area"], "us": "2026-12-23"}
+    assert "A股（1）最新交易日 2026-12-25" in html
+    assert "美股（1）最新交易日 2026-12-25" in html
+    assert "全市场估值分布最新统计日：2026-12-24" in html
+    # 最新交易日与 screen/results 不一致时拒绝合并，不能用父页头掩盖差异。
+    dm["latest_trading_day_by_area"] = {**counts["latest_trading_day_by_area"], "us": "2026-12-24"}
     (dist / "number_manifest.json").write_text(json.dumps(dm), encoding="utf-8")
-    with pytest.raises(ValueError, match="实际数据日不一致"):
+    with pytest.raises(ValueError, match="最新交易日不一致"):
         atlas._write_combined(out, "选指", scr, dist, build_id="b")
 
 
 def test_report_audit_detects_subreport_date_mismatch_in_frozen_blobs(monkeypatch, tmp_path):
-    """分布清单/子报告/父页头任一实际数据日与 results 不同都产生审计问题。"""
+    """分布清单/子报告/父页头任一最新交易日与 results 不同都产生审计问题。"""
     import report_audit as ra
-    results = {"counts": {"data_end_by_area": {"cn": "2026-12-24", "us": "2026-12-23"}},
+    results = {"counts": {"latest_trading_day_by_area": {"cn": "2026-12-25", "us": "2026-12-24"}},
                "target_unconfirmed": []}
-    dm = {"data_end_by_area": {"cn": "2026-12-24", "us": "2026-12-24"},
-          "target_unconfirmed": []}
-    parent = ("A股（1）实际数据日 2026-12-24（T） · "
-              "美股（1）实际数据日 2026-12-23（T-1）")
-    child = ("A股（1）实际数据日 2026-12-24（T） · "
-             "美股（1）实际数据日 2026-12-24（T）")
+    dm = {"latest_trading_day_by_area": {"cn": "2026-12-25", "us": "2026-12-25"},
+          "latest_stats_day": "2026-12-24", "target_unconfirmed": []}
+    good = ("A股（1）最新交易日 2026-12-25 · 美股（1）最新交易日 2026-12-24；"
+            "全市场估值分布最新统计日：2026-12-24")
+    parent = ("A股（1）最新交易日 2026-12-25 · 美股（1）最新交易日 2026-12-25；"
+              "全市场估值分布最新统计日：2026-12-24")
+    artifacts = [
+        {"role": "screen/report.md", "path": "reports_screen/20261225/report.md"},
+        {"role": "distribution/report.md", "path": "reports_distribution/20261225/report.md"},
+    ]
     issues = ra._date_consistency_issues(
-        results, dm, {"screen": child, "distribution": child}, parent,
-        {"reports_screen/20261225/report.md": child.encode("utf-8"),
-         "reports_distribution/20261225/report.md": child.encode("utf-8")},
-        {"artifacts": [
-            {"role": "screen/report.md", "path": "reports_screen/20261225/report.md"},
-            {"role": "distribution/report.md", "path": "reports_distribution/20261225/report.md"},
-        ]})
-    assert any("分布清单实际数据日" in x for x in issues)
-    assert any("distribution_html 美股" in x for x in issues)
-    assert any("screen_md 美股" in x for x in issues)
-    # 修齐分布与子报告后，只剩父级页头仍写旧日期也必须被抓到。
-    dm["data_end_by_area"] = {"cn": "2026-12-24", "us": "2026-12-23"}
+        results, dm, {"screen": good, "distribution": good}, good,
+        {"reports_screen/20261225/report.md": good.encode("utf-8"),
+         "reports_distribution/20261225/report.md": good.encode("utf-8")},
+        {"artifacts": artifacts})
+    assert any("分布清单最新交易日" in x for x in issues)
+    # 分布清单修齐后，父级页头仍写错最新交易日也必须被抓到；子报告/MD正确不报。
+    dm["latest_trading_day_by_area"] = {"cn": "2026-12-25", "us": "2026-12-24"}
     issues2 = ra._date_consistency_issues(
-        results, dm, {"screen": parent, "distribution": child}, child,
-        {"reports_screen/20261225/report.md": parent.encode("utf-8"),
-         "reports_distribution/20261225/report.md": parent.encode("utf-8")},
-        {"artifacts": [
-            {"role": "screen/report.md", "path": "reports_screen/20261225/report.md"},
-            {"role": "distribution/report.md", "path": "reports_distribution/20261225/report.md"},
-        ]})
-    assert any("distribution_html 美股" in x for x in issues2)
+        results, dm, {"screen": good, "distribution": good}, parent,
+        {"reports_screen/20261225/report.md": good.encode("utf-8"),
+         "reports_distribution/20261225/report.md": good.encode("utf-8")},
+        {"artifacts": artifacts})
     assert any("parent_html 美股" in x for x in issues2)
-    assert not any("screen_md" in x or "dist_md" in x for x in issues2)
+    assert not any("distribution_html" in x or "screen" in x or "dist_md" in x for x in issues2)
 
 
 def _weekdays(start: dt.date, end: dt.date) -> list[dt.date]:

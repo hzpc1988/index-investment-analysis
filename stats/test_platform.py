@@ -1155,8 +1155,8 @@ def test_header_title_has_code_and_trade_card():
         latest_cp=14470.96)
     h = report_mod.render_header(d)
     assert "家电龙头 931021 指数投资分析" in h
-    assert "最新交易日" in h and "14470.96" in h and "0.04%" in h
-    first = h.index("最新交易日")
+    assert "最新数据日期" in h and "14470.96" in h and "0.04%" in h
+    first = h.index("最新数据日期")
     assert first < h.index("PE-TTM") < h.index("PB-TTM") < h.index("PS-TTM")
 
 
@@ -1613,7 +1613,9 @@ def test_screen_trigger_parser_and_outputs(monkeypatch):
     counts = screen.write_outputs(rows, d)
     assert {k: v for k, v in counts.items()
             if k not in ("data_cutoff", "data_end_by_area", "counts_by_area",
-                         "data_end_max_by_area", "data_lag_rows")} == {
+                         "data_end_max_by_area", "data_lag_rows",
+                         "latest_data_date_by_area", "latest_trading_day_by_area",
+                         "date_mode")} == {
         "total": 4, "selected": 1, "rejected": 1,
         "unjudged": 1, "size_unknown": 1, "judged": 2}
     assert counts.get("data_cutoff")
@@ -2867,7 +2869,8 @@ def test_v395_docs_readme_states_and_arch_sync_with_implementation():
         assert heading in plan, heading
     assert "选指" in plan and "估值分布" in plan and "单指数" in plan
     assert "仓库不自算" in plan and "不逐点对齐" in plan
-    assert "PB 调整项未取得" in plan and "美股未验证" in plan
+    assert "以后专题" in plan and "931454" in plan
+    assert "理杏仁 PB" in plan and "美股财务字段未验证" in plan
     assert not (BASE / "数字口径与数字审计.md").exists()
     assert not (BASE / "docs" / "unified_plan_v3.0.md").exists()
     # v480 规则重写后的现行术语：显示占比配平、缺财报权益字段、定义·判定·应用·验收。

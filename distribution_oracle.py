@@ -60,8 +60,14 @@
 * 中位数：样本按PC估值排序（非负在前、负值在后），偶数取中间偏低；
 * 中位分位：对“已进入 date_axis 且 denom>0”的每日中位数序列再做一次
 扩张分位（同一PC估值排序，100 日前不出值、缺失不填充）；
-* 全市场合并：A/港/美所有指数进入同一池，共用 ``date_axis``（正常为 000001
-  A股交易日）；每只指数一票，PE/PB/PS 各自独立分母；不是分市场三套；
+* 全市场合并：A/港/美所有指数进入同一池，共用 ``date_axis``；每只指数一票，
+  PE/PB/PS 各自独立分母；不是分市场三套；
+* 新日期轴 ``valid_vote_union``：对本次成功数据集独立重算分位与进入分区门，
+  取“当日有有效计票（有效分位且已取得进入分区资格）”的交易日并集（升序去重）；
+  各指标当日分母>0 才出行，不补自然日、不前填、不跨市场补票；
+* 全市场估值分布最新统计日：A/H 在当日对 PE/PB/PS 都至少有一个有效计入样本的
+  最近共同交易日；US 仅 1 只，不作决定门槛。三指标无同一可用日时按指标分别取
+  A/H 共同最新可用日；该日之后的行保留为尾部观察段，不删除、不进入主统计；
 * 尾部如实保留：有非零分母的实际交易日全部保留，不做任何分母阈值裁剪，
   也不做三指标最小末日对齐；每个指标保留自己的实际末端，顶层 ``date`` 为
   各指标末日的较晚者，``end_by_metric`` 逐项记录真实末日。
@@ -97,9 +103,13 @@ GATE_LOW = 0.20
 GATE_HIGH = 0.80
 ZONE_BINS_PCT: tuple[float, ...] = (20.0, 35.0, 65.0, 80.0)
 ZONE_NAMES: tuple[str, ...] = ("低估", "次低", "中", "次高", "高估")
-AXIS_SOURCES: tuple[str, ...] = ("000001", "cn_union", "all_union")
+AXIS_SOURCES: tuple[str, ...] = ("000001", "cn_union", "all_union",
+                                 "valid_vote_union")
+AXIS_SOURCE_VALID_VOTES = "valid_vote_union"
+LEGACY_AXIS_SOURCES: tuple[str, ...] = ("000001", "cn_union", "all_union")
 MARKET_SCOPE = "global_merged_all_areas"
-DATE_AXIS_POLICY = "single_common_axis_cn_primary"
+DATE_AXIS_POLICY = "valid_vote_union_all_areas"
+LEGACY_DATE_AXIS_POLICY = "single_common_axis_cn_primary"
 TAIL_POLICY = "keep_all_actual_dates"
 METRIC_TAIL_POLICY = "none"
 
@@ -115,8 +125,11 @@ __all__ = [
     "ZONE_BINS_PCT",
     "ZONE_NAMES",
     "AXIS_SOURCES",
+    "AXIS_SOURCE_VALID_VOTES",
+    "LEGACY_AXIS_SOURCES",
     "MARKET_SCOPE",
     "DATE_AXIS_POLICY",
+    "LEGACY_DATE_AXIS_POLICY",
     "TAIL_POLICY",
     "METRIC_TAIL_POLICY",
     "OracleInputError",
@@ -142,6 +155,12 @@ class OracleInputError(ValueError):
 
 # ------------------------------------------------------------------ 参数
 
+def _axis_policy_for(axis_source: str) -> str:
+    """日期轴口径随 axis_source 固定；旧 source 仅用于复核历史冻结输入。"""
+    return (DATE_AXIS_POLICY if axis_source == AXIS_SOURCE_VALID_VOTES
+            else LEGACY_DATE_AXIS_POLICY)
+
+
 def default_params(axis_source: str = "000001") -> dict[str, Any]:
     """返回功能一冻结输入的规范 params（可 JSON 序列化）。"""
     if axis_source not in AXIS_SOURCES:
@@ -161,7 +180,7 @@ def default_params(axis_source: str = "000001") -> dict[str, Any]:
             "even": "lower_middle",
         },
         "market_scope": MARKET_SCOPE,
-        "date_axis_policy": DATE_AXIS_POLICY,
+        "date_axis_policy": _axis_policy_for(axis_source),
         "tail_policy": TAIL_POLICY,
         "final_alignment": METRIC_TAIL_POLICY,
         "axis_source": axis_source,
@@ -226,13 +245,15 @@ def _validate_params(params: Any, axis_source: str | None = None) -> Mapping[str
         raise OracleInputError(f"params.final_alignment 必须为 {METRIC_TAIL_POLICY}")
     if params.get("market_scope") != MARKET_SCOPE:
         raise OracleInputError(f"params.market_scope 必须为 {MARKET_SCOPE}")
-    if params.get("date_axis_policy") != DATE_AXIS_POLICY:
-        raise OracleInputError(f"params.date_axis_policy 必须为 {DATE_AXIS_POLICY}")
     if params.get("equal_weight") is not True:
         raise OracleInputError("params.equal_weight 必须为 true")
     src = params.get("axis_source")
     if src not in AXIS_SOURCES:
         raise OracleInputError(f"params.axis_source 非法：{src!r}")
+    want_policy = _axis_policy_for(src)
+    if params.get("date_axis_policy") != want_policy:
+        raise OracleInputError(
+            f"params.date_axis_policy 必须为 {want_policy}（axis_source={src}）")
     if axis_source is not None and src != axis_source:
         raise OracleInputError(
             f"params.axis_source={src!r} 与顶层 axis_source={axis_source!r} 不一致")
@@ -408,6 +429,21 @@ def _serialize_index_entry(entry: Any) -> dict[str, Any]:
 
 
 def _derive_axis(entries: Sequence[Mapping[str, Any]], axis_source: str) -> list[str]:
+    if axis_source == "valid_vote_union":
+        # 独立从原始值重算分位与进入分区门，取实际有有效计票的交易日并集。
+        # 不读生产 counts；不使用 000001/A股优先回退链；不补自然日/不前填。
+        merged: set[str] = set()
+        for e in entries:
+            for metric in METRICS:
+                vals = e["values"][metric]
+                pcts = expanding_percentiles_missing(vals)
+                gate = zone_gate_mask(pcts)
+                for d, pv, ok in zip(e["dates"], pcts, gate):
+                    if pv is not None and ok:
+                        merged.add(d)
+        if not merged:
+            raise OracleInputError("axis_source=valid_vote_union 没有任何有效计票交易日")
+        return sorted(merged)
     if axis_source == "000001":
         primary = [e for e in entries if e.get("area") == "cn" and e.get("code") == "000001"]
         if len(primary) != 1:
@@ -909,6 +945,7 @@ def _compute_metric_numpy(entries: Sequence[Mapping[str, Any]], axis_dates: Sequ
     area_names = sorted({str(ix["area"]) for ix in entries})
     area_positions = {a: k for k, a in enumerate(area_names)}
     area_present = np.zeros((len(area_names), n_axis), dtype=bool)
+    area_counts = np.zeros((len(area_names), n_axis), dtype=np.int32)
     bins = np.asarray(ZONE_BINS_PCT, dtype=np.float64)
     window = int(params["window"])
     gate_cfg = params["gate"]
@@ -921,7 +958,9 @@ def _compute_metric_numpy(entries: Sequence[Mapping[str, Any]], axis_dates: Sequ
         if not gate.any():
             continue
         ap = pos[gate]
-        area_present[area_positions[str(ix["area"])], ap] = True
+        _ap_area = area_positions[str(ix["area"])]
+        area_present[_ap_area, ap] = True
+        area_counts[_ap_area, ap] += 1
         pct_g = pct[gate]
         zone = np.searchsorted(bins, pct_g * 100.0, side="left")
         flat = np.bincount(zone * n_axis + ap, minlength=5 * n_axis)
@@ -946,6 +985,8 @@ def _compute_metric_numpy(entries: Sequence[Mapping[str, Any]], axis_dates: Sequ
             "date": axis_dates[jj],
             "denom": int(denom[jj]),
             "zones": [int(counts[z, jj]) for z in range(5)],
+            "area_counts": {a: int(area_counts[k, jj]) for k, a in enumerate(area_names)},
+            "areas": [a for k, a in enumerate(area_names) if area_counts[k, jj] > 0],
             "median": float(medians[jj]),
             "median_pct": None,
         })
@@ -967,6 +1008,7 @@ def _compute_metric_python(entries: Sequence[Mapping[str, Any]], axis_dates: Seq
     samples: list[list[float]] = [[] for _ in range(n_axis)]
     area_names = sorted({str(ix["area"]) for ix in entries})
     area_present: list[set[str]] = [set() for _ in range(n_axis)]
+    area_counts: list[dict[str, int]] = [{a: 0 for a in area_names} for _ in range(n_axis)]
     window = int(params["window"])
     gate_cfg = params["gate"]
     low, high, warmup = float(gate_cfg["low"]), float(gate_cfg["high"]), int(gate_cfg["warmup"])
@@ -984,6 +1026,7 @@ def _compute_metric_python(entries: Sequence[Mapping[str, Any]], axis_dates: Seq
             counts[j][z - 1] += 1
             samples[j].append(float(raw))
             area_present[j].add(str(ix["area"]))
+            area_counts[j][str(ix["area"])] += 1
     rows: list[dict[str, Any]] = []
     for j in range(n_axis):
         arr = counts[j]
@@ -994,6 +1037,8 @@ def _compute_metric_python(entries: Sequence[Mapping[str, Any]], axis_dates: Seq
             "date": axis_dates[j],
             "denom": int(denom),
             "zones": list(arr),
+            "area_counts": {a: int(area_counts[j][a]) for a in area_names},
+            "areas": [a for a in area_names if area_counts[j][a] > 0],
             "median": valuation_median(samples[j]),
             "median_pct": None,
         })
@@ -1048,6 +1093,30 @@ def _latest_index_snapshot(entries: Sequence[Mapping[str, Any]],
     return out
 
 
+def _stats_days_from_history(rows_by_metric: Mapping[str, Sequence[Mapping[str, Any]]]
+                              ) -> dict[str, Any]:
+    """由独立重算的逐日 A/港/美贡献复算全市场主统计日（A/H 双市场门槛）。"""
+    common: dict[str, list[str]] = {}
+    for metric in METRICS:
+        dates: list[str] = []
+        for row in rows_by_metric.get(metric) or []:
+            ac = row.get("area_counts") or {}
+            if int(ac.get("cn") or 0) > 0 and int(ac.get("hk") or 0) > 0:
+                dates.append(str(row.get("date") or ""))
+        common[metric] = dates
+    inter = set(common.get("PE") or []) & set(common.get("PB") or []) & set(common.get("PS") or [])
+    unified = max(inter) if inter else None
+    if unified:
+        by_metric = {m: unified for m in METRICS}
+        status = "unified"
+    else:
+        by_metric = {m: (max(common[m]) if common.get(m) else None) for m in METRICS}
+        have = [v for v in by_metric.values() if v]
+        status = "per_metric" if len(have) == len(METRICS) else ("partial" if have else "none")
+    return {"latest_stats_day": unified, "stats_day_by_metric": by_metric,
+            "stats_day_status": status}
+
+
 def _recompute_validated(inputs: Mapping[str, Any], route: str, include_latest: bool,
                          stats: Mapping[str, Any]) -> dict[str, Any]:
     params = inputs["params"]
@@ -1074,6 +1143,7 @@ def _recompute_validated(inputs: Mapping[str, Any], route: str, include_latest: 
     # 不删除任何指标的实际末端；顶层 date 取各指标真实末日的较晚者。
     final_end = max((d for d in end_by_metric.values() if d), default="")
     areas = sorted({str(e["area"]) for e in entries})
+    stats_days = _stats_days_from_history(rows_by_metric)
 
     history = {metric: rows_by_metric[metric] for metric in METRICS}
     coverage = {
@@ -1090,6 +1160,9 @@ def _recompute_validated(inputs: Mapping[str, Any], route: str, include_latest: 
         "area_days": {m: area_by_metric[m]["area_days"] for m in METRICS},
         "rows_by_metric": {m: len(history[m]) for m in METRICS},
         "rows_total": sum(len(history[m]) for m in METRICS),
+        "latest_stats_day": stats_days["latest_stats_day"],
+        "stats_day_by_metric": stats_days["stats_day_by_metric"],
+        "stats_day_status": stats_days["stats_day_status"],
         "backend": route,
     }
     result: dict[str, Any] = {
@@ -1102,6 +1175,9 @@ def _recompute_validated(inputs: Mapping[str, Any], route: str, include_latest: 
         "market_scope": MARKET_SCOPE,
         "history": history,
         "coverage": coverage,
+        "latest_stats_day": stats_days["latest_stats_day"],
+        "stats_day_by_metric": stats_days["stats_day_by_metric"],
+        "stats_day_status": stats_days["stats_day_status"],
     }
     if include_latest:
         result["latest"] = _latest_index_snapshot(entries, end_by_metric, route, params)
@@ -1252,7 +1328,7 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
     areas = sorted({str(e["area"]) for e in inputs["indices"]})
     scope_ok = (
         params.get("market_scope") == MARKET_SCOPE
-        and params.get("date_axis_policy") == DATE_AXIS_POLICY
+        and params.get("date_axis_policy") == _axis_policy_for(str(inputs.get("axis_source")))
         and set(hist.keys()) == set(METRICS)
         and result["coverage"].get("areas") == areas
         and result["market_scope"] == MARKET_SCOPE
@@ -1360,6 +1436,33 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
             if (not isinstance(gz, (list, tuple)) or len(gz) != 5
                     or any(not is_int(x) for x in gz) or list(gz) != r_exp["zones"]):
                 add_bad(f"{loc} zones: expected {r_exp['zones']!r}, got {gz!r}")
+            if "area_counts" in r_got:
+                gac = r_got.get("area_counts")
+                if (not isinstance(gac, Mapping)
+                        or {str(k): v for k, v in gac.items()} != dict(r_exp.get("area_counts") or {})):
+                    add_bad(f"{loc} area_counts: expected {r_exp.get('area_counts')!r}, got {gac!r}")
+            if "areas" in r_got and list(r_got.get("areas") or []) != list(r_exp.get("areas") or []):
+                add_bad(f"{loc} areas: expected {r_exp.get('areas')!r}, got {r_got.get('areas')!r}")
+            ac_exp = r_exp.get("area_counts") or {}
+            a_h_two = int(ac_exp.get("cn") or 0) > 0 and int(ac_exp.get("hk") or 0) > 0
+            sd_metric = result.get("stats_day_by_metric", {}).get(metric)
+            exp_main = bool(sd_metric and d <= sd_metric and a_h_two)
+            if "a_h_two_markets" in r_got and bool(r_got.get("a_h_two_markets")) != a_h_two:
+                add_bad(f"{loc} a_h_two_markets: expected {a_h_two!r}, got {r_got.get('a_h_two_markets')!r}")
+            if "in_main_stats" in r_got and bool(r_got.get("in_main_stats")) != exp_main:
+                add_bad(f"{loc} in_main_stats：主统计历史每日须A股>0且港股>0且在统计日内；"
+                        f"expected {exp_main!r}, got {r_got.get('in_main_stats')!r}")
+            if "main_relation" in r_got:
+                exp_rel = ("main" if exp_main else
+                           "no_main_stats_day" if not sd_metric else
+                           "after_stats_day" if d > sd_metric else
+                           "before_stats_day_missing_a_or_hk")
+                if str(r_got.get("main_relation") or "") != exp_rel:
+                    add_bad(f"{loc} main_relation: expected {exp_rel!r}, got {r_got.get('main_relation')!r}")
+            if "tail_stats" in r_got:
+                exp_tail = bool((not sd_metric) or d > sd_metric)
+                if bool(r_got.get("tail_stats")) != exp_tail:
+                    add_bad(f"{loc} tail_stats: expected {exp_tail!r}, got {r_got.get('tail_stats')!r}")
             cmp_float(r_got.get("median"), r_exp["median"], tol=float_tol,
                       field="history.median", loc=loc)
             cmp_float(r_got.get("median_pct"), r_exp["median_pct"], tol=float_tol,
@@ -1404,6 +1507,18 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
     add_check("history.tail_preserved", tail_ok,
               expected=result["end_by_metric"], got=got_ends,
               tail_policy=params.get("tail_policy"))
+    if any(k in hm_obj for k in ("latest_stats_day", "stats_day_by_metric")):
+        hs_ok = (hm_obj.get("latest_stats_day") == result["latest_stats_day"]
+                 and isinstance(hm_obj.get("stats_day_by_metric"), Mapping)
+                 and {k: v for k, v in (hm_obj.get("stats_day_by_metric") or {}).items()}
+                 == result["stats_day_by_metric"])
+        if not hs_ok:
+            add_bad("history.stats_day：history_manifest 的统计日/逐指标统计日与独立重算不一致")
+        add_check("history.stats_day", hs_ok,
+                  expected={"latest_stats_day": result["latest_stats_day"],
+                            "stats_day_by_metric": result["stats_day_by_metric"]},
+                  got={"latest_stats_day": hm_obj.get("latest_stats_day"),
+                       "stats_day_by_metric": hm_obj.get("stats_day_by_metric")})
 
     # ---- number_manifest：最新占比/中位数/中位分位/可选逐指数最新分位
     latest_metrics_compared = 0
@@ -1484,6 +1599,74 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
                           field="number_manifest.median_pct", loc=loc)
             add_check("number_manifest.latest", bad_count == start_bad,
                       metrics_compared=latest_metrics_compared)
+
+        # ---- 新口径：全市场估值分布最新统计日、逐指标统计日与主统计段 KPI
+        if any(k in nm_obj for k in ("latest_stats_day", "stats_day_by_metric",
+                                     "main_metrics", "stats_day_status")):
+            start_bad = bad_count
+            if nm_obj.get("latest_stats_day") != result["latest_stats_day"]:
+                add_bad(f"number_manifest.latest_stats_day：{nm_obj.get('latest_stats_day')!r} "
+                        f"!= 重算 {result['latest_stats_day']!r}")
+            got_by = nm_obj.get("stats_day_by_metric")
+            if (not isinstance(got_by, Mapping)
+                    or {k: v for k, v in got_by.items()} != result["stats_day_by_metric"]):
+                add_bad(f"number_manifest.stats_day_by_metric：{got_by!r} "
+                        f"!= 重算 {result['stats_day_by_metric']!r}")
+            if nm_obj.get("stats_day_status") not in (None, result["stats_day_status"]):
+                add_bad(f"number_manifest.stats_day_status：{nm_obj.get('stats_day_status')!r} "
+                        f"!= 重算 {result['stats_day_status']!r}")
+            add_check("number_manifest.stats_day", bad_count == start_bad,
+                      latest_stats_day=result["latest_stats_day"],
+                      stats_day_by_metric=result["stats_day_by_metric"],
+                      stats_day_status=result["stats_day_status"])
+        if "main_metrics" in nm_obj:
+            start_bad = bad_count
+            got_main = nm_obj.get("main_metrics")
+            if not isinstance(got_main, Mapping):
+                add_bad("number_manifest.main_metrics 缺失或不是 mapping")
+            else:
+                for metric in METRICS:
+                    rec = got_main.get(metric)
+                    sd = result["stats_day_by_metric"].get(metric)
+                    exp_rows = result["history"][metric]
+                    exp_main = next((r for r in exp_rows if r["date"] == sd), None) if sd else None
+                    loc = f"number_manifest.main_metrics {metric}"
+                    if exp_main is None:
+                        if isinstance(rec, Mapping) and rec.get("denom") not in (0, None):
+                            add_bad(f"{loc}: 无主统计行但 denom={rec.get('denom')!r}")
+                        continue
+                    if not isinstance(rec, Mapping):
+                        add_bad(f"{loc}: 缺失或不是 mapping")
+                        continue
+                    if rec.get("date") != exp_main["date"]:
+                        add_bad(f"{loc} date: expected {exp_main['date']!r}, got {rec.get('date')!r}")
+                    if rec.get("denom") != exp_main["denom"]:
+                        add_bad(f"{loc} denom: expected {exp_main['denom']!r}, got {rec.get('denom')!r}")
+                    if (not isinstance(rec.get("counts"), (list, tuple))
+                            or list(rec.get("counts") or []) != exp_main["zones"]):
+                        add_bad(f"{loc} counts: expected {exp_main['zones']!r}, got {rec.get('counts')!r}")
+                    gz = rec.get("zones")
+                    if not isinstance(gz, (list, tuple)) or len(gz) != 5:
+                        add_bad(f"{loc} zones 长度/类型非法：{gz!r}")
+                    else:
+                        for idx, (gval, zcnt) in enumerate(zip(gz, exp_main["zones"])):
+                            try:
+                                diff = abs(float(gval) - zcnt / exp_main["denom"])
+                            except (TypeError, ValueError, ZeroDivisionError):
+                                add_bad(f"{loc} zones[{idx}] 非数字：{gval!r}")
+                                continue
+                            field_max["number_manifest.main_zones"] = max(
+                                field_max.get("number_manifest.main_zones", 0.0), diff)
+                            if diff > ratio_tol:
+                                add_bad(f"{loc} zones[{idx}] 占比误差 {diff:.6g} > {ratio_tol:g}")
+                    cmp_float(rec.get("median"), exp_main["median"], tol=float_tol,
+                              field="number_manifest.main_median", loc=loc)
+                    cmp_float(rec.get("median_pct"), exp_main["median_pct"], tol=float_tol,
+                              field="number_manifest.main_median_pct", loc=loc)
+            add_check("number_manifest.main_stats", bad_count == start_bad,
+                      latest_stats_day=result["latest_stats_day"],
+                      main_metrics_compared=len([m for m in METRICS
+                                                 if result["stats_day_by_metric"].get(m)]))
 
         if "indices" in nm_obj:
             start_bad = bad_count

@@ -13,9 +13,13 @@
 口径：
   - 全市场合并：A股、港股、美股所有纳入本次取数的指数合为一套、同一池；
     每只指数一票，不按规模加权；PE/PB/PS 各自独立分母；
-  - 日期轴沿用现状：正常取上证指数 000001 的 A 股交易日；000001 未成功加载时
-    取成功 A 股交易日并集，再无则取成功全市场并集。不是分市场三套分布；
-    三市场实际数据日仅说明取数日期与完整性；
+  - 日期轴：取本次成功加载指数中实际有有效计票（当日有效分位且已取得进入分区
+    资格，分母>0）的交易日并集，按日升序去重；各指标当日分母>0才有行，为0不
+    出行、不画0、不补自然日、不前填、不跨市场补票；不是分市场三套分布；
+  - 全市场估值分布最新统计日：A股和港股在当日对PE/PB/PS都有至少一个有效计入
+    样本的最近一个共同交易日；美股仅1只，不作为决定门槛，当日有真实有效计入
+    样本才参与，无则标未参与，不前填/不复制/不补票；主KPI、主标题结论、默认
+    主图只到该日；该日之后的日期作为尾部观察段保留，标未纳入全市场主统计；
   - 单指数只在“有该指标分位 + 满 100 个交易日 + 已进入估值分区”时计入；
   - PE/PB/PS 三套独立分母；
   - 五分区与功能三一致：[0,20] 低估，(20,35] 次低，(35,65] 中，
@@ -62,7 +66,9 @@ GAP_REASON_NOT_IN_ZONE = "未进入估值分区"
 DEFAULT_OUT = BASE / "reports_distribution"
 AREA_NAMES = {"cn": "A股", "hk": "港股", "us": "美股"}
 MARKET_SCOPE = "global_merged_all_areas"
-DATE_AXIS_POLICY = "single_common_axis_cn_primary"
+AXIS_SOURCE_VALID_VOTES = "valid_vote_union"
+DATE_AXIS_POLICY_VALID_VOTES = "valid_vote_union_all_areas"
+DATE_AXIS_POLICY = DATE_AXIS_POLICY_VALID_VOTES
 TAIL_POLICY = "keep_all_actual_dates"
 ZONE_COUNT_KEYS = tuple(f"{z}只数" for z in ZONES)
 
@@ -77,10 +83,28 @@ TECHNICAL_FETCH_FLOOR = dt.date(1900, 1, 1)
 METHOD_NOTES = (
     "全市场合并：A股、港股、美股所有纳入本次取数的指数合为一套、同一池；"
     "每指数一票，不按规模加权；PE、PB、PS 分母各自独立。",
-    "日期轴沿用现状：正常取上证指数000001的A股交易日；000001未成功加载时取"
-    "成功A股交易日并集，再无则取成功全市场并集；不是分市场三套。"
-    "三市场实际数据日仅说明取数日期与完整性：页头取该市场成功数据集末日的较早者，"
-    "逐指标最新实际日另列；已更新至较晚日期的尾日原样保留。",
+    "最新交易日：按各市场官方/权威交易日历，不晚于当前当地日期的最近一个交易日；"
+    "盘中可为当天，不要求已收盘；周末节假日取此前交易日。最新交易日是日历事实，"
+    "不代表T日数据齐全；具体指数/指标/字段实际采用值所属日为最新数据日期，不晚于"
+    "该市场最新交易日，可为T/T-1/T-2，只在明细标注。历史指定日期时叫指定历史交易日。",
+    "全市场估值分布最新统计日：A股和港股在当日对PE/PB/PS都有至少一个有效计入"
+    "样本（当日有效分位且已取得进入分区资格，分母>0）的最近一个共同交易日；"
+    "美股仅1只，不作为决定门槛，当日有真实有效计入样本才参与，无则标未参与，"
+    "不前填/不复制/不补票。若三指标无同一可用日，按指标分别列示各自最新可用日，"
+    "不硬凑统一日期。主统计历史每一天也要求该指标当日A股和港股均至少有一个有效"
+    "计入样本；A/H缺一的历史日保留在完整轴/原始全量CSV并标部分市场，不进主统计/"
+    "默认主图（不补值/不前填）。它是主KPI、主结论、默认主图所用统计日（具体日期见页头）。",
+    "后台完整日期轴：取本次成功加载指数中实际有有效计票（当日有效分位且已取得"
+    "进入分区资格，分母>0）的交易日并集，按日升序去重；各指标当日分母>0才有行，"
+    "为0不出行、不画0、不补自然日、不前填、不跨市场补票。每个日期在完整CSV与"
+    "history清单保存A股/港股/美股各贡献只数、总分母、参与市场集合、三市场是否"
+    "都有样本/部分市场；真实低分母日保留，不按95%裁尾。PE/PB/PS各自保留真实末端，"
+    "不强制最小末日对齐。",
+    "主统计段与尾部观察段：主KPI、主结论、默认主图只到全市场估值分布最新统计日；"
+    "该日之后的日期仍保留在完整日期轴、原始全量CSV（distribution_PE/PB/PS.csv）、"
+    "history清单和审计中，标“仅A股部分更新/未纳入全市场主统计”等，作为尾部观察段"
+    "另列，不删除。主统计CSV（distribution_*_main.csv）、number_manifest.main_metrics"
+    "与页面KPI只用主统计段；原始全量CSV与history清单保留全部实际交易日；不得暗删尾日。",
     "暖机与分区：100个交易日是自定义暖机，按每只指数自身日频序列的交易日位置计数"
     "（缺失日也占位置）；满100个交易日后，历史分位曾≤20%且曾>80%才进入五区。",
     "PC估值排序：非负值在前、负值在后，同号内升序；负值保留并按更高估值处理；"
@@ -98,10 +122,11 @@ METHOD_NOTES = (
     "“数据起点与历史缺口”，不以上市日冒充数据起点。",
     "计入：仅当该指数在该指标当日有有效分位且已进入五区时计入；PE、PB、PS"
     "各自统计，缺失不补值、不沿用停牌值、不跨市场补日。",
-    "尾部与显示：每个实际交易日有非零分母即原样保留，不按95%阈值裁剪尾日，"
-    "也不做三指标最小末日截断；显示占比用最大余数法配平到合计100.00%，"
-    "只改显示值，不回写原始只数或原始占比；原始只数见CSV、工具提示和五区明细。",
-    "时间按钮仅截取显示窗口，不重算分位、分母或占比。",
+    "显示与截窗：显示占比用最大余数法配平到合计100.00%，只改显示值，不回写"
+    "原始只数或原始占比；原始只数见CSV、工具提示和五区明细。时间按钮（全部/近"
+    "20/15/10/5年）只在主统计段切时间窗，历史图默认主统计段。非默认显示开关"
+    "“仅三市场共同日”“含尾部观察段（未纳入主统计）”只过滤显示，不改原始数据、"
+    "不重算分位/分母/占比；尾部观察段另存/可展开，不静默隐去。",
 )
 
 _FRONT_PROBE_LABELS = {
@@ -127,17 +152,17 @@ def _history_gap_text(g: dict[str, Any]) -> str:
 
 
 def _window_error(last: Any, target: dt.date, window: list[dt.date]) -> str:
-    """窗口外日频的失败原因；保留“数据未达目标日”旧前缀便于审计检索。"""
+    """窗口外日频的失败原因（最新交易日口径）。"""
     if last is None:
-        return (f"数据未达目标日：末个交易日缺失，目标 {target}，"
+        return (f"数据未达最新交易日：末个交易日缺失，最新交易日 {target}，"
                 f"仅允许取至 {window[-1] if window else target}")
     try:
         ld = dt.date.fromisoformat(str(last)[:10])
     except ValueError:
         ld = None
     if ld is not None and ld > target:
-        return f"数据晚于目标日：末个交易日 {ld}，目标 {target}"
-    return (f"数据未达目标日：末个交易日 {last}，目标 {target}，"
+        return f"数据晚于最新交易日：末个交易日 {ld}，最新交易日 {target}"
+    return (f"数据未达最新交易日：末个交易日 {last}，最新交易日 {target}，"
             f"仅允许取至 {window[-1] if window else target}（T/T-1/T-2窗口）")
 
 
@@ -168,13 +193,13 @@ def _fallback_desc(x: dict[str, Any]) -> str:
     earlier = [str(m) for m in (x.get("metrics_earlier") or []) if str(m)]
     mdates = x.get("metric_dates") or {}
     if offset > 0:
-        s = f"{ref}：{x.get('label') or f'T-{offset}'}（实际数据日 {x.get('last_date', '')}）"
+        s = f"{ref}：{x.get('label') or f'T-{offset}'}（最新数据日期 {x.get('last_date', '')}）"
         if earlier:
             s += "；" + "、".join(f"{m} {mdates.get(m) or '—'}" for m in earlier)
         return s
     if earlier:
         return f"{ref}：" + "、".join(
-            f"{m} {mdates.get(m) or '—'}" for m in earlier) + "（实际日期）"
+            f"{m} {mdates.get(m) or '—'}" for m in earlier) + "（最新数据日期）"
     return ""
 
 
@@ -317,7 +342,7 @@ def _unconfirmed_areas() -> list[str]:
 
 
 def _cached_end(info: index_universe.IndexInfo) -> dt.date | None:
-    """数据请求终点：按对应市场实际交易日历解析最近已完成交易日（M-02）。"""
+    """数据请求终点：按对应市场交易日历解析最新交易日（指定历史日期时为指定历史交易日）。"""
     requested = None
     raw = os.environ.get(f"IIA_DATA_END_{info.area.upper()}") or os.environ.get("IIA_DATA_END") or ""
     if raw:
@@ -541,17 +566,151 @@ def load_one(info: index_universe.IndexInfo,
 def add_counts(counts: dict[str, dict[dt.date, list[int]]],
                dates: list[dt.date],
                pcts: dict[str, list[float | None]],
-               masks: dict[str, list[bool]]) -> None:
-    """按真实当日分位计入五区；不沿用停牌值、不补值。"""
+               masks: dict[str, list[bool]],
+               *, by_area: dict[str, dict[dt.date, dict[str, list[int]]]] | None = None,
+               area: str | None = None) -> None:
+    """按真实当日分位计入五区；不沿用停牌值、不补值。
+
+    ``by_area``/``area`` 同时累计该市场的贡献只数（与总计数同一次计入，
+    杜绝事后分摊）；每个 zone 的 A/港/美贡献之和等于该 zone 总只数。
+    """
     for label, _ in METRICS:
         seq, gate = pcts[label], masks[label]
         bucket = counts.setdefault(label, defaultdict(lambda: [0, 0, 0, 0, 0]))
+        area_bucket = None
+        if by_area is not None and area:
+            area_bucket = by_area.setdefault(
+                label, defaultdict(lambda: defaultdict(lambda: [0, 0, 0, 0, 0])))
         for d, p, ok in zip(dates, seq, gate):
             if p is None or not ok:
                 continue
             x = float(p) * 100.0
             zone = 1 if x <= 20 else 2 if x <= 35 else 3 if x <= 65 else 4 if x <= 80 else 5
             bucket[d][zone - 1] += 1
+            if area_bucket is not None:
+                area_bucket[d][area][zone - 1] += 1
+
+
+def compute_stats_days(counts_by_area: dict[str, dict[dt.date, dict[str, list[int]]]]
+                       ) -> dict[str, Any]:
+    """由逐日逐市场贡献复算全市场主统计日。
+
+    A股和港股必须在该日对 PE/PB/PS 都有至少一个有效计入样本（分母>0）；
+    美股仅 1 只，不作为决定门槛。三指标若没有同一可用日，按指标各自取
+    A/H股共同最新可用日，不硬凑统一日期；某指标连 A/H 共同日都没有则记 None。
+    """
+    area_names = ("cn", "hk", "us")
+    common_dates: dict[str, list[dt.date]] = {}
+    for label, _ in METRICS:
+        dates = []
+        for d, areas in sorted((counts_by_area.get(label) or {}).items()):
+            cn_ok = sum((areas.get("cn") or [0])) > 0
+            hk_ok = sum((areas.get("hk") or [0])) > 0
+            if cn_ok and hk_ok:
+                dates.append(d)
+        common_dates[label] = dates
+    common_sets = [set(common_dates[label]) for label, _ in METRICS]
+    inter = set.intersection(*common_sets) if common_sets else set()
+    unified = max(inter).isoformat() if inter else None
+    if unified:
+        by_metric = {label: unified for label, _ in METRICS}
+        status = "unified"
+    else:
+        by_metric = {label: (max(common_dates[label]).isoformat()
+                             if common_dates[label] else None)
+                     for label, _ in METRICS}
+        nonempty = [v for v in by_metric.values() if v]
+        status = "per_metric" if len(nonempty) == len(METRICS) else (
+            "partial" if nonempty else "none")
+    return {"latest_stats_day": unified, "stats_day_by_metric": by_metric,
+            "stats_day_status": status,
+            "common_dates_by_metric": {k: [d.isoformat() for d in v]
+                                       for k, v in common_dates.items()},
+            "area_names": list(area_names)}
+
+
+def full_date_axis(counts: dict[str, dict[dt.date, list[int]]]) -> list[dt.date]:
+    """后台完整日期轴：有任一指标有效计票（分母>0）的交易日并集，升序去重。
+
+    不使用 000001 或 A 股优先回退，不补自然日；各指标自己的行仅在其
+    分母>0 时输出（见 ``build_rows``）。
+    """
+    dates: set[dt.date] = set()
+    for label, _ in METRICS:
+        for d, arr in (counts.get(label) or {}).items():
+            if sum(arr) > 0:
+                dates.add(d)
+    return sorted(dates)
+
+
+def attach_market_metadata(rows_by_metric: dict[str, list[dict[str, Any]]],
+                           counts_by_area: dict[str, dict[dt.date, dict[str, list[int]]]],
+                           stats: dict[str, Any]) -> None:
+    """给每行附 A/港/美贡献、参与市场、三市场齐全/部分市场、主统计/尾部归类。
+
+    主统计序列每一天都要求该指标当日 A股>0 且 港股>0（美股仅参与标记）；
+    A/H 缺一的部分市场历史日保留在完整轴/原始全量CSV，但不进主统计/默认主图；
+    最新统计日之后的观测归尾部观察段；无主统计日的指标全部不伪造主统计。
+    """
+    areas_order = ("cn", "hk", "us")
+    by_metric = stats.get("stats_day_by_metric") or {}
+    for label, _ in METRICS:
+        main_day = by_metric.get(label)
+        for row in rows_by_metric.get(label) or []:
+            d = dt.date.fromisoformat(row["日期"])
+            per = ((counts_by_area.get(label) or {}).get(d) or {})
+            area_counts = {a: int(sum(per.get(a) or [])) for a in areas_order}
+            row["_area_counts"] = area_counts
+            row["_areas"] = [a for a in areas_order if area_counts[a] > 0]
+            row["_all_three_markets"] = all(area_counts[a] > 0 for a in areas_order)
+            row["_partial_markets"] = not row["_all_three_markets"]
+            a_h_two = area_counts["cn"] > 0 and area_counts["hk"] > 0
+            in_main = bool(main_day and row["日期"] <= main_day and a_h_two)
+            row["_in_main_stats"] = in_main
+            row["_main_stats_day"] = main_day or ""
+            row["_a_h_two_markets"] = a_h_two
+            if in_main:
+                relation = "main"
+            elif not main_day:
+                relation = "no_main_stats_day"
+            elif row["日期"] > main_day:
+                relation = "after_stats_day"
+            else:
+                relation = "before_stats_day_missing_a_or_hk"
+            row["_main_relation"] = relation
+            row["_tail_stats"] = relation in ("after_stats_day", "no_main_stats_day")
+
+
+def is_main_stats_row(row: dict[str, Any], main_day: str | None) -> bool:
+    """兼容旧最小夹具：生产行用已算好的 _in_main_stats；无元数据时按日期回退。"""
+    if "_in_main_stats" in row:
+        return bool(row.get("_in_main_stats"))
+    return bool(main_day and row.get("日期", "") <= main_day)
+
+
+def market_label(area: str) -> str:
+    return AREA_NAMES.get(str(area), str(area))
+
+
+def tail_note_for(row: dict[str, Any]) -> str:
+    """尾部观察段标签：明确市场范围与“未纳入全市场主统计”。"""
+    areas = [market_label(a) for a in (row.get("_areas") or [])]
+    if areas == ["A股"]:
+        return "仅A股部分更新；未纳入全市场主统计"
+    if areas and len(areas) < 3:
+        return "、".join(areas) + "参与；未纳入全市场主统计"
+    return "未纳入全市场主统计"
+
+
+def main_relation_label(row: dict[str, Any]) -> str:
+    """主统计归类（CSV/报告共用）：区分主统计、尾部、历史A/H缺一与无统计日。"""
+    rel = str(row.get("_main_relation") or "")
+    return {
+        "main": "主统计",
+        "after_stats_day": "尾部观察段",
+        "before_stats_day_missing_a_or_hk": "非主统计（A/H缺一，部分市场）",
+        "no_main_stats_day": "非主统计（无统计日）",
+    }.get(rel, "主统计" if row.get("_in_main_stats") else "非主统计")
 
 
 def add_medians(medians: dict[str, dict[dt.date, list[float]]],
@@ -698,6 +857,26 @@ def _fmt_row(r: dict[str, Any]) -> dict[str, Any]:
         **{key: count for key, count in zip(ZONE_COUNT_KEYS, counts)},
         "计入指数数": int(r["计入指数数"]),
     }
+    area_counts = r.get("_area_counts")
+    if isinstance(area_counts, dict):
+        for area in ("cn", "hk", "us"):
+            out[f"{market_label(area)}只数"] = int(area_counts.get(area, 0))
+        out["参与市场"] = "、".join(
+            market_label(a) for a in (r.get("_areas") or [])) or "—"
+        out["三市场齐全"] = "是" if r.get("_all_three_markets") else "否"
+        out["部分市场"] = "是" if r.get("_partial_markets") else "否"
+        out["纳入主统计"] = "是" if r.get("_in_main_stats") else "否"
+        out["A_H共同日"] = "是" if r.get("_a_h_two_markets") else "否"
+        out["主统计归类"] = main_relation_label(r)
+    else:
+        for area in ("cn", "hk", "us"):
+            out[f"{market_label(area)}只数"] = ""
+        out["参与市场"] = ""
+        out["三市场齐全"] = ""
+        out["部分市场"] = ""
+        out["纳入主统计"] = ""
+        out["A_H共同日"] = ""
+        out["主统计归类"] = ""
     for z, pct in zip(ZONES, display_zone_pcts(r)):
         out[f"{z}占比"] = pct
     out["中位数"] = "" if r.get("中位数") is None else f"{r['中位数']:.4f}"
@@ -706,14 +885,22 @@ def _fmt_row(r: dict[str, Any]) -> dict[str, Any]:
 
 def write_csv(path: pathlib.Path, rows: list[dict[str, Any]]) -> None:
     cols = (["日期"] + list(ZONE_COUNT_KEYS) + ["计入指数数"]
+            + ["A股只数", "港股只数", "美股只数", "参与市场",
+               "三市场齐全", "部分市场", "纳入主统计", "A_H共同日", "主统计归类"]
             + [f"{z}占比" for z in ZONES] + ["中位数"])
+    # 上次失败/回滚可能留下只读的新产物；重生成时先解除只读，避免 PermissionError。
+    try:
+        if path.exists():
+            path.chmod(0o666)
+    except OSError:
+        pass
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.DictWriter(f, fieldnames=cols)
+        w = csv.DictWriter(f, fieldnames=cols, restval="")
         w.writeheader()
         w.writerows(_fmt_row(r) for r in rows)
 
 
-def _chart_data(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def _series_data(rows: list[dict[str, Any]]) -> dict[str, Any]:
     counts = [raw_zone_counts(r) for r in rows]
     displays = [display_zone_pcts(r) for r in rows]
     return {
@@ -726,6 +913,49 @@ def _chart_data(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "counts": counts,
         "median": [None if r.get("中位数") is None else round(r["中位数"], 6) for r in rows],
         "median_pct": [None if r.get("中位分位") is None else round(r["中位分位"], 8) for r in rows],
+        "all_three": [bool(r.get("_all_three_markets")) for r in rows],
+        "area_counts": [dict(r.get("_area_counts") or {}) for r in rows],
+    }
+
+
+def _chart_data(rows: list[dict[str, Any]],
+                main_day: str | None = None) -> dict[str, Any]:
+    """默认主图只含该指标 A/H 双市场均有有效计入样本的主统计日；尾部单独存于 ``tail``。
+
+    未传 ``main_day``（旧调用/最小夹具）时全部行视为主统计段。
+    """
+    if main_day is None:
+        main_rows = list(rows)
+        tail_rows: list[dict[str, Any]] = []
+    else:
+        main_rows = [r for r in rows if is_main_stats_row(r, main_day)]
+        # 尾部只含最新统计日之后的观测；统计日之前的A/H单边历史日仍留在完整轴/原始CSV，
+        # 但不进主图也不冒充尾部/主统计。
+        tail_rows = [r for r in rows if (not main_day) or r["日期"] > main_day]
+    out = _series_data(main_rows)
+    out["main_end"] = main_rows[-1]["日期"] if main_rows else ""
+    out["tail"] = _series_data(tail_rows)
+    return out
+
+
+def _metric_snapshot(row: dict[str, Any] | None) -> dict[str, Any]:
+    """单个指标主统计快照（无行时全空，不伪造 0%）。"""
+    if not row:
+        return {"date": None, "counts": [], "denom": 0, "zones": [],
+                "median": None, "median_pct": None,
+                "area_counts": {}, "areas": [], "all_three_markets": False,
+                "partial_markets": False}
+    return {
+        "date": row["日期"],
+        "counts": list(raw_zone_counts(row)),
+        "denom": row["计入指数数"],
+        "zones": [round(row[z], 6) for z in ZONES],
+        "median": row.get("中位数"),
+        "median_pct": row.get("中位分位"),
+        "area_counts": dict(row.get("_area_counts") or {}),
+        "areas": list(row.get("_areas") or []),
+        "all_three_markets": bool(row.get("_all_three_markets")),
+        "partial_markets": bool(row.get("_partial_markets")),
     }
 
 
@@ -978,7 +1208,7 @@ details.gap-fold>summary:focus-visible{outline:2px solid #2f5d8a;outline-offset:
   line-height:1.5;font-variant-numeric:tabular-nums;white-space:nowrap}
 .gap-date time{color:#5f7365;font-weight:650}
 .gap-empty{margin:0;padding:24px 18px;color:#617468;font-size:12.5px;line-height:1.6;text-align:center}
-/* 估值分布方法说明与五区原始只数：短段落，不遮挡主图。 */
+/* raw counts and chart helpers */
 .method-note{margin:0 0 16px;padding:11px 15px;border:1px solid var(--line);border-radius:12px;
   background:rgba(255,253,247,.82);color:#4e5e52;font-size:11.5px;line-height:1.65}
 .method-note h2{font-size:12px;letter-spacing:.08em;color:#344b3d;margin:0 0 5px}
@@ -1090,20 +1320,30 @@ const COLORS = ["#2E7D4F","#A7CDB0","#E6C46C","#E8A79E","#C6534C"];
 const LABELS = ["低区","次低区","中区","次高区","高区"];
 const state = {};
 const hover = {};
+const opts = {};
 function parseDate(s){return new Date(s+"T00:00:00").getTime();}
 const _filteredCache = new Map();
-function filtered(metric, years){
-  const key=metric+"|"+years;
+function filtered(metric, years, opt){
+  const o=opt||opts[metric]||{};
+  const key=metric+"|"+years+"|"+(o.allThree?1:0);
   if(_filteredCache.has(key)) return _filteredCache.get(key);
   const d=DATA[metric];
-  if(!years){_filteredCache.set(key,d);return d;}
-  const end=parseDate(d.dates[d.dates.length-1]);
-  const cut=end - years*365.25*86400000;
-  let i=d.dates.findIndex(s=>parseDate(s)>=cut);
-  if(i<0) i=0;
-  const out={dates:d.dates.slice(i),denom:d.denom.slice(i),bands:d.bands.map(b=>b.slice(i)),
-             counts:(d.counts||[]).slice(i),
-             median:(d.median||[]).slice(i),median_pct:(d.median_pct||[]).slice(i)};
+  let dd=d;
+  let idx=dd.dates.map((_,i)=>i);
+  // 非默认显示开关：只过滤显示，不改原始数据、不重算分位/分母/占比。
+  if(o.allThree && Array.isArray(dd.all_three) && dd.all_three.length){
+    idx=idx.filter(i=>dd.all_three[i]===true);
+  }
+  if(years && idx.length){
+    const end=parseDate(dd.dates[idx[idx.length-1]]);
+    const cut=end - years*365.25*86400000;
+    idx=idx.filter(i=>parseDate(dd.dates[i])>=cut);
+  }
+  const pick=(arr)=>idx.map(i=>arr[i]);
+  const out={dates:pick(dd.dates),denom:pick(dd.denom),
+             bands:dd.bands.map(b=>pick(b)),counts:pick(dd.counts||[]),
+             median:pick(dd.median||[]),median_pct:pick(dd.median_pct||[]),
+             all_three:pick(dd.all_three||[])};
   _filteredCache.set(key,out);
   return out;
 }
@@ -1174,8 +1414,8 @@ function tipPlacement(px, mid, boxW, tipW, gap){
   }
   return {left:x,side:side};
 }
-function showTip(metric, years, i, px){
-  const d=filtered(metric,years);
+function showTip(metric, years, i, px, opt){
+  const d=filtered(metric,years,opt);
   if(!d.dates.length) return;
   const box=document.getElementById("area-"+metric).parentElement;
   const tip=box.querySelector(".tip");
@@ -1204,11 +1444,11 @@ function showTip(metric, years, i, px){
 function axisLineX(px, x0, pw){
   return Math.max(x0, Math.min(x0+pw, px));
 }
-function drawArea(metric, years, hoverIndex){
+function drawArea(metric, years, hoverIndex, opt){
   const cv=document.getElementById("area-"+metric);
   const box=cv.parentElement;
   const {ctx,w,h}=fit(cv,370);
-  const d=filtered(metric,years);
+  const d=filtered(metric,years,opt);
   const x0=58,y0=14,padR=58,pw=w-x0-padR,ph=h-52;
   ctx.clearRect(0,0,w,h);
   if(!d.dates.length) return;
@@ -1284,7 +1524,7 @@ function drawArea(metric, years, hoverIndex){
   ctx.fillStyle="rgba(47,85,61,.72)";
   ctx.font="9.5px -apple-system,Microsoft YaHei,sans-serif";
   ctx.textAlign="right";ctx.textBaseline="top";
-  ctx.fillText("最新",lx-4,y0+2);
+  // 最新统计日仅由数据日期与图/KPI体现，不写额外名称。
   // 悬停十字线
   if(hoverIndex!==undefined && hoverIndex!==null && n>1){
     const hx=xs(hoverIndex);
@@ -1303,7 +1543,7 @@ function drawArea(metric, years, hoverIndex){
     }
     ctx.restore();
   }
-  // 提示
+  // hover tooltip
   cv.onmousemove=(ev)=>{
     if(cv._raf) cancelAnimationFrame(cv._raf);
     cv._raf=requestAnimationFrame(()=>{
@@ -1313,7 +1553,7 @@ function drawArea(metric, years, hoverIndex){
       let i=n===1?0:Math.round((lineX-x0)/pw*(n-1));
       i=Math.max(0,Math.min(n-1,i));
       hover[metric]=i;
-      showTip(metric,years,i,lineX);
+      showTip(metric,years,i,lineX,opt);
       const stack=box.closest(".chart-stack");
       const line=stack?stack.querySelector(".hover-line"):null;
       if(line){
@@ -1331,14 +1571,14 @@ function drawArea(metric, years, hoverIndex){
     const stack=box.closest(".chart-stack");
     const line=stack?stack.querySelector(".hover-line"):null; if(line) line.style.display="none";
     const live=document.getElementById("den-live-"+metric);
-    if(live) live.innerHTML="最新 <b>"+(d.denom[n-1])+"</b> / 最高 "+Math.max(...d.denom);
+    if(live) live.innerHTML="最新显示 <b>"+(d.denom[n-1])+"</b> / 最高 "+Math.max(...d.denom);
     hover[metric]=null;
   };
 }
-function drawDenom(metric, years, hoverIndex){
+function drawDenom(metric, years, hoverIndex, opt){
   const cv=document.getElementById("den-"+metric);
   const {ctx,w,h}=fit(cv,90);
-  const d=filtered(metric,years);
+  const d=filtered(metric,years,opt);
   const x0=58,y0=4,padR=58,pw=w-x0-padR,ph=h-24;
   ctx.clearRect(0,0,w,h);
   if(!d.dates.length) return;
@@ -1382,7 +1622,7 @@ function drawDenom(metric, years, hoverIndex){
       i=Math.max(0,Math.min(n-1,i));
       const area=document.getElementById("area-"+metric);
       const ar=area?area.getBoundingClientRect():rect;
-      showTip(metric,years,i,lineX+(rect.left-ar.left));
+      showTip(metric,years,i,lineX+(rect.left-ar.left),opt);
       const stack=cv.closest(".chart-stack");
       const line=stack?stack.querySelector(".hover-line"):null;
       if(line){const sr=stack.getBoundingClientRect();line.style.left=(rect.left-sr.left+lineX)+"px";line.style.display="block";}
@@ -1397,22 +1637,33 @@ function drawDenom(metric, years, hoverIndex){
     const stack=cv.closest(".chart-stack");
     const line=stack?stack.querySelector(".hover-line"):null; if(line) line.style.display="none";
     const live=document.getElementById("den-live-"+metric);
-    if(live) live.innerHTML="最新 <b>"+d.denom[n-1]+"</b> / 最高 "+Math.max(...d.denom);
+    if(live) live.innerHTML="最新显示 <b>"+d.denom[n-1]+"</b> / 最高 "+Math.max(...d.denom);
   };
 }
 function render(metric){
   const years=state[metric]||0;
   const _line=document.querySelector("#area-"+metric)?.closest(".chart-stack")?.querySelector(".hover-line");
   if(_line)_line.style.display="none";
-  drawArea(metric,years,hover[metric]); drawDenom(metric,years);
+  const o=opts[metric]||{};
+  drawArea(metric,years,hover[metric],o); drawDenom(metric,years,null,o);
   document.querySelectorAll(`[data-range="${metric}"] button`).forEach(b=>{
     b.classList.toggle("on", Number(b.dataset.years)===years);
   });
 }
 function initMetric(metric){
   state[metric]=20;hover[metric]=null;
+  opts[metric]={allThree:false,includeTail:false};
   document.querySelectorAll(`[data-range="${metric}"] button`).forEach(b=>{
     b.addEventListener("click",()=>{state[metric]=Number(b.dataset.years);hover[metric]=null;render(metric);});
+  });
+  document.querySelectorAll(`[data-toggle-metric="${metric}"]`).forEach(b=>{
+    b.addEventListener("change",()=>{
+      opts[metric][b.dataset.opt]=b.checked;
+      if(b.dataset.opt==="includeTail"){
+        state[metric]=Number(state[metric])||0;
+      }
+      hover[metric]=null;_filteredCache.clear();render(metric);
+    });
   });
 }
 let _resizeTimer=null;
@@ -1482,27 +1733,109 @@ def _raw_counts_html(label: str, row: dict[str, Any]) -> str:
     )
 
 
+def _tail_fold_html(label: str, tail_rows: list[dict[str, Any]]) -> str:
+    """尾部观察段：另存可展开，公开标出市场范围与未纳入主统计。"""
+    if not tail_rows:
+        return ""
+    body = []
+    for r in tail_rows:
+        areas = "、".join(market_label(a) for a in (r.get("_areas") or [])) or "—"
+        body.append(
+            "<tr>"
+            f"<td>{html.escape(str(r['日期']))}</td>"
+            f"<td>{r['计入指数数']}</td>"
+            f"<td>{html.escape(areas)}</td>"
+            f"<td>{html.escape(tail_note_for(r))}</td>"
+            "</tr>")
+    first, last = tail_rows[0]["日期"], tail_rows[-1]["日期"]
+    return (
+        f'<details class="tail-fold" data-metric="{label}" id="tail-{label.lower()}">'
+        f'<summary>尾部观察段（{html.escape(first)} 至 {html.escape(last)}，'
+        f'{len(tail_rows)} 个交易日；未纳入全市场主统计）</summary>'
+        '<p class="note">以下日期在“全市场估值分布最新统计日”之后，保留于后台完整日期轴、'
+        '原始全量CSV与审计，但<strong>不进入主KPI、主标题结论、默认主图</strong>。'
+        '美股、港股未参与时只按实际贡献只数记录，不前填、不复制、不补票。</p>'
+        '<div class="table-wrap"><table class="tail-table"><thead><tr>'
+        '<th>日期</th><th>计入指数数</th><th>参与市场</th><th>纳入状态</th>'
+        '</tr></thead><tbody>' + "".join(body) + '</tbody></table></div></details>')
+
+
+def _partial_history_fold_html(label: str, rows: list[dict[str, Any]]) -> str:
+    """统计日之前 A/H 缺一的部分市场历史日：不进主统计/主图，保留全量CSV并明示。"""
+    if not rows:
+        return ""
+    recent = rows[-20:]
+    body = []
+    for r in recent:
+        areas = "、".join(market_label(a) for a in (r.get("_areas") or [])) or "—"
+        body.append(
+            "<tr>"
+            f"<td>{html.escape(str(r['日期']))}</td>"
+            f"<td>{r['计入指数数']}</td>"
+            f"<td>{html.escape(areas)}</td>"
+            "<td>A/H缺一，未纳入主统计/主图</td>"
+            "</tr>")
+    first, last = rows[0]["日期"], rows[-1]["日期"]
+    return (
+        f'<details class="partial-history-fold" data-metric="{label}" '
+        f'id="partial-history-{label.lower()}">'
+        f'<summary>主统计段内A/HK非共同日（{len(rows)} 个交易日，'
+        f'{html.escape(first)} 至 {html.escape(last)}；不纳入主统计/默认主图）</summary>'
+        '<p class="note">这些历史日该指标只有A股或港股单边有效样本；'
+        '保留在后台完整日期轴与原始全量CSV（“纳入主统计=否”“A_H共同日=否”'
+        '“主统计归类=非主统计（A/H缺一，部分市场）”），'
+        '不进入主统计CSV、主KPI、主标题结论、默认主图，也不前填/补值。此处仅列最近20条，完整见原始全量CSV。</p>'
+        '<div class="table-wrap"><table class="tail-table"><thead><tr>'
+        '<th>日期</th><th>计入指数数</th><th>参与市场</th><th>主统计状态</th>'
+        '</tr></thead><tbody>' + "".join(body) + '</tbody></table></div></details>')
+
+
 def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str, Any]]],
                  meta: dict[str, Any], focus: str) -> None:
     labels = {"all": "全部", "low": "低估", "high": "高估", "both": "低估与高估"}
     report_date = dt.date.today().isoformat()
-    data = {label: _chart_data(rows) for label, rows in rows_by_metric.items()}
+    _mode = meta.get("date_mode") or _vw.date_mode()
+    _metric_labels = {label: label for label, _ in METRICS}
+
+    # 主统计日：生产 meta 直接给出；最小测试夹具/旧调用回退到各指标末端（不改变数值）。
+    stats_by: dict[str, str | None] = dict(meta.get("stats_day_by_metric") or {})
+    if not stats_by:
+        _eb = meta.get("end_by_metric") or {}
+        for label, _ in METRICS:
+            _r = rows_by_metric.get(label) or []
+            stats_by[label] = _eb.get(label) or (_r[-1]["日期"] if _r else "")
+    stats_day = meta.get("latest_stats_day")
+    if stats_day is None:
+        vals = [stats_by.get(label) for label, _ in METRICS]
+        if all(vals) and len(set(vals)) == 1:
+            stats_day = vals[0]
+    stats_status = meta.get("stats_day_status") or ("unified" if stats_day else "per_metric")
+    if stats_day:
+        _stats_text = f"全市场估值分布最新统计日：{stats_day}"
+    else:
+        # 没有三指标同一可用日：页面不写第2个日期、不写占位/提示；
+        # 各指标各自是否有 A+HK 共同日只体现在该指标区块是否显示。
+        _stats_text = ""
+
+    # 用户可见报告只带默认主图数据（A/H双市场、<=最新统计日）；完整原始日期轴仍在
+    # 原始全量CSV与history清单，不把尾部/非主统计区块塞进页面。
+    data = {label: {k: v for k, v in _chart_data(
+                        rows, main_day=str(stats_by.get(label) or "")).items()
+                    if k != "tail"}
+            for label, rows in rows_by_metric.items()}
     metric_gaps = meta.get("metric_gaps") or []
 
     sections = []
     for label, _ in METRICS:
         rows = rows_by_metric.get(label) or []
-        gaps_for = _metric_gaps_for(label, metric_gaps)
-        gap_fold_title = _gap_fold_html(label, gaps_for)
-        latest = rows[-1] if rows else None
-        if not rows:
-            sections.append(
-                f'<section class="panel" id="{label.lower()}">'
-                f'<div class="panel-head"><div class="panel-title"><h2>{label}-TTM</h2>{gap_fold_title}</div></div>'
-                f'<p class="note">（无数据）</p></section>')
+        main_day = str(stats_by.get(label) or "")
+        main_rows = [r for r in rows if main_day and is_main_stats_row(r, main_day)]
+        if not main_rows:
+            # 该指标没有 A股+港股共同有效日：整个指标区块不显示（无占位/提示）。
             continue
-        l = latest
-        gap_fold = _gap_fold_html(label, gaps_for, inline=True)
+        l = main_rows[-1]
+        gap_fold = _gap_fold_html(
+            label, _metric_gaps_for(label, metric_gaps), inline=True)
         latest_pcts = display_zone_pcts(l)
         kpis = []
         for z, color, pct in zip(
@@ -1532,7 +1865,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     </div>
     <div class="chart-stack">
     <div class="canvas-box chart-main"><canvas id="area-{label}"></canvas><div class="tip"></div></div>
-    <div class="denom-head"><span>当日计入指数（分母）</span><span class="denom-live" id="den-live-{label}">最新 <b>{l["计入指数数"]}</b> / 最高 {max(r["计入指数数"] for r in rows)}</span></div>
+    <div class="denom-head"><span>当日计入指数（分母）</span><span class="denom-live" id="den-live-{label}">{html.escape(str(l["日期"]))} · <b>{l["计入指数数"]}</b> / 最高 {max(r["计入指数数"] for r in main_rows)}</span></div>
     <div class="canvas-box chart-denom"><canvas id="den-{label}"></canvas></div>
     <div class="hover-line"></div>
     </div>
@@ -1543,14 +1876,22 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     data_json = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     js = _JS + "\n" + _GAP_JS
     _labels = {"cn": "A股", "hk": "港股", "us": "美股"}
-    _eb = meta.get("data_end_by_area") or {}
+    _eb = dict(meta.get("latest_trading_day_by_area") or {})
+    if not _eb:
+        _wb0 = meta.get("window_by_area") or {}
+        _eb = {a: (v[0] if v else (meta.get("data_end_by_area") or {}).get(a, ""))
+               for a, v in _wb0.items()}
+        _eb.update({a: d for a, d in (meta.get("data_end_by_area") or {}).items()
+                    if a not in _eb})
     _ac = meta.get("counts_by_area") or {}
     _wb = meta.get("window_by_area") or {}
     _unconf = set(meta.get("target_unconfirmed") or [])
     _hero_date = " · ".join(
         _vw.area_date_fact(_labels.get(a, a), _ac[a], _eb.get(a, "—"), _wb.get(a),
-                           unconfirmed=(a in _unconf))
+                           unconfirmed=(a in _unconf), mode=_mode)
         for a in ("cn", "hk", "us") if a in _ac)
+    _hero_line = ((_hero_date + ("；" + _stats_text if _stats_text else "") + "。")
+                  if _hero_date else (_stats_text + "。" if _stats_text else ""))
     _report_date = dt.date.today().isoformat()
     _fb = meta.get("fallback_indices") or []
     _mg = meta.get("metric_gaps") or []
@@ -1568,10 +1909,6 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
         _failure_box = (
             f'<details class="failure-note"><summary>取数失败与完整性（{len(_failures)} 只）</summary>'
             f'<ul>{_failure_items}</ul></details>')
-    _completeness = (
-        f'<p class="note">完整性：成功取数 {meta["loaded"]}/{meta["total"]}，'
-        f'取数失败 {len(_failures)}；各指标未计入原因见“计入指数”旁明细与下方未计入清单。'
-        '每个实际交易日原样保留，最后交易日分母偏低也不裁剪。</p>')
     _history_box = ""
     if _hs_gaps:
         _history_items = "".join(
@@ -1582,7 +1919,9 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
             f'<p class="note">{html.escape(str(_hs.get("policy") or ""))}</p>'
             '<p class="note">表内首日不是任何指数的数据起点；逐指数最早可用日与上市日缺口如下。</p>'
             f'<ul>{_history_items}</ul></details>')
-    _method_html = _method_note_html() + _completeness + _failure_box + _history_box
+    # 用户可见报告只保留日期、KPI、图、清单、明细、原始只数；说明/完整性/缺口
+    # 区块全部不塞进报告（数据仍在CSV/history/内部记录）。
+    _method_html = ""
     h = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>估值分布 {_report_date}</title><style>{css}</style></head><body>
@@ -1590,14 +1929,8 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
   <div class="hero">
     <div class="hero-main">
       <h1>估值分布</h1>
-      <p>{_hero_date or ("数据截止 " + str(meta.get("end","—")))}。</p>
+      <p>{_hero_line}</p>
     </div>
-  </div>
-  <div class="meta">
-    <div class="card"><b>指数总数</b><span>{meta["total"]}</span></div>
-    <div class="card"><b>成功取数</b><span>{meta["loaded"]}</span></div>
-    <div class="card"><b>表内首日（已出分区）</b><span>{meta.get("start","—")}</span></div>
-    <div class="card"><b>取数失败</b><span>{len(meta["failures"])}</span></div>
   </div>
   {_method_html}
   {"".join(sections)}
@@ -1617,59 +1950,35 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     except Exception:  # noqa: BLE001
         pass
 
-    lines = [f"# 估值分布 {dt.date.today().isoformat()}", "", "## 口径", ""]
-    lines += [f"- {note}" for note in METHOD_NOTES] + [""]
-    lines += [
-             f"- 重点：{labels.get(focus, '全部')}",
-             f"- 指数总数 {meta['total']}；成功取数 {meta['loaded']}；取数失败 {len(meta['failures'])}",
-             f"- 日期范围 {meta.get('start', '—')} 至 {meta.get('end', '—')}",
-             (f"- 分区最新数据：{'；'.join(_vw.area_date_fact(_labels.get(a, a), _ac.get(a, '—'), _eb[a], _wb.get(a), unconfirmed=(a in _unconf)) for a in ('cn','hk','us') if a in _eb)}"
-              if _eb else ""),
-             f"- 参数：{meta['params']}", ""]
-    _end_by_metric = meta.get("end_by_metric") or {}
-    if _end_by_metric:
-        lines.insert(-1, "- 各指标最新实际交易日：" + "；".join(
-            f"{label} {_end_by_metric.get(label) or '—'}" for label, _ in METRICS))
-        lines.insert(-1, "")
-    if _fb_lines:
-        lines += ["- 实际数据日取数指数（按实际日期计入）：" +
-                  "；".join(_fb_lines[:80]) +
-                  (f"；等 {len(_fb_lines)} 只" if len(_fb_lines) > 80 else ""), ""]
-    if meta.get("failures"):
-        lines += ["- 未计入指数（取数失败/超出窗口）：" + "；".join(
-            f"{_labels.get(str(x.get('area') or ''), str(x.get('area') or ''))} "
-            f"{x.get('code', '')} {x.get('name', '')}：{x.get('reason', '')}"
-            for x in meta["failures"][:40]) +
-            (f"；等 {len(meta['failures'])} 只" if len(meta["failures"]) > 40 else ""), ""]
-    lines += [
-        f"- 数据起点口径：表内首日 {meta.get('start', '—')} 是首个有指数进入五区的"
-        "交易日，不是任何指数的数据起点；逐指数最早可用日与上市日缺口见下方清单。", ""]
-    if _hs_gaps:
-        lines += [f"### 数据起点与历史缺口（{len(_hs_gaps)} 只）", "",
-                  f"> {_hs.get('policy', '')}", ""]
-        lines += [f"- {_history_gap_text(g)}" for g in _hs_gaps] + [""]
+    lines = ["# 估值分布", ""]
+    _area_bits = "；".join(
+        _vw.area_date_fact(_labels.get(a, a), _ac.get(a, "—"), _eb[a], _wb.get(a),
+                           unconfirmed=(a in _unconf), mode=_mode)
+        for a in ("cn", "hk", "us") if a in _eb and a in _ac)
+    if _area_bits:
+        lines += [_area_bits, ""]
+    if stats_day:
+        lines += [f"全市场估值分布最新统计日：{stats_day}", ""]
     for label, _ in METRICS:
         rows = rows_by_metric.get(label) or []
         gaps = _metric_gaps_for(label, _mg)
-        lines += [f"## {label}-TTM", ""]
-        if not rows:
-            lines += ["（无数据）", ""]
-            if gaps:
-                lines += [f"### {label} 未计入", ""]
-                lines += [f"- {_gap_item_text(x)}" for x in gaps]
-                lines += [""]
+        main_day = str(stats_by.get(label) or "")
+        main_rows = [r for r in rows if main_day and is_main_stats_row(r, main_day)]
+        if not main_rows:
+            # 无 A股+港股共同有效日 → 整个指标区块不显示（无占位、无提示）。
             continue
-        latest = rows[-1]
+        latest = main_rows[-1]
         _med = latest.get("中位数")
         _med_txt = "—" if _med is None else f"{_med:.2f}"
-        lines += [f"最新有效交易日：{latest['日期']}；计入指数 {latest['计入指数数']}；"
+        lines += [f"## {label}-TTM", "",
+                  f"{latest['日期']}；计入指数 {latest['计入指数数']}；"
                   f"中位 {label} {_med_txt}；"
                   f"低估 {raw_zone_counts(latest)[0]} 只（{display_zone_pcts(latest)[0]}）；"
                   f"高估 {raw_zone_counts(latest)[4]} 只（{display_zone_pcts(latest)[4]}）。", "",
                   "| 日期 | 低估 | 次低 | 中 | 次高 | 高估 | 低估只数 | 次低只数 | 中只数 | "
                   "次高只数 | 高估只数 | 计入指数数 | 中位数 |",
                   "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
-        for r in rows[-120:]:
+        for r in main_rows[-120:]:
             _mv = r.get("中位数")
             _mvt = "—" if _mv is None else f"{_mv:.2f}"
             _disp = display_zone_pcts(r)
@@ -1677,7 +1986,7 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
             lines.append(
                 f"| {r['日期']} | " + " | ".join(_disp) + " | "
                 + " | ".join(str(x) for x in _cnt) + f" | {r['计入指数数']} | {_mvt} |")
-        lines += ["", "> 表内只列出最近120个实际交易日；完整逐日只数与占比见CSV，交互图与悬浮提示见HTML报告。", ""]
+        lines += [""]
         if gaps:
             lines += [f"### {label} 未计入", ""]
             lines += [f"- {_gap_item_text(x)}" for x in gaps]
@@ -1686,8 +1995,6 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     _mtmp = _md.with_name("report.md.tmp")
     _mtmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
     _mtmp.replace(_md)
-
-
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
@@ -1767,9 +2074,6 @@ def main(argv: list[str] | None = None) -> int:
     datasets: list[tuple[Any, list[dt.date], dict[str, list[float | None]],
                          dict[str, list[bool]], dict[str, list[float | None]],
                          dict[str, Any]]] = []
-    cn_dates: set[dt.date] = set()
-    primary_cn_dates: set[dt.date] = set()
-    all_dates: set[dt.date] = set()
     failures: list[dict[str, str]] = []
     fallback_indices: list[dict[str, Any]] = []
     metric_gaps: list[dict[str, Any]] = []
@@ -1879,11 +2183,6 @@ def main(argv: list[str] | None = None) -> int:
                     "metrics_earlier": _metric_earlier,
                     "metrics_missing": _metric_missing,
                 })
-            if info.area == "cn":
-                cn_dates.update(dates)
-                if info.code == "000001":
-                    primary_cn_dates.update(dates)
-            all_dates.update(dates)
             datasets.append((info, dates, pcts, masks, values, history))
             print(f"[{i}/{len(items)}] {info.area}/{info.code} {info.name}")
 
@@ -1896,27 +2195,19 @@ def main(argv: list[str] | None = None) -> int:
               "、".join(f"{x.area}:{x.code}" for x in hk_missing[:8]), file=sys.stderr)
     else:
         print(f"港股相关覆盖：{len(hk_related)}/{len(hk_related)}")
-    # 日期轴只取 A 股交易日；港股/美股单独开市的日期不画，避免节假日尖刺。
+    # 后台完整日期轴：取本次成功加载指数中实际有有效计票（有效分位且已取得
+    # 进入分区资格，分母>0）的交易日并集，升序去重；不再使用 000001/A股优先
+    # 回退链，也不跨市场补自然人日或补票。每个日期同时保存 A/港/美贡献只数。
     counts: dict[str, dict[dt.date, list[int]]] = {}
+    counts_by_area: dict[str, dict[dt.date, dict[str, list[int]]]] = {}
     medians: dict[str, dict[dt.date, list[float]]] = {}
     for info, dates, pcts, masks, values, *_rest in datasets:
-        add_counts(counts, dates, pcts, masks)
+        add_counts(counts, dates, pcts, masks, by_area=counts_by_area, area=info.area)
         add_medians(medians, dates, values, pcts, masks)
-    # H-04：主基准 000001 只有本次新鲜加载成功时才可作为日期轴；否则采用
-    # 实际 A 股交易日并集（或全部市场并集），不得用旧主基准截断其它指数新日期。
-    primary_loaded = any(info.area == "cn" and info.code == "000001"
-                         for info, *_rest in datasets)
-    if primary_cn_dates and primary_loaded:
-        date_axis = primary_cn_dates
-        axis_source = "000001"
-    elif cn_dates:
-        date_axis = cn_dates
-        axis_source = "cn_union"
-    else:
-        date_axis = all_dates
-        axis_source = "all_union"
+    date_axis = full_date_axis(counts)
+    axis_source = AXIS_SOURCE_VALID_VOTES
     rows_by_metric = {
-        label: build_rows(counts.get(label, {}), medians.get(label), allowed_dates=date_axis)
+        label: build_rows(counts.get(label, {}), medians.get(label))
         for label, _ in METRICS
     }
     if not any(rows_by_metric.values()):
@@ -1931,6 +2222,14 @@ def main(argv: list[str] | None = None) -> int:
         for label, _ in METRICS
     }
     final_end = max((d for d in end_by_metric.values() if d), default="")
+    stats = compute_stats_days(counts_by_area)
+    attach_market_metadata(rows_by_metric, counts_by_area, stats)
+    latest_stats_day = stats.get("latest_stats_day")
+    stats_day_by_metric = stats.get("stats_day_by_metric") or {}
+    stats_day_status = stats.get("stats_day_status")
+    latest_trading_day_by_area = {
+        a: (w[0] if w else "") for a, w in window_by_area.items() if w}
+    date_mode = _vw.date_mode()
 
     all_dates = [r["日期"] for rows in rows_by_metric.values() for r in rows]
     raw_area_end: dict[str, str] = {}
@@ -1940,10 +2239,8 @@ def main(argv: list[str] | None = None) -> int:
     for info, dates, _pcts_, _masks_, _values_, *_rest in datasets:
         if dates:
             raw_area_end[info.area] = max(raw_area_end.get(info.area, ""), str(dates[-1]))
-    # 三市场“实际数据日”只说明取数日期/完整性：与选指报告一致，取该市场成功
-    # 数据集末日的较早者（避免个别已更新到 T 的指数遮住 T-1/T-2 的落后指数）；
-    # 分布行本身仍保留各实际交易日，逐指标最新实际日见 end_by_metric，已观察到的
-    # 较晚原始末日另存 raw_data_end_by_area。不能拿“完整性日期”去裁掉真实尾日。
+    # data_end_by_area 只作“最新数据日期”的逐市场较早者摘要，供完整性诊断；
+    # 页头与主统计不使用它。真正统计日由 compute_stats_days 按 A/H 有效计入样本复算。
     area_end: dict[str, str] = {}
     for info, dates, _pcts_, _masks_, _values_, *_rest in datasets:
         if not dates:
@@ -1957,11 +2254,17 @@ def main(argv: list[str] | None = None) -> int:
         "failures": failures, "start": min(all_dates) if all_dates else "",
         "end": max(all_dates) if all_dates else "",
         "end_by_metric": end_by_metric,
+        "latest_stats_day": latest_stats_day,
+        "stats_day_by_metric": dict(stats_day_by_metric),
+        "stats_day_status": stats_day_status,
+        "latest_trading_day_by_area": latest_trading_day_by_area,
+        "date_mode": date_mode,
         "date_axis_source": axis_source,
         "date_axis_policy": DATE_AXIS_POLICY,
         "market_scope": MARKET_SCOPE,
         "tail_policy": TAIL_POLICY,
-        "primary_baseline_ok": bool(primary_cn_dates and primary_loaded),
+        "primary_baseline_ok": False,
+        "primary_index_used_for_axis": False,
         "params": {"window": percentile.WINDOW,
                    "bins": [0, 20, 35, 65, 80, 100],
                    "equal_weight": True, "market_scope": MARKET_SCOPE,
@@ -2004,6 +2307,11 @@ def main(argv: list[str] | None = None) -> int:
         "generated_at_note": "deterministic data-date timestamp; actual build time in build_info.json",
         "date": end_date,
         "end_by_metric": end_by_metric,
+        "latest_stats_day": latest_stats_day,
+        "stats_day_by_metric": dict(stats_day_by_metric),
+        "stats_day_status": stats_day_status,
+        "latest_trading_day_by_area": latest_trading_day_by_area,
+        "date_mode": date_mode,
         "market_scope": MARKET_SCOPE,
         "date_axis_source": axis_source,
         "date_axis_policy": DATE_AXIS_POLICY,
@@ -2034,6 +2342,18 @@ def main(argv: list[str] | None = None) -> int:
             }
             for label, _ in METRICS
         },
+        "main_metrics": {
+            label: _metric_snapshot(
+                (next((r for r in rows_by_metric[label]
+                       if r["日期"] == stats_day_by_metric.get(label)), None)
+                 if stats_day_by_metric.get(label) else None))
+            for label, _ in METRICS
+        },
+        "tail_dates_by_metric": {
+            label: [r["日期"] for r in rows_by_metric[label]
+                    if r.get("_tail_stats")]
+            for label, _ in METRICS
+        },
         "indices": manifest_indices,
     }
     manifest_path = out_dir / "number_manifest.json"
@@ -2058,15 +2378,66 @@ def main(argv: list[str] | None = None) -> int:
             d = dt.date.fromisoformat(row["日期"])
             arr = (counts.get(label) or {}).get(d) or [0, 0, 0, 0, 0]
             hist.append({"date": row["日期"], "denom": sum(arr), "zones": list(arr),
-                         "median": row.get("中位数"), "median_pct": row.get("中位分位")})
+                         "median": row.get("中位数"), "median_pct": row.get("中位分位"),
+                         "area_counts": dict(row.get("_area_counts") or {}),
+                         "areas": list(row.get("_areas") or []),
+                         "all_three_markets": bool(row.get("_all_three_markets")),
+                         "partial_markets": bool(row.get("_partial_markets")),
+                         "a_h_two_markets": bool(row.get("_a_h_two_markets")),
+                         "in_main_stats": bool(row.get("_in_main_stats")),
+                         "main_relation": str(row.get("_main_relation") or ""),
+                         "tail_stats": bool(row.get("_tail_stats"))})
         history[label] = hist
     (out_dir / "history_manifest.json").write_text(
         json.dumps({"feature": "功能一", "date": end_date,
                     "end_by_metric": end_by_metric,
+                    "latest_stats_day": latest_stats_day,
+                    "stats_day_by_metric": dict(stats_day_by_metric),
+                    "stats_day_status": stats_day_status,
+                    "latest_trading_day_by_area": latest_trading_day_by_area,
+                    "date_mode": date_mode,
                     "axis_source": axis_source, "market_scope": MARKET_SCOPE,
+                    "date_axis_policy": DATE_AXIS_POLICY,
                     "tail_policy": TAIL_POLICY,
                     "history_start": history_start, "history": history},
                    ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8", newline="\n")
+
+    # 主统计 manifest / 主统计CSV：与原始全量CSV、history 清单分工。
+    # 原始全量：全部实际交易日（含尾部观察段，不暗删）；主统计：仅到统计日，供KPI/主图。
+    main_manifest = {
+        "schema": "iia-distribution-main-stats/1",
+        "feature": "功能一",
+        "date_mode": date_mode,
+        "latest_trading_day_by_area": latest_trading_day_by_area,
+        "latest_stats_day": latest_stats_day,
+        "stats_day_by_metric": dict(stats_day_by_metric),
+        "stats_day_status": stats_day_status,
+        "definition": ("A股和港股在当日对PE/PB/PS都有至少一个有效计入样本（当日有效分位"
+                       "且已取得进入分区资格，分母>0）的最近一个共同交易日；美股仅1只，"
+                       "不作为决定门槛，当日有真实有效计入样本才参与，无则标未参与，"
+                       "不前填/不复制/不补票。三指标无同一可用日时按指标分别取最新可用日。"),
+        "main_metrics": manifest["main_metrics"],
+        "excluded_tail_dates_by_metric": manifest["tail_dates_by_metric"],
+        "excluded_partial_history_dates_by_metric": {
+            label: [r["日期"] for r in rows_by_metric[label]
+                    if str(r.get("_main_relation") or "") == "before_stats_day_missing_a_or_hk"]
+            for label, _ in METRICS
+        },
+        "source": {"full_csv": "distribution_<metric>.csv（原始全量，含尾部）",
+                   "full_history": "history_manifest.json（原始全量，含尾部）",
+                   "main_csv": "distribution_<metric>_main.csv（仅主统计段）"},
+        "note": ("主KPI、主标题结论、默认主图只到 latest_stats_day；其后日期保留在"
+                 "原始全量CSV/history/审计与报告尾部观察段，未纳入全市场主统计。"),
+    }
+    _main_manifest_path = out_dir / "distribution_main_manifest.json"
+    try:
+        if _main_manifest_path.exists():
+            _main_manifest_path.chmod(0o666)
+    except OSError:
+        pass
+    _main_manifest_path.write_text(
+        json.dumps(main_manifest, ensure_ascii=False, indent=1),
         encoding="utf-8", newline="\n")
 
     # v464：冻结分布 oracle 所需的全指数原始估值序列（分位计算前，含1992起/缺失 null）。
@@ -2074,23 +2445,29 @@ def main(argv: list[str] | None = None) -> int:
         import distribution_oracle as _DO
         if out_dir.resolve() == (BASE / "reports_distribution" / out_dir.name).resolve():
             _oi = _DO.build_inputs(
-                datasets, axis_source=axis_source, date_axis=date_axis,
+                datasets, axis_source=AXIS_SOURCE_VALID_VOTES, date_axis=date_axis,
                 universe=items, failures=failures, final_end=final_end,
                 end_by_metric=end_by_metric,
-                meta={"params": meta.get("params") or {}})
+                meta={"params": meta.get("params") or {},
+                      "latest_stats_day": latest_stats_day,
+                      "stats_day_by_metric": stats_day_by_metric,
+                      "stats_day_status": stats_day_status})
             _DO.write_inputs(out_dir / _DO.INPUTS_FILENAME, _oi)
     except Exception as _do_exc:  # noqa: BLE001
         print(f"⚠️ 分布 oracle 输入冻结失败：{type(_do_exc).__name__}: {_do_exc}", file=sys.stderr)
 
     for label, _ in METRICS:
         write_csv(out_dir / f"distribution_{label}.csv", rows_by_metric[label])
+        main_rows = [r for r in rows_by_metric[label] if r.get("_in_main_stats")]
+        write_csv(out_dir / f"distribution_{label}_main.csv", main_rows)
     write_report(out_dir, rows_by_metric, meta, focus)
     (out_dir / "failures.json").write_text(
         __import__("json").dumps(failures, ensure_ascii=False, indent=1), encoding="utf-8")
     elapsed = time.time() - t0
     print(f"\n完成：{len(items)} 只，成功 {meta['loaded']}，失败 {len(failures)}；"
           f"用时 {elapsed:.0f}s")
-    print(f"报告：{_report_path(out_dir)}（另见 report.md / distribution_PE/PB/PS.csv）")
+    print(f"报告：{_report_path(out_dir)}（另见 report.md / distribution_PE/PB/PS.csv、"
+          "主统计CSV distribution_*_main.csv、manifest 与审计）")
     AREA_TARGETS.clear()
     DIRECT_TARGET_UNCONFIRMED.clear()
     return 0
