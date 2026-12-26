@@ -257,7 +257,6 @@ def test_distribution_main_counts_actual_dates_and_reports_fallback(monkeypatch,
     from stats import distribution_cache
     monkeypatch.setattr(distribution_cache, "load", lambda *a, **k: None)
     monkeypatch.setattr(distribution_cache, "save", lambda *a, **k: None)
-    monkeypatch.setattr(distribution, "trim_incomplete_tail", lambda rows, **k: (rows, []))
     monkeypatch.setenv("IIA_ATLAS_CHILD", "1")
     monkeypatch.setenv("IIA_DATA_END_CN", "2026-12-15")
     cal = _weekdays(dt.date(2026, 1, 1), dt.date(2026, 12, 18))
@@ -299,8 +298,14 @@ def test_distribution_main_counts_actual_dates_and_reports_fallback(monkeypatch,
     assert pe_hist["2026-12-15"] == 1
     assert pe_hist["2026-12-14"] == 2
     assert pe_hist["2026-12-11"] == 3
-    csv_last = (out / "distribution_PE.csv").read_text(encoding="utf-8-sig").splitlines()[-1]
-    assert csv_last.startswith("2026-12-15,") and csv_last.split(",")[-2] == "1"
+    import csv as _csv
+    with (out / "distribution_PE.csv").open(encoding="utf-8-sig") as _f:
+        csv_rows = list(_csv.DictReader(_f))
+    csv_last = csv_rows[-1]
+    assert csv_last["日期"] == "2026-12-15" and csv_last["计入指数数"] == "1"
+    assert sum(int(csv_last[f"{z}只数"]) for z in distribution.ZONES) == 1
+    # 低分母尾日如实保留，不因前几日分母更大而删。
+    assert any(r["日期"] == "2026-12-15" for r in csv_rows)
     md = (out / "report.md").read_text(encoding="utf-8")
     assert "实际数据日取数指数" in md and "000300" in md and "T-1" in md
     assert "000905" in md and "T-2" in md and "000906" in md
@@ -308,5 +313,10 @@ def test_distribution_main_counts_actual_dates_and_reports_fallback(monkeypatch,
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
     # v485：HTML 不再输出顶部重复的“实际数据日取数”独立块；市场实际数据日页头事实保留。
     assert "实际数据日取数" not in html and "fallback-summary" not in html
-    assert "实际数据日 2026-12-15" in html
+    # 实际数据日是取数/完整性日期：成功 A 股末日分别为 12-15/12-14/12-11，取较早者；
+    # 各行仍保留到各自的真实末端（PE 到 12-15），不被这个完整性日期截断。
+    assert "实际数据日 2026-12-11" in html
+    assert manifest["data_end_by_area"]["cn"] == "2026-12-11"
+    assert manifest["raw_data_end_by_area"]["cn"] == "2026-12-15"
+    assert manifest["end_by_metric"]["PE"] == "2026-12-15"
     assert "指标窗口缺口（不计入）" not in html

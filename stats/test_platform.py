@@ -1745,13 +1745,16 @@ def test_screen_pcts_leading_missing_does_not_discard_metric():
     assert any(p is not None for p in pcts["PE"])
     assert pcts["PE"][-1] is not None
 
-def test_distribution_trims_incomplete_tail_only():
+def test_distribution_tail_trim_is_disabled_and_keeps_all_rows():
     import distribution
 
     rows = [{"日期": f"2026-01-{i:02d}", "计入指数数": 500} for i in range(1, 8)]
     rows.append({"日期": "2026-01-08", "计入指数数": 100})
     kept, removed = distribution.trim_incomplete_tail(rows)
-    assert removed == ["2026-01-08"] and len(kept) == 7
+    # 末行分母从500骤降到100也原样保留：不再有任何95%阈值/回看窗口删除。
+    assert kept == rows and removed == []
+    assert "threshold" not in distribution.trim_incomplete_tail.__code__.co_varnames
+    assert "lookback" not in distribution.trim_incomplete_tail.__code__.co_varnames
 
 def test_scheme_enrich_offline_uses_cache(tmp):
     import scheme_enrich

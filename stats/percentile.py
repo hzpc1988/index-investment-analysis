@@ -1,16 +1,22 @@
-# PC估值排序（正式名：带符号估值升序，非负优先）
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# PC估值排序：非负值在前、负值在后、同号内升序；负值按更高估值处理。
 """⑤ 统计层 · 扩张窗口估值分位
 
 口径来源：指数投资分析Skill方案.md §1.1 第 2 条、§3.1、§3.2、Q1、Q2
 
   - 分位 = (秩 − 1) / (n − 1)，**并列取平均秩、不删数据**
   - 窗口 = 100 个交易日（当日计入），**第 100 个交易日出第一个分位**
-  - 估值序 B 下不等价于 Excel `PERCENTRANK.INC`；仅全非负序列的端点形式相似
+  - PC估值排序下不等价于 Excel `PERCENTRANK.INC`；仅全非负序列的端点形式相似
   - 绝不用未来数据：第 i 个点的分位只用 series[0..i]
-  - §1.1 v313 估值序：非负值在前、负值在后，同号内数值升序；
+  - PC估值排序：非负值在前、负值在后，同号内数值升序；
     `5 < 10 < -20 < -5`。负值不删、按更高估值处理。
+  - 零值边界：PE/PB/PS 倍数为 0 无定义（无法计算），属估值层无效值，
+    不排最低、不进排序/分位/中位；`contracts.normalize_daily` 已把 0 转缺失，
+    估值层仍会兜底。**净利润为 0 是有效财务事实，财务原值不经过本模块，
+    也不得因 PE 分母为 0 而删除或改写。**
+  - 有效样本：按序列第 100 行暖机（缺失行也占位），此后至少 2 个有效观测
+    才出分位；有效观测可能很少，极端仅 2 个有效点也会给出 0% 或 100%。
 
 ⚠️ 关于实现方式与 §3.2 伪码的关系
 ---------------------------------
@@ -43,13 +49,19 @@ DOMAIN = (0.0, 1.0)
 # ---------------------------------------------------------------- 秩与分位
 
 def valuation_key(value: float) -> tuple[bool, float]:
-    """§1.1 v313 估值序：非负在前、负值在后；同号内数值升序。
+    """PC估值排序：非负值在前、负值在后；同号内数值升序。
 
     即 5 < 10 < -20 < -5。负值不剔除，按更高估值处理。
+
+    PE/PB/PS 倍数为 0 时无定义（无法计算），不是「最便宜」；本函数直接
+    拒绝 0，避免任何直接调用把 0 排到最低。缺失请先用
+    :func:`expanding_percentiles_missing` 的 missing-aware 路径。
     """
     x = float(value)
-    if x != x:
-        raise ValueError("估值排序不接受 NaN")
+    if x != x or not math.isfinite(x):
+        raise ValueError("PC估值排序不接受 NaN/无穷")
+    if x == 0.0:
+        raise ValueError("PE/PB/PS 倍数为 0 无定义（无法计算），不得参与 PC估值排序")
     return (x < 0, x)
 
 
@@ -81,7 +93,10 @@ def avg_rank(series: Sequence[float], i: int) -> float:
 
 
 def valuation_avg_rank(series: Sequence[float], i: int) -> float:
-    """按 §1.1 v313 估值序（非负在前、负值在后）计算平均秩。"""
+    """按 PC估值排序（非负在前、负值在后）计算平均秩。
+
+    这是稠密序列原语：0 不是合法估值倍数，遇到即报错（不会把 0 排最低）。
+    """
     if i < 0 or i >= len(series):
         raise IndexError(f"下标越界：i={i}, len={len(series)}")
     x = float(series[i])
@@ -116,7 +131,7 @@ def percentile_inc(series: Sequence[float], i: int) -> Optional[float]:
 
 
 def valuation_percentile_inc(series: Sequence[float], i: int) -> Optional[float]:
-    """按 §1.1 v313 估值序计算单点分位；与 percentile_inc 同样 100 日暖机。"""
+    """按 PC估值排序计算单点分位；与 percentile_inc 同样 100 日暖机。"""
     if i + 1 < WINDOW:
         return None
     n = i + 1
@@ -125,6 +140,11 @@ def valuation_percentile_inc(series: Sequence[float], i: int) -> Optional[float]
 
 def expanding_percentiles(values: Iterable[float]) -> List[Optional[float]]:
     """全序列的扩张分位。
+
+    通用稠密数值原语（不做缺失/零值过滤，调用方必须先剔除或确认无数值 0）。
+    PE/PB/PS 的正式路径是 :func:`expanding_percentiles_missing`（0 视为缺失）。
+    ``valuation_key`` 对 0 报错，因此本函数遇到 0 也会抛 ValueError，
+    不会把 0 排成最低估值。
 
     复杂度 O(n²)。实测沪深300 单序列（4797 点）约 0.22s，557 指数 × 3 指标
     在分钟量级，P0/P1 阶段可接受。
@@ -167,8 +187,8 @@ def expanding_percentiles_natural_missing(values: Sequence[float | None]) -> Lis
 
 
 def valuation_median(values: Sequence[float]) -> Optional[float]:
-    """B 序中位；偶数取中间偏低。"""
-    xs = sorted((float(v) for v in values if v is not None),
+    """PC估值排序中位；偶数取中间偏低；零值按无效缺失跳过。"""
+    xs = sorted((float(v) for v in values if v is not None and float(v) != 0.0),
                 key=valuation_key)
     if not xs:
         return None
@@ -215,7 +235,12 @@ def zone_of(pct: float) -> str:
 
 
 def expanding_percentiles_missing(values: Sequence[float | None]) -> List[Optional[float]]:
-    """不做填充的扩张分位；缺失点保持 None，避免未来值前填。"""
+    """不做填充的扩张分位；缺失点保持 None，避免未来值前填。
+
+    PE/PB/PS 正式路径：0 视为无效（无定义/无法计算），按缺失跳过、不排最低；
+    负值保留。暖机按序列第 100 行计（缺失行占位置），此后至少 2 个有效观测
+    才出分位。
+    """
     from bisect import bisect_left, bisect_right, insort_left
     out: List[Optional[float]] = []
     ordered: List[tuple[bool, float]] = []
@@ -223,7 +248,15 @@ def expanding_percentiles_missing(values: Sequence[float | None]) -> List[Option
         if v is None:
             out.append(None)
             continue
-        k = valuation_key(float(v))
+        x = float(v)
+        if x != x or not math.isfinite(x):
+            raise ValueError(f"序列第 {day} 个值不是有限数：{v!r}")
+        if x == 0.0:
+            # 0 是估值层无效值（无定义），不得排最低；净利润为 0 是财务事实，
+            # 不经过本函数，也不得因此被删改。
+            out.append(None)
+            continue
+        k = valuation_key(x)
         insort_left(ordered, k)
         n = len(ordered)
         # §1.1 按交易日暖机：第 100 个交易日才出第一个分位；

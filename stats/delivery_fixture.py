@@ -53,7 +53,7 @@ def _row_selected() -> dict:
         "area": "cn", "code": "000300", "name": "沪深300", "status": "selected",
         "fail_reason": "", "note": "", "data_end": "2026-12-18",
         "current_pcts": {"PE": 0.0, "PB": 0.0, "PS": 0.0},
-        "current_values": {"PE": 0.0, "PB": 0.0, "PS": 0.0},
+        "current_values": {"PE": 1.0, "PB": 1.0, "PS": 1.0},
         "a_speed": 0.05, "low_metrics": ["PE", "PB", "PS"],
         "c4_metrics": ["PE", "PB", "PS"], "c5_metrics": ["PE", "PB", "PS"],
         "c4": {}, "c5": {"PE": {"passed": True, "reason": ""},
@@ -85,7 +85,7 @@ def _row_rejected() -> dict:
         "area": "cn", "code": "000905", "name": "中证500", "status": "rejected",
         "fail_reason": "etf_premium_over_5", "note": "excluded", "data_end": "2026-12-18",
         "current_pcts": {"PE": 0.0, "PB": 0.0, "PS": 0.0},
-        "current_values": {"PE": 0.0, "PB": 0.0, "PS": 0.0},
+        "current_values": {"PE": 1.0, "PB": 1.0, "PS": 1.0},
         "a_speed": 0.0, "low_metrics": [], "c4_metrics": [], "c5_metrics": [],
         "c4": {}, "c5": {}, "c6": {}, "etf": None, "etfs": [], "gate": {},
     }
@@ -126,7 +126,8 @@ def build_repo(root: pathlib.Path, *, issue: bool = True, anchor: bool = True) -
     (scr / "report.md").write_text(
         "# 选指报告 2026-12-19\n\n- 本次 2 只：判定 2（入选 1 / 否决 1）、资料不全 0。\n", encoding="utf-8")
     import gzip as _gzip
-    series = [float(x) for x in range(99, -1, -1)]
+    # PE/PB/PS 倍数为 0 无定义、按缺失跳过（不排最低），夹具不得用 0 当有效估值。
+    series = [float(x) for x in range(100, 0, -1)]
     ev = {"schema": "iia-screen-oracle-inputs/1", "series": {
         "cn:000300": {"series": {"PE": series, "PB": series, "PS": series},
                       "dates": [f"2026-{1 + (i // 28) % 12:02d}-{1 + i % 28:02d}" for i in range(len(series))]},

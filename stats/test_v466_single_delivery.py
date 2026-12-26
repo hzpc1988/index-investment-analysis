@@ -60,9 +60,10 @@ def _write_bundle(root: pathlib.Path, out: pathlib.Path, *, display: bool = True
     )
     (out / html_name).write_text(html_text, encoding="utf-8", newline="\n")
     (out / csv_name).write_text("指标,区,季度\nPE,低估,2026Q3\n", encoding="utf-8-sig")
-    series = {"PE": [float(x) for x in range(99, -1, -1)],
+    # PE/PB/PS 倍数 0 无定义、按缺失跳过；夹具用 100..1（末值 1 → 分位 0%）。
+    series = {"PE": [float(x) for x in range(100, 0, -1)],
               "PB": [float(x) for x in range(100, 0, -1)],
-              "PS": [float(x) for x in range(99, -1, -1)]}
+              "PS": [float(x) for x in range(100, 0, -1)]}
     pct = {m: AO.latest_available_valuation_percentile_missing(v) for m, v in series.items()}
     flows = [("2021-01-01", -1000.0), ("2022-01-01", 1100.0)]
     x = AO.xirr([(dt.date.fromisoformat(d), f) for d, f in flows])
@@ -81,7 +82,7 @@ def _write_bundle(root: pathlib.Path, out: pathlib.Path, *, display: bool = True
         "feature": "功能三",
         "generated_at": "2026-12-21T09:00:00",
         "data_through": "2026-12-18",
-        "latest": {"PE": 0.0, "PB": 1.0, "PS": 0.0, "DYR": 0.0, "cp": 4000.0, "pct": pct},
+        "latest": {"PE": 1.0, "PB": 1.0, "PS": 1.0, "DYR": 0.0, "cp": 4000.0, "pct": pct},
         "backtest": {"PE": {"xirr": x, "bh_same_start": bh, "annualized_bh": ann}},
         "files": [html_name, csv_name],
         "oracle_evidence": ev_name,
