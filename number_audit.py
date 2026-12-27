@@ -188,8 +188,8 @@ def audit_f3_history(folder: pathlib.Path, a: Audit) -> None:
                         both_open = False
                 exp_main = (bool(stats_by.get(label)) and r["日期"] <= stats_by[label]
                             and ah_two and both_open)
-                if (r.get("纳入主统计") == "是") != exp_main or bool(h.get("in_main_stats")) != exp_main:
-                    main_bad.append(f"{label} {r['日期']} 主统计标记与统计日 {stats_by.get(label)} 不一致")
+                if (r.get("纳入默认图") == "是") != exp_main or bool(h.get("in_main_stats")) != exp_main:
+                    main_bad.append(f"{label} {r['日期']} 默认图标记与统计日 {stats_by.get(label)} 不一致")
             got = [_pct_bps(r[f"{z}占比"]) for z in _DIST_ZONES]
             exp = _balance_bps(counts) if denom > 0 else []
             if any(g is None for g in got) or got != exp:
@@ -199,7 +199,7 @@ def audit_f3_history(folder: pathlib.Path, a: Audit) -> None:
         if new_mode:
             mpath = folder / f"distribution_{label}_main.csv"
             if not mpath.exists():
-                main_bad.append(f"{label} 缺主统计CSV {mpath.name}")
+                main_bad.append(f"{label} 缺默认图CSV {mpath.name}")
                 continue
             with mpath.open(encoding="utf-8-sig") as fh:
                 mrows = list(csv.DictReader(fh))
@@ -207,25 +207,25 @@ def audit_f3_history(folder: pathlib.Path, a: Audit) -> None:
                          if bool(stats_by.get(label)) and r["日期"] <= stats_by[label]
                          and r.get("A_H共同日") == "是" and r.get("A_HK开市") == "是"]
             if [r.get("日期") for r in mrows] != exp_dates:
-                main_bad.append(f"{label} 主统计CSV日期与统计日推导不一致")
+                main_bad.append(f"{label} 默认图CSV日期与统计日推导不一致")
             if exp_dates and mrows:
                 full_by = {r["日期"]: r for r in rows}
                 for mr in mrows:
                     fr = full_by.get(mr.get("日期", ""))
                     if fr is None:
-                        main_bad.append(f"{label} 主统计CSV日期不在全量CSV")
+                        main_bad.append(f"{label} 默认图CSV日期不在全量CSV")
                     elif any((mr.get(k) or "") != (fr.get(k) or "") for k in (
                             "计入指数数", *_DIST_COUNT_COLS, *[f"{z}占比" for z in _DIST_ZONES])):
-                        main_bad.append(f"{label} {mr.get('日期')} 主统计CSV数值与全量CSV不一致")
+                        main_bad.append(f"{label} {mr.get('日期')} 默认图CSV数值与全量CSV不一致")
             mm = ((nm.get("main_metrics") or {}).get(label)) if new_mode else None
             if isinstance(mm, dict) and (mm.get("date") or "") != (exp_dates[-1] if exp_dates else ""):
-                main_bad.append(f"{label} main_metrics.date 与主统计CSV末日不一致")
+                main_bad.append(f"{label} main_metrics.date 与默认图CSV末日不一致")
     a.add("功能一", "全历史逐日计数复算", not bad,
           f"检查 {checked} 行（含原始只数、配平显示、不暗删尾）"
           + ("" if not bad else "；" + "；".join(bad[:3])))
     if new_mode:
-        a.add("功能一", "主统计CSV与统计日一致", not main_bad,
-              "主统计段与全量CSV/统计日一致；尾部保留在原始全量CSV与history"
+        a.add("功能一", "默认图CSV与统计日一致", not main_bad,
+              "默认图范围与全量CSV/统计日一致；统计日之后保留在原始全量CSV与history"
               + ("" if not main_bad else "；" + "；".join(main_bad[:3])))
 
 
