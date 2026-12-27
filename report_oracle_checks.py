@@ -133,19 +133,19 @@ def _c5_evidence_issues(row: dict[str, Any], c6: dict[str, Any]) -> list[str]:
 
 
 _DIST_METHOD_NOTES = (
-    "全市场合并：A股、港股、美股所有纳入本次取数的指数合为一套、同一池；每指数一票，不按规模加权；PE、PB、PS 分母各自独立。",
-    "最新交易日：按各市场官方/权威交易日历，不晚于当前当地日期的最近一个交易日；盘中可为当天，不要求已收盘；周末节假日取此前交易日。最新交易日是日历事实，不代表T日数据齐全；具体指数/指标/字段实际采用值所属日为最新数据日期，不晚于该市场最新交易日，可为T/T-1/T-2，只在明细标注。历史指定日期时叫指定历史交易日。",
-    "全市场估值分布最新统计日：A股和港股在当日对PE/PB/PS都有至少一个有效计入样本（当日有效分位且已取得进入分区资格，分母>0）的最近一个共同交易日；美股仅1只，不作为决定门槛，当日有真实有效计入样本才参与，无则标未参与，不前填/不复制/不补票。若三指标无同一可用日，按指标分别列示各自最新可用日，不硬凑统一日期。主统计历史每一天也要求该指标当日A股和港股均至少有一个有效计入样本；A/H缺一的历史日保留在完整轴/原始全量CSV并标部分市场，不进主统计/默认主图（不补值/不前填）。它是主KPI、主结论、默认主图所用统计日（具体日期见页头）。",
-    "后台完整日期轴：取本次成功加载指数中实际有有效计票（当日有效分位且已取得进入分区资格，分母>0）的交易日并集，按日升序去重；各指标当日分母>0才有行，为0不出行、不画0、不补自然日、不前填、不跨市场补票。每个日期在完整CSV与history清单保存A股/港股/美股各贡献只数、总分母、参与市场集合、三市场是否都有样本/部分市场；真实低分母日保留，不按95%裁尾。PE/PB/PS各自保留真实末端，不强制最小末日对齐。",
-    "主统计段与尾部观察段：主KPI、主结论、默认主图只到全市场估值分布最新统计日；该日之后的日期仍保留在完整日期轴、原始全量CSV（distribution_PE/PB/PS.csv）、history清单和审计中，标“仅A股部分更新/未纳入全市场主统计”等，作为尾部观察段另列，不删除。主统计CSV（distribution_*_main.csv）、number_manifest.main_metrics与页面KPI只用主统计段；原始全量CSV与history清单保留全部实际交易日；不得暗删尾日。",
-    "暖机与分区：100个交易日是自定义暖机，按每只指数自身日频序列的交易日位置计数（缺失日也占位置）；满100个交易日后，历史分位曾≤20%且曾>80%才进入五区。",
-    "PC估值排序：非负值在前、负值在后，同号内升序；负值保留并按更高估值处理；PE/PB/PS 倍数 0 视为无效（无定义、无法计算），按缺失处理、不排最低；并列取平均秩。",
-    "零值与财务原值：PE/PB/PS 倍数 0 无定义（无法计算）；净利润为 0 是有效财务事实，财务原值 0/负值原样保留，不因 PE 分母为 0 而删除或改写。",
-    "中位数：每日横截面中位按同一PC估值排序、偶数取中间偏低；中位历史分位是对“每日横截面中位序列”再做扩张分位，不是各指数分位的中位数。",
-    "有效样本：暖机按每只指数日频序列第100行计（缺失行也占位），满100行后至少2个有效观测才出分位；有效观测可能很少，极端仅2个有效点也会给出分位，应结合有效样本数解读。",
-    "历史起点：分位从各指数实际最早可用有效日频起算，自实际上市日起取数，不以2000-01-01作业务截断；上市日早于最早可用日时，最早可用日与缺口见“数据起点与历史缺口”，不以上市日冒充数据起点。",
-    "计入：仅当该指数在该指标当日有有效分位且已进入五区时计入；PE、PB、PS各自统计，缺失不补值、不沿用停牌值、不跨市场补日。",
-    "显示与截窗：显示占比用最大余数法配平到合计100.00%，只改显示值，不回写原始只数或原始占比；原始只数见CSV、工具提示和五区明细。时间按钮（全部/近20/15/10/5年）只在主统计段切时间窗，历史图默认主统计段。非默认显示开关“仅三市场共同日”“含尾部观察段（未纳入主统计）”只过滤显示，不改原始数据、不重算分位/分母/占比；尾部观察段另存/可展开，不静默隐去。",
+    '全市场合并：A股、港股、美股所有纳入本次取数的指数合为一套、同一池；每指数一票，不按规模加权；PE、PB、PS 分母各自独立。',
+    '最新交易日：按各市场官方/权威交易日历，不晚于当前当地日期的最近一个交易日；盘中可为当天，不要求已收盘；周末节假日取此前交易日。最新交易日是日历事实，不代表T日数据齐全；具体指数/指标/字段实际采用值所属日为最新数据日期，不晚于该市场最新交易日，可为T/T-1/T-2，只在明细标注。历史指定日期时叫指定历史交易日。',
+    '全市场估值分布最新统计日：A股和港股在当日均真实开市，且对PE/PB/PS都有至少一个有效计入样本（当日有效分位且已取得进入分区资格，分母>0）的最近一个共同交易日；美股仅1只，不作为决定门槛，当日有真实有效计入样本才参与，无则标未参与，不前填/不复制/不补票。若三指标无同一可用日，按指标分别列示各自最新可用日，不硬凑统一日期。默认图每一天也要求该指标当日A股和港股均真实开市且各有有效计入样本；不满足的历史日保留在完整轴/原始全量CSV。它也是顶部汇总与默认主图所用统计日（具体日期见页头）。',
+    '后台完整日期轴：取本次成功加载指数中实际有有效计票（当日有效分位且已取得进入分区资格，分母>0）的交易日并集，按日升序去重；各指标当日分母>0才有行，为0不出行、不画0、不补自然日、不前填、不跨市场补票。每个日期在完整CSV与history清单保存A股/港股/美股各贡献只数、总分母、参与市场集合、三市场是否都有样本/部分市场；真实低分母日保留，不做95%分位裁剪。PE/PB/PS各自保留真实末端，不强制最小末日对齐。',
+    '默认图范围与统计日之后：顶部汇总、默认主图只到全市场估值分布最新统计日；该日之后及未满足A/H开市或双市场有效计入的日期仍保留在完整日期轴、原始全量CSV（distribution_PE/PB/PS.csv）、history清单和审计中，不进入默认图，也不删除。默认图CSV（distribution_*_main.csv）、number_manifest.main_metrics与页面顶部汇总只用默认图范围；原始全量CSV与history清单保留全部实际日期；不得暗删尾日。',
+    '暖机与分区：100个交易日是自定义暖机，按每只指数自身日频序列的交易日位置计数（缺失日也占位置）；满100个交易日后，历史分位曾≤20%且曾>80%才进入五区。',
+    'PC估值排序：非负值在前、负值在后，同号内升序；负值保留并按更高估值处理；PE/PB/PS 倍数 0 视为无效（无定义、无法计算），按缺失处理、不排最低；并列取平均秩。',
+    '零值与财务原值：PE/PB/PS 倍数 0 无定义（无法计算）；净利润为 0 是有效财务事实，财务原值 0/负值原样保留，不因 PE 分母为 0 而删除或改写。',
+    '中位数：每日横截面中位按同一PC估值排序、偶数取中间偏低；中位历史分位仅在该指标默认图有效日期序列（当日A/H真实开市、双方有效计入>0且不晚于最新统计日）上对每日横截面中位序列做扩张分位，被排除的休市/单边日期不参与基准；不是各指数分位的中位数。',
+    '有效样本：暖机按每只指数日频序列第100行计（缺失行也占位），满100行后至少2个有效观测才出分位；有效观测可能很少，极端仅2个有效点也会给出分位，应结合有效样本数解读。',
+    '历史起点：分位从各指数实际最早可用有效日频起算，自实际上市日起取数，不以2000-01-01作业务截断；上市日早于最早可用日时，最早可用日与缺口见“数据起点与历史缺口”，不以上市日冒充数据起点。',
+    '计入：仅当该指数在该指标当日有有效分位且已进入五区时计入；PE、PB、PS各自统计，缺失不补值、不沿用停牌值、不跨市场补日。',
+    '显示与截窗：显示占比用最大余数法配平到合计100.00%，只改显示值，不回写原始只数或原始占比；原始只数见CSV、工具提示和五区明细。时间按钮（全部/近20/15/10/5年）只在默认图范围切时间窗，默认显示近20年；不满足默认图门槛的日期仅留在原始全量CSV/history，不进入页面。',
 )
 
 
@@ -317,24 +317,26 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
                     exp_main = ("是" if (stats_by.get(label) and d <= stats_by[label]
                                          and a_h_two and both_open)
                                 else "否")
-                    if (row.get("纳入主统计") or "") != exp_main:
-                        bad.append(f"{d} 纳入主统计列 {row.get('纳入主统计')!r} != {exp_main!r}")
+                    if (row.get("纳入默认图") or "") != exp_main:
+                        bad.append(f"{d} 纳入默认图列 {row.get('纳入默认图')!r} != {exp_main!r}")
                     if exp_main == "是":
-                        exp_relation = "主统计"
+                        exp_relation = "默认图"
                     elif not stats_by.get(label):
-                        exp_relation = "非主统计（无统计日）"
+                        exp_relation = "未纳入默认图（无统计日）"
                     elif d > stats_by[label]:
-                        exp_relation = "尾部观察段"
+                        exp_relation = "统计日之后"
                     else:
-                        exp_relation = ("非主统计（A/H市场休市）" if not both_open
-                                        else "非主统计（A/H缺一，部分市场）")
-                    if (row.get("主统计归类") or "") != exp_relation:
-                        bad.append(f"{d} 主统计归类列 {row.get('主统计归类')!r} != {exp_relation!r}")
+                        exp_relation = ("未纳入默认图（A/H市场休市）" if not both_open
+                                        else "未纳入默认图（A/H缺一，部分市场）")
+                    if (row.get("默认图归类") or "") != exp_relation:
+                        bad.append(f"{d} 默认图归类列 {row.get('默认图归类')!r} != {exp_relation!r}")
                     hist0 = hist_by_date.get(d)
                     if hist0 is not None and isinstance(hist0.get("area_counts"), Mapping):
                         if {str(k): v for k, v in hist0["area_counts"].items()} != {
                                 "cn": area_nums[0], "hk": area_nums[1], "us": area_nums[2]}:
                             bad.append(f"{d} A/港/美贡献与 history_manifest 不一致")
+                    if exp_main == "否" and str(row.get("中位分位") or "").strip():
+                        bad.append(f"{d} 未纳入默认图日期不应有中位分位（不得用过滤前全量序列）")
             if any(b is None for b in bps):
                 bad.append(f"{d} 显示占比不是两位小数百分数")
                 continue
@@ -372,7 +374,7 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
             mbad: list[str] = []
             mraw = role_bytes(f"distribution/distribution_{label}_main.csv")
             if mraw is None:
-                mbad.append("主统计CSV缺失")
+                mbad.append("默认图CSV缺失")
                 mrows: list[dict[str, str]] = []
             else:
                 mrows = list(csv.DictReader(mraw.decode("utf-8-sig").splitlines()))
@@ -395,19 +397,19 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
                                and _hist_ah(d) and _both_open(d)]
                               if stats_by.get(label) else [])
             if mdates != exp_main_dates:
-                mbad.append(f"主统计CSV日期 {mdates[:3]}... 与统计日 {stats_by.get(label)!r} 推导不一致")
+                mbad.append(f"默认图CSV日期 {mdates[:3]}... 与统计日 {stats_by.get(label)!r} 推导不一致")
             for mr in mrows:
                 d = str(mr.get("日期") or "")
                 if d not in cnt_by_date:
-                    mbad.append(f"{d} 主统计CSV行不在原始全量CSV")
+                    mbad.append(f"{d} 默认图CSV行不在原始全量CSV")
                     continue
                 if (_dist_int(mr.get("计入指数数")) != sum(cnt_by_date[d])
                         or [_dist_int(mr.get(c)) for c in _DIST_COUNT_COLS] != cnt_by_date[d]):
-                    mbad.append(f"{d} 主统计CSV只数/分母与原始全量CSV不一致")
+                    mbad.append(f"{d} 默认图CSV只数/分母与原始全量CSV不一致")
                 if [_dist_pct_bps(mr.get(z + "占比")) for z in _DIST_ZONES] != bps_by_date.get(d):
-                    mbad.append(f"{d} 主统计CSV占比与原始全量CSV不一致")
-                if mr.get("纳入主统计") not in ("是", None, ""):
-                    mbad.append(f"{d} 主统计CSV含未纳入主统计的行")
+                    mbad.append(f"{d} 默认图CSV占比与原始全量CSV不一致")
+                if mr.get("纳入默认图") not in ("是", None, ""):
+                    mbad.append(f"{d} 默认图CSV含未纳入默认图的行")
             main_dates[label] = exp_main_dates
             main_rows_all[label] = mrows
             add(f"distribution.csv.main.{label}", not mbad,
@@ -437,7 +439,7 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
             bands = d.get("bands") or []
             exp_chart_dates = (main_dates.get(label, []) if new_mode else csv_dates[label])
             if dates != exp_chart_dates:
-                bad.append("chart-data dates 与主统计段 CSV 不一致")
+                bad.append("chart-data dates 与默认图CSV不一致")
             if len(dates) != len(denoms) or len(dates) != len(counts_rows):
                 bad.append("chart-data 数组长度不一致")
             if not isinstance(bands, list) or len(bands) != 5 or any(
@@ -463,14 +465,28 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
                     bad.append(f"{day} HTML 图占比与 CSV 配平值不一致")
                 if html_bps and sum(x for x in html_bps if x is not None) != 10000:
                     bad.append(f"{day} HTML 图显示合计非 100.00%")
+            mp_arr = d.get("median_pct") or []
+            if len(mp_arr) != len(dates):
+                bad.append("chart-data median_pct 数组长度不一致")
+            else:
+                m_by_date = {str(r.get("日期")): r for r in (main_rows_all.get(label) or [])}
+                for i, day in enumerate(dates):
+                    csv_mp_raw = str((m_by_date.get(day) or {}).get("中位分位") or "").strip()
+                    csv_mp = float(csv_mp_raw) if csv_mp_raw else None
+                    html_mp = mp_arr[i]
+                    if csv_mp is None:
+                        if html_mp is not None:
+                            bad.append(f"{day} HTML 中位分位应为空却为 {html_mp!r}")
+                    elif html_mp is None or abs(float(html_mp) - csv_mp) > 1e-7:
+                        bad.append(f"{day} HTML 中位分位 {html_mp!r} != 默认图CSV {csv_mp!r}")
             if new_mode:
                 if "tail" in d:
-                    bad.append("chart-data 仍含 tail（用户可见报告不得带尾部观察段）")
+                    bad.append("chart-data 仍含 tail（用户可见报告不得带统计日之后数据）")
                 if stats_by.get(label):
                     allowed = set(main_dates.get(label, []))
                     for x in dates:
                         if x not in allowed:
-                            bad.append(f"{x} 不在A/H共同日主统计序列")
+                            bad.append(f"{x} 不在默认图有效日期序列")
                             break
         # 最新 KPI 与可展开原始只数必须直接来自同一行。
         ms = re.search(
@@ -491,17 +507,21 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
             if ms:
                 bad.append("该指标无A股+港股共同有效日，仍渲染指标区块")
             if kpi_zones:
-                bad.append("无主统计行却出现KPI（不得以尾部/旧值冒充主统计）")
+                bad.append("无默认图行却出现KPI（不得以统计日之后/旧值冒充默认图）")
         elif kpi_zones != list(_DIST_ZONES) or got_kpi != exp_kpi:
-            bad.append("HTML 主统计 KPI 与主统计CSV配平值不一致")
+            bad.append("HTML 顶部汇总与默认图CSV配平值不一致")
         dm = re.search(r'data-kpi-denom="(\d+)"', sec)
         last_cnt = csv_counts[label].get(last_day, [])
         if not (new_mode and not main_rows_all.get(label)):
             if not dm or int(dm.group(1)) != sum(last_cnt):
-                bad.append("HTML 主统计分母与 CSV 原始只数不一致")
+                bad.append("HTML 默认图分母与 CSV 原始只数不一致")
+            if (f'id="den-live-{label}"' not in sec
+                    or f'id="den-{label}"' not in sec
+                    or 'class="canvas-box chart-denom"' not in sec):
+                bad.append(f"HTML 缺少 {label} 分母只数联动图（denom live/canvas）")
             if any(x in sec for x in ("data-raw-zone", "data-raw-denom", "raw-counts",
-                                       "五区原始只数", "计入指数（分母）", "当日计入指数（分母）")):
-                bad.append("HTML 仍显示原始只数/分母面板（用户要求只删HTML可见UI）")
+                                       "五区原始只数")):
+                bad.append("HTML 仍显示原始只数面板（用户要求只删原始只数面板；分母联动图保留）")
         add(f"distribution.html.display.{label}", not bad,
             **({"bad": bad[:10]} if bad else {"latest": last_day, "majority_tie_order": "ZONES"}))
 
@@ -588,7 +608,7 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
         block_bad: list[str] = []
         for label in ("PE", "PB", "PS"):
             if f'class="tail-fold" data-metric="{label}"' in dist_html:
-                block_bad.append(f"{label} 仍含尾部观察段区块")
+                block_bad.append(f"{label} 仍含统计日之后旧区块")
             if f'class="partial-history-fold" data-metric="{label}"' in dist_html:
                 block_bad.append(f"{label} 仍含非共同日区块")
         for term in ("tail-fold", "partial-history-fold"):
@@ -610,10 +630,14 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
         if no in tiptext:
             tip_bad.append("tooltip 仍含 " + no)
     for css_decl in ("width:max-content", "max-width:calc(100vw - 24px)",
-                     "display:flex;flex-wrap:wrap", "gap:3px 10px",
+                     "display:grid;grid-template-columns:1fr 1fr",
+                     "gap:4px 14px", "grid-column:1/-1",
                      "font-variant-numeric:tabular-nums"):
         if css_decl not in dist_html:
             tip_bad.append("tooltip 版式缺少 " + css_decl)
+    for old_css in ("display:flex;flex-wrap:wrap", "gap:3px 10px"):
+        if old_css in dist_html:
+            tip_bad.append("tooltip 仍含旧的随宽度换行布局 " + old_css)
     add("distribution.tooltip.clean", not tip_bad,
         **({"bad": tip_bad[:10]} if tip_bad else {"tooltip": "date+denom/bands+counts/median"}))
     return checks

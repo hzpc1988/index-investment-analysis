@@ -62,7 +62,7 @@ def _embedded(html_text: str) -> tuple[dict[str, str], dict[str, str], list[str]
 def _date_consistency_issues(results: dict[str, Any], dist_manifest: dict[str, Any],
                              emb_texts: dict[str, str], parent_text: str,
                              blobs: dict[str, bytes], manifest: dict[str, Any]) -> list[str]:
-    """核对最新交易日、全市场估值分布最新统计日、主统计/尾部与旧术语清理。"""
+    """核对最新交易日、全市场估值分布最新统计日、默认图/统计日之后与旧术语清理。"""
     issues: list[str] = []
     counts = results.get("counts") or {}
     st = counts.get("latest_trading_day_by_area") or {}
@@ -119,7 +119,7 @@ def _date_consistency_issues(results: dict[str, Any], dist_manifest: dict[str, A
         for name in ("distribution_html", "parent_html", "dist_md"):
             if "全市场估值分布最新统计日：无三指标同一可用日" not in texts.get(name, ""):
                 issues.append(f"{name} 未披露“无三指标同一可用日”并按指标列示统计日")
-    # 历史清单与 number_manifest 的主统计日/逐指标统计日必须一致。
+    # 历史清单与 number_manifest 的最新统计日/逐指标统计日必须一致。
     hist_rel = next((a["path"] for a in manifest.get("artifacts") or []
                      if a.get("role") == "distribution/history_manifest.json"), "")
     if hist_rel and hist_rel in blobs:
@@ -129,7 +129,7 @@ def _date_consistency_issues(results: dict[str, Any], dist_manifest: dict[str, A
                 issues.append("history_manifest 与 number_manifest 的统计日/逐指标统计日不一致")
         except Exception as exc:  # noqa: BLE001
             issues.append(f"history_manifest 统计日核对异常：{type(exc).__name__}: {exc}")
-    # 尾部不暗删：各指标原始末端必须仍在完整CSV与 tail_dates_by_metric 中。
+    # 统计日之后原始记录不暗删：各指标原始末端必须仍在完整CSV与 tail_dates_by_metric 中。
     ends = dist_manifest.get("end_by_metric") or {}
     tails = dist_manifest.get("tail_dates_by_metric") or {}
     for metric in ("PE", "PB", "PS"):
@@ -147,7 +147,7 @@ def _date_consistency_issues(results: dict[str, Any], dist_manifest: dict[str, A
             if last != end:
                 issues.append(f"{metric} 完整CSV末日 {last!r} != end_by_metric {end!r}（尾日被删或未保留）")
         if lsd and end and end > lsd and end not in (tails.get(metric) or []):
-            issues.append(f"{metric} 尾部日期 {end} 未登记在 tail_dates_by_metric（未纳入主统计但必须保留）")
+            issues.append(f"{metric} 统计日之后日期 {end} 未登记在 tail_dates_by_metric（未纳入默认图但必须保留）")
     return issues
 
 

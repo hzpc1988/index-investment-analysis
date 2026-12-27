@@ -3216,7 +3216,7 @@ def test_m05_distribution_keeps_metric_tails_and_reports_fetch_dates(monkeypatch
     html = next(out.glob("估值分布_*.html")).read_text(encoding="utf-8")
     assert "A股（2）指定历史交易日 2026-12-16" in html
     # 该查询只有A股、无港股，三指标都没有A+HK共同有效日：整个指标区块不显示，
-    # 不出现“暂无/无数据/尾段/主统计”等占位句或名称；原始CSV/history仍保留2026-12-10。
+    # 不出现“暂无/无数据/旧区块”等占位句或名称；原始CSV/history仍保留2026-12-10。
     for label in ("PE", "PB", "PS"):
         assert f"## {label}-TTM" not in md
         assert f'<section class="panel" id="{label.lower()}">' not in html

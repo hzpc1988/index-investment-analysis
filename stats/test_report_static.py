@@ -29,7 +29,7 @@ def test_v386_distribution_tooltip_flips_around_time_axis_midpoint():
     assert "const place=tipPlacement(px,mid,boxW,tipW,12);" in js
     assert 'tip.style.left=place.left+"px";' in js
     assert "tip.dataset.side=place.side;" in js
-    # 主图与分母图都走同一个 showTip（同一规则）
+    # 主图与下方分母只数联动图共用同一个 showTip。
     assert js.count("showTip(metric,years,i,") == 2
 
 
@@ -37,7 +37,7 @@ def test_v389_distribution_tooltip_really_more_translucent_and_readable():
     """估值分布悬浮框：覆盖率再降到 .44/.34/.30 + opacity .96，用 backdrop 压暗/柔化守住对比度。"""
     css = distribution._CSS
     start = css.index(".tip{position:absolute")
-    tip = css[start:css.index("\ndetails{", start)]
+    tip = css[start:css.index("\n@media", start)]
     # 真正更半透明：v387 .58→.44、v388 只到 .52→.44；v389 覆盖 alpha 再降到 .44/.34/.30，整框 opacity .96
     assert "linear-gradient(145deg,rgba(2,12,8,.44) 0%,rgba(0,8,5,.34) 55%,rgba(0,4,2,.30) 100%)" in tip
     assert "rgba(4,16,10,.52)" not in tip and "rgba(2,11,7,.46)" not in tip and "rgba(0,6,3,.44)" not in tip
@@ -54,12 +54,16 @@ def test_v389_distribution_tooltip_really_more_translucent_and_readable():
     assert "border-bottom:1px solid rgba(255,255,255,.30)" in tip
     assert "border-top:1px solid rgba(255,255,255,.28)" in tip
     assert "background:linear-gradient(135deg,rgba(12,32,21,.86),rgba(4,16,10,.80))" in tip
-    # 用户要求tooltip横向紧凑、等宽数字、窄屏可用、不重叠；旧固定宽188px/两列布局删除。
+    # 用户最终决定：恢复统一两列三行网格（低/次低、中/次高、高/空，中位两行各跨2列），
+    # 只数保留；不要 flex-wrap 随宽度乱换行。
     for decl in ("width:max-content", "max-width:calc(100vw - 24px)",
                  "padding:8px 10px", "font-size:11px", "line-height:1.40",
-                 "gap:3px 10px", "display:flex;flex-wrap:wrap", "font-variant-numeric:tabular-nums"):
+                 "display:grid;grid-template-columns:1fr 1fr", "gap:4px 14px",
+                 "grid-column:1/-1", "display:flex;justify-content:space-between",
+                 "font-variant-numeric:tabular-nums"):
         assert decl in tip
-    assert "width:188px" not in tip and "grid-template-columns:1fr 1fr" not in tip
+    assert "width:188px" not in tip
+    assert "display:flex;flex-wrap:wrap" not in tip and "gap:3px 10px" not in tip
     # 定位仍按真实渲染宽度动态测量（极端兜底值不改定位公式）
     js = distribution._JS
     assert "function tipPlacement(px, mid, boxW, tipW, gap)" in js
@@ -67,18 +71,20 @@ def test_v389_distribution_tooltip_really_more_translucent_and_readable():
 
 
 def test_v389_distribution_axis_line_is_clamped_to_x_axis_range_inclusive():
-    """主图与分母图的悬浮竖线只能落在 X 轴绘图区 [x0, x0+pw]（含端点）；提示锚点用同一 lineX。"""
+    """主图悬浮竖线只能落在 X 轴绘图区 [x0, x0+pw]（含端点）；提示锚点用同一 lineX。"""
     js = distribution._JS
     assert "function axisLineX(px, x0, pw){" in js
     assert "return Math.max(x0, Math.min(x0+pw, px));" in js
-    # 主图/分母图各调用一次钳制，鼠标在左右留白时竖线停在端点而不是跟出轴外
+    # 主图与分母联动图各钳制一次；同一 hover 规则。
     assert js.count("const lineX=axisLineX(px,x0,pw);") == 2
     assert js.count("let i=n===1?0:Math.round((lineX-x0)/pw*(n-1));") == 2
     assert 'line.style.left=(rect.left-sr.left+lineX)+"px";' in js  # 主图
-    assert "line.style.left=(rect.left-sr.left+lineX)+\"px\";line.style.display=\"block\";}" in js  # 分母图
+    assert 'line.style.left=(rect.left-sr.left+lineX)+"px";line.style.display="block";}' in js  # 分母图
+    assert "function drawDenom(metric, years, hoverIndex){" in js
     # 悬浮框锚点与竖线完全一致：左半轴在竖线右，右半轴在竖线左（含钳到端点后的情形）
-    assert "showTip(metric,years,i,lineX,opt);" in js
-    assert "showTip(metric,years,i,lineX+(rect.left-ar.left),opt);" in js
+    assert "showTip(metric,years,i,lineX);" in js
+    assert "showTip(metric,years,i,lineX+(rect.left-ar.left));" in js
+    assert 'function render(metric){' in js and 'drawDenom(metric,years,null);' in js
     # 旧的“竖线用原始鼠标 px、可跑进轴外留白”写法必须消失
     assert "Math.min(rect.left-sr.left+px,rect.width)" not in js
     assert "showTip(metric,years,i,px);" not in js

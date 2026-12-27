@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """用户最终定稿日期口径回归：最新交易日/最新数据日期、全市场估值分布最新统计日、
-后台完整日期轴、主统计段与尾部观察段、历史模式与旧术语清理。
+后台完整日期轴、默认图与统计日之后原始记录、历史模式与旧术语清理。
 """
 from __future__ import annotations
 
@@ -111,14 +111,14 @@ def test_stats_day_falls_back_to_per_metric_latest_available_day():
         _inc({}, cba, metric, day, "hk", 0)
     out = distribution.compute_stats_days(cba)
     assert out["latest_stats_day"] is None
-    # 2026-12-25 港股休市：即使 A/H 都有样本，也不得作为主统计日（真实开市门槛）。
+    # 2026-12-25 港股休市：即使 A/H 都有样本，也不得作为最新统计日（真实开市门槛）。
     assert out["stats_day_status"] == "partial"
     assert out["stats_day_by_metric"] == {"PE": None, "PB": "2026-12-24",
                                           "PS": "2026-12-23"}
 
 
 def test_stats_day_excludes_fake_jumps_on_market_holidays():
-    # 真实休市日（A股春节/中秋/国庆）即使有 area=cn 观测也不得成为主统计日。
+    # 真实休市日（A股春节/中秋/国庆）即使有 area=cn 观测也不得成为最新统计日。
     cba = {}
     for d in (dt.date(2016, 2, 12), dt.date(2021, 9, 21), dt.date(2024, 10, 7)):
         for metric in ("PE", "PB", "PS"):
@@ -155,7 +155,7 @@ def _main_tail_fixture(tmp_path):
     d0, d1, d2 = dt.date(2026, 12, 23), dt.date(2026, 12, 24), dt.date(2026, 12, 25)
     counts, cba = {}, {}
     for metric in ("PE", "PB", "PS"):
-        # 历史 d0：仅A股有效样本，无港股 → A/H缺一，不进主统计/主图，但保留完整轴。
+    # 历史 d0：仅A股有效样本，无港股 → A/H缺一，不进默认图，但保留完整轴。
         _inc(counts, cba, metric, d0, "cn", 1, 1)
         for z, n in ((0, 2), (1, 1), (2, 1)):
             _inc(counts, cba, metric, d1, "cn", z, n)
@@ -206,7 +206,11 @@ def test_main_kpi_chart_and_md_stop_at_stats_day_but_tail_is_retained(tmp_path):
         main_row = next(r for r in rows[label.upper()] if r["日期"] == d1.isoformat())
         assert f'data-kpi-denom="{main_row["计入指数数"]}">{main_row["计入指数数"]}<' in sec
         assert "data-raw-denom" not in sec and "data-raw-zone" not in sec
-        assert "五区原始只数" not in sec and "计入指数（分母）" not in sec
+        assert "五区原始只数" not in sec
+        # 有效 UI：主图下方的分母只数联动图 + live 标签必须存在。
+        assert f'id="den-live-{label.upper()}"' in sec
+        assert f'<canvas id="den-{label.upper()}">' in sec
+        assert 'class="canvas-box chart-denom"' in sec
         assert str(d2) not in sec and str(d0) not in sec
     # 默认主图只含 A/H 共同有效日；12-25/历史单边日不进图，页面不另设区块。
     chart = json.loads(re.search(
@@ -231,25 +235,25 @@ def test_main_kpi_chart_and_md_stop_at_stats_day_but_tail_is_retained(tmp_path):
     for bad in ("主统计", "尾部观察段", "非主统计", "主KPI", "口径", "完整性",
                 "生命周期", "说明", "提示", "注："):
         assert bad not in md, bad
-    # 原始全量CSV保留 12-25；主统计CSV只到 12-24；A/港/美贡献求和=总分母。
+    # 原始全量CSV保留 12-25；默认图CSV只到 12-24；A/港/美贡献求和=总分母。
     for label in ("PE", "PB", "PS"):
         with (tmp_path / f"distribution_{label}.csv").open(encoding="utf-8-sig") as fh:
             full = list(csv.DictReader(fh))
         with (tmp_path / f"distribution_{label}_main.csv").open(encoding="utf-8-sig") as fh:
             main = list(csv.DictReader(fh))
         assert full[-1]["日期"] == d2.isoformat() and main[-1]["日期"] == d1.isoformat()
-        assert all(r["纳入主统计"] == "是" for r in main)
-        assert all(r["A_H共同日"] == "是" and r["主统计归类"] == "主统计" for r in main)
+        assert all(r["纳入默认图"] == "是" for r in main)
+        assert all(r["A_H共同日"] == "是" and r["默认图归类"] == "默认图" for r in main)
         assert main[0]["日期"] == d1.isoformat()
         assert [r["日期"] for r in main] == [d1.isoformat()]
-        assert full[-1]["纳入主统计"] == "否"
+        assert full[-1]["纳入默认图"] == "否"
         by_date = {r["日期"]: r for r in full}
         assert by_date[d0.isoformat()]["A_H共同日"] == "否"
-        assert by_date[d0.isoformat()]["主统计归类"] == "非主统计（A/H缺一，部分市场）"
-        assert by_date[d0.isoformat()]["纳入主统计"] == "否"
-        assert by_date[d1.isoformat()]["主统计归类"] == "主统计"
+        assert by_date[d0.isoformat()]["默认图归类"] == "未纳入默认图（A/H缺一，部分市场）"
+        assert by_date[d0.isoformat()]["纳入默认图"] == "否"
+        assert by_date[d1.isoformat()]["默认图归类"] == "默认图"
         assert by_date[d2.isoformat()]["A_H共同日"] == "否"
-        assert by_date[d2.isoformat()]["主统计归类"] == "尾部观察段"
+        assert by_date[d2.isoformat()]["默认图归类"] == "统计日之后"
         for r in full:
             assert (int(r["A股只数"]) + int(r["港股只数"]) + int(r["美股只数"])
                     == int(r["计入指数数"]))
@@ -291,7 +295,7 @@ def test_oracle_valid_vote_union_axis_and_stats_day():
     out = DO.verify_distribution(inputs, hm, None)
     assert out["ok"] is True, out["bad"][:5]
     assert out["coverage"]["latest_stats_day"] == res["latest_stats_day"]
-    # 篡改主统计日被独立复算抓住。
+    # 篡改最新统计日被独立复算抓住。
     hm["latest_stats_day"] = "2026-01-01"
     bad = DO.verify_distribution(inputs, hm, None)
     assert bad["ok"] is False
