@@ -247,3 +247,36 @@ def test_no_common_day_metric_block_hidden(tmp_path):
     assert '<section class="panel" id="pb">' not in html
     assert '<section class="panel" id="ps">' not in html
     assert "暂无" not in html and "无数据" not in html
+
+
+def test_six_kpis_are_one_balanced_row_with_inline_values(tmp_path):
+    """六格 KPI：桌面六列一行、每格标签+百分比/分母在同一行、数值与图数据一致。"""
+    html = _fixture(tmp_path)
+    # 桌面：6列等宽 grid；每格 row 布局；数值字号缩小为16px；窄屏有3列/2列自适应。
+    assert ".kpis{display:grid!important;grid-template-columns:repeat(6,minmax(0,1fr))!important;" in html
+    assert ".kpis .kpi{display:flex!important;flex-direction:row!important;align-items:baseline!important;" in html
+    assert ".kpis .kpi>span{display:inline-block!important;font-family:inherit!important;" in html
+    assert "font-size:16px!important" in html
+    assert ".kpis .kpi{display:flex!important;flex-direction:column!important" not in html
+    assert "@media(max-width:700px)" in html and "grid-template-columns:repeat(3,minmax(0,1fr))!important" in html
+    assert "@media(max-width:440px)" in html and "grid-template-columns:repeat(2,minmax(0,1fr))!important" in html
+    chart = json.loads(re.search(
+        r'<script[^>]*id=["\']chart-data["\'][^>]*>(.*?)</script>', html, re.S).group(1))
+    for label, _ in distribution.METRICS:
+        lsec = re.search(rf'<section[^>]*id="{label.lower()}"[^>]*>(.*?)</section>', html, re.S).group(1)
+        assert len(re.findall(r'<div class="kpi(?: kpi--denom)?">', lsec)) == 6, label
+        # 五区：标签与百分比都在同一 .kpi 容器中，顺序为 低/次低/中/次高/高。
+        zone_items = re.findall(
+            r'<div class="kpi"><b><i class="sw"[^>]*></i>([^<]+)</b>'
+            r'<span data-kpi-zone="([^"]+)">([^<]+)</span></div>', lsec)
+        assert [z[0] for z in zone_items] == ["低估", "次低", "中", "次高", "高估"]
+        assert [z[1] for z in zone_items] == ["低估", "次低", "中", "次高", "高估"]
+        want = [f"{chart[label]['bands'][j][-1]:.2f}%" for j in range(5)]
+        assert [z[2] for z in zone_items] == want, (label, zone_items, want)
+        # 计入指数：标签、箭头、分母数字同属一个 .kpi 行；分母与 chart-data 一致。
+        dm = re.search(
+            r'<div class="kpi kpi--denom"><div class="kpi-label"><b>计入指数</b>'
+            r'<details class="gap-fold kpi-fold".*?</details></div>'
+            r'<span data-kpi-denom="(\d+)">([^<]+)</span></div>', lsec, re.S)
+        assert dm, label
+        assert int(dm.group(1)) == chart[label]["denom"][-1] == int(dm.group(2))

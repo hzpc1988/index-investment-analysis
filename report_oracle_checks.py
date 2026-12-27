@@ -513,6 +513,15 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
         dm = re.search(r'data-kpi-denom="(\d+)"', sec)
         last_cnt = csv_counts[label].get(last_day, [])
         if not (new_mode and not main_rows_all.get(label)):
+            if new_mode:
+                if len(re.findall(r'<div class="kpi(?: kpi--denom)?">', sec)) != 6:
+                    bad.append("KPI 不是六格（五区+计入指数）")
+                if ".kpis .kpi{display:flex!important;flex-direction:row!important;align-items:baseline!important;" not in dist_html:
+                    bad.append("KPI 不是标签+数值同一行（缺 inline row CSS）")
+                if ".kpis{display:grid!important;grid-template-columns:repeat(6,minmax(0,1fr))!important;" not in dist_html:
+                    bad.append("KPI 桌面不是六列一行 grid")
+                if "font-size:16px!important" not in dist_html:
+                    bad.append("KPI 百分比未使用缩小字号")
             if not dm or int(dm.group(1)) != sum(last_cnt):
                 bad.append("HTML 默认图分母与 CSV 原始只数不一致")
             if (f'id="den-live-{label}"' not in sec

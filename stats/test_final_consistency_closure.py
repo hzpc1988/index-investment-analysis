@@ -336,8 +336,15 @@ def test_parent_combined_header_and_audit_use_same_market_dates(tmp_path):
     out = tmp_path / "reports_atlas" / day
     scr.mkdir(parents=True)
     dist.mkdir(parents=True)
-    (scr / f"选指报告_{iso}.html").write_text("<html>screen</html>", encoding="utf-8")
-    (dist / f"估值分布_{iso}.html").write_text("<html>distribution</html>", encoding="utf-8")
+    scr_child = ("<html><body><h1>选指报告</h1>"
+                 "<p class='sub'>A股（1）最新交易日 2026-12-25 · 美股（1）最新交易日 2026-12-25。</p>"
+                 "<div>child screen body</div></body></html>")
+    dist_child = ("<html><body><div class='hero'><div class='hero-main'><h1>估值分布</h1>"
+                  "<p>A股（1）最新交易日 2026-12-25 · 美股（1）最新交易日 2026-12-25；"
+                  "全市场估值分布最新统计日：2026-12-24。</p></div></div>"
+                  "<div>child distribution body</div></body></html>")
+    (scr / f"选指报告_{iso}.html").write_text(scr_child, encoding="utf-8")
+    (dist / f"估值分布_{iso}.html").write_text(dist_child, encoding="utf-8")
     counts = {"total": 1, "selected": 0, "rejected": 0, "unjudged": 1,
               "judged": 0, "data_cutoff": "2026-12-24",
               "data_end_by_area": {"cn": "2026-12-24", "us": "2026-12-24"},
@@ -357,6 +364,18 @@ def test_parent_combined_header_and_audit_use_same_market_dates(tmp_path):
     assert "A股（1）最新交易日 2026-12-25" in html
     assert "美股（1）最新交易日 2026-12-25" in html
     assert "全市场估值分布最新统计日：2026-12-24" in html
+    # 父页只出现一次日期句；内嵌子报告去掉各自顶部重复日期行。
+    assert html.count("全市场估值分布最新统计日：2026-12-24") == 1
+    emb_scr = json.loads(re.search(
+        r'<script[^>]*id="doc-scr"[^>]*>(.*?)</script>', html, re.S).group(1).replace("<\\/", "</"))
+    emb_dist = json.loads(re.search(
+        r'<script[^>]*id="doc-dist"[^>]*>(.*?)</script>', html, re.S).group(1).replace("<\\/", "</"))
+    assert "最新交易日" not in emb_scr and "最新统计日" not in emb_scr
+    assert "最新交易日" not in emb_dist and "最新统计日" not in emb_dist
+    assert "child screen body" in emb_scr and "child distribution body" in emb_dist
+    # 独立子报告文件仍保留自己的日期句。
+    assert "最新交易日 2026-12-25" in (scr / f"选指报告_{iso}.html").read_text(encoding="utf-8")
+    assert "最新统计日：2026-12-24" in (dist / f"估值分布_{iso}.html").read_text(encoding="utf-8")
     # 最新交易日与 screen/results 不一致时拒绝合并，不能用父页头掩盖差异。
     dm["latest_trading_day_by_area"] = {**counts["latest_trading_day_by_area"], "us": "2026-12-24"}
     (dist / "number_manifest.json").write_text(json.dumps(dm), encoding="utf-8")
@@ -380,7 +399,7 @@ def test_report_audit_detects_subreport_date_mismatch_in_frozen_blobs(monkeypatc
         {"role": "distribution/report.md", "path": "reports_distribution/20261225/report.md"},
     ]
     issues = ra._date_consistency_issues(
-        results, dm, {"screen": good, "distribution": good}, good,
+        results, dm, {"screen": "<html>screen</html>", "distribution": "<html>dist</html>"}, good,
         {"reports_screen/20261225/report.md": good.encode("utf-8"),
          "reports_distribution/20261225/report.md": good.encode("utf-8")},
         {"artifacts": artifacts})
@@ -388,12 +407,20 @@ def test_report_audit_detects_subreport_date_mismatch_in_frozen_blobs(monkeypatc
     # 分布清单修齐后，父级页头仍写错最新交易日也必须被抓到；子报告/MD正确不报。
     dm["latest_trading_day_by_area"] = {"cn": "2026-12-25", "us": "2026-12-24"}
     issues2 = ra._date_consistency_issues(
-        results, dm, {"screen": good, "distribution": good}, parent,
+        results, dm, {"screen": "<html>screen</html>", "distribution": "<html>dist</html>"}, parent,
         {"reports_screen/20261225/report.md": good.encode("utf-8"),
          "reports_distribution/20261225/report.md": good.encode("utf-8")},
         {"artifacts": artifacts})
     assert any("parent_html 美股" in x for x in issues2)
     assert not any("distribution_html" in x or "screen" in x or "dist_md" in x for x in issues2)
+    good_parent = ("A股（1）最新交易日 2026-12-25 · 美股（1）最新交易日 2026-12-24；"
+                   "全市场估值分布最新统计日：2026-12-24")
+    issues_dup = ra._date_consistency_issues(
+        results, dm, {"screen": good, "distribution": good}, good_parent,
+        {"reports_screen/20261225/report.md": good.encode("utf-8"),
+         "reports_distribution/20261225/report.md": good.encode("utf-8")},
+        {"artifacts": artifacts})
+    assert sum("内嵌子报告仍重复" in x for x in issues_dup) >= 2
 
 
 def _weekdays(start: dt.date, end: dt.date) -> list[dt.date]:

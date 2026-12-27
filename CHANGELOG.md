@@ -1,3 +1,31 @@
+## v481 · 2026-12-27
+
+按用户决定升版481：中位历史分位只在默认图有效日期序列扩张；恢复图下方分母只数联动图；tooltip统一两列三行网格并保留只数；KPI六格标签+小字号数值同一行；合并页去子报告重复日期句（独立子报告保留）；清理旧渲染与旧术语；v481选指+估值分布报告生成并封存锚定
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `distribution.py`
+- `docs/p1b0_candidate_b_feasibility.json`
+- `historical_archive_reuse_authorization.json`
+- `manifest.json`
+- `report_audit.py`
+- `report_oracle_checks.py`
+- `stats/test_distribution_interaction_ui.py`
+- `stats/test_distribution_report_ui.py`
+- `stats/test_final_consistency_closure.py`
+- `stats/test_v465_archive_seal.py`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
 ## v480 · 2026-12-23
 
 v480 按用户裁定切换财报字段（A股PE npatoshopc/PB tetoshopc/PS toi；港股PB tetshaoehopc宽口径暂选；美股未验证）；实现T/T-1/T-2回退；365日年化/最大余数法/最早原版/相关性参考区间/atlas快照独立审计隔离；业务规则重写15条×四段、Skill方案同步；新v480合并报告生成并封存锚定

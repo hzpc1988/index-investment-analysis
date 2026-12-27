@@ -14,6 +14,7 @@ import html
 import json
 import os
 import pathlib
+import re
 import sys
 import time
 
@@ -312,6 +313,17 @@ def _mark_unconfirmed_outputs(out: pathlib.Path,
             continue
 
 
+def _strip_embedded_date_line(html_text: str, kind: str) -> str:
+    """内嵌到合并页时去掉子报告顶部重复日期句；独立子报告文件不改写。"""
+    if kind == "screen":
+        return re.sub(
+            r"(<h1>\s*选指报告\s*</h1>)\s*<p\s+class=['\"]sub['\"]>[^<]*</p>",
+            r"\1", html_text, count=1, flags=re.S)
+    return re.sub(
+        r"(<h1>\s*估值分布\s*</h1>)\s*<p>[^<]*</p>",
+        r"\1", html_text, count=1, flags=re.S)
+
+
 def _write_combined(out: pathlib.Path, trigger: str,
                     scr_dir: pathlib.Path, dist_dir: pathlib.Path,
                     build_id: str = "",
@@ -334,8 +346,12 @@ def _write_combined(out: pathlib.Path, trigger: str,
     scr_html = scr_report.read_text(encoding="utf-8")
     dist_html = dist_report.read_text(encoding="utf-8")
     # 单文件内嵌两份文档，但用 JSON 文本保存，激活页签才注入 iframe，避免首屏解析两份 DOM。
-    scr_json = json.dumps(scr_html, ensure_ascii=False).replace("</", "<\\/")
-    dist_json = json.dumps(dist_html, ensure_ascii=False).replace("</", "<\\/")
+    # 合并页父页头已含唯一日期行；内嵌子报告时去掉各自顶部的重复日期句。
+    # 独立子报告文件不改写，单跑时仍保留自己的日期句。
+    scr_embed = _strip_embedded_date_line(scr_html, "screen")
+    dist_embed = _strip_embedded_date_line(dist_html, "dist")
+    scr_json = json.dumps(scr_embed, ensure_ascii=False).replace("</", "<\\/")
+    dist_json = json.dumps(dist_embed, ensure_ascii=False).replace("</", "<\\/")
     counts = {}
     _results_obj = {}
     _dist_meta = {}

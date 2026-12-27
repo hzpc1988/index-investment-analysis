@@ -5,8 +5,8 @@
     "任何代码改动若与口径规约冲突，改代码，不改口径；口径变更必须经明确批准、升版本并同步自动验收。旧 docs/unified_plan_v3.0.md 已归位退出，原文只作历史封存供旧报告哈希复核。"
   ],
   "project": "指数投资分析技能",
-  "version": 480,
-  "date": "2026-12-23",
+  "version": 481,
+  "date": "2026-12-27",
   "source_of_truth": "指数投资分析口径规约：定义-判定-应用-验证.md",
   "version_truth": "VERSION（根目录，纯整数一行；release.py 维护）",
   "repo": "https://gitee.com/rising-of-the-dragon/index-investment-analysis",
@@ -244,7 +244,7 @@
     "P2：Gitee Go 流水线需在仓库「流水线」页启用一次；GitHub Actions 需镜像仓",
     "待有效 token：E34 字段复核、跟踪基金字段实测、港美股 r_cp 三项仍为「未测出」"
   ],
-  "docs_sha256": "d4275d816ed4b12d154cd59ebe650a4a0aa54cffc0e2dd0f23b0f245aa0cf260",
+  "docs_sha256": "6e1a598aab8dd1d4805e6451e0049f0b1e3827b10816ced5c0536b732b105a3c",
   "_docs_sha256_说明": "两份交付文档（顺序：方案md/记录md；名字与字节一起进 hash）的合并 sha256。v78 起 HTML 不入库、不计入指纹（由 build_html.py 本地生成）。用途见 precommit_check.py 第①道闸门：指纹一致 = 本次只动了工具，允许同版本重提交。",
   "security_notes_v78": [
     "已删除 vault/lixinger.enc 与公开常量兜底：v67–v77 的设计可被任何人解出 token（2026-10-22 三组复现）。",

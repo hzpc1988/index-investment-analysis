@@ -1183,12 +1183,12 @@ details.gap-fold>summary:focus-visible{outline:2px solid #2f5d8a;outline-offset:
 .gap-date time{color:#5f7365;font-weight:650}
 .gap-empty{margin:0;padding:24px 18px;color:#617468;font-size:12.5px;line-height:1.6;text-align:center}
 /* raw counts and chart helpers */
-/* v484: 六列 KPI 卡片——小标签/大数字；等宽居中、轻底细边圆角；手机 3×2，打印六列。 */
+/* v481: 六列 KPI 卡片——标签＋数值同一行、小字号百分比；等宽对齐、轻底细边圆角；窄屏自适应。 */
 .kpis{display:grid!important;grid-template-columns:repeat(6,minmax(0,1fr))!important;gap:10px!important;
   background:transparent!important;border:0!important;border-radius:0!important;
   margin:14px 0 14px!important;overflow:visible!important;align-items:stretch!important}
-.kpis .kpi{display:flex!important;flex-direction:column!important;align-items:center!important;
-  justify-content:center!important;gap:6px!important;padding:15px 10px 14px!important;
+.kpis .kpi{display:flex!important;flex-direction:row!important;align-items:baseline!important;
+  justify-content:center!important;gap:6px!important;padding:13px 9px!important;
   min-width:0!important;text-align:center!important;font-family:inherit!important;
   background:linear-gradient(180deg,#fffefb 0%,#faf8f1 100%)!important;
   border:1px solid #e6e0d2!important;border-radius:14px!important;
@@ -1198,18 +1198,18 @@ details.gap-fold>summary:focus-visible{outline:2px solid #2f5d8a;outline-offset:
   box-shadow:0 3px 10px rgba(40,65,45,.06)!important}
 .kpis .kpi--denom{position:relative}
 .kpis .kpi b,.kpis .kpi .kpi-label{font-family:inherit!important;font-size:13px!important;
-  font-weight:600!important;line-height:1.3!important;letter-spacing:.01em!important;
+  font-weight:600!important;line-height:1.35!important;letter-spacing:.01em!important;
   color:#6b796e!important;margin:0!important;padding:0!important}
 .kpis .kpi b{display:inline-flex!important;align-items:center!important;justify-content:center!important;
   gap:6px!important;white-space:nowrap!important;overflow:visible!important;text-overflow:clip!important;
   flex:0 0 auto!important}
 .kpis .kpi .kpi-label{display:inline-flex!important;align-items:center!important;
-  justify-content:center!important;gap:1px!important;min-height:24px!important;
-  min-width:0!important;flex-wrap:nowrap!important}
+  justify-content:center!important;gap:1px!important;min-height:0!important;
+  min-width:0!important;flex:0 0 auto!important;flex-wrap:nowrap!important}
 .kpis .kpi .kpi-label b{display:inline-block!important}
 .kpis .kpi>span{display:inline-block!important;font-family:inherit!important;
-  font-size:23px!important;font-weight:650!important;line-height:1.18!important;
-  letter-spacing:-.2px!important;color:#1b2e23!important;font-variant-numeric:tabular-nums!important;
+  font-size:16px!important;font-weight:650!important;line-height:1.35!important;
+  letter-spacing:-.1px!important;color:#1b2e23!important;font-variant-numeric:tabular-nums!important;
   white-space:nowrap!important;flex:0 0 auto!important}
 .kpis .kpi .sw{width:7px!important;height:7px!important;margin:0!important;border-radius:50%!important;
   flex:0 0 auto;opacity:.82;vertical-align:0!important}
@@ -1232,13 +1232,16 @@ details.gap-fold.kpi-fold>summary{display:inline-flex!important;align-items:cent
 }
 @media(max-width:700px){
   .kpis{grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:8px!important}
-  .kpis .kpi{padding:12px 8px 11px!important;gap:4px!important;border-radius:12px!important}
+  .kpis .kpi{padding:10px 6px!important;gap:4px!important;border-radius:12px!important}
   .kpis .kpi b,.kpis .kpi .kpi-label{font-size:11.5px!important}
-  .kpis .kpi>span{font-size:20px!important}
+  .kpis .kpi>span{font-size:14px!important}
   .kpis .kpi .sw{width:6px!important;height:6px!important}
   details.gap-fold.kpi-fold{font-size:11.5px!important}
   details.gap-fold.kpi-fold>summary{width:22px!important;height:22px!important;min-width:22px!important}
   .kpi-fold .gap-chevron{width:20px!important;height:20px!important}
+}
+@media(max-width:440px){
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))!important}
 }
 @media(max-width:520px){
   .panel-head h2{font-size:24px;letter-spacing:-.3px}
@@ -1262,9 +1265,9 @@ details.gap-fold.kpi-fold>summary{display:inline-flex!important;align-items:cent
   .kpis .kpi{padding:11px 8px!important;background:#fff!important;border:1px solid #cfd7cc!important;
     border-radius:10px!important;box-shadow:none!important;break-inside:avoid!important}
   .kpis .kpi b,.kpis .kpi .kpi-label{font-size:12px!important}
-  .kpis .kpi>span{font-size:22px!important}
-  .kpis .kpi .kpi-label{display:block!important}
-  .kpis .kpi--denom{display:flex!important;flex-direction:column!important;align-items:center!important}
+  .kpis .kpi>span{font-size:16px!important}
+  .kpis .kpi .kpi-label{display:inline-flex!important}
+  .kpis .kpi--denom{display:flex!important;flex-direction:row!important;align-items:baseline!important}
   details.gap-fold.kpi-fold{display:block!important;position:static!important;width:100%!important;
     font-size:12px!important}
   details.gap-fold.kpi-fold>summary{display:none!important}

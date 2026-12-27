@@ -25,6 +25,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import atlas
 import audit_oracle_returns as AOR
 import calendar_provenance as cp
 import claims as claims_mod
@@ -249,6 +250,7 @@ def _make_repo(tmp_path: pathlib.Path, monkeypatch, *, version: int = 465,
     # 使用上面按新口径实际生成并封入夹具的分布 HTML（内嵌 JSON 不改写、不夹带脚本）。
     _dist_report = next((root / "reports_distribution" / DAY).glob("估值分布_*.html"))
     dist_html = _dist_report.read_text(encoding="utf-8")
+    dist_html = atlas._strip_embedded_date_line(dist_html, "dist")
     html = (
         "<!doctype html><html><head><meta charset='utf-8'></head><body>"
         "<script type='application/json' id='doc-scr'>" + json.dumps(screen_html).replace("</", "<\\/") + "</script>"
