@@ -100,11 +100,18 @@ def _date_consistency_issues(results: dict[str, Any], dist_manifest: dict[str, A
             found = re.findall(
                 re.escape(lab) + r"（\d+）" + re.escape(label_word)
                 + r" (\d{4}-\d{2}-\d{2})", txt)
-            if not found:
-                issues.append(f"{name} 缺少 {lab} {label_word}页头")
-            elif any(d != st[area] for d in found):
-                issues.append(
-                    f"{name} {lab} {label_word} {sorted(set(found))} != results {st[area]}")
+            if name in ("screen_html", "distribution_html"):
+                # 合并页父页头已有唯一日期行；内嵌子报告不得再重复自己的日期句。
+                if found:
+                    issues.append(f"{name} 内嵌子报告仍重复 {lab} {label_word}日期句")
+            else:
+                if not found:
+                    issues.append(f"{name} 缺少 {lab} {label_word}页头")
+                elif any(d != st[area] for d in found):
+                    issues.append(
+                        f"{name} {lab} {label_word} {sorted(set(found))} != results {st[area]}")
+                elif name == "parent_html" and len(found) != 1:
+                    issues.append(f"{name} {lab} {label_word}日期句应只出现一次，实际 {len(found)} 次")
         if "实际数据日" in txt:
             issues.append(f"{name} 仍残留旧术语“实际数据日”")
 
@@ -112,11 +119,17 @@ def _date_consistency_issues(results: dict[str, Any], dist_manifest: dict[str, A
     by_metric = dist_manifest.get("stats_day_by_metric") or {}
     if lsd:
         needle = f"全市场估值分布最新统计日：{lsd}"
-        for name in ("distribution_html", "parent_html", "dist_md"):
+        for name in ("parent_html", "dist_md"):
             if needle not in texts.get(name, ""):
                 issues.append(f"{name} 缺少 {needle}")
+        for name in ("distribution_html", "screen_html"):
+            if needle in texts.get(name, ""):
+                issues.append(f"{name} 内嵌子报告仍重复 {needle}")
+        if texts.get("parent_html", "").count(needle) != 1:
+            issues.append(
+                f"parent_html {needle} 应只出现一次，实际 {texts.get('parent_html', '').count(needle)} 次")
     else:
-        for name in ("distribution_html", "parent_html", "dist_md"):
+        for name in ("parent_html", "dist_md"):
             if "全市场估值分布最新统计日：无三指标同一可用日" not in texts.get(name, ""):
                 issues.append(f"{name} 未披露“无三指标同一可用日”并按指标列示统计日")
     # 历史清单与 number_manifest 的最新统计日/逐指标统计日必须一致。
