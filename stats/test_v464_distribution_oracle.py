@@ -10,7 +10,7 @@
     实际末端保留（不裁剪、不做三指标最小末日对齐）；
   * verify_distribution：正确通过；history / number_manifest / inputs 篡改可检出；
   * 真实仓库 cache/fundamental（14 只 pre-2000 用 raw_fundamental）重建 inputs，
-    与 reports_distribution/20261225 的 history_manifest / number_manifest 全量一致。
+    与 reports_distribution/20261227 的 history_manifest / number_manifest 全量一致。
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ import pytest
 import distribution_oracle as DO
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-REPORT_DAY = "20261225"
+REPORT_DAY = "20261227"
 HAS_NUMPY = getattr(DO, "_np", None) is not None
 BACKENDS = ["python"] + (["numpy"] if HAS_NUMPY else [])
 
@@ -172,12 +172,35 @@ def _ref_history(inputs):
                          "area_counts": {a: area_counts[j][a] for a in area_names},
                          "areas": [a for a in area_names if area_counts[j][a] > 0],
                          "median": xs[(len(xs) - 1) // 2], "median_pct": None})
-        mp = _ref_expanding([r["median"] for r in rows])
-        for r, p in zip(rows, mp):
-            r["median_pct"] = p
         hist[metric] = rows
         ends[metric] = rows[-1]["date"] if rows else ""
     final_end = max((d for d in ends.values() if d), default="")
+    # 中位历史分位：仅在默认图有效序列上做扩张（<=统计日、A/H真实开市且双方计入>0）。
+    import valuation_window as _vw_ref
+    _obs = {}
+    for _ix in inputs["indices"]:
+        if (_ix.get("area"), _ix.get("code")) in (("cn", "000001"), ("hk", "HSI")):
+            _obs[_ix["area"]] = {"code": _ix.get("code"), "name": _ix.get("name"),
+                                  "dates": list(_ix.get("dates") or [])}
+    _vw_ref.register_benchmark_open(_obs)
+    _stats = DO._stats_days_from_history(hist)
+    for _metric in DO.METRICS:
+        _rows = hist[_metric]
+        _sd = (_stats.get("stats_day_by_metric") or {}).get(_metric)
+        _selected = []
+        if _sd:
+            for _r in _rows:
+                _ac = _r.get("area_counts") or {}
+                if (str(_r.get("date") or "") <= _sd
+                        and int(_ac.get("cn") or 0) > 0 and int(_ac.get("hk") or 0) > 0
+                        and _vw_ref.market_open("cn", _r["date"]) is True
+                        and _vw_ref.market_open("hk", _r["date"]) is True):
+                    _selected.append(_r)
+        _mp = _ref_expanding([r["median"] for r in _selected])
+        for _r in _rows:
+            _r["median_pct"] = None
+        for _r, _p in zip(_selected, _mp):
+            _r["median_pct"] = _p
     return final_end, ends, hist
 
 
@@ -446,9 +469,13 @@ def test_v464_recompute_matches_bruteforce_reference_and_preserves_each_tail():
         assert rows and rows[-1]["date"] == ref_ends[metric]
         assert all(a["date"] < b["date"] for a, b in zip(rows, rows[1:]))
         assert all(sum(r["zones"]) == r["denom"] and len(r["zones"]) == 5 for r in rows)
-        # 有 100 行以上，中位分位应已出值
-        assert any(r["median_pct"] is not None for r in rows)
-        assert rows[-1]["median_pct"] is not None
+        # 新口径：中位分位只在默认图有效序列上扩张。合成日历含大量周末/休市日，
+        # PE/PS 的有效默认序列不足100个，故为空；PB 有值；末日若在统计日之后一律空。
+        if metric == "PB":
+            assert any(r["median_pct"] is not None for r in rows)
+        else:
+            assert all(r["median_pct"] is None for r in rows)
+        assert rows[-1]["median_pct"] is None
     # 最新快照：逐指标各取自己的实际末日，且只记录 gate 通过的指数/指标
     latest = r_np["latest"]
     assert "cn:000001" in latest and "PE" in latest["cn:000001"]
@@ -530,7 +557,7 @@ def test_v464_verify_detects_history_tampering():
         h["history"]["PE"][5]["median"] += 1e-6
 
     def median_pct_bad(h):
-        row = next(r for r in h["history"]["PS"] if r["median_pct"] is not None)
+        row = next(r for r in h["history"]["PB"] if r["median_pct"] is not None)
         row["median_pct"] += 1e-6
 
     def drop_row(h):
@@ -543,7 +570,7 @@ def test_v464_verify_detects_history_tampering():
     mutate_and_verify(denom_bad, "history.PE", "denom")
     mutate_and_verify(zones_bad, "history.PB", "zones")
     mutate_and_verify(median_bad, "history.PE", "median")
-    mutate_and_verify(median_pct_bad, "history.PS", "median_pct")
+    mutate_and_verify(median_pct_bad, "history.PB", "median_pct")
     mutate_and_verify(drop_row, "history.PS")
     mutate_and_verify(date_bad, "history.PB")
 
@@ -718,10 +745,10 @@ def test_v464_real_cache_20261220_matches_history_and_number_manifest():
                   "PS": [getattr(p, "ps", None) for p in daily]}
         datasets.append((info, dates, None, None, values))
 
-    inputs = DO.build_inputs(datasets, axis_source="000001", universe=universe.items,
+    inputs = DO.build_inputs(datasets, axis_source=DO.AXIS_SOURCE_VALID_VOTES, universe=universe.items,
                              failures=[])
     assert len(inputs["indices"]) == 557
-    assert inputs["date_axis"][0] == "1991-07-15"  # 轴从 1991 起，历史覆盖 1992 起
+    assert inputs["date_axis"][0] == "1992-03-09"  # valid_vote_union 轴从实际有效计票起
     hm = _read_json_gz(hm_path)
     nm = _read_json_gz(nm_path)
     # 三指标历史起点确含 1992 起
@@ -755,7 +782,10 @@ def test_v464_real_cache_20261220_matches_history_and_number_manifest():
     assert fmax["history.median"] == 0.0
     assert fmax["history.median_pct"] == 0.0
     assert fmax["number_manifest.median"] == 0.0
-    assert fmax["number_manifest.median_pct"] == 0.0
+    # 最新原始行可能位于统计日之后，按新口径 median_pct 为 None，不产生数值差字段；
+    # 默认图 main_metrics 的 median_pct 仍逐位核对。
+    assert fmax.get("number_manifest.median_pct", 0.0) == 0.0
+    assert fmax.get("number_manifest.main_median_pct", 0.0) == 0.0
     assert fmax["number_manifest.zones"] <= 1e-6
     assert fmax["number_manifest.indices.pct"] <= 1e-6
     assert res["max_abs_diff"] <= 1e-6

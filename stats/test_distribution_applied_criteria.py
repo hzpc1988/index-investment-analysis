@@ -107,10 +107,12 @@ def test_pb_9999_fixed_by_largest_remainder_in_html_md_csv(tmp_path):
     pb_section = re.search(r'<section[^>]*id="pb"[^>]*>(.*?)</section>', html, re.S).group(1)
     assert re.findall(r'data-kpi-zone="[^"]+"[^>]*>([^<]+)<', pb_section) == PB_DISPLAY
     assert re.search(r'data-kpi-denom="524">524<', pb_section)
-    # 用户要求只删HTML可见UI：原始只数面板/分母块不再在HTML；CSV/JSON/manifest仍保留。
+    # 原始只数独立面板已删；但图下方的分母只数联动图/live标签是有效UI，必须保留。
     for no in ('data-raw-zone', 'data-raw-denom', 'class="raw-counts"',
-               '计入指数（分母）', '五区原始只数'):
+               '五区原始只数'):
         assert no not in pb_section and no not in html
+    assert 'id="den-live-PB"' in pb_section and '<canvas id="den-PB">' in pb_section
+    assert 'class="canvas-box chart-denom"' in pb_section
     m_tip = re.search(r"function showTip\(.*?function axisLineX", html, re.S)
     tip = m_tip.group(0) if m_tip else ""
     assert "d.bands.map" in tip and "d.median" in tip and "d.median_pct" in tip

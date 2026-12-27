@@ -58,17 +58,17 @@
   ``<= 80`` 次高区，其余高区（端点归左档）；
 * 每日样本：只有当日分位非 None 且门控通过的指数计入；PE/PB/PS 独立分母；
 * 中位数：样本按PC估值排序（非负在前、负值在后），偶数取中间偏低；
-* 中位分位：对“已进入 date_axis 且 denom>0”的每日中位数序列再做一次
-扩张分位（同一PC估值排序，100 日前不出值、缺失不填充）；
+* 中位分位：只对默认图有效日期序列（不晚于该指标最新统计日、A/H真实开市且
+双方有效计入>0）的每日中位数序列做扩张分位（100日暖机、缺失不填充）；
 * 全市场合并：A/港/美所有指数进入同一池，共用 ``date_axis``；每只指数一票，
   PE/PB/PS 各自独立分母；不是分市场三套；
 * 新日期轴 ``valid_vote_union``：对本次成功数据集独立重算分位与进入分区门，
   取“当日有有效计票（有效分位且已取得进入分区资格）”的交易日并集（升序去重）；
   各指标当日分母>0 才出行，不补自然日、不前填、不跨市场补票；
-* 全市场估值分布最新统计日：A/H 在当日对 PE/PB/PS 都至少有一个有效计入样本的
-  最近共同交易日；US 仅 1 只，不作决定门槛。三指标无同一可用日时按指标分别取
-  A/H 共同最新可用日；该日之后的行保留为尾部观察段，不删除、不进入主统计；
-* 尾部如实保留：有非零分母的实际交易日全部保留，不做任何分母阈值裁剪，
+* 全市场估值分布最新统计日：A/H 当日真实开市且对 PE/PB/PS 都至少有一个有效计入
+  样本的最近共同交易日；US 仅 1 只，不作决定门槛。三指标无同一可用日时按指标分别取
+  各自最新可用日；该日之后的行保留为统计日之后原始记录，不删除、不进入默认图；
+* 统计日之后原始记录如实保留：有非零分母的实际交易日全部保留，不做任何分母阈值裁剪，
   也不做三指标最小末日对齐；每个指标保留自己的实际末端，顶层 ``date`` 为
   各指标末日的较晚者，``end_by_metric`` 逐项记录真实末日。
 
@@ -238,7 +238,7 @@ def _validate_params(params: Any, axis_source: str | None = None) -> Mapping[str
 
     if "trim" in params:
         raise OracleInputError(
-            "旧 params.trim 尾部裁剪已停用；当前口径 tail_policy=keep_all_actual_dates")
+            "旧 params.trim 分位裁剪已停用；当前口径 tail_policy=keep_all_actual_dates")
     if params.get("tail_policy") != TAIL_POLICY:
         raise OracleInputError(f"params.tail_policy 必须为 {TAIL_POLICY}")
     if params.get("final_alignment") != METRIC_TAIL_POLICY:
@@ -305,7 +305,7 @@ def _resolve_params(axis_source: str, overrides: Mapping[str, Any] | None) -> di
                 cand["median"][key] = median[key]
     if any(k in overrides for k in ("trim", "trim_lookback", "trim_threshold")):
         raise OracleInputError(
-            "旧尾部裁剪参数已停用；当前口径 tail_policy=keep_all_actual_dates")
+            "旧分位裁剪参数已停用；当前口径 tail_policy=keep_all_actual_dates")
     for key in ("tail_policy", "final_alignment", "market_scope", "date_axis_policy"):
         if key in overrides:
             cand[key] = overrides[key]
@@ -906,16 +906,21 @@ def trim_incomplete_tail(rows: Sequence[Mapping[str, Any]]
 
 # ------------------------------------------------------------------ 重算
 
-def _attach_median_pct(rows: list[dict[str, Any]], route: str, window: int) -> None:
-    if not rows:
+def _attach_median_pct(rows: list[dict[str, Any]], route: str, window: int,
+                       selected: list[dict[str, Any]] | None = None) -> None:
+    """只在 given/default 有效序列上复算中位历史分位；其余行置 None。"""
+    for row in rows:
+        row["median_pct"] = None
+    targets = rows if selected is None else selected
+    if not targets:
         return
-    seq = [r.get("median") for r in rows]
+    seq = [r.get("median") for r in targets]
     if route == "numpy":
         arr = _expanding_array(_as_float_array(seq), window)
         vals = [None if math.isnan(float(x)) else float(x) for x in arr]
     else:
         vals = _expanding_python(seq, window)
-    for row, val in zip(rows, vals):
+    for row, val in zip(targets, vals):
         row["median_pct"] = val
 
 
@@ -990,7 +995,7 @@ def _compute_metric_numpy(entries: Sequence[Mapping[str, Any]], axis_dates: Sequ
             "median": float(medians[jj]),
             "median_pct": None,
         })
-    _attach_median_pct(rows, "numpy", window)
+    # 中位历史分位必须在确定默认图有效序列后统一附加（见 _recompute_validated）。
     summary = {
         "areas": area_names,
         "multi_area_days": int((area_present.sum(axis=0) >= 2).sum()),
@@ -1042,7 +1047,7 @@ def _compute_metric_python(entries: Sequence[Mapping[str, Any]], axis_dates: Seq
             "median": valuation_median(samples[j]),
             "median_pct": None,
         })
-    _attach_median_pct(rows, "python", window)
+    # 中位历史分位必须在确定默认图有效序列后统一附加（见 _recompute_validated）。
     summary = {
         "areas": area_names,
         "multi_area_days": sum(1 for areas in area_present if len(areas) >= 2),
@@ -1095,17 +1100,20 @@ def _latest_index_snapshot(entries: Sequence[Mapping[str, Any]],
 
 def _stats_days_from_history(rows_by_metric: Mapping[str, Sequence[Mapping[str, Any]]]
                               ) -> dict[str, Any]:
-    """由独立重算的逐日 A/港/美贡献复算全市场主统计日（A/H 双市场 + 当日真实开市门槛）。"""
+    """由独立重算的逐日 A/港/美贡献复算全市场最新统计日（A/H 双市场 + 当日真实开市门槛）。"""
     try:
         import valuation_window as _vw_o
     except Exception:  # noqa: BLE001
         _vw_o = None
+    _open_cache: dict[str, bool] = {}
 
     def _both_open(day: str) -> bool:
         if _vw_o is None:
             return False
-        return (_vw_o.market_open("cn", day) is True
-                and _vw_o.market_open("hk", day) is True)
+        if day not in _open_cache:
+            _open_cache[day] = (_vw_o.market_open("cn", day) is True
+                                and _vw_o.market_open("hk", day) is True)
+        return _open_cache[day]
 
     common: dict[str, list[str]] = {}
     for metric in METRICS:
@@ -1166,6 +1174,38 @@ def _recompute_validated(inputs: Mapping[str, Any], route: str, include_latest: 
     except Exception:  # noqa: BLE001
         pass
     stats_days = _stats_days_from_history(rows_by_metric)
+    # 中位历史分位：仅在该指标默认图有效序列（<=最新统计日、A/H真实开市且
+    # 双方有效计入>0）上做扩张分位；被排除日期的 median_pct 一律为 None。
+    try:
+        import valuation_window as _vw_med
+        _window = int(params.get("window") or WINDOW)
+        _open_cache: dict[str, bool] = {}
+
+        def _both_open_day(_day: str) -> bool:
+            if _day not in _open_cache:
+                _open_cache[_day] = (_vw_med.market_open("cn", _day) is True
+                                     and _vw_med.market_open("hk", _day) is True)
+            return _open_cache[_day]
+
+        for _metric in METRICS:
+            _sd = (stats_days.get("stats_day_by_metric") or {}).get(_metric)
+            _selected: list[dict[str, Any]] = []
+            if _sd:
+                for _r in rows_by_metric.get(_metric) or []:
+                    _ac = _r.get("area_counts") or {}
+                    if (str(_r.get("date") or "") > _sd
+                            or int(_ac.get("cn") or 0) <= 0
+                            or int(_ac.get("hk") or 0) <= 0):
+                        continue
+                    if not _both_open_day(_r["date"]):
+                        continue
+                    _selected.append(_r)
+            _attach_median_pct(rows_by_metric[_metric], route, _window, _selected)
+    except Exception:  # noqa: BLE001
+        # 无法判定开市时宁可全部置空，不回退到过滤前全量序列。
+        for _rows in rows_by_metric.values():
+            for _r in _rows:
+                _r["median_pct"] = None
 
     history = {metric: rows_by_metric[metric] for metric in METRICS}
     coverage = {
@@ -1210,7 +1250,7 @@ def recompute(inputs: Any, *, backend: str = "auto", include_latest: bool = Fals
     """从冻结输入独立重算；返回 ``{date, end_by_metric, history, coverage, ...}``。
 
     ``history`` 与 ``history_manifest.json`` 的 ``history`` 同形；每项指标均保留
-    自己全部实际交易日，不做尾部裁剪或最小末日日对齐。``date`` 为各指标真实末日
+    自己全部实际交易日，不做分位裁剪或最小末日日对齐。``date`` 为各指标真实末日
     的较晚者，逐指标末日见 ``end_by_metric``。``backend`` = auto/numpy/python。
     """
     if isinstance(inputs, (str, pathlib.Path)):
@@ -1381,7 +1421,7 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
                       expected=result["end_by_metric"], got=got_ends)
         legacy_partial = prod.get("partial_dates")
         if legacy_partial:
-            add_bad("production.partial_dates 非空：旧尾部裁剪摘要已停用，必须保留实际交易日")
+            add_bad("production.partial_dates 非空：旧分位裁剪摘要已停用，必须保留实际交易日")
             add_check("production.tail_policy", False, legacy_partial_dates=legacy_partial)
     add_check("production.tail_policy",
               params.get("tail_policy") == TAIL_POLICY
@@ -1478,7 +1518,7 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
             if "a_h_two_markets" in r_got and bool(r_got.get("a_h_two_markets")) != a_h_two:
                 add_bad(f"{loc} a_h_two_markets: expected {a_h_two!r}, got {r_got.get('a_h_two_markets')!r}")
             if "in_main_stats" in r_got and bool(r_got.get("in_main_stats")) != exp_main:
-                add_bad(f"{loc} in_main_stats：主统计历史每日须A股>0且港股>0且在统计日内；"
+                add_bad(f"{loc} in_main_stats：默认图每日须A/H真实开市、双方有效计入>0且在统计日内；"
                         f"expected {exp_main!r}, got {r_got.get('in_main_stats')!r}")
             if "main_relation" in r_got:
                 exp_rel = ("main" if exp_main else
@@ -1631,7 +1671,7 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
             add_check("number_manifest.latest", bad_count == start_bad,
                       metrics_compared=latest_metrics_compared)
 
-        # ---- 新口径：全市场估值分布最新统计日、逐指标统计日与主统计段 KPI
+        # ---- 新口径：全市场估值分布最新统计日、逐指标统计日与默认图 KPI
         if any(k in nm_obj for k in ("latest_stats_day", "stats_day_by_metric",
                                      "main_metrics", "stats_day_status")):
             start_bad = bad_count
@@ -1664,7 +1704,7 @@ def verify_distribution(inputs: Any, history_manifest: Any, number_manifest: Any
                     loc = f"number_manifest.main_metrics {metric}"
                     if exp_main is None:
                         if isinstance(rec, Mapping) and rec.get("denom") not in (0, None):
-                            add_bad(f"{loc}: 无主统计行但 denom={rec.get('denom')!r}")
+                            add_bad(f"{loc}: 无默认图行但 denom={rec.get('denom')!r}")
                         continue
                     if not isinstance(rec, Mapping):
                         add_bad(f"{loc}: 缺失或不是 mapping")
