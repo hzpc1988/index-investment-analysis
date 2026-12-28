@@ -49,7 +49,7 @@ Windows DSH：`setup.ps1` 是零 Python 引导器。先自动发现可用的 Pyt
 负值按更高估值处理。
 最新交易日：三市场各自按官方/权威交易日历取不晚于当前当地日期的最近交易日；盘中可为当天，不要求已收盘；它是日历事实，不代表T日数据齐全。
 最新数据日期：具体指数/指标/字段实际采用值所属日，不晚于该市场最新交易日，可为T/T-1/T-2；只在明细标。
-全市场估值分布最新统计日：A股和港股在当日对PE/PB/PS都有至少一个有效计入样本的最近共同交易日；美股仅1只，不作为决定门槛，无真实样本标未参与；三指标无同一可用日时按指标列示各自最新可用日，不能硬凑。
+全市场估值分布最新统计日：A股和港股在当日均真实开市，且对PE/PB/PS都有至少一个有效计入样本的最近共同交易日；美股仅1只，不作为决定门槛，无真实样本标未参与；三指标无同一可用日时按指标列示各自最新可用日，不能硬凑。
 后台完整日期轴：取实际有效计票（有效分位且已进入估值分区，分母>0）的交易日并集，各指标分母>0才出行；不补自然日、不前填、不跨市场补票；不按95%分位裁剪。统计日之后及未满足默认图门槛的日期保留在原始全量CSV/history，不进入默认图，不暗删。
 ```
 
@@ -420,6 +420,17 @@ def critical_doc_errors() -> list[str]:
     readme = BASE / "README.md"
     if readme.is_file() and "{states}" in readme.read_text(encoding="utf-8"):
         errors.append("README.md 仍残留未渲染占位符 {states}")
+    if readme.is_file():
+        readme_text = readme.read_text(encoding="utf-8")
+        if "全市场估值分布最新统计日：A股和港股在当日均真实开市，且对PE/PB/PS都有至少一个有效计入样本" not in readme_text:
+            errors.append("README.md 最新统计日定义与附录D/E不一致（须含A/H当日均真实开市）")
+    plan_text = plan.read_text(encoding="utf-8")
+    if "父页头和两份子报告先看" in plan_text:
+        errors.append("Skill方案仍写旧报告结构（父页头和两份子报告先看）；v481合并页仅父标题显示日期")
+    if "日终成品" in plan_text or "日终数据" in plan_text:
+        errors.append("Skill方案仍残留旧称日终成品/日终数据；应统一为收盘数据")
+    if "全市场估值分布最新统计日**（A股和港股在当日对PE/PB/PS都有至少一个有效计入样本的最近共同交易日；美股不作为门槛）" in plan_text:
+        errors.append("Skill方案§3.1最新统计日定义缺A/H当日均真实开市")
     return errors
 
 def _version() -> int:
