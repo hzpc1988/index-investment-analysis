@@ -1823,7 +1823,9 @@ def render_buy_window(d: ReportData) -> str:
             f'<div class="table-legend"><span><i class="lg-p"></i>正收益</span>'
             f'<span><i class="lg-n"></i>负收益</span>'
             f'<span><i class="lg-w"></i>胜率条</span></div></div>'
-            f'<div class="scroll"><table>{head}{rows}</table></div></div>')
+            f'<div class="scroll"><table>{head}{rows}</table></div></div>'
+            '<div class="sub" style="margin-top:6px">相邻交易日买入的持有期窗口高度重叠，不视为独立证据；'
+            '请结合有效独立样本与独立窗口数阅读。</div>')
         parts.append(_render_window_attribution(
             d, m, no=f"{_sub_no[m]}.1", hits=hits))
 

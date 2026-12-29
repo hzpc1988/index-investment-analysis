@@ -815,7 +815,7 @@ _ETF_DEEP_COPY_KEYS = (
     "nav", "nav_date", "nav_source", "nav_raw_value", "nav_source_status", "nav_sources",
     "nav_observations", "nav_cross_checks", "nav_official", "nav_official_manager",
     "nav_official_access", "nav_official_evidence", "nav_official_evidence_sha256",
-    "premium_pct", "premium_basis", "premium_reason", "nav_date_relation",
+    "premium_pct", "premium_basis", "premium_reason", "premium_disclosure", "nav_date_relation",
     "nav_lag_days", "nav_is_target_day", "manage_fee", "custody_fee", "sales_fee",
     "fee_date", "fee_complete", "fee_effective_date", "fee_history", "fee_source",
     "fee_snapshot_only", "size_yi", "size_exact_yi", "size_yuan", "size_source", "size_label",

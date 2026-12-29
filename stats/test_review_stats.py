@@ -912,6 +912,7 @@ def test_negative_valuation_ratio_html_csv_and_status_end_to_end():
 
     # 单一符号分流显示：全负结果只展示倒数式，不能再说旧式或“不可比时不成交”
     html = report_backtest.render_backtest(results, (20, 35, 65, 80))
+    assert "未计税费、佣金、跟踪误差、冲击成本" in html
     assert "v_now / P50" in html
     assert "min(P50 / v_now, 当前持仓)" in html
     assert "P50 / 当日估值" not in html

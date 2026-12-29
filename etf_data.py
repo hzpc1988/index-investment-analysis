@@ -697,11 +697,19 @@ def _refresh_premium(out: dict, end_iso: str) -> None:
         out["premium_reason"] = "official_nav"
         out["premium_basis"] = ("official_nav_same_day" if trade_date == nav_date
                                 else "official_nav_lagged")
+        if out["premium_basis"] == "official_nav_lagged":
+            out["premium_disclosure"] = (
+                f"代理折溢价：收盘价日{trade_date}、官方净值日{nav_date}；"
+                "跨日配对，不是 T 日真实折溢价；用于 ±5% 门槛时结论对日期配对敏感。"
+            )
+        else:
+            out["premium_disclosure"] = ""
         out["nav_is_target_day"] = (nav_date == trade_date)
     else:
         out["premium_pct"] = None
         out["premium_reason"] = "nav_missing"
         out["premium_basis"] = None
+        out["premium_disclosure"] = ""
 
 
 def _apply_freshness(out: dict, target: dt.date, *, area: str,

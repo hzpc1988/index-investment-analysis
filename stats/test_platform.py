@@ -1119,6 +1119,7 @@ def test_buy_window_explanations_trimmed():
         latest_cp=14470.96, buy_price_range={"PE": (12525.1, 21641.8)})
     html = report_mod.render_buy_window(d)
     assert "12.33–21.30 倍" in html and "按每个落窗交易日取 min–max" in html
+    assert "相邻交易日买入的持有期窗口高度重叠，不视为独立证据" in html
     assert "不是价格预测" not in html and "盈利变化会同时移动点位区间" not in html
     assert "不是价格触发线" not in html
 

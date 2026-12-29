@@ -382,6 +382,39 @@ def _replace_auto_block(text: str, start: str, end: str, rendered: str, name: st
     return pattern.sub(lambda _m: rendered, text, count=1)
 
 
+def domain_plan_errors(text: str) -> list[str]:
+    """v484：口径规约正式启用后的防回退检查。
+
+    规约是业务口径唯一依据，不能用“待确认/暂停”横幅、旧暖机、旧 000001
+    日期轴或已废止日期术语重新污染；DYR 例外中的行位置文字不在旧口径集合内。
+    """
+    errors: list[str] = []
+    stale = (
+        "**⛔ 待用户正式确认｜此前不作为仓库代码或文字依据**",
+        "**唯一依据（待用户正式确认后生效；当前暂停适用）",
+        "规约处于“待用户正式确认、此前不作为依据”期间",
+        "按自身日频序列的交易日位置计数",
+        "第 100 个交易日（含）产生首个分位",
+        "满 100 个交易日后",
+        "100 个交易日是自定义暖机",
+        "按序列位置的第 99 与第 100 交易日边界",
+        "满 100 日后≤20%",
+        "第 100 日前后信号",
+        "000001 的 A 股交易日为全市场共同轴",
+        "实际数据日",
+    )
+    if any(x in text for x in stale):
+        errors.append("口径规约仍含待确认/旧暖机、旧日期轴或已废止日期术语；必须按现行规则修订并正式启用")
+    if "累计有效观测" not in text:
+        errors.append("口径规约缺少估值暖机累计有效观测≥100的新口径")
+    for need in ("最新交易日", "最新数据日期", "最新统计日"):
+        if need not in text:
+            errors.append(f"口径规约缺少现行日期概念：{need}")
+    if "实际日期敏感性" not in text:
+        errors.append("口径规约缺少 ETF 代理折溢价实际日期敏感性要求")
+    return errors
+
+
 def critical_doc_errors() -> list[str]:
     """v471：只校验三份主文档的版本锚点、旧文档退出与真源声明。"""
     errors: list[str] = []
@@ -389,6 +422,8 @@ def critical_doc_errors() -> list[str]:
     domain = (BASE / "指数投资分析口径规约：定义-判定-应用-验证.md")
     plan = (BASE / "指数投资分析Skill方案.md")
     record = (BASE / "论证过程记录.md")
+    domain_text = domain.read_text(encoding="utf-8") if domain.is_file() else ""
+    errors.extend(domain_plan_errors(domain_text))
     manifest = json.loads((BASE / "manifest.json").read_text(encoding="utf-8"))
     version = _version()
     m = re.search(r"(?m)^version:\s*(\d+)\s*$", skill.split("---", 2)[1])

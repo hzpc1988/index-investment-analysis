@@ -498,6 +498,8 @@ def render_backtest(results: dict[str, bt.MetricResult],
         + 'P50状态：成交行（T+1 买入/卖出）取生成该动作的信号日 T 估值；'
           '非成交行取当日估值；CSV 同时给出「P50状态时点」与「信号日」。'
         + '</div>'
+        '<div class="sub" style="margin-top:6px">本回测为指数点位上的名义份额模拟，不是完整账户模型，'
+        '未计税费、佣金、跟踪误差、冲击成本及其他交易费用，不代表 ETF 实盘或投资者实得收益。</div>'
         '</div>')
 
     # ---------------- 汇总表

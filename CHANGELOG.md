@@ -1,3 +1,31 @@
+## v484 · 2026-12-29
+
+v484 按用户“继续”指示正式对齐并启用《指数投资分析口径规约》：移除待确认/暂停声明，按现行第8次定稿与代码修订最新交易日/最新数据日期/最新统计日、官方开市日历、累计有效观测暖机、有效计票并集与默认图、候选B回退边界、条件执行顺序、财务缺口状态、归因展示与三面告警，并补自动防回退校验；同步Skill/SKILL；补回测成本未计、持有期样本重叠与ETF代理折溢价日期敏感性披露；归档v483旧报告与旧规约；因候选B实时源超时按持续授权补入385条候选B与18条ETF历史raw后重算报告，入选24/否决530/资料不全3，审计73/73，sealed_anchored，anchor_seq 81并发布
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs/release_reviews.jsonl`
+- `docs_current.py`
+- `etf_data.py`
+- `historical_archive_reuse_authorization.json`
+- `manifest.json`
+- `report.py`
+- `report_backtest.py`
+- `screen.py`
+- `stats/test_platform.py`
+- `stats/test_review_stats.py`
+- `stats/test_v484_plan_alignment.py`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
 ## v483 · 2026-12-29
 
 v483 完成港股 HSI 生产开市修复：港股2001–2019生产开市改用官方历史日历（45个市场年官方核验，2001–2011、2014 evidence_partial，1997–2000生产不可比，pending清空）；修复深交所HTTPS边缘零字节关闭导致的候选B刷新失败（仅传输层失败回退同域官方HTTP并留痕transport），刷新T日快照，T-2回退原因改实；加固生产来源/元数据审计与2001边界；重算审计封签报告（入选24/否决530/资料不全3，anchor_seq 80）并发布
