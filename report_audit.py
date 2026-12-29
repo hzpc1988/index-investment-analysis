@@ -33,6 +33,18 @@ import report_contract as C
 _ETF_PRUNED_TEXT = "规模比已选ETF小，其他没查；不等于不合格。"
 PUBLIC_SIZE_UNPROVEN_LABEL = "未证实为该指数规模最大的合格 ETF"
 PUBLIC_WARNING_AUDIT_MIN_VERSION = 481
+# v485：报告正文只允许对外口径；这些内部日期字段/完整性字样不得进入公开
+# HTML、内嵌子报告、Markdown 或 CSV（results/seal/audit 内部保留不受此限）。
+PUBLIC_FORBIDDEN_DATE_TOKENS: tuple[str, ...] = (
+    "conservative_data_end_by_area",
+    "raw_data_end_by_area",
+    "latest_data_date_by_area",
+    "data_end_by_area",
+    "data_end_max_by_area",
+    "data_end_max",
+    "data_end",
+    "完整性",
+)
 OFFICIAL_CALENDAR_HISTORY_MIN_VERSION = 482
 OFFICIAL_CALENDAR_HISTORY_REQUIRED_YEARS = {
     "cn": tuple(range(1998, 2028)),
@@ -267,6 +279,26 @@ def _date_consistency_issues(results: dict[str, Any], dist_manifest: dict[str, A
                     if a.get("role") == role), "")
         if rel and rel in blobs:
             texts[name] = blobs[rel].decode("utf-8", errors="replace")
+    # v485：硬扫公开面，禁止内部日期字段名回潮。只扫对外 HTML/MD/CSV；
+    # results/manifest/seal/audit 等内部证据仍保留这些字段供独立审计消费。
+    for name, txt in texts.items():
+        for token in PUBLIC_FORBIDDEN_DATE_TOKENS:
+            if token in txt:
+                issues.append(f"{name} 仍含内部日期字段/完整性字样：{token}")
+    for art in manifest.get("artifacts") or []:
+        role = str(art.get("role") or "")
+        rel = str(art.get("path") or "")
+        if not (role.startswith("screen/") or role.startswith("distribution/")):
+            continue
+        if not rel.lower().endswith(".csv"):
+            continue
+        raw_csv = blobs.get(rel)
+        if raw_csv is None:
+            continue
+        csv_text = raw_csv.decode("utf-8-sig", errors="replace")
+        for token in PUBLIC_FORBIDDEN_DATE_TOKENS:
+            if token in csv_text:
+                issues.append(f"{role} 仍含内部日期字段/完整性字样：{token}")
     labels = {"cn": "A股", "hk": "港股", "us": "美股"}
     mode = dist_manifest.get("date_mode") or counts.get("date_mode") or "latest"
     label_word = "指定历史交易日" if mode == "historical" else "最新交易日"
@@ -603,6 +635,7 @@ class _SelectedWarningHTMLParser(HTMLParser):
         self.rows: list[dict[str, Any]] = []
         self.div_buffers: list[list[str]] = []
         self.captures: list[tuple[str, str, list[str]]] = []
+        self.cells: list[tuple[str, set[str], str]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         ad = {str(k): ("" if v is None else str(v)) for k, v in attrs}
@@ -617,13 +650,16 @@ class _SelectedWarningHTMLParser(HTMLParser):
                 and tag == "tr" and "sel-row" in classes):
             self.row = {
                 "code": _html.unescape(ad.get("data-code", "")).strip(),
-                "warnings": [], "idx_codes": [], "etf_codes": [],
+                "warnings": [], "warning_places": [], "idx_codes": [], "etf_codes": [],
                 "rank": ad.get("data-rank", ""),
             }
             self.rows.append(self.row)
             self.div_buffers = []
             self.captures = []
+            self.cells = []
         if self.row is not None:
+            if tag in ("td", "th"):
+                self.cells.append((tag, set(classes), ad.get("rowspan", "")))
             if tag == "div":
                 self.div_buffers.append([])
             if tag == "br":
@@ -666,11 +702,21 @@ class _SelectedWarningHTMLParser(HTMLParser):
                 val = _warning_from_div("".join(self.div_buffers.pop()))
                 if val is not None:
                     self.row["warnings"].append(val)
+                    self.row["warning_places"].append({
+                        "in_idxcell": any("idxcell" in c[1] for c in self.cells),
+                        "rowspan": self.cells[-1][2] if self.cells else "",
+                    })
             self._pop_capture(tag)
+            if tag in ("td", "th"):
+                for i in range(len(self.cells) - 1, -1, -1):
+                    if self.cells[i][0] == tag:
+                        self.cells.pop(i)
+                        break
         if tag == "tr":
             self.row = None
             self.div_buffers = []
             self.captures = []
+            self.cells = []
         if self.tbody_depth is not None and tag == "tbody" and self.tbody_depth == len(self.stack):
             self.tbody_depth = None
         if self.selected_depth is not None and tag == "table" and self.selected_depth == len(self.stack):
@@ -905,6 +951,8 @@ def audit_public_warning_surfaces(results: dict[str, Any], emb_texts: dict[str, 
             idx_codes = [v for r in group for v in r.get("idx_codes", [])]
             etf_codes = [v for r in group for v in r.get("etf_codes", [])]
             warnings = [v for r in group for v in r.get("warnings", [])]
+            warning_rows = [list(r.get("warnings") or []) for r in group]
+            warning_places = [p for r in group for p in (r.get("warning_places") or [])]
             if idx_codes != [code]:
                 issues.append(f"doc-scr：{code or '?'} 三行组的指数代码单元格 {idx_codes!r} != [{code!r}]")
             exp = expected.get(code)
@@ -921,6 +969,15 @@ def audit_public_warning_surfaces(results: dict[str, Any], emb_texts: dict[str, 
                         f"doc-scr：{code} 告警 div/完整提示不一致"
                         f"（期望 {want_warnings!r}，实际 {warnings!r}）")
             html_groups[code] = {"run": run, "warnings": warnings}
+            # v485：告警不仅要文字一致，还必须按公开展示规则只出现在首行的
+            # td.idxcell 内；只拍平三行 warnings 会漏放“移到第二行/普通单元格”。
+            warn_row_idx = [n for n, row_warnings in enumerate(warning_rows) if row_warnings]
+            if warn_row_idx and warn_row_idx != [0]:
+                issues.append(
+                    f"doc-scr：{code or '?'} 公开提示必须只在首行，实际出现在行 {warn_row_idx}")
+            if any(not bool(p.get("in_idxcell")) for p in warning_places):
+                issues.append(
+                    f"doc-scr：{code or '?'} 公开提示必须是首行 td.idxcell 内的 ⚠ 告警")
             if code:
                 html_codes.append(code)
             i = j

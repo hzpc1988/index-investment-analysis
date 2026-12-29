@@ -1,3 +1,25 @@
+## v485 · 2026-12-30
+
+v485 全面复查第8次定稿四项：暖机、官方历史日历与 v484 实际输出通过；补齐两项审计硬约束——HTML公开提示必须仅在首行 td.idxcell（原审计只比三行拍平文字会漏检），公开HTML/MD/CSV禁用内部日期字段与“完整性”字样；补 7 项负例测试、61 项定向回归通过；因 report_audit.py 属封签 checker，最小升版重算报告（仅机械版本同步，未改规约正文），候选B实时源仍超时按持续授权复用，入选24/否决530/资料不全3，审计73/73，sealed_anchored，anchor_seq 82并发布
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs/release_reviews.jsonl`
+- `historical_archive_reuse_authorization.json`
+- `manifest.json`
+- `report_audit.py`
+- `stats/test_v485_final_audit_guards.py`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
 ## v484 · 2026-12-29
 
 v484 按用户“继续”指示正式对齐并启用《指数投资分析口径规约》：移除待确认/暂停声明，按现行第8次定稿与代码修订最新交易日/最新数据日期/最新统计日、官方开市日历、累计有效观测暖机、有效计票并集与默认图、候选B回退边界、条件执行顺序、财务缺口状态、归因展示与三面告警，并补自动防回退校验；同步Skill/SKILL；补回测成本未计、持有期样本重叠与ETF代理折溢价日期敏感性披露；归档v483旧报告与旧规约；因候选B实时源超时按持续授权补入385条候选B与18条ETF历史raw后重算报告，入选24/否决530/资料不全3，审计73/73，sealed_anchored，anchor_seq 81并发布
