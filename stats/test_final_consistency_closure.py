@@ -347,12 +347,12 @@ def test_parent_combined_header_and_audit_use_same_market_dates(tmp_path):
     (dist / f"估值分布_{iso}.html").write_text(dist_child, encoding="utf-8")
     counts = {"total": 1, "selected": 0, "rejected": 0, "unjudged": 1,
               "judged": 0, "data_cutoff": "2026-12-24",
-              "data_end_by_area": {"cn": "2026-12-24", "us": "2026-12-24"},
+              "conservative_data_end_by_area": {"cn": "2026-12-24", "us": "2026-12-24"},
               "latest_trading_day_by_area": {"cn": "2026-12-25", "us": "2026-12-25"},
               "counts_by_area": {"cn": 1, "us": 1}}
     (scr / "results.json").write_text(json.dumps(
         {"counts": counts, "target_unconfirmed": []}), encoding="utf-8")
-    dm = {"date": "2026-12-24", "data_end_by_area": counts["data_end_by_area"],
+    dm = {"date": "2026-12-24", "conservative_data_end_by_area": counts["conservative_data_end_by_area"],
           "latest_trading_day_by_area": {"cn": "2026-12-25", "us": "2026-12-25"},
           "latest_stats_day": "2026-12-24",
           "target_unconfirmed": [],

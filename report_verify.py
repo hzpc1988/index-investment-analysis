@@ -209,8 +209,16 @@ def verify_detail(root: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
                 # 仅当它们（及 version.match）在重放中失败、且仓库/签章版本均为
                 # 有效且不同的版本号时，才属版本漂移而非内容篡改。旧 audit 已有
                 # 的检查项（raw/哈希/oracle 等）失败一律按内容问题报告。
+                # 这些检查在追加新协议时不存在，或规则随后续版本升级而改变；
+                # 旧版本签章报告按旧规则生成，重放差异只算版本漂移，不冒充内容篡改。
+                # v482 估值暖机由"行位置+至少2个有效观测"改为"累计有效观测≥100"，
+                # v482 之前的报告在全历史 oracle 与 C4/C5/清单统计上按旧规则冻结。
                 _protocol_new = {"version.match", "p1a.raw_archive_manifest",
-                                 "calendar.provenance", "oracle.c6_p1a_raw_bind"}
+                                 "calendar.provenance", "oracle.c6_p1a_raw_bind",
+                                 "oracle.history_full", "oracle.c4_c5_details",
+                                 "oracle.history.PE", "oracle.history.PB",
+                                 "oracle.history.PS",
+                                 "oracle.number_manifest.main_stats"}
                 _cur_ver = ((root / "VERSION").read_text(encoding="utf-8").strip()
                             if (root / "VERSION").is_file() else "")
                 _ver_drift_ctx = (C.parse_version(_cur_ver) is not None

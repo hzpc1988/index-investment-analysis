@@ -3,3 +3,6 @@
 *.png binary
 *.jpg binary
 *.parquet binary
+# 官方历史开市证据是逐字节 SHA-256 绑定的冻结包（raw HTML 含 CRLF）：
+# 禁止 Git 做换行转换，确保提交后的字节与 manifest/审计一致。
+official_evidence/calendar_history/** -text

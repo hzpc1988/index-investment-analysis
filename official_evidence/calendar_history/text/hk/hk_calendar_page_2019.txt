@@ -1,0 +1,18 @@
+HKEX Calendar 2019 Hong Kong Public Holidays
+2019-01-01	The first day of January	Hong Kong Market is closed
+2019-02-05	Lunar New Year\u0027s Day	Hong Kong Market is closed
+2019-02-06	The second day of Lunar New Year	Hong Kong Market is closed
+2019-02-07	The Third day of Lunar New Year	Hong Kong Market is closed
+2019-04-05	Ching Ming Festival	Hong Kong Market is closed
+2019-04-19	Good Friday	Hong Kong Market is closed
+2019-04-20	The day following Good Friday	
+2019-04-22	Easter Monday	Hong Kong Market is closed
+2019-05-01	Labour Day	Hong Kong Market is closed
+2019-05-13	The day following the Birthday of the Buddha	Hong Kong Market is closed
+2019-06-07	Tuen Ng Festival	Hong Kong Market is closed
+2019-07-01	Hong Kong Special Administrative Region Establishment Day	Hong Kong Market is closed
+2019-09-14	The day following the Chinese Mid-Autumn Festival	
+2019-10-01	National Day	Hong Kong Market is closed
+2019-10-07	Chung Yeung Festival	Hong Kong Market is closed
+2019-12-25	Christmas Day	Hong Kong Market is closed
+2019-12-26	The first weekday after Christmas Day	Hong Kong Market is closed

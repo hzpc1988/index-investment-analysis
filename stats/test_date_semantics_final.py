@@ -182,7 +182,7 @@ def _main_tail_fixture(tmp_path):
                            "hk": ["2026-12-24", "2026-12-23", "2026-12-22"],
                            "us": ["2026-12-24", "2026-12-23", "2026-12-22"]},
         "fallback_indices": [], "metric_gaps": [], "target_unconfirmed": [],
-        "data_end_by_area": {"cn": "2026-12-25", "hk": "2026-12-24", "us": "2026-12-24"},
+        "conservative_data_end_by_area": {"cn": "2026-12-25", "hk": "2026-12-24", "us": "2026-12-24"},
     }
     distribution.write_report(tmp_path, rows, meta, "all")
     for label in ("PE", "PB", "PS"):

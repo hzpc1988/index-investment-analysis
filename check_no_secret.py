@@ -322,6 +322,9 @@ _UUID_NON_SECRET_KEYS = {
     # (e.g. txn_id of an archived raw response), never credentials.
     "txn_id", "transaction_id", "source_txn_id", "original_txn_id",
     "raw_path", "original_raw_path", "trace_path", "original_trace_rel",
+    # Public official web pages (frozen raw evidence) use HTML data-* attributes
+    # to carry page-control GUIDs; these are markup identifiers, not credentials.
+    "data-value", "data-id", "data-uuid",
 }
 
 
@@ -334,7 +337,7 @@ def _uuid_is_non_secret_context(line: str, hit: str) -> bool:
     无任何字段上下文时保持兼容：普通赋值（如既有测试 `T = "<uuid>"`）仍命中。
     """
     keys = re.findall(
-        r"""(?i)(?:["']([A-Za-z_][A-Za-z0-9_]*)["']|([A-Za-z_][A-Za-z0-9_]*))\s*[:=]""",
+        r"""(?i)(?:["']([A-Za-z_][A-Za-z0-9_-]*)["']|([A-Za-z_][A-Za-z0-9_-]*))\s*[:=]""",
         line)
     flat = [a or b for a, b in keys]
     flat += re.findall(

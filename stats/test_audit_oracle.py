@@ -83,8 +83,11 @@ class TestLatestValuationPercentile:
         # 不会排成最低；缺失感知口径才把它当缺失跳过。
         with pytest.raises(ValueError):
             ao.latest_valuation_percentile([0.0] * 50 + [-0.0] * 50)
+        # 累计有效观测不足 100（0 不计数）→ 无分位；补足 100 个有效值后才有。
         assert ao.latest_valuation_percentile_missing(
-            [0.0] * 50 + [5.0] * 50) == pytest.approx(0.5)
+            [0.0] * 50 + [5.0] * 50) is None
+        assert ao.latest_valuation_percentile_missing(
+            [0.0] * 50 + [5.0] * 100) == pytest.approx(0.5)
 
     def test_negative_values_sort_after_non_negative(self):
     # PC估值排序：1..95 在前，然后 -20 < -15 < -10 < -5 < -1

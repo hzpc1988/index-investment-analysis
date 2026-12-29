@@ -206,7 +206,7 @@ def test_row_cache_and_write_outputs_accept_only_legal_window_fallback(monkeypat
     # write_outputs 不得把合法 T-1 回退行降为未判定
     counts = screen.write_outputs([row], tmp_path / "out")
     assert counts["selected"] == 1 and counts["unjudged"] == 0
-    assert counts["data_end_by_area"]["cn"] == "2026-12-14"
+    assert counts["conservative_data_end_by_area"]["cn"] == "2026-12-14"
     csv = (tmp_path / "out" / "selected.csv").read_text(encoding="utf-8-sig")
     assert "T-1" in csv and "2026-12-14" in csv
     # 无元数据的旧落后行仍降级
@@ -316,7 +316,7 @@ def test_distribution_main_counts_actual_dates_and_reports_fallback(monkeypatch,
     # 最新交易日是日历事实（环境指定 2026-12-15），不等同于任何指数的实际数据日；
     # 各指标真实末端（PE 到 12-15）仍保留在完整日期轴/原始CSV，不按完整性日期截断。
     assert "指定历史交易日 2026-12-15" in html
-    assert manifest["data_end_by_area"]["cn"] == "2026-12-11"
+    assert manifest["conservative_data_end_by_area"]["cn"] == "2026-12-11"
     assert manifest["raw_data_end_by_area"]["cn"] == "2026-12-15"
     assert manifest["end_by_metric"]["PE"] == "2026-12-15"
     assert "指标窗口缺口（不计入）" not in html

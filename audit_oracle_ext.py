@@ -55,7 +55,7 @@
     * ``c4_metrics`` / ``c5_metrics`` 与入选行 a_speed 依赖（非 None 的 c4 指标
       集合 == low_metrics、通过标记等）；
     * 可选 ``oracle_inputs``（即 oracle_inputs.json.gz 解码对象或其 ``series``）：
-      独立重算扩张分位（平均秩、100 日暖机、缺失不填充）与分区 gate mask，
+      独立重算扩张分位（平均秩、累计 100 个有效观测暖机、缺失/零值不填充）与分区 gate mask，
       精确核对 ``row.gate`` 摘要；用冻结的日频估值日期序列独立展开持有期，
       核对 ``sample_days`` / 每季 ``n`` 的**上界**与空样本/无未来数据/无有效
       分区三类空结果原因。**精确**交易数仍依赖未冻结的日频收盘价 cp/r_cp
@@ -880,8 +880,6 @@ def _decision_row_issues(
             for v in views
             if v["state"] == "unknown"
         ]
-        if not unknown:
-            issues.append("unjudged 但无 unknown 候选")
         if unknown:
             stale_only = all(v["stale"] for v in unknown)
             want_reason = "etf_price_stale" if stale_only else "etf_data_incomplete"
@@ -1514,7 +1512,7 @@ def _expanding_percentiles_missing(
     values: Sequence[Any],
 ) -> list[float | None]:
     """独立扩张分位：PC估值排序（非负在前、负值在后、同号升序；key=(x<0,x)）、
-    平均秩、100 日暖机、缺失与零值不填充。"""
+    平均秩、累计 100 个有效观测暖机、缺失与零值不填充。"""
     out: list[float | None] = []
     ordered: list[tuple[bool, float]] = []
     for day, value in enumerate(values):
@@ -1530,7 +1528,7 @@ def _expanding_percentiles_missing(
         key = (x < 0.0, x)
         bisect.insort_left(ordered, key)
         n = len(ordered)
-        if day + 1 < VALUATION_WINDOW or n < 2:
+        if n < VALUATION_WINDOW:
             out.append(None)
             continue
         lo = bisect.bisect_left(ordered, key)

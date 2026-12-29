@@ -28,7 +28,7 @@ def _fixture(tmp_path):
         "total": 1, "loaded": 1, "failures": [],
         "start": d1.isoformat(), "end": d2.isoformat(),
         "end_by_metric": {m: d2.isoformat() for m in ("PE", "PB", "PS")},
-        "params": {"window": 100}, "data_end_by_area": {}, "counts_by_area": {},
+        "params": {"window": 100}, "conservative_data_end_by_area": {}, "counts_by_area": {},
         "window_by_area": {}, "fallback_indices": [], "metric_gaps": [],
         "target_unconfirmed": [],
     }

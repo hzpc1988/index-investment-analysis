@@ -221,17 +221,22 @@ class TestIndependentPrimitives(unittest.TestCase):
         # 并列取平均秩：50 个 1 + 50 个 2，最后一个 2 的秩 = (50+1+100)/2
         out = AO.expanding_percentiles_missing([1.0] * 50 + [2.0] * 50)
         self.assertAlmostEqual(out[99], (75.5 - 1.0) / 99.0, places=15)
-        # 缺失日不进入排序、不填充：原日位置第 100 个交易日才出分位
+        # 缺失日不进入排序、不填充：累计第 100 个有效观测才出分位
         vals = [1.0] * 120
         vals[50] = None
         out = AO.expanding_percentiles_missing(vals)
         self.assertIsNone(out[50])
         self.assertIsNone(out[98])
-        self.assertIsNotNone(out[99])
+        self.assertIsNone(out[99])      # 99 个有效观测，仍不足 100
+        self.assertAlmostEqual(out[100], 0.5, places=15)  # 第 100 个有效观测
         self.assertIsNone(out[49])
         out = AO.expanding_percentiles_missing([1.0] * 99 + [None] + [2.0])
         self.assertIsNone(out[99])
         # 第 101 个交易日补足 100 个有效观测后出分位；最后一个是最大值
+        self.assertAlmostEqual(out[100], 1.0, places=15)
+        # 第 101 个有效观测按 n=101 重算
+        out = AO.expanding_percentiles_missing([1.0] * 100 + [2.0])
+        self.assertAlmostEqual(out[99], 0.5, places=15)
         self.assertAlmostEqual(out[100], 1.0, places=15)
     # PC估值排序：非负在前、负值在后；-20 比 -5 更低（估值更便宜）
         seq = [5.0, 10.0, -20.0, -5.0]

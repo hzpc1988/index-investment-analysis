@@ -6,7 +6,8 @@
 口径来源：指数投资分析Skill方案.md §1.1 第 2 条、§3.1、§3.2、Q1、Q2
 
   - 分位 = (秩 − 1) / (n − 1)，**并列取平均秩、不删数据**
-  - 窗口 = 100 个交易日（当日计入），**第 100 个交易日出第一个分位**
+  - 估值暖机按累计有效观测计：PE/PB/PS 各指标自身累计满 100 个有效观测
+    （非缺失、非零）才出第一个分位；行数/日历天数本身不再单独作为门槛
   - PC估值排序下不等价于 Excel `PERCENTRANK.INC`；仅全非负序列的端点形式相似
   - 绝不用未来数据：第 i 个点的分位只用 series[0..i]
   - PC估值排序：非负值在前、负值在后，同号内数值升序；
@@ -15,8 +16,10 @@
     不排最低、不进排序/分位/中位；`contracts.normalize_daily` 已把 0 转缺失，
     估值层仍会兜底。**净利润为 0 是有效财务事实，财务原值不经过本模块，
     也不得因 PE 分母为 0 而删除或改写。**
-  - 有效样本：按序列第 100 行暖机（缺失行也占位），此后至少 2 个有效观测
-    才出分位；有效观测可能很少，极端仅 2 个有效点也会给出 0% 或 100%。
+  - 有效样本：PE/PB/PS 的正式分位路径按累计有效观测暖机；99 个有效观测仍无分位，
+    第 100 个有效观测出首个分位，此后用截至当日的全部有效观测（101、102…）重算。
+    缺失与 0 不占有效观测、不参与排序；不按日历补空行。DYR 等非估值自然序路径
+    仍保留原有“行位置+至少2个有效观测”规则，不因估值新规改变。
 
 ⚠️ 关于实现方式与 §3.2 伪码的关系
 ---------------------------------
@@ -131,10 +134,14 @@ def percentile_inc(series: Sequence[float], i: int) -> Optional[float]:
 
 
 def valuation_percentile_inc(series: Sequence[float], i: int) -> Optional[float]:
-    """按 PC估值排序计算单点分位；与 percentile_inc 同样 100 日暖机。"""
-    if i + 1 < WINDOW:
-        return None
+    """按 PC估值排序计算稠密序列单点分位。
+
+    稠密序列无缺失/零值，前 ``i+1`` 个点即前 ``i+1`` 个有效观测；累计有效观测
+    不足 100 时返回 None。正式带缺失/零值路径见 ``expanding_percentiles_missing``。
+    """
     n = i + 1
+    if n < WINDOW:
+        return None
     return (valuation_avg_rank(series, i) - 1) / (n - 1)
 
 
@@ -238,8 +245,9 @@ def expanding_percentiles_missing(values: Sequence[float | None]) -> List[Option
     """不做填充的扩张分位；缺失点保持 None，避免未来值前填。
 
     PE/PB/PS 正式路径：0 视为无效（无定义/无法计算），按缺失跳过、不排最低；
-    负值保留。暖机按序列第 100 行计（缺失行占位置），此后至少 2 个有效观测
-    才出分位。
+    负值保留。暖机按**累计有效观测数**计：该指标自身非缺失、非零的观测达到
+    100 个才出第一个分位；不足 100 时即使行数已过 100 也返回 None。缺失与 0
+    不占有效观测、不补空行。达到后扩张使用截至当日的全部有效观测重算。
     """
     from bisect import bisect_left, bisect_right, insort_left
     out: List[Optional[float]] = []
@@ -259,9 +267,8 @@ def expanding_percentiles_missing(values: Sequence[float | None]) -> List[Option
         k = valuation_key(x)
         insort_left(ordered, k)
         n = len(ordered)
-        # §1.1 按交易日暖机：第 100 个交易日才出第一个分位；
-        # 若前 99 天有缺失，有效观测 n 可能不足 100，仍按当天可得的有效历史排。
-        if day + 1 < WINDOW or n < 2:
+        # 第8次定稿：累计有效观测满100才出首个分位；有效不足时日历行再多也不出。
+        if n < WINDOW:
             out.append(None)
             continue
         lo = bisect_left(ordered, k)

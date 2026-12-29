@@ -188,7 +188,7 @@ def test_v461_receipt_ledger_allows_b_unavailable_and_uses_row_target(tmp_path, 
             row["data_end"] = "2026-12-19"
         for x in row.get("etfs") or []:
             pass
-    res["counts"]["data_end_by_area"] = {"cn": "2026-12-19"}
+    res["counts"]["conservative_data_end_by_area"] = {"cn": "2026-12-19"}
     rp.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
     cache = tmp_path / "cache"
     monkeypatch.setattr(__import__("config"), "CACHE_DIR", cache)
@@ -295,3 +295,23 @@ def test_v461_version_bump_replay_is_drift_only_not_tamper(tmp_path, monkeypatch
     d = report_verify.verify_detail(root, out)
     assert d["version_drift_only"] is True and d["content_integrity_ok"] is True, d
     assert any("重放仅版本不一致" in e or "VERSION" in e for e in d["errors"])
+
+
+def test_v482_warmup_oracle_replay_on_old_report_is_drift_only(tmp_path, monkeypatch):
+    """v482 暖机规则变更：旧报告按新规则重放失败的 oracle 检查只算版本漂移。"""
+    f = _good_fixture(tmp_path, monkeypatch, issue=True, anchor=True)
+    root, out = f["root"], f["out"]
+    (root / "VERSION").write_text("482\n", encoding="utf-8")
+    import report_audit
+    real_run = report_audit.run_checks
+
+    def fake_run(root_, out_):
+        checks, ctx = real_run(root_, out_)
+        checks = list(checks) + [{"id": "oracle.history.PE", "ok": False},
+                                 {"id": "oracle.c4_c5_details", "ok": False}]
+        return checks, ctx
+
+    monkeypatch.setattr(report_audit, "run_checks", fake_run)
+    d = report_verify.verify_detail(root, out)
+    assert d["version_drift_only"] is True and d["content_integrity_ok"] is True, d["errors"]
+    assert any("重放仅版本不一致" in e for e in d["errors"]), d["errors"]

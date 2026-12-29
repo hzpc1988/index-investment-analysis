@@ -165,7 +165,7 @@ def _write_v464_oracle_artifacts(root: pathlib.Path) -> dict:
         "total": 1, "loaded": 1, "failures": [],
         "start": min(all_rows) if all_rows else "", "end": result["date"],
         "end_by_metric": result["end_by_metric"],
-        "params": {"window": DO.WINDOW}, "data_end_by_area": {},
+        "params": {"window": DO.WINDOW}, "conservative_data_end_by_area": {},
         "counts_by_area": {}, "window_by_area": {}, "fallback_indices": [],
         "metric_gaps": [], "target_unconfirmed": [],
     }

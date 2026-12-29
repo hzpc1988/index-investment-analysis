@@ -3,14 +3,15 @@
 
 覆盖：
   * 冻结输入 build_inputs / write_inputs / load_inputs 结构与原始值不变；
-  * 独立原语：PC估值排序（非负在前、负值在后）、平均秩、100 日按交易日位置暖机、
+  * 独立原语：PC估值排序（非负在前、负值在后）、平均秩、PE/PB/PS 按累计
+    有效观测（非缺失、非零）达到 100 个暖机（DYR 等自然序保留按行位置）、
     缺失不填充、门控端点、五区端点、偶数偏低中位数；
   * 小数据端到端：numpy 与纯 Python 两后端一致，并与测试内朴素重算一致，
     含门控、五区、denom、中位数、中位分位、全市场单池、零值缺失、各指标
     实际末端保留（不裁剪、不做三指标最小末日对齐）；
   * verify_distribution：正确通过；history / number_manifest / inputs 篡改可检出；
   * 真实仓库 cache/fundamental（14 只 pre-2000 用 raw_fundamental）重建 inputs，
-    与 reports_distribution/20261227 的 history_manifest / number_manifest 全量一致。
+    与当前 VERSION 同版最新 reports_distribution 的 history_manifest / number_manifest 全量一致。
 """
 from __future__ import annotations
 
@@ -29,7 +30,17 @@ import pytest
 import distribution_oracle as DO
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-REPORT_DAY = "20261227"
+
+
+@pytest.fixture(autouse=True)
+def _restore_benchmark_open():
+    """基准观测是进程级全局状态：每个用例后恢复，避免污染日期门槛相关测试。"""
+    import valuation_window as _vw
+    old = dict(getattr(_vw, "_BENCHMARK_OPEN", {}))
+    yield
+    if hasattr(_vw, "_BENCHMARK_OPEN"):
+        _vw._BENCHMARK_OPEN.clear()
+        _vw._BENCHMARK_OPEN.update(old)
 HAS_NUMPY = getattr(DO, "_np", None) is not None
 BACKENDS = ["python"] + (["numpy"] if HAS_NUMPY else [])
 
@@ -117,7 +128,7 @@ def _ref_expanding(values, window=100):
         ordered.append(key)
         ordered.sort()
         n = len(ordered)
-        if day + 1 < window or n < 2:
+        if n < window:
             out.append(None)
             continue
         lo = sum(1 for k in ordered if k < key)
@@ -182,25 +193,32 @@ def _ref_history(inputs):
         if (_ix.get("area"), _ix.get("code")) in (("cn", "000001"), ("hk", "HSI")):
             _obs[_ix["area"]] = {"code": _ix.get("code"), "name": _ix.get("name"),
                                   "dates": list(_ix.get("dates") or [])}
-    _vw_ref.register_benchmark_open(_obs)
-    _stats = DO._stats_days_from_history(hist)
-    for _metric in DO.METRICS:
-        _rows = hist[_metric]
-        _sd = (_stats.get("stats_day_by_metric") or {}).get(_metric)
-        _selected = []
-        if _sd:
+    # 基准观测是进程级全局状态：测试注入后必须恢复，避免污染后续日期门槛测试。
+    _old_bench = dict(getattr(_vw_ref, "_BENCHMARK_OPEN", {}))
+    try:
+        _vw_ref.register_benchmark_open(_obs)
+        _stats = DO._stats_days_from_history(hist)
+        for _metric in DO.METRICS:
+            _rows = hist[_metric]
+            _sd = (_stats.get("stats_day_by_metric") or {}).get(_metric)
+            _selected = []
+            if _sd:
+                for _r in _rows:
+                    _ac = _r.get("area_counts") or {}
+                    if (str(_r.get("date") or "") <= _sd
+                            and int(_ac.get("cn") or 0) > 0 and int(_ac.get("hk") or 0) > 0
+                            and _vw_ref.market_open("cn", _r["date"]) is True
+                            and _vw_ref.market_open("hk", _r["date"]) is True):
+                        _selected.append(_r)
+            _mp = _ref_expanding([r["median"] for r in _selected])
             for _r in _rows:
-                _ac = _r.get("area_counts") or {}
-                if (str(_r.get("date") or "") <= _sd
-                        and int(_ac.get("cn") or 0) > 0 and int(_ac.get("hk") or 0) > 0
-                        and _vw_ref.market_open("cn", _r["date"]) is True
-                        and _vw_ref.market_open("hk", _r["date"]) is True):
-                    _selected.append(_r)
-        _mp = _ref_expanding([r["median"] for r in _selected])
-        for _r in _rows:
-            _r["median_pct"] = None
-        for _r, _p in zip(_selected, _mp):
-            _r["median_pct"] = _p
+                _r["median_pct"] = None
+            for _r, _p in zip(_selected, _mp):
+                _r["median_pct"] = _p
+    finally:
+        if hasattr(_vw_ref, "_BENCHMARK_OPEN"):
+            _vw_ref._BENCHMARK_OPEN.clear()
+            _vw_ref._BENCHMARK_OPEN.update(_old_bench)
     return final_end, ends, hist
 
 
@@ -254,10 +272,10 @@ def test_v464_expanding_percentile_order_ties_warmup_missing(backend):
     assert DO.expanding_percentiles_missing([5.0, 10.0, -20.0, -5.0, 5.0],
                                             window=3, backend=backend) == [
         None, None, 1.0, 1.0, 0.125]
-    # 暖机按交易日位置计：前两日缺失，第 3 日仍无分位（n=1），第 4 日出值。
+    # 暖机按累计有效观测计：前两日缺失且总有效仅 2 个，不足 window=3 → 全无分位。
     assert DO.expanding_percentiles_missing([None, None, 5.0, 6.0],
                                             window=3, backend=backend) == [
-        None, None, None, 1.0]
+        None, None, None, None]
     # 并列取平均秩：(1.5-1)/(2-1)=0.5；(2-1)/(3-1)=0.5
     assert DO.expanding_percentiles_missing([5.0, 5.0, 5.0],
                                             window=2, backend=backend) == [
@@ -268,7 +286,7 @@ def test_v464_expanding_percentile_order_ties_warmup_missing(backend):
     assert expanded[-1] == pytest.approx(1 / 6)
     assert DO.expanding_percentiles_missing([0.0, 1.0, 2.0, 0.0],
                                             window=3, backend=backend) == [
-        None, None, 1.0, None]
+        None, None, None, None]
     # 长序列与朴素参考逐点一致（含负值、并列、缺失）。
     vals = [None if i % 17 == 8 else float((i * 7) % 13 - 5) for i in range(145)]
     ref = _ref_expanding(vals, 100)
@@ -457,8 +475,8 @@ def test_v464_recompute_matches_bruteforce_reference_and_preserves_each_tail():
 
     cov = r_np["coverage"]
     assert cov["backend"] == ("numpy" if HAS_NUMPY else "python")
-    assert cov["rows_total"] == 468
-    assert cov["rows_by_metric"] == {"PE": 160, "PB": 155, "PS": 153}
+    assert cov["rows_total"] == 462
+    assert cov["rows_by_metric"] == {"PE": 155, "PB": 155, "PS": 152}
     assert cov["input_points"] == 2334 and cov["valid_points"] == 2200
     assert cov["market_scope"] == "global_merged_all_areas"
     assert cov["areas"] == ["cn", "hk"]
@@ -507,7 +525,9 @@ def test_v464_verify_ok_and_history_number_manifest_checks():
     assert res["ok"] is True and res["bad_count"] == 0 and res["bad"] == []
     assert res["final_end"] == result["date"] == "2024-09-16"
     cov = res["coverage"]
-    assert cov["rows_total"] == 468 and cov["history_rows_compared"] == 468
+    expected_rows = sum(len(result["history"][m]) for m in DO.METRICS)
+    assert cov["rows_total"] == expected_rows
+    assert cov["history_rows_compared"] == expected_rows
     assert cov["latest_metrics_compared"] == 3
     assert cov["latest_indices_compared"] == cov["latest_indices_expected"] > 0
     for cid in ("inputs.valid", "recompute", "history.PE", "history.PB", "history.PS",
@@ -524,7 +544,7 @@ def test_v464_verify_ok_and_history_number_manifest_checks():
     # number_manifest 可选：不传时仍核对全历史并 ok。
     res_no_nm = DO.verify_distribution(inputs, {"history": result["history"]})
     assert res_no_nm["ok"] is True and res_no_nm["bad_count"] == 0
-    assert res_no_nm["coverage"]["history_rows_compared"] == 468
+    assert res_no_nm["coverage"]["history_rows_compared"] == expected_rows
     # 路径入参 + 纯 Python 后端也应通过
     assert DO.verify_distribution(inputs, hm, nm, backend="python")["ok"] is True
 
@@ -710,11 +730,29 @@ def _read_json_gz(path: pathlib.Path):
 
 
 def test_v464_real_cache_20261220_matches_history_and_number_manifest():
-    report = REPO / "reports_distribution" / REPORT_DAY
+    # 取与当前 VERSION 同一代码版本的最新真实报告；旧版本报告按当时规则生成，
+    # 不能用新暖机规则去反验旧冻结清单。CI/瘦身环境没有报告时跳过。
+    report = None
+    version = (REPO / "VERSION").read_text(encoding="utf-8").strip()
+    for candidate in sorted((REPO / "reports_distribution").glob("*/"), reverse=True):
+        info_path = REPO / "reports_screen" / candidate.name / "build_info.json"
+        if not ((candidate / "history_manifest.json").is_file()
+                and (candidate / "number_manifest.json").is_file()
+                and info_path.is_file()):
+            continue
+        try:
+            info = json.loads(info_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            continue
+        if str(info.get("version") or "") == version:
+            report = candidate
+            break
+    if report is None:
+        pytest.skip("缺少与当前 VERSION 同版的真实 reports_distribution 清单（瘦身/CI 环境）")
     hm_path = report / "history_manifest.json"
     nm_path = report / "number_manifest.json"
     if not hm_path.is_file() or not nm_path.is_file():
-        pytest.skip("真实 reports_distribution/20261220 清单不存在（瘦身/CI 环境）")
+        pytest.skip("缺少与当前 VERSION 同版的真实 reports_distribution 清单（瘦身/CI 环境）")
     try:
         import index_universe
         import contracts

@@ -50,7 +50,7 @@ def test_distribution_report_ui_uses_per_metric_gap_folds(tmp_path):
     meta = {
         "total": 7, "loaded": 7, "start": "2026-12-14", "end": "2026-12-15",
         "failures": [], "params": {"window": 100}, "partial_dates": [],
-        "data_end_by_area": {"cn": "2026-12-15", "us": "2026-12-14"},
+        "conservative_data_end_by_area": {"cn": "2026-12-15", "us": "2026-12-14"},
         "counts_by_area": {"cn": 6, "us": 1},
         "window_by_area": {"cn": ["2026-12-15", "2026-12-14", "2026-12-11"],
                            "us": ["2026-12-15", "2026-12-14", "2026-12-11"]},

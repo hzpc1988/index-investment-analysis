@@ -1148,7 +1148,8 @@ def _render_episode_summary(d: ReportData) -> str:
     # ⚠️ v56 第一版把这里写成「全样本 {n_src} 个交易日」，但 n_src 是各档
     #    `n_days` 之和，而 `zone_time_spans()` 只统计 `pct is not None` 的日子——
     #    所以它是「**有分位的交易日数**」，不是全样本。实测沪深300：5232 个交易日
-    #    里有 5133 个出分位，差 99 个是 100 日窗口的暖机期。
+    #    里有 5133 个出分位，差的部分是暖机期（PE/PB/PS 为累计有效观测不足 100 个；
+    #    DYR 等自然序口径为行位置前 100 行）。
     #    把暖机期漏在外还叫「全样本」，是和 P0-2 一模一样的口径谎，只是换了个地方，
     #    故措辞必须精确到「有分位的交易日」。
     n_src = sum(getattr(main.get(z), "n_days", 0) or 0 for z in order)
@@ -1510,7 +1511,7 @@ def _zone_gate_banner(d: ReportData) -> str:
     if not d.zone_gate:
         return ""
     return ('<div class="banner info" style="margin-bottom:10px">'
-            '<strong>估值分区进入条件</strong>：满 100 个交易日后，'
+            '<strong>估值分区进入条件</strong>：累计有效观测达到 100 个并产生分位后，'
             '历史分位须<b>曾≤20% 且 曾>80%</b>（先后不限）才进入五分区；'
             '未进入的交易日不归任何档，也不计入下方分区统计。</div>')
 

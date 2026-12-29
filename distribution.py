@@ -20,7 +20,7 @@
     样本的最近一个共同交易日；美股仅1只，不作为决定门槛，当日有真实有效计入
     样本才参与，无则标未参与，不前填/不复制/不补票；顶部汇总、主标题结论、默认
     主图只到该日；该日之后的日期作为统计日之后保留，标未纳入全市场默认图；
-  - 单指数只在“有该指标分位 + 满 100 个交易日 + 已进入估值分区”时计入；
+  - 单指数只在“该指标累计有效观测达到 100 个并产生分位 + 已进入估值分区”时计入；
   - PE/PB/PS 三套独立分母；
   - 五分区与功能三一致：[0,20] 低估，(20,35] 次低，(35,65] 中，
     (65,80] 次高，(80,100] 高估；端点归左档。
@@ -86,11 +86,11 @@ METHOD_NOTES = (
     '全市场估值分布最新统计日：A股和港股在当日均真实开市，且对PE/PB/PS都有至少一个有效计入样本（当日有效分位且已取得进入分区资格，分母>0）的最近一个共同交易日；美股仅1只，不作为决定门槛，当日有真实有效计入样本才参与，无则标未参与，不前填/不复制/不补票。若三指标无同一可用日，按指标分别列示各自最新可用日，不硬凑统一日期。默认图每一天也要求该指标当日A股和港股均真实开市且各有有效计入样本；不满足的历史日保留在完整轴/原始全量CSV。它也是顶部汇总与默认主图所用统计日（具体日期见页头）。',
     '后台完整日期轴：取本次成功加载指数中实际有有效计票（当日有效分位且已取得进入分区资格，分母>0）的交易日并集，按日升序去重；各指标当日分母>0才有行，为0不出行、不画0、不补自然日、不前填、不跨市场补票。每个日期在完整CSV与history清单保存A股/港股/美股各贡献只数、总分母、参与市场集合、三市场是否都有样本/部分市场；真实低分母日保留，不做95%分位裁剪。PE/PB/PS各自保留真实末端，不强制最小末日对齐。',
     '默认图范围与统计日之后：顶部汇总、默认主图只到全市场估值分布最新统计日；该日之后及未满足A/H开市或双市场有效计入的日期仍保留在完整日期轴、原始全量CSV（distribution_PE/PB/PS.csv）、history清单和审计中，不进入默认图，也不删除。默认图CSV（distribution_*_main.csv）、number_manifest.main_metrics与页面顶部汇总只用默认图范围；原始全量CSV与history清单保留全部实际日期；不得暗删尾日。',
-    '暖机与分区：100个交易日是自定义暖机，按每只指数自身日频序列的交易日位置计数（缺失日也占位置）；满100个交易日后，历史分位曾≤20%且曾>80%才进入五区。',
+    '暖机与分区：不按日历补空行；暖机按每只指数自身该指标序列累计有效观测（非缺失、非零）计，累计满100个有效观测才产生首个分位；历史分位曾≤20%且曾>80%后进入五区。',
     'PC估值排序：非负值在前、负值在后，同号内升序；负值保留并按更高估值处理；PE/PB/PS 倍数 0 视为无效（无定义、无法计算），按缺失处理、不排最低；并列取平均秩。',
     '零值与财务原值：PE/PB/PS 倍数 0 无定义（无法计算）；净利润为 0 是有效财务事实，财务原值 0/负值原样保留，不因 PE 分母为 0 而删除或改写。',
     '中位数：每日横截面中位按同一PC估值排序、偶数取中间偏低；中位历史分位仅在该指标默认图有效日期序列（当日A/H真实开市、双方有效计入>0且不晚于最新统计日）上对每日横截面中位序列做扩张分位，被排除的休市/单边日期不参与基准；不是各指数分位的中位数。',
-    '有效样本：暖机按每只指数日频序列第100行计（缺失行也占位），满100行后至少2个有效观测才出分位；有效观测可能很少，极端仅2个有效点也会给出分位，应结合有效样本数解读。',
+    '有效样本：暖机按每只指数该指标累计有效观测（非缺失、非零）计，满100个才出首个分位；空值、零值不占有效观测、不参与排序；不按日历补空行。“满100行”不再单独作为门槛。',
     '历史起点：分位从各指数实际最早可用有效日频起算，自实际上市日起取数，不以2000-01-01作业务截断；上市日早于最早可用日时，最早可用日与缺口见“数据起点与历史缺口”，不以上市日冒充数据起点。',
     '计入：仅当该指数在该指标当日有有效分位且已进入五区时计入；PE、PB、PS各自统计，缺失不补值、不沿用停牌值、不跨市场补日。',
     '显示与截窗：显示占比用最大余数法配平到合计100.00%，只改显示值，不回写原始只数或原始占比；原始只数见CSV、工具提示和五区明细。时间按钮（全部/近20/15/10/5年）只在默认图范围切时间窗，默认显示近20年；不满足默认图门槛的日期仅留在原始全量CSV/history，不进入页面。',
@@ -1741,9 +1741,9 @@ def write_report(out_dir: pathlib.Path, rows_by_metric: dict[str, list[dict[str,
     _eb = dict(meta.get("latest_trading_day_by_area") or {})
     if not _eb:
         _wb0 = meta.get("window_by_area") or {}
-        _eb = {a: (v[0] if v else (meta.get("data_end_by_area") or {}).get(a, ""))
+        _eb = {a: (v[0] if v else (meta.get("conservative_data_end_by_area") or {}).get(a, ""))
                for a, v in _wb0.items()}
-        _eb.update({a: d for a, d in (meta.get("data_end_by_area") or {}).items()
+        _eb.update({a: d for a, d in (meta.get("conservative_data_end_by_area") or {}).items()
                     if a not in _eb})
     _ac = meta.get("counts_by_area") or {}
     _wb = meta.get("window_by_area") or {}
@@ -2109,7 +2109,7 @@ def main(argv: list[str] | None = None) -> int:
     for info, dates, _pcts_, _masks_, _values_, *_rest in datasets:
         if dates:
             raw_area_end[info.area] = max(raw_area_end.get(info.area, ""), str(dates[-1]))
-    # data_end_by_area 只作“最新数据日期”的逐市场较早者摘要，供完整性诊断；
+    # conservative_data_end_by_area 只作“最新数据日期”的逐市场较早者摘要，供完整性诊断；
     # 页头与默认图不使用它。真正统计日由 compute_stats_days 按 A/H 有效计入样本复算。
     area_end: dict[str, str] = {}
     for info, dates, _pcts_, _masks_, _values_, *_rest in datasets:
@@ -2142,7 +2142,7 @@ def main(argv: list[str] | None = None) -> int:
                    "tail_policy": TAIL_POLICY},
         "version": (BASE / "VERSION").read_text(encoding="utf-8").strip()
                    if (BASE / "VERSION").is_file() else "—",
-        "data_end_by_area": area_end,
+        "conservative_data_end_by_area": area_end,
         "raw_data_end_by_area": raw_area_end,
         "window_by_area": window_by_area,
         "fallback_indices": fallback_indices,
@@ -2188,7 +2188,7 @@ def main(argv: list[str] | None = None) -> int:
         "date_axis_source": axis_source,
         "date_axis_policy": DATE_AXIS_POLICY,
         "tail_policy": TAIL_POLICY,
-        "data_end_by_area": area_end,
+        "conservative_data_end_by_area": area_end,
         "raw_data_end_by_area": raw_area_end,
         "counts_by_area": area_count,
         "target_unconfirmed": _unconf,

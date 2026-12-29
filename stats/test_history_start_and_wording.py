@@ -197,7 +197,7 @@ def test_report_renders_history_start_gaps_in_html_and_markdown(tmp_path):
         "total": 1, "loaded": 1, "failures": [], "params": {"window": 100},
         "start": d1.isoformat(), "end": d1.isoformat(),
         "end_by_metric": {m: d1.isoformat() for m, _ in distribution.METRICS},
-        "data_end_by_area": {"us": d1.isoformat()},
+        "conservative_data_end_by_area": {"us": d1.isoformat()},
         "counts_by_area": {"us": 1}, "window_by_area": {}, "target_unconfirmed": [],
         "history_start": facts,
     }
@@ -260,7 +260,8 @@ def test_method_notes_and_independent_audit_copy_stay_identical():
     assert "PC估值排序：非负值在前、负值在后，同号内升序" in joined
     assert "PE/PB/PS 倍数 0 视为无效（无定义、无法计算）" in joined
     assert "净利润为 0 是有效财务事实" in joined
-    assert "至少2个有效观测" in joined and "极端仅2个有效点" in joined
+    assert "累计有效观测（非缺失、非零）" in joined and "满100个才出首个分位" in joined
+    assert "至少2个有效观测" not in joined and "极端仅2个有效点" not in joined
     assert "不以2000-01-01作业务截断" in joined
     # 统一命名：去掉正式名称后不应再有旧称残留。
     assert "估值序" not in joined.replace("PC估值排序", "")

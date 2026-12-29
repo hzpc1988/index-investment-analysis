@@ -43,7 +43,7 @@ def _fixture(tmp_path):
         "counts_by_area": {"cn": 1, "hk": 1, "us": 1},
         "window_by_area": {}, "target_unconfirmed": [],
         "fallback_indices": [], "metric_gaps": [],
-        "data_end_by_area": {"cn": last, "hk": last, "us": last},
+        "conservative_data_end_by_area": {"cn": last, "hk": last, "us": last},
     }
     distribution.write_report(tmp_path, rows_by_metric, meta, "all")
     html = next(tmp_path.glob("估值分布_*.html")).read_text(encoding="utf-8")
@@ -240,7 +240,7 @@ def test_no_common_day_metric_block_hidden(tmp_path):
             "latest_trading_day_by_area": {"cn": last, "hk": last, "us": last},
             "counts_by_area": {"cn": 1, "hk": 1, "us": 1}, "window_by_area": {},
             "target_unconfirmed": [], "fallback_indices": [], "metric_gaps": [],
-            "data_end_by_area": {"cn": last, "hk": last, "us": last}}
+            "conservative_data_end_by_area": {"cn": last, "hk": last, "us": last}}
     distribution.write_report(tmp_path, rows_by_metric, meta, "all")
     html = next(tmp_path.glob("估值分布_*.html")).read_text(encoding="utf-8")
     assert '<section class="panel" id="pe">' in html

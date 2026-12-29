@@ -787,8 +787,9 @@ def test_ci_check_quick_passes_in_isolated_no_git_copy(worktmp):
 
     copy_dir = worktmp / "copy"
     ignore = _shutil.ignore_patterns(
-        ".git", "cache", "reports", "reports_*", "reports_server", "__pycache__",
-        ".pytest_tmp", ".test_tmp", ".pytest_cache", ".iia_traces", "*.pyc")
+        ".git", "cache", "reports", "reports_*", "reports_server", "official_evidence",
+        "__pycache__", ".pytest_tmp", ".test_tmp", ".pytest_cache", ".iia_traces", "*.pyc",
+        "指数投资分析Skill方案.html", "论证过程记录.html", "架构论证方案.html", "口径规约.html")
     _shutil.copytree(BASE, copy_dir, ignore=ignore)
     assert not (copy_dir / ".git").exists()
     env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(worktmp),
@@ -798,10 +799,24 @@ def test_ci_check_quick_passes_in_isolated_no_git_copy(worktmp):
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=30, env=env)
     assert probe.returncode != 0, "隔离副本仍被 git 发现父仓库，未形成无-git 环境"
+    # 副本不含 184MB 静态证据包；按门禁测试同一口径在副本内重算文档指纹与版本锁，
+    # 使 ci_check --quick 在自洽副本上验证闸门行为（真实仓库自检仍全量扫描证据）。
+    refresh = (
+        "import json, pathlib, sys; root=pathlib.Path(sys.argv[1]); sys.path.insert(0, str(root)); "
+        "import precommit_check as pcc, version_consistency as vc; pcc.BASE=root; vc.BASE=root; "
+        "vc.LOCK=root/'version_lock.json'; live=pcc.docs_fingerprint(list(pcc.DOC_FILES)); "
+        "mp=root/'manifest.json'; mf=json.loads(mp.read_text(encoding='utf-8')); "
+        "mf['docs_sha256']=live; mp.write_text(json.dumps(mf, ensure_ascii=False, indent=2)+'\\n', "
+        "encoding='utf-8', newline=''); vc.write_lock()"
+    )
+    rr = subprocess.run([sys.executable, "-B", "-c", refresh, str(copy_dir)],
+                        cwd=str(copy_dir), env=env, capture_output=True, text=True,
+                        encoding="utf-8", errors="replace", timeout=120)
+    assert rr.returncode == 0, (rr.stdout + rr.stderr)[-1200:]
     r = subprocess.run(
         [sys.executable, "-B", str(copy_dir / "ci_check.py"), "--quick"],
         cwd=str(copy_dir), env=env, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=240)
+        encoding="utf-8", errors="replace", timeout=900)
     out = (r.stdout or "") + (r.stderr or "")
     assert r.returncode == 0, out[-2500:]
     assert "凭据明文扫描" in out and "CI 通过" in out
@@ -1918,6 +1933,28 @@ def test_check_no_secret_low14_uuid_context_and_placeholder(worktmp):
     standard = worktmp / "standard.txt"
     standard.write_text('id = "123e4567-e89b-42d3-a456-426614174000"\n', encoding="utf-8")
     assert cns.scan_file(standard) == []
+
+
+def test_check_no_secret_official_html_data_value_uuid_is_identifier(worktmp):
+    """官方公开网页 raw 里的 data-value GUID 是页面控件标识，不是凭据。
+
+    仅限 HTML 属性语境；普通赋值与 token 字段里的 UUID 仍必须命中。
+    """
+    import check_no_secret as cns
+
+    fake_uuid = "-".join(["aaaaaaaa", "bbbb", "4ccc", "8ddd", "eeeeeeeeeeee"])
+    page = worktmp / "page.html"
+    page.write_text(
+        '<div class="select-item" data-value="{' + fake_uuid + '}" '
+        'data-target="true"><a href="#">All</a></div>\n',
+        encoding="utf-8")
+    assert cns.scan_file(page) == []
+    plain = worktmp / "plain.html"
+    plain.write_text(f'<div value="{fake_uuid}"></div>\n', encoding="utf-8")
+    assert cns.scan_file(plain), "无标识语境的普通 value 仍须命中"
+    tok = worktmp / "tok_html_ctx.txt"
+    tok.write_text(f'token = "{fake_uuid}"\n', encoding="utf-8")
+    assert cns.scan_file(tok), "凭据字段里的 UUID 形态 token 仍须命中"
 
 
 def test_python39_future_annotations_in_publish_and_verify_remote():

@@ -55,6 +55,7 @@ CHECKER_FILES: tuple[str, ...] = (
     "distribution_oracle.py",
     "audit_oracle_returns.py",
     "calendar_provenance.py",
+    "official_calendar_history.py",
 )
 #: 单指数交付审计额外覆盖的独立模块；atlas 的 CHECKER_FILES / checker_sha256 保持不变。
 SINGLE_CHECKER_FILES: tuple[str, ...] = CHECKER_FILES + (

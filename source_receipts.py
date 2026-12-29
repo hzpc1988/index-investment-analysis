@@ -139,10 +139,28 @@ def _etf_receipt(code: str, target: str, cache_dir: pathlib.Path) -> dict[str, A
     return receipt
 
 
-def _candidate_receipt() -> dict[str, Any]:
+def _candidate_receipt(as_of: str | None = None) -> dict[str, Any]:
     import candidate_b
     p = candidate_b._path("cn")
-    o = candidate_b.load("cn")
+    # 候选 B 允许按 T/T-1/T-2 使用历史快照：回执必须绑定实际使用的那份快照，
+    # 不能拿“当前快照必须够新”去要求一个按规则回退的历史快照。先按 as_of
+    # 走 candidate_b 的正式加载（含 TTL/闸门校验）；当前快照不匹配时再读
+    # 历史归档，并同样校验快照规范哈希与 gate。
+    o = candidate_b.load("cn", as_of=as_of) if as_of else candidate_b.load("cn")
+    _fallback_snapshot = False
+    if o is None and as_of:
+        _hd = candidate_b._history_dir()
+        _sp = _hd / f"cn_{as_of}.json"
+        _gp = _hd / f"cn_{as_of}.gate.json"
+        try:
+            _o = json.loads(_sp.read_text(encoding="utf-8"))
+            _g = json.loads(_gp.read_text(encoding="utf-8"))
+            if candidate_b._snapshot_valid(_o) and candidate_b._gate_matches(_o, _g):
+                o = _o
+                p = _sp
+                _fallback_snapshot = True
+        except Exception:  # noqa: BLE001
+            o = None
     raw_hash = None
     if p.is_file():
         raw_hash = _sha(p.read_bytes())
@@ -168,6 +186,8 @@ def _candidate_receipt() -> dict[str, Any]:
         "canonical_payload_sha256": (o or {}).get("canonical_payload_sha256"),
         "canonicalization_version": candidate_b.SCHEMA,
         "snapshot_file_sha256": raw_hash,
+        "candidate_b_snapshot_as_of": str((((o or {}).get("coverage") or {}).get("cn") or {}).get("as_of") or "")[:10],
+        "candidate_b_fallback_snapshot": _fallback_snapshot,
         "evidence_grade": "normalized_snapshot",
         "receipt_complete": bool(o is not None and raw_hash),
     }
@@ -211,12 +231,15 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str) -> dict[str, Any]
     results = json.loads(results_path.read_text(encoding="utf-8")) if results_path.is_file() else {}
     _counts = results.get("counts") or {}
     target = str(_counts.get("data_cutoff") or day)
-    _area_end = _counts.get("data_end_by_area") or {}
+    _area_end = _counts.get("conservative_data_end_by_area") or {}
     cache_dir = config.CACHE_DIR / "etf_metrics" / "v399"
     # v461：按每行 data_end/area 实际缓存目标日匹配，不能拿全局 data_cutoff 匹配所有市场。
     expected: dict[str, str] = {}
     for row in results.get("rows") or []:
-        _t = str(row.get("data_end") or _area_end.get(row.get("area")) or target)
+        # ETF 数据按目标交易日 T（target_date）抓取并写入缓存；行情实际日期
+        # （data_end）可晚于/早于 T（如盘前 T-1）。回执必须匹配缓存 as_of。
+        _t = str(row.get("target_date") or row.get("data_end")
+                 or _area_end.get(row.get("area")) or target)
         e = row.get("etf")
         if (isinstance(e, dict) and e.get("code")
                 and e.get("lifecycle_disqualified") is not True
@@ -238,7 +261,17 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str) -> dict[str, Any]
             missing.append(f"{code}@{expected[code]}")
         else:
             receipts.append(r)
-    b = _candidate_receipt()
+    _cb_dates = sorted({str(row.get("candidate_b_date") or "")[:10]
+                        for row in results.get("rows") or []
+                        if str(row.get("candidate_b_date") or "").strip()})
+    b = _candidate_receipt(_cb_dates[0] if len(_cb_dates) == 1 else None)
+    if not b.get("receipt_complete") and _cb_dates:
+        for _d in _cb_dates:
+            b = _candidate_receipt(_d)
+            if b.get("receipt_complete"):
+                break
+    if isinstance(b, dict):
+        b["candidate_b_snapshot_dates_used"] = _cb_dates
     c = _calendar_receipt()
     for r in (b, c):
         if r.get("receipt_complete"):

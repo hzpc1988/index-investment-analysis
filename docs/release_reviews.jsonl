@@ -1,1 +1,2 @@
 {"author": "DeepSeek Harness", "behavior_change": true, "evidence_reports": ["reports_atlas/20261223/估值分布与选指报告_2026-12-23.html"], "note": "用户明确表示同意签字发布本次v480（按最终字段口径、T-2回退及已重写规则发布）", "reviewed_at": "2026-12-23", "reviewed_by": "用户（仓库所有者）", "version": 480}
+{"author": "DeepSeek Harness", "behavior_change": true, "evidence_reports": ["reports_atlas/20261229/估值分布与选指报告_2026-12-29.html"], "note": "用户明确指令：100%落实第8次定稿四项，同步测试文档、升版并重算审计封签发布；其他未落实的全部落实执行到位。据此登记用户审阅签字。", "reviewed_at": "2026-12-29", "reviewed_by": "用户（仓库所有者）", "version": 482}

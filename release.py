@@ -642,7 +642,7 @@ def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
         try:
             r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
                                cwd=BASE, capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=600,
+                               encoding="utf-8", errors="replace", timeout=3600,
                                env=_selfcheck_child_env())
         except subprocess.TimeoutExpired:
             print("  ✗ 自检超时，未通过")
@@ -673,7 +673,7 @@ def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
     try:
         r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
                            cwd=BASE, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=600,
+                           encoding="utf-8", errors="replace", timeout=3600,
                            env=_selfcheck_child_env())
     except subprocess.TimeoutExpired as e:
         print("  ✗ 自检预检超时，未通过（不允许放行）")

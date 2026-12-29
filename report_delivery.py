@@ -11,6 +11,7 @@ import datetime as dt
 import json
 import os
 import pathlib
+import re
 import shutil
 import tempfile
 import uuid
@@ -337,6 +338,8 @@ SNAPSHOT_EXCLUDE = frozenset({
     C.ANCHOR_RECEIPT_NAME, C.BUILDING_NAME, "seal.json.tmp", "audit_report.json.tmp",
     "delivery_state.json.tmp", "anchor_receipt.json.tmp",
 })
+FAILURE_ARCHIVE_DIR = "reports_failed"
+FAILURE_ARCHIVE_SCHEMA = "iia-audit-failure-archive/1"
 
 
 def generations_root(root: pathlib.Path) -> pathlib.Path:
@@ -437,6 +440,13 @@ def freeze_generation(root: pathlib.Path, out_dir: pathlib.Path,
             dst = base / src.name
             if not dst.exists():
                 shutil.copy2(src, dst)
+        # 官方历史开市日历的原始证据包：独立审计须在冻结快照内离线复核。
+        _ev_rel = pathlib.PurePosixPath("official_evidence/calendar_history")
+        _ev_src = root.joinpath(*_ev_rel.parts)
+        if _ev_src.is_dir():
+            _ev_dst = base.joinpath(*_ev_rel.parts)
+            _ev_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(_ev_src, _ev_dst)
         # v470 M3：复制 P1a ledger 引用的 trace raw 归档，审计/离线复核不依赖 env/live。
         _copy_referenced_trace_archive(root, out_dir, base)
         # 清单中的所有工件必须在快照中逐字节一致（冻结不是仅 hash 复核）。
@@ -639,6 +649,150 @@ def _validate_issued_snapshot(snap_root: pathlib.Path, snap_out: pathlib.Path,
     return issues
 
 
+def failure_archive_root(root: pathlib.Path) -> pathlib.Path:
+    """失败留档与正式 reports_* 目录分离；不会被 verify/hygiene 当报告扫描。"""
+    return pathlib.Path(root).resolve() / FAILURE_ARCHIVE_DIR / "atlas"
+
+
+def _archive_component(value: Any, fallback: str = "unknown") -> str:
+    text = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value or "")).strip("._")
+    return text[:96] or fallback
+
+
+def _archive_failed_audit(root: pathlib.Path, snap_root: pathlib.Path,
+                          snap_out: pathlib.Path, manifest: dict[str, Any],
+                          audit: dict[str, Any]) -> dict[str, Any]:
+    """把整个失败 generation 快照留档到 reports_failed/atlas/<day>/<unique>/。
+
+    只在审计/签发失败且 live 尚未发布时调用。归档含失败报告、audit_failure.json、
+    generation_manifest、入选三面附件和完整冻结快照；正式报告目录与旧有效代不动。
+    """
+    root, snap_root, snap_out = (
+        pathlib.Path(root).resolve(), pathlib.Path(snap_root).resolve(),
+        pathlib.Path(snap_out).resolve(),
+    )
+    now = dt.datetime.now().astimezone()
+    day = _archive_component(manifest.get("report_date") or snap_out.name, "unknown-day")
+    gen = _archive_component(manifest.get("generation_id"), "unknown-generation")
+    parent = failure_archive_root(root) / day
+    staging: pathlib.Path | None = None
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+        leaf = f"{now:%Y%m%dT%H%M%S}-{gen}-{uuid.uuid4().hex[:8]}"
+        staging = pathlib.Path(tempfile.mkdtemp(prefix=".tmp-failure-", dir=parent))
+        snapshot_copy = staging / "snapshot"
+        shutil.copytree(snap_root, snapshot_copy)
+        # 审计已签发 seal 但后置校验失败时，冻结快照里可能残留通过态的
+        # seal.json / audit_report.json。失败留档绝不能携带可被误认为有效
+        # 报告的签章：从留档副本移除这些文件，改为只写审计失败记录。
+        copy_out = snapshot_copy / snap_out.relative_to(snap_root)
+        for _name in (C.SEAL_NAME, C.AUDIT_NAME, C.DELIVERY_STATE_NAME,
+                      C.ANCHOR_RECEIPT_NAME):
+            _stale = copy_out / _name
+            if _stale.exists():
+                C.set_readonly(_stale, False)
+                _stale.unlink()
+
+        raw_audit = audit if isinstance(audit, dict) else {}
+        checks = raw_audit.get("checks") if isinstance(raw_audit.get("checks"), list) else []
+        failed_checks = [str(c.get("id") or "?") for c in checks
+                         if isinstance(c, dict) and not c.get("ok")]
+        ap_src = snap_out / C.AUDIT_FAILURE_NAME
+        if ap_src.is_file():
+            ap_bytes = ap_src.read_bytes()
+            ap_source = "snapshot_audit_failure"
+        else:
+            failure_doc = dict(raw_audit)
+            failure_doc.update({
+                "schema": C.SCHEMA_AUDIT_FAILURE,
+                "passed": False,
+                "seal_issued": False,
+                "failed_checks": failed_checks,
+            })
+            ap_bytes = C.canonical_bytes(failure_doc)
+            ap_source = "synthesized_from_finalize_result"
+        (staging / C.AUDIT_FAILURE_NAME).write_bytes(ap_bytes)
+        # 失败快照内也放同一份失败审计，替换可能在签发成功时生成的 audit_report。
+        _copied_failure = copy_out / C.AUDIT_FAILURE_NAME
+        if _copied_failure.is_file():
+            C.set_readonly(_copied_failure, False)
+        _copied_failure.write_bytes(ap_bytes)
+
+        def _add_file(role: str, rel: str, archive_rel: str) -> None:
+            p = C.safe_relpath(snap_root, rel)
+            if p is None or not p.is_file() or not p.resolve().is_relative_to(snap_root):
+                return
+            src_rel = p.resolve().relative_to(snap_root).as_posix()
+            archived = staging / archive_rel
+            if not archived.is_file():
+                return
+            files[role] = {
+                "source_rel": src_rel,
+                "archive_rel": archive_rel,
+                "bytes": archived.stat().st_size,
+                "sha256": C.sha256_file(archived),
+            }
+
+        files: dict[str, dict[str, Any]] = {
+            C.AUDIT_FAILURE_NAME: {
+                "archive_rel": C.AUDIT_FAILURE_NAME,
+                "bytes": len(ap_bytes), "sha256": C.sha256_bytes(ap_bytes),
+                "source": ap_source,
+            }
+        }
+        report_rel = str((manifest.get("report") or {}).get("path") or "")
+        _add_file("failed_report", report_rel, "snapshot/" + report_rel)
+        for role, rel in (
+            ("generation_manifest", (snap_out / C.MANIFEST_NAME).resolve().relative_to(snap_root).as_posix()
+             if (snap_out / C.MANIFEST_NAME).is_file() else ""),
+        ):
+            _add_file(role, rel, "snapshot/" + rel if rel else "")
+        for art in manifest.get("artifacts") or []:
+            if not isinstance(art, dict):
+                continue
+            role = str(art.get("role") or "")
+            if role in ("screen/selected.csv", "screen/report.md", "screen/results.json",
+                        "atlas/key_values.json", "atlas/claims.json"):
+                rel = str(art.get("path") or "")
+                _add_file(role, rel, "snapshot/" + rel)
+
+        receipt = {
+            "schema": FAILURE_ARCHIVE_SCHEMA,
+            "trigger": "atlas_audit_failed",
+            "archived_at": now.isoformat(timespec="seconds"),
+            "report_key": manifest.get("report_key"),
+            "report_date": manifest.get("report_date") or snap_out.name,
+            "version": manifest.get("version"),
+            "build_id": manifest.get("build_id"),
+            "generation_id": manifest.get("generation_id"),
+            "audit_passed": False,
+            "seal_issued": False,
+            "failed_checks": failed_checks,
+            "audit_error": raw_audit.get("error"),
+            "snapshot_rel": "snapshot",
+            "files": files,
+            "note": ("仅审计/签发失败留档；不是有效报告，不含 seal.json，"
+                     "不参与 verify/hygiene/清理。"),
+        }
+        (staging / "failure_archive.json").write_text(
+            json.dumps(receipt, ensure_ascii=False, sort_keys=True, indent=1) + "\n",
+            encoding="utf-8", newline="\n")
+        dest = parent / leaf
+        os.replace(staging, dest)
+        staging = None
+        return {
+            "ok": True, "path": dest.relative_to(root).as_posix(),
+            "archived_at": now.isoformat(timespec="seconds"),
+            "failed_checks": failed_checks,
+            "failure_archive_manifest": (dest / "failure_archive.json").relative_to(root).as_posix(),
+        }
+    except Exception as exc:  # noqa: BLE001 - 留档失败不能掩盖原审计失败
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        if staging is not None and staging.exists():
+            _remove_tree_force(staging)
+
+
 def _old_delivery_was_anchored(guard: "GenerationGuard | None") -> bool:
     """旧代是否由合格外部锚定为当前代（只看备份里与旧 seal 绑定的状态）。"""
     if guard is None or not getattr(guard, "backed", None):
@@ -728,8 +882,11 @@ def finalize_generation_snapshot(root: pathlib.Path, out_dir: pathlib.Path, *,
             result["audit"]["seal_issued"] = False
             result["audit"]["error"] = "；".join(_issued_issues[:8])
             result["audit"].setdefault("checks", []).append({
-                "id": "delivery.issued", "ok": False, "issues": _issued_issues[:12]})
+             "id": "delivery.issued", "ok": False, "issues": _issued_issues[:12]})
         if not result["passed"]:
+            # v482：只对审计/签发失败留档；必须在 finally 清理只读快照前完成。
+            result["failure_archive"] = _archive_failed_audit(
+                root, snap_root, snap_out, manifest, result["audit"])
             return result
         result["publication"] = publish_snapshot(root, out_dir, snap_root)
         anchor_ok = False

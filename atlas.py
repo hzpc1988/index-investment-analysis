@@ -245,7 +245,7 @@ def _targets_ok(out: pathlib.Path, targets: dict | None) -> bool:
         known = meta.get("latest_trading_day_by_area") or {}
         if known:
             return all(str(targets.get(a)) == str(known.get(a, "")) for a in targets)
-        ends = meta.get("data_end_by_area") or {}
+        ends = meta.get("conservative_data_end_by_area") or {}
         for area, target in targets.items():
             if str(target) > str(ends.get(area, "")):
                 return False
@@ -275,7 +275,7 @@ def _write_meta(out: pathlib.Path, scr_dir: pathlib.Path, dist_dir: pathlib.Path
         "saved": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "counts": counts,
         "params_hash": _r.get("params_hash") if "_r" in locals() else "",
-        "data_end_by_area": counts.get("data_end_by_area") or {},
+        "conservative_data_end_by_area": counts.get("conservative_data_end_by_area") or {},
         "latest_trading_day_by_area": counts.get("latest_trading_day_by_area") or {},
         "counts_by_area": counts.get("counts_by_area") or {},
         "target_unconfirmed": list(target_unconfirmed or []),
@@ -364,8 +364,8 @@ def _write_combined(out: pathlib.Path, trigger: str,
         _dist_meta = json.loads((dist_dir / "number_manifest.json").read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
         pass
-    _scr_ends = counts.get("data_end_by_area") or {}
-    _dist_ends = _dist_meta.get("data_end_by_area") or {}
+    _scr_ends = counts.get("conservative_data_end_by_area") or {}
+    _dist_ends = _dist_meta.get("conservative_data_end_by_area") or {}
     _scr_days = counts.get("latest_trading_day_by_area") or {}
     _dist_days = _dist_meta.get("latest_trading_day_by_area") or {}
     if _scr_days and _dist_days and _scr_days != _dist_days:
@@ -885,6 +885,13 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 _detail = _fc.get("bad") or _fc.get("error") or _fc
                 print(f"   ↳ {_fc.get('id', '?')}: "
                       f"{json.dumps(_detail, ensure_ascii=False)[:1800]}", file=sys.stderr)
+            _failure_archive = _fin.get("failure_archive") or {}
+            if _failure_archive.get("ok"):
+                print("🗂 失败审计已独立留档（无效报告，不参与交付/verify/清理）："
+                      f"{_failure_archive.get('path')}", file=sys.stderr)
+            else:
+                print("⚠️ 失败审计留档未完成：" +
+                      str(_failure_archive.get("error") or "未生成归档"), file=sys.stderr)
             _guard.abort()
             return 1
         if _fin.get("rolled_back"):

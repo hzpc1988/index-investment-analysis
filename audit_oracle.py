@@ -46,7 +46,7 @@ __all__ = [
 ]
 
 
-#: 与 ``stats.percentile.WINDOW`` 一致的暖机门槛：第 100 个点才出第一个分位。
+#: 与 ``stats.percentile.WINDOW`` 一致的估值暖机门槛：累计第 100 个有效观测才出首个分位。
 VALUATION_WINDOW = 100
 
 #: ``c6.oracle_inputs`` 的冻结字段集（缺任何一项都视为证据不完整）。
@@ -132,8 +132,8 @@ def latest_valuation_percentile(values: Sequence[float]) -> float | None:
 def latest_valuation_percentile_missing(values: Sequence[float | None]) -> float | None:
     """缺失不填充的扩张分位最后值；与 ``expanding_percentiles_missing`` 同口径。
 
-    暖机按原始交易日位置（第 100 个交易日才出分位）；缺失日不进入排序，
-    也不前填/后填。最后一点缺失或尚未满 100 个交易日返回 None。
+    暖机按累计有效观测数：非缺失、非零 PE/PB/PS 达到 100 个才出分位；
+    缺失/零不占有效观测，不按日历补空行。最后一点缺失或累计不足 100 返回 None。
     """
     if values is None:
         raise ValueError("values 不能为 None")
@@ -152,7 +152,7 @@ def latest_valuation_percentile_missing(values: Sequence[float | None]) -> float
         key = (x < 0.0, x)
         bisect.insort_left(ordered, key)
         n = len(ordered)
-        if day + 1 < VALUATION_WINDOW or n < 2:
+        if n < VALUATION_WINDOW:
             result = None
             continue
         lo = bisect.bisect_left(ordered, key)
@@ -180,7 +180,7 @@ def latest_available_valuation_percentile_missing(
         key = (x < 0.0, x)
         bisect.insort_left(ordered, key)
         n = len(ordered)
-        if day + 1 < VALUATION_WINDOW or n < 2:
+        if n < VALUATION_WINDOW:
             continue
         lo = bisect.bisect_left(ordered, key)
         hi = bisect.bisect_right(ordered, key)
@@ -193,8 +193,9 @@ def full_valuation_percentiles_missing(values: Sequence[float | None]) -> list[f
     """v460 P1a：独立复算整条扩张窗口分位历史（逐日，不是只取末值）。
 
     与 ``full_valuation_percentiles_missing`` 同口径（生产实现为
-    ``stats.percentile.expanding_percentiles_missing``）：按交易日位置暖机 100 日，
-    缺失日输出 None 且不进入排序，不填充未来值；并列取平均秩。
+    ``stats.percentile.expanding_percentiles_missing``）：累计非缺失、非零有效观测
+    满 100 个才出首个分位；缺失日输出 None 且不占有效观测、不补空行，不填充未来值；
+    并列取平均秩。
     返回与输入等长的 list；任何 NaN/非法值直接抛 ValueError。
     """
     if values is None:
@@ -214,7 +215,7 @@ def full_valuation_percentiles_missing(values: Sequence[float | None]) -> list[f
         key = (x < 0.0, x)
         bisect.insort_left(ordered, key)
         n = len(ordered)
-        if day + 1 < VALUATION_WINDOW or n < 2:
+        if n < VALUATION_WINDOW:
             out.append(None)
             continue
         lo = bisect.bisect_left(ordered, key)

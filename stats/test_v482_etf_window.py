@@ -257,6 +257,60 @@ def test_etf_human_reason_and_oracle_audit_compatibility(monkeypatch, tmp_path):
     }
     ok = AX.evaluate_etf_full({"rows": [row], "params": {"etf_size_min_yi": 2.0}}, {})
     assert ok["ok"] is True, ok.get("bad")
+
+
+def test_etf_stale_size_window_candidate_is_unknown_not_disqualified():
+    """规模窗口失效的候选不得按规模否决：生产状态必须与 oracle 的 unknown 一致。"""
+    import screen
+    etfs = [{
+        "code": "159508", "shares": 10000000.0, "shares_date": "2026-12-25",
+        "shares_raw_value": 1000.0, "shares_raw_text": "1000", "shares_raw_unit": "万份",
+        "nav": 1.0, "nav_raw_value": "1.0", "nav_date": "2026-12-23",
+        "trade_date": "2026-12-25", "data_fresh": False,
+        "fresh_reason": "ETF数据不完整或日期不符", "tier": "L4-unverified",
+        "size_window_valid": False,
+    }]
+    dec = screen._decide_etf(etfs, list_confirmed=True)
+    assert etfs[0]["verification_state"] == "unknown"
+    assert dec["status"] == "unjudged" and dec["unknown_candidates"] == ["159508"]
+
+    # 其它硬条件已核实通过、仅规模窗口失效：不能拿旧日期规模当硬否决，oracle 判合格。
+    ok_etfs = [{
+        "code": "513210", "shares": 36942000.0, "shares_date": "2026-12-25",
+        "shares_raw_value": 3694.2, "shares_raw_text": "3694.2", "shares_raw_unit": "万份",
+        "nav": 1.3311, "nav_raw_value": "1.3311", "nav_date": "2026-12-28",
+        "trade_date": "2026-12-28", "data_fresh": True, "fresh_reason": "",
+        "tier": "L3", "size_window_valid": False,
+    }]
+    dec2 = screen._decide_etf(ok_etfs, list_confirmed=True)
+    assert ok_etfs[0]["verification_state"] == "qualified"
+    assert dec2["status"] == "pass" and dec2["etf"]["code"] == "513210"
+
+
+def test_etf_list_unconfirmed_without_unknown_passes_full_oracle():
+    """已有候选全部明确不达标但名单未确认：应 unjudged，不是 oracle 审计错误。"""
+    import audit_oracle_ext as AX
+    import screen
+    etfs = [{
+        "code": "159861", "shares": 50000000.0, "shares_date": "2026-12-25",
+        "shares_raw_value": 5000.0, "shares_raw_text": "5000", "shares_raw_unit": "万份",
+        "nav": 1.0, "nav_raw_value": "1.0", "nav_date": "2026-12-25",
+        "trade_date": "2026-12-25", "data_fresh": True, "fresh_reason": "",
+        "tier": "L4", "size_window_valid": True,
+    }]
+    dec = screen._decide_etf(etfs, list_confirmed=False)
+    assert dec["status"] == "unjudged" and dec["reason"] == "list_unconfirmed"
+    assert dec["unknown_candidates"] == [] and dec["qualified_candidates"] == []
+    dec["list_confirmed"] = False
+    etfs[0].update({"size_yuan": "50000000.00000", "size_exact_yi": 0.5,
+                    "size_i": 0.5, "size": 0.5, "size_yi": 0.5})
+    row = {
+        "area": "cn", "code": "930614", "name": "测试", "status": "unjudged",
+        "fail_reason": dec["reason_text"], "fail_reason_code": dec["reason"],
+        "etfs": etfs, "etf": None, "etf_decision": dec,
+    }
+    ok = AX.evaluate_etf_full({"rows": [row], "params": {"etf_size_min_yi": 2.0}}, {})
+    assert ok["ok"] is True, ok.get("bad")
     # 把对外原因改回内部码 / 删掉细节：审计必须拒绝。
     bad = json.loads(json.dumps(row))
     bad["fail_reason"] = "etf_price_stale"

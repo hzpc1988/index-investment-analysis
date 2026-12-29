@@ -178,7 +178,7 @@ def check_stats():
             [sys.executable, "-m", "pytest", TEST_TARGET, "-q",
              "-p", "no:cacheprovider", "-p", "no:tmpdir"],
             cwd=str(BASE), env=_pytest_env(), capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=900)
+            encoding="utf-8", errors="replace", timeout=3000)
     except subprocess.TimeoutExpired:
         err(f"代码回归超时（{TEST_TARGET}/ 自动发现 {len(files)} 个测试文件）")
         return

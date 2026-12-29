@@ -431,6 +431,20 @@ def critical_doc_errors() -> list[str]:
         errors.append("Skill方案仍残留旧称日终成品/日终数据；应统一为收盘数据")
     if "全市场估值分布最新统计日**（A股和港股在当日对PE/PB/PS都有至少一个有效计入样本的最近共同交易日；美股不作为门槛）" in plan_text:
         errors.append("Skill方案§3.1最新统计日定义缺A/H当日均真实开市")
+    stale_warmup = ("至少2个有效观测", "至少 2 个有效观测", "满100行后",
+                    "满 100 行后", "100 个交易日是自定义暖机",
+                    "100个交易日是自定义暖机")
+    if any(x in plan_text for x in stale_warmup):
+        errors.append("Skill方案仍写旧估值暖机口径（行位置/至少2个有效观测）；应改为累计有效观测≥100")
+    if "累计有效观测" not in plan_text:
+        errors.append("Skill方案缺少估值暖机新口径（累计有效观测≥100）")
+    skill_md = BASE / "SKILL.md"
+    if skill_md.is_file():
+        skill_text = skill_md.read_text(encoding="utf-8")
+        if any(x in skill_text for x in stale_warmup):
+            errors.append("SKILL.md 仍写旧估值暖机口径（行位置/至少2个有效观测）；应改为累计有效观测≥100")
+        if "累计有效观测" not in skill_text:
+            errors.append("SKILL.md 缺少估值暖机新口径（累计有效观测≥100）")
     return errors
 
 def _version() -> int:

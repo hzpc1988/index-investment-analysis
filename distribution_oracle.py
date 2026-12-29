@@ -42,24 +42,27 @@
 
 ``null`` 表示该交易日观测缺失；零值也按缺失规范化为 ``null``（不得用 0 或前值填充）。
 ``dates`` 按升序排列。
-日期必须是 ``YYYY-MM-DD``；缺失日仍占一个交易日位置（100 日暖机按位置计）。
+日期必须是 ``YYYY-MM-DD``；缺失日仍在日期轴占位，但不计为有效观测
+（估值暖机按累计有效观测计，不按日期位置计）。
 
 重算口径（与功能一一致，独立实现）：
 
 * PC估值排序：非负值在前、负值在后；同号内升序，``5 < 10 < -20 < -5``；
   PE/PB/PS 倍数 0 视为无效（无定义、无法计算）、按缺失处理、不排最低；
   负值保留并视为更高估值；净利润为 0 是有效财务事实，财务原值 0/负不删改；
-* 扩张分位：第 100 个交易日才出第一个分位（按索引自己的交易日位置暖机）；
-  缺失日输出 None、不进入排序、不填充；有效观测数 n<2 也不出分位；
+* 扩张分位：累计 100 个有效观测（非缺失、非零）才出第一个分位；不足 100 时
+  即使行数/交易日位置已过 100 也输出 None；缺失日输出 None、不占有效观测、
+  不按日历补空行、不填充；
   并列取平均秩，``pct = (avg_rank - 1) / (n - 1)``；
-* 门控：满 warmup 后，历史分位曾 ``<= 0.20`` 且曾 ``> 0.80``（先后不限），
-  满足当天起生效；缺失日 pct 为 None，当天不计入；门控不重置；
+* 门控：保留满 warmup 行保护；历史分位曾 ``<= 0.20`` 且曾 ``> 0.80``（先后不限），
+  满足当天起生效；估值分位在累计 100 个有效观测前为 None，门控不额外延迟首个分位；
+  缺失日 pct 为 None，当天不计入；门控不重置；
 * 分区：``x = pct * 100``；``x <= 20`` 低区，``<= 35`` 次低区，``<= 65`` 中区，
   ``<= 80`` 次高区，其余高区（端点归左档）；
 * 每日样本：只有当日分位非 None 且门控通过的指数计入；PE/PB/PS 独立分母；
 * 中位数：样本按PC估值排序（非负在前、负值在后），偶数取中间偏低；
 * 中位分位：只对默认图有效日期序列（不晚于该指标最新统计日、A/H真实开市且
-双方有效计入>0）的每日中位数序列做扩张分位（100日暖机、缺失不填充）；
+双方有效计入>0）的每日中位数序列做扩张分位（累计 100 个有效中位观测暖机、缺失不填充）；
 * 全市场合并：A/港/美所有指数进入同一池，共用 ``date_axis``；每只指数一票，
   PE/PB/PS 各自独立分母；不是分市场三套；
 * 新日期轴 ``valid_vote_union``：对本次成功数据集独立重算分位与进入分区门，
@@ -729,7 +732,7 @@ def _expanding_array(raw, window: int):
     # 零值按估值口径视为缺失（NaN 输出，不占有效样本、不进排序）；负值保留。
     valid = ~np.isnan(raw) & (raw != 0.0)
     m = int(valid.sum())
-    if m < 2:
+    if m < window:
         return out
     v = raw[valid]
     neg = v < 0.0
@@ -766,11 +769,11 @@ def _expanding_array(raw, window: int):
             prev = np.sort(np.concatenate([prev, cr]))
         else:
             prev = np.sort(cr)
-    day_pos = np.flatnonzero(valid)
     nsf = np.arange(1, m + 1, dtype=np.float64)
     with np.errstate(divide="ignore", invalid="ignore"):
         pct = (less + (eq + 1) / 2.0 - 1.0) / (nsf - 1.0)
-    ok = (day_pos + 1 >= window) & (nsf >= 2.0)
+    # 新暖机规则：按累计有效观测（非缺失、非零）计数，不再按行/交易日位置。
+    ok = nsf >= float(window)
     pct[~ok] = np.nan
     out[valid] = pct
     return out
@@ -786,7 +789,7 @@ def _gate_numpy(pct, warmup: int, low: float, high: float):
 
 
 def _expanding_python(values: Sequence[Any], window: int) -> list[float | None]:
-    """纯 Python 参考路径（PC估值排序 + 平均秩 + 按交易日位置暖机 100 日）。"""
+    """纯 Python 参考路径（PC估值排序 + 平均秩 + 累计 100 个有效观测暖机）。"""
     out: list[float | None] = []
     ordered: list[tuple[bool, float]] = []
     for day, value in enumerate(values):
@@ -802,7 +805,7 @@ def _expanding_python(values: Sequence[Any], window: int) -> list[float | None]:
         key = (x < 0.0, x)
         bisect.insort_left(ordered, key)
         n = len(ordered)
-        if day + 1 < window or n < 2:
+        if n < window:
             out.append(None)
             continue
         lo = bisect.bisect_left(ordered, key)
@@ -816,7 +819,8 @@ def expanding_percentiles_missing(values: Iterable[Any], *, window: int = WINDOW
                                   backend: str = "auto") -> list[float | None]:
     """独立复算整条扩张分位序列（与生产 ``expanding_percentiles_missing`` 同口径）。
 
-    None 与零值为缺失；缺失日输出 None、不进入排序；100 日暖机按序列位置计。
+    None 与零值为缺失；缺失日输出 None、不进入排序、不占有效观测；暖机按该指标
+    累计有效观测满 100 个计，不按行位置/日历补空行。
     负值保留并视为更高估值；非 None 非有限值/非法类型抛 ValueError。
     """
     clean: list[float | None] = []

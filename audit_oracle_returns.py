@@ -38,8 +38,8 @@ C6 终态只复用同样独立的真值表 :mod:`calc_oracle`。纯函数层不�
 冻结时必须保留 ``params`` 的实际取值（不能只存结果）。``pe/pb/ps`` 缺失日必须
 保留 null 占位，不能前填/后填。独立复算内容：
 
-* 扩张窗口估值分位（100 交易日暖机、非负在前负值在后、并列平均秩、缺失日 None）；
-* 分区门控 mask（满 100 交易日后历史曾 <= low 且 > high 才生效）；
+* 扩张窗口估值分位（累计 100 个有效观测暖机、非负在前负值在后、并列平均秩、缺失日 None）；
+* 分区门控 mask（保留满 100 行保护；历史曾 <= low 且 > high 才生效，不额外延迟首个分位）；
 * C5：门控后分位 <=20% 的低区样本；C4：当前分位窗口 ``[max(0,cur-w), min(low,cur+w)]``
   内（闭区间）的样本；
 * T+1 交易日收盘买入（严格晚于信号日）；持有 3N 个自然月，落点顺延到下一交易日；
@@ -361,9 +361,9 @@ def expanding_percentiles_missing(
 ) -> list[float | None]:
     """扩张窗口估值分位（缺失不填充）：独立实现。
 
-      PC估值排序 ``key=(x<0, x)``（非负在前、负值在后，同号升序）；第 ``warmup`` 个
-    交易日（按原始日位置，默认 100）才出分位；并列取平均秩 ``(lo+1+hi)/2``；
-    缺失日 None 且不进入排序。NaN 抛 ValueError。
+      PC估值排序 ``key=(x<0, x)``（非负在前、负值在后，同号升序）；累计第 ``warmup``
+    个有效观测（非缺失、非零，默认 100）才出分位；并列取平均秩 ``(lo+1+hi)/2``；
+    缺失日 None 且不占有效观测、不补空行。NaN 抛 ValueError。
     """
     if values is None:
         raise OracleInputError("values 不能为 None")
@@ -384,7 +384,7 @@ def expanding_percentiles_missing(
         key = (x < 0.0, x)
         bisect.insort_left(ordered, key)
         n = len(ordered)
-        if day + 1 < warmup or n < 2:
+        if n < warmup:
             out.append(None)
             continue
         lo = bisect.bisect_left(ordered, key)

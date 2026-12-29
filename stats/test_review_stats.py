@@ -1067,7 +1067,10 @@ def test_qoq_bins_exact_8_boundary_and_boundary_values():
 
 
 def test_svg_warmup_line_uses_full_sample_date_with_missing_cp():
-    """SVG 暖机线按主样本第 100 个交易日定位，不按过滤缺价后的行号。"""
+    """SVG 暖机线按主样本首个非空分位定位，不按过滤缺价后的行号。
+
+    本夹具 PE 前值全部有效，累计有效观测在第 100 行达到 100 个，首分位仍在下标 99。
+    """
     n = 140
     vals = [10.0 + ((i * 7) % 23) for i in range(n)]
     days = [{"date": (dt.date(2020, 1, 1) + dt.timedelta(days=i)).isoformat(),
@@ -1088,6 +1091,29 @@ def test_svg_warmup_line_uses_full_sample_date_with_missing_cp():
     first_buy_i = next(i for i, r in enumerate(res.rows) if r.action == "买入")
     assert first_buy_i > 99
     assert res.rows[99].date < res.rows[first_buy_i].date
+
+
+def test_svg_warmup_line_uses_first_nonempty_percentile_not_row_100():
+    """PE 前段缺失/零值不占有效观测：暖机线必须画在首个实际分位日，而非第 100 行。"""
+    n = 160
+    vals = [None] * 30 + [0.0] * 10 + [10.0 + ((i * 7) % 23) for i in range(n - 40)]
+    days = [{"date": (dt.date(2020, 1, 1) + dt.timedelta(days=i)).isoformat(),
+             "cp": 100.0 + i, "pe_ttm.mcw": v}
+            for i, v in enumerate(vals)]
+    res = bt.run(days, metric="PE")
+    first_pct_i = next(i for i, r in enumerate(res.rows) if r.pct is not None)
+    assert first_pct_i == 139, first_pct_i  # 40 个缺失/零值不计入，之后第 100 个有效观测
+    svg = report_backtest.render_equity_svg(res)
+    import re
+    m = re.search(r'<line x1="([0-9.]+)"[^>]*data-warmup-index="(\d+)" '
+                  r'data-warmup-date="([^"]+)"', svg)
+    assert m, "SVG 缺暖机线定位属性"
+    assert int(m.group(2)) == first_pct_i
+    assert m.group(3) == res.rows[first_pct_i].date.isoformat()
+    expected_x = 64 + (1080 - 64 - 82) * first_pct_i / (len(res.rows) - 1)
+    assert abs(float(m.group(1)) - expected_x) < 0.11
+    assert "暖机完成 →" in svg
+    assert f'暖机 {bt.MIN_DAYS} 日' not in svg
 
 
 def test_t_plus_1_execution_status_uses_signal_day_valuation():

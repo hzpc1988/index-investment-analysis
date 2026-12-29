@@ -17,16 +17,27 @@ import datetime as dt
 import functools
 import gzip
 import hashlib
+import html as _html
+import io
 import json
 import pathlib
 import re
 import sys
+import unicodedata
 from decimal import Decimal, InvalidOperation
+from html.parser import HTMLParser
 from typing import Any
 
 import report_contract as C
 
 _ETF_PRUNED_TEXT = "规模比已选ETF小，其他没查；不等于不合格。"
+PUBLIC_SIZE_UNPROVEN_LABEL = "未证实为该指数规模最大的合格 ETF"
+PUBLIC_WARNING_AUDIT_MIN_VERSION = 481
+OFFICIAL_CALENDAR_HISTORY_MIN_VERSION = 482
+OFFICIAL_CALENDAR_HISTORY_REQUIRED_YEARS = {
+    "cn": tuple(range(1998, 2028)),
+    "hk": tuple(range(2016, 2028)),
+}
 
 
 def _check(checks: list[dict[str, Any]], cid: str, ok: bool, **extra: Any) -> bool:
@@ -57,6 +68,51 @@ def _embedded(html_text: str) -> tuple[dict[str, str], dict[str, str], list[str]
         except Exception as exc:  # noqa: BLE001
             errors.append(f"内嵌文档 {script_id} 解析失败：{type(exc).__name__}")
     return hashes, texts, errors
+
+
+def audit_official_calendar_history(root: pathlib.Path) -> tuple[list[str], dict[str, Any]]:
+    """独立复核历史官方开市证据，并核对政策允许的已核验年份范围。
+
+    只读取冻结/仓库内的官方证据包；不修改生产 HSI 代理，也不把待 HSI 修复的
+    港股年份冒充已核验。
+    """
+    import official_calendar_history as OCH
+
+    evidence_dir = root / "official_evidence" / "calendar_history"
+    result = OCH.verify_evidence(evidence_dir=evidence_dir)
+    issues: list[str] = []
+    if not result.get("ok"):
+        issues.extend(f"evidence:{x}" for x in (result.get("errors") or ["unknown"]))
+    report = result.get("report") or {}
+    if not report:
+        return issues or ["evidence:verification_report_missing"], {}
+    verified = {
+        area: {int(y) for y in (report.get("official_verified_years") or {}).get(area, [])}
+        for area in ("cn", "hk")
+    }
+    for area, need in OFFICIAL_CALENDAR_HISTORY_REQUIRED_YEARS.items():
+        missing = sorted(set(need) - verified.get(area, set()))
+        if missing:
+            issues.append(
+                f"{area}: required official-verified years missing: {missing[:8]}"
+            )
+    markets = report.get("markets") or {}
+    for area in ("cn", "hk"):
+        years = ((markets.get(area) or {}).get("years") or {})
+        for y, rec in years.items():
+            status = str((rec or {}).get("status") or "")
+            if status in ("production_differs", "evidence_partial"):
+                issues.append(f"{area}:{y}: {status}")
+    coverage = {
+        "ok": not issues,
+        "official_verified_ranges": report.get("official_verified_ranges") or {},
+        "pending_hsi_repair_years": report.get("pending_hsi_repair_years") or {},
+        "production_unavailable_years": report.get("production_unavailable_years") or {},
+        "manifest_sha256": report.get("manifest_sha256"),
+        "benchmarks_sha256": report.get("benchmarks_sha256"),
+        "totals": report.get("totals") or {},
+    }
+    return issues, coverage
 
 
 def _date_consistency_issues(results: dict[str, Any], dist_manifest: dict[str, Any],
@@ -386,6 +442,404 @@ def _key_values_check(kv: dict[str, Any], counts: dict[str, Any],
     return ok and not bad, bad[:20]
 
 
+def _warning_text(value: Any, *, html_encoded: bool = False) -> str:
+    """三面提示的统一传输归一化：只消除编码/换行/NFC差异，不改变措辞。"""
+    text = "" if value is None else str(value)
+    if html_encoded:
+        text = _html.unescape(text)
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\u00a0", " ")
+    text = unicodedata.normalize("NFC", text)
+    return "\n".join(part.strip() for part in text.strip().split("\n"))
+
+
+def _has_public_unproven_label(text: str) -> bool:
+    """是否出现“未证实为规模最大”的公开标签；允许正常附加原因。"""
+    return PUBLIC_SIZE_UNPROVEN_LABEL in text or (
+        "未证实" in text and "规模最大" in text
+    )
+
+
+def _warning_from_div(text: str) -> str | None:
+    """从入选行公开提示 div 取文本；只有带 ⚠ 的 div 才是告警面。"""
+    raw = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not raw.startswith("⚠"):
+        return None
+    raw = raw[1:]
+    if raw.startswith("\ufe0f"):
+        raw = raw[1:]
+    return _warning_text(raw)
+
+
+class _SelectedWarningHTMLParser(HTMLParser):
+    """只解析 doc-scr 的 table.selected/tbody/tr.sel-row，不读现行磁盘或渲染器。"""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.stack: list[str] = []
+        self.selected_depth: int | None = None
+        self.tbody_depth: int | None = None
+        self.row: dict[str, Any] | None = None
+        self.rows: list[dict[str, Any]] = []
+        self.div_buffers: list[list[str]] = []
+        self.captures: list[tuple[str, str, list[str]]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        ad = {str(k): ("" if v is None else str(v)) for k, v in attrs}
+        classes = ad.get("class", "").split()
+        self.stack.append(tag)
+        depth = len(self.stack)
+        if tag == "table" and "selected" in classes:
+            self.selected_depth = depth
+        if self.selected_depth is not None and depth > self.selected_depth and tag == "tbody":
+            self.tbody_depth = depth
+        if (self.selected_depth is not None and self.tbody_depth is not None
+                and tag == "tr" and "sel-row" in classes):
+            self.row = {
+                "code": _html.unescape(ad.get("data-code", "")).strip(),
+                "warnings": [], "idx_codes": [], "etf_codes": [],
+                "rank": ad.get("data-rank", ""),
+            }
+            self.rows.append(self.row)
+            self.div_buffers = []
+            self.captures = []
+        if self.row is not None:
+            if tag == "div":
+                self.div_buffers.append([])
+            if tag == "br":
+                for buf in self.div_buffers:
+                    buf.append("\n")
+            for cls in classes:
+                if cls in ("idx-code", "idx-etfcode"):
+                    self.captures.append((tag, cls, []))
+
+    def handle_data(self, data: str) -> None:
+        if self.row is None:
+            return
+        for buf in self.div_buffers:
+            buf.append(data)
+        for _tag, _cls, buf in self.captures:
+            buf.append(data)
+
+    def _pop_capture(self, tag: str) -> None:
+        if self.row is None:
+            return
+        for i in range(len(self.captures) - 1, -1, -1):
+            ctag, cls, buf = self.captures[i]
+            if ctag != tag:
+                continue
+            self.captures.pop(i)
+            val = _warning_text("".join(buf))
+            if cls == "idx-code":
+                self.row["idx_codes"].append(val)
+            elif cls == "idx-etfcode":
+                self.row["etf_codes"].append(val)
+            return
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.row is not None:
+            if tag == "div" and self.div_buffers:
+                val = _warning_from_div("".join(self.div_buffers.pop()))
+                if val is not None:
+                    self.row["warnings"].append(val)
+            self._pop_capture(tag)
+        if tag == "tr":
+            self.row = None
+            self.div_buffers = []
+            self.captures = []
+        if self.tbody_depth is not None and tag == "tbody" and self.tbody_depth == len(self.stack):
+            self.tbody_depth = None
+        if self.selected_depth is not None and tag == "table" and self.selected_depth == len(self.stack):
+            self.selected_depth = None
+        if self.stack:
+            self.stack.pop()
+
+
+def _identity_from_three_lines(cell: str, *, markdown: bool) -> tuple[str, str]:
+    """从公共首列解析指数代码、ETF 代码；必须正好三行。"""
+    text = str(cell or "")
+    if markdown:
+        text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if len(lines) != 3:
+        return "", ""
+    first = lines[0].strip().rsplit(" ", 1)
+    second = lines[1].strip().split(" ", 1)
+    code = first[1].strip() if len(first) == 2 else ""
+    etf = second[0].strip() if second and second[0].strip() else ""
+    return code, etf
+
+
+def _md_warning_row(line: str) -> list[str] | None:
+    raw = line.strip()
+    if not raw.startswith("|"):
+        return None
+    raw = raw[1:]
+    if raw.endswith("|"):
+        raw = raw[:-1]
+    return [part.strip() for part in raw.split("|")]
+
+
+def _parse_public_warning_csv(raw: bytes, issues: list[str]) -> list[dict[str, str]]:
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        issues.append(f"selected.csv：不是合法 UTF-8（{type(exc).__name__}）")
+        return []
+    reader = csv.DictReader(io.StringIO(text, newline=""))
+    fields = list(reader.fieldnames or [])
+    for need in ("指数/ETF/规模", "规模最大核验"):
+        if need not in fields:
+            issues.append(f"selected.csv：缺少列 {need}")
+            return []
+    out: list[dict[str, str]] = []
+    try:
+        for i, row in enumerate(reader, 1):
+            if None in row or any(v is None for v in row.values()):
+                issues.append(f"selected.csv：第 {i} 行列数畸形")
+                continue
+            code, etf = _identity_from_three_lines(row.get("指数/ETF/规模", ""), markdown=False)
+            if not code or not etf:
+                issues.append(f"selected.csv：第 {i} 行指数/ETF 身份列不是三行可解析结构")
+            out.append({
+                "code": code, "etf_code": etf,
+                "prompt": _warning_text(row.get("规模最大核验", "")),
+            })
+    except csv.Error as exc:
+        issues.append(f"selected.csv：解析失败 {type(exc).__name__}: {exc}")
+    return out
+
+
+def _parse_public_warning_md(raw: bytes, issues: list[str]) -> tuple[list[dict[str, str]], bool]:
+    """返回入选表记录、是否存在入选章节/表格。"""
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        issues.append(f"report.md：不是合法 UTF-8（{type(exc).__name__}）")
+        return [], False
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    start = next((i for i, ln in enumerate(lines) if ln.strip() == "## 入选清单"), None)
+    if start is None:
+        issues.append("report.md：缺少“## 入选清单”章节")
+        return [], False
+    section: list[str] = []
+    for ln in lines[start + 1:]:
+        if ln.strip().startswith("## "):
+            break
+        section.append(ln)
+    table = [ln for ln in section if ln.lstrip().startswith("|")]
+    if not table:
+        return [], True
+    header = _md_warning_row(table[0])
+    if not header or len(header) < 2:
+        issues.append("report.md：入选表表头畸形")
+        return [], True
+    if "指数/ETF/规模" not in header or "规模最大核验" not in header:
+        issues.append("report.md：入选表缺少“指数/ETF/规模”或“规模最大核验”列")
+        return [], True
+    identity_col = header.index("指数/ETF/规模")
+    prompt_col = header.index("规模最大核验")
+    sep_cells = _md_warning_row(table[1]) if len(table) >= 2 else None
+    if not sep_cells or not all(re.fullmatch(r":?-{3,}:?", c.strip()) for c in sep_cells):
+        issues.append("report.md：入选表缺分隔行或分隔行畸形")
+        return [], True
+    out: list[dict[str, str]] = []
+    for i, ln in enumerate(table[2:], 1):
+        cells = _md_warning_row(ln) or []
+        if len(cells) != len(header):
+            issues.append(f"report.md：入选表第 {i} 行解析为 {len(cells)} 列，期望 {len(header)} 列（提示可能含未转义分隔符）")
+            continue
+        code, etf = _identity_from_three_lines(cells[identity_col], markdown=True)
+        if not code or not etf:
+            issues.append(f"report.md：入选表第 {i} 行指数/ETF 身份列不是三行可解析结构")
+        prompt_raw = re.sub(r"<br\s*/?>", "\n", cells[prompt_col], flags=re.I)
+        out.append({
+            "code": code, "etf_code": etf,
+            "prompt": _warning_text(prompt_raw),
+        })
+    return out, True
+
+
+def _audit_flat_warning_surface(name: str, records: list[dict[str, str]],
+                                expected: dict[str, dict[str, str]],
+                                issues: list[str]) -> list[str]:
+    codes: list[str] = []
+    counts: dict[str, int] = {}
+    for rec in records:
+        code = str(rec.get("code") or "")
+        codes.append(code)
+        counts[code] = counts.get(code, 0) + 1
+    if len(records) != len(expected):
+        issues.append(f"{name}：入选行数 {len(records)} != results.selected {len(expected)}")
+    for code, n in sorted(counts.items()):
+        if not code:
+            issues.append(f"{name}：存在无法解析指数代码的入选行")
+        if n > 1:
+            issues.append(f"{name}：指数 {code or '?'} 重复 {n} 行")
+        if code not in expected:
+            issues.append(f"{name}：出现非入选/未知指数代码 {code or '?'}")
+    for code in expected:
+        if counts.get(code, 0) == 0:
+            issues.append(f"{name}：缺少入选指数 {code}")
+    for rec in records:
+        code = str(rec.get("code") or "")
+        exp = expected.get(code)
+        if exp is None:
+            continue
+        if str(rec.get("etf_code") or "") != exp["etf_code"]:
+            issues.append(
+                f"{name}：{code} 的 ETF 代码 {rec.get('etf_code')!r} != {exp['etf_code']!r}")
+        if str(rec.get("prompt") or "") != exp["prompt"]:
+            issues.append(
+                f"{name}：{code} 的完整提示与冻结 results 不一致"
+                f"（期望 {exp['prompt']!r}，实际 {rec.get('prompt')!r}）")
+    return codes
+
+
+def audit_public_warning_surfaces(results: dict[str, Any], emb_texts: dict[str, str],
+                                  blobs: dict[str, bytes],
+                                  manifest: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
+    """v482：入选指数公开完整提示三面专项审计（只用冻结 results/嵌入 HTML/附件字节）。
+
+    size_max_proven/size_max_label 已由 audit_oracle_ext 独立复算；这里再次强制
+    标签与复算结果一致，并要求它在公开 note 和三面中“该有必有、不该有不得有”。
+    """
+    issues: list[str] = []
+    surface: dict[str, str] = {}
+    for a in manifest.get("artifacts") or []:
+        if isinstance(a, dict):
+            surface[str(a.get("role") or "")] = str(a.get("path") or "")
+    expected: dict[str, dict[str, str]] = {}
+    for row in results.get("rows") or []:
+        if not isinstance(row, dict) or row.get("status") != "selected":
+            continue
+        code = str(row.get("code") or "").strip()
+        etf_code = str((row.get("etf") or {}).get("code") or "").strip()
+        if not code or not etf_code:
+            issues.append(f"results：入选行缺少指数/ETF 代码（{code or '?'} / {etf_code or '?'}）")
+        if code and code in expected:
+            issues.append(f"results：入选指数 {code} 重复")
+        proven = row.get("size_max_proven")
+        label = str(row.get("size_max_label") or "")
+        prompt = _warning_text(row.get("note") or "")
+        wanted_label = "" if proven is True else PUBLIC_SIZE_UNPROVEN_LABEL
+        if not isinstance(proven, bool):
+            issues.append(f"results：{code} size_max_proven 非布尔")
+        elif label != wanted_label:
+            issues.append(
+                f"results：{code} size_max_label={label!r} != 独立复算应得 {wanted_label!r}")
+        if proven is True:
+            if _has_public_unproven_label(prompt):
+                issues.append(f"results：{code} 已证实规模最大却在公开 note 含“未证实”标签")
+        elif proven is False:
+            if wanted_label not in prompt:
+                issues.append(
+                    f"results：{code} 未证实规模最大但公开 note 缺必需标签 {wanted_label!r}")
+        if code:
+            expected[code] = {"etf_code": etf_code, "prompt": prompt}
+
+    cov: dict[str, Any] = {
+        "selected": len(expected), "surfaces": {},
+        "labels": {"required_unproven": 0},
+    }
+    for exp in expected.values():
+        if PUBLIC_SIZE_UNPROVEN_LABEL in exp["prompt"]:
+            cov["labels"]["required_unproven"] += 1
+
+    # 1) 合并 HTML 的 doc-scr（不是现行磁盘/未合并子 HTML）。
+    html_text = emb_texts.get("screen")
+    html_codes: list[str] = []
+    if not isinstance(html_text, str) or not html_text.strip():
+        issues.append("doc-scr：缺少可审计的内嵌选指 HTML")
+    else:
+        parser = _SelectedWarningHTMLParser()
+        try:
+            parser.feed(html_text)
+            parser.close()
+        except Exception as exc:  # noqa: BLE001
+            issues.append(f"doc-scr：选中表解析异常 {type(exc).__name__}: {exc}")
+        html_rows = parser.rows
+        cov["surfaces"]["html_sel_rows"] = len(html_rows)
+        if len(html_rows) != 3 * len(expected):
+            issues.append(
+                f"doc-scr：tr.sel-row 行数 {len(html_rows)} != 3×入选数 {3 * len(expected)}")
+        i = 0
+        html_groups: dict[str, dict[str, Any]] = {}
+        while i < len(html_rows):
+            code = str(html_rows[i].get("code") or "")
+            j = i + 1
+            while j < len(html_rows) and str(html_rows[j].get("code") or "") == code:
+                j += 1
+            group = html_rows[i:j]
+            run = len(group)
+            if not code:
+                issues.append("doc-scr：存在缺少 data-code 的 tr.sel-row")
+            if run != 3:
+                issues.append(f"doc-scr：指数 {code or '?'} 应恰好3行，实际 {run} 行（缺失/重复/串行）")
+            if code in html_groups:
+                issues.append(f"doc-scr：指数 {code} 出现多个不连续的三行组（重复/串行）")
+            idx_codes = [v for r in group for v in r.get("idx_codes", [])]
+            etf_codes = [v for r in group for v in r.get("etf_codes", [])]
+            warnings = [v for r in group for v in r.get("warnings", [])]
+            if idx_codes != [code]:
+                issues.append(f"doc-scr：{code or '?'} 三行组的指数代码单元格 {idx_codes!r} != [{code!r}]")
+            exp = expected.get(code)
+            if exp is None:
+                if code:
+                    issues.append(f"doc-scr：出现非入选/未知指数代码 {code}")
+            else:
+                if etf_codes != [exp["etf_code"]]:
+                    issues.append(
+                        f"doc-scr：{code} 的 ETF 代码单元格 {etf_codes!r} != [{exp['etf_code']!r}]")
+                want_warnings = [exp["prompt"]] if exp["prompt"] else []
+                if warnings != want_warnings:
+                    issues.append(
+                        f"doc-scr：{code} 告警 div/完整提示不一致"
+                        f"（期望 {want_warnings!r}，实际 {warnings!r}）")
+            html_groups[code] = {"run": run, "warnings": warnings}
+            if code:
+                html_codes.append(code)
+            i = j
+        for code in expected:
+            if code not in html_groups:
+                issues.append(f"doc-scr：缺少入选指数 {code}")
+
+    # 2) selected.csv（冻结 blob，不读 live 路径）。
+    csv_rel = surface.get("screen/selected.csv", "")
+    csv_codes: list[str] = []
+    if not csv_rel or csv_rel not in blobs:
+        issues.append("selected.csv：冻结快照缺少该附件")
+    else:
+        csv_records = _parse_public_warning_csv(blobs[csv_rel], issues)
+        cov["surfaces"]["csv_rows"] = len(csv_records)
+        csv_codes = _audit_flat_warning_surface("selected.csv", csv_records, expected, issues)
+
+    # 3) report.md 入选表末列（冻结 blob）。
+    md_rel = surface.get("screen/report.md", "")
+    md_codes: list[str] = []
+    if not md_rel or md_rel not in blobs:
+        issues.append("report.md：冻结快照缺少该附件")
+    else:
+        md_records, has_section = _parse_public_warning_md(blobs[md_rel], issues)
+        cov["surfaces"]["md_rows"] = len(md_records)
+        if not has_section or (expected and not md_records):
+            if not issues or not any(x.startswith("report.md：") for x in issues):
+                issues.append("report.md：缺少有入选行的“入选清单”表")
+        md_codes = _audit_flat_warning_surface("report.md", md_records, expected, issues)
+
+    # 三个面的入选顺序应完全一致（防行串位）。
+    if html_codes != csv_codes:
+        issues.append("三面顺序不一致：doc-scr 与 selected.csv 的入选行顺序不同")
+    if html_codes != md_codes:
+        issues.append("三面顺序不一致：doc-scr 与 report.md 的入选行顺序不同")
+    cov["issues"] = issues[:80]
+    cov["ok"] = not issues
+    return issues, cov
+
+
 def _write_failure(out: pathlib.Path, report: dict[str, Any]) -> None:
     """失败只写 audit_failure.json；绝不写/保留 seal。"""
     p = out / C.AUDIT_NAME
@@ -656,6 +1110,64 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
         ctx["coverage"] = {"oracle": "not_installed"}
     except Exception as exc:  # noqa: BLE001
         _check(checks, "oracle.run", False, error=f"{type(exc).__name__}: {exc}")
+    # v482：入选指数公开完整提示三面专项审计。仅新协议版本强制；旧 v446 最小夹具
+    # 只读兼容。版本缺失/非法不得降级为跳过（fail-closed）。
+    _warn_version = C.parse_version(manifest.get("version"))
+    _warn_required = _warn_version is None or _warn_version >= PUBLIC_WARNING_AUDIT_MIN_VERSION
+    if not _warn_required:
+        _check(checks, "warnings.public_three_surfaces", True, skipped=True,
+               reason=(f"VERSION={_warn_version} < {PUBLIC_WARNING_AUDIT_MIN_VERSION}; "
+                       "旧协议夹具不要求三面告警结构"))
+        ctx.setdefault("coverage", {})["public_warnings"] = {
+            "required": False, "skipped": True,
+            "required_from_version": PUBLIC_WARNING_AUDIT_MIN_VERSION,
+        }
+    else:
+        try:
+            warn_issues, warn_cov = audit_public_warning_surfaces(
+                results, emb_texts, blobs, manifest)
+            _check(checks, "warnings.public_three_surfaces", not warn_issues,
+                   **({"bad": warn_issues[:30]} if warn_issues else {}))
+            ctx.setdefault("coverage", {})["public_warnings"] = {
+                "required": True, **warn_cov,
+            }
+        except Exception as exc:  # noqa: BLE001
+            _check(checks, "warnings.public_three_surfaces", False,
+                   error=f"{type(exc).__name__}: {exc}")
+            ctx.setdefault("coverage", {})["public_warnings"] = {
+                "required": True, "ok": False,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+    # v482：历史官方开市日历证据独立核验。生产 HSI 修复按用户决定后置；
+    # 官方已核验年份必须覆盖既定最小范围，待 HSI 修复年份明确记为未核验。
+    _official_version = C.parse_version(manifest.get("version"))
+    _official_required = (
+        _official_version is None
+        or _official_version >= OFFICIAL_CALENDAR_HISTORY_MIN_VERSION
+    )
+    if not _official_required:
+        _check(checks, "calendar.history_official", True, skipped=True,
+               reason=(f"VERSION={_official_version} < {OFFICIAL_CALENDAR_HISTORY_MIN_VERSION}; "
+                       "旧协议夹具不要求历史官方日历证据"))
+        ctx.setdefault("coverage", {})["official_calendar_history"] = {
+            "required": False, "skipped": True,
+            "required_from_version": OFFICIAL_CALENDAR_HISTORY_MIN_VERSION,
+        }
+    else:
+        try:
+            _oh_issues, _oh_cov = audit_official_calendar_history(root)
+            _check(checks, "calendar.history_official", not _oh_issues,
+                   **({"bad": _oh_issues[:20]} if _oh_issues else {}))
+            ctx.setdefault("coverage", {})["official_calendar_history"] = {
+                "required": True, **_oh_cov,
+            }
+        except Exception as exc:  # noqa: BLE001
+            _check(checks, "calendar.history_official", False,
+                   error=f"{type(exc).__name__}: {exc}")
+            ctx.setdefault("coverage", {})["official_calendar_history"] = {
+                "required": True, "ok": False,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
     # v461：规范化输入回执账本（ETF/candidate B/官方日历）；不冒充全来源原始 HTTP 回执。
     try:
         import source_receipts as SR
@@ -708,10 +1220,20 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
                 continue
             valid_receipts += 1
         expected_etf: dict[str, str] = {}
-        _area_end = (results.get("counts") or {}).get("data_end_by_area") or {}
+        _area_end = (results.get("counts") or {}).get("conservative_data_end_by_area") or {}
+        # v482 起 ETF 数据按目标交易日 T 抓取，缓存/回执 as_of 用 target_date；
+        # v481 及更早按当时实现用估值数据实际日 data_end，旧报告按旧口径复核。
+        _sr_ver = C.parse_version(manifest.get("version"))
+        _use_target_date = (_sr_ver is None or int(_sr_ver) >= 482)
         for row in (results.get("rows") or []):
-            _target = str(row.get("data_end") or _area_end.get(row.get("area"))
-                          or (results.get("counts") or {}).get("data_cutoff") or "")
+            if _use_target_date:
+                _target = str(row.get("target_date") or row.get("data_end")
+                              or _area_end.get(row.get("area"))
+                              or (results.get("counts") or {}).get("data_cutoff") or "")
+            else:
+                _target = str(row.get("data_end") or row.get("target_date")
+                              or _area_end.get(row.get("area"))
+                              or (results.get("counts") or {}).get("data_cutoff") or "")
             e = row.get("etf")
             if (isinstance(e, dict) and e.get("code")
                     and e.get("lifecycle_disqualified") is not True

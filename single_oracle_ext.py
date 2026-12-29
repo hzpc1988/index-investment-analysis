@@ -16,7 +16,7 @@
 
     * 估值：PE/PB/PS/DYR/cp 的**最后有效值**；PE/PB/PS 完整扩张分位历史
       （PC估值排序：非负值在前、负值在后、同号内升序，负值按更高估值处理；
-      100 个交易日按交易日暖机、缺失保留 None、并列取平均秩）
+      累计 100 个有效观测暖机、缺失/零值保留 None、并列取平均秩）
       及 DYR 自然序（取负）完整历史；三项估值指标必须齐全。
     * 回测：按原始日频价格、估值序列与冻结策略参数**完整重放** T 日信号 /
       T+1 日收盘成交状态机，从重放得到的带日期现金流独立求 XIRR（不信任
@@ -71,7 +71,8 @@ SCHEMA_AUDIT = "iia-single-oracle-audit/1"
 
 #: 报告必须齐全的三项估值指标（PE/PB/PS）。
 VALUATION_METRICS: tuple[str, ...] = ("PE", "PB", "PS")
-#: 估值分位按交易日暖机 100 日；与 stats.percentile.WINDOW 同口径（独立常量）。
+#: 估值/自然序分位窗口均为 100；PE/PB/PS 按累计有效观测暖机（audit_oracle），
+#: DYR 自然序路径仍按交易日位置暖机（与 stats.percentile.WINDOW 同窗口、独立常量）。
 VALUATION_WINDOW = 100
 #: 财务暖机 20 个自然季度（第 21 季起出分位）；与 stats.fundamentals 同口径。
 FIN_WARMUP_QUARTERS = 20

@@ -239,15 +239,19 @@ def render_equity_svg(res: bt.MetricResult, *, w: int = 1080, h: int = 390) -> s
             f'<text x="{px(i):.1f}" y="{h - 13}" text-anchor="middle" '
             f'fill="#849087" font-size="10.5">{rows[i].date.isoformat()[:7]}</text>')
 
+    # 暖机线定位在“首个非空分位”所在日：PE/PB/PS 按累计有效观测（非缺失、非零）
+    # 达到 100 个才出首个分位，可能晚于第 100 个交易日；其它自然序口径亦以实际
+    # 首个分位为准。不得固定画在第 100 个交易日冒充暖机完成。
+    first_pct_i = next((i for i, r in enumerate(rows) if r.pct is not None), None)
     warm = ""
-    if len(rows) > bt.MIN_DAYS:
-        xw = px(bt.MIN_DAYS - 1)
-        warm_date = rows[bt.MIN_DAYS - 1].date.isoformat()
+    if first_pct_i is not None and first_pct_i > 0:
+        xw = px(first_pct_i)
+        warm_date = rows[first_pct_i].date.isoformat()
         warm = (f'<line x1="{xw:.1f}" y1="{pad_t}" x2="{xw:.1f}" y2="{h - pad_b}" '
-                f'data-warmup-index="{bt.MIN_DAYS - 1}" data-warmup-date="{warm_date}" '
+                f'data-warmup-index="{first_pct_i}" data-warmup-date="{warm_date}" '
                 f'stroke="#c58a2a" stroke-width="1" stroke-dasharray="4 4" opacity=".55"/>'
                 f'<text x="{xw + 5:.1f}" y="{h - pad_b - 5}" fill="#a87424" font-size="10.5">'
-                f'暖机 {bt.MIN_DAYS} 日 →</text>')
+                f'暖机完成 →</text>')
 
     # 最新端点圆点
     last_ret_i = next((i for i in reversed(keep) if ret[i] is not None), None)
@@ -480,9 +484,9 @@ def render_backtest(results: dict[str, bt.MetricResult],
         f'<li><b>卖出</b>：当日分位 &gt;{sell_min:g}%（高区）→ 按 '
         f'{sell_formula} 卖出名义份额；卖光即收回本金，本轮结束。</li>'
         '<li><b>持有</b>：次低区、中区、次高区不动；不追涨、不补仓。</li>'
-        '<li><b>暖机</b>：前 100 个交易日只积累历史；未进入估值分区的交易日不产生信号。</li>'
+        '<li><b>暖机</b>：累计有效观测达到 100 个前只积累历史；未进入估值分区的交易日不产生信号。</li>'
         '<li><b>分区门控</b>：只有该指标已进入估值分区时才可能产生买卖信号，'
-        '所以首笔买入可能晚于第 100 个交易日。</li>'
+        '所以首笔买入可能晚于第 100 个有效观测。</li>'
         '</ul>'
         '<div class="sub">P50 = 该估值指标自数据起点至当日的<b>扩张中位数</b>'
         '（估值指标按 §1.1 PC估值排序：非负值在前、负值在后、同号内升序，负值按更高估值处理；反向指标按自然序）；'

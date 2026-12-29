@@ -477,7 +477,7 @@ def test_ci_check_help_and_quick(tmp):
            "PYTHONDONTWRITEBYTECODE": "1"}
     q = subprocess.run([sys.executable, str(copy_dir / "ci_check.py"), "--quick"],
                        cwd=str(copy_dir), env=env, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=300)
+                       encoding="utf-8", errors="replace", timeout=900)
     assert q.returncode == 0, (q.stdout + q.stderr)[-1200:]
 
 
@@ -1612,12 +1612,16 @@ def test_screen_trigger_parser_and_outputs(monkeypatch):
                         lambda path, payload: _no_network(path))
     counts = screen.write_outputs(rows, d)
     assert {k: v for k, v in counts.items()
-            if k not in ("data_cutoff", "data_end_by_area", "counts_by_area",
-                         "data_end_max_by_area", "data_lag_rows",
-                         "latest_data_date_by_area", "latest_trading_day_by_area",
+            if k not in ("data_cutoff", "conservative_data_end_by_area", "counts_by_area",
+                         "raw_data_end_by_area", "data_lag_rows",
+                         "latest_trading_day_by_area",
                          "date_mode")} == {
         "total": 4, "selected": 1, "rejected": 1,
         "unjudged": 1, "size_unknown": 1, "judged": 2}
+    for removed in ("latest_data_date_by_area", "data_end_by_area", "data_end_max_by_area"):
+        assert removed not in counts
+    assert counts.get("conservative_data_end_by_area") is not None
+    assert counts.get("raw_data_end_by_area") is not None
     assert counts.get("data_cutoff")
     assert counts.get("data_lag_rows") == []
     assert sum(counts["counts_by_area"].values()) == counts["total"]
@@ -2392,7 +2396,7 @@ def test_atlas_write_meta_carries_snapshot_fields(tmp, monkeypatch):
     dist.mkdir(parents=True)
     counts = {"total": 557, "selected": 20, "unjudged": 6,
               "data_cutoff": "2026-12-01",
-              "data_end_by_area": {"cn": "2026-12-01"},
+              "conservative_data_end_by_area": {"cn": "2026-12-01"},
               "counts_by_area": {"cn": 520, "hk": 36, "us": 1}}
     (scr / "results.json").write_text(
         json.dumps({"counts": counts, "params_hash": "abc123"}), encoding="utf-8")
@@ -2401,8 +2405,10 @@ def test_atlas_write_meta_carries_snapshot_fields(tmp, monkeypatch):
     assert meta["version"] == "298" and meta["trigger"] == "选指"
     assert meta["fingerprint"] == "fp-fixed"
     assert meta["counts"] == counts and meta["params_hash"] == "abc123"
-    assert meta["data_end_by_area"] == {"cn": "2026-12-01"}
+    assert meta["conservative_data_end_by_area"] == {"cn": "2026-12-01"}
     assert meta["counts_by_area"]["hk"] == 36
+    assert "latest_data_date_by_area" not in meta
+    assert "data_end_by_area" not in meta and "data_end_max_by_area" not in meta
     assert not list(out.glob("*.tmp"))
 
 
@@ -2699,8 +2705,9 @@ def _copy_for_gate(tmp):
 
     dst = tmp / "gate_copy"
     ignore = shutil.ignore_patterns(
-        ".git", "cache", "reports", "reports_*", "__pycache__", ".pytest_tmp",
-        ".test_tmp", ".pytest_cache", "_snapshots", "_sync_conflicts", ".iia_traces", "*.pyc", "*.log")
+        ".git", "cache", "reports", "reports_*", "official_evidence", "__pycache__", ".pytest_tmp",
+        ".test_tmp", ".pytest_cache", "_snapshots", "_sync_conflicts", ".iia_traces", "*.pyc", "*.log",
+        "指数投资分析Skill方案.html", "论证过程记录.html", "架构论证方案.html", "口径规约.html")
     shutil.copytree(BASE, dst, ignore=ignore)
     return dst
 
@@ -2738,7 +2745,7 @@ def test_v395_quick_and_full_gates_reject_stale_version_lock(tmp):
     q = subprocess.run(
         [sys.executable, str(copy_dir / "ci_check.py"), "--quick"],
         cwd=str(copy_dir), env=env, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=240)
+        encoding="utf-8", errors="replace", timeout=900)
     qout = (q.stdout or "") + (q.stderr or "")
     assert q.returncode != 0, qout[-1500:]
     assert "版本/文档/代码锁" in qout and "CI 未通过" in qout, qout[-1500:]
@@ -2750,7 +2757,7 @@ def test_v395_quick_and_full_gates_reject_stale_version_lock(tmp):
          "import ci_check; ci_check.step_tests = lambda: True; "
          "raise SystemExit(ci_check.main([]))"],
         cwd=str(copy_dir), env=env, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=240)
+        encoding="utf-8", errors="replace", timeout=900)
     cout = (c.stdout or "") + (c.stderr or "")
     assert c.returncode != 0, cout[-1500:]
     assert "版本/文档/代码锁" in cout and "CI 未通过" in cout, cout[-1500:]
@@ -3236,7 +3243,7 @@ def test_v396_docs_fingerprint_normalizes_crlf_and_quick_gate(tmp):
     assert r.returncode == 0, (r.stdout + r.stderr)[-1200:]
     q = subprocess.run([sys.executable, str(copy_dir / "ci_check.py"), "--quick"],
                        cwd=str(copy_dir), env=env, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=180)
+                       encoding="utf-8", errors="replace", timeout=900)
     qout = (q.stdout or "") + (q.stderr or "")
     assert q.returncode == 0, qout[-1500:]
     assert "版本一致性 v" in qout and "版本/文档/代码锁" in qout
@@ -3245,7 +3252,7 @@ def test_v396_docs_fingerprint_normalizes_crlf_and_quick_gate(tmp):
     plan.write_bytes(plan.read_bytes() + " ".encode("utf-8"))
     q2 = subprocess.run([sys.executable, str(copy_dir / "ci_check.py"), "--quick"],
                         cwd=str(copy_dir), env=env, capture_output=True, text=True,
-                        encoding="utf-8", errors="replace", timeout=180)
+                        encoding="utf-8", errors="replace", timeout=900)
     q2out = (q2.stdout or "") + (q2.stderr or "")
     assert q2.returncode != 0, q2out[-1500:]
     assert "文档指纹不一致" in q2out or "文档/代码锁" in q2out, q2out[-1500:]

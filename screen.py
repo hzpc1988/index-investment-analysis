@@ -1456,7 +1456,8 @@ def _decide_etf_oracle(etfs: list[dict[str, Any]],
     for c in cands:
         x = by_code[c["code"]]
         state, size = _co.classify_etf_candidate(c["raw_wan"], c["nav"],
-                                                 other_checks=c["other_checks"])
+                                                 other_checks=c["other_checks"],
+                                                 size_window_valid=c["size_window_valid"])
         tier = str(x.get("tier") or "")
         if state == "qualified":
             why = ""
@@ -2912,11 +2913,10 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
               "judged": len(selected) + len(rejected),
               "data_cutoff": (min(area_end.values()) if area_end
                               else str(dt.date.today())),
-              "data_end_by_area": area_end,
-              "latest_data_date_by_area": area_end,
+              "conservative_data_end_by_area": area_end,
               "latest_trading_day_by_area": latest_trading_day_by_area,
               "date_mode": _vw.date_mode(RUN_END is not None),
-              "data_end_max_by_area": area_end_max,
+              "raw_data_end_by_area": area_end_max,
               "data_lag_rows": data_lag_rows,
               "counts_by_area": area_count}
     _unconf_areas = _unconfirmed_areas()
@@ -3048,7 +3048,7 @@ def write_outputs(rows: list[Row], out_dir: pathlib.Path) -> dict[str, Any]:
 def _write_md(out_dir, rows, counts):
     lines = [f"# 选指报告 {dt.date.today().isoformat()}", ""]
     _area_names = {"cn": "A股", "hk": "港股", "us": "美股"}
-    _ends = counts.get("data_end_by_area") or {}
+    _ends = counts.get("conservative_data_end_by_area") or {}
     _days = counts.get("latest_trading_day_by_area") or {}
     _ac = counts.get("counts_by_area") or {}
     _wb = {r.area: r.valuation_window for r in rows if r.valuation_window}
@@ -3952,7 +3952,7 @@ def _write_html(out_dir, rows, counts):
     """
 
     _area_labels = {"cn": "A股", "hk": "港股", "us": "美股"}
-    _ends = counts.get("data_end_by_area") or {}
+    _ends = counts.get("conservative_data_end_by_area") or {}
     _days = counts.get("latest_trading_day_by_area") or {}
     _area_counts = counts.get("counts_by_area") or {}
     _wb = {r.area: r.valuation_window for r in rows if r.valuation_window}
