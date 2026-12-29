@@ -1528,7 +1528,7 @@ def freeze_single_generation(root: pathlib.Path, out_dir: pathlib.Path,
         dst_day.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(src_day, dst_day,
                         ignore=shutil.ignore_patterns(*_snapshot_ignore_patterns()))
-        for name in ("VERSION", "market_calendar.json", C.PLAN_RELPATH,
+        for name in ("VERSION", "market_calendar.json", "market_calendar_hk.json", C.PLAN_RELPATH,
                      C.LEGACY_PLAN_RELPATH,
                      *C.CHECKER_FILES, *C.SINGLE_CHECKER_FILES):
             src = root / name

@@ -1,3 +1,44 @@
+## v483 · 2026-12-29
+
+v483 完成港股 HSI 生产开市修复：港股2001–2019生产开市改用官方历史日历（45个市场年官方核验，2001–2011、2014 evidence_partial，1997–2000生产不可比，pending清空）；修复深交所HTTPS边缘零字节关闭导致的候选B刷新失败（仅传输层失败回退同域官方HTTP并留痕transport），刷新T日快照，T-2回退原因改实；加固生产来源/元数据审计与2001边界；重算审计封签报告（入选24/否决530/资料不全3，anchor_seq 80）并发布
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `candidate_b.py`
+- `ci_check.py`
+- `docs/p1b0_candidate_b_feasibility.json`
+- `docs/release_reviews.jsonl`
+- `docs_current.py`
+- `historical_archive_reuse_authorization.json`
+- `hk_official_calendar.py`
+- `manifest.json`
+- `market_calendar_hk.json`
+- `official_calendar_history.py`
+- `official_evidence/calendar_history/README.md`
+- `official_evidence/calendar_history/manifest.json`
+- `official_evidence/calendar_history/verification_report.json`
+- `report_audit.py`
+- `report_contract.py`
+- `report_delivery.py`
+- `screen.py`
+- `single_delivery.py`
+- `stats/test_official_calendar_history.py`
+- `stats/test_v482_official_calendar_history_audit.py`
+- `stats/test_v483_candidate_b_reason.py`
+- `stats/test_v483_candidate_b_szse_transport.py`
+- `stats/test_v483_hsi_calendar_repair.py`
+- `valuation_window.py`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
 ## v482 · 2026-12-29
 
 v482 落实第8次定稿四项：PE/PB/PS暖机改为按该指数该指标累计有效观测≥100出首个分位；接入开市日历官方历史独立核验（A股1998–2027、港股2016–2027共42个市场年0差异；HSI生产修复按既定后置）；新增三面告警专项审计与失败留档；清理内部日期字段；同步测试文档、升版并重算审计封签发布

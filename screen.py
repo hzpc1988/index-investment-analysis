@@ -758,6 +758,12 @@ def _candidate_unverified_text(info: index_universe.IndexInfo, cb: dict[str, Any
         win_txt = t
     if cb.get("available"):
         checked = "、".join(cb.get("checked_snapshots") or []) or "无"
+        if cb.get("confirmed_empty") and cb.get("fallback"):
+            snap = str(cb.get("snapshot_as_of") or "").strip() or checked
+            label = str(cb.get("fallback_label") or "").strip() or "回退"
+            return (f"资料不全：候选 A 未列出场内 ETF；独立候选 B 在 T/T-1/T-2 窗口 {win_txt} 内"
+                    f"已有快照 {checked} 明确为空，但实际快照日 {snap} 为 {label} 回退（目标 T={t}），"
+                    f"回退快照不能用于确认目标日当前无 ETF，暂不判定")
         return (f"资料不全：候选 A 未列出场内 ETF；独立候选 B 在 T/T-1/T-2 窗口 {win_txt} 内"
                 f"已核对快照 {checked}，未覆盖该指数（无候选行也无明确查询结果），"
                 f"不能确认是否无 ETF，目标 {t} 暂不判定")

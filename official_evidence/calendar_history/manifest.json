@@ -19,35 +19,19 @@
  "notes": [
   "Raw official bytes and deterministic extracted text are both stored; raw and text hashes are verified offline.",
   "A-share 1998-2003, 2005-2009 and 2011 use official SZSE yearbook daily tables; 2004, 2010 and 2012-2027 use official holiday notices (2004 official government mirror).",
-  "HK 1997-2000 is not production-comparable because HSI observations are absent/insufficient; HK 2001-2015 is pending HSI repair by policy and is not official_verified.",
+  "v483: HK 2001-2019 production uses the official-derived historical open-day calendar (hk_official_history); HK 2012-2013 and 2015-2027 are official_verified, HK 2001-2011 and 2014 remain evidence_partial due to recorded raw gaps and are not official_verified, and HK 1997-2000 remains production-unavailable because HSI observations are absent/insufficient. No year is pending HSI repair.",
   "official_open_days is an any-session day set; half-day or intraday weather closures do not remove the day. Only full-day temporary closures are subtracted.",
   "Extracted PDF text control bytes (form feeds/NUL/STX across 37 PDF-derived text files) are normalized to single ASCII spaces for repository secret-scanning compatibility; byte length is unchanged, raw PDF bytes and SHA-256 are unchanged, and only text hashes were refreshed."
  ],
  "policy": {
-  "hk_pending_hsi_repair_years": [
-   2001,
-   2002,
-   2003,
-   2004,
-   2005,
-   2006,
-   2007,
-   2008,
-   2009,
-   2010,
-   2011,
-   2012,
-   2013,
-   2014,
-   2015
-  ],
+  "hk_pending_hsi_repair_years": [],
   "hk_production_unavailable_years": [
    1997,
    1998,
    1999,
    2000
   ],
-  "note": "HK 2001-2015 remains pending HSI production repair per decision; no production calendar code was modified."
+  "note": "v483: HK HSI production repair completed; production uses official historical HK calendar 2001-2019. No year remains pending; 2001-2011 and 2014 remain evidence_partial due to recorded raw gaps; 1997-2000 remains production_unavailable."
  },
  "prepared_at": "2026-12-28",
  "schema": "iia-official-calendar-history/1",

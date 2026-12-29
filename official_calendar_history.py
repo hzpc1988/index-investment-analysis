@@ -31,10 +31,13 @@ Important scope notes
 * A-share 1998-2003, 2005-2009 and 2011 evidence comes from official SZSE
   yearbooks. 2004, 2010 and 2012-2027 come from official exchange notices
   (the 2004 notice is preserved on the official Shenzhen government portal).
-* HK 2016-2027 is the production-verified HK range. HK 1997-2015 is retained as
-  official-calendar evidence but is not production-verified: 1997-2000 lacks
-  complete HSI observations and 2001-2015 is the known HSI-proxy mismatch range
-  (policy pending HSI repair, not fixed here).
+* v483 completes the HK HSI production repair: production uses the official
+  historical HK open-day calendar for 2001-2019 (``market_calendar_hk.json``)
+  instead of HSI observations. HK 2012-2013 and 2015-2027 are officially
+  verified (2020-2027 remain on exchange_calendars and already match); HK
+  2001-2011 and 2014 are evidence-partial (recorded raw gaps), not silently
+  promoted to official-verified. HK 1997-2000 remains production-unavailable
+  because production HSI observations are absent/insufficient there.
 * The frozen benchmark JSON is the production proxy *input* (000001 / HSI
   observation dates), not official calendar evidence. It is stored separately
   so the comparison can be reproduced offline; it is not counted as an official
@@ -69,14 +72,18 @@ ALLOWED_EVIDENCE_LEVELS = frozenset({
     "multi_source_official",
 })
 
-# The HSI producer fix is explicitly deferred. These sets are policy, not
-# inferred from a comparison that may coincidentally match in a given year.
-HK_PENDING_HSI_REPAIR_YEARS = frozenset(range(2001, 2016))
+# v483: the HSI production repair is complete; no year remains pending. The
+# policy set is intentionally empty and must match manifest.json. 2001-2011 and
+# 2014 are no longer "pending HSI": their production calendar now uses the
+# official-derived calendar, while the verifier reports their incomplete raw
+# evidence honestly as evidence_partial.
+HK_PENDING_HSI_REPAIR_YEARS = frozenset()
 HK_PRODUCTION_UNAVAILABLE_YEARS = frozenset(range(1997, 2001))
 OFFICIAL_VERIFIED_STATUS = "official_verified"
 PENDING_HSI_STATUS = "pending_hsi_repair"
 PRODUCTION_UNAVAILABLE_STATUS = "production_unavailable"
 PRODUCTION_DIFFERS_STATUS = "production_differs"
+PRODUCTION_SOURCE_MISMATCH_STATUS = "production_source_mismatch"
 EVIDENCE_PARTIAL_STATUS = "evidence_partial"
 
 CN_MONTHS = ["一月", "二月", "三月", "四月", "五月", "六月",
@@ -429,6 +436,22 @@ def _compare_production(manifest: Mapping[str, Any],
                                               "official_open": bool(exp),
                                               "production_open": bool(got),
                                               "production_source": src})
+                # v483：2020 年前的港股生产开市必须来自官方历史日历；2020 年起
+                # 允许声明式 exchange_calendars（已与官方证据核验 0 差异），但
+                # 绝不允许用 HSI 等基准观测代理冒充官方日历结论。来源不符时
+                # 即使逐日恰好相同也不能算 official_verified。
+                production_source_ok = True
+                if area == "hk" and comparable:
+                    if 2001 <= y <= 2019:
+                        production_source_ok = (
+                            set(source_counts) == {"hk_official_history"}
+                            and source_counts.get("hk_official_history") == len(_year_days(y))
+                        )
+                    elif 2020 <= y <= 2027:
+                        production_source_ok = bool(source_counts) and all(
+                            str(src).startswith("exchange_calendars:") or src == "official_calendar"
+                            for src in source_counts
+                        )
                 evidence_complete = bool((manifest["years"][area][ys] or {}).get("evidence_complete"))
                 policy_override = False
                 if area == "hk" and y in HK_PENDING_HSI_REPAIR_YEARS:
@@ -437,6 +460,8 @@ def _compare_production(manifest: Mapping[str, Any],
                 elif area == "hk" and y in HK_PRODUCTION_UNAVAILABLE_YEARS:
                     status = PRODUCTION_UNAVAILABLE_STATUS
                     policy_override = True
+                elif not production_source_ok:
+                    status = PRODUCTION_SOURCE_MISMATCH_STATUS
                 elif not evidence_complete:
                     status = EVIDENCE_PARTIAL_STATUS
                 elif not comparable:
@@ -459,6 +484,7 @@ def _compare_production(manifest: Mapping[str, Any],
                         "days_compared": len(_year_days(y)) if comparable else 0,
                         "diff_count": len(diff_list) if comparable else None,
                         "diffs": diff_list,
+                        "production_source_ok": production_source_ok,
                     },
                     "policy_override": policy_override,
                 }
@@ -840,7 +866,7 @@ def _audit_evidence(evidence_dir: pathlib.Path,
         return manifest, {}, None, [f"benchmark snapshot load failed: {exc}"], warnings
     policy = manifest.get("policy") or {}
     if sorted(policy.get("hk_pending_hsi_repair_years") or []) != sorted(HK_PENDING_HSI_REPAIR_YEARS):
-        errors.append("policy hk_pending_hsi_repair_years does not match the mandated 2001-2015 set")
+        errors.append("policy hk_pending_hsi_repair_years does not match the mandated v483 empty set")
     if sorted(policy.get("hk_production_unavailable_years") or []) != sorted(HK_PRODUCTION_UNAVAILABLE_YEARS):
         errors.append("policy hk_production_unavailable_years does not match the mandated 1997-2000 set")
     coverage_meta = manifest.get("coverage")

@@ -67,8 +67,31 @@ def step_compile() -> bool:
         for fn in fns:
             if fn.endswith(".py"):
                 files.append(str(pathlib.Path(dp) / fn))
-    rc, out = _run([sys.executable, "-m", "compileall", "-q", *files], timeout=300)
-    ok = rc == 0
+    # v483：不能把全部源文件一次性塞进命令行。隔离门禁副本位于
+    # .test_tmp/<hash>/gate_copy 这类较长路径下，新增测试文件后整条命令会
+    # 超过 Windows 约 32K 字符上限，CreateProcess 失败会被误报为
+    # “命令不存在”。按文件数与字符数分批，仍是全仓语法检查。
+    chunks: list[list[str]] = []
+    cur: list[str] = []
+    cur_chars = len(sys.executable) + 64
+    for f in files:
+        add = len(f) + 3
+        if cur and (len(cur) >= 100 or cur_chars + add > 12000):
+            chunks.append(cur)
+            cur = []
+            cur_chars = len(sys.executable) + 64
+        cur.append(f)
+        cur_chars += add
+    if cur:
+        chunks.append(cur)
+    ok = True
+    out = ""
+    for chunk in chunks:
+        rc, part = _run([sys.executable, "-m", "compileall", "-q", *chunk], timeout=300)
+        out += part
+        if rc != 0:
+            ok = False
+            break
     print(("  ✓" if ok else "  ✗") + " 语法检查（compileall）")
     if not ok:
         print(out[-800:])

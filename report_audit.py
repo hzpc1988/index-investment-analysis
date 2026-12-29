@@ -36,8 +36,18 @@ PUBLIC_WARNING_AUDIT_MIN_VERSION = 481
 OFFICIAL_CALENDAR_HISTORY_MIN_VERSION = 482
 OFFICIAL_CALENDAR_HISTORY_REQUIRED_YEARS = {
     "cn": tuple(range(1998, 2028)),
-    "hk": tuple(range(2016, 2028)),
+    # v483: 港股生产修复后已核验年份；2014 官方原始证据不完整（evidence_partial），
+    # 2001–2011 同理，均不计入“已核验”，但生产必须与官方推导日历逐日一致。
+    "hk": (2012, 2013) + tuple(range(2015, 2028)),
 }
+# v483：本证据包的独立状态要求。2001–2011、2014 的原始官方证据存在已记录
+# 缺口，必须如实为 evidence_partial，不能因生产逐日一致就提升为已核验；
+# 1997–2000 保持生产不可比；2001–2019 生产必须逐日来自官方历史日历，
+# 2020–2027 才允许声明式 exchange_calendars 或官方年度日历。
+OFFICIAL_CALENDAR_HISTORY_HK_PARTIAL_YEARS = tuple(range(2001, 2012)) + (2014,)
+OFFICIAL_CALENDAR_HISTORY_HK_UNAVAILABLE_YEARS = tuple(range(1997, 2001))
+OFFICIAL_CALENDAR_HISTORY_HK_OFFICIAL_HISTORY_YEARS = tuple(range(2001, 2020))
+OFFICIAL_CALENDAR_HISTORY_HK_MODERN_YEARS = tuple(range(2020, 2028))
 
 
 def _check(checks: list[dict[str, Any]], cid: str, ok: bool, **extra: Any) -> bool:
@@ -71,10 +81,12 @@ def _embedded(html_text: str) -> tuple[dict[str, str], dict[str, str], list[str]
 
 
 def audit_official_calendar_history(root: pathlib.Path) -> tuple[list[str], dict[str, Any]]:
-    """独立复核历史官方开市证据，并核对政策允许的已核验年份范围。
+    """独立复核历史官方开市证据，并核对 v483 后的生产日历与如实状态。
 
-    只读取冻结/仓库内的官方证据包；不修改生产 HSI 代理，也不把待 HSI 修复的
-    港股年份冒充已核验。
+    只读取冻结/仓库内的官方证据包。v483 已把港股 2001–2019 生产开市日历改为
+    官方历史日历依据；任何可比年份的生产差异都必须为 0。证据不完整的港股年份
+    （2001–2011、2014）如实允许为 evidence_partial，绝不冒充 official_verified；
+    1997–2000 保持 production_unavailable；pending_hsi_repair 必须为空。
     """
     import official_calendar_history as OCH
 
@@ -96,16 +108,125 @@ def audit_official_calendar_history(root: pathlib.Path) -> tuple[list[str], dict
             issues.append(
                 f"{area}: required official-verified years missing: {missing[:8]}"
             )
+    if any((report.get("pending_hsi_repair_years") or {}).values()):
+        issues.append(
+            "pending_hsi_repair_years must be empty after the v483 production repair: "
+            f"{report.get('pending_hsi_repair_years')}"
+        )
     markets = report.get("markets") or {}
+    partial: dict[str, list[int]] = {"cn": [], "hk": []}
     for area in ("cn", "hk"):
         years = ((markets.get(area) or {}).get("years") or {})
         for y, rec in years.items():
             status = str((rec or {}).get("status") or "")
-            if status in ("production_differs", "evidence_partial"):
-                issues.append(f"{area}:{y}: {status}")
+            prod = (rec or {}).get("production") or {}
+            comparable = bool(prod.get("comparable"))
+            diff_count = prod.get("diff_count")
+            if comparable and diff_count not in (0, None):
+                issues.append(f"{area}:{y}: production_differs: {diff_count} day(s)")
+            if status == "official_verified":
+                continue
+            if status == "evidence_partial":
+                # 只允许港股证据缺口年份；且上面的逐日差异检查已要求生产=官方推导。
+                if area == "hk":
+                    partial[area].append(int(y))
+                else:
+                    issues.append(f"{area}:{y}: evidence_partial")
+                continue
+            if status == "production_unavailable":
+                continue
+            issues.append(f"{area}:{y}: {status}")
+    # v483：硬性核对“如实状态”与生产来源，防止只改元数据（把缺口年谎报为
+    # official_verified，或把证据不完整年份谎报为完整）绕过证据审计。
+    hk_years = ((markets.get("hk") or {}).get("years") or {})
+    for y in OFFICIAL_CALENDAR_HISTORY_HK_PARTIAL_YEARS:
+        rec = hk_years.get(str(y)) or {}
+        if str(rec.get("status") or "") != "evidence_partial":
+            issues.append(
+                f"hk:{y}: expected evidence_partial for this frozen evidence bundle "
+                f"(raw official gaps recorded), got {rec.get('status')!r}"
+            )
+    for y in OFFICIAL_CALENDAR_HISTORY_HK_UNAVAILABLE_YEARS:
+        rec = hk_years.get(str(y)) or {}
+        if str(rec.get("status") or "") != "production_unavailable":
+            issues.append(
+                f"hk:{y}: expected production_unavailable, got {rec.get('status')!r}"
+            )
+    for y in OFFICIAL_CALENDAR_HISTORY_HK_OFFICIAL_HISTORY_YEARS:
+        rec = hk_years.get(str(y)) or {}
+        prod = rec.get("production") or {}
+        sc = prod.get("source_counts") or {}
+        days = prod.get("days_compared")
+        if (prod.get("comparable") is not True or not sc
+                or set(sc) != {"hk_official_history"}
+                or sc.get("hk_official_history") != days):
+            issues.append(
+                f"hk:{y}: production must use hk_official_history for every compared day, "
+                f"got {sc} (days_compared={days}, comparable={prod.get('comparable')})"
+            )
+    for y in OFFICIAL_CALENDAR_HISTORY_HK_MODERN_YEARS:
+        rec = hk_years.get(str(y)) or {}
+        prod = rec.get("production") or {}
+        sc = prod.get("source_counts") or {}
+        bad_sources = sorted(
+            str(src) for src in sc
+            if not (str(src).startswith("exchange_calendars:") or src == "official_calendar")
+        )
+        if prod.get("comparable") is not True or not sc or bad_sources:
+            issues.append(
+                f"hk:{y}: production must use exchange_calendars/official calendar "
+                f"(not a benchmark proxy), got {sc}"
+            )
+    # v483：绑定生产港股日历文件自报的元数据与独立证据报告，防止只改说明性
+    # 元数据（official_verified_years / evidence_partial_years / manifest 哈希）
+    # 就把证据缺口年谎报为已核验。
+    try:
+        import hk_official_calendar as HKC
+        hk_prov = HKC.provenance()
+    except Exception as exc:  # noqa: BLE001
+        issues.append(f"hk_calendar: provenance unavailable: {type(exc).__name__}: {exc}")
+    else:
+        if hk_prov.get("complete_open_dates") is not True:
+            issues.append("hk_calendar: production official-history calendar missing/invalid")
+        if (str(hk_prov.get("coverage_start")) != "2001-01-01"
+                or str(hk_prov.get("coverage_end")) != "2019-12-31"):
+            issues.append(
+                "hk_calendar: unexpected coverage "
+                f"{hk_prov.get('coverage_start')}..{hk_prov.get('coverage_end')}"
+            )
+        if (str(hk_prov.get("evidence_manifest_canonical_sha256") or "")
+                != str(report.get("manifest_sha256") or "")):
+            issues.append(
+                "hk_calendar: evidence_manifest_canonical_sha256 does not match "
+                "the verified evidence manifest"
+            )
+        expected_verified = sorted(
+            int(y) for y in (report.get("official_verified_years") or {}).get("hk", [])
+            if 2001 <= int(y) <= 2019
+        )
+        expected_partial = sorted(
+            int(y) for y, rec in hk_years.items()
+            if str((rec or {}).get("status") or "") == "evidence_partial"
+        )
+        try:
+            got_verified = sorted(int(y) for y in hk_prov.get("official_verified_years") or [])
+            got_partial = sorted(int(y) for y in hk_prov.get("evidence_partial_years") or [])
+        except (TypeError, ValueError):
+            got_verified, got_partial = None, None
+        if got_verified != expected_verified:
+            issues.append(
+                "hk_calendar: official_verified_years metadata does not match verified "
+                f"evidence: {got_verified} != {expected_verified}"
+            )
+        if got_partial != expected_partial:
+            issues.append(
+                "hk_calendar: evidence_partial_years metadata does not match evidence "
+                f"status: {got_partial} != {expected_partial}"
+            )
     coverage = {
         "ok": not issues,
         "official_verified_ranges": report.get("official_verified_ranges") or {},
+        "evidence_partial_years": {k: sorted(v) for k, v in partial.items()},
         "pending_hsi_repair_years": report.get("pending_hsi_repair_years") or {},
         "production_unavailable_years": report.get("production_unavailable_years") or {},
         "manifest_sha256": report.get("manifest_sha256"),
@@ -1138,8 +1259,8 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
                 "required": True, "ok": False,
                 "error": f"{type(exc).__name__}: {exc}",
             }
-    # v482：历史官方开市日历证据独立核验。生产 HSI 修复按用户决定后置；
-    # 官方已核验年份必须覆盖既定最小范围，待 HSI 修复年份明确记为未核验。
+    # v482/v483：历史官方开市日历证据独立核验。v483 完成 HSI 生产修复；
+    # 已核验年份必须覆盖既定最小范围，证据缺口年份如实记 evidence_partial。
     _official_version = C.parse_version(manifest.get("version"))
     _official_required = (
         _official_version is None

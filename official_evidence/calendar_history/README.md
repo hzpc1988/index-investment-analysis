@@ -2,8 +2,11 @@
 
 This directory is the frozen, hash-pinned evidence bundle used by
 `official_calendar_history.py`. It is independent of the production calendar
-selection in `valuation_window.py`; the production HSI logic is not changed by
-this bundle. `reports_distribution/20261227/distribution_oracle_inputs.json.gz`
+selection in `valuation_window.py`; v483 completed the HSI production repair:
+production reads the official-derived HK historical calendar (repository-root
+`market_calendar_hk.json`, generated from this bundle's official open-day sets
+for 2001-2019). The raw/text evidence remains read-only; v483 updated the policy
+and notes in `manifest.json` and rebuilt `verification_report.json`. `reports_distribution/20261227/distribution_oracle_inputs.json.gz`
 is used only as a frozen *comparison* input (see `benchmarks.json`), not as
 official calendar evidence.
 
@@ -12,15 +15,18 @@ official calendar evidence.
 | Market / years | Evidence coverage | Status | Production `market_open` difference |
 | --- | --- | --- | --- |
 | A-share 1998-2027 (30 market-years) | Complete | `official_verified` | 0 in every year |
-| Hong Kong 2016-2027 (12 market-years) | Complete | `official_verified` | 0 in every year |
-| Hong Kong 2001-2015 | Derived from official publications / calendars (with recorded raw gaps for 2001-2011) | `pending_hsi_repair` | Known non-zero years: 2001=19, 2008=1, 2010=2, 2011=5, 2012=4, 2013=9, 2015=3; 2002-2007, 2009 and 2014 are 0 but are still not `official_verified` |
+| Hong Kong 2012-2013, 2015-2027 (15 market-years) | Complete | `official_verified` | 0 in every year (2012-2019 production uses the official historical HK calendar after v483; 2020-2027 exchange_calendars already matched) |
+| Hong Kong 2001-2011, 2014 (12 market-years) | Derived from official publications / calendars (recorded raw gaps; 2014 partial) | `evidence_partial` | 0 in every year after the v483 production repair (production uses the official-derived HK calendar; evidence remains incomplete, so not promoted to `official_verified`) |
 | Hong Kong 1997-2000 | Partial / reconstructed evidence | `production_unavailable` | Not comparable: HSI observations are absent or insufficient in production |
 
-**Total `official_verified`: 42 market-years.** Policy is mandatory: Hong Kong
-1997-2000 is reported as production unavailable and Hong Kong 2001-2015 is
-reported as pending the separate HSI repair even when the current difference is
-zero (for example 2014). The policy is encoded in `manifest.json` and checked
-by the verifier, so deleting or weakening these exclusions fails verification.
+**Total `official_verified`: 45 market-years.** v483 completes the HSI production
+repair: Hong Kong 2001-2019 production uses the official-derived HK calendar
+(`market_calendar_hk.json`), and no year is `pending_hsi_repair`. The policy in
+`manifest.json` keeps Hong Kong 1997-2000 as production unavailable and requires
+the pending set to be empty; 2001-2011 and 2014 are honestly reported as
+`evidence_partial` (recorded raw gaps) even though production now matches the
+official derived days with zero differences. Deleting or weakening these policy
+checks fails verification.
 
 ### Corrections pinned by this bundle
 
@@ -28,13 +34,15 @@ by the verifier, so deleting or weakening these exclusions fails verification.
   Fact Book 2011 reports **246** actual trading days for 2011 (p.17 and p.540);
   the fact book's schedule count before the one-off closure is 247. The
   normalized data treats 247 as scheduled days and removes 2011-09-29, giving
-  246 actual open days. Production currently marks 2011-09-29 open, and the
-  five 2011 differences include that date.
+  246 actual open days. Before v483 production marked 2011-09-29 open and the
+  five 2011 differences included that date; after the v483 production repair it
+  is closed as official evidence requires.
 - Hong Kong 2013: 2013-08-14 was a full-day typhoon closure, leaving **244**
   actual open days.
 - Hong Kong 2015: 2015-09-03 was a one-off special public holiday and full-day
-  closure; production is correctly closed on that date. The three 2015
-  differences are other dates, not 2015-09-03.
+  closure; production is closed on that date. The pre-v483 three 2015
+  differences were other dates, not 2015-09-03, and are eliminated by the v483
+  production repair.
 - Half-day or intraday-interrupted sessions remain open days under the
   "any session exists" convention: 2012-07-24, 2014-01-30, 2014-09-16,
   2014-12-24, 2014-12-31 and 2019-07-31 are present in the official day sets.
@@ -105,8 +113,10 @@ and their SHA-256 are untouched, and only the text SHA-256 values in
     stored. Each year's stored Fact Book count corroborates the count.
   - 2010/2011/2014: a standalone annual holiday schedule/gazette was not
     stored. 2011 has a stored official no-trading notice and Fact Book count;
-    2014 has the stored Fact Book raw PDF and count. These years remain
-    `pending_hsi_repair` under policy.
+    2014 has the stored Fact Book raw PDF and count. After v483 production uses
+    the official-derived calendar for these years and matches with zero
+    differences, but the raw evidence remains incomplete, so they are reported
+    as `evidence_partial`, not `official_verified`.
 - Some older HKEX PDFs (`hk_factbook_1999` through `hk_factbook_2011`,
   `hk_calendar_2012`) have no live `source_url` recorded; their
   `source_document` field identifies the official publication, and raw files
@@ -127,12 +137,24 @@ and their SHA-256 are untouched, and only the text SHA-256 values in
    the official calendars, schedules or 2019 page events. Scheduled days must
    equal actual days union temporary closures; no temporary closure may remain
    an "open" day; listed closure dates must be supported by closure sources.
-4. The production comparison is rebuilt against the frozen benchmark snapshot
-   and current `valuation_window.market_open`; the saved
-   `verification_report.json` must exactly match the recomputed report and
-   successful `official_verified` claims require complete evidence.
+4. The production comparison is rebuilt against current
+   `valuation_window.market_open` (which uses `market_calendar_hk.json` for HK
+   2001-2019 after v483) and the frozen benchmark snapshot for any remaining
+   proxy-covered years; every comparable year must match official evidence on
+   every day (diff 0). The saved `verification_report.json` must exactly match
+   the recomputed report and successful `official_verified` claims require
+   complete evidence; evidence-partial years are allowed only for HK
+   2001-2011/2014 and never count as verified. Production source is part of the
+   claim: HK 2001-2019 must use `hk_official_history` for every compared day
+   and HK 2020-2027 must use `exchange_calendars`/official calendar; a
+   benchmark-observation proxy matching by coincidence is reported as
+   `production_source_mismatch`, never `official_verified`.
 5. Any mismatch, missing raw/text file, unsupported policy change or tampered
-   saved report returns `ok: false` or raises `EvidenceError`.
+   saved report returns `ok: false` or raises `EvidenceError`. The independent
+   `report_audit.audit_official_calendar_history()` additionally hard-requires
+   HK 2001-2011/2014 to stay `evidence_partial`, HK 1997-2000 to stay
+   `production_unavailable`, and the production sources above, so changing only
+   metadata cannot promote a year to `official_verified`.
 
 ## Files and commands
 
@@ -144,7 +166,10 @@ and their SHA-256 are untouched, and only the text SHA-256 values in
   a comparison proxy, **not** official evidence.
 - `verification_report.json`: schema
   `iia-official-calendar-history-report/1`; per-year statuses, evidence levels,
-  production diffs and the 42-year verified totals.
+  production diffs and the 45-market-year verified totals.
+- Repository-root `market_calendar_hk.json` (not inside this evidence bundle):
+  production HK daily open/closed sessions 2001-2019 generated from this
+  bundle's official open-day sets; audited against the evidence on every run.
 - `raw/` and `text/`: raw official HTML/PDF bytes and deterministic extracted
   text, keyed by market and source id.
 

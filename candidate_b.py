@@ -20,6 +20,7 @@ import pathlib
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
@@ -31,6 +32,7 @@ CACHE_DIR = config.CACHE_DIR / "candidate_b"
 SCHEMA = "iia-candidate-b/1"
 SSE_URL = "https://query.sse.com.cn/commonSoaQuery.do"
 SZSE_URL = "https://www.szse.cn/api/report/ShowReport/data"
+SZSE_HTTP_URL = "http://www.szse.cn/api/report/ShowReport/data"
 SSE_REFERER = "https://www.sse.com.cn/assortment/fund/etf/list/"
 SZSE_REFERER = "https://fund.szse.cn/marketdata/etf/"
 CSINDEX_BASE = "https://www.csindex.com.cn/csindex-home"
@@ -147,11 +149,15 @@ def build_feasibility_gate(obj: dict[str, Any]) -> dict[str, Any]:
         "sources": {
             "exchange_etf_catalog": {
                 "publisher": "上海证券交易所、深圳证券交易所",
-                "endpoints": [SSE_URL, SZSE_URL],
+                "endpoints": [SSE_URL, *(cov.get("szse_endpoints") or [SZSE_URL])],
                 "mapping": "SSE FUND_LIST INDEX_CODE/listingDate；SZSE fund_etf 拟合指数 nhzs；SZSE 1000_lf(selectJjlb=ETF) ssrq 上市日期",
                 "coverage": {"sse_rows": cov.get("sse_rows"), "szse_rows": cov.get("szse_rows"),
                              "szse_listing_rows": cov.get("szse_listing_rows"),
-                             "szse_listing_pages": cov.get("szse_listing_page_count")},
+                             "szse_listing_pages": cov.get("szse_listing_page_count"),
+                             "szse_transport": cov.get("szse_transport"),
+                             "szse_https_fallback_reason": cov.get("szse_https_fallback_reason")},
+                "transport": {"sse": "https", "szse": cov.get("szse_transport"),
+                              "szse_https_fallback_reason": cov.get("szse_https_fallback_reason")},
                 "terms": "交易所官网公开 ETF 目录；独立核验/候选全集映射，不替代基金合同",
             },
             "csindex_fund_product_table": {
@@ -196,6 +202,14 @@ def _canonical_hash(payload: dict[str, Any]) -> str:
                                      separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+class CandidateBFetchError(RuntimeError):
+    """候选 B 抓取失败；保留最后一次底层异常，供传输层回退判定（不吞掉错误）。"""
+
+    def __init__(self, message: str, cause: BaseException | None = None):
+        super().__init__(message)
+        self.cause = cause
+
+
 def _fetch_bytes(url: str, headers: dict[str, str], *, timeout: int = 30) -> bytes:
     last: Exception | None = None
     for attempt in range(3):
@@ -206,7 +220,32 @@ def _fetch_bytes(url: str, headers: dict[str, str], *, timeout: int = 30) -> byt
             last = exc
             if attempt < 2:
                 time.sleep(0.5 * (attempt + 1))
-    raise RuntimeError(f"candidate B fetch failed: {type(last).__name__}: {last}")
+    raise CandidateBFetchError(f"candidate B fetch failed: {type(last).__name__}: {last}", last)
+
+
+def _szse_https_fallback_allowed(exc: BaseException) -> bool:
+    """深交所 HTTPS 仅在传输/协议层失败时允许回退到同域官方 HTTP 入口。
+
+    - 源端明确返回的 HTTP 状态错误（4xx/5xx）不得回退，保持 fail-closed；
+    - 证书身份校验失败不得降级为明文；
+    - 仅连接被关闭/重置、超时、协议中断等（如 2026-12-29 实测的
+      ``RemoteDisconnected``：TLS 握手完成后服务端零字节关闭）才允许回退。
+    """
+    import http.client
+    import ssl
+
+    cause = exc.cause if isinstance(exc, CandidateBFetchError) else exc
+    if isinstance(cause, urllib.error.HTTPError):
+        return False
+    if isinstance(cause, ssl.SSLCertVerificationError):
+        return False
+    if isinstance(cause, urllib.error.URLError):
+        reason = cause.reason
+        if isinstance(reason, (ssl.SSLCertVerificationError, urllib.error.HTTPError)):
+            return False
+        return isinstance(reason, (OSError, http.client.HTTPException, ssl.SSLError, str))
+    return isinstance(cause, (http.client.HTTPException, ConnectionError, TimeoutError,
+                              OSError, ssl.SSLError))
 
 
 def _index_token(value: Any) -> str | None:
@@ -250,6 +289,34 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
     _sse_total = (sse_obj.get("pageHelp") or {}).get("total")
     if _sse_total is not None and len(sse_rows) != int(_sse_total):
         raise RuntimeError(f"SSE FUND_LIST 不完整：rows={len(sse_rows)} total={_sse_total}")
+    # v483：深交所同域 HTTPS 入口在 2026-12-29 实测 TLS 握手成功后零字节关闭
+    # （Python/OpenSSL、curl/Schannel、Node 均复现；HTTP/2 亦同），但其官方 HTTP
+    # 入口返回同一最新目录（fund_etf 79 页/787 条、1000_lf 40 页/787 条）。
+    # 仅传输层失败时回退到同域官方 HTTP，并如实记录 transport/endpoint/reason。
+    szse_used: list[str] = []
+    szse_scheme = {"value": "https"}
+    szse_fallback_reason = ""
+
+    def _szse_fetch(params: dict[str, str]) -> bytes:
+        nonlocal szse_fallback_reason
+        query = "?" + urllib.parse.urlencode(params)
+        if szse_scheme["value"] == "https":
+            try:
+                raw = _fetch_bytes(SZSE_URL + query, {"Referer": SZSE_REFERER}, timeout=timeout)
+                if SZSE_URL not in szse_used:
+                    szse_used.append(SZSE_URL)
+                return raw
+            except CandidateBFetchError as exc:
+                if not _szse_https_fallback_allowed(exc):
+                    raise
+                cause = exc.cause
+                szse_fallback_reason = f"{type(cause).__name__}: {str(cause)[:160]}"
+                szse_scheme["value"] = "http"
+        raw = _fetch_bytes(SZSE_HTTP_URL + query, {"Referer": SZSE_REFERER}, timeout=timeout)
+        if SZSE_HTTP_URL not in szse_used:
+            szse_used.append(SZSE_HTTP_URL)
+        return raw
+
     by_index: dict[str, list[dict[str, Any]]] = {}
     master: set[str] = set()
     unmapped: set[str] = set()
@@ -279,9 +346,8 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
     pages: int | None = None
     szse_rows_total = 0
     while pages is None or page <= pages:
-        u = SZSE_URL + "?" + urllib.parse.urlencode(
-            {"SHOWTYPE": "JSON", "CATALOGID": "fund_etf", "TABKEY": "tab1", "PAGENO": str(page)})
-        raw = _fetch_bytes(u, {"Referer": SZSE_REFERER}, timeout=timeout)
+        raw = _szse_fetch({"SHOWTYPE": "JSON", "CATALOGID": "fund_etf",
+                           "TABKEY": "tab1", "PAGENO": str(page)})
         szse_hashes.append(hashlib.sha256(raw).hexdigest())
         text = raw.decode("utf-8")
         szse_pages.append(text)
@@ -326,10 +392,8 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
     lf_page = 1
     lf_pages: int | None = None
     while lf_pages is None or lf_page <= lf_pages:
-        u = SZSE_URL + "?" + urllib.parse.urlencode(
-            {"SHOWTYPE": "JSON", "CATALOGID": "1000_lf", "TABKEY": "tab1",
-             "PAGENO": str(lf_page), "selectJjlb": "ETF"})
-        raw = _fetch_bytes(u, {"Referer": SZSE_REFERER}, timeout=timeout)
+        raw = _szse_fetch({"SHOWTYPE": "JSON", "CATALOGID": "1000_lf", "TABKEY": "tab1",
+                           "PAGENO": str(lf_page), "selectJjlb": "ETF"})
         szse_listing_hashes.append(hashlib.sha256(raw).hexdigest())
         text = raw.decode("utf-8")
         szse_listing_pages.append(text)
@@ -490,6 +554,9 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
             "szse_listing_page_count": len(szse_listing_pages),
             "szse_listing_rows": szse_listing_total,
             "szse_listing_dated": len(szse_listing_map),
+            "szse_transport": "+".join("https" if u == SZSE_URL else "http" for u in szse_used),
+            "szse_endpoints": list(szse_used),
+            "szse_https_fallback_reason": szse_fallback_reason,
             "index_count": len(by_index), "fund_count": len(master),
             "unmapped_count": len(unmapped),
             "exchange_fund_count": len(master),
@@ -511,13 +578,19 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
             "pit_missing_basis": "仅验证交易所上市日覆盖；当前目录不含退市日/跟踪关系历史，历史 as_of 不声称候选全集完整",
         }},
         "terms": "交易所官网公开 ETF 目录 + 中证指数官网公开相关产品表快照；仅作独立候选全集/跟踪指数映射/成立日 PIT 近似，不替代基金合同",
-        "source_urls": [SSE_URL, SZSE_URL, CSINDEX_BASE + "/index-list/queryByIndexCode/{index_code}"],
+        "source_urls": [SSE_URL, *(szse_used or [SZSE_URL]),
+                        CSINDEX_BASE + "/index-list/queryByIndexCode/{index_code}"],
         "components": {
             "exchange_etf_catalog": {"publisher": "上海证券交易所/深圳证券交易所",
                                      "independence": "交易所官方 ETF 上市目录，独立于理杏仁",
                                      "rows": {"sse": len(sse_rows), "szse": szse_rows_total},
                                      "listing_date_source": "SSE listingDate + SZSE 1000_lf ssrq",
-                                     "listing_pages": len(szse_listing_pages)},
+                                     "listing_pages": len(szse_listing_pages),
+                                     "transport": {
+                                         "sse": "https",
+                                         "szse": "+".join("https" if u == SZSE_URL else "http"
+                                                          for u in szse_used),
+                                         "szse_https_fallback_reason": szse_fallback_reason}},
             "csindex_product_table": {"publisher": "中证指数有限公司",
                                       "independence": "指数公司官方相关产品表，独立于理杏仁与交易所目录",
                                       "queried_indices": csindex_queried, "ok": len(csindex_hashes),

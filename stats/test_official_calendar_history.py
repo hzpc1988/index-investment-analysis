@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 """Offline fail-closed tests for the independent official market-calendar evidence.
 
-The tests pin the 42 officially verified market-years (A-share 1998-2027 and
-Hong Kong 2016-2027), the policy exclusion of Hong Kong 2001-2015 pending the
-HSI repair, and the production-unavailable Hong Kong 1997-2000 range.
+v483: the HSI production repair is complete. The tests pin the 45 officially
+verified market-years (A-share 1998-2027 and Hong Kong 2012-2013, 2015-2027),
+the evidence-partial Hong Kong 2001-2011 and 2014 years (production uses the
+official-derived calendar, raw evidence still has recorded gaps), and the
+production-unavailable Hong Kong 1997-2000 range.
 """
 from __future__ import annotations
 
@@ -54,14 +56,16 @@ def test_verified_bundle_is_consistent_and_offline() -> None:
     assert report["schema"] == "iia-official-calendar-history-report/1"
     assert report["official_verified_years"] == {
         "cn": list(range(1998, 2028)),
-        "hk": list(range(2016, 2028)),
+        "hk": [2012, 2013] + list(range(2015, 2028)),
     }
-    assert report["official_verified_ranges"] == {"cn": ["1998-2027"], "hk": ["2016-2027"]}
-    assert report["pending_hsi_repair_years"] == {"cn": [], "hk": list(range(2001, 2016))}
+    assert report["official_verified_ranges"] == {
+        "cn": ["1998-2027"], "hk": ["2012-2013", "2015-2027"],
+    }
+    assert report["pending_hsi_repair_years"] == {"cn": [], "hk": []}
     assert report["production_unavailable_years"] == {"cn": [], "hk": list(range(1997, 2001))}
     assert report["totals"] == {
-        "by_market": {"cn": 30, "hk": 12},
-        "official_verified_market_years": 42,
+        "by_market": {"cn": 30, "hk": 15},
+        "official_verified_market_years": 45,
     }
     # Registering the frozen proxy benchmarks during comparison must not leak
     # global state into valuation_window.
@@ -80,19 +84,24 @@ def test_production_diffs_and_policy_statuses() -> None:
         assert rec["production"]["diff_count"] == 0
         assert rec["official_open_days_count"] == len(och.official_open_days("cn", year))
 
-    for year in range(2016, 2028):
+    for year in [2012, 2013] + list(range(2015, 2028)):
         rec = hk_years[str(year)]
         assert rec["status"] == "official_verified"
         assert rec["production"]["comparable"] is True
         assert rec["production"]["diff_count"] == 0
         assert rec["official_open_days_count"] == len(och.official_open_days("hk", year))
 
-    # HK 2001-2015 must remain pending even where the current production diff
-    # happens to be zero (for example 2014).
-    for year in range(2001, 2016):
+    # v483: production now uses the official-derived HK calendar for 2001-2019.
+    # 2001-2011 and 2014 are evidence-partial (raw gaps), never promoted to
+    # official_verified, but production must match the official derived days.
+    for year in list(range(2001, 2012)) + [2014]:
         rec = hk_years[str(year)]
-        assert rec["status"] == "pending_hsi_repair"
-        assert rec["policy_override"] is True
+        assert rec["status"] == "evidence_partial"
+        assert rec["policy_override"] is False
+        assert rec["production"]["comparable"] is True
+        assert rec["production"]["diff_count"] == 0
+        assert rec["production"]["source_counts"].get("hk_official_history", 0) >= 365
+        assert rec["official_open_days_count"] == len(och.official_open_days("hk", year))
     for year in range(1997, 2001):
         rec = hk_years[str(year)]
         assert rec["status"] == "production_unavailable"
@@ -100,12 +109,12 @@ def test_production_diffs_and_policy_statuses() -> None:
         assert rec["production"]["comparable"] is False
         assert rec["production"]["diff_count"] is None
 
-    known_diffs = {2001: 19, 2008: 1, 2010: 2, 2011: 5, 2012: 4, 2013: 9, 2014: 0, 2015: 3}
-    for year, count in known_diffs.items():
-        assert hk_years[str(year)]["production"]["diff_count"] == count
+    # All comparable HK years 2001-2027 now have zero production differences.
+    for year in range(2001, 2028):
+        assert hk_years[str(year)]["production"]["diff_count"] == 0
     assert hk_years["2011"]["official_open_days_count"] == 246
     assert hk_years["2013"]["official_open_days_count"] == 244
-    assert hk_years["2014"]["status"] == "pending_hsi_repair"
+    assert hk_years["2014"]["status"] == "evidence_partial"
 
 
 def test_evidence_levels_and_completeness() -> None:
@@ -221,11 +230,11 @@ def test_tampered_year_dates_are_rejected(tmp_path: pathlib.Path) -> None:
 
 def test_tampered_policy_is_rejected(tmp_path: pathlib.Path) -> None:
     manifest, path = _copy_manifest(tmp_path)
-    manifest["policy"]["hk_pending_hsi_repair_years"].remove(2015)
+    manifest["policy"]["hk_pending_hsi_repair_years"] = [2015]
     _dump(path, manifest)
     res = _verify_manifest(path)
     assert res["ok"] is False
-    assert any("mandated 2001-2015" in err for err in res["errors"])
+    assert any("mandated v483 empty set" in err for err in res["errors"])
 
 
 def test_tampered_saved_report_is_rejected(tmp_path: pathlib.Path) -> None:

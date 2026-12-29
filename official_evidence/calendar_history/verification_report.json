@@ -1,6 +1,6 @@
 {
  "benchmarks_sha256": "9c26c2e6f267a61d55958bb879a00f24da55cefb4d1614a6f01f49740354b71d",
- "manifest_sha256": "905126919d1f9b8787ccc16cdb9280945b0094f6e7f2b3417674a21bbbaf8d0a",
+ "manifest_sha256": "2a82b24ef223d9bd65ff8386a95836f3ddbc563b1f50540e271f3066c9d5780a",
  "markets": {
   "cn": {
    "years": {
@@ -16,6 +16,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -37,6 +38,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -58,6 +60,7 @@
       "days_compared": 366,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 366
       }
@@ -79,6 +82,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -100,6 +104,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -121,6 +126,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -142,6 +148,7 @@
       "days_compared": 366,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 366
       }
@@ -163,6 +170,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -184,6 +192,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -205,6 +214,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -226,6 +236,7 @@
       "days_compared": 366,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 366
       }
@@ -247,6 +258,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -268,6 +280,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -289,6 +302,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -310,6 +324,7 @@
       "days_compared": 366,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 366
       }
@@ -331,6 +346,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -352,6 +368,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -373,6 +390,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -395,6 +413,7 @@
       "days_compared": 366,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 366
       }
@@ -416,6 +435,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -437,6 +457,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -459,6 +480,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "benchmark_observation:cn=000001 上证指数": 365
       }
@@ -481,6 +503,7 @@
       "days_compared": 366,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "exchange_calendars:exchange_calendars 4.13.4": 366
       }
@@ -503,6 +526,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "exchange_calendars:exchange_calendars 4.13.4": 365
       }
@@ -524,6 +548,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "exchange_calendars:exchange_calendars 4.13.4": 365
       }
@@ -545,6 +570,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "exchange_calendars:exchange_calendars 4.13.4": 365
       }
@@ -566,6 +592,7 @@
       "days_compared": 366,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "exchange_calendars:exchange_calendars 4.13.4": 366
       }
@@ -587,6 +614,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "exchange_calendars:exchange_calendars 4.13.4": 365
       }
@@ -608,6 +636,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "official_calendar": 365
       }
@@ -629,6 +658,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "official_calendar": 365
       }
@@ -654,6 +684,7 @@
       "days_compared": 0,
       "diff_count": null,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {}
      },
      "source_ids": [
@@ -673,6 +704,7 @@
       "days_compared": 0,
       "diff_count": null,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {}
      },
      "source_ids": [
@@ -692,6 +724,7 @@
       "days_compared": 0,
       "diff_count": null,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {}
      },
      "source_ids": [
@@ -711,6 +744,7 @@
       "days_compared": 0,
       "diff_count": null,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {}
      },
      "source_ids": [
@@ -722,143 +756,29 @@
      "evidence_complete": false,
      "evidence_level": "official_publication",
      "official_open_days_count": 243,
-     "policy_override": true,
+     "policy_override": false,
      "production": {
       "benchmark_observations_in_year": 226,
       "comparable": true,
       "comparison_reason": "",
       "days_compared": 365,
-      "diff_count": 19,
-      "diffs": [
-       {
-        "date": "2001-01-02",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-03",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-04",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-05",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-08",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-09",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-10",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-11",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-12",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-15",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-16",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-17",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-18",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-19",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-22",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-23",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-29",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-01-30",
-        "official_open": true,
-        "production_open": false,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2001-10-25",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       }
-      ],
+      "diff_count": 0,
+      "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 365
+       "hk_official_history": 365
       }
      },
      "source_ids": [
       "hk_factbook_2001"
      ],
-     "status": "pending_hsi_repair"
+     "status": "evidence_partial"
     },
     "2002": {
      "evidence_complete": false,
      "evidence_level": "official_publication",
      "official_open_days_count": 247,
-     "policy_override": true,
+     "policy_override": false,
      "production": {
       "benchmark_observations_in_year": 247,
       "comparable": true,
@@ -866,20 +786,21 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 365
+       "hk_official_history": 365
       }
      },
      "source_ids": [
       "hk_factbook_2002"
      ],
-     "status": "pending_hsi_repair"
+     "status": "evidence_partial"
     },
     "2003": {
      "evidence_complete": false,
      "evidence_level": "official_publication",
      "official_open_days_count": 248,
-     "policy_override": true,
+     "policy_override": false,
      "production": {
       "benchmark_observations_in_year": 248,
       "comparable": true,
@@ -887,20 +808,21 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 365
+       "hk_official_history": 365
       }
      },
      "source_ids": [
       "hk_factbook_2003"
      ],
-     "status": "pending_hsi_repair"
+     "status": "evidence_partial"
     },
     "2004": {
      "evidence_complete": false,
      "evidence_level": "official_publication",
      "official_open_days_count": 249,
-     "policy_override": true,
+     "policy_override": false,
      "production": {
       "benchmark_observations_in_year": 249,
       "comparable": true,
@@ -908,20 +830,21 @@
       "days_compared": 366,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 366
+       "hk_official_history": 366
       }
      },
      "source_ids": [
       "hk_factbook_2004"
      ],
-     "status": "pending_hsi_repair"
+     "status": "evidence_partial"
     },
     "2005": {
      "evidence_complete": false,
      "evidence_level": "official_publication",
      "official_open_days_count": 247,
-     "policy_override": true,
+     "policy_override": false,
      "production": {
       "benchmark_observations_in_year": 247,
       "comparable": true,
@@ -929,20 +852,21 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 365
+       "hk_official_history": 365
       }
      },
      "source_ids": [
       "hk_factbook_2005"
      ],
-     "status": "pending_hsi_repair"
+     "status": "evidence_partial"
     },
     "2006": {
      "evidence_complete": false,
      "evidence_level": "official_publication",
      "official_open_days_count": 247,
-     "policy_override": true,
+     "policy_override": false,
      "production": {
       "benchmark_observations_in_year": 247,
       "comparable": true,
@@ -950,20 +874,21 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 365
+       "hk_official_history": 365
       }
      },
      "source_ids": [
       "hk_factbook_2006"
      ],
-     "status": "pending_hsi_repair"
+     "status": "evidence_partial"
     },
     "2007": {
      "evidence_complete": false,
      "evidence_level": "official_publication",
      "official_open_days_count": 246,
-     "policy_override": true,
+     "policy_override": false,
      "production": {
       "benchmark_observations_in_year": 246,
       "comparable": true,
@@ -971,48 +896,43 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 365
+       "hk_official_history": 365
       }
      },
      "source_ids": [
       "hk_factbook_2007"
      ],
-     "status": "pending_hsi_repair"
+     "status": "evidence_partial"
     },
     "2008": {
      "evidence_complete": false,
      "evidence_level": "official_publication",
      "official_open_days_count": 245,
-     "policy_override": true,
+     "policy_override": false,
      "production": {
       "benchmark_observations_in_year": 246,
       "comparable": true,
       "comparison_reason": "",
       "days_compared": 366,
-      "diff_count": 1,
-      "diffs": [
-       {
-        "date": "2008-08-22",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       }
-      ],
+      "diff_count": 0,
+      "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 366
+       "hk_official_history": 366
       }
      },
      "source_ids": [
       "hk_factbook_2008"
      ],
-     "status": "pending_hsi_repair"
+     "status": "evidence_partial"
     },
     "2009": {
      "evidence_complete": false,
      "evidence_level": "official_publication",
      "official_open_days_count": 249,
-     "policy_override": true,
+     "policy_override": false,
      "production": {
       "benchmark_observations_in_year": 249,
       "comparable": true,
@@ -1020,230 +940,111 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 365
+       "hk_official_history": 365
       }
      },
      "source_ids": [
       "hk_factbook_2009"
      ],
-     "status": "pending_hsi_repair"
+     "status": "evidence_partial"
     },
     "2010": {
      "evidence_complete": false,
      "evidence_level": "official_publication",
      "official_open_days_count": 249,
-     "policy_override": true,
+     "policy_override": false,
      "production": {
       "benchmark_observations_in_year": 251,
       "comparable": true,
       "comparison_reason": "",
       "days_compared": 365,
-      "diff_count": 2,
-      "diffs": [
-       {
-        "date": "2010-07-01",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2010-12-27",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       }
-      ],
+      "diff_count": 0,
+      "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 365
+       "hk_official_history": 365
       }
      },
      "source_ids": [
       "hk_factbook_2010"
      ],
-     "status": "pending_hsi_repair"
+     "status": "evidence_partial"
     },
     "2011": {
      "evidence_complete": false,
      "evidence_level": "multi_source_official",
      "official_open_days_count": 246,
-     "policy_override": true,
+     "policy_override": false,
      "production": {
       "benchmark_observations_in_year": 251,
       "comparable": true,
       "comparison_reason": "",
       "days_compared": 365,
-      "diff_count": 5,
-      "diffs": [
-       {
-        "date": "2011-04-05",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2011-04-25",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2011-05-02",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2011-09-29",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2011-12-27",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       }
-      ],
+      "diff_count": 0,
+      "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 365
+       "hk_official_history": 365
       }
      },
      "source_ids": [
       "hk_factbook_2011",
       "hk_closure_2011-09-29"
      ],
-     "status": "pending_hsi_repair"
+     "status": "evidence_partial"
     },
     "2012": {
      "evidence_complete": true,
      "evidence_level": "official_website_original",
      "official_open_days_count": 247,
-     "policy_override": true,
+     "policy_override": false,
      "production": {
       "benchmark_observations_in_year": 251,
       "comparable": true,
       "comparison_reason": "",
       "days_compared": 366,
-      "diff_count": 4,
-      "diffs": [
-       {
-        "date": "2012-01-23",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2012-07-02",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2012-10-01",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2012-12-26",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       }
-      ],
+      "diff_count": 0,
+      "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 366
+       "hk_official_history": 366
       }
      },
      "source_ids": [
       "hk_calendar_2012"
      ],
-     "status": "pending_hsi_repair"
+     "status": "official_verified"
     },
     "2013": {
      "evidence_complete": true,
      "evidence_level": "multi_source_official",
      "official_open_days_count": 244,
-     "policy_override": true,
+     "policy_override": false,
      "production": {
       "benchmark_observations_in_year": 253,
       "comparable": true,
       "comparison_reason": "",
       "days_compared": 365,
-      "diff_count": 9,
-      "diffs": [
-       {
-        "date": "2013-02-11",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2013-02-12",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2013-02-13",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2013-04-01",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2013-04-04",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2013-05-01",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2013-05-17",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2013-07-01",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2013-09-20",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       }
-      ],
+      "diff_count": 0,
+      "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 365
+       "hk_official_history": 365
       }
      },
      "source_ids": [
       "hk_calendar_2013",
       "hk_closure_2013-08-14"
      ],
-     "status": "pending_hsi_repair"
+     "status": "official_verified"
     },
     "2014": {
      "evidence_complete": false,
      "evidence_level": "official_publication",
      "official_open_days_count": 247,
-     "policy_override": true,
+     "policy_override": false,
      "production": {
       "benchmark_observations_in_year": 247,
       "comparable": true,
@@ -1251,55 +1052,38 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 365
+       "hk_official_history": 365
       }
      },
      "source_ids": [
       "hk_factbook_2014"
      ],
-     "status": "pending_hsi_repair"
+     "status": "evidence_partial"
     },
     "2015": {
      "evidence_complete": true,
      "evidence_level": "multi_source_official",
      "official_open_days_count": 247,
-     "policy_override": true,
+     "policy_override": false,
      "production": {
       "benchmark_observations_in_year": 250,
       "comparable": true,
       "comparison_reason": "",
       "days_compared": 365,
-      "diff_count": 3,
-      "diffs": [
-       {
-        "date": "2015-04-07",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2015-05-01",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       },
-       {
-        "date": "2015-07-01",
-        "official_open": false,
-        "production_open": true,
-        "production_source": "benchmark_observation:hk=HSI 恒生指数"
-       }
-      ],
+      "diff_count": 0,
+      "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 365
+       "hk_official_history": 365
       }
      },
      "source_ids": [
       "hk_calendar_2015",
       "hk_special_closure_2015-09-03"
      ],
-     "status": "pending_hsi_repair"
+     "status": "official_verified"
     },
     "2016": {
      "evidence_complete": true,
@@ -1313,8 +1097,9 @@
       "days_compared": 366,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 366
+       "hk_official_history": 366
       }
      },
      "source_ids": [
@@ -1336,8 +1121,9 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 365
+       "hk_official_history": 365
       }
      },
      "source_ids": [
@@ -1358,8 +1144,9 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 365
+       "hk_official_history": 365
       }
      },
      "source_ids": [
@@ -1379,8 +1166,9 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
-       "benchmark_observation:hk=HSI 恒生指数": 365
+       "hk_official_history": 365
       }
      },
      "source_ids": [
@@ -1400,6 +1188,7 @@
       "days_compared": 366,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "exchange_calendars:exchange_calendars 4.13.4": 366
       }
@@ -1422,6 +1211,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "exchange_calendars:exchange_calendars 4.13.4": 365
       }
@@ -1444,6 +1234,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "exchange_calendars:exchange_calendars 4.13.4": 365
       }
@@ -1465,6 +1256,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "exchange_calendars:exchange_calendars 4.13.4": 365
       }
@@ -1489,6 +1281,7 @@
       "days_compared": 366,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "exchange_calendars:exchange_calendars 4.13.4": 366
       }
@@ -1511,6 +1304,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "exchange_calendars:exchange_calendars 4.13.4": 365
       }
@@ -1532,6 +1326,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "exchange_calendars:exchange_calendars 4.13.4": 365
       }
@@ -1553,6 +1348,7 @@
       "days_compared": 365,
       "diff_count": 0,
       "diffs": [],
+      "production_source_ok": true,
       "source_counts": {
        "exchange_calendars:exchange_calendars 4.13.4": 365
       }
@@ -1570,7 +1366,8 @@
    "1998-2027"
   ],
   "hk": [
-   "2016-2027"
+   "2012-2013",
+   "2015-2027"
   ]
  },
  "official_verified_years": {
@@ -1607,6 +1404,9 @@
    2027
   ],
   "hk": [
+   2012,
+   2013,
+   2015,
    2016,
    2017,
    2018,
@@ -1623,42 +1423,10 @@
  },
  "pending_hsi_repair_years": {
   "cn": [],
-  "hk": [
-   2001,
-   2002,
-   2003,
-   2004,
-   2005,
-   2006,
-   2007,
-   2008,
-   2009,
-   2010,
-   2011,
-   2012,
-   2013,
-   2014,
-   2015
-  ]
+  "hk": []
  },
  "policy": {
-  "hk_pending_hsi_repair_years": [
-   2001,
-   2002,
-   2003,
-   2004,
-   2005,
-   2006,
-   2007,
-   2008,
-   2009,
-   2010,
-   2011,
-   2012,
-   2013,
-   2014,
-   2015
-  ],
+  "hk_pending_hsi_repair_years": [],
   "hk_production_unavailable_years": [
    1997,
    1998,
@@ -1679,9 +1447,9 @@
  "totals": {
   "by_market": {
    "cn": 30,
-   "hk": 12
+   "hk": 15
   },
-  "official_verified_market_years": 42
+  "official_verified_market_years": 45
  },
  "warnings": []
 }
