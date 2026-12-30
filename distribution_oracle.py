@@ -1171,7 +1171,7 @@ def _recompute_validated(inputs: Mapping[str, Any], route: str, include_latest: 
         import valuation_window as _vw_bench
         _obs: dict[str, Any] = {}
         for _e in entries:
-            if (_e.get("area"), _e.get("code")) in (("cn", "000001"), ("hk", "HSI")):
+            if (_e.get("area"), _e.get("code")) == ("cn", "000001"):
                 _obs[_e["area"]] = {"code": _e.get("code"), "name": _e.get("name"),
                                      "dates": list(_e.get("dates") or [])}
         _vw_bench.register_benchmark_open(_obs)

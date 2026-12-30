@@ -1,11 +1,10 @@
 # -*- coding: utf-8 -*-
 """Offline fail-closed tests for the independent official market-calendar evidence.
 
-v483: the HSI production repair is complete. The tests pin the 45 officially
-verified market-years (A-share 1998-2027 and Hong Kong 2012-2013, 2015-2027),
-the evidence-partial Hong Kong 2001-2011 and 2014 years (production uses the
-official-derived calendar, raw evidence still has recorded gaps), and the
-production-unavailable Hong Kong 1997-2000 range.
+v486 pins the 45 formal-calendar-verified market-years (A-share 1998-2027 and
+Hong Kong 2012-2013, 2015-2027), the evidence-partial Hong Kong 1990-2011 and
+2014 years (official daily records available, formal-calendar raw gaps remain),
+and complete 1990-2027 HK production coverage with no unavailable years.
 """
 from __future__ import annotations
 
@@ -53,7 +52,7 @@ def test_verified_bundle_is_consistent_and_offline() -> None:
     assert res["warnings"] == []
     report = res["report"]
     assert report is not None
-    assert report["schema"] == "iia-official-calendar-history-report/1"
+    assert report["schema"] == "iia-official-calendar-history-report/2"
     assert report["official_verified_years"] == {
         "cn": list(range(1998, 2028)),
         "hk": [2012, 2013] + list(range(2015, 2028)),
@@ -62,7 +61,7 @@ def test_verified_bundle_is_consistent_and_offline() -> None:
         "cn": ["1998-2027"], "hk": ["2012-2013", "2015-2027"],
     }
     assert report["pending_hsi_repair_years"] == {"cn": [], "hk": []}
-    assert report["production_unavailable_years"] == {"cn": [], "hk": list(range(1997, 2001))}
+    assert report["production_unavailable_years"] == {"cn": [], "hk": []}
     assert report["totals"] == {
         "by_market": {"cn": 30, "hk": 15},
         "official_verified_market_years": 45,
@@ -91,10 +90,10 @@ def test_production_diffs_and_policy_statuses() -> None:
         assert rec["production"]["diff_count"] == 0
         assert rec["official_open_days_count"] == len(och.official_open_days("hk", year))
 
-    # v483: production now uses the official-derived HK calendar for 2001-2019.
-    # 2001-2011 and 2014 are evidence-partial (raw gaps), never promoted to
-    # official_verified, but production must match the official derived days.
-    for year in list(range(2001, 2012)) + [2014]:
+    # v486: 1990-2011 and 2014 have official daily actual-trading records but
+    # formal-calendar raw gaps; they remain evidence_partial and never become
+    # official_verified. Production must match the official derived days.
+    for year in list(range(1990, 2012)) + [2014]:
         rec = hk_years[str(year)]
         assert rec["status"] == "evidence_partial"
         assert rec["policy_override"] is False
@@ -102,16 +101,15 @@ def test_production_diffs_and_policy_statuses() -> None:
         assert rec["production"]["diff_count"] == 0
         assert rec["production"]["source_counts"].get("hk_official_history", 0) >= 365
         assert rec["official_open_days_count"] == len(och.official_open_days("hk", year))
-    for year in range(1997, 2001):
-        rec = hk_years[str(year)]
-        assert rec["status"] == "production_unavailable"
-        assert rec["policy_override"] is True
-        assert rec["production"]["comparable"] is False
-        assert rec["production"]["diff_count"] is None
+        assert rec["daily_open_days_verified"] is True
+        assert rec["evidence_basis"] == "official_daily_record"
 
-    # All comparable HK years 2001-2027 now have zero production differences.
-    for year in range(2001, 2028):
+    # All comparable HK years 1990-2027 now have zero production differences.
+    for year in range(1990, 2028):
         assert hk_years[str(year)]["production"]["diff_count"] == 0
+        assert hk_years[str(year)]["evidence_basis"] in (
+            "official_daily_record", "official_annual_schedule"
+        )
     assert hk_years["2011"]["official_open_days_count"] == 246
     assert hk_years["2013"]["official_open_days_count"] == 244
     assert hk_years["2014"]["status"] == "evidence_partial"
@@ -149,9 +147,11 @@ def test_evidence_levels_and_completeness() -> None:
     assert hk_years["2014"]["evidence_level"] == "official_publication"
 
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    for year in list(range(1997, 2012)) + [2014]:
+    for year in list(range(1990, 2012)) + [2014]:
         rec = manifest["years"]["hk"][str(year)]
         assert rec["evidence_complete"] is False
+        assert rec["daily_open_days_verified"] is True
+        assert rec["evidence_basis"] == "official_daily_record"
         assert rec["raw_gaps"]
     for year in list(range(2012, 2028)):
         if year == 2014:
@@ -159,6 +159,8 @@ def test_evidence_levels_and_completeness() -> None:
         rec = manifest["years"]["hk"][str(year)]
         assert rec["evidence_complete"] is True
         assert rec["raw_gaps"] == []
+        assert rec["daily_open_days_verified"] is False
+        assert rec["evidence_basis"] == "official_annual_schedule"
     for year in range(1998, 2028):
         rec = manifest["years"]["cn"][str(year)]
         assert rec["evidence_complete"] is True
@@ -200,6 +202,21 @@ def test_official_open_days_counts_and_closure_semantics() -> None:
     assert dt.date(2012, 7, 24) in och.official_open_days("hk", 2012)
     assert dt.date(2019, 7, 31) in och.official_open_days("hk", 2019)
 
+    hk1990 = och.official_open_days("hk", 1990)
+    assert len(hk1990) == 248
+    assert dt.date(1990, 1, 2) in hk1990
+    assert dt.date(1990, 1, 1) not in hk1990
+    assert dt.date(1994, 9, 9) in och.official_open_days("hk", 1994)
+    assert dt.date(1994, 1, 9) not in och.official_open_days("hk", 1994)
+    hk1995 = och.official_open_days("hk", 1995)
+    assert len(hk1995) == 247
+    for day in (dt.date(1995, 3, 27), dt.date(1995, 3, 28), dt.date(1995, 3, 29)):
+        assert day in hk1995
+    assert dt.date(1997, 11, 27) in och.official_open_days("hk", 1997)
+    assert dt.date(1998, 10, 5) in och.official_open_days("hk", 1998)
+    assert dt.date(1998, 10, 6) not in och.official_open_days("hk", 1998)
+    assert dt.date(1999, 9, 16) not in och.official_open_days("hk", 1999)
+
     with pytest.raises(KeyError):
         och.official_open_days("cn", 1997)
     with pytest.raises(KeyError):
@@ -234,7 +251,7 @@ def test_tampered_policy_is_rejected(tmp_path: pathlib.Path) -> None:
     _dump(path, manifest)
     res = _verify_manifest(path)
     assert res["ok"] is False
-    assert any("mandated v483 empty set" in err for err in res["errors"])
+    assert any("mandated v486 empty set" in err for err in res["errors"])
 
 
 def test_tampered_saved_report_is_rejected(tmp_path: pathlib.Path) -> None:

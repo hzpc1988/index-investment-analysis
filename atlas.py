@@ -24,6 +24,8 @@ if str(BASE) not in sys.path:
 
 from triggers import ALL as TRIGGERS
 
+import hk_official_calendar as hk_official
+
 # v471: targets used by the most recent _main_impl attempt, for automatic
 # previous-trading-day fallback when the newest day is not fully updated.
 _LAST_ATTEMPT_TARGETS: dict[str, dt.date] = {}
@@ -618,6 +620,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
         _explicit_end = dt.date.fromisoformat(data_end) if data_end else None
         targets = (snapshot.detect_targets(end=_explicit_end)
                    if _explicit_end is not None else snapshot.detect_targets())
+    except hk_official.HKCalendarUncovered as e:
+        print(f"❌ 港股官方日历未覆盖，停止生成：{e}", file=sys.stderr, flush=True)
+        return 1
     except Exception as e:  # noqa: BLE001
         print(f"⚠️ 目标日探测失败：{type(e).__name__}: {e}", flush=True)
     _unconfirmed = (sorted(getattr(snapshot, "LAST_PROBE_UNCONFIRMED", set()))

@@ -14,10 +14,10 @@
     （即该字段实际采用值所属日，不晚于该市场最新交易日），不写“回退”，不冒充 T 日。
     不得把旧值冒充 T 日，也不得把盘中未完成/实时估值当作日终成品。
 
-本模块只做日期/取值判定，不写盘、不取数。交易日历优先使用现有
-official_calendar.previous_open（官方完整日历），其次使用
-etf_data.market_trading_dates（本地基准日频反推的交易日）——两者都可在
-测试里 monkeypatch。两者都不可用时才退回跳过周末/已知休市的工作日。
+本模块只做日期/取值判定，不写盘、不取数。A 股/美股沿用既有的
+official_calendar / exchange_calendars 快照和工作日兜底；港股 1990–2027
+只使用 hk_official_calendar 的官方历史日历。港股在覆盖外直接返回未知/
+空窗口，绝不回退到第三方库或 HSI 观测日。
 """
 from __future__ import annotations
 
@@ -42,10 +42,13 @@ _BENCHMARK_OPEN: dict[str, dict[str, Any]] = {}
 
 def register_benchmark_open(observed: Mapping[str, Any]) -> None:
     """Register market-benchmark observed dates as open-day evidence for historical
-    years outside the exchange_calendars snapshot (clearly labelled, not official).
+    A-share fallback only; the HK HSI registration path is disabled in v486.
     observed: {area: {"code": str, "name": str, "dates": iterable[date|str]}}
     """
     for area, item in (observed or {}).items():
+        if str(area) == "hk":
+            _BENCHMARK_OPEN.pop("hk", None)
+            continue
         if not isinstance(item, Mapping):
             continue
         dates = {_as_date(x) for x in (item.get("dates") or [])}
@@ -89,21 +92,14 @@ def _exchange_calendar(area: str) -> tuple[dt.date, dt.date, frozenset[dt.date],
 def market_open_state(area: str, day: Any) -> tuple[bool | None, str]:
     """Deterministic A/H market-open gate for default chart/stats-day.
 
-    Official complete calendar is used where it actually covers the date
-    (currently CN 2026-2027); otherwise the repo's exchange_calendars snapshot
-    is used and explicitly labelled. Uncovered dates return None (unknown) and
-    must not enter the default chart / latest-stats-day gate.
+    A-share keeps the existing official_calendar → exchange_calendars →
+    benchmark chain. Hong Kong uses only the official historical calendar for
+    1990-2027; its uncovered dates return None (unknown) and never fall back to
+    exchange_calendars or HSI benchmark observations.
     """
     d = _as_date(day)
     if d is None:
         return None, "invalid"
-    try:
-        import official_calendar as _ocal
-        cal = _ocal.load(area)
-    except Exception:  # noqa: BLE001
-        cal = None
-    if cal is not None and cal.coverage_start <= d <= cal.coverage_end:
-        return (d in cal.open_dates, "official_calendar")
     if area == "hk":
         try:
             import hk_official_calendar as _hkcal
@@ -112,6 +108,14 @@ def market_open_state(area: str, day: Any) -> tuple[bool | None, str]:
                 return (d in hk_cal.open_dates, "hk_official_history")
         except Exception:  # noqa: BLE001
             pass
+        return (None, "uncovered")
+    try:
+        import official_calendar as _ocal
+        cal = _ocal.load(area)
+    except Exception:  # noqa: BLE001
+        cal = None
+    if cal is not None and cal.coverage_start <= d <= cal.coverage_end:
+        return (d in cal.open_dates, "official_calendar")
     ext = _exchange_calendar(area)
     if ext and ext[0] <= d <= ext[1]:
         return (d.weekday() < 5 and d not in ext[2], "exchange_calendars:" + ext[3])
@@ -134,9 +138,34 @@ def market_open_coverage() -> dict[str, Any]:
         _ocal = None
     out: dict[str, Any] = {}
     for area in ("cn", "hk"):
+        item: dict[str, Any] = {}
+        if area == "hk":
+            # v486: production HK coverage is official-history only.
+            try:
+                import hk_official_calendar as _hkcal
+                hkc = _hkcal.load()
+                if hkc is not None:
+                    prov = _hkcal.provenance()
+                    item["official_history_calendar"] = {
+                        "coverage": [str(hkc.coverage_start), str(hkc.coverage_end)],
+                        "source": hkc.source,
+                        "source_evidence": prov.get("source_evidence"),
+                        "file_sha256": prov.get("file_sha256"),
+                        "official_verified_years": prov.get("official_verified_years") or [],
+                        "evidence_partial_years": prov.get("evidence_partial_years") or [],
+                        "daily_open_days_verified_years": prov.get(
+                            "daily_open_days_verified_years"
+                        ) or [],
+                        "meaning": ("official historical HK open-day calendar used by production "
+                                    "for 1990-2027; no exchange_calendars or HSI fallback"),
+                    }
+            except Exception:  # noqa: BLE001
+                pass
+            out[area] = item
+            continue
         ext = _exchange_calendar(area)
-        item: dict[str, Any] = {"exchange_calendar": list(map(str, ext[:2])) if ext else None,
-                                "exchange_source": ext[3] if ext else None}
+        item.update({"exchange_calendar": list(map(str, ext[:2])) if ext else None,
+                     "exchange_source": ext[3] if ext else None})
         try:
             cal = _ocal.load(area) if _ocal is not None else None
             if cal is not None:
@@ -151,24 +180,6 @@ def market_open_coverage() -> dict[str, Any]:
                 "observed_days": len(bm["dates"]),
                 "meaning": "actual benchmark index daily observation date; not official calendar",
             }
-        if area == "hk":
-            try:
-                import hk_official_calendar as _hkcal
-                hkc = _hkcal.load()
-                if hkc is not None:
-                    prov = _hkcal.provenance()
-                    item["official_history_calendar"] = {
-                        "coverage": [str(hkc.coverage_start), str(hkc.coverage_end)],
-                        "source": hkc.source,
-                        "source_evidence": prov.get("source_evidence"),
-                        "file_sha256": prov.get("file_sha256"),
-                        "official_verified_years": prov.get("official_verified_years") or [],
-                        "evidence_partial_years": prov.get("evidence_partial_years") or [],
-                        "meaning": ("official historical HK open-day calendar used by production "
-                                    "before exchange_calendars coverage"),
-                    }
-            except Exception:  # noqa: BLE001
-                pass
         out[area] = item
     return out
 
@@ -201,8 +212,7 @@ def _official_previous(area: str, current: dt.date) -> dt.date | None:
         except Exception:  # noqa: BLE001
             prev = None
         d = _as_date(prev) if prev is not None else None
-        if d is not None and d < current:
-            return d
+        return d if d is not None and d < current else None
     try:
         import official_calendar
         prev = official_calendar.previous_open(area, current)
@@ -214,6 +224,8 @@ def _official_previous(area: str, current: dt.date) -> dt.date | None:
 
 def _market_calendar_previous(area: str, current: dt.date,
                               code: str | None) -> dt.date | None:
+    if area == "hk":
+        return None
     try:
         import etf_data
         dates = etf_data.market_trading_dates(area, end=current, code=code)
@@ -224,6 +236,8 @@ def _market_calendar_previous(area: str, current: dt.date,
 
 def _fallback_previous(area: str, current: dt.date) -> dt.date | None:
     """最终兜底：跳过周末与已知休市（不把自然日当交易日）。"""
+    if area == "hk":
+        return None
     try:
         import etf_data
         d = _as_date(etf_data._previous_known_trading_day(area, current, []))
@@ -242,34 +256,48 @@ def trading_window(area: str, target: dt.date | str, *, code: str | None = None,
     """返回 [T, T-1, T-2]（该市场交易日，不是自然日），绝不扩展到 T-3。
 
     dates 可用于测试/离线显式注入交易日历；未提供时依次尝试
-    official_calendar.previous_open → etf_data.market_trading_dates → 工作日兜底。
+    A 股/美股：official_calendar.previous_open → etf_data.market_trading_dates
+    → 工作日兜底；港股：只用 1990–2027 官方历史日历，覆盖外/非开市日返回空窗口。
     若显式 dates 不足，返回实际能取到的较短列表，不猜日期。
     """
     t = _as_date(target)
     if t is None:
         raise ValueError(f"非法最新交易日：{target!r}")
+    if area == "hk":
+        # v486: a HK trading window exists only inside the official coverage and
+        # only when T itself is an official open day.  Explicit dates cannot
+        # bypass the official calendar.
+        try:
+            import hk_official_calendar as _hkcal
+            _hkc = _hkcal.load()
+            if _hkc is None:
+                raise _hkcal.HKCalendarUncovered("HK official calendar unavailable")
+            if t < _hkc.coverage_start or t > _hkc.coverage_end:
+                raise _hkcal.HKCalendarUncovered(
+                    "HK official historical calendar covers "
+                    f"{_hkc.coverage_start}..{_hkc.coverage_end}; refusing {t}"
+                )
+            if _hkcal.is_open(t) is not True:
+                raise _hkcal.HKCalendarUncovered(
+                    f"HK target {t} is not an official open day"
+                )
+        except ImportError as exc:
+            raise ValueError("HK official calendar unavailable") from exc
     out = [t]
     explicit = list(dates) if dates is not None else None
     for _ in range(MAX_FALLBACK):
         cur = out[-1]
-        if explicit is not None:
+        if area == "hk":
+            prev = _official_previous(area, cur)
+        elif explicit is not None:
             prev = _previous_from_dates(explicit, cur)
         else:
             prev = _official_previous(area, cur)
             if prev is None:
-                # v483：港股官方历史日历覆盖内却取不到前一开市日，说明已到覆盖起点
-                # （例如 2001-01-02 的前一交易日在政策上 production_unavailable 的
-                # 2000 年）。此时必须 fail-closed，不能回退到稀疏的 2000 年 HSI
-                # 观测日，把 2000-02-03 之类冒充 T-1。
                 if area == "hk":
-                    try:
-                        import hk_official_calendar as _hkcal
-                        _hkc = _hkcal.load()
-                    except Exception:  # noqa: BLE001
-                        _hkc = None
-                    if (_hkc is not None
-                            and _hkc.coverage_start <= cur <= _hkc.coverage_end):
-                        break
+                    # No HSI / weekend fallback for HK, including at the 1990 and
+                    # 2027 coverage boundaries.
+                    break
                 prev = _market_calendar_previous(area, cur, code)
             if prev is None:
                 prev = _fallback_previous(area, cur)

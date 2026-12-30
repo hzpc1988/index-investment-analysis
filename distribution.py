@@ -43,6 +43,8 @@ import json
 import pathlib
 import sys
 import time
+
+import hk_official_calendar as hk_official
 from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict
 from fractions import Fraction
@@ -573,8 +575,8 @@ def compute_stats_days(counts_by_area: dict[str, dict[dt.date, dict[str, list[in
         for d, areas in sorted((counts_by_area.get(label) or {}).items()):
             cn_ok = sum((areas.get("cn") or [0])) > 0
             hk_ok = sum((areas.get("hk") or [0])) > 0
-            # 必须两个市场当日真实开市（官方日历优先；超出官方覆盖时用仓内
-            # exchange_calendars 声明式历史日历，来源写进 manifest，不冒充官方）。
+            # 必须两个市场当日真实开市（A股沿用官方/第三方回退；港股
+            # 1990–2027 只认官方历史日历，覆盖外返回 unknown，不冒充开市）。
             open_ok = (_vw.market_open("cn", d) is True
                        and _vw.market_open("hk", d) is True)
             if cn_ok and hk_ok and open_ok:
@@ -1931,6 +1933,9 @@ def main(argv: list[str] | None = None) -> int:
                     a, c, ds=ds), status=_st)
             if not _st.get("confirmed", True):
                 DIRECT_TARGET_UNCONFIRMED.add(_area)
+        except hk_official.HKCalendarUncovered as e:
+            print(f"❌ 港股官方日历未覆盖，停止生成：{e}", file=sys.stderr)
+            return 1
         except Exception:  # noqa: BLE001
             DIRECT_TARGET_UNCONFIRMED.add(_area)
     datasets: list[tuple[Any, list[dt.date], dict[str, list[float | None]],
@@ -1945,6 +1950,8 @@ def main(argv: list[str] | None = None) -> int:
     def _load(info: index_universe.IndexInfo):
         try:
             return info, load_one(info, ds, raw_ds), None
+        except hk_official.HKCalendarUncovered:
+            raise
         except Exception as e:  # noqa: BLE001
             return info, None, f"{type(e).__name__}: {e}"
 
@@ -2084,11 +2091,11 @@ def main(argv: list[str] | None = None) -> int:
         for label, _ in METRICS
     }
     final_end = max((d for d in end_by_metric.values() if d), default="")
-    # 用户方案：2020 以前 exchange_calendars 快照不覆盖的日期，用市场基准指数
-    # 实际日频观测日期作为开市证据（明确来源；非官方日历，绝不从 area 汇总推断）。
+    # A 股 benchmark 观测仅保留为 A 股的既有回退；港股 1990–2027 由官方
+    # 历史日历直接决定，不再注册 HSI 基准观测作为开市来源。
     _bench_obs: dict[str, Any] = {}
     for _info, _dates, *_rest in datasets:
-        if (_info.area, _info.code) in (("cn", "000001"), ("hk", "HSI")):
+        if (_info.area, _info.code) == ("cn", "000001"):
             _bench_obs[_info.area] = {"code": _info.code, "name": _info.name,
                                       "dates": list(_dates)}
     _vw.register_benchmark_open(_bench_obs)
@@ -2290,7 +2297,8 @@ def main(argv: list[str] | None = None) -> int:
         "latest_stats_day": latest_stats_day,
         "stats_day_by_metric": dict(stats_day_by_metric),
         "stats_day_status": stats_day_status,
-        "definition": ("A股和港股当日均真实开市（官方日历优先，历史不足时仓内exchange_calendars）"
+        "definition": ("A股和港股当日均真实开市（港股1990–2027以官方历史日历为准，"
+                       "A股沿用官方/第三方库回退；港股不保留HSI开市代理）"
                        "且对PE/PB/PS都有至少一个有效计入样本（当日有效分位且已取得进入分区资格，"
                        "分母>0）的最近一个共同交易日；美股仅1只，"
                        "不作为决定门槛，当日有真实有效计入样本才参与，无则标未参与，"

@@ -19,6 +19,7 @@ import threading
 import urllib.request
 
 import config
+import hk_official_calendar as _hk_official
 
 API = "https://open.lixinger.com/api"
 # R-05：旧缓存可能是按 today 取数、未按 as_of 截断的结果，升级缓存目录强制重取。
@@ -165,7 +166,6 @@ def _path(code: str, as_of: str | None = None) -> pathlib.Path:
 #: 各市场实际交易日历的本地基准（来自已缓存主日频，独立于待校验 ETF 的行情）。
 _MARKET_BENCHMARKS = {
     "cn": ("000300", "000001"),
-    "hk": ("HSI",),
     "us": (".INX",),
 }
 _CAL_CACHE: dict[tuple, tuple] = {}
@@ -191,7 +191,7 @@ _MARKET_TZ = {"cn": "Asia/Shanghai", "hk": "Asia/Hong_Kong",
               "us": "America/New_York"}
 _MARKET_CLOSE = {"cn": (15, 0), "hk": (16, 0), "us": (16, 0)}
 #: 无 tzdata 时的固定/规则时区回退（中国/香港无夏令时；美国东部按法定 DST 界）。
-_PROBE_CODES = {"cn": "000300", "hk": "HSI", "us": ".INX"}
+_PROBE_CODES = {"cn": "000300", "us": ".INX"}
 #: 内置兜底（JSON 权威休市日历缺失/损坏时仍可用；仅含已确认的 2026 年）。
 _BUILTIN_MARKET_HOLIDAYS = {
     "cn": frozenset(dt.date(2026, 10, d) for d in range(1, 8)),
@@ -230,7 +230,7 @@ def _load_holiday_catalog(path_str: str, mtime_ns: int,
             obj = json.loads(pathlib.Path(path_str).read_text(encoding="utf-8"))
             markets = obj.get("markets") if isinstance(obj, dict) else None
             if isinstance(markets, dict):
-                for area in ("cn", "hk", "us"):
+                for area in ("cn", "us"):
                     spec = markets.get(area)
                     if not isinstance(spec, dict):
                         continue
@@ -341,6 +341,10 @@ def probe_market_last_trading_day(area: str, candidate: dt.date, *,
     `max(dates) == candidate` 才返回 candidate；真实假期由已知休市/权威日历
     证据回退，不靠“较早日期的成功响应”猜测。
     """
+    if area == "hk":
+        # v486: HK dates are decided by the official 1990-2027 calendar only.
+        # HSI (or any live probe) must never confirm or replace a HK open day.
+        return None
     probe_code = code or _PROBE_CODES.get(area)
     if not probe_code or ds is None:
         return None
@@ -380,7 +384,15 @@ def probe_market_last_trading_day(area: str, candidate: dt.date, *,
 
 def _previous_known_trading_day(area: str, d: dt.date,
                                 cal: list[dt.date]) -> dt.date:
-    """严格早于 d 的最近交易日：有覆盖日历用日历，否则跳周末+已知休市。"""
+    """严格早于 d 的最近交易日：HK 只认官方日历，其它市场沿用旧逻辑。"""
+    if area == "hk":
+        try:
+            prev = _hk_official.previous_open(d)
+        except Exception:  # noqa: BLE001
+            prev = None
+        if prev is None:
+            raise _hk_official.HKCalendarUncovered(f"no earlier official HK open day before {d}")
+        return prev
     if any(x > d for x in cal):
         le = [x for x in cal if x < d]
         if le:
@@ -400,10 +412,19 @@ def market_trading_dates(area: str, *, end: dt.date | None = None,
                          code: str | None = None) -> list[dt.date]:
     """从本地已缓存日频读取该市场实际交易日；无缓存返回空列表。
 
-    以基准指数（cn 000300/000001、hk HSI、us .INX）的缓存日频为准，
-    另可附带同一市场的指定 code（如单测/指数自身缓存）。缓存按文件状态+函数对象
-    签名失效，避免测试替换 `_read_cache` 后命中旧日历。
+    HK 只返回官方历史日历的 1990-2027 开市日（不读取 HSI 缓存，忽略 code）；
+    CN/US 沿用基准指数缓存（cn 000300/000001、us .INX），另可附带同一市场的
+    指定 code。缓存按文件状态+函数对象签名失效。
     """
+    if area == "hk":
+        try:
+            cal = _hk_official.load()
+            dates = sorted(cal.open_dates) if cal is not None else []
+        except Exception:  # noqa: BLE001
+            dates = []
+        if end is not None:
+            dates = [d for d in dates if d <= end]
+        return dates
     try:
         import data_source as ds
     except Exception:  # noqa: BLE001
@@ -446,6 +467,46 @@ def market_trading_dates(area: str, *, end: dt.date | None = None,
     return [d for d in all_dates if d <= end]
 
 
+def _hk_official_target_date(requested: dt.date | None, *, today: dt.date | None = None,
+                             now: dt.datetime | None = None,
+                             status: dict | None = None) -> dt.date:
+    """Resolve a HK target date exclusively from the official 1990-2027 calendar.
+
+    HK ignores explicit ``dates`` injection, HSI caches, third-party holiday
+    tables and live probes.  Requests outside the official coverage fail closed
+    with ``HKCalendarUncovered``; a closed target returns the preceding official
+    open day, and a target with no earlier official open day is rejected.
+    """
+    cal = _hk_official.load()
+    if cal is None:
+        raise _hk_official.HKCalendarUncovered(
+            "HK official historical calendar is unavailable"
+        )
+    if requested is None:
+        target, _before_close = _market_clock("hk", today or dt.date.today(), now)
+    else:
+        target = requested
+    if target < cal.coverage_start or target > cal.coverage_end:
+        raise _hk_official.HKCalendarUncovered(
+            "HK official historical calendar covers "
+            f"{cal.coverage_start}..{cal.coverage_end}; refusing {target}"
+        )
+    if _hk_official.is_open(target) is True:
+        if status is not None:
+            status.clear()
+            status.update({"confirmed": True, "reason": "hk_official_calendar"})
+        return target
+    prev = _hk_official.previous_open(target)
+    if prev is None:
+        raise _hk_official.HKCalendarUncovered(
+            f"no earlier official HK open day for {target}"
+        )
+    if status is not None:
+        status.clear()
+        status.update({"confirmed": True, "reason": "hk_official_calendar_holiday"})
+    return prev
+
+
 def resolve_target_date(area: str, requested: dt.date | None = None, *,
                         code: str | None = None, today: dt.date | None = None,
                         dates: list[dt.date] | None = None,
@@ -466,6 +527,12 @@ def resolve_target_date(area: str, requested: dt.date | None = None, *,
       权威休市回退均 confirmed=True；仅候选日缺少独立确认时为 False。
     """
     today = today or dt.date.today()
+    if area == "hk":
+        # v486: official calendar only; ignore dates/code/probe and every
+        # third-party or HSI fallback.
+        return _hk_official_target_date(
+            requested, today=today, now=now, status=status
+        )
     try:
         import official_calendar as _ocal
         _ocal_cal = _ocal.load(area)
@@ -586,11 +653,13 @@ def resolve_target_date(area: str, requested: dt.date | None = None, *,
     return _ret(candidate, False, "probe_unconfirmed")
 
 
-def expected_trade_date(area: str, target: dt.date, *,
+def expected_trade_date(area: str, target: dt.date, *, 
                         code: str | None = None,
                         today: dt.date | None = None,
                         dates: list[dt.date] | None = None) -> dt.date:
     """给定截止目标日，返回该市场最近应有交易日（价格/净值/折溢价新鲜度下界）。"""
+    if area == "hk":
+        return _hk_official_target_date(target)
     today = today or dt.date.today()
     try:
         import official_calendar as _ocal
@@ -625,7 +694,21 @@ def expected_trade_date(area: str, target: dt.date, *,
 
 
 def _fallback_lag_days(area: str, data_date: dt.date, expected: dt.date) -> int:
-    """无官方完整日历时只用周末+已知休市的退市日计数（覆盖外不冒充官方）。"""
+    """无官方完整日历时只用周末+已知休市的退市日计数（覆盖外不冒充官方）。
+
+    HK must never use this fallback: it uses the official calendar directly.
+    """
+    if area == "hk":
+        cal = _hk_official.load()
+        if cal is None:
+            raise _hk_official.HKCalendarUncovered("HK official calendar unavailable")
+        import source_rules
+        lag = source_rules.trading_day_lag(data_date, expected, cal)
+        if lag is None:
+            raise _hk_official.HKCalendarUncovered(
+                f"HK lag outside official coverage: {data_date}..{expected}"
+            )
+        return int(lag)
     if data_date > expected:
         return -1
     n = 0
@@ -644,6 +727,8 @@ def _price_window(area: str, expected: dt.date, code: str) -> list[dt.date]:
         win = _vw.trading_window(area, expected, code=code)
         if win:
             return list(win)
+    except _hk_official.HKCalendarUncovered:
+        raise
     except Exception:  # noqa: BLE001
         pass
     return [expected]
@@ -722,6 +807,8 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
     """
     try:
         expected = expected_trade_date(area, target, code=code)
+    except _hk_official.HKCalendarUncovered:
+        raise
     except Exception:  # noqa: BLE001
         expected = target
     expected_iso = expected.isoformat()
@@ -757,9 +844,12 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
             f"（{_etf_sources_text(out)}）")
     try:
         import official_calendar as _ocal
-        _has_official = _ocal.load(area) is not None
+        _official_cal = _ocal.load(area)
     except Exception:  # noqa: BLE001
-        _has_official = False
+        _official_cal = None
+    if area == "hk":
+        _official_cal = _hk_official.load()
+    _has_official = _official_cal is not None
     # 份额：交易所正式披露；统一 T/T-1/T-2，T-2 仍无才资料不全。
     if not shares_date or shares_date > expected_iso:
         bad.append(f"shares_date={shares_date or '缺失'}")
@@ -772,8 +862,14 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
         sd = dt.date.fromisoformat(shares_date)
         lag = None
         if _has_official:
-            import official_calendar as _ocal
-            fs = _ocal.freshness(area, "shares", sd, expected)
+            if area == "hk":
+                import source_rules
+                fs = source_rules.freshness_status(
+                    "shares", sd, expected, _official_cal
+                )
+            else:
+                import official_calendar as _ocal
+                fs = _ocal.freshness(area, "shares", sd, expected)
             out["shares_freshness"] = fs
             if fs == "fresh":
                 lag = 0 if sd == expected else 1
@@ -807,8 +903,14 @@ def _apply_freshness(out: dict, target: dt.date, *, area: str,
         nd = dt.date.fromisoformat(nav_date)
         nav_max = 2
         if _has_official:
-            import official_calendar as _ocal
-            fs = _ocal.freshness(area, "nav", nd, expected, qdii=is_qdii)
+            if area == "hk":
+                import source_rules
+                fs = source_rules.freshness_status(
+                    "nav", nd, expected, _official_cal, qdii=is_qdii
+                )
+            else:
+                import official_calendar as _ocal
+                fs = _ocal.freshness(area, "nav", nd, expected, qdii=is_qdii)
             out["nav_freshness"] = fs
             if fs == "stale":
                 bad.append(f"nav_date={nav_date} 超出T/T-1/T-2窗口")
@@ -909,12 +1011,16 @@ def _apply_cached_price_fallback(out: dict, *, end_date: dt.date, area: str,
     """
     try:
         expected = expected_trade_date(area, end_date, code=code)
+    except _hk_official.HKCalendarUncovered:
+        raise
     except Exception:  # noqa: BLE001
         expected = end_date
     try:
         import valuation_window as _vw
         window = _vw.trading_window(area, expected, code=code)
         labels = tuple(_vw.FALLBACK_LABELS)
+    except _hk_official.HKCalendarUncovered:
+        raise
     except Exception:  # noqa: BLE001
         return False
     current_date = str(out.get("trade_date") or "")[:10]
@@ -1637,6 +1743,8 @@ def fetch(code: str, *, force: bool = False, as_of: str | None = None,
                                           code=code)
                 _extra = (f"已检查 T-1/T-2 {[d.isoformat() for d in _win[1:]]}，"
                           "均无可用且哈希校验通过的权威收盘价快照")
+            except _hk_official.HKCalendarUncovered:
+                raise
             except Exception:  # noqa: BLE001
                 _extra = "已检查 T-1/T-2，均无可用且哈希校验通过的权威收盘价快照"
             _fd = str(out.get("fresh_detail") or out.get("fresh_reason") or "").strip()

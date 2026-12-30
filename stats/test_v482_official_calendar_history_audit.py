@@ -23,9 +23,12 @@ def test_audit_helper_accepts_real_evidence_and_exposes_scope() -> None:
     assert cov["official_verified_ranges"] == {
         "cn": ["1998-2027"], "hk": ["2012-2013", "2015-2027"],
     }
-    assert cov["evidence_partial_years"] == {"cn": [], "hk": list(range(2001, 2012)) + [2014]}
+    assert cov["evidence_partial_years"] == {"cn": [], "hk": list(range(1990, 2012)) + [2014]}
     assert cov["pending_hsi_repair_years"] == {"cn": [], "hk": []}
-    assert cov["production_unavailable_years"] == {"cn": [], "hk": list(range(1997, 2001))}
+    assert cov["production_unavailable_years"] == {"cn": [], "hk": []}
+    assert cov["daily_open_days_verified_years"] == {
+        "hk": list(range(1990, 2012)) + [2014],
+    }
     assert cov["totals"]["official_verified_market_years"] == 45
     assert cov["manifest_sha256"] and cov["benchmarks_sha256"]
 

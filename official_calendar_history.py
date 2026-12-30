@@ -31,13 +31,18 @@ Important scope notes
 * A-share 1998-2003, 2005-2009 and 2011 evidence comes from official SZSE
   yearbooks. 2004, 2010 and 2012-2027 come from official exchange notices
   (the 2004 notice is preserved on the official Shenzhen government portal).
-* v483 completes the HK HSI production repair: production uses the official
-  historical HK open-day calendar for 2001-2019 (``market_calendar_hk.json``)
-  instead of HSI observations. HK 2012-2013 and 2015-2027 are officially
-  verified (2020-2027 remain on exchange_calendars and already match); HK
-  2001-2011 and 2014 are evidence-partial (recorded raw gaps), not silently
-  promoted to official-verified. HK 1997-2000 remains production-unavailable
-  because production HSI observations are absent/insufficient there.
+* v486 extends the HK official history to 1990-2027: 1990-2004 use the HKEX
+  AOI daily-closing archive (with an explicit date-label correction table),
+  2005-2011 and 2014 use the Fact Book daily index-closing table, and
+  2012-2013 and 2015-2027 use official calendars/schedules. All HK 1990-2027
+  production dates must use ``hk_official_history``; 2028+ is uncovered.
+  ``evidence_complete`` remains the formal-annual-calendar completeness flag.
+  HK years also carry ``evidence_basis``: 1990-2011 and 2014 are
+  ``official_daily_record`` (with ``daily_open_days_verified=true`` and
+  ``evidence_complete=false``); 2012-2013 and 2015-2027 are
+  ``official_annual_schedule`` (with ``evidence_complete=true`` and
+  ``daily_open_days_verified=false``). The two evidence dimensions are never
+  conflated.
 * The frozen benchmark JSON is the production proxy *input* (000001 / HSI
   observation dates), not official calendar evidence. It is stored separately
   so the comparison can be reproduced offline; it is not counted as an official
@@ -62,8 +67,8 @@ MANIFEST_NAME = "manifest.json"
 BENCHMARK_NAME = "benchmarks.json"
 REPORT_NAME = "verification_report.json"
 
-SCHEMA = "iia-official-calendar-history/1"
-REPORT_SCHEMA = "iia-official-calendar-history-report/1"
+SCHEMA = "iia-official-calendar-history/2"
+REPORT_SCHEMA = "iia-official-calendar-history-report/2"
 BENCHMARK_SCHEMA = "iia-calendar-history-production-benchmarks/1"
 
 ALLOWED_EVIDENCE_LEVELS = frozenset({
@@ -72,13 +77,13 @@ ALLOWED_EVIDENCE_LEVELS = frozenset({
     "multi_source_official",
 })
 
-# v483: the HSI production repair is complete; no year remains pending. The
-# policy set is intentionally empty and must match manifest.json. 2001-2011 and
-# 2014 are no longer "pending HSI": their production calendar now uses the
-# official-derived calendar, while the verifier reports their incomplete raw
-# evidence honestly as evidence_partial.
+# v486: both the old pending-HSI-repair and production-unavailable policy sets
+# are empty. Every HK 1990-2027 year is comparable against official history.
+# The formal-annual-calendar completeness flag is independent from the new
+# daily_open_days_verified flag, so a raw-schedule gap never erases the
+# official daily actual-trading record.
 HK_PENDING_HSI_REPAIR_YEARS = frozenset()
-HK_PRODUCTION_UNAVAILABLE_YEARS = frozenset(range(1997, 2001))
+HK_PRODUCTION_UNAVAILABLE_YEARS = frozenset()
 OFFICIAL_VERIFIED_STATUS = "official_verified"
 PENDING_HSI_STATUS = "pending_hsi_repair"
 PRODUCTION_UNAVAILABLE_STATUS = "production_unavailable"
@@ -292,6 +297,189 @@ def parse_hk_calendar_page_events(raw: bytes, year: int) -> list[dict[str, str]]
     return sorted(events, key=lambda e: (e["date"], e["name"]))
 
 
+def parse_hk_aoi_daily_dates(
+    raw: bytes,
+    *,
+    year_range: tuple[int, int],
+    corrections: Sequence[Mapping[str, Any]] = (),
+) -> dict[int, list[dt.date]]:
+    """Parse HKEX AOI daily-closing HTML into corrected open dates by year.
+
+    The official page is a human-readable archive and contains a few visibly
+    misprinted date labels. Corrections are accepted only when explicitly
+    registered in the source record and must match both the printed label and
+    the printed value. Every registered correction must be consumed, and the
+    corrected sequence must be strictly increasing and contain only weekdays.
+    A previously unseen anomaly is rejected rather than silently repaired.
+    """
+    if not isinstance(year_range, (tuple, list)) or len(year_range) != 2:
+        raise EvidenceError("AOI source year_range must be [first, last]")
+    first_year, last_year = int(year_range[0]), int(year_range[1])
+    corr_map: dict[tuple[str, int], tuple[str, dt.date]] = {}
+    for item in corrections or []:
+        if not isinstance(item, Mapping):
+            raise EvidenceError("AOI date correction must be an object")
+        raw_date = str(item.get("raw_date") or "").strip()
+        corrected = _as_date(item.get("corrected_date"))
+        value = str(item.get("value") or "").strip()
+        try:
+            occurrence = int(item.get("occurrence") or 1)
+        except (TypeError, ValueError) as exc:
+            raise EvidenceError(f"bad AOI correction occurrence: {item!r}") from exc
+        if not re.fullmatch(r"\d{4}/\d{2}/\d{2}", raw_date) or corrected is None or not value:
+            raise EvidenceError(f"bad AOI date correction: {item!r}")
+        key = (raw_date, occurrence)
+        if key in corr_map:
+            raise EvidenceError(f"duplicate AOI date correction key: {key!r}")
+        corr_map[key] = (value, corrected)
+
+    text = raw.decode("utf-8", "replace")
+    rows: list[tuple[str, str]] = []
+    for tr in re.findall(r"<tr\b[^>]*>(.*?)</tr>", text, flags=re.S | re.I):
+        cells = [
+            html_lib.unescape(re.sub(r"<[^>]+>", "", c)).strip()
+            for c in re.findall(r"<td\b[^>]*>(.*?)</td>", tr, flags=re.S | re.I)
+        ]
+        if len(cells) >= 2 and re.fullmatch(r"\d{4}/\d{2}/\d{2}", cells[0]):
+            if not re.fullmatch(r"\d+(?:\.\d+)?", cells[1]):
+                raise EvidenceError(
+                    f"AOI row {cells[0]!r} has a non-numeric value {cells[1]!r}"
+                )
+            rows.append((cells[0], cells[1]))
+    if not rows:
+        raise EvidenceError("AOI daily-closing HTML has no date/value rows")
+
+    occurrences: dict[str, int] = {}
+    used_corrections: set[tuple[str, int]] = set()
+    dates: list[dt.date] = []
+    for raw_date, value in rows:
+        occurrence = occurrences.get(raw_date, 0) + 1
+        occurrences[raw_date] = occurrence
+        key = (raw_date, occurrence)
+        if key in corr_map:
+            expected_value, d = corr_map[key]
+            if value != expected_value:
+                raise EvidenceError(
+                    f"AOI correction {key!r} expected value {expected_value!r}, "
+                    f"got {value!r}"
+                )
+            used_corrections.add(key)
+        else:
+            try:
+                d = dt.date.fromisoformat(raw_date.replace("/", "-"))
+            except ValueError as exc:
+                raise EvidenceError(f"bad AOI date label {raw_date!r}") from exc
+        if d.year < first_year or d.year > last_year:
+            raise EvidenceError(
+                f"AOI date {d} is outside the source year range "
+                f"{first_year}-{last_year}"
+            )
+        if d.weekday() >= 5:
+            raise EvidenceError(f"AOI date is not a weekday: {d}")
+        if dates and d <= dates[-1]:
+            raise EvidenceError(
+                f"AOI dates are not strictly increasing at {d} after {dates[-1]}"
+            )
+        dates.append(d)
+    unused = sorted(set(corr_map) - used_corrections)
+    if unused:
+        raise EvidenceError(f"AOI corrections were not exercised: {unused}")
+    out: dict[int, list[dt.date]] = {}
+    for d in dates:
+        out.setdefault(d.year, []).append(d)
+    return out
+
+
+def parse_hk_factbook_daily_dates(text: str, year: int) -> list[dt.date]:
+    """Parse a HKEX Fact Book daily index closing table into trading dates.
+
+    The table is a 31-day x 12-month matrix with an en dash on non-trading
+    days. Both positive index levels and half-day sessions are open days.
+    Missing rows or non-numeric table anomalies are rejected.
+    """
+    heading = re.search(
+        rf"Hang Seng [Ii]ndex, daily closing \({int(year)}\)", text
+    )
+    if heading is None:
+        raise EvidenceError(f"Fact Book daily HSI table not found for {year}")
+    start = heading.end()
+    next_table = re.search(r"[\w&\s/]{0,80}daily closing \(", text[start:])
+    end = start + (next_table.start() if next_table else 8000)
+    end = min(end, start + 12000)
+    window = text[start:end]
+    months = ["jan", "feb", "mar", "apr", "may", "jun",
+              "jul", "aug", "sep", "oct", "nov", "dec"]
+    tokens = re.findall(r"[–—−-]|\d+(?:\.\d+)?|[A-Za-z][A-Za-z/&\-]*", window)
+    lowered = [t.lower() if t.lower() in months else t for t in tokens]
+    pos = None
+    for i in range(len(lowered) - 11):
+        if lowered[i:i + 12] == months:
+            pos = i + 12
+            break
+    if pos is None:
+        raise EvidenceError(f"Fact Book daily HSI table month header missing for {year}")
+
+    cells: dict[int, list[float | None]] = {}
+    i = pos
+    for day in range(1, 32):
+        while i < len(lowered) and lowered[i] != str(day):
+            i += 1
+        if i >= len(lowered):
+            raise EvidenceError(f"Fact Book daily HSI row {day} missing for {year}")
+        i += 1
+        vals: list[float | None] = []
+        while i < len(lowered) and len(vals) < 12:
+            tok = lowered[i]
+            i += 1
+            if tok in ("–", "—", "−", "-"):
+                vals.append(None)
+            elif re.fullmatch(r"\d+(?:\.\d+)?", tok):
+                vals.append(float(tok))
+        if len(vals) != 12:
+            raise EvidenceError(
+                f"Fact Book daily HSI row {day} has {len(vals)} month cells for {year}"
+            )
+        cells[day] = vals
+
+    dates: set[dt.date] = set()
+    for day, vals in cells.items():
+        for month_index, value in enumerate(vals):
+            if value is None:
+                continue
+            try:
+                d = dt.date(int(year), month_index + 1, day)
+            except ValueError as exc:
+                raise EvidenceError(
+                    f"invalid Fact Book daily date {year}-{month_index + 1}-{day}"
+                ) from exc
+            if d.weekday() >= 5:
+                raise EvidenceError(f"Fact Book daily table has weekend date {d}")
+            dates.add(d)
+    if not dates:
+        raise EvidenceError(f"Fact Book daily HSI table has no dates for {year}")
+    return sorted(dates)
+
+
+def parse_hk_factbook_annual_counts(text: str) -> dict[int, int]:
+    """Extract annual stock-market trading-day counts from a Fact Book."""
+    start = text.find("Stock trading value, 1970-2020")
+    if start < 0:
+        raise EvidenceError("Fact Book annual stock-trading table not found")
+    end = text.find("Key statistics for listed stocks", start)
+    if end < 0:
+        end = start + 12000
+    window = text[start:end]
+    pattern = re.compile(
+        r"(?m)^\s*(\d{4})\s+[\d,]+\.\d{2}\s+(\d+)\s+"
+        r"[\d,]+\.\d{2}\s+[\d,]+\.\d{2}\s+\d{2}/\d{2}\s+"
+        r"[\d,]+\.\d{2}\s+\d{2}/\d{2}\s*$"
+    )
+    counts = {int(m.group(1)): int(m.group(2)) for m in pattern.finditer(window)}
+    if not counts:
+        raise EvidenceError("Fact Book annual trading-day counts not parsed")
+    return counts
+
+
 # ---------------------------------------------------------------------------
 # loading / basic schema
 # ---------------------------------------------------------------------------
@@ -356,7 +544,12 @@ def coverage(area: str, manifest: Mapping[str, Any] | None = None) -> tuple[int,
 # ---------------------------------------------------------------------------
 @contextlib.contextmanager
 def _registered_benchmarks(bench: Mapping[str, Any]):
-    """Install benchmark observations using the existing production API, then restore."""
+    """Install the A-share benchmark fallback used by the production API.
+
+    The frozen HSI series remains in benchmarks.json only as an audit-side
+    reference; after v486 it is deliberately not registered as an HK open-day
+    input. HK production must be decided solely by the official history.
+    """
     import valuation_window as vw  # local import: verification remains usable for evidence-only checks
 
     old = dict(getattr(vw, "_BENCHMARK_OPEN", {}))
@@ -364,7 +557,7 @@ def _registered_benchmarks(bench: Mapping[str, Any]):
         if hasattr(vw, "_BENCHMARK_OPEN"):
             vw._BENCHMARK_OPEN.clear()
         payload: dict[str, dict[str, Any]] = {}
-        for area, code in (("cn", "000001"), ("hk", "HSI")):
+        for area, code in (("cn", "000001"),):
             item = bench[area]
             payload[area] = {"code": item["code"], "name": item.get("name", ""),
                              "dates": item["dates"]}
@@ -414,11 +607,6 @@ def _compare_production(manifest: Mapping[str, Any],
                             if d is not None and d.year == y}
                 comparable = True
                 reason = ""
-                if area == "hk" and y in HK_PRODUCTION_UNAVAILABLE_YEARS:
-                    comparable = False
-                    reason = ("HSI benchmark observations are absent/insufficient "
-                              f"for {y}: {len(bm_dates)} observation(s) in year; "
-                              "current production cannot provide a comparable calendar")
                 diff_list: list[dict[str, Any]] = []
                 source_counts: dict[str, int] = {}
                 if comparable:
@@ -436,22 +624,15 @@ def _compare_production(manifest: Mapping[str, Any],
                                               "official_open": bool(exp),
                                               "production_open": bool(got),
                                               "production_source": src})
-                # v483：2020 年前的港股生产开市必须来自官方历史日历；2020 年起
-                # 允许声明式 exchange_calendars（已与官方证据核验 0 差异），但
-                # 绝不允许用 HSI 等基准观测代理冒充官方日历结论。来源不符时
-                # 即使逐日恰好相同也不能算 official_verified。
+                # v486: every HK 1990-2027 year must use the official history.
+                # No exchange_calendars or benchmark-observation proxy is a
+                # production source, even where its dates happen to match.
                 production_source_ok = True
                 if area == "hk" and comparable:
-                    if 2001 <= y <= 2019:
-                        production_source_ok = (
-                            set(source_counts) == {"hk_official_history"}
-                            and source_counts.get("hk_official_history") == len(_year_days(y))
-                        )
-                    elif 2020 <= y <= 2027:
-                        production_source_ok = bool(source_counts) and all(
-                            str(src).startswith("exchange_calendars:") or src == "official_calendar"
-                            for src in source_counts
-                        )
+                    production_source_ok = (
+                        set(source_counts) == {"hk_official_history"}
+                        and source_counts.get("hk_official_history") == len(_year_days(y))
+                    )
                 evidence_complete = bool((manifest["years"][area][ys] or {}).get("evidence_complete"))
                 policy_override = False
                 if area == "hk" and y in HK_PENDING_HSI_REPAIR_YEARS:
@@ -473,6 +654,14 @@ def _compare_production(manifest: Mapping[str, Any],
                 area_out[str(y)] = {
                     "status": status,
                     "evidence_complete": evidence_complete,
+                    "evidence_basis": (manifest["years"][area][ys] or {}).get(
+                        "evidence_basis"
+                    ),
+                    "daily_open_days_verified": bool(
+                        (manifest["years"][area][ys] or {}).get(
+                            "daily_open_days_verified"
+                        )
+                    ),
                     "evidence_level": (manifest["years"][area][ys] or {}).get("evidence_level"),
                     "source_ids": list((manifest["years"][area][ys] or {}).get("source_ids") or []),
                     "official_open_days_count": len(official),
@@ -778,6 +967,149 @@ def _audit_years(evidence_dir: pathlib.Path, manifest: Mapping[str, Any],
                                         errors.append(
                                             f"{prefix}: closure source {cs.get('id')} date {raw_d} "
                                             "is not in temporary_closures")
+                    elif derivation == "hk_aoi_daily_dates":
+                        aoi_sources = [
+                            s for s in srcs
+                            if s.get("kind") == "hk_aoi_daily_closing_html"
+                        ]
+                        if len(aoi_sources) != 1:
+                            errors.append(
+                                f"{prefix}: expected exactly one HKEX AOI daily source, "
+                                f"got {len(aoi_sources)}"
+                            )
+                            computed_sched = set(raw_scheduled)
+                            computed_temp = set(temp_dates)
+                            computed_actual = set(raw_actual)
+                        else:
+                            aoi = aoi_sources[0]
+                            raw = _resolve_inside(
+                                evidence_dir, str(aoi["raw_file"])
+                            ).read_bytes()
+                            aoi_year_range = aoi.get("year_range")
+                            try:
+                                parsed = parse_hk_aoi_daily_dates(
+                                    raw,
+                                    year_range=tuple(aoi_year_range),
+                                    corrections=aoi.get("date_corrections") or [],
+                                )
+                            except Exception as exc:  # noqa: BLE001
+                                errors.append(
+                                    f"{prefix}: AOI parse failed: "
+                                    f"{type(exc).__name__}: {exc}"
+                                )
+                                computed_sched = set(raw_scheduled)
+                                computed_temp = set(temp_dates)
+                                computed_actual = set(raw_actual)
+                            else:
+                                computed_actual = set(parsed.get(y, []))
+                                computed_temp = set(temp_dates)
+                                computed_sched = computed_actual | computed_temp
+                                # An annual-count publication is required for
+                                # these AOI-derived years; the count must match
+                                # both the daily rows and the stored published count.
+                                annual_sources = [
+                                    s for s in srcs
+                                    if s.get("id") == "hk_factbook_2020"
+                                ]
+                                if len(annual_sources) != 1:
+                                    errors.append(
+                                        f"{prefix}: missing hk_factbook_2020 annual-count source"
+                                    )
+                                else:
+                                    try:
+                                        annual_counts = parse_hk_factbook_annual_counts(
+                                            _source_text_from_disk(
+                                                annual_sources[0], evidence_dir
+                                            )
+                                        )
+                                    except Exception as exc:  # noqa: BLE001
+                                        errors.append(
+                                            f"{prefix}: Fact Book annual count parse failed: "
+                                            f"{type(exc).__name__}: {exc}"
+                                        )
+                                    else:
+                                        if y not in annual_counts:
+                                            errors.append(
+                                                f"{prefix}: Fact Book 2020 has no count for {y}"
+                                            )
+                                        else:
+                                            if len(computed_actual) != annual_counts[y]:
+                                                errors.append(
+                                                    f"{prefix}: AOI-derived count "
+                                                    f"{len(computed_actual)} != Fact Book count "
+                                                    f"{annual_counts[y]}"
+                                                )
+                                            if (rec.get("published_trading_days") is not None
+                                                    and rec.get("published_trading_days")
+                                                    != annual_counts[y]):
+                                                errors.append(
+                                                    f"{prefix}: published_trading_days != "
+                                                    "Fact Book 2020 annual count"
+                                                )
+                                for cs in srcs:
+                                    if cs.get("kind") in (
+                                        "hk_full_day_closure_notice_html",
+                                        "hk_special_holiday_notice_pdf",
+                                    ):
+                                        for raw_d in cs.get("fixed_closures") or []:
+                                            d = _as_date(raw_d)
+                                            if (d is not None and d.year == y
+                                                    and d not in computed_temp):
+                                                errors.append(
+                                                    f"{prefix}: closure source "
+                                                    f"{cs.get('id')} date {raw_d} is not in "
+                                                    "temporary_closures"
+                                                )
+                    elif derivation == "hk_factbook_daily_dates":
+                        fact_books = [
+                            s for s in srcs
+                            if s.get("kind") == "hk_factbook_pdf"
+                            and int(s.get("target_year") or 0) == y
+                        ]
+                        if len(fact_books) != 1:
+                            errors.append(
+                                f"{prefix}: expected exactly one Fact Book daily source, "
+                                f"got {len(fact_books)}"
+                            )
+                            computed_sched = set(raw_scheduled)
+                            computed_temp = set(temp_dates)
+                            computed_actual = set(raw_actual)
+                        else:
+                            try:
+                                dates = set(
+                                    parse_hk_factbook_daily_dates(
+                                        _source_text_from_disk(
+                                            fact_books[0], evidence_dir
+                                        ),
+                                        y,
+                                    )
+                                )
+                            except Exception as exc:  # noqa: BLE001
+                                errors.append(
+                                    f"{prefix}: Fact Book daily table parse failed: "
+                                    f"{type(exc).__name__}: {exc}"
+                                )
+                                computed_sched = set(raw_scheduled)
+                                computed_temp = set(temp_dates)
+                                computed_actual = set(raw_actual)
+                            else:
+                                computed_actual = dates
+                                computed_temp = set(temp_dates)
+                                computed_sched = computed_actual | computed_temp
+                                for cs in srcs:
+                                    if cs.get("kind") in (
+                                        "hk_full_day_closure_notice_html",
+                                        "hk_special_holiday_notice_pdf",
+                                    ):
+                                        for raw_d in cs.get("fixed_closures") or []:
+                                            d = _as_date(raw_d)
+                                            if (d is not None and d.year == y
+                                                    and d not in computed_temp):
+                                                errors.append(
+                                                    f"{prefix}: closure source "
+                                                    f"{cs.get('id')} date {raw_d} is not in "
+                                                    "temporary_closures"
+                                                )
                     elif derivation == "hk_calendar_schedule":
                         calendars = [s for s in srcs if s.get("kind") in
                                      ("hk_legacy_calendar_pdf", "hk_holiday_schedule_pdf",
@@ -819,7 +1151,12 @@ def _audit_years(evidence_dir: pathlib.Path, manifest: Mapping[str, Any],
                     errors.append(f"{prefix}: scheduled_open_days mismatch with derivation")
                 if computed_actual != raw_actual:
                     errors.append(f"{prefix}: official_open_days mismatch with derivation")
-                if derivation == "cn_notice_closures" or derivation == "hk_calendar_schedule":
+                if derivation in (
+                    "cn_notice_closures",
+                    "hk_calendar_schedule",
+                    "hk_aoi_daily_dates",
+                    "hk_factbook_daily_dates",
+                ):
                     if computed_temp != temp_dates:
                         errors.append(f"{prefix}: temporary_closures mismatch with derivation")
                 if raw_actual & temp_dates:
@@ -866,9 +1203,9 @@ def _audit_evidence(evidence_dir: pathlib.Path,
         return manifest, {}, None, [f"benchmark snapshot load failed: {exc}"], warnings
     policy = manifest.get("policy") or {}
     if sorted(policy.get("hk_pending_hsi_repair_years") or []) != sorted(HK_PENDING_HSI_REPAIR_YEARS):
-        errors.append("policy hk_pending_hsi_repair_years does not match the mandated v483 empty set")
+        errors.append("policy hk_pending_hsi_repair_years does not match the mandated v486 empty set")
     if sorted(policy.get("hk_production_unavailable_years") or []) != sorted(HK_PRODUCTION_UNAVAILABLE_YEARS):
-        errors.append("policy hk_production_unavailable_years does not match the mandated 1997-2000 set")
+        errors.append("policy hk_production_unavailable_years does not match the mandated v486 empty set")
     coverage_meta = manifest.get("coverage")
     if not isinstance(coverage_meta, dict):
         errors.append("manifest coverage must be an object")
@@ -922,6 +1259,32 @@ def _audit_evidence(evidence_dir: pathlib.Path,
             if isinstance(rec, dict) and rec.get("evidence_complete") is not True:
                 if rec.get("official_verified_claimed"):
                     errors.append(f"{area} {ys}: official_verified_claimed without complete evidence")
+    # v486: HK evidence must state its basis explicitly. Daily-record years
+    # carry daily_open_days_verified=true; annual-schedule years must be
+    # evidence_complete=true and must not claim to be daily actual records.
+    for ys, rec in ((manifest.get("years") or {}).get("hk") or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        basis = rec.get("evidence_basis")
+        if basis not in ("official_daily_record", "official_annual_schedule"):
+            errors.append(f"hk {ys}: bad or missing evidence_basis {basis!r}")
+        elif basis == "official_daily_record":
+            if rec.get("daily_open_days_verified") is not True:
+                errors.append(f"hk {ys}: daily-record year requires daily_open_days_verified=true")
+        elif basis == "official_annual_schedule":
+            if rec.get("daily_open_days_verified") is not False:
+                errors.append(f"hk {ys}: annual-schedule year must keep daily_open_days_verified=false")
+            if rec.get("evidence_complete") is not True:
+                errors.append(f"hk {ys}: annual-schedule year requires evidence_complete=true")
+    for area in ("cn", "hk"):
+        for ys, rec in ((manifest.get("years") or {}).get(area) or {}).items():
+            if not isinstance(rec, dict):
+                continue
+            if (rec.get("official_verified_claimed")
+                    and rec.get("daily_open_days_verified") is False):
+                errors.append(
+                    f"{area} {ys}: official_verified_claimed without daily actual-record verification"
+                )
     return manifest, bench, {"derived": derived, "sources": sources}, errors, warnings
 
 

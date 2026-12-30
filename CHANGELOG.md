@@ -1,3 +1,59 @@
+## v486 · 2026-12-30
+
+v486 港股1990–2027官方历史主日历落地：新增HKEX AOI 1990–2004、香港统计处1995年月报、官方Fact Book 2005–2011/2014逐日收市表（5处AOI日期错录按官方证据修订，1998-10-05开市、10-06休市），与既有2012–2013、2015–2027完整年历共同生成唯一生产主日历（13,879 sessions、9,380开市日）；1990–2011、2014记official_daily_record+evidence_partial，2012–2013、2015–2027记official_annual_schedule+official_verified，总正式核验45市场年；HSI与exchange_calendars退出港股开市判断，2028+ fail-closed，HSI数据/身份保留；规约仅机械版本行485→486、正文未改；定向回归通过；重算报告入选24/否决529/资料不全4，审计73/73，sealed_anchored，anchor_seq 83并发布
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `atlas.py`
+- `build_hk_calendar.py`
+- `distribution.py`
+- `distribution_oracle.py`
+- `docs/p1b0_candidate_b_feasibility.json`
+- `docs/release_reviews.jsonl`
+- `docs_current.py`
+- `etf_data.py`
+- `historical_archive_reuse_authorization.json`
+- `hk_official_calendar.py`
+- `manifest.json`
+- `market_calendar_hk.json`
+- `official_calendar.py`
+- `official_calendar_history.py`
+- `official_evidence/calendar_history/README.md`
+- `official_evidence/calendar_history/manifest.json`
+- `official_evidence/calendar_history/raw/hk/hk_aoi_1990_1994.html`
+- `official_evidence/calendar_history/raw/hk/hk_aoi_1995_1999.html`
+- `official_evidence/calendar_history/raw/hk/hk_aoi_2000_2004.html`
+- `official_evidence/calendar_history/raw/hk/hk_factbook_2020.pdf`
+- `official_evidence/calendar_history/raw/hk/hk_monthly_digest_1995_04.pdf`
+- `official_evidence/calendar_history/text/hk/hk_aoi_1990_1994.txt`
+- `official_evidence/calendar_history/text/hk/hk_aoi_1995_1999.txt`
+- `official_evidence/calendar_history/text/hk/hk_aoi_2000_2004.txt`
+- `official_evidence/calendar_history/text/hk/hk_factbook_2020.txt`
+- `official_evidence/calendar_history/text/hk/hk_monthly_digest_1995_04.txt`
+- `official_evidence/calendar_history/verification_report.json`
+- `report_audit.py`
+- `screen.py`
+- `snapshot.py`
+- `stats/test_date_semantics_final.py`
+- `stats/test_official_calendar_history.py`
+- `stats/test_review_screen.py`
+- `stats/test_v464_distribution_oracle.py`
+- `stats/test_v481_fallback.py`
+- `stats/test_v482_official_calendar_history_audit.py`
+- `stats/test_v483_hsi_calendar_repair.py`
+- `stats/test_v486_hk_calendar_1990_2027.py`
+- `valuation_window.py`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
 ## v485 · 2026-12-30
 
 v485 全面复查第8次定稿四项：暖机、官方历史日历与 v484 实际输出通过；补齐两项审计硬约束——HTML公开提示必须仅在首行 td.idxcell（原审计只比三行拍平文字会漏检），公开HTML/MD/CSV禁用内部日期字段与“完整性”字样；补 7 项负例测试、61 项定向回归通过；因 report_audit.py 属封签 checker，最小升版重算报告（仅机械版本同步，未改规约正文），候选B实时源仍超时按持续授权复用，入选24/否决530/资料不全3，审计73/73，sealed_anchored，anchor_seq 82并发布

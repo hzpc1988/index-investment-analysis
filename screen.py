@@ -44,6 +44,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, asdict
 from typing import Any
 
+import hk_official_calendar as hk_official
+
 import config
 import contracts
 import data_source
@@ -4209,6 +4211,9 @@ def main(argv: list[str] | None = None) -> int:
                     a, c, ds=ds), status=_st)
             if not _st.get("confirmed", True):
                 DIRECT_TARGET_UNCONFIRMED.add(_area)
+        except hk_official.HKCalendarUncovered as e:
+            print(f"❌ 港股官方日历未覆盖，停止生成：{e}", file=sys.stderr)
+            return 1
         except Exception:  # noqa: BLE001
             DIRECT_TARGET_UNCONFIRMED.add(_area)
     if args.out:

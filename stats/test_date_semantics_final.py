@@ -127,7 +127,8 @@ def test_stats_day_excludes_fake_jumps_on_market_holidays():
     out = distribution.compute_stats_days(cba)
     assert out["latest_stats_day"] is None
     assert all(v is None for v in out["stats_day_by_metric"].values())
-    # 2020 是 exchange_calendars 快照对 CN/HK 共同覆盖的起点；此前日期不得进入门槛。
+    # CN 2020 起才有 exchange_calendars 快照覆盖；2019-12-31 的 CN 未开市，
+    # 因此即使 HK 已有官方历史日历，仍不能形成 A/H 共同统计日。
     _inc({}, cba, "PE", dt.date(2019, 12, 31), "cn", 0)
     _inc({}, cba, "PE", dt.date(2019, 12, 31), "hk", 0)
     assert distribution.compute_stats_days(cba)["stats_day_by_metric"]["PE"] is None

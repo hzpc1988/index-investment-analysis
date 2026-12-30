@@ -3392,11 +3392,11 @@ def test_h4_snapshot_lagging_success_to_atlas_chain_never_fresh_l4(monkeypatch, 
 def test_n1_authoritative_market_holidays_hk_us_2027_2028_and_scope(tmp, monkeypatch):
     import etf_data
     assert etf_data._market_holiday_through("cn") == dt.date(2027, 12, 31)
-    assert etf_data._market_holiday_through("hk") == dt.date(2035, 12, 31)
+    assert etf_data._market_holiday_through("hk") is None
     assert etf_data._market_holiday_through("us") == dt.date(2035, 12, 31)
-    assert etf_data._is_known_holiday("hk", dt.date(2026, 12, 25))
+    assert not etf_data._is_known_holiday("hk", dt.date(2026, 12, 25))
     assert etf_data._is_known_holiday("us", dt.date(2027, 1, 1))
-    assert etf_data._is_known_holiday("hk", dt.date(2028, 1, 26))
+    assert not etf_data._is_known_holiday("hk", dt.date(2028, 1, 26))
     assert etf_data._is_known_holiday("us", dt.date(2028, 1, 17))
     assert etf_data._is_known_holiday("cn", dt.date(2026, 1, 1))
     # 官方 2027 节假日安排（国办发明电〔2026〕10号）已补齐 A 股 2027 工作日休市：
@@ -3437,12 +3437,13 @@ def test_n1_authoritative_market_holidays_hk_us_2027_2028_and_scope(tmp, monkeyp
         dates=us_cal) == dt.date(2026, 12, 31)
     assert etf_data.expected_trade_date(
         "us", dt.date(2027, 1, 1), dates=us_cal) == dt.date(2026, 12, 31)
-    # 2028 各市场假日（JSON 覆盖至 2035）。
+    # 2028 各市场假日（CN/US 仍用权威目录；HK 已超出 1990–2027 官方覆盖）。
     hk28 = _weekdays(dt.date(2027, 11, 1), dt.date(2028, 1, 25))
-    assert etf_data.resolve_target_date(
-        "hk", None, today=dt.date(2028, 1, 26), dates=hk28,
-        now=dt.datetime(2028, 1, 26, 9, 0, tzinfo=dt.timezone.utc),
-        probe=lambda a, c: None) == dt.date(2028, 1, 25)
+    with pytest.raises(etf_data._hk_official.HKCalendarUncovered):
+        etf_data.resolve_target_date(
+            "hk", None, today=dt.date(2028, 1, 26), dates=hk28,
+            now=dt.datetime(2028, 1, 26, 9, 0, tzinfo=dt.timezone.utc),
+            probe=lambda a, c: None)
     us28 = _weekdays(dt.date(2027, 11, 1), dt.date(2028, 1, 14))
     assert etf_data.resolve_target_date(
         "us", None, today=dt.date(2028, 1, 17), dates=us28,

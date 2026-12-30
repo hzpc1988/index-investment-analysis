@@ -20,6 +20,8 @@ import source_rules
 BASE = pathlib.Path(__file__).resolve().parent
 DEFAULT_PATH = BASE / "market_calendar.json"
 _CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_CAL_CACHE: dict[tuple[str, str, int, int], source_rules.OfficialCalendar | None] = {}
+_MISSING = object()
 
 
 def calendar_path() -> pathlib.Path:
@@ -45,9 +47,8 @@ def _load_file(path: pathlib.Path) -> dict[str, Any]:
     return obj
 
 
-def load(area: str = "cn") -> source_rules.OfficialCalendar | None:
-    """返回覆盖完整的官方日历对象；未提供/损坏返回 None。"""
-    obj = _load_file(calendar_path())
+def _load_impl(area: str, path: pathlib.Path) -> source_rules.OfficialCalendar | None:
+    obj = _load_file(path)
     spec = ((obj.get("markets") or {}).get(area) if obj else None)
     if not isinstance(spec, dict):
         return None
@@ -83,6 +84,32 @@ def load(area: str = "cn") -> source_rules.OfficialCalendar | None:
             market=area, source=str(spec.get("source") or "official"))
     except Exception:  # noqa: BLE001
         return None
+
+
+def load(area: str = "cn") -> source_rules.OfficialCalendar | None:
+    """返回覆盖完整的官方日历对象；未提供/损坏返回 None。
+
+    v486 performance: the parsed calendar is immutable and market_open_state()
+    is called repeatedly over thousands of historical dates during oracle
+    verification.  Cache the parsed object keyed by the resolved calendar file
+    identity (path + nanosecond mtime + size) so year switches or monkeypatched
+    calendar files still reload immediately.
+    """
+    path = calendar_path()
+    try:
+        st = path.stat()
+        key: tuple[str, str, int, int] | None = (
+            area, str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    if key is not None:
+        cached = _CAL_CACHE.get(key, _MISSING)
+        if cached is not _MISSING:
+            return cached  # type: ignore[return-value]
+    result = _load_impl(area, path)
+    if key is not None:
+        _CAL_CACHE[key] = result
+    return result
 
 
 def coverage(area: str) -> tuple[dt.date, dt.date] | None:

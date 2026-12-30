@@ -318,8 +318,14 @@ def detect_targets(items=None, end: dt.date | None = None, *,
         cache_max = max([d for d in dates if d], default=None)
         # 日历已确认（官方日历/休市目录/缓存日历）即 T；probe 只作额外旁证，
         # 不得因为当日数据未发布或 probe 未及候选日而把日历上的最新交易日改掉。
-        confirmed = bool(_tst.get("confirmed", False)
-                         or (probe_ok and any(d >= candidate for d in probe_dates)))
+        if area == "hk":
+            # HK open-day confirmation is only the official calendar.  Live
+            # HSI/data probes may be shown for freshness diagnostics but must
+            # not turn an unconfirmed date into a confirmed trading day.
+            confirmed = bool(_tst.get("confirmed", False))
+        else:
+            confirmed = bool(_tst.get("confirmed", False)
+                             or (probe_ok and any(d >= candidate for d in probe_dates)))
         out[area] = candidate
         if not confirmed:
             LAST_PROBE_UNCONFIRMED.add(area)

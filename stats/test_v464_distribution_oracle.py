@@ -190,13 +190,14 @@ def _ref_history(inputs):
     import valuation_window as _vw_ref
     _obs = {}
     for _ix in inputs["indices"]:
-        if (_ix.get("area"), _ix.get("code")) in (("cn", "000001"), ("hk", "HSI")):
+        if (_ix.get("area"), _ix.get("code")) == ("cn", "000001"):
             _obs[_ix["area"]] = {"code": _ix.get("code"), "name": _ix.get("name"),
                                   "dates": list(_ix.get("dates") or [])}
     # 基准观测是进程级全局状态：测试注入后必须恢复，避免污染后续日期门槛测试。
     _old_bench = dict(getattr(_vw_ref, "_BENCHMARK_OPEN", {}))
     try:
         _vw_ref.register_benchmark_open(_obs)
+        assert "hk" not in _vw_ref._BENCHMARK_OPEN
         _stats = DO._stats_days_from_history(hist)
         for _metric in DO.METRICS:
             _rows = hist[_metric]

@@ -31,14 +31,14 @@ def _pin(monkeypatch, cals: dict[str, list[dt.date]]):
 
 
 # ---------------------------------------------------------------- 窗口 helper
-def test_trading_window_uses_real_calendar_for_all_markets_and_stops_at_t2(monkeypatch):
+def test_trading_window_uses_real_calendar_for_cn_us_and_stops_at_t2(monkeypatch):
     import etf_data, official_calendar
     cal = [dt.date(2026, 9, 28), dt.date(2026, 9, 29), dt.date(2026, 9, 30),
            dt.date(2026, 10, 8), dt.date(2026, 10, 9)]
     monkeypatch.setattr(official_calendar, "previous_open", lambda area, d: None)
     monkeypatch.setattr(etf_data, "market_trading_dates",
                         lambda area, end=None, code=None: [d for d in cal if d <= end])
-    for area in ("cn", "hk", "us"):
+    for area in ("cn", "us"):
         # 国庆周中假期：T=10-09, T-1=10-08, T-2=09-30；自然日 10-07 不是交易日
         assert vw.trading_window(area, dt.date(2026, 10, 9)) == [
             dt.date(2026, 10, 9), dt.date(2026, 10, 8), dt.date(2026, 9, 30)]

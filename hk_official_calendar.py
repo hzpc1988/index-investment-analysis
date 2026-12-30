@@ -1,11 +1,15 @@
 # -*- coding: utf-8 -*-
-"""v483：港股历史官方开市日历（生产读取）。
+"""v486：港股 1990–2027 官方开市日历（生产读取）。
 
 数据文件 ``market_calendar_hk.json`` 由官方历史开市日历证据包
-``official_evidence/calendar_history`` 的 ``official_open_days`` 生成，覆盖
-2001-01-01 至 2019-12-31 的逐日开市/休市。它只承担港股 2020 年前的生产
-开市判断（2020 年起仍使用仓内 exchange_calendars 快照）；1997–2000 不在
-覆盖内，保持生产不可比并仍由原路径处理。
+``official_evidence/calendar_history`` 的经独立核验的
+``official_open_days`` 生成，覆盖 1990-01-01 至 2027-12-31 的逐日
+开市/休市。它是港股这一区间的唯一生产开市主日历；2028 年起未覆盖，
+必须返回未知并由上层停止判断，绝不回退到第三方库或 HSI 观测。
+
+证据口径分开记录：1990–2011、2014 有官方逐日实际记录，但正式年历/
+假期公告原件不完整（evidence_partial）；2012–2013、2015–2027 正式
+年历原件完整（official_verified）。2020 年起第三方库只作参考。
 
 与 ``official_calendar.py``（A 股 2026–2027 官方日历）相同，本模块只做
 装载、校验和查询，不抓取、不写盘。任何缺口/重复/不连续都会返回
@@ -27,6 +31,10 @@ DEFAULT_PATH = BASE / "market_calendar_hk.json"
 SCHEMA = "iia-official-hk-calendar/1"
 _CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
 _CAL_CACHE: dict[tuple[str, int, int], source_rules.OfficialCalendar | None] = {}
+
+
+class HKCalendarUncovered(ValueError):
+    """A requested HK date is outside the official 1990-2027 production calendar."""
 
 
 def calendar_path() -> pathlib.Path:
@@ -148,6 +156,7 @@ def provenance() -> dict[str, Any]:
         "coverage_end": obj.get("coverage_end"),
         "official_verified_years": obj.get("official_verified_years") or [],
         "evidence_partial_years": obj.get("evidence_partial_years") or [],
+        "daily_open_days_verified_years": obj.get("daily_open_days_verified_years") or [],
         "evidence_manifest_canonical_sha256": obj.get("evidence_manifest_canonical_sha256"),
         "file_sha256": sha256(),
         "complete_open_dates": cal is not None,
