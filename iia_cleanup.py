@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""iia_cleanup.py —— 指数投资分析的本地残留清理（v384 起随仓库发布；v385 起覆盖全部用户入口）。
+"""iia_cleanup.py —— 指数投资分析的本地残留清理（v487 起只由显式维护命令执行）。
 
 只清 Gitee main 上本来就没有、且已经过期或无效的本地运行产物：
   1. cache/       调用仓库官方 cache_gc.py：默认只读；本脚本 --apply 时传 --apply。
                   官方默认阈值：.tmp>1h、派生缓存 TTL 7 天、目标 390MB；
                   主缓存是数据真源，官方规定永不自动删。
   2. reports_*    调用仓库官方 hygiene.py --check --json 分组：
-                  只保留最新完整组；旧完整组删除；非今天的不完整组删除。
+                  只保留最新完整组；被封签有效更新组取代的旧组删除（删前轻量复验，
+                  不重放旧报告业务审计）；旧 checker/版本漂移不阻塞清理；
+                  legacy 未封存组只读保留，不完整/损坏/构建中/链接组不自动删。
   3. *.log        仓库根目录日志（一次性调试/运行日志）。
   4. __pycache__  字节码缓存（可再生）。
   5. 临时目录     .pytest_tmp/.test_tmp/_test_tmp/.pytest_cache/pytest-cache-files-*/pytest-of-*。
@@ -21,15 +23,14 @@
 只记触发入口/路径/大小/结果，不读用户内容，不会被 Gitee 跟踪或同步。
 任何官方工具失败、警告、输出异常都以非零退出，不再把部分失败报成“清理完成”。
 
-入口：
-  · atlas.py / analyze.py / run.py / screen.py / distribution.py / precompute.py 的命令行入口
-    在开始前与结束（正常或异常）后各执行一次（trigger=<入口>:pre / <入口>:post）
-  · python -m iia <verb> 统一入口同样在开始前/结束后统一收尾（vendor 内部不再重入）
-  · session_start.py 会话开场（trigger=session_start）
-  · 手工：python iia_cleanup.py [--apply] [--purge-conflicts]
-  · 环境变量 IIA_NO_AUTO_CLEANUP=1 可显式关闭入口自动清理；手工命令不受影响。
-  · 自动清理失败只告警到 stderr 并写入审计，绝不改变主分析的返回码、报告、数据与 stdout；
-    手工 --apply 仍以非零退出如实报告失败。
+入口（v487 职责收口）：
+  · atlas.py / analyze.py / run.py / screen.py / distribution.py / precompute.py 与
+    python -m iia <verb> 分析/查询入口：不执行任何清理；run_guarded_cli 仅执行业务。
+  · session_start.py：默认不清理；仅显式 --cleanup 时触发。
+  · 手工维护：python iia_cleanup.py [--apply] [--purge-conflicts]
+  · 环境变量 IIA_NO_AUTO_CLEANUP=1 与 --no-cleanup 保留兼容；默认即不自动清理。
+  · 显式维护 --apply 失败以非零退出如实报告；审计写 cache/.gc/cleanup_audit.jsonl。
+  · 测试/CI 临时目录由 pytest/CI 自行清理；分析入口绝不删除测试垃圾。
 
 用法：
   python iia_cleanup.py            # 只读：列出将清理什么
@@ -435,6 +436,7 @@ def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_confli
     today = dt.date.today().strftime("%Y%m%d")
     drop_days: dict[str, str] = {}
     keep_days: set[str] = set()
+    _atlas_anchor_cache: dict = {}
     if hygiene:
         if hygiene.get("cleanup_allowed") is not True or hygiene.get("cleanup_blockers"):
             # v47x：cleanup_allowed 缺失/非 True/False 一律 fail-closed；
@@ -460,6 +462,26 @@ def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_confli
         # 不再仅凭“不完整”警告自动删除，只对 hygiene 确认的旧完整组清理。
         # 当日不完整组保留；最新完整组保留
         for day, kind in sorted(drop_days.items()):
+            if day == latest:
+                continue
+            # v487：删前轻量复验（封签/哈希/离线锚；不重放旧 oracle）；失败则保留。
+            try:
+                import report_verify as _rv
+                _out = repo / "reports_atlas" / day
+                if (_out / "seal.json").is_file():
+                    _vdf = _rv.verify_sealed_light(repo, _out, online_anchor=False,
+                                                   anchor_cache=_atlas_anchor_cache)
+                    _ast = str(_vdf.get("anchor_state") or "unavailable")
+                    if not (_vdf.get("ok") and _vdf.get("integrity_ok")
+                            and _ast in ("anchored", "unanchored")):
+                        failures.append(f"{kind}: 删前轻量复验未通过，保留 {day}")
+                        continue
+                else:
+                    failures.append(f"{kind}: 缺少 seal，拒绝删除 {day}")
+                    continue
+            except Exception as _vf_exc:  # noqa: BLE001
+                failures.append(f"{kind}: 删前复验异常，保留 {day} → {type(_vf_exc).__name__}")
+                continue
             for d in REPORT_DIRS:
                 act(kind, repo / d / day)
         # v47x: single-index obsolete groups. 仅 cleanup_allowed=True 时处理；
@@ -479,8 +501,10 @@ def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_confli
 
             def _verify_fresh(target: pathlib.Path) -> tuple[dict | None, str]:
                 try:
-                    import single_delivery as _sd
-                    return _sd.verify_single_report(pathlib.Path(repo).resolve(), target), ""
+                    import report_verify as _rv
+                    return _rv.verify_single_report_light(
+                        pathlib.Path(repo).resolve(), target, online_anchor=False,
+                        anchor_cache=_atlas_anchor_cache), ""
                 except Exception as exc:  # noqa: BLE001
                     return None, f"{type(exc).__name__}: {exc}"
 
@@ -912,25 +936,14 @@ def _stderr(msg: str) -> None:
 
 
 def run_guarded_cli(trigger: str, main_fn, *, cleanup_before: bool = True) -> int:
-    """所有官方用户入口的统一收尾壳（v385）。
+    """官方分析/查询入口的统一壳（v487）。
 
-    纪律：
-      · 主分析开始前和结束后（含异常/SystemExit）都尽力清理；异常原样传播，不改返回值。
-      · 清理问题只写 stderr + 审计，绝不改主流程退出码、报告、数据、stdout 输出。
-      · 环境变量关闭/测试自检/拿不到锁时自动跳过，不报错、不阻塞。
+    v487 职责收口：分析入口不再隐式执行本地清理或全仓 hygiene。
+    清理只能由显式维护命令 ``python iia_cleanup.py --apply`` 执行。
+    ``trigger`` 与 ``cleanup_before`` 仅为旧调用点兼容保留，不触发任何删除。
     """
-    if cleanup_before:
-        try:
-            report_auto(auto_cleanup(trigger + ":pre"), _stderr)
-        except BaseException as e:  # noqa: BLE001
-            _stderr(f"  ⚠ 本地清理（{trigger}:pre）异常（不影响主流程）：{type(e).__name__}: {e}")
-    try:
-        return main_fn()
-    finally:
-        try:
-            report_auto(auto_cleanup(trigger + ":post"), _stderr)
-        except BaseException as e:  # noqa: BLE001
-            _stderr(f"  ⚠ 本地清理（{trigger}:post）异常（不影响主流程）：{type(e).__name__}: {e}")
+    _ = (trigger, cleanup_before)
+    return main_fn()
 
 
 if __name__ == "__main__":

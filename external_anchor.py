@@ -136,11 +136,22 @@ def build_receipt(record: dict[str, Any], signature: dict[str, Any], *,
 
 
 def read_signed_ledger(root: pathlib.Path, *, verify_all: bool = True,
-                       trusted: pathlib.Path | None = None) -> list[dict[str, Any]]:
+                       trusted: pathlib.Path | None = None,
+                       cache: dict | None = None) -> list[dict[str, Any]]:
     path = signed_ledger_path(root)
     if not path.is_file():
         return []
     trusted = trusted or signers_path(root)
+    _cache_key = None
+    if cache is not None:
+        try:
+            st = path.stat()
+            _cache_key = (str(path.resolve()), str(trusted.resolve()), st.st_mtime_ns,
+                          st.st_size, bool(verify_all))
+            if _cache_key in cache:
+                return cache[_cache_key]
+        except OSError:
+            _cache_key = None
     out: list[dict[str, Any]] = []
     last_seq = 0
     for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
@@ -164,6 +175,8 @@ def read_signed_ledger(root: pathlib.Path, *, verify_all: bool = True,
                 raise ExternalAnchorError(f"签名账本第 {i} 行验签失败：{why}")
         last_seq = seq
         out.append(receipt)
+    if cache is not None and _cache_key is not None:
+        cache[_cache_key] = out
     return out
 
 
@@ -272,7 +285,8 @@ def _latest_github_anchor_run(ci: dict[str, Any]) -> tuple[dict[str, Any] | None
 
 
 def verify_receipt(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any],
-                   raw: dict[str, Any]) -> dict[str, Any]:
+                   raw: dict[str, Any], *, online: bool = True,
+                   ledger_cache: dict | None = None) -> dict[str, Any]:
     root, out = pathlib.Path(root).resolve(), pathlib.Path(out).resolve()
     fail = {"ok": False, "anchor_state": "mismatch", "anchored": False,
             "external_trusted": True, "delivery_state": "invalid"}
@@ -304,7 +318,7 @@ def verify_receipt(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any],
         return {**fail, "anchor_state": "revoked" if rec.get("state") == "revoked" else "superseded",
                 "errors": [f"当前回执 state={rec.get('state')} 不是 issued"]}
     try:
-        receipts = read_signed_ledger(root, verify_all=True)
+        receipts = read_signed_ledger(root, verify_all=True, cache=ledger_cache)
     except ExternalAnchorError as exc:
         return {**fail, "anchor_state": "unavailable", "errors": [str(exc)]}
     if not receipts:
@@ -334,7 +348,7 @@ def verify_receipt(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any],
         if ci.get("report_key") != rec.get("report_key") or ci.get("generation_id") != rec.get("generation_id") \
                 or ci.get("seal_sha256") != rec.get("seal_sha256"):
             return {**fail, "errors": ["ci 元数据与签名 record 不一致"]}
-        offline_ok = os.environ.get("IIA_ANCHOR_OFFLINE_OK", "").strip() == "1"
+        offline_ok = (not online) or os.environ.get("IIA_ANCHOR_OFFLINE_OK", "").strip() == "1"
         if not offline_ok:
             ok2, why2 = _verify_github_run(ci)
             if not ok2:
@@ -351,7 +365,18 @@ def verify_receipt(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any],
             online_note = "offline_signature_and_ledger_ok_explicit_override"
     elif raw.get("ci"):
         return {**fail, "anchor_state": "invalid", "errors": ["signed_receipt 不得携带 ci 元数据"]}
+    if not online:
+        return {"ok": True, "anchor_state": "unanchored", "anchored": False,
+                "online_checked": False,
+                "anchor_level": "ci_signed" if raw.get("anchor_type") == "github_ci_signed" else "signed_external_key",
+                "external_trusted": True, "local_only": False,
+                "delivery_state": "sealed_unanchored", "anchor_type": raw.get("anchor_type"),
+                "anchor_seq": rec.get("anchor_seq"), "release_id": rec.get("release_id"),
+                "verification": "offline_signature_and_ledger_ok_online_not_checked", "errors": [],
+                "limitation": "离线只验了签名回执与签名账本/当前代回放，未做 GitHub 在线当前代复核；"
+                              "不得据此宣称已锚定或防整包回滚。"}
     return {"ok": True, "anchor_state": "anchored", "anchored": True,
+            "online_checked": True,
             "anchor_level": "ci_signed" if raw.get("anchor_type") == "github_ci_signed" else "signed_external_key",
             "external_trusted": True, "local_only": False,
             "delivery_state": "sealed_anchored", "anchor_type": raw.get("anchor_type"),

@@ -5,6 +5,7 @@ import pathlib
 
 import hygiene
 import iia_cleanup
+import report_verify
 import single_delivery as SD
 
 
@@ -29,9 +30,9 @@ def test_v468_single_groups_latest_and_obsolete_cleanup(tmp_path, monkeypatch):
     (new / "seal.json").write_text("{}", encoding="utf-8")
     latest = _mk(root, "cn", "000905", "20261218")
 
-    def fake(root_, out):
+    def fake(root_, out, **kwargs):
         return _res(out.name)
-    monkeypatch.setattr(SD, "verify_single_report", fake)
+    monkeypatch.setattr(report_verify, "verify_single_report_light", fake)
     monkeypatch.setattr(iia_cleanup, "_run_official", lambda repo, args: (0, "stub"))
     h = hygiene.check(root, quiet=True)
     assert h.single_latest == {"cn/000300": "20261219", "cn/000905": "20261218"}
@@ -54,18 +55,18 @@ def test_v468_single_drift_obsolete_only_with_newer_valid_and_bad_anchor_blocks(
     (old / "seal.json").write_text("{}", encoding="utf-8")
     (new / "seal.json").write_text("{}", encoding="utf-8")
 
-    def fake(root_, out):
+    def fake(root_, out, **kwargs):
         if out.name == "20261218":
             return _res(out.name, ok=False, integrity=False, drift=True, state="invalid")
         return _res(out.name)
-    monkeypatch.setattr(SD, "verify_single_report", fake)
+    monkeypatch.setattr(report_verify, "verify_single_report_light", fake)
     h = hygiene.check(root, quiet=True)
     assert h.single_obsolete_groups == ["cn/000300/20261218"]
     assert h.cleanup_allowed is True
 
-    def fake_bad(root_, out):
+    def fake_bad(root_, out, **kwargs):
         return _res(out.name, ok=False, integrity=True, astate="unavailable", state="sealed_unanchored")
-    monkeypatch.setattr(SD, "verify_single_report", fake_bad)
+    monkeypatch.setattr(report_verify, "verify_single_report_light", fake_bad)
     h2 = hygiene.check(root, quiet=True)
     assert h2.cleanup_allowed is False
     assert any("single:cn/000300/20261219" in b for b in h2.cleanup_blockers)

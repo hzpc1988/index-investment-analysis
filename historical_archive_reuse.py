@@ -51,6 +51,7 @@ USAGE_CALENDAR = "calendar_source"
 USAGE_RECEIPT = "p1a_receipt"
 ALLOWED_DOMAINS = ("candidate_b", "etf")
 ALLOWED_USAGES = (USAGE_CALENDAR, USAGE_RECEIPT)
+SAME_SNAPSHOT_POLICY = "same_day_verified_snapshot_hash_match"
 
 
 class ReuseDenied(ValueError):
@@ -257,6 +258,7 @@ def _validate_auth_static(auth: Mapping[str, Any], root: Any) -> None:
         raise ReuseDenied("authorization_report_scope_missing")
     if not isinstance(auth.get("entries"), list) or not auth["entries"]:
         raise ReuseDenied("authorization_entries_missing")
+    _validate_same_snapshot_cfg(auth)
     seen: set[tuple[Any, ...]] = set()
     for e in auth["entries"]:
         _validate_entry_shape(e, scope)
@@ -269,6 +271,269 @@ def _validate_auth_static(auth: Mapping[str, Any], root: Any) -> None:
         if key in seen:
             raise ReuseDenied(f"authorization_entry_duplicate:{key[0]}")
         seen.add(key)
+
+
+def _validate_same_snapshot_cfg(auth: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """校验同日已验证快照 raw 复用策略块；缺省表示未启用（fail-closed）。"""
+    cfg = auth.get("same_snapshot_reuse")
+    if cfg is None:
+        return None
+    if not isinstance(cfg, Mapping):
+        raise ReuseDenied("same_snapshot_policy_not_object")
+    if cfg.get("enabled") is not True:
+        return None
+    if cfg.get("policy") != SAME_SNAPSHOT_POLICY:
+        raise ReuseDenied("same_snapshot_policy_mismatch")
+    if str(cfg.get("authorized_by") or "") != str(auth.get("authorized_by") or ""):
+        raise ReuseDenied("same_snapshot_policy_authorizer_mismatch")
+    if str(cfg.get("authorized_at") or "") != str(auth.get("authorized_at") or ""):
+        raise ReuseDenied("same_snapshot_policy_time_mismatch")
+    try:
+        _parse_ts(cfg.get("authorized_at"))
+    except ValueError as exc:
+        raise ReuseDenied("same_snapshot_policy_time_invalid") from exc
+    doms = cfg.get("domains")
+    if not isinstance(doms, list) or "candidate_b" not in {str(x) for x in doms}:
+        raise ReuseDenied("same_snapshot_policy_domains_invalid")
+    return cfg
+
+
+def _same_snapshot_cfg(auth: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    try:
+        return _validate_same_snapshot_cfg(auth)
+    except ReuseDenied:
+        return None
+
+
+def _snapshot_meta_for_reuse(root_p: pathlib.Path) -> tuple[set[str], dict[str, Any]]:
+    """当前候选 B 快照有效且 gate 对齐；返回 raw 集与 as_of/fetched_at 元数据。"""
+    try:
+        import candidate_b as _cb
+    except Exception:  # noqa: BLE001
+        return set(), {}
+    p = root_p / "cache" / "candidate_b" / "cn.json"
+    gp = root_p / "docs" / "p1b0_candidate_b_feasibility.json"
+    if not p.is_file() or not gp.is_file():
+        return set(), {}
+    try:
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        gate = json.loads(gp.read_text(encoding="utf-8"))
+        if not _cb._snapshot_valid(obj) or not _cb._gate_matches(obj, gate):
+            return set(), {}
+        iso_day = str((((obj.get("coverage") or {}).get("cn") or {}).get("as_of")) or "")[:10]
+        if not iso_day:
+            return set(), {}
+        rs = obj.get("raw_sha256") or {}
+        out: set[str] = set()
+        if isinstance(rs.get("sse_fund_list"), str) and _is_hash(rs["sse_fund_list"]):
+            out.add(rs["sse_fund_list"])
+        for k in ("szse_fund_etf_pages", "szse_fund_list_pages", "szse_fund_list"):
+            v = rs.get(k)
+            if isinstance(v, list):
+                out.update(str(x) for x in v if _is_hash(str(x)))
+        if isinstance(rs.get("csindex_query_by_index_code"), dict):
+            out.update(str(x) for x in rs["csindex_query_by_index_code"].values() if _is_hash(str(x)))
+        return out, {"as_of": iso_day, "fetched_at": str(obj.get("fetched_at") or ""),
+                     "canonical_payload_sha256": str(obj.get("canonical_payload_sha256") or "")}
+    except Exception:  # noqa: BLE001
+        return set(), {}
+
+
+def _snapshot_for_same_day(root_p: pathlib.Path, day: str) -> tuple[set[str], dict[str, Any]]:
+    """当前候选 B 快照有效、gate 对齐且 as_of 恰为指定日时返回 raw 集与元数据。"""
+    raws, meta = _snapshot_meta_for_reuse(root_p)
+    iso_day = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+    if not meta or str(meta.get("as_of") or "") != iso_day:
+        return set(), {}
+    return raws, meta
+
+
+def _same_day_trace_dirs(root_p: pathlib.Path, day: str,
+                         exclude: pathlib.Path) -> list[pathlib.Path]:
+    base = root_p / ".iia_traces"
+    if not base.is_dir():
+        return []
+    out: list[pathlib.Path] = []
+    try:
+        ex = exclude.resolve()
+    except OSError:
+        ex = exclude
+    try:
+        children = list(base.iterdir())
+    except OSError:
+        return []
+    for d in children:
+        try:
+            if not d.is_dir() or d.is_symlink():
+                continue
+            if d.resolve() == ex:
+                continue
+            name = d.name
+            if not (f"-{day}-" in name or name.endswith(f"-{day}")
+                    or f"_{day}_" in name or name.endswith(f"_{day}")):
+                continue
+            out.append(d)
+        except OSError:
+            continue
+    out.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+    return out
+
+
+def _find_same_day_candidate_txns(root_p: pathlib.Path, day: str,
+                                  needed: set[str], exclude: pathlib.Path
+                                  ) -> dict[str, tuple[str, dict[str, Any], bytes, pathlib.Path]]:
+    """在同日报表日的其他真实 trace 中查找精确命中快照 raw SHA 的成功候选 B 事务。"""
+    found: dict[str, tuple[str, dict[str, Any], bytes, pathlib.Path]] = {}
+    if not needed:
+        return found
+    iso_day = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+    for td in _same_day_trace_dirs(root_p, day, exclude):
+        if len(found) == len(needed):
+            break
+        rel = str(td.relative_to(root_p)).replace("\\", "/")
+        for f in sorted(td.glob("transactions-*.jsonl")):
+            try:
+                fh = f.open("r", encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            with fh:
+                for line in fh:
+                    if "candidate_b_" not in line:
+                        continue
+                    try:
+                        txn = json.loads(line)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if not isinstance(txn, dict):
+                        continue
+                    sha = str(txn.get("raw_response_sha256") or "")
+                    if sha not in needed or sha in found:
+                        continue
+                    source = str(txn.get("source") or "")
+                    if not source.startswith("candidate_b_"):
+                        continue
+                    try:
+                        started = _parse_ts(txn.get("started_at") or txn.get("ts_utc"))
+                        if started.astimezone().date().isoformat() != iso_day:
+                            continue
+                    except ValueError:
+                        continue
+                    raw_path = str(txn.get("raw_path") or "").replace("\\", "/")
+                    if not raw_path or not raw_path.startswith("raw/"):
+                        continue
+                    rp = td.joinpath(*raw_path.split("/"))
+                    try:
+                        rp.resolve().relative_to(td.resolve())
+                        if not rp.is_file():
+                            continue
+                        raw = rp.read_bytes()
+                    except (OSError, ValueError):
+                        continue
+                    if _sha(raw) != sha or len(raw) != int(txn.get("raw_response_bytes") or 0):
+                        continue
+                    if not _success_txn(txn, raw):
+                        continue
+                    found[sha] = (rel, txn, raw, td)
+            if len(found) == len(needed):
+                break
+    return found
+
+
+def _same_snapshot_entry(*, sha: str, rel: str, txn: Mapping[str, Any],
+                         raw: bytes) -> dict[str, Any]:
+    return {
+        "usage": USAGE_RECEIPT, "domain": "candidate_b", "raw_sha256": sha,
+        "raw_bytes": len(raw), "original_txn_id": str(txn.get("txn_id") or ""),
+        "original_trace_rel": rel,
+        "original_raw_path": str(txn.get("raw_path") or "").replace("\\", "/"),
+        "original_fetched_at": str(txn.get("started_at") or txn.get("ts_utc") or ""),
+        "original_http_status": int(txn.get("http_status") or 200),
+        "url": str(txn.get("endpoint") or ""), "source": str(txn.get("source") or ""),
+        "input_key": str(txn.get("input_key") or txn.get("endpoint") or "page"),
+    }
+
+
+def _trace_candidate_b_success(trace_dir: pathlib.Path) -> set[str]:
+    """本轮 trace 中已有 raw 文件且字节 SHA 吻合的候选 B 成功事务。"""
+    out: set[str] = set()
+    if not trace_dir.is_dir():
+        return out
+    for f in sorted(trace_dir.glob("transactions-*.jsonl")):
+        try:
+            fh = f.open("r", encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with fh:
+            for line in fh:
+                if "candidate_b_" not in line:
+                    continue
+                try:
+                    txn = json.loads(line)
+                except Exception:  # noqa: BLE001
+                    continue
+                if not isinstance(txn, dict):
+                    continue
+                if not str(txn.get("source") or "").startswith("candidate_b_"):
+                    continue
+                sha = str(txn.get("raw_response_sha256") or "")
+                if not _is_hash(sha):
+                    continue
+                raw_path = str(txn.get("raw_path") or "").replace("\\", "/")
+                if not raw_path or not raw_path.startswith("raw/"):
+                    continue
+                rp = trace_dir.joinpath(*raw_path.split("/"))
+                try:
+                    rp.resolve().relative_to(trace_dir.resolve())
+                    if not rp.is_file():
+                        continue
+                    raw = rp.read_bytes()
+                except (OSError, ValueError):
+                    continue
+                if _sha(raw) != sha or not _success_txn(txn, raw):
+                    continue
+                out.add(sha)
+    return out
+
+
+def preflight_candidate_b_raw_coverage(root: Any, trace_dir: Any, day: str
+                                       ) -> tuple[list[str], dict[str, Any]]:
+    """重计算前的候选 B raw 回执覆盖预检（只读；不生成/修改任何回执）。"""
+    root_p = pathlib.Path(root).resolve()
+    td = pathlib.Path(trace_dir).resolve()
+    expected = _expected_candidate_b(root_p)
+    covered: set[str] = set()
+    covered |= _trace_candidate_b_success(td)
+    auth: Mapping[str, Any] | None = None
+    ap = authorization_path(root_p)
+    if ap.is_file():
+        try:
+            _a = json.loads(ap.read_text(encoding="utf-8"))
+            if isinstance(_a, dict):
+                auth = _a
+                for e in _a.get("entries") or []:
+                    if isinstance(e, Mapping) and e.get("usage") == USAGE_RECEIPT \
+                            and e.get("domain") == "candidate_b":
+                        sha = str(e.get("raw_sha256") or "")
+                        if _is_hash(sha):
+                            covered.add(sha)
+        except Exception:  # noqa: BLE001
+            auth = None
+    missing = sorted(expected - covered)
+    same_snapshot_matched: set[str] = set()
+    if missing and auth is not None and _same_snapshot_cfg(auth) is not None:
+        snap_raw, _meta = _snapshot_meta_for_reuse(root_p)
+        _snap_day = str(_meta.get("as_of") or "").replace("-", "")
+        needed = set(missing) & snap_raw
+        found = (_find_same_day_candidate_txns(root_p, _snap_day, needed, td)
+                 if _snap_day else {})
+        same_snapshot_matched = set(found)
+        covered |= same_snapshot_matched
+        missing = sorted(expected - covered)
+    return missing, {
+        "required": len(expected), "covered": len(expected & covered),
+        "missing_count": len(missing),
+        "same_snapshot_matched": len(same_snapshot_matched),
+    }
 
 
 def _report_key_allowed(report_key: str, scope: Mapping[str, Any]) -> bool:
@@ -1060,6 +1325,29 @@ def apply_authorized_receipt_reuse(root: Any, out_dir: Any, trace_dir: Any, day:
               and _is_hash(str(r.get("canonical_payload_sha256") or ""))}
     missing_b = sorted(b_expected - got_b)
     unauthed_b = [sha for sha in missing_b if sha not in cb_entries]
+    same_snapshot_cfg = _same_snapshot_cfg(auth)
+    same_snapshot_used: list[str] = []
+    same_snapshot_traces: list[str] = []
+    same_snapshot_meta: dict[str, Any] = {}
+    if unauthed_b and same_snapshot_cfg is not None:
+        snap_raw, same_snapshot_meta = _snapshot_meta_for_reuse(root_p)
+        _snap_day = str(same_snapshot_meta.get("as_of") or "").replace("-", "")
+        needed = set(unauthed_b) & snap_raw
+        found = (_find_same_day_candidate_txns(root_p, _snap_day, needed, td)
+                 if _snap_day else {})
+        for sha, (rel, txn, raw, old_td) in sorted(found.items()):
+            e = _same_snapshot_entry(sha=sha, rel=rel, txn=txn, raw=raw)
+            try:
+                _t, _raw = _validate_original_entry(old_td, {str(txn.get("txn_id")): txn}, e,
+                                                   {})
+            except ReuseDenied:
+                continue
+            validated[(str(e["original_txn_id"]), sha)] = (_t, _raw, rel)
+            cb_entries[sha] = e
+            same_snapshot_used.append(sha)
+            if rel not in same_snapshot_traces:
+                same_snapshot_traces.append(rel)
+        unauthed_b = [sha for sha in missing_b if sha not in cb_entries]
     got_codes = {str(r.get("input_key") or "") for r in receipts
                  if r.get("success") is True and r.get("domain") == "etf"}
     exp_codes = {str(x) for x in (exp.get("etf_codes") or set())}
@@ -1102,6 +1390,19 @@ def apply_authorized_receipt_reuse(root: Any, out_dir: Any, trace_dir: Any, day:
         "missing_etf_codes_before": missing_codes,
         "missing_etf_codes_not_in_whitelist": sorted(c for c in missing_codes if c not in etf_entries),
     })
+    if same_snapshot_used or same_snapshot_meta:
+        info["same_snapshot"] = {
+            "enabled": same_snapshot_cfg is not None,
+            "policy": SAME_SNAPSHOT_POLICY,
+            "report_day": day,
+            "snapshot_as_of": same_snapshot_meta.get("as_of"),
+            "snapshot_day": _snap_day,
+            "snapshot_fetched_at": same_snapshot_meta.get("fetched_at"),
+            "snapshot_canonical_payload_sha256": same_snapshot_meta.get("canonical_payload_sha256"),
+            "matched_receipts": sorted(same_snapshot_used),
+            "matched_count": len(same_snapshot_used),
+            "original_trace_rels": sorted(same_snapshot_traces),
+        }
     if added:
         # 随报告归档的授权冻结副本（独立审计从该字节复核白名单，不依赖实时授权文件）。
         bundle = out_p / "calendar_sources"
@@ -1182,6 +1483,8 @@ def verify_out_dir(root: Any, out_dir: Any, ledger: Mapping[str, Any]) -> tuple[
         if (auth.get("scope") or {}).get("valid_from") not in (None, "") else _parse_ts(auth.get("authorized_at"))
     auth_at = _parse_ts(auth.get("authorized_at"))
     cb_seen: list[str] = []
+    same_snapshot_seen: list[str] = []
+    same_snapshot_traces: list[str] = []
     etf_seen: list[dict[str, str]] = []
     referenced_entries: list[tuple[str, Mapping[str, Any]]] = []
     trace_cache: dict[str, tuple[pathlib.Path, dict[str, dict[str, Any]]] | None] = {}
@@ -1229,6 +1532,33 @@ def verify_out_dir(root: Any, out_dir: Any, ledger: Mapping[str, Any]) -> tuple[
         sha = str(r.get("raw_response_sha256") or "")
         orig = reuse.get("original_fetch") if isinstance(reuse.get("original_fetch"), Mapping) else {}
         e = _entry_for_receipt(auth, r, orig)
+        if e is None and dom == "candidate_b" and _same_snapshot_cfg(auth) is not None:
+            # v487：同日已验证快照 raw 复用（非白名单逐条，但在签发时逐条校验
+            # 精确命中快照 raw_sha256 且来自快照 as_of 当日的真实成功 trace）。
+            # 审计时冻结回执仍必须回查原 trace 事务与 raw 字节，且原抓取本地日
+            # 与原 trace 目录名一致（不要求报告目录日等于快照日）。
+            try:
+                _started = _parse_ts(orig.get("started_at"))
+                _fetch_day = _started.astimezone().date().strftime("%Y%m%d")
+                _rel = _validate_trace_rel(orig.get("trace_dir"))
+                _name = _rel.split("/")[-1]
+                _trace_day = (f"-{_fetch_day}-" in _name or _name.endswith(f"-{_fetch_day}")
+                              or f"_{_fetch_day}_" in _name or _name.endswith(f"_{_fetch_day}"))
+                if _trace_day:
+                    e = {
+                        "usage": USAGE_RECEIPT, "domain": "candidate_b",
+                        "raw_sha256": sha, "raw_bytes": int(orig.get("raw_bytes") or 0),
+                        "original_txn_id": str(orig.get("txn_id") or ""),
+                        "original_trace_rel": _rel,
+                        "original_raw_path": str(orig.get("raw_path") or ""),
+                        "original_fetched_at": str(orig.get("started_at") or ""),
+                        "original_http_status": int(orig.get("http_status") or 200),
+                        "url": str(r.get("endpoint") or ""),
+                        "source": str(r.get("source") or ""),
+                        "input_key": str(r.get("input_key") or "page"),
+                    }
+            except (ValueError, ReuseDenied):
+                e = None
         if e is None:
             bad.append(f"historical_archive_reuse_not_whitelisted:{rid}:{dom}")
         else:
@@ -1247,6 +1577,11 @@ def verify_out_dir(root: Any, out_dir: Any, ledger: Mapping[str, Any]) -> tuple[
                 if str(r.get("source") or "") != str(e.get("source") or ""):
                     bad.append(f"historical_archive_reuse_source_mismatch:{rid}")
                 cb_seen.append(sha)
+                if _entry_for_receipt(auth, r, orig) is None:
+                    same_snapshot_seen.append(sha)
+                    _tr = str(e.get("original_trace_rel") or "")
+                    if _tr and _tr not in same_snapshot_traces:
+                        same_snapshot_traces.append(_tr)
             else:
                 code = str(r.get("input_key") or "")
                 src = str(r.get("source") or "")

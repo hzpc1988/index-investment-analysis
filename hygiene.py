@@ -175,7 +175,8 @@ def _cache_mb(root: pathlib.Path) -> float:
     return round(total / 1024 / 1024, 1)
 
 
-def _check_single(root: pathlib.Path, r: CheckResult) -> None:
+def _check_single(root: pathlib.Path, r: CheckResult,
+                  anchor_cache: dict | None = None) -> None:
     """v468: single-index profile lifecycle.
 
     Only independently verified, sealed bundles count as complete. Obsolete
@@ -241,8 +242,9 @@ def _check_single(root: pathlib.Path, r: CheckResult) -> None:
                     continue
                 seal_exists = (day_dir / "seal.json").exists()
                 try:
-                    import single_delivery
-                    vd = single_delivery.verify_single_report(root, day_dir)
+                    import report_verify
+                    vd = report_verify.verify_single_report_light(
+                        root, day_dir, online_anchor=False, anchor_cache=anchor_cache)
                 except Exception:  # noqa: BLE001
                     if seal_exists:
                         r.cleanup_allowed = False
@@ -302,6 +304,7 @@ def check(root: pathlib.Path | None = None, *, quiet: bool = False) -> CheckResu
     all_dates = sorted(set(screen) | set(dist) | set(atlas))
     _bad_anchor = {"unavailable", "mismatch", "rollback_suspected", "revoked", "superseded"}
     _drift_days: list[str] = []
+    _anchor_cache: dict = {}
     for day in all_dates:
         iso = _iso(day)
         s = _report_file(screen[day], "选指报告", iso) if day in screen else None
@@ -320,7 +323,10 @@ def check(root: pathlib.Path | None = None, *, quiet: bool = False) -> CheckResu
         if a and _valid_report(a):
             try:
                 import report_verify
-                _vd = report_verify.verify_detail(root, atlas[day])
+                # v487：旧封存报告只做轻量验封（封签/哈希/签名/锚账本）；不重放
+                # 73 项业务审计。旧 checker/plan/版本漂移不阻塞清理。
+                _vd = report_verify.verify_sealed_light(
+                    root, atlas[day], online_anchor=False, anchor_cache=_anchor_cache)
                 _astate = str(_vd.get("anchor_state") or "unavailable")
                 _drift_only = (bool(_vd.get("version_drift_only"))
                                and bool(_vd.get("content_integrity_ok")))
@@ -364,7 +370,7 @@ def check(root: pathlib.Path | None = None, *, quiet: bool = False) -> CheckResu
     else:
         r.warnings.append("没有完整的三份报告组")
     _check_feature3(root, r)
-    _check_single(root, r)
+    _check_single(root, r, anchor_cache=_anchor_cache)
     # 只看 cache 体积，不读取内容、不删除。
     r.cache_mb = _cache_mb(root)
     for name in (".test_tmp", "pytest-cache-files-0ot1o4wr", "pytest-cache-files-ncfglwmb"):

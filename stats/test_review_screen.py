@@ -1875,22 +1875,31 @@ def _write_custom_screen_run(scr_dir, bid, iso, *, total, unjudged):
 
 def _setup_reuse_case(monkeypatch, tmp, *, total, unjudged, bid="bid-reuse"):
     import atlas, snapshot
+    import report_identity, report_verify
     monkeypatch.setattr(atlas, "BASE", tmp)
     (tmp / "VERSION").write_text("394", encoding="utf-8")
-    monkeypatch.setattr(atlas.build_id, "compute", lambda *a, **k: bid)
     monkeypatch.setattr(atlas, "_cache_fingerprint", lambda: "fp-reuse")
     today = dt.date.today()
     iso = today.isoformat()
     dname = f"{today:%Y%m%d}"
+    ident = report_identity.with_build_id(report_identity.build_identity(
+        tmp, {"cn": today}, "fp-reuse"))
     scr = tmp / "reports_screen" / dname
     dist = tmp / "reports_distribution" / dname
-    _write_custom_screen_run(scr, bid, iso, total=total, unjudged=unjudged)
-    _write_dist_run(dist, bid, iso)
+    _write_custom_screen_run(scr, ident["build_id"], iso, total=total, unjudged=unjudged)
+    _write_dist_run(dist, ident["build_id"], iso)
     out = tmp / "out_reuse"
     out.mkdir(parents=True, exist_ok=True)
-    meta = {"version": "394", "build_id": bid, "trigger": "选指",
-            "fingerprint": "fp-reuse", "conservative_data_end_by_area": {"cn": iso}}
+    meta = {"version": "394", "build_id": ident["build_id"], "trigger": "选指",
+            "fingerprint": "fp-reuse", "reuse_identity": ident,
+            "conservative_data_end_by_area": {"cn": iso}}
     (out / ".atlas_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    (out / f"估值分布与选指报告_{iso}.html").write_text(
+        "<html>已封存合并报告</html>", encoding="utf-8")
+    monkeypatch.setattr(report_verify, "verify_sealed_light",
+                        lambda *a, **k: {"ok": True, "integrity_ok": True,
+                                         "anchor_state": "unanchored",
+                                         "delivery_state": "sealed_unanchored"})
     def _clean_detect(*a, **k):
         snapshot.LAST_PROBE_UNCONFIRMED.clear()
         return {"cn": today}
@@ -1943,6 +1952,7 @@ def test_m04_fingerprint_tracks_etf_metrics_and_ttl(monkeypatch, tmp):
 def test_m04_bid_recomputed_after_warm_and_reuse_next_run(monkeypatch, tmp):
     import atlas, snapshot
     import report_delivery, report_seal
+    import report_verify
     today = dt.date.today()
     iso = today.isoformat()
     dname = f"{today:%Y%m%d}"
@@ -1953,6 +1963,10 @@ def test_m04_bid_recomputed_after_warm_and_reuse_next_run(monkeypatch, tmp):
         "bid-" + str(fp)[:12] + "-" +
         ",".join(f"{k}:{v}" for k, v in sorted((targets or {}).items()))))
     monkeypatch.setattr(snapshot, "detect_targets", lambda *a, **k: {"cn": today})
+    monkeypatch.setattr(report_verify, "verify_sealed_light",
+                        lambda *a, **k: {"ok": True, "integrity_ok": True,
+                                         "anchor_state": "unanchored",
+                                         "delivery_state": "sealed_unanchored"})
     def warm(workers=8, targets=None):
         p = tmp / "cache" / "fundamental" / "cn"
         p.mkdir(parents=True, exist_ok=True)
@@ -1983,7 +1997,8 @@ def test_m04_bid_recomputed_after_warm_and_reuse_next_run(monkeypatch, tmp):
     meta = json.loads((out / ".atlas_meta.json").read_text(encoding="utf-8"))
     fp = atlas._cache_fingerprint()
     assert meta["fingerprint"] == fp
-    assert meta["build_id"] == atlas.build_id.compute({"cn": today}, fp)
+    assert meta["reuse_identity"]["schema"] == "iia-atlas-reuse-identity/1"
+    assert "build_id" not in meta["reuse_identity"]
     bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
     assert bi["build_id"] == meta["build_id"] and bi["cache_fingerprint"] == fp
     assert calls["n"] == 1
@@ -2376,6 +2391,7 @@ def test_r4_resume_old_selected_invalidated_by_etf_metric_change(monkeypatch, tm
 def test_r4_atlas_ignores_orphan_expired_etf_cache_for_current_target(monkeypatch, tmp):
     import atlas, snapshot
     import etf_data
+    import report_identity, report_verify
     monkeypatch.setattr(atlas, "BASE", tmp)
     (tmp / "VERSION").write_text("395", encoding="utf-8")
     etf_dir = tmp / "cache" / "etf_metrics" / etf_data.CACHE.name
@@ -2401,11 +2417,22 @@ def test_r4_atlas_ignores_orphan_expired_etf_cache_for_current_target(monkeypatc
     out = tmp / "out_orphan"
     out.mkdir(parents=True, exist_ok=True)
     fp = atlas._cache_fingerprint()
+    ident = report_identity.with_build_id(report_identity.build_identity(
+        tmp, {"cn": target}, fp))
     (out / ".atlas_meta.json").write_text(json.dumps({
-        "version": "395", "build_id": "bid-orphan", "trigger": "选指",
-        "fingerprint": fp, "conservative_data_end_by_area": {"cn": iso}}), encoding="utf-8")
-    monkeypatch.setattr(atlas.build_id, "compute", lambda *a, **k: "bid-orphan")
-    monkeypatch.setattr(snapshot, "detect_targets", lambda *a, **k: {"cn": target})
+        "version": "395", "build_id": ident["build_id"], "trigger": "选指",
+        "fingerprint": fp, "reuse_identity": ident,
+        "conservative_data_end_by_area": {"cn": iso}}), encoding="utf-8")
+    monkeypatch.setattr(report_verify, "verify_sealed_light",
+                        lambda *a, **k: {"ok": True, "integrity_ok": True,
+                                         "anchor_state": "unanchored",
+                                         "delivery_state": "sealed_unanchored"})
+
+    def _detect(*a, **k):
+        snapshot.LAST_PROBE_UNCONFIRMED.clear()
+        return {"cn": target}
+
+    monkeypatch.setattr(snapshot, "detect_targets", _detect)
     monkeypatch.setattr(snapshot, "warm_daily",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("复用不应预热")))
     assert atlas.main(["选指", "--out", str(out)]) == 0
@@ -2543,11 +2570,19 @@ def test_r6_child_writes_etf_cache_all_artifacts_share_build_id(monkeypatch, tmp
     bid = state["child_bid"]
     assert meta["build_id"] == bid == atlas_bi["build_id"]
     assert scr_res["build_id"] == bid == scr_bi["build_id"] == dist_bi["build_id"]
-    assert meta["fingerprint"] == state["fp_before"]
-    assert meta["build_id"] == atlas.build_id.compute({"cn": today}, meta["fingerprint"])
+    # v487：复用身份记录子进程运行结束后的最终数据指纹（子进程期间写入的
+    # ETF/财务缓存属于本次报告实际使用的数据），build_id 仍与子报告一致。
+    assert meta["fingerprint"] == atlas._cache_fingerprint()
+    assert "build_id" not in meta["reuse_identity"]
     combined = (out / f"估值分布与选指报告_{iso}.html").read_text(encoding="utf-8")
     assert bid in combined
-    # 子进程改缓存导致当前指纹与 meta 不一致：下一次不加 refresh 必须重算，不能静默复用。
+    # 报告封签后数据缓存再变化：下一次不加 refresh 必须重算，不能静默复用。
+    etf_file = tmp / "cache" / "etf_metrics" / etf_data.CACHE.name / "510300_2026-12-16.json"
+    etf_file.write_text(json.dumps({
+        "saved": dt.datetime.now().isoformat(),
+        "data": {"tier": "L4", "size_yi": 4.0, "data_fresh": True,
+                 "shares_date": "2026-12-16", "nav_date": "2026-12-16",
+                 "trade_date": "2026-12-16"}}), encoding="utf-8")
     assert atlas._cache_fingerprint() != meta["fingerprint"]
     state["calls"] = 0
 
@@ -3254,10 +3289,17 @@ def test_low15_old_version_etf_cache_orphan_does_not_block_reuse(monkeypatch, tm
     out = tmp / "out_low15"
     out.mkdir(parents=True, exist_ok=True)
     fp = atlas._cache_fingerprint()
+    import report_identity, report_verify
+    ident = report_identity.with_build_id(report_identity.build_identity(
+        tmp, {"cn": today}, fp))
     (out / ".atlas_meta.json").write_text(json.dumps({
-        "version": "395", "build_id": "bid-low15", "trigger": "选指",
-        "fingerprint": fp, "conservative_data_end_by_area": {"cn": iso}}), encoding="utf-8")
-    monkeypatch.setattr(atlas.build_id, "compute", lambda *a, **k: "bid-low15")
+        "version": "395", "build_id": ident["build_id"], "trigger": "选指",
+        "fingerprint": fp, "reuse_identity": ident,
+        "conservative_data_end_by_area": {"cn": iso}}), encoding="utf-8")
+    monkeypatch.setattr(report_verify, "verify_sealed_light",
+                        lambda *a, **k: {"ok": True, "integrity_ok": True,
+                                         "anchor_state": "unanchored",
+                                         "delivery_state": "sealed_unanchored"})
 
     def _low15_detect(*a, **k):
         snapshot.LAST_PROBE_UNCONFIRMED.clear()

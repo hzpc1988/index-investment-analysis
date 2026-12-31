@@ -6,7 +6,7 @@ description: >-
   不要反问要什么、不要只复述新闻、不要问怎么取数。
   输出估值分位、五档分区持有期统计、点位涨跌归因、相关性、财务分位、纪律回测，
   生成单文件 HTML 报告 + CSV。数据源理杏仁开放平台。
-version: 486
+version: 487
 ---
 
 # 指数投资分析技能
@@ -43,7 +43,7 @@ version: 486
 > **发布完整性闸门（v244 起）**：启动时执行 `python release_verify.py`；VERSION / manifest / 方案 / 记录 / SKILL / docs_sha256 不一致就停止，不允许跑残缺版本。
 > **换机零 Python 引导（v390，Windows）**：新终端没有 Python 也可运行仓库 `setup.ps1`：先自动发现已有 Python，没有才下载并 SHA-256 校验官方 embeddable Python 到 DSH 可读私有目录，再走 `remote_sync.py install`。理杏仁 token 仍必须由用户私密放一次；Gitee 写令牌只给发布机。
 > **换机自动提醒（v391）**：`setup.ps1` 安装完成后自动运行只读 `onboarding_check.py`：缺失/失效时提醒配置或更新 Gitee 写令牌（仅发布需要）与理杏仁 API（含订阅续费提示）；有效时确认。只读、不打印令牌、不阻止安装分析。
-> **本地残留清理（v384 入库，v385 全入口旁路）：不设固定轮询间隔，按使用事件不定期清理**。`session_start.py` 开场，以及 `atlas.py`、`analyze.py`、`run.py`、`screen.py`、`distribution.py`、`precompute.py`、`python -m iia <verb>` 作为命令行入口时，在开始前与结束（无论成功、失败、异常）后自动执行 `iia_cleanup.auto_cleanup(...)`，真正清理 Gitee 不跟踪的过期/无效本地残留并把审计写到被忽略的 `cache/.gc/cleanup_audit.jsonl`。自动清理只写 stderr 与审计，**不改变主分析返回码、报告、数据、stdout 或会话就绪判定**；失败只告警并留失败审计。手工预览 `python iia_cleanup.py`，手工执行 `python iia_cleanup.py --apply`（失败非零）；`IIA_NO_AUTO_CLEANUP=1` 可关闭；atlas 内部并行子进程由顶层统一清理；`_sync_conflicts/` 默认永不自动删，只有用户明确同意才可 `--purge-conflicts`。
+> **本地残留清理（v487 职责收口）：完全退出分析主路径，只由显式维护命令执行**。`atlas.py`、`analyze.py`、`run.py`、`screen.py`、`distribution.py`、`precompute.py`、`python -m iia <verb>` 与 `session_start.py` 默认都不再自动清理、不删除测试临时目录/旧报告/全仓缓存；清理只由 `python iia_cleanup.py --apply`（或 `session_start.py --cleanup` 显式 opt-in）执行，审计写到被忽略的 `cache/.gc/cleanup_audit.jsonl`。旧封存报告日常只做轻量验封（seal/哈希绑定/签名/锚账本，离线可验），不重放 73 项业务审计；完整审计只在新报告签发/封签与显式法证复核时执行。旧封签报告被更新有效组取代后可按保留策略清理（删前轻量复验；哈希/签名/锚硬错误、链接/越界、`.building` 仍阻止清理；最新组保护）。测试/CI 自己清理 `.test_tmp`（pytest 会话收尾/下次启动兜底）；`_sync_conflicts/` 默认永不自动删，只有用户明确同意才可 `--purge-conflicts`。
 
 ## 快速开始
 

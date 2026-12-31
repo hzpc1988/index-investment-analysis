@@ -147,7 +147,9 @@ def anchor_generation(root: pathlib.Path, out: pathlib.Path, *, guard: Any = Non
 
 
 def verify_current(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any],
-                   *, allow_unregistered_initial: bool = False) -> dict[str, Any]:
+                   *, allow_unregistered_initial: bool = False,
+                   online: bool = True,
+                   anchor_cache: dict | None = None) -> dict[str, Any]:
     """只按锚当前序号/回执判断；不拿本地 seal 自证当前。
 
     缺锚回执默认 fail-closed。唯一的例外是调用方显式声明“处于初始签发
@@ -210,7 +212,8 @@ def verify_current(root: pathlib.Path, out: pathlib.Path, seal: dict[str, Any],
         if isinstance(raw, dict) and raw.get("anchor_type") in ("github_ci_signed", "signed_receipt"):
             try:
                 import external_anchor
-                return external_anchor.verify_receipt(root, out, seal, raw)
+                return external_anchor.verify_receipt(
+                    root, out, seal, raw, online=online, ledger_cache=anchor_cache)
             except ImportError:
                 pass
         import report_anchor

@@ -3,11 +3,11 @@
   "enabled": true,
   "authorization_id": "user-20261223-continuous-historical-archive-reuse",
   "authorized_by": "用户（仓库所有者）",
-  "authorized_at": "2026-12-23T16:21:51+08:00",
+  "authorized_at": "2026-12-30T22:52:43+08:00",
   "scope": {
     "purpose": "持续授权（用户已明确批准，不再要求每次单独签字）：仅当当前 atlas 报告本轮真实 HTTP 抓取失败/缺失，且逐条精确命中下列历史真实成功抓取 raw SHA-256 白名单时，允许从历史原始 trace 留档复用原始字节；实时抓取成功优先，绝不覆盖本轮新回执。",
-    "version": "486",
-    "valid_from": "2026-12-23T16:21:51+08:00",
+    "version": "487",
+    "valid_from": "2026-12-30T22:52:43+08:00",
     "allowed_report_keys": [
       "atlas/*"
     ],
@@ -19636,6 +19636,26 @@
       "snapshot_canonical_payload_sha256": "adc41d62712814d1cd580227f30e72bf068168aaf7581701e90032fb603682c1",
       "snapshot_fetched_at": "2026-12-29T17:43:56+08:00",
       "verified_against": "cache/candidate_b/cn.json raw_sha256 + docs/p1b0_candidate_b_feasibility.json + .iia_traces/atlas-attempt-20261229-173022-15460"
+    }
+  ],
+  "same_snapshot_reuse": {
+    "enabled": true,
+    "policy": "same_day_verified_snapshot_hash_match",
+    "authorized_by": "用户（仓库所有者）",
+    "authorized_at": "2026-12-30T22:52:43+08:00",
+    "domains": [
+      "candidate_b"
+    ],
+    "rule": "仅当本轮真实抓取失败/缺失、当前候选 B 快照经 gate 校验有效且 coverage.cn.as_of 等于报告日、且同日（报告日）另一条真实 trace 中的候选 B 成功事务 raw_sha256 与该快照 raw_sha256 逐条精确一致时，允许原样复用该原始字节；reused=true、fresh=false、evidence_grade=historical_archive_reuse_authorized；不修改授权文件、不冒充本轮新抓取。",
+    "approved_via": "用户 2026-12-30 批准《3批安排依次执行，100%执行落地到位》：第1批明确要求“当天同一快照的 raw 回执仍在、哈希吻合：允许复用并如实标 reused=true/fresh=false”。"
+  },
+  "policy_amendments": [
+    {
+      "amended_at": "2026-12-30T22:52:43+08:00",
+      "authorized_by": "用户（仓库所有者）",
+      "added_policy": "same_snapshot_reuse",
+      "reason": "用户批准三批落地方案第1批 P0：同日已验证候选 B 快照默认跳过刷新；同日同快照 raw 回执按 raw SHA/Gate/事务成功状态逐条核验后合法复用，绝不伪造新抓取。",
+      "approved_via": "用户原话：3批安排依次执行，100%执行落地到位"
     }
   ]
 }

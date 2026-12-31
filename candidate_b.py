@@ -210,15 +210,25 @@ class CandidateBFetchError(RuntimeError):
         self.cause = cause
 
 
-def _fetch_bytes(url: str, headers: dict[str, str], *, timeout: int = 30) -> bytes:
+def _fetch_bytes(url: str, headers: dict[str, str], *, timeout: int = 30,
+                 deadline: float | None = None) -> bytes:
     last: Exception | None = None
     for attempt in range(3):
+        _timeout: float = float(timeout)
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 1.0:
+                raise CandidateBFetchError(
+                    f"candidate B fetch deadline exceeded: {type(last).__name__ if last else 'timeout'}")
+            _timeout = min(_timeout, remaining)
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", **headers})
-            return urllib.request.urlopen(req, timeout=timeout).read()
+            return urllib.request.urlopen(req, timeout=_timeout).read()
         except Exception as exc:  # noqa: BLE001
             last = exc
             if attempt < 2:
+                if deadline is not None and time.monotonic() + 0.5 * (attempt + 1) >= deadline - 1.0:
+                    break
                 time.sleep(0.5 * (attempt + 1))
     raise CandidateBFetchError(f"candidate B fetch failed: {type(last).__name__}: {last}", last)
 
@@ -268,7 +278,8 @@ def _iso_listing(value: Any) -> str:
 
 
 def refresh_cn(*, timeout: int = 30, csindex: bool = True,
-               index_codes: list[str] | tuple[str, ...] | None = None) -> dict[str, Any]:
+               index_codes: list[str] | tuple[str, ...] | None = None,
+               deadline_seconds: float | None = None) -> dict[str, Any]:
     """v457/v460：刷新独立候选 B 快照（交易所 ETF 目录 + 指数公司产品表）。
 
     SSE: commonSoaQuery FUND_LIST 给出 fundCode/INDEX_CODE/INDEX_NAME/listingDate；
@@ -279,9 +290,17 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
     """
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     now = dt.datetime.now().astimezone()
+    deadline = (time.monotonic() + float(deadline_seconds)
+                if deadline_seconds is not None and deadline_seconds > 0 else None)
+
+    def _get(url: str, headers: dict[str, str]) -> bytes:
+        if deadline is None:
+            return _fetch_bytes(url, headers, timeout=timeout)
+        return _fetch_bytes(url, headers, timeout=timeout, deadline=deadline)
+
     sse_url = SSE_URL + "?" + urllib.parse.urlencode(
         {"sqlId": "FUND_LIST", "fundType": "00", "subClass": ""})
-    sse_raw = _fetch_bytes(sse_url, {"Referer": SSE_REFERER}, timeout=timeout)
+    sse_raw = _get(sse_url, {"Referer": SSE_REFERER})
     sse_obj = json.loads(sse_raw.decode("utf-8"))
     sse_rows = sse_obj.get("result") or []
     if not isinstance(sse_rows, list) or not sse_rows:
@@ -302,7 +321,7 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
         query = "?" + urllib.parse.urlencode(params)
         if szse_scheme["value"] == "https":
             try:
-                raw = _fetch_bytes(SZSE_URL + query, {"Referer": SZSE_REFERER}, timeout=timeout)
+                raw = _get(SZSE_URL + query, {"Referer": SZSE_REFERER})
                 if SZSE_URL not in szse_used:
                     szse_used.append(SZSE_URL)
                 return raw
@@ -312,7 +331,7 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
                 cause = exc.cause
                 szse_fallback_reason = f"{type(cause).__name__}: {str(cause)[:160]}"
                 szse_scheme["value"] = "http"
-        raw = _fetch_bytes(SZSE_HTTP_URL + query, {"Referer": SZSE_REFERER}, timeout=timeout)
+        raw = _get(SZSE_HTTP_URL + query, {"Referer": SZSE_REFERER})
         if SZSE_HTTP_URL not in szse_used:
             szse_used.append(SZSE_HTTP_URL)
         return raw
@@ -444,8 +463,8 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
         csindex_queried = len(codes)
         def _one(code: str) -> tuple[str, bytes]:
             u = f"{CSINDEX_BASE}/index-list/queryByIndexCode/{urllib.parse.quote(code)}"
-            return code, _fetch_bytes(u, {"Referer": CSINDEX_REFERER + code,
-                                          "Accept": "application/json"}, timeout=timeout)
+            return code, _get(u, {"Referer": CSINDEX_REFERER + code,
+                                  "Accept": "application/json"})
         with ThreadPoolExecutor(max_workers=6) as ex:
             futs = {ex.submit(_one, c): c for c in codes}
             for fut in as_completed(futs):
@@ -633,6 +652,62 @@ def refresh_cn(*, timeout: int = 30, csindex: bool = True,
 
 def _path(area: str) -> pathlib.Path:
     return CACHE_DIR / f"{area}.json"
+
+
+def _snapshot_as_of(obj: dict[str, Any]) -> str:
+    try:
+        return str((((obj.get("coverage") or {}).get("cn") or {}).get("as_of")) or "")[:10]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def same_day_verified(area: str = "cn", target_date: Any = None, *,
+                      now: dt.datetime | None = None,
+                      max_age_hours: float = 24.0) -> bool:
+    """当前有效快照是否覆盖 ``target_date`` 且为当天已核验抓取。
+
+    只读本地快照与 gate；不联网、不写盘。用于“同日已核验快照默认跳过刷新”。
+    """
+    try:
+        p = _path(area)
+        if not p.is_file() or not GATE_PATH.is_file():
+            return False
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        gate = json.loads(GATE_PATH.read_text(encoding="utf-8"))
+        if not _snapshot_valid(obj) or not _gate_matches(obj, gate):
+            return False
+        as_of = _snapshot_as_of(obj)
+        day = str(target_date)[:10] if target_date is not None else ""
+        if not day or as_of != day:
+            return False
+        fetched = dt.datetime.fromisoformat(str(obj.get("fetched_at") or ""))
+        if fetched.tzinfo is None:
+            fetched = fetched.replace(tzinfo=dt.datetime.now().astimezone().tzinfo)
+        now_dt = now or dt.datetime.now().astimezone()
+        age = (now_dt - fetched).total_seconds()
+        return -900.0 <= age <= max_age_hours * 3600.0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def expected_raw_sha256(area: str = "cn") -> set[str]:
+    """当前快照声明的候选 B 原始响应 SHA-256 全集（只读）。"""
+    out: set[str] = set()
+    try:
+        obj = json.loads(_path(area).read_text(encoding="utf-8"))
+        rs = obj.get("raw_sha256") or {}
+        if isinstance(rs.get("sse_fund_list"), str):
+            out.add(rs["sse_fund_list"])
+        for k in ("szse_fund_etf_pages", "szse_fund_list_pages", "szse_fund_list"):
+            v = rs.get(k)
+            if isinstance(v, list):
+                out.update(str(x) for x in v if isinstance(x, str) and len(x) == 64)
+        if isinstance(rs.get("csindex_query_by_index_code"), dict):
+            out.update(str(x) for x in rs["csindex_query_by_index_code"].values()
+                       if isinstance(x, str) and len(x) == 64)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 def load(area: str, *, as_of: Any = None) -> dict[str, Any] | None:

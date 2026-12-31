@@ -2353,6 +2353,8 @@ def test_atlas_cache_fingerprint_stable_and_mtime_sensitive(tmp, monkeypatch):
 
 def test_atlas_cache_can_reuse_requires_full_snapshot(tmp, monkeypatch):
     import atlas
+    import report_identity
+    import report_verify
 
     monkeypatch.setattr(atlas, "BASE", tmp)
     monkeypatch.setattr(atlas, "_cache_fingerprint", lambda: "fp-fixed")
@@ -2367,19 +2369,43 @@ def test_atlas_cache_can_reuse_requires_full_snapshot(tmp, monkeypatch):
                                       encoding="utf-8")
     (scr / "选指报告_2026-12-01.html").write_text("s", encoding="utf-8")
     (dist / "估值分布_2026-12-01.html").write_text("d", encoding="utf-8")
-    meta = {"version": "298", "trigger": "选指", "fingerprint": "fp-fixed"}
+    ident = report_identity.with_build_id(report_identity.build_identity(
+        tmp, None, "fp-fixed"))
+    meta = {"version": "298", "trigger": "选指", "fingerprint": "fp-fixed",
+            "build_id": ident["build_id"], "reuse_identity": ident}
     (out / ".atlas_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    # 无有效封签（legacy 三 HTML）绝不复用，即使触发词同义。
+    assert not atlas._cache_can_reuse(out, scr, dist, "选指")
+    monkeypatch.setattr(report_verify, "verify_sealed_light",
+                        lambda *a, **k: {"ok": True, "integrity_ok": True,
+                                         "anchor_state": "unanchored",
+                                         "delivery_state": "sealed_unanchored"})
+    # 触发词只负责路由：选指/选基都可复用同一封存报告。
     assert atlas._cache_can_reuse(out, scr, dist, "选指")
-    assert not atlas._cache_can_reuse(out, scr, dist, "选基")
+    assert atlas._cache_can_reuse(out, scr, dist, "选基")
+    # 文档/非输出代码变化不影响该身份（身份只由语义字段计算）。
+    assert ident == report_identity.with_build_id(report_identity.build_identity(
+        tmp, None, "fp-fixed"))
+    # 旧 meta 无 reuse_identity → 不复用。
+    meta_old = {k: v for k, v in meta.items() if k != "reuse_identity"}
+    (out / ".atlas_meta.json").write_text(json.dumps(meta_old), encoding="utf-8")
+    assert not atlas._cache_can_reuse(out, scr, dist, "选指")
+    (out / ".atlas_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    # 指纹/输出模式变化 → 不复用。
     meta["version"] = "297"
     (out / ".atlas_meta.json").write_text(json.dumps(meta), encoding="utf-8")
-    assert not atlas._cache_can_reuse(out, scr, dist, "选指")
+    assert atlas._cache_can_reuse(out, scr, dist, "选指")  # 版本号不进身份
     meta["version"] = "298"
     meta["fingerprint"] = "other"
     (out / ".atlas_meta.json").write_text(json.dumps(meta), encoding="utf-8")
     assert not atlas._cache_can_reuse(out, scr, dist, "选指")
     meta["fingerprint"] = "fp-fixed"
+    ident_both = report_identity.with_build_id(report_identity.build_identity(
+        tmp, None, "fp-fixed", focus="both"))
+    meta["reuse_identity"] = ident_both
+    meta["build_id"] = ident_both["build_id"]
     (out / ".atlas_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert not atlas._cache_can_reuse(out, scr, dist, "选指")  # focus 不同 → 不复用
     (dist / "估值分布_2026-12-01.html").unlink()
     assert not atlas._cache_can_reuse(out, scr, dist, "选指")
 
@@ -2577,7 +2603,7 @@ def _cleanup_fixture(root, *, cache_mode="ok"):
     (root / ".iia_sync.json").write_text(_json.dumps(
         {"files": {"VERSION": "x", "cache_gc.py": "x", "hygiene.py": "x"}}), encoding="utf-8")
     names = {
-        "reports_atlas": ["build_info.json", "估值分布与选指报告_{iso}.html"],
+        "reports_atlas": ["build_info.json", "seal.json", "估值分布与选指报告_{iso}.html"],
         "reports_screen": ["build_info.json", "选指报告_{iso}.html"],
         "reports_distribution": ["build_info.json", "估值分布_{iso}.html"],
     }
@@ -2607,7 +2633,12 @@ def _cleanup_fixture(root, *, cache_mode="ok"):
 
 def test_v384_auto_cleanup_force_apply_and_protects_user_data(tmp, monkeypatch, capsys):
     import iia_cleanup
+    import report_verify
     repo = _cleanup_fixture(tmp / "repo")
+    monkeypatch.setattr(report_verify, "verify_sealed_light",
+                        lambda *a, **k: {"ok": True, "integrity_ok": True,
+                                         "anchor_state": "unanchored",
+                                         "delivery_state": "sealed_unanchored"})
     # 普通调用在 pytest 环境自动跳过（不碰真实仓库）
     assert iia_cleanup.auto_cleanup("atlas", repo=repo)["skipped"] is True
     assert (repo / "old.log").is_file()
@@ -2642,7 +2673,7 @@ def test_v384_auto_cleanup_failure_is_never_reported_as_success(tmp, monkeypatch
 
 
 def test_v385_all_entry_guards_run_pre_post_and_never_change_primary_result(monkeypatch, capsys):
-    """v385：全入口 pre/post 都清理；自动清理失败只写 stderr+审计，绝不改返回码/异常传播。"""
+    """v487：分析入口不再自动清理；返回码/异常传播保持原样，清理只由显式维护命令执行。"""
     import importlib
     import sys
     import atlas
@@ -2666,27 +2697,15 @@ def test_v385_all_entry_guards_run_pre_post_and_never_change_primary_result(monk
                       (precompute, "precompute")):
         monkeypatch.setattr(mod, "main", lambda: 0)
         assert mod._cli() == 0, name
-        assert calls[-2:] == [name + ":pre", name + ":post"], name
+        assert calls == [], f"{name} 分析入口不得自动清理"
     monkeypatch.setattr(iia_main, "main", lambda: 0)
     monkeypatch.setattr(sys, "argv", ["iia", "analyze", "沪深300"])
     assert iia_main._cli() == 0
-    assert calls[-2:] == ["iia:analyze:pre", "iia:analyze:post"]
-
-    # 自动清理失败：主流程返回码保持原值，只向 stderr 告警；stdout 不掺清理噪音
-    monkeypatch.setattr(iia_cleanup, "auto_cleanup",
-                        lambda trigger: {"ok": False, "skipped": False, "rc": 1, "trigger": trigger,
-                                         "summary": ["✗ cache_gc 警告：[!] 回收失败"], "output": ""})
-    assert atlas._cli() == 0 and run._cli() == 0
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert "主流程结果不受影响" in captured.err and "回收失败" in captured.err
+    assert calls == []
     # 主流程原本的非零业务码原样保留
-    calls.clear()
-    monkeypatch.setattr(iia_cleanup, "auto_cleanup", fake_auto)
     monkeypatch.setattr(atlas, "main", lambda: 4)
-    assert atlas._cli() == 4 and calls == ["atlas:pre", "atlas:post"]
-    # 主流程异常：pre 已执行、post 在 finally 执行，原异常继续抛出
-    calls.clear()
+    assert atlas._cli() == 4 and calls == []
+    # 主流程异常原样继续抛出
 
     def boom():
         raise RuntimeError("主流程失败")
@@ -2695,7 +2714,9 @@ def test_v385_all_entry_guards_run_pre_post_and_never_change_primary_result(monk
     import pytest
     with pytest.raises(RuntimeError, match="主流程失败"):
         atlas._cli()
-    assert calls == ["atlas:pre", "atlas:post"]
+    assert calls == []
+    captured = capsys.readouterr()
+    assert "清理" not in captured.out and "清理" not in captured.err
 
 
 # ================================================================ v395 集成门禁回归

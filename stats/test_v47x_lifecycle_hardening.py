@@ -13,6 +13,7 @@ import pytest
 import hygiene
 import iia_cleanup
 import number_display as ND
+import report_verify
 import single_delivery as SD
 
 
@@ -80,8 +81,8 @@ def test_v47x_junction_cannot_delete_latest_or_enter_obsolete(tmp_path, monkeypa
     link = real.parent / "20261220"
     _make_dir_link(link, real)
     try:
-        monkeypatch.setattr(SD, "verify_single_report",
-                            lambda _root, out: _vd(pathlib.Path(out).resolve().name))
+        monkeypatch.setattr(report_verify, "verify_single_report_light",
+                            lambda _root, out, **k: _vd(pathlib.Path(out).resolve().name))
         monkeypatch.setattr(iia_cleanup, "_run_official", lambda repo, args: (0, "stub"))
         h = hygiene.check(root, quiet=True)
         assert h.cleanup_allowed is False
@@ -107,7 +108,8 @@ def test_v47x_nested_link_inside_day_is_fail_closed(tmp_path, monkeypatch):
     link = day / "linked-dir"
     _make_dir_link(link, outside)
     try:
-        monkeypatch.setattr(SD, "verify_single_report", lambda *a: {"ok": True})
+        monkeypatch.setattr(report_verify, "verify_single_report_light",
+                            lambda *a, **k: {"ok": True})
         h = hygiene.check(root, quiet=True)
         assert h.cleanup_allowed is False
         assert "single:cn/000300/20261221:link" in h.cleanup_blockers
@@ -197,8 +199,8 @@ def test_v47x_cleanup_revalidates_and_forged_latest_candidate_rejected(tmp_path,
     root = tmp_path / "repo"
     old = _mk(root, "cn", "000300", "20261218")
     new = _mk(root, "cn", "000300", "20261219")
-    monkeypatch.setattr(SD, "verify_single_report",
-                        lambda _root, out: _vd(pathlib.Path(out).resolve().name))
+    monkeypatch.setattr(report_verify, "verify_single_report_light",
+                        lambda _root, out, **k: _vd(pathlib.Path(out).resolve().name))
     monkeypatch.setattr(iia_cleanup, "_run_official", lambda repo, args: (0, "stub"))
     good = {
         "cleanup_allowed": True, "cleanup_blockers": [],

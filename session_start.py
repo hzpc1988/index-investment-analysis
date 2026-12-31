@@ -171,7 +171,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="跳过本地 vs Gitee main 的版本一致性检查")
     ap.add_argument("--token-file", help="平台已下载的私有 token 文件路径")
     ap.add_argument("--json", action="store_true", help="输出机器可读汇总")
-    ap.add_argument("--no-cleanup", action="store_true", help="跳过本地残留自动清理（v384）")
+    ap.add_argument("--no-cleanup", action="store_true", help="兼容旧参数；会话开场默认不清理")
+    ap.add_argument("--cleanup", action="store_true",
+                    help="显式执行一次本地维护清理（默认不清理；分析入口也从不清理）")
     args = ap.parse_args(argv)
 
     try:
@@ -205,11 +207,11 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:
         pass
 
-    # v384/v385：会话开场默认真正清理（不再是只读 hygiene）；失败只告警+审计，不改变就绪判定/返回码。
-    # 环境变量 IIA_NO_AUTO_CLEANUP=1 / --no-cleanup 可显式关闭。
+    # v487 职责收口：会话开场默认只做只读 hygiene；清理必须显式 --cleanup，
+    # 或由维护者运行 python iia_cleanup.py --apply。失败不改变就绪判定/返回码。
     cleanup_status = "skipped"
     cleanup_ok = True
-    if not args.no_cleanup:
+    if args.cleanup and not args.no_cleanup:
         try:
             import iia_cleanup
             _cr = iia_cleanup.auto_cleanup("session_start")

@@ -125,9 +125,9 @@ def test_v460_hygiene_blocks_cleanup_on_anchor_unavailable_and_building(tmp_path
     import hygiene, report_verify
     f = _good_repo(tmp_path, monkeypatch, issue=True)
     root, out = f["root"], f["out"]
-    real = report_verify.verify_detail
+    real = report_verify.verify_sealed_light
 
-    monkeypatch.setattr(report_verify, "verify_detail", lambda r, o: {
+    monkeypatch.setattr(report_verify, "verify_sealed_light", lambda r, o, **k: {
         "ok": False, "integrity_ok": True, "delivery_state": "sealed_unanchored",
         "anchor_state": "unavailable", "errors": ["anchor unavailable"]})
     h = hygiene.check(root)
@@ -135,7 +135,7 @@ def test_v460_hygiene_blocks_cleanup_on_anchor_unavailable_and_building(tmp_path
     assert any("anchor_unavailable" in x for x in h.cleanup_blockers)
     assert fx.DAY not in h.complete_groups
 
-    monkeypatch.setattr(report_verify, "verify_detail", real)
+    monkeypatch.setattr(report_verify, "verify_sealed_light", real)
     (out / ".building").write_text("{}", encoding="utf-8")
     h2 = hygiene.check(root)
     assert h2.cleanup_allowed is False

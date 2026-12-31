@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import build_id
+import report_identity
 import hashlib
 import html
 import json
@@ -132,12 +133,14 @@ def _etf_metrics_expired(targets: dict | None = None) -> bool:
     root = BASE / "cache" / "etf_metrics" / _etf_ver_dir
     if not root.exists():
         return False
-    now = dt.datetime.now()
+    now = dt.datetime.now().astimezone()
     records: list[tuple[str, bool]] = []
     for f in root.rglob("*.json"):
         try:
             obj = json.loads(f.read_text(encoding="utf-8"))
             saved = dt.datetime.fromisoformat(str(obj.get("saved") or ""))
+            if saved.tzinfo is None:
+                saved = saved.replace(tzinfo=now.tzinfo)
         except Exception:  # noqa: BLE001
             continue
         ttl = dt.timedelta(seconds=60) if "_intraday_" in f.name else dt.timedelta(hours=12)
@@ -192,29 +195,34 @@ def _meta_path(out: pathlib.Path) -> pathlib.Path:
 def _cache_can_reuse(out: pathlib.Path, scr_dir: pathlib.Path,
                      dist_dir: pathlib.Path, trigger: str,
                      build_id: str | None = None,
-                     targets: dict | None = None) -> bool:
+                     targets: dict | None = None,
+                     identity: dict | None = None,
+                     cache_fp: str | None = None) -> bool:
+    """v487 语义复用：触发词只路由，不参与比较；只认封签有效 + 语义身份一致。
+
+    不再接受 legacy 三 HTML（未封存）复用，也不在复用路径重写任何已封存文件。
+    """
     import json as _json
     mf = _meta_path(out)
     if not mf.exists():
         return False
     try:
         meta = _json.loads(mf.read_text(encoding="utf-8"))
-        if meta.get("version") != (BASE / "VERSION").read_text(encoding="utf-8").strip():
+        _ = trigger  # 触发词只负责路由
+        if identity is None:
+            identity = report_identity.with_build_id(report_identity.build_identity(
+                BASE, targets, cache_fp if cache_fp is not None else _cache_fingerprint()))
+        stored_identity = meta.get("reuse_identity")
+        if not isinstance(stored_identity, dict) or not report_identity.identities_match(
+                stored_identity, identity):
             if os.environ.get("IIA_DEBUG_REUSE"):
-                print("DBG reuse: version mismatch", meta.get("version"), file=sys.stderr)
+                print("DBG reuse: identity mismatch", file=sys.stderr)
             return False
-        if meta.get("trigger") != trigger:
+        _ = build_id  # build_id 是构建标签，不是复用身份（见 report_identity.identities_match）
+        cur_fp = cache_fp if cache_fp is not None else _cache_fingerprint()
+        if meta.get("fingerprint") != cur_fp:
             if os.environ.get("IIA_DEBUG_REUSE"):
-                print("DBG reuse: trigger", file=sys.stderr)
-            return False
-        # R-07：build_id 绑定代码/文档/目标日/缓存指纹；变化后不得静默复用旧报告。
-        if build_id is not None and str(meta.get("build_id") or "") != str(build_id):
-            if os.environ.get("IIA_DEBUG_REUSE"):
-                print("DBG reuse: build_id", meta.get("build_id"), build_id, file=sys.stderr)
-            return False
-        if meta.get("fingerprint") != _cache_fingerprint():
-            if os.environ.get("IIA_DEBUG_REUSE"):
-                print("DBG reuse: fingerprint", meta.get("fingerprint"), _cache_fingerprint(), file=sys.stderr)
+                print("DBG reuse: fingerprint", meta.get("fingerprint"), cur_fp, file=sys.stderr)
             return False
         if _etf_metrics_expired(targets):
             if os.environ.get("IIA_DEBUG_REUSE"):
@@ -224,16 +232,15 @@ def _cache_can_reuse(out: pathlib.Path, scr_dir: pathlib.Path,
             if os.environ.get("IIA_DEBUG_REUSE"):
                 print("DBG reuse: no results", file=sys.stderr)
             return False
-        legacy_complete = (_dated_report(dist_dir, "估值分布").exists()
-                           and _dated_report(scr_dir, "选指报告").exists())
         try:
-            import report_seal
-            ok, _errs = report_seal.verify_seal(BASE, out)
+            import report_verify
+            vd = report_verify.verify_sealed_light(BASE, out, online_anchor=False)
             if os.environ.get("IIA_DEBUG_REUSE"):
-                print("DBG reuse: seal", ok, _errs[:4], "legacy", bool(legacy_complete), file=sys.stderr)
-            return bool(ok or legacy_complete)
+                print("DBG reuse: seal", vd.get("ok"), vd.get("integrity_ok"),
+                      (vd.get("errors") or [])[:4], file=sys.stderr)
+            return bool(vd.get("ok") and vd.get("integrity_ok"))
         except Exception:  # noqa: BLE001
-            return bool(legacy_complete)
+            return False
     except Exception:  # noqa: BLE001
         return False
 
@@ -258,7 +265,9 @@ def _targets_ok(out: pathlib.Path, targets: dict | None) -> bool:
 
 def _write_meta(out: pathlib.Path, scr_dir: pathlib.Path, dist_dir: pathlib.Path,
                 trigger: str, build_id: str = "", cache_fp: str | None = None,
-                target_unconfirmed: list[str] | None = None) -> None:
+                target_unconfirmed: list[str] | None = None,
+                reuse_identity: dict | None = None,
+                focus: str | None = None) -> None:
     import json as _json
     out.mkdir(parents=True, exist_ok=True)
     counts: dict = {}
@@ -271,6 +280,8 @@ def _write_meta(out: pathlib.Path, scr_dir: pathlib.Path, dist_dir: pathlib.Path
         "version": (BASE / "VERSION").read_text(encoding="utf-8").strip(),
         "build_id": build_id,
         "trigger": trigger,
+        **({"focus": focus} if focus is not None else {}),
+        **({"reuse_identity": reuse_identity} if reuse_identity is not None else {}),
         "fingerprint": cache_fp if cache_fp is not None else _cache_fingerprint(),
         "screen": str(scr_dir),
         "distribution": str(dist_dir),
@@ -594,10 +605,16 @@ def _main_impl(argv: list[str] | None = None) -> int:
     trigger, out, workers, refresh, data_end = _parse(argv)
     # R-07：本次运行起始时间；用于校验子报告确实由本次运行重新生成。
     started_ns = time.time_ns()
+    _phase_clock = [time.perf_counter()]
+
+    def _phase(name: str) -> None:
+        _now = time.perf_counter()
+        print(f"⏱ {name}: {_now - _phase_clock[0]:.1f}s", flush=True)
+        _phase_clock[0] = _now
+
     date = f"{dt.date.today():%Y%m%d}"
     scr_dir = BASE / "reports_screen" / date
     dist_dir = BASE / "reports_distribution" / date
-    out.mkdir(parents=True, exist_ok=True)
     import snapshot
     targets = None
     # v464 P1a-raw：环境已指定 trace 目录时安装逐请求 HTTP 事务记录器。
@@ -607,15 +624,6 @@ def _main_impl(argv: list[str] | None = None) -> int:
         p1a_trace.install_from_env()
     except Exception:  # noqa: BLE001
         pass
-    # v471：候选B目录在本次 trace 内刷新，使原始回执、快照 as_of 与选指真正同一批。
-    if os.environ.get("IIA_P1A_TRACE_DIR", "").strip():
-        try:
-            import candidate_b
-            print("候选B目录刷新（纳入本次 P1a raw 回执）…", flush=True)
-            candidate_b.refresh_cn(timeout=20)
-        except Exception as _cb_exc:  # noqa: BLE001
-            print(f"⚠️ 候选B刷新失败，沿用现有快照并如实标注：{type(_cb_exc).__name__}: {_cb_exc}",
-                  file=sys.stderr)
     try:
         _explicit_end = dt.date.fromisoformat(data_end) if data_end else None
         targets = (snapshot.detect_targets(end=_explicit_end)
@@ -625,37 +633,89 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return 1
     except Exception as e:  # noqa: BLE001
         print(f"⚠️ 目标日探测失败：{type(e).__name__}: {e}", flush=True)
+    _phase("目标日探测")
     _unconfirmed = (sorted(getattr(snapshot, "LAST_PROBE_UNCONFIRMED", set()))
                     if targets is not None else [])
     _LAST_ATTEMPT_TARGETS = dict(targets or {})
-    _bid = build_id.compute(targets, _cache_fingerprint())
+    _focus = report_identity.focus_for_trigger(trigger)
+    _date_mode = "historical" if data_end else "latest"
+    _target_confirmed = not bool(_unconfirmed)
+    _cache_fp = _cache_fingerprint()
+    _identity = report_identity.with_build_id(report_identity.build_identity(
+        BASE, targets, _cache_fp, focus=_focus, date_mode=_date_mode,
+        target_confirmed=_target_confirmed))
+    _bid = _identity["build_id"]
     # 数据快照未变且报告已覆盖目标日时，才复用。
     # N4/R1：未确认最新时禁用旧报告复用，强制重算子报告并传播告警，防止旧
     # child build_info/HTML 仍标 target_confirmed=True。
     if (not refresh and not _unconfirmed
-            and _cache_can_reuse(out, scr_dir, dist_dir, trigger,
-                                         build_id=_bid, targets=targets)
+            and _cache_can_reuse(out, scr_dir, dist_dir, trigger, build_id=_bid,
+                                 targets=targets, identity=_identity, cache_fp=_cache_fp)
             and _targets_ok(out, targets)):
         _reuse_rc = _reuse_screen_rc(scr_dir)
         if _reuse_rc is not None:
-            # 有效 seal 的最终单文件可直接复用；旧三 HTML 夹具走兼容合并路径。
-            try:
-                import report_seal
-                _sealed_ok, _ = report_seal.verify_seal(BASE, out)
-            except Exception:  # noqa: BLE001
-                _sealed_ok = False
-            if not _sealed_ok:
-                try:
-                    _mark_unconfirmed_outputs(out, _unconfirmed)
-                    _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid,
-                                    target_unconfirmed=_unconfirmed)
-                except Exception as e:  # noqa: BLE001
-                    print(f"❌ 复用合并报告失败：{e}", file=sys.stderr)
-                    return 1
-            print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}（数据快照未变，复用）")
+            _phase("复用判断（命中：封签有效、语义身份一致）")
+            print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}"
+                  f"（数据快照与输出规则未变，复用；focus={_focus}；触发词仅路由）")
             # 复用也传播 screen 的真实状态：有未判定→3（资料不全单列，不再按比例拒发）。
             return _reuse_rc
         print("⚠️ 缓存 results 校验失败，重新生成。", flush=True)
+    _phase("复用判断（未命中：需要重建）")
+    # v487：只有确认需要重算后才创建本轮 P1a trace 副本；复用命中不复制
+    # 14k+ 文件/数十 MB trace，也不产生任何写入。
+    _ensure_attempt_trace()
+    try:
+        import p1a_trace as _p1a_trace_mod
+        _p1a_trace_mod.install_from_env()
+    except Exception:  # noqa: BLE001
+        pass
+    # v487：候选 B 刷新移到复用判断之后；同日已验证快照默认跳过刷新。
+    _td_s = os.environ.get("IIA_P1A_TRACE_DIR", "").strip()
+    if _td_s:
+        import candidate_b
+        _cn_target = targets.get("cn") if targets else dt.date.today()
+        _same_day_cb = candidate_b.same_day_verified("cn", _cn_target)
+        if _same_day_cb and not refresh:
+            print(f"候选B：目标日 {_cn_target} 已有同日已核验快照，跳过刷新（不重抓）。",
+                  flush=True)
+        else:
+            print("候选B目录刷新（纳入本次 P1a raw 回执）…", flush=True)
+            try:
+                candidate_b.refresh_cn(timeout=10, deadline_seconds=180)
+            except Exception as _cb_exc:  # noqa: BLE001
+                print(f"⚠️ 候选B刷新失败：{type(_cb_exc).__name__}: {_cb_exc}",
+                      file=sys.stderr)
+                if _same_day_cb:
+                    print("沿用同日已核验快照；缺失 raw 回执仅按同日同快照哈希合法复用，"
+                          "如实标 reused=true/fresh=false。", flush=True)
+                else:
+                    print("❌ 候选B刷新失败且无同日已核验快照；在快照预取/重计算前停止（rc=4）。",
+                          file=sys.stderr, flush=True)
+                    _phase("候选B（失败快速退出）")
+                    return 4
+        _phase("候选B")
+        try:
+            import historical_archive_reuse as _HAR
+            _cb_missing, _cb_cov = _HAR.preflight_candidate_b_raw_coverage(
+                BASE, pathlib.Path(_td_s), date)
+            if _cb_missing:
+                print(f"❌ 候选B raw 回执不完整（缺 {len(_cb_missing)} 条，且不在同日同快照"
+                      "可复用范围）；在快照预取/重计算前停止（rc=4）。",
+                      file=sys.stderr, flush=True)
+                _phase("候选B raw 预检（失败快速退出）")
+                return 4
+            print(f"候选B raw 预检：{_cb_cov.get('covered')}/{_cb_cov.get('required')} 可覆盖"
+                  f"（同日同快照复用 {_cb_cov.get('same_snapshot_matched', 0)} 条）。",
+                  flush=True)
+        except Exception as _pre_exc:  # noqa: BLE001
+            print(f"⚠️ 候选B raw 预检异常（继续由独立审计把关）："
+                  f"{type(_pre_exc).__name__}: {_pre_exc}", file=sys.stderr)
+        _phase("候选B raw 预检")
+        _identity = report_identity.with_build_id(report_identity.build_identity(
+            BASE, targets, _cache_fp, focus=_focus, date_mode=_date_mode,
+            target_confirmed=_target_confirmed))
+        _bid = _identity["build_id"]
+    out.mkdir(parents=True, exist_ok=True)
     print(f"=== 单快照预取（{date}）===", flush=True)
     # v446：真正要重算时才进入暂存/回滚保护；旧 seal 先失效，新代失败可恢复。
     import report_delivery
@@ -731,15 +791,13 @@ def _main_impl(argv: list[str] | None = None) -> int:
     # M-04：warm_daily 可能改写主缓存；_bid 必须在预热后重算并同步给子进程，
     # 避免首次运行 meta 指纹是预热后值而 build_id 仍是预热前派生值。
     _run_fp = _cache_fingerprint()
-    _bid = build_id.compute(targets, _run_fp)
+    _phase("快照预取")
+    _identity = report_identity.with_build_id(report_identity.build_identity(
+        BASE, targets, _run_fp, focus=_focus, date_mode=_date_mode,
+        target_confirmed=_target_confirmed))
+    _bid = _identity["build_id"]
     os.environ["IIA_BUILD_ID"] = _bid
-    focus = "all"
-    if "低估高估" in trigger or "高估低估" in trigger:
-        focus = "both"
-    elif "低估" in trigger:
-        focus = "low"
-    elif "高估" in trigger:
-        focus = "high"
+    focus = _focus
     if os.environ.get("IIA_ATLAS_SEQUENTIAL") == "1":
         print(f"=== 功能二：选指数（{date}）===", flush=True)
         import screen
@@ -796,6 +854,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             _restore_env()
             _guard.abort()
             return rc1 if rc1 not in (0, 3, 4) else rc2
+    _phase("选指 + 估值分布子任务")
     _artifact_problems = (_screen_run_problems(scr_dir, _bid, started_ns) +
                           _distribution_run_problems(dist_dir, _bid, started_ns))
     if _artifact_problems:
@@ -813,17 +872,28 @@ def _main_impl(argv: list[str] | None = None) -> int:
     # R6：父 meta/build_info/合并页与子报告统一使用预热后固定、传给子进程的
     # _run_fp/_bid；若子进程运行期间又改了 ETF 缓存，磁盘当前指纹与 meta 不符，
     # 下次复用会整体失效重算，而不是静默拼接不同 build_id 的产物。
+    # v487：子进程运行期间可能写入 ETF 指标缓存；复用身份使用运行结束后的最终
+    # 数据指纹，保证下一次同日运行能稳定命中复用；build_id 仍固定为子报告
+    # 使用的 _bid，保持交付包内部一致。
+    _final_fp = _cache_fingerprint()
+    _reuse_identity = report_identity.build_identity(
+        BASE, targets, _final_fp, focus=_focus, date_mode=_date_mode,
+        target_confirmed=_target_confirmed)
     _write_combined(out, trigger, scr_dir, dist_dir, build_id=_bid,
                     target_unconfirmed=_unconfirmed)
-    _write_meta(out, scr_dir, dist_dir, trigger, build_id=_bid, cache_fp=_run_fp,
-                target_unconfirmed=_unconfirmed)
+    _write_meta(out, scr_dir, dist_dir, trigger, build_id=_bid, cache_fp=_final_fp,
+                target_unconfirmed=_unconfirmed, reuse_identity=_reuse_identity,
+                focus=_focus)
     _restore_env()
     try:
         (out / "build_info.json").write_text(json.dumps({
             "build_id": _bid,
             "version": (BASE / "VERSION").read_text(encoding="utf-8").strip(),
             "targets": {k: str(v) for k, v in (targets or {}).items()},
-            "cache_fingerprint": _run_fp,
+            "cache_fingerprint": _final_fp,
+            "focus": _focus,
+            "date_mode": _date_mode,
+            "reuse_identity": _reuse_identity,
             "target_unconfirmed": list(_unconfirmed),
             "target_confirmed": not bool(_unconfirmed),
             "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
@@ -836,6 +906,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             _child.unlink()
         except OSError:
             pass
+    _phase("合并与元数据")
     # P0b（v446）：生产器只冻结清单/关键值；独立审计器签发 seal，发布器锚定。
     try:
         import report_seal
@@ -921,14 +992,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         _LAST_GUARD = None
         print(f"❌ 最终报告独立审计/封存失败：{type(_seal_exc).__name__}: {_seal_exc}", file=sys.stderr)
         return 1
-    # 事件触发：只读检查；失败不影响本次报告，但 seal 校验失败已在上面硬阻断。
-    try:
-        import hygiene
-        _h = hygiene.check(quiet=True)
-        if _h.errors:
-            print("⚠️ hygiene 检查发现安全风险：" + "；".join(_h.errors[:3]))
-    except Exception:
-        pass
+    _phase("P1a raw/独立审计/封签/锚定")
     print(f"合并报告：{_dated_report(out, '估值分布与选指报告')}")
     # R-07：有完整报告但 screen 返回 3/4（未判定/中止状态）时必须向调用方传播，不得返回 0。
     return rc1 if rc1 in (3, 4) else 0
@@ -997,10 +1061,9 @@ def _existing_valid_report(out: pathlib.Path) -> tuple[str, int, int] | None:
         if not (out / "seal.json").is_file():
             return None
         import report_verify
-        v = report_verify.verify_detail(BASE, out)
+        # v487：回退复用只做轻量验封（封签/哈希/签名/锚），不重放历史 oracle。
+        v = report_verify.verify_sealed_light(BASE, out, online_anchor=False)
         _valid = bool(v.get("ok") and v.get("integrity_ok"))
-        # v471：旧版本封存报告保留原版本/原证据；若仅版本/检查器摘要漂移而内容完整，
-        # 仍可作为最近完整交易日的“上一份有效报告”复用，不重签、不冒充新版本。
         if not _valid and not (v.get("version_drift_only") and v.get("content_integrity_ok")):
             return None
         seal = json.loads((out / "seal.json").read_text(encoding="utf-8"))
@@ -1030,29 +1093,42 @@ def _cleanup_auto_attempt_trace() -> None:
             pass
 
 
-def _cli() -> int:
-    """命令行入口壳（v385）：开始前与结束（成功或异常）后各清理一次；清理问题只告警到 stderr，绝不改主流程返回码/报告。"""
-    import iia_cleanup
-    # v470: default CLI atlas runs always capture P1a raw receipts; an explicit
-    # IIA_P1A_TRACE_DIR still wins. Set before _main_impl installs the recorder.
+def _ensure_attempt_trace() -> None:
+    """v487：仅在需要重建时创建本次 P1a trace 副本（复用路径不复制不写盘）。"""
     global _AUTO_ATTEMPT_TRACE_DIR
-    if not os.environ.get("IIA_P1A_TRACE_DIR", "").strip():
-        # v471: each CLI attempt starts from a private copy of the accumulated
-        # atlas trace. A failed rc=4 attempt / fallback therefore never mutates
-        # the raw archive referenced by the previous valid sealed report.
-        try:
-            import shutil
-            _base_td = BASE / ".iia_traces" / "atlas-live"
-            _td = BASE / ".iia_traces" / f"atlas-attempt-{dt.datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}"
-            if _base_td.is_dir():
-                shutil.copytree(_base_td, _td)
-            else:
-                _td.mkdir(parents=True, exist_ok=True)
-            _AUTO_ATTEMPT_TRACE_DIR = _td
-            os.environ["IIA_P1A_TRACE_DIR"] = str(_td)
-        except Exception as _td_exc:  # noqa: BLE001
-            print(f"⚠️ 无法创建本次 P1a trace 副本：{type(_td_exc).__name__}: {_td_exc}", file=sys.stderr)
-    return iia_cleanup.run_guarded_cli("atlas", main)
+    if os.environ.get("IIA_P1A_TRACE_DIR", "").strip():
+        return
+    # 只有经 atlas._cli 启动的真实命令行运行才自动建 trace；测试/库调用直接走
+    # main/_main_impl 时保持无 trace（不触发候选 B 在线刷新，也不写盘）。
+    if os.environ.get("IIA_ATLAS_CLI_ATTEMPT", "0").strip() != "1":
+        return
+    try:
+        import shutil
+        _base_td = BASE / ".iia_traces" / "atlas-live"
+        _td = BASE / ".iia_traces" / f"atlas-attempt-{dt.datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}"
+        if _base_td.is_dir():
+            shutil.copytree(_base_td, _td)
+        else:
+            _td.mkdir(parents=True, exist_ok=True)
+        _AUTO_ATTEMPT_TRACE_DIR = _td
+        os.environ["IIA_P1A_TRACE_DIR"] = str(_td)
+    except Exception as _td_exc:  # noqa: BLE001
+        print(f"⚠️ 无法创建本次 P1a trace 副本：{type(_td_exc).__name__}: {_td_exc}",
+              file=sys.stderr)
+
+
+def _cli() -> int:
+    """命令行入口壳：v487 起不自动清理、不跑封签后 hygiene；清理只由显式维护命令执行。"""
+    import iia_cleanup
+    _old_cli = os.environ.get("IIA_ATLAS_CLI_ATTEMPT")
+    os.environ["IIA_ATLAS_CLI_ATTEMPT"] = "1"
+    try:
+        return iia_cleanup.run_guarded_cli("atlas", main)
+    finally:
+        if _old_cli is None:
+            os.environ.pop("IIA_ATLAS_CLI_ATTEMPT", None)
+        else:
+            os.environ["IIA_ATLAS_CLI_ATTEMPT"] = _old_cli
 
 
 if __name__ == "__main__":

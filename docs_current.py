@@ -114,19 +114,21 @@ python atlas.py 选指
 报告展示：页头只显示各市场最新交易日与全市场估值分布最新统计日；顶部汇总只取最新统计日；默认图每天要求该指标A股与港股当日均真实开市（官方日历优先；港股1990–2027以官方历史开市主日历为唯一生产依据，1990–2011、2014有官方日度实际记录但正式年历原件记 evidence_partial，2012–2013、2015–2027为 official_verified，2028年起未覆盖则停止判断且不回退；A股2026–2027使用官方年度日历；A股2020–2027、美股沿用仓内 exchange_calendars 4.13.4 快照，A股/美股未覆盖时沿用既有基准观测回退；港股不使用 exchange_calendars 或 HSI 作为开市依据；来源均在 manifest 明确）且各有有效计入样本（美股不门槛，有真实样本才计入）。最新统计日后或未满足开市/双市场有效计入的日期只保留在后台完整日期轴/原始全量CSV/history，不进页面、KPI或默认图；报告不设统计日之后/未纳入默认图区块，不写方法说明或旁注；某指标无默认图有效日则整块不显示。默认图CSV（distribution_*_main.csv）/manifest与完整CSV分工。图下方保留分母只数联动柱图（canvas+live标签，与上方面积图共用hover/tooltip）。中位历史分位只在默认图有效日期序列上做扩张分位。
 ```
 
-## 本地残留清理：不设固定轮询间隔，按使用事件不定期清理（v384 起入库，v385 起全入口覆盖）
+## 本地残留清理：v487 起完全退出分析主路径（仅显式维护命令）
 
-不装定时器、不用固定分钟数轮询。代码级使用事件只有三类：① 会话开场 `session_start.py`；② 用户命令行入口 `atlas.py`、`analyze.py`、`run.py`、`screen.py`、`distribution.py`、`precompute.py` 以及 `python -m iia <verb>` 统一入口，在开始前与结束（无论成功、失败还是异常）后各调用一次 `iia_cleanup.auto_cleanup(...)`；③ 手工 `python iia_cleanup.py --apply`。审计写入被忽略的 `cache/.gc/cleanup_audit.jsonl`；并发入口用仓库缓存区非阻塞文件锁串行，拿不到锁的进程跳过，由下一次事件补上。
+不装定时器、不用固定分钟数轮询，也不在 `atlas.py`、`analyze.py`、`run.py`、`screen.py`、`distribution.py`、`precompute.py`、`python -m iia <verb>` 或会话开场默认执行任何清理。分析/查询命令只做业务或只读检查，绝不删除测试临时目录、旧报告或全仓缓存。
 
-自动清理是旁路卫生：只写 stderr 与审计，**绝不改变主分析的返回码、报告、数据、stdout 或会话就绪判定**。自动清理失败只告警并记录失败审计；手工 `--apply` 失败才以非零退出如实报告。`atlas.py` 并行拉起的 `screen.py`/`distribution.py` 子进程显式关闭各自清理，由 atlas 顶层统一做一次，不重复不并发。
+清理只有显式维护入口：
 
 ```text
-手工预览：python iia_cleanup.py
-手工执行：python iia_cleanup.py --apply
-关闭自动：IIA_NO_AUTO_CLEANUP=1（或 session_start.py --no-cleanup）
+只读预览：python iia_cleanup.py
+显式执行：python iia_cleanup.py --apply
+会话开场显式 opt-in：python session_start.py --cleanup
 ```
 
-只清理 Gitee 不跟踪、可确认过期或无效的本地残留：官方 `cache_gc.py --apply` 的缓存回收（主缓存永不自动删）、被新完整组取代的旧报告组、根目录 `*.log`、`__pycache__`/`*.pyc`、pytest 临时目录。`.iia_sync.json`、`holdings.json`、凭据、当前最新完整报告组、主缓存永不自动删；`_sync_conflicts/` 可能是唯一回滚副本，默认保留，只有用户明确同意才可 `--purge-conflicts`。官方工具失败/警告/缺完成标志都计入失败审计且不会显示“清理完成”；未识别的额外文件只报告、不自动删，需人工确认。
+`hygiene.py` 对已封存旧报告只做轻量验封：seal、报告/附件/清单/审计报告哈希绑定、签名回执与签名账本（离线可验，在线 GitHub 复核不是日常清理前置）；不重放 73 项业务审计、不重算历史分位/五条件/oracle。完整业务审计只在新报告签发/封签时与显式法证复核命令执行。旧封签报告被封签有效的更新组取代后成为清理候选；封签哈希/签名/锚账本硬错误、链接/越界、`.building` 构建中仍 fail-closed 阻止清理；最新完整组受保护；legacy 未封存三 HTML 只读保留。
+
+只清理 Gitee 不跟踪、可确认过期或无效的本地残留：官方 `cache_gc.py --apply` 缓存回收（主缓存永不自动删）、被新完整组取代的旧报告组（删前轻量复验）、根目录 `*.log`、`__pycache__`/`*.pyc`、pytest 临时目录。`.iia_sync.json`、`holdings.json`、凭据、当前最新完整报告组、主缓存永不自动删；`_sync_conflicts/` 默认保留，只有用户明确同意才可 `--purge-conflicts`。未识别的额外文件只报告、不自动删。测试/CI 自行清理自己的 `.test_tmp`：pytest 会话正常/异常结束回收本轮临时目录，下次启动兜底回收超过 1 小时的旧目录；分析入口不承担测试垃圾清理。
 
 ## 文档
 
@@ -162,20 +164,17 @@ powershell -ExecutionPolicy Bypass -File setup.ps1 [-Dest <DSH可读目录>] [-L
 
 安装完成后自动运行只读 `onboarding_check.py` 并给出换机提醒：Gitee 写令牌缺失只提示“要发布代码才需配置”；理杏仁 token 缺失提醒私密配置、真实探测失败提醒更新令牌或检查订阅续费、有效则确认。提醒只读，不修改配置、不打印令牌、不阻止安装与使用；可用 `python onboarding_check.py [--json]` 随时复查。
 
-## 本地卫生自动收尾（v384 入库，v385 全入口旁路）
+## 本地卫生维护（v487 职责收口）
 
 ```text
-会话开场：session_start.py → iia_cleanup.auto_cleanup("session_start")
-分析入口：atlas.py / analyze.py / run.py / screen.py / distribution.py / precompute.py
-          → 开始前 trigger=<入口>:pre，结束/异常后 trigger=<入口>:post
-统一入口：python -m iia <verb> → trigger=iia:<verb>:pre / iia:<verb>:post
-并发保护：缓存区文件锁非阻塞；拿不到锁的进程跳过，下一次事件再清
-不影响主功能：自动清理只写 stderr+审计，不改返回码/报告/数据/stdout/就绪判定
+分析入口：不清理（atlas.py / analyze.py / run.py / screen.py / distribution.py / precompute.py / python -m iia）
+会话开场：默认不清理；session_start.py --cleanup 显式 opt-in
+维护命令：python iia_cleanup.py [--apply]
+并发保护：缓存区文件锁非阻塞；拿不到锁的进程跳过
+不影响主功能：分析入口不再触碰本地清理；显式维护失败如实非零退出并写审计
 ```
 
-清理策略全部在 `iia_cleanup.py`：缓存只走官方 `cache_gc.py --apply`（默认阈值，主缓存永不自动删）；报告以 `hygiene.py` 分组为准只保留最新完整组、删除非当日的不完整组；删除根目录 `*.log`、字节码缓存、pytest 临时目录；未知/未认证文件只报告不删。`_sync_conflicts/` 默认永不自动删，只有用户明确同意后才可 `--purge-conflicts`。每次自动或手工 `--apply` 追加审计记录到被忽略的 `cache/.gc/cleanup_audit.jsonl`（官方缓存审计区，可用 `IIA_CLEANUP_AUDIT` 改路径；不提交到 Gitee）。
-
-显式关闭自动清理：环境变量 `IIA_NO_AUTO_CLEANUP=1`，或 `session_start.py --no-cleanup`；测试/自检环境自动跳过，手工命令不受影响；atlas 内部子进程自动继承关闭标记，由顶层统一清理。自动清理是本地卫生，不改变任何 Gitee 跟踪文件；它不删除主缓存、有效派生缓存、最新报告组、`.iia_sync.json`、`holdings.json` 或凭据，因此本地不会与云端字节级相同。
+清理策略全部在 `iia_cleanup.py`：缓存只走官方 `cache_gc.py --apply`（默认阈值，主缓存永不自动删）；`hygiene.py` 只做轻量卫生与轻量验封，旧封签报告按保留策略成为清理候选，删前再轻量复验；删除根目录 `*.log`、字节码缓存、pytest 临时目录；未知/未认证文件只报告不删。`_sync_conflicts/` 默认永不自动删，只有用户明确同意后才可 `--purge-conflicts`。每次 `--apply` 追加审计记录到被忽略的 `cache/.gc/cleanup_audit.jsonl`（可用 `IIA_CLEANUP_AUDIT` 改路径；不提交到 Gitee）。`IIA_NO_AUTO_CLEANUP=1` 保留兼容；清理不改变任何 Gitee 跟踪文件。
 
 ## 发布闸门
 

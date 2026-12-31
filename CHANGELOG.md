@@ -1,3 +1,42 @@
+## v487 · 2026-12-31
+
+v487 选基提速三批落地：分析入口退出同步清理（session_start默认不清理）、封签后不再跑hygiene；触发词只路由、语义复用身份（文档/版本/非输出代码不失效）、候选B刷新移至复用后并支持同日已验证快照跳过与同日同快照/白名单raw合法复用（reused=true/fresh=false）、失败在重计算前rc=4退出；旧封存报告只做轻量验封（离线签名/锚账本、缓存账本验签），hygiene不再重放73项旧审计（实测约5秒），旧漂移组按保留策略清理且最新组保护；测试/CI自清.test_tmp；阶段耗时观测+候选B整轮180秒上限；规约仅版本行486→487；新增v487回归；重算报告入选24/否决530/资料不全3，审计73/73，sealed_anchored，anchor_seq 86并发布
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `anchor_manager.py`
+- `atlas.py`
+- `build_id.py`
+- `candidate_b.py`
+- `conftest.py`
+- `docs/release_reviews.jsonl`
+- `docs_current.py`
+- `external_anchor.py`
+- `historical_archive_reuse.py`
+- `historical_archive_reuse_authorization.json`
+- `hygiene.py`
+- `iia_cleanup.py`
+- `manifest.json`
+- `report_identity.py`
+- `report_verify.py`
+- `session_start.py`
+- `stats/test_platform.py`
+- `stats/test_review_screen.py`
+- `stats/test_v460_protocol_closure.py`
+- `stats/test_v468_lifecycle.py`
+- `stats/test_v47x_lifecycle_hardening.py`
+- `stats/test_v487_speedups.py`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
 ## v486 · 2026-12-30
 
 v486 港股1990–2027官方历史主日历落地：新增HKEX AOI 1990–2004、香港统计处1995年月报、官方Fact Book 2005–2011/2014逐日收市表（5处AOI日期错录按官方证据修订，1998-10-05开市、10-06休市），与既有2012–2013、2015–2027完整年历共同生成唯一生产主日历（13,879 sessions、9,380开市日）；1990–2011、2014记official_daily_record+evidence_partial，2012–2013、2015–2027记official_annual_schedule+official_verified，总正式核验45市场年；HSI与exchange_calendars退出港股开市判断，2028+ fail-closed，HSI数据/身份保留；规约仅机械版本行485→486、正文未改；定向回归通过；重算报告入选24/否决529/资料不全4，审计73/73，sealed_anchored，anchor_seq 83并发布
