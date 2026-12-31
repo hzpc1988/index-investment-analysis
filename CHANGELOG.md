@@ -1,3 +1,23 @@
+## v488 · 2026-12-31
+
+v488 SKILL方案白话通用版优化：对照 pc-knowledge-base《最好的SKILL方案-第四次回复（白话通用版）》重写正文与附录A–C（开头一段＋五部分＋按需附录），合并重复口径、删除过时v480/旧验证表述、更新v487基线与验证记录、补充清理职责/候选B/轻量验封说明；非附录D/E部分约39.9KB压至24.9KB，附录D/E逐字节未改；规约正文未改；文档与版本校验通过并发布
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs/release_reviews.jsonl`
+- `historical_archive_reuse_authorization.json`
+- `manifest.json`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
 ## v487 · 2026-12-31
 
 v487 选基提速三批落地：分析入口退出同步清理（session_start默认不清理）、封签后不再跑hygiene；触发词只路由、语义复用身份（文档/版本/非输出代码不失效）、候选B刷新移至复用后并支持同日已验证快照跳过与同日同快照/白名单raw合法复用（reused=true/fresh=false）、失败在重计算前rc=4退出；旧封存报告只做轻量验封（离线签名/锚账本、缓存账本验签），hygiene不再重放73项旧审计（实测约5秒），旧漂移组按保留策略清理且最新组保护；测试/CI自清.test_tmp；阶段耗时观测+候选B整轮180秒上限；规约仅版本行486→487；新增v487回归；重算报告入选24/否决530/资料不全3，审计73/73，sealed_anchored，anchor_seq 86并发布
