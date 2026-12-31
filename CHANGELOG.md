@@ -1,3 +1,22 @@
+## v490 · 2026-12-31
+
+v490 按用户明确同意同步附录D/E当前基线：D开头/D.5更新为v489报告（2026-12-31）路径/哈希/73项审计/anchor 87、入选25/否决530/资料不全2、候选B与P1a回执，默认图结束日2026-12-30；E.4最新封存基线改为v489并指向C.1/D.5；仅事实同步，不改规则/代码/报告；发布v490
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs/release_reviews.jsonl`
+- `historical_archive_reuse_authorization.json`
+- `manifest.json`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `论证过程记录.md`
+
 ## v489 · 2026-12-31
 
 v489 删除口径规约并彻底解耦报告/复用/CI/发布/测试绑定（旧封签 plan 字段忽略、旧报告轻量验封保持，主要文档保留 Skill方案与论证记录）；修复 criteria 缓存签名遗漏 cp/r_cp 并升缓存 v2；重建2026-12-31报告入选25/否决530/资料不全2，审计73/73、sealed_anchored、anchor_seq 87；P1a 18,161条（14,498/3,663），复用18条ETF raw与1条上交所日历raw；全量回归通过并发布
