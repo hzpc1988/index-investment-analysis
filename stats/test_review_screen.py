@@ -1997,7 +1997,7 @@ def test_m04_bid_recomputed_after_warm_and_reuse_next_run(monkeypatch, tmp):
     meta = json.loads((out / ".atlas_meta.json").read_text(encoding="utf-8"))
     fp = atlas._cache_fingerprint()
     assert meta["fingerprint"] == fp
-    assert meta["reuse_identity"]["schema"] == "iia-atlas-reuse-identity/1"
+    assert meta["reuse_identity"]["schema"] == "iia-atlas-reuse-identity/2"
     assert "build_id" not in meta["reuse_identity"]
     bi = json.loads((out / "build_info.json").read_text(encoding="utf-8"))
     assert bi["build_id"] == meta["build_id"] and bi["cache_fingerprint"] == fp

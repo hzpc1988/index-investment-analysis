@@ -84,21 +84,20 @@ def test_v487_identity_ignores_trigger_docs_version_and_tracks_semantics(tmp_pat
     assert report_identity.focus_for_trigger("低估指数") == "low"
     assert report_identity.focus_for_trigger("高估低估指数占比") == "both"
 
-    # 规约版本行归一：升版不改规则身份，正文变化才改。
+    # v489：口径规约已删除，复用身份不再包含任何规约摘要。
     root = tmp_path / "repo"
     root.mkdir()
-    plan = root / report_identity.PLAN_REL
-    plan.write_text("**版本 486**（2026-12-30）\n正文规则A\n", encoding="utf-8")
-    h1 = report_identity.normalized_plan_sha256(root)
-    plan.write_text("**版本 487**（2026-12-31）\n正文规则A\n", encoding="utf-8")
-    assert report_identity.normalized_plan_sha256(root) == h1
-    plan.write_text("**版本 487**（2026-12-31）\n正文规则B\n", encoding="utf-8")
-    assert report_identity.normalized_plan_sha256(root) != h1
+    assert not hasattr(report_identity, "PLAN_REL")
+    assert not hasattr(report_identity, "normalized_plan_sha256")
 
     # 身份字段只含语义项，不含 version / docs / code 全量哈希 / trigger 原词。
     ident = report_identity.build_identity(root, {"cn": "2026-12-30"}, "fp-1")
-    for banned in ("version", "docs", "code", "docs_hash", "trigger", "VERSION"):
+    for banned in ("version", "docs", "code", "docs_hash", "trigger", "VERSION",
+                   "plan_rules_sha256", "plan_sha256"):
         assert banned not in ident
+    # 旧报告的 plan 身份字段不会命中新身份。
+    legacy = {**ident, "plan_rules_sha256": "old-plan"}
+    assert not report_identity.identities_match(legacy, ident)
     same = report_identity.build_identity(root, {"cn": "2026-12-30"}, "fp-1")
     assert report_identity.identities_match(ident, same)
     assert not report_identity.identities_match(

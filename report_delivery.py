@@ -429,8 +429,7 @@ def freeze_generation(root: pathlib.Path, out_dir: pathlib.Path,
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
         for name in ("VERSION", "market_calendar.json", "market_calendar_hk.json",
-                     "market_holidays.json", C.PLAN_RELPATH,
-                     C.LEGACY_PLAN_RELPATH, *C.CHECKER_FILES):
+                     "market_holidays.json", *C.CHECKER_FILES):
             src = root / name
             if src.is_file():
                 dst = base / name
@@ -631,12 +630,8 @@ def _validate_issued_snapshot(snap_root: pathlib.Path, snap_out: pathlib.Path,
         if audit_obj:
             if audit_obj.get("checker_sha256") != seal_obj.get("checker_sha256"):
                 issues.append("audit_report.checker_sha256 与 seal 不一致")
-            if audit_obj.get("plan_sha256") != seal_obj.get("plan_sha256"):
-                issues.append("audit_report.plan_sha256 与 seal 不一致")
         if seal_obj.get("checker_sha256") != C.checker_sha256(snap_root):
             issues.append("seal.checker_sha256 与快照 checker 不符")
-        if seal_obj.get("plan_sha256") != C.plan_sha256(snap_root, version=seal_obj.get("version")):
-            issues.append("seal.plan_sha256 与快照 plan 不符")
         expected_artifacts = list(manifest.get("artifacts") or [])
         expected_artifacts.append({
             "role": "atlas/generation_manifest.json",

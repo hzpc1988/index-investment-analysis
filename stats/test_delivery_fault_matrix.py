@@ -16,7 +16,7 @@ def test_v451_fault_matrix_all_cases(tmp_path):
     cases = report_fault_matrix.run_matrix(tmp_path)
     failed = [c for c in cases if not c["ok"]]
     assert not failed, failed
-    assert len(cases) >= 19
+    assert len(cases) >= 18
 
 
 def test_v451_toctou_during_audit_refuses_seal(tmp_path, monkeypatch):

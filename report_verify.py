@@ -115,14 +115,11 @@ def verify_detail(root: pathlib.Path, out: pathlib.Path, *,
         errors.append("seal status/audit/hash_alg 不合法")
     if seal.get("bundle_root") != ".":
         errors.append("bundle_root 必须为仓库根 .")
-    # 当前接受的 checker/plan 版本摘要
+    # 当前接受的 checker 版本摘要；旧 seal 里遗留的 plan_sha256 不再参与验证。
     _checker_drift = seal.get("checker_sha256") != C.checker_sha256(root)
-    _plan_drift = seal.get("plan_sha256") != C.plan_sha256(root, version=seal.get("version"))
     if strict_current:
         if _checker_drift:
             errors.append("checker_sha256 与当前接受审计检查器不一致")
-        if _plan_drift:
-            errors.append("plan_sha256 与冻结统一规划不一致")
     # 附件路径/角色/哈希
     entries = seal.get("artifacts") or []
     errors.extend(C.validate_artifact_entries(root, entries))
@@ -204,8 +201,8 @@ def verify_detail(root: pathlib.Path, out: pathlib.Path, *,
                 errors.append("audit_report schema/auditor 非法")
             if ar.get("passed") is not True or any(not c.get("ok") for c in ar.get("checks") or []):
                 errors.append("audit_report 不是全部通过")
-            if ar.get("checker_sha256") != seal.get("checker_sha256") or ar.get("plan_sha256") != seal.get("plan_sha256"):
-                errors.append("audit_report checker/plan 与 seal 不一致")
+            if ar.get("checker_sha256") != seal.get("checker_sha256"):
+                errors.append("audit_report checker 与 seal 不一致")
             inp = ar.get("inputs") or {}
             if inp.get("generation_id") != seal.get("generation_id") or inp.get("build_id") != seal.get("build_id"):
                 errors.append("audit_report inputs 与 seal 不一致")
@@ -240,7 +237,7 @@ def verify_detail(root: pathlib.Path, out: pathlib.Path, *,
                                   and str(seal.get("version") or "") != _cur_ver)
                 _only_protocol_fail = set(failed_replay) <= ({"version.match"} | _protocol_new)
                 if _ver_drift_ctx and _only_protocol_fail:
-                    # 仅发布版本号前进、内容与 checker/plan 均一致：按版本漂移而非篡改处理。
+                    # 仅发布版本号前进、内容与 checker 均一致：按版本漂移而非篡改处理。
                     # 旧协议报告在升级后新增的检查项不在其原 audit_report 中，同属版本漂移。
                     errors.append("seal version 重放仅版本不一致")
                 else:
@@ -287,12 +284,12 @@ def verify_detail(root: pathlib.Path, out: pathlib.Path, *,
         else:
             errors.append("results.json 缺失")
     integrity_ok = not errors
-    _version_prefixes = ("checker_sha256", "plan_sha256", "seal version")
+    _version_prefixes = ("checker_sha256", "seal version")
     if strict_current:
         _version_drift_only = bool(errors) and all(
             str(e).startswith(_version_prefixes) for e in errors)
     else:
-        _version_drift_only = bool(_checker_drift or _plan_drift or _version_drift) and not errors
+        _version_drift_only = bool(_checker_drift or _version_drift) and not errors
     anchor: dict[str, Any] = {"anchor_state": "unavailable", "anchored": False}
     try:
         import anchor_manager
@@ -340,7 +337,7 @@ def verify_sealed_light(root: pathlib.Path, out: pathlib.Path, *,
                         anchor_cache: dict | None = None) -> dict[str, Any]:
     """v487 轻量验封：封签闭包 + 离线签名/锚账本；不重放 73 项业务审计。
 
-    旧 checker/plan/版本号漂移记录为 ``version_drift_only``，不作为篡改或清理
+    旧 checker/版本号漂移记录为 ``version_drift_only``，不作为篡改或清理
     阻断；封签、哈希、审计报告绑定、签名账本/当前代回放任一失败仍然 fail-closed。
     """
     return verify_detail(root, out, replay_audit=False, online_anchor=online_anchor,
@@ -409,7 +406,6 @@ def verify_single_report_light(root: pathlib.Path, out_dir: pathlib.Path, *,
     if seal.get("area") != area or seal.get("code") != code or seal.get("report_date") != day:
         errors.append("seal area/code/report_date 与受管路径不一致")
     _checker_drift = seal.get("checker_sha256") != C.single_checker_sha256(root)
-    _plan_drift = seal.get("plan_sha256") != C.plan_sha256(root, version=seal.get("version"))
     if not isinstance(seal.get("build_id"), str) or not seal.get("build_id"):
         errors.append("seal.build_id 缺失")
     if seal.get("counts") is not None:
@@ -520,9 +516,8 @@ def verify_single_report_light(root: pathlib.Path, out_dir: pathlib.Path, *,
                     or not ar_checks
                     or any(not isinstance(c, dict) or c.get("ok") is not True for c in ar_checks)):
                 errors.append("audit_report 不是全部通过")
-            if (ar.get("checker_sha256") != seal.get("checker_sha256")
-                    or ar.get("plan_sha256") != seal.get("plan_sha256")):
-                errors.append("audit_report checker/plan 与 seal 不一致")
+            if ar.get("checker_sha256") != seal.get("checker_sha256"):
+                errors.append("audit_report checker 与 seal 不一致")
             inp = ar.get("inputs") or {}
             for k, v in (("generation_id", seal.get("generation_id")),
                          ("build_id", seal.get("build_id")),
@@ -590,7 +585,7 @@ def verify_single_report_light(root: pathlib.Path, out_dir: pathlib.Path, *,
     else:
         delivery_state = "invalid"
         ok = False
-    _version_drift_only = bool(_checker_drift or _plan_drift or _version_drift) and integrity_ok
+    _version_drift_only = bool(_checker_drift or _version_drift) and integrity_ok
     base.update({
         "ok": bool(ok and integrity_ok), "integrity_ok": bool(integrity_ok),
         "passed": bool(ok and integrity_ok), "delivery_state": delivery_state,

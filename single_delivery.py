@@ -1254,7 +1254,6 @@ def single_audit(root: pathlib.Path, out_dir: pathlib.Path) -> dict[str, Any]:
     now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
     manifest = ctx.get("manifest") if isinstance(ctx.get("manifest"), dict) else {}
     checker = C.single_checker_sha256(root)
-    plan = C.plan_sha256(root)
     inputs: dict[str, Any] = {
         "manifest_path": ctx.get("manifest_rel"),
         "manifest_sha256": ctx.get("manifest_sha256"),
@@ -1276,7 +1275,6 @@ def single_audit(root: pathlib.Path, out_dir: pathlib.Path) -> dict[str, Any]:
         "profile": C.SINGLE_PROFILE,
         "generated_at": now,
         "checker_sha256": checker,
-        "plan_sha256": plan,
         "inputs": inputs,
         "counts": None,
         "checks": checks,
@@ -1324,7 +1322,6 @@ def single_audit(root: pathlib.Path, out_dir: pathlib.Path) -> dict[str, Any]:
         "generation_id": manifest.get("generation_id") or "",
         "report_key": manifest.get("report_key") or ctx.get("report_key") or "",
         "input_snapshot_root_sha256": manifest.get("input_snapshot_root_sha256"),
-        "plan_sha256": plan,
         "checker_sha256": checker,
         "bundle_root": ".",
         "artifacts": artifacts,
@@ -1528,8 +1525,7 @@ def freeze_single_generation(root: pathlib.Path, out_dir: pathlib.Path,
         dst_day.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(src_day, dst_day,
                         ignore=shutil.ignore_patterns(*_snapshot_ignore_patterns()))
-        for name in ("VERSION", "market_calendar.json", "market_calendar_hk.json", C.PLAN_RELPATH,
-                     C.LEGACY_PLAN_RELPATH,
+        for name in ("VERSION", "market_calendar.json", "market_calendar_hk.json",
                      *C.CHECKER_FILES, *C.SINGLE_CHECKER_FILES):
             src = root / name
             if src.is_file():
@@ -1700,8 +1696,6 @@ def _validate_issued_single_snapshot(snap_root: pathlib.Path, snap_out: pathlib.
             issues.append("seal.manifest_sha256 与 generation_manifest 不符")
         if seal_obj.get("checker_sha256") != C.single_checker_sha256(snap_root):
             issues.append("seal.checker_sha256 与快照 checker 不符")
-        if seal_obj.get("plan_sha256") != C.plan_sha256(snap_root, version=seal_obj.get("version")):
-            issues.append("seal.plan_sha256 与快照 plan 不符")
         if seal_obj.get("audit_report_sha256") is None or seal_obj.get("manifest_sha256") is None:
             issues.append("seal 缺少审计/清单绑定")
         # delivery_state 初始态也必须绑定同一 seal / generation。
@@ -1892,8 +1886,6 @@ def verify_single_report(root: pathlib.Path, out_dir: pathlib.Path) -> dict[str,
         errors.append("seal area/code/report_date 与受管路径不一致")
     if seal.get("checker_sha256") != C.single_checker_sha256(root):
         errors.append("checker_sha256 与当前接受单指数审计检查器不一致")
-    if seal.get("plan_sha256") != C.plan_sha256(root, version=seal.get("version")):
-        errors.append("plan_sha256 与冻结统一规划不一致")
     if not isinstance(seal.get("build_id"), str) or not seal.get("build_id"):
         errors.append("seal.build_id 缺失")
     if seal.get("counts") is not None:
@@ -2016,9 +2008,8 @@ def verify_single_report(root: pathlib.Path, out_dir: pathlib.Path) -> dict[str,
                     or not ar_checks
                     or any(not isinstance(c, dict) or c.get("ok") is not True for c in ar_checks)):
                 errors.append("audit_report 不是全部通过")
-            if (ar.get("checker_sha256") != seal.get("checker_sha256")
-                    or ar.get("plan_sha256") != seal.get("plan_sha256")):
-                errors.append("audit_report checker/plan 与 seal 不一致")
+            if ar.get("checker_sha256") != seal.get("checker_sha256"):
+                errors.append("audit_report checker 与 seal 不一致")
             inp = ar.get("inputs") or {}
             for k, v in (("generation_id", seal.get("generation_id")),
                          ("build_id", seal.get("build_id")),
@@ -2117,7 +2108,7 @@ def verify_single_report(root: pathlib.Path, out_dir: pathlib.Path) -> dict[str,
 
     # v468: pure release-version / checker-digest drift (content & replay otherwise
     # intact) is classified honestly instead of being indistinguishable from tamper.
-    _version_prefixes = ("checker_sha256", "plan_sha256", "seal version")
+    _version_prefixes = ("checker_sha256", "seal version")
     _version_drift_only = bool(
         errors and not ds_anchor_errors and all(
             str(e).startswith(_version_prefixes) or str(e) == "独立审计重放失败：version.match"

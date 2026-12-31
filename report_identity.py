@@ -4,9 +4,8 @@
 职责边界：
 * 触发词只负责路由，不进入身份；
 * 文档、论证记录、CHANGELOG、测试、性能/缓存实现、版本号不进入身份；
-* 进入身份的是：输出模式 focus、日期模式、目标交易日与确认状态、输出规则版本
-  （口径规约正文的版本行归一后摘要）、当前审计 checker 摘要、输出参数、数据缓存
-  指纹与候选 B 当前有效快照内容。
+* 进入身份的是：输出模式 focus、日期模式、目标交易日与确认状态、输出规则版本、
+  当前审计 checker 摘要、输出参数、数据缓存指纹与候选 B 当前有效快照内容。
 
 report_identity 不读运行报告、不联网、不清理任何文件。
 """
@@ -16,16 +15,12 @@ import datetime as dt
 import hashlib
 import json
 import pathlib
-import re
 from typing import Any, Mapping
 
-IDENTITY_SCHEMA = "iia-atlas-reuse-identity/1"
-#: 输出语义版本：业务判定、展示契约或输出参数语义变化时由发布人工递增；
-#: 纯性能/缓存/测试/文档/清理重构不递增。
-OUTPUT_RULES_REVISION = "v487-output/1"
-PLAN_REL = "指数投资分析口径规约：定义-判定-应用-验证.md"
-_PLAN_VERSION_LINE = re.compile(
-    r"(?m)^\*\*版本\s*\d+\*\*（\d{4}-\d{2}-\d{2}）\s*$")
+IDENTITY_SCHEMA = "iia-atlas-reuse-identity/2"
+#: 输出语义版本：业务判定、展示契约、报告协议或输出参数语义变化时由发布人工递增；
+#: 纯性能/测试/清理重构不递增。
+OUTPUT_RULES_REVISION = "v489-output/1"
 
 
 def canonical_json(obj: Any) -> bytes:
@@ -51,19 +46,6 @@ def focus_for_trigger(trigger: str | None) -> str:
     if "高估" in text:
         return "high"
     return "all"
-
-
-def normalized_plan_sha256(root: pathlib.Path) -> str:
-    """口径规约正文摘要；版本行归一，版本号/日期变化不使规则身份失效。"""
-    p = pathlib.Path(root) / PLAN_REL
-    if not p.is_file():
-        return "missing"
-    try:
-        text = p.read_text(encoding="utf-8")
-    except OSError:
-        return "missing"
-    normalized = _PLAN_VERSION_LINE.sub("**版本 <normalized>**（<date>）", text, count=1)
-    return _sha(normalized.encode("utf-8"))
 
 
 def output_params(root: pathlib.Path | None = None) -> dict[str, Any]:
@@ -159,7 +141,6 @@ def build_identity(root: pathlib.Path, targets: Mapping[str, Any] | None,
                    cache_fp: str, *, focus: str = "all",
                    date_mode: str = "latest", target_confirmed: bool = True,
                    output_rules_revision: str | None = None,
-                   plan_rules_sha256: str | None = None,
                    checker_sha256: str | None = None,
                    include_candidate_b: bool = True) -> dict[str, Any]:
     import report_contract as C
@@ -172,9 +153,6 @@ def build_identity(root: pathlib.Path, targets: Mapping[str, Any] | None,
         "targets": {str(k): str(v) for k, v in sorted((targets or {}).items())},
         "target_confirmed": bool(target_confirmed),
         "output_rules_revision": str(output_rules_revision or OUTPUT_RULES_REVISION),
-        "plan_rules_sha256": (plan_rules_sha256
-                              if plan_rules_sha256 is not None
-                              else normalized_plan_sha256(root)),
         "checker_sha256": (checker_sha256 if checker_sha256 is not None
                            else C.checker_sha256(root)),
         "output_params": output_params(root),

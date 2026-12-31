@@ -36,13 +36,6 @@ def _copy_modules(root: pathlib.Path, *, version: str | None = None) -> None:
     root.mkdir(parents=True, exist_ok=True)
     for src in REPO.glob("*.py"):
         shutil.copy2(src, root / src.name)
-    plan = REPO / "指数投资分析口径规约：定义-判定-应用-验证.md"
-    if plan.is_file():
-        shutil.copy2(plan, root / "指数投资分析口径规约：定义-判定-应用-验证.md")
-    legacy_plan = REPO / "docs" / "history" / "unified_plan_v3.0.frozen.txt"
-    if legacy_plan.is_file():
-        (root / "docs" / "history").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(legacy_plan, root / "docs" / "history" / "unified_plan_v3.0.frozen.txt")
     (root / "VERSION").write_text(
         version if version is not None else (REPO / "VERSION").read_text(encoding="utf-8"),
         encoding="utf-8")
@@ -196,7 +189,7 @@ def test_v466_single_finalize_inprocess_issues_profile_seal_and_verifies(tmp_pat
     assert seal["report"] == manifest["report"]
     assert seal["report"]["path"] == files["html"].relative_to(root).as_posix()
     assert seal["checker_sha256"] == C.single_checker_sha256(root)
-    assert seal["plan_sha256"] == C.plan_sha256(root)
+    assert "plan_sha256" not in seal and "plan_sha256" not in audit_rep
     assert seal["audit_report_sha256"] == C.sha256_file(out / "audit_report.json")
     assert seal["manifest_sha256"] == C.sha256_file(out / "generation_manifest.json")
     assert manifest["input_snapshot_root_sha256"] == C.snapshot_root_sha256(

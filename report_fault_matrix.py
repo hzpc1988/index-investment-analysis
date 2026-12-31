@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """v451 交付协议故障注入矩阵（可独立运行）。
 
-逐项验证：干净包通过；篡改 HTML/CSV/账本/清单/审计报告/检查器/规划/构建号
+逐项验证：干净包通过；篡改 HTML/CSV/账本/清单/审计报告/检查器/构建号
 全部失败；路径逃逸/symlink junction/重复 role 被拒；审计失败不写 seal；
 锚缺失/篡改/撤销/回滚按状态机拒绝；空响应与失败不写有效缓存；跨日 hygiene
 不会把无效组当完整组。运行：python report_fault_matrix.py [out.json]
@@ -122,17 +122,6 @@ def run_matrix(base: pathlib.Path | None = None) -> list[dict[str, Any]]:
         _unlock_write(p, "\n# tamper\n")
         return _expect_invalid(fx, "checker")
     case("negative.tamper_checker", "检查器被改后 checker_sha256 拒绝", tamper_checker)
-
-    def tamper_plan():
-        fx = _fresh(base, "t_plan")
-        # 新旧版本分别以 指数投资分析口径规约：定义-判定-应用-验证.md / 历史冻结旧文 为 plan 预映像；两处都篡改，
-        # 确保无论夹具版本号指向哪一份都能测到 plan_sha256 拒绝。
-        for rel in ("指数投资分析口径规约：定义-判定-应用-验证.md", "docs/history/unified_plan_v3.0.frozen.txt"):
-            p = fx["root"] / rel
-            if p.is_file():
-                _unlock_write(p, "\n修改统一规划\n")
-        return _expect_invalid(fx, "plan")
-    case("negative.tamper_plan", "统一规划被改后 plan_sha256 拒绝", tamper_plan)
 
     def tamper_build_id():
         fx = _fresh(base, "t_build")

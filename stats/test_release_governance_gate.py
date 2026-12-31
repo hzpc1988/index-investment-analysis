@@ -41,8 +41,7 @@ def test_gate_behavior_classification():
     for p in ("atlas.py", "screen.py", "stats/attribution.py", "triggers.py"):
         assert rg.is_behavior_change(p), p
     for p in ("README.md", "stats/test_platform.py", "release.py", "release_gates.py",
-              "ci_check.py", "docs/release_reviews.jsonl", rg.PLAN_REL, "SKILL.md",
-              "指数投资分析口径规约：定义-判定-应用-验证.md"):
+              "ci_check.py", "docs/release_reviews.jsonl", rg.PLAN_REL, "SKILL.md"):
         assert not rg.is_behavior_change(p), p
 
 
@@ -91,12 +90,8 @@ def test_gate_plan_change_requires_review(tmp_path, monkeypatch, capsys):
     assert info["review"]["reviewed_by"] == rg.DEFAULT_REVIEWER
 
 
-def test_gate_rule_doc_version_line_only_is_not_rule_change(tmp_path, monkeypatch):
-    monkeypatch.setattr(rg, "_author", lambda root: "作者甲")
-    monkeypatch.setattr(rg, "substantive_doc_change", lambda root, rel: (False, "只有版本行"))
-    ok, info = rg.preflight(tmp_path, ["指数投资分析口径规约：定义-判定-应用-验证.md"],
-                            479, 480, rg.DEFAULT_REVIEWER, "已核对")
-    assert ok and info["behavior_change"] is False
+def test_gate_rule_doc_binding_removed():
+    assert not hasattr(rg, "RULE_DOCS")
 
 
 def test_gate_preflight_behavior_requires_docs_and_new_report(tmp_path, monkeypatch, capsys):

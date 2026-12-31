@@ -324,7 +324,7 @@ def check(root: pathlib.Path | None = None, *, quiet: bool = False) -> CheckResu
             try:
                 import report_verify
                 # v487：旧封存报告只做轻量验封（封签/哈希/签名/锚账本）；不重放
-                # 73 项业务审计。旧 checker/plan/版本漂移不阻塞清理。
+    # 73 项业务审计。旧 checker/版本漂移不阻塞清理。
                 _vd = report_verify.verify_sealed_light(
                     root, atlas[day], online_anchor=False, anchor_cache=_anchor_cache)
                 _astate = str(_vd.get("anchor_state") or "unavailable")

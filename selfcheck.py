@@ -66,7 +66,7 @@ def check_manifest():
         err(f"manifest.json 不是合法 JSON：{e}")
         return None
 
-    for k in ("project", "version", "source_of_truth", "docs", "invariants"):
+    for k in ("project", "version", "docs", "invariants"):
         if k not in mf:
             err(f"manifest 缺字段 {k}")
     if errors:
@@ -77,9 +77,9 @@ def check_manifest():
     if vfile is None:
         err("VERSION 文件缺失或不是整数")
         return mf
-    plan = BASE / mf["source_of_truth"]
+    plan = BASE / "指数投资分析Skill方案.md"
     if not plan.exists():
-        err(f"真源文档 {mf['source_of_truth']} 不存在")
+        err("指数投资分析Skill方案.md 不存在")
         return mf
     txt = plan.read_text(encoding="utf-8")
     mv = re.search(r"\*\*版本\s*(\d+)\*\*", txt)
@@ -102,7 +102,7 @@ def check_manifest():
             if ext in d and not (BASE / d[ext]).exists():
                 warn(f"docs 声明的 {d[ext]} 不存在（构建后应生成）")
 
-    ok(f"版本三方一致 v{vfile}（VERSION / manifest / 方案 / 记录），{len(mf['docs'])} 份文档，{len(mf['invariants'])} 条不变量")
+    ok(f"版本一致 v{vfile}（VERSION / manifest / 方案 / 记录），{len(mf['docs'])} 份文档，{len(mf['invariants'])} 条不变量")
     return mf
 
 
@@ -202,7 +202,7 @@ def check_stats():
 
 # ---------- 3. 文档结构 ----------
 def check_docs():
-    for name in ("指数投资分析口径规约：定义-判定-应用-验证.md", "指数投资分析Skill方案.md", "论证过程记录.md"):
+    for name in ("指数投资分析Skill方案.md", "论证过程记录.md"):
         p = BASE / name
         if not p.exists():
             err(f"{name} 不存在")
@@ -229,12 +229,7 @@ def check_docs():
     sec = re.findall(r"^##\s*(\d+)\.", t, re.M)
     if sec != [str(i) for i in range(1, 6)]:
         err(f"Skill方案应有连续的 1–5 节，实际 {sec}")
-    domain = BASE / "指数投资分析口径规约：定义-判定-应用-验证.md"
-    if domain.is_file():
-        dh = re.findall(r"^##\s*(\d+)\.", domain.read_text(encoding="utf-8"), re.M)
-        if dh != [str(i) for i in range(1, 16)]:
-            err(f"口径规约应有连续的 15 条，实际 {len(dh)} 条")
-    ok("三份主文档完整（版本行、Skill方案 5 节、业务规则 15 条）")
+    ok("两份主文档完整（版本行、Skill方案 5 节）")
 
 
 # ---------- 4. §六 架构完整性 ----------

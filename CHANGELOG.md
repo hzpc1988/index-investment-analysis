@@ -1,3 +1,51 @@
+## v489 · 2026-12-31
+
+v489 删除口径规约并彻底解耦报告/复用/CI/发布/测试绑定（旧封签 plan 字段忽略、旧报告轻量验封保持，主要文档保留 Skill方案与论证记录）；修复 criteria 缓存签名遗漏 cp/r_cp 并升缓存 v2；重建2026-12-31报告入选25/否决530/资料不全2，审计73/73、sealed_anchored、anchor_seq 87；P1a 18,161条（14,498/3,663），复用18条ETF raw与1条上交所日历raw；全量回归通过并发布
+
+改动文件：
+- `.gitignore`
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs/p1b0_candidate_b_feasibility.json`
+- `docs/release_reviews.jsonl`
+- `docs_current.py`
+- `gsync.py`
+- `historical_archive_reuse_authorization.json`
+- `hygiene.py`
+- `manifest.json`
+- `release.py`
+- `release_gates.py`
+- `report_audit.py`
+- `report_contract.py`
+- `report_delivery.py`
+- `report_fault_matrix.py`
+- `report_identity.py`
+- `report_verify.py`
+- `selfcheck.py`
+- `single_delivery.py`
+- `stats/correlation.py`
+- `stats/criteria_cache.py`
+- `stats/delivery_fixture.py`
+- `stats/test_correlation_reporting.py`
+- `stats/test_delivery_fault_matrix.py`
+- `stats/test_platform.py`
+- `stats/test_release_governance_gate.py`
+- `stats/test_review_screen.py`
+- `stats/test_review_security.py`
+- `stats/test_v466_single_delivery.py`
+- `stats/test_v484_plan_alignment.py`
+- `stats/test_v487_speedups.py`
+- `sync.py`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `指数投资分析口径规约：定义-判定-应用-验证.md`
+- `论证过程记录.md`
+
 ## v488 · 2026-12-31
 
 v488 SKILL方案白话通用版优化：对照 pc-knowledge-base《最好的SKILL方案-第四次回复（白话通用版）》重写正文与附录A–C（开头一段＋五部分＋按需附录），合并重复口径、删除过时v480/旧验证表述、更新v487基线与验证记录、补充清理职责/候选B/轻量验封说明；非附录D/E部分约39.9KB压至24.9KB，附录D/E逐字节未改；规约正文未改；文档与版本校验通过并发布

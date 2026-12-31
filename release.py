@@ -518,23 +518,6 @@ def _sync_version_unsafe(new: int) -> None:
         if txt != orig_txt:
             p.write_text(txt, encoding="utf-8", newline="")
 
-    # v471：业务口径规约也是版本载体；只同步标题下的首版本行。
-    domain = BASE / "指数投资分析口径规约：定义-判定-应用-验证.md"
-    if domain.is_file():
-        _d_old = domain.read_text(encoding="utf-8")
-        _d_pat = r"^(\*\*版本\s*)(\d+)(\*\*（(\d{4}-\d{2}-\d{2})）)"
-        _m = re.search(_d_pat, _d_old, flags=re.M)
-        if not _m:
-            raise RuntimeError("指数投资分析口径规约：定义-判定-应用-验证.md 缺首版本行：**版本 N**（YYYY-MM-DD）")
-        _d_new = re.sub(
-            _d_pat,
-            lambda m: f"{m.group(1)}{new}{m.group(3)}" if release_date is None
-            else f"{m.group(1)}{new}**（{release_date}）",
-            _d_old, count=1, flags=re.M)
-        if _d_new != _d_old:
-            domain.write_text(_d_new, encoding="utf-8", newline="")
-
-
 def append_record(new: int, note: str) -> None:
     """记录版本表追加一行；同版本幂等，占位行可被 release 正式说明更新。"""
     txt = RECORD.read_text(encoding="utf-8")
@@ -1159,7 +1142,7 @@ def finalize_version_lock() -> bool:
 
 def gate_release_governance(files: list[str], old: int, new: int,
                             reviewed_by: str = "", reviewed_note: str = "") -> tuple[bool, dict]:
-    """发布治理闸门（v480）：人工审阅签字 + 行为/规则改动的文档与新报告证据。"""
+    """发布治理闸门（v480）：人工审阅签字 + 行为改动的文档与新报告证据。"""
     import release_gates
     return release_gates.preflight(BASE, files, old, new, reviewed_by, reviewed_note)
 

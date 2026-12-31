@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v484：规约正式启用的防回退校验与两处披露字段。"""
+"""v484 披露字段回归 + v489 口径规约删除/解耦检查。"""
 from __future__ import annotations
 
 import pathlib
@@ -7,27 +7,22 @@ import pathlib
 import docs_current
 import etf_data
 import screen
+import json
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 DOMAIN = REPO / "指数投资分析口径规约：定义-判定-应用-验证.md"
 
 
-def test_domain_plan_guard_rejects_pending_and_old_warmup() -> None:
-    assert docs_current.domain_plan_errors(DOMAIN.read_text(encoding="utf-8")) == []
-    for stale in (
-        "**⛔ 待用户正式确认｜此前不作为仓库代码或文字依据**",
-        "**唯一依据（待用户正式确认后生效；当前暂停适用）",
-        "按自身日频序列的交易日位置计数",
-        "第 100 个交易日（含）产生首个分位",
-        "满 100 个交易日后",
-        "000001 的 A 股交易日为全市场共同轴",
-        "实际数据日",
-    ):
-        assert docs_current.domain_plan_errors(stale), stale
-    missing = docs_current.domain_plan_errors("")
-    assert any("累计有效观测" in x for x in missing)
-    assert any("最新交易日" in x for x in missing)
-    assert any("实际日期敏感性" in x for x in missing)
+def test_v489_domain_plan_removed_and_decoupled() -> None:
+    assert not DOMAIN.exists()
+    assert not hasattr(docs_current, "domain_plan_errors")
+    manifest = json.loads((REPO / "manifest.json").read_text(encoding="utf-8"))
+    assert "source_of_truth" not in manifest
+    assert [d["md"] for d in manifest["docs"]] == [
+        "指数投资分析Skill方案.md", "论证过程记录.md"]
+    for rel in ("report_contract.py", "report_identity.py"):
+        text = (REPO / rel).read_text(encoding="utf-8")
+        assert "plan_sha256" not in text and "口径规约" not in text
 
 
 def test_etf_premium_disclosure_records_proxy_pair_and_sensitivity() -> None:

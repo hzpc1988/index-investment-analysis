@@ -2212,6 +2212,8 @@ def test_data_source_meta_sidecar_contracts_with_daily_cache(tmp, monkeypatch):
 def test_criteria_cache_hit_miss_and_invalidation(tmp, monkeypatch):
     """criteria_cache：同输入只算一次；费率/参数/日频任一变化都重算。"""
     import datetime as dt
+    import gzip
+    import pickle
     import config
     from stats import criteria_cache
 
@@ -2232,22 +2234,60 @@ def test_criteria_cache_hit_miss_and_invalidation(tmp, monkeypatch):
     params = {"max_quarters": 8, "trade_cost": 0.001, "rule_version": "v-test"}
     args = ("cn", "TEST", daily, pcts, masks, current)
 
-    got = criteria_cache.get_or_compute(*args, 0.005, params,
-                                        fundamental_lookup={"PE": 1})
-    assert got["fee"] == 0.005 and got["kw"] == {"fundamental_lookup": {"PE": 1}}
+    got = criteria_cache.get_or_compute(*args, 0.005, params)
+    assert got["fee"] == 0.005 and got["kw"] == {}
     assert calls["n"] == 1
     assert criteria_cache.get_or_compute(*args, 0.005, params) is not None
     assert calls["n"] == 1  # 命中
+    # 带额外 kwargs 时绕过缓存，不能拿旧结果冒充新输入
+    got = criteria_cache.get_or_compute(*args, 0.005, params,
+                                        fundamental_lookup={"PE": 1})
+    assert got["kw"] == {"fundamental_lookup": {"PE": 1}}
+    assert calls["n"] == 2
+    pdir = tmp / "cache" / "derived" / "criteria"
+    with gzip.open(pdir / "cn_TEST.pkl", "rb") as f:
+        sig_before_kw = pickle.load(f)["sig"]
+    criteria_cache.get_or_compute(*args, 0.005, params,
+                                  fundamental_lookup={"PE": 2})
+    assert calls["n"] == 3
+    with gzip.open(pdir / "cn_TEST.pkl", "rb") as f:
+        assert pickle.load(f)["sig"] == sig_before_kw  # kwargs 调用不覆盖旧缓存
+    assert criteria_cache.get_or_compute(*args, 0.005, params) is not None
+    assert calls["n"] == 3  # 原无 kwargs 缓存仍命中
 
     criteria_cache.get_or_compute(*args, 0.006, params)
-    assert calls["n"] == 2  # 费率参与签名
+    assert calls["n"] == 4  # 费率参与签名
     criteria_cache.get_or_compute(*args, 0.006, {**params, "rule_version": "v2"})
-    assert calls["n"] == 3  # 参数参与签名
+    assert calls["n"] == 5  # 参数参与签名
+    daily[0].date = daily[0].date + dt.timedelta(days=1)
+    criteria_cache.get_or_compute(*args, 0.006, params)
+    assert calls["n"] == 6  # 日期参与签名
     daily[0].pe = 123.0
     criteria_cache.get_or_compute(*args, 0.006, params)
-    assert calls["n"] == 4  # 日频参与签名
-    pdir = tmp / "cache" / "derived" / "criteria"
+    assert calls["n"] == 7  # 日频 pe 参与签名
+    daily[0].pb = 1.25
+    criteria_cache.get_or_compute(*args, 0.006, params)
+    assert calls["n"] == 8  # 日频 pb 参与签名
+    daily[0].ps = 2.5
+    criteria_cache.get_or_compute(*args, 0.006, params)
+    assert calls["n"] == 9  # 日频 ps 参与签名
+    # v489 回归：日期、估值不变，只改 cp 或 r_cp 必须重算
+    daily[0].cp = 100.0 + 1.0
+    criteria_cache.get_or_compute(*args, 0.006, params)
+    assert calls["n"] == 10  # 日频 cp 参与签名
+    daily[0].r_cp = 100.0 + 2.0
+    criteria_cache.get_or_compute(*args, 0.006, params)
+    assert calls["n"] == 11  # 日频 r_cp 参与签名
     assert not list(pdir.glob("*.tmp"))
+    with gzip.open(pdir / "cn_TEST.pkl", "rb") as f:
+        obj = pickle.load(f)
+    assert obj.get("version") == criteria_cache.CACHE_VERSION
+    # 旧版本缓存即使签名碰巧相同也不得命中。
+    obj["version"] = "criteria-cache-v1"
+    with gzip.open(pdir / "cn_TEST.pkl", "wb") as f:
+        pickle.dump(obj, f, protocol=4)
+    criteria_cache.get_or_compute(*args, 0.006, params)
+    assert calls["n"] == 12
 
 
 def test_criteria_cache_corrupt_pickle_recomputes(tmp, monkeypatch):
@@ -2729,7 +2769,7 @@ def _copy_for_gate(tmp):
     ignore = shutil.ignore_patterns(
         ".git", "cache", "reports", "reports_*", "official_evidence", "__pycache__", ".pytest_tmp",
         ".test_tmp", ".pytest_cache", "_snapshots", "_sync_conflicts", ".iia_traces", "*.pyc", "*.log",
-        "指数投资分析Skill方案.html", "论证过程记录.html", "架构论证方案.html", "口径规约.html")
+        "指数投资分析Skill方案.html", "论证过程记录.html", "架构论证方案.html")
     shutil.copytree(BASE, dst, ignore=ignore)
     return dst
 
@@ -2883,7 +2923,7 @@ def test_v395_selfcheck_emits_failure_line_on_unexpected_exception(monkeypatch, 
 
 
 def test_v395_docs_readme_states_and_arch_sync_with_implementation():
-    """v471：入口文档无占位残留；三份主文档真源分离，业务规则归口径规约。"""
+    """v489：入口文档无占位残留；保留 Skill 方案与论证记录两份主文档。"""
     import docs_current
     readme = (BASE / "README.md").read_text(encoding="utf-8")
     assert "{states}" not in readme
@@ -2891,10 +2931,10 @@ def test_v395_docs_readme_states_and_arch_sync_with_implementation():
                   "资料不全（未判定）：资料没取全，不构成否决"):
         assert label in readme, label
     plan = (BASE / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
-    domain = (BASE / "指数投资分析口径规约：定义-判定-应用-验证.md").read_text(encoding="utf-8")
-    assert "先说清楚" in plan and "指数投资分析口径规约：定义-判定-应用-验证.md" in plan
+    assert "先说清楚" in plan
+    assert "口径规约" not in plan and "业务规则依据" not in plan
     for heading in ("这个技能能做什么", "怎么用、交付什么", "结果怎么读",
-                    "运行条件、出错怎么办、安全边界", "规则依据、验收与版本"):
+                    "运行条件、出错怎么办、安全边界", "依据、验收与版本"):
         assert heading in plan, heading
     assert "选指" in plan and "估值分布" in plan and "单指数" in plan
     assert "仓库不自算" in plan and "不逐点对齐" in plan
@@ -2902,10 +2942,7 @@ def test_v395_docs_readme_states_and_arch_sync_with_implementation():
     assert "理杏仁 PB" in plan and "美股财务字段未验证" in plan
     assert not (BASE / "数字口径与数字审计.md").exists()
     assert not (BASE / "docs" / "unified_plan_v3.0.md").exists()
-    # v480 规则重写后的现行术语：显示占比配平、缺财报权益字段、定义·判定·应用·验收。
-    for need in ("配平", "缺财报权益字段", "财务报告不足两期",
-                 "倒数式", "缺价顺延", "定义·判定·应用·验收"):
-        assert need in domain, need
+    assert not (BASE / "指数投资分析口径规约：定义-判定-应用-验证.md").exists()
     assert not docs_current.critical_doc_errors()
     assert not docs_current.check()
     ci_src = (BASE / "ci_check.py").read_text(encoding="utf-8")

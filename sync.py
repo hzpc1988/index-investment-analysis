@@ -142,15 +142,10 @@ class Checker:
     def check_structure(self):
         plan = (BASE / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
 
-        # v471：Skill方案为系统实现/运行，五节连续；业务规约另见指数投资分析口径规约：定义-判定-应用-验证.md。
+        # Skill方案为系统实现与运行说明，五节连续。
         secs = re.findall(r"^##\s*(\d+)\.", plan, re.M)
         if secs != [str(i) for i in range(1, 6)]:
             self.err(f"Skill方案章节编号不连续或不为 1–5：{secs}")
-        domain = BASE / "指数投资分析口径规约：定义-判定-应用-验证.md"
-        if domain.is_file():
-            dsecs = re.findall(r"^##\s*(\d+)\.", domain.read_text(encoding="utf-8"), re.M)
-            if dsecs != [str(i) for i in range(1, 16)]:
-                self.err(f"口径规约应有连续的 15 条，实际 {dsecs}")
 
         # 乱码检测（历史上出过一次 U+FFFD）
         if "\ufffd" in plan:
