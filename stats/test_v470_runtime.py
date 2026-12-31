@@ -13,8 +13,9 @@ import snapshot
 def test_v470_atlas_data_end_option_parsing():
     _t, _out, _w, _r, de = atlas._parse(["选指", "--data-end", "2026-12-18"])
     assert de == "2026-12-18"
+    future = (dt.date.today() + dt.timedelta(days=1)).isoformat()
     with pytest.raises(SystemExit):
-        atlas._parse(["选指", "--data-end", "2027-01-01"])
+        atlas._parse(["选指", "--data-end", future])
     with pytest.raises(SystemExit):
         atlas._parse(["选指", "--data-end", "bad-date"])
 

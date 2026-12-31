@@ -1815,7 +1815,7 @@ def test_m02_direct_main_uses_per_market_targets(monkeypatch, tmp):
     import data_source
     import etf_data
     from zoneinfo import ZoneInfo
-    today = dt.date.today()
+    today = dt.date(2026, 12, 31)
     week = _weekdays(today - dt.timedelta(days=40), today)
     # 2026-12-25：A股开市，港股/美股圣诞休市；用真实休市的市场日历。
     calendars = {"cn": week, "hk": [d for d in week if d != dt.date(2026, 12, 25)],
@@ -1824,6 +1824,12 @@ def test_m02_direct_main_uses_per_market_targets(monkeypatch, tmp):
     clock = dt.datetime.combine(today, dt.time(0, 43))
     monkeypatch.setattr(etf_data, "_clock",
                         lambda: clock)
+    _real_resolve = etf_data.resolve_target_date
+    def _resolve(area, requested=None, **kw):
+        kw.setdefault("today", today)
+        kw.setdefault("now", clock)
+        return _real_resolve(area, requested, **kw)
+    monkeypatch.setattr(etf_data, "resolve_target_date", _resolve)
     for _k in ("IIA_DATA_END", "IIA_DATA_END_CN", "IIA_DATA_END_HK", "IIA_DATA_END_US"):
         monkeypatch.delenv(_k, raising=False)
     monkeypatch.setenv("IIA_ATLAS_CHILD", "1")
@@ -2185,13 +2191,20 @@ def test_r2_default_target_beyond_cache_requests_new_day(monkeypatch):
     import screen
     from index_universe import IndexInfo
     from stats import criteria_cache
-    today = dt.date.today()
+    today = dt.date(2026, 12, 31)
     target = max(d for d in _weekdays(today - dt.timedelta(days=20), today) if d <= today)
     cal_end = max(d for d in _weekdays(today - dt.timedelta(days=30), target) if d <= target - dt.timedelta(days=5))
     cal = [d for d in _weekdays(today - dt.timedelta(days=40), today) if d <= cal_end]
     _pin_trading_days(monkeypatch, {"cn": cal})
     monkeypatch.setattr(etf_data, "_clock",
                         lambda: dt.datetime.combine(today, dt.time(0, 43)))
+    _clock = dt.datetime.combine(today, dt.time(0, 43))
+    _real_resolve = etf_data.resolve_target_date
+    def _resolve(area, requested=None, **kw):
+        kw.setdefault("today", today)
+        kw.setdefault("now", _clock)
+        return _real_resolve(area, requested, **kw)
+    monkeypatch.setattr(etf_data, "resolve_target_date", _resolve)
     for _k in ("IIA_DATA_END", "IIA_DATA_END_CN"):
         monkeypatch.delenv(_k, raising=False)
     monkeypatch.setattr(screen, "RUN_END", None)
@@ -3553,10 +3566,16 @@ def test_n2_n3_unconfirmed_propagates_to_screen_outputs(monkeypatch, tmp):
 def test_n4_direct_screen_probe_unconfirmed_and_lag_propagate(monkeypatch, tmp, capsys):
     import screen, etf_data, data_source
     import index_universe as iu
-    today = dt.date.today()
+    today = dt.date(2026, 12, 31)
     cal_all = _weekdays(today - dt.timedelta(days=40), today)
     clock = dt.datetime.combine(today, dt.time(16, 30))
     monkeypatch.setattr(etf_data, "_clock", lambda: clock)
+    _real_resolve = etf_data.resolve_target_date
+    def _resolve(area, requested=None, **kw):
+        kw.setdefault("today", today)
+        kw.setdefault("now", clock)
+        return _real_resolve(area, requested, **kw)
+    monkeypatch.setattr(etf_data, "resolve_target_date", _resolve)
     target = etf_data.resolve_target_date("cn", None, today=today, now=clock, dates=cal_all)
     cached = max(d for d in cal_all if d < target)
     _pin_trading_days(monkeypatch, {"cn": [d for d in cal_all if d <= cached]})
@@ -3624,10 +3643,16 @@ def test_n4_direct_distribution_probe_unconfirmed_propagates(monkeypatch, tmp, c
     import distribution, etf_data
     import index_universe as iu
     from stats import distribution_cache
-    today = dt.date.today()
+    today = dt.date(2026, 12, 31)
     cal_all = _weekdays(today - dt.timedelta(days=40), today)
     clock = dt.datetime.combine(today, dt.time(16, 30))
     monkeypatch.setattr(etf_data, "_clock", lambda: clock)
+    _real_resolve = etf_data.resolve_target_date
+    def _resolve(area, requested=None, **kw):
+        kw.setdefault("today", today)
+        kw.setdefault("now", clock)
+        return _real_resolve(area, requested, **kw)
+    monkeypatch.setattr(etf_data, "resolve_target_date", _resolve)
     target = etf_data.resolve_target_date("cn", None, today=today, now=clock, dates=cal_all)
     cached = max(d for d in cal_all if d < target)
     _pin_trading_days(monkeypatch, {"cn": [d for d in cal_all if d <= cached]})

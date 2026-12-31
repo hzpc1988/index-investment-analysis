@@ -1,3 +1,24 @@
+## v491 · 2027-01-01
+
+v491 按用户要求清理SKILL方案运行快照：删除§5.2最近一次结果列、C.1当前报告表（以后专题归并为C.1）、D当前核准基线/本期数据/默认图统计与起点/页头具体日期/D.5当前结果、E.4当前基线；删除带日期实测附注和不必要版本沿革，固定日期示例改占位符；仅删除过程数据与失效引用，不改生产代码/规则/公式/报告；发布时修正跨年后日期失效的既有测试（仅改测试，无新增测试）；发布v491
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `docs/release_reviews.jsonl`
+- `historical_archive_reuse_authorization.json`
+- `manifest.json`
+- `stats/test_review_screen.py`
+- `stats/test_v470_runtime.py`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `论证过程记录.md`
+
 ## v490 · 2026-12-31
 
 v490 按用户明确同意同步附录D/E当前基线：D开头/D.5更新为v489报告（2026-12-31）路径/哈希/73项审计/anchor 87、入选25/否决530/资料不全2、候选B与P1a回执，默认图结束日2026-12-30；E.4最新封存基线改为v489并指向C.1/D.5；仅事实同步，不改规则/代码/报告；发布v490
