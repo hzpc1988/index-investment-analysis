@@ -41,7 +41,8 @@ def test_gate_behavior_classification():
     for p in ("atlas.py", "screen.py", "stats/attribution.py", "triggers.py"):
         assert rg.is_behavior_change(p), p
     for p in ("README.md", "stats/test_platform.py", "release.py", "release_gates.py",
-              "ci_check.py", "docs/release_reviews.jsonl", rg.PLAN_REL, "SKILL.md"):
+              "ci_check.py", "remote_sync.py", "sync_checkpoint.py",
+              "docs/release_reviews.jsonl", rg.PLAN_REL, "SKILL.md"):
         assert not rg.is_behavior_change(p), p
 
 

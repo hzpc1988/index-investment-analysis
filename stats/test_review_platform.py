@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import base64
 import datetime as _real_dt
 import json
 import os
@@ -626,6 +627,58 @@ def test_r02_local_files_uses_git_ls_files_in_git_repo(tmp, monkeypatch):
     assert "ignored.txt" not in files, "git 仓库必须遵守 .gitignore"
     assert "gitee_credential.txt" not in files
     assert "_secrets/gitee_credential.txt" not in files
+
+
+def test_remote_sync_crlf_text_hashes_as_lf_and_preserves_frozen_bytes(tmp, monkeypatch):
+    rs = _rs_base(monkeypatch, tmp)
+    (tmp / "README.md").write_bytes(b"hello\r\nworld\r\n")
+    evidence = tmp / "official_evidence" / "calendar_history" / "raw.html"
+    evidence.parent.mkdir(parents=True, exist_ok=True)
+    evidence.write_bytes(b"line1\r\nline2\r\n")
+    binary = tmp / "pic.png"
+    binary.write_bytes(b"\x89PNG\r\n\x1a\n\x00data")
+    files = rs.local_files(tmp)
+    assert files["README.md"] == rs.git_blob_sha(b"hello\nworld\n")
+    assert files["official_evidence/calendar_history/raw.html"] == rs.git_blob_sha(
+        b"line1\r\nline2\r\n")
+    assert files["pic.png"] == rs.git_blob_sha(binary.read_bytes())
+
+
+def test_remote_sync_cmd_push_skips_crlf_only_and_uploads_lf(tmp, monkeypatch):
+    rs = _rs_base(monkeypatch, tmp)
+    monkeypatch.setattr(rs, "read_token", lambda: "fake-token")
+    (tmp / "README.md").write_bytes(b"hello\r\nworld\r\n")
+    (tmp / "new.md").write_bytes(b"new\r\nfile\r\n")
+    remote = _remote_meta(rs, {"README.md": b"hello\nworld\n"})
+    monkeypatch.setattr(rs, "remote_snapshot", lambda *a, **k: ("c" * 40, remote))
+    posted: list[tuple[str, dict]] = []
+
+    def fake_post(url, payload=None, token=None):
+        posted.append((url, payload))
+        return b"{}"
+
+    monkeypatch.setattr(rs, "_post", fake_post)
+    monkeypatch.setattr(rs, "_put", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("CRLF-only 文件不得触发 PUT")))
+    args = types.SimpleNamespace(ref="main", branch="main", message="m",
+                                 forward=False, dry_run=False)
+    rc = rs.cmd_push(args)
+    assert rc == 0
+    assert len(posted) == 1 and posted[0][0].endswith("/contents/new.md")
+    assert base64.b64decode(posted[0][1]["content"]) == b"new\nfile\n"
+
+
+def test_sync_checkpoint_crlf_only_reports_no_change(tmp, monkeypatch):
+    import remote_sync as rs
+    import sync_checkpoint as sc
+
+    _rs_base(monkeypatch, tmp)
+    (tmp / "README.md").write_bytes(b"hello\r\nworld\r\n")
+    (tmp / "changed.md").write_bytes(b"new\r\ncontent\r\n")
+    remote = _remote_meta(rs, {"README.md": b"hello\nworld\n",
+                               "changed.md": b"old\ncontent\n"})
+    monkeypatch.setattr(rs, "remote_snapshot", lambda *a, **k: ("c" * 40, remote))
+    assert sc._sets() == (["changed.md"], [], [])
 
 
 def test_r02_cmd_push_aborts_before_upload_on_secret_content(tmp, monkeypatch, capsys):

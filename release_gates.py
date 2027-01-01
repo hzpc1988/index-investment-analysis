@@ -49,6 +49,8 @@ NON_BEHAVIOR_PY = frozenset({
     "fault_injection.py",
     "conftest.py",
     "stats/conftest.py",
+    "remote_sync.py",
+    "sync_checkpoint.py",
 })
 SEAL_GLOBS = ("reports_atlas/*/seal.json", "reports_single/*/*/*/seal.json")
 

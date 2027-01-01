@@ -104,6 +104,32 @@ def git_blob_sha(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\x00" % len(data) + data).hexdigest()
 
 
+#: 与 `.gitattributes` 的 `* text=auto eol=lf` 一致：文本统一按 LF 比较/上传。
+#: 二进制按原字节处理；这些冻结证据包显式 `-text`，即使含 CRLF 也不能改写。
+_BINARY_SUFFIXES = frozenset({
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz",
+    ".parquet", ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".mp3",
+    ".xls", ".xlsx", ".doc", ".docx", ".ppt", ".pptx",
+})
+_NO_EOL_NORMALIZE_PREFIXES = ("official_evidence/calendar_history/",)
+
+
+def sync_bytes(rel: str, data: bytes) -> bytes:
+    """工作区字节 → 与 Git 行尾规则一致的同步字节。
+
+    Windows 检出可能把已跟踪文本写成 CRLF，但 Git 以 LF 计算 blob。直接对
+    原始工作区字节哈希会把这种文件误判成改动，并触发无意义的上传/全量 CI。
+    """
+    rel_posix = str(rel).replace("\\", "/").lstrip("./")
+    if rel_posix.startswith(_NO_EOL_NORMALIZE_PREFIXES):
+        return data
+    if pathlib.PurePosixPath(rel_posix).suffix.lower() in _BINARY_SUFFIXES:
+        return data
+    if b"\x00" in data[:8000]:
+        return data
+    return data.replace(b"\r\n", b"\n")
+
+
 def _skip(path: pathlib.Path) -> bool:
     return _skip_under(path, BASE)
 
@@ -305,7 +331,7 @@ def local_files(root: pathlib.Path) -> dict[str, str]:
         except (OSError, ValueError):
             continue
         try:
-            out[rel] = git_blob_sha(p.read_bytes())
+            out[rel] = git_blob_sha(sync_bytes(rel, p.read_bytes()))
         except OSError:
             continue
     return out
@@ -1067,7 +1093,7 @@ def cmd_push(args) -> int:
         with _open_safe(urllib.request.Request(u, method="DELETE"), timeout=30) as r:
             return r.read()
     for p in upload_paths:
-        data = (BASE / p).read_bytes()
+        data = sync_bytes(p, (BASE / p).read_bytes())
         try:
             payload = {"access_token": token, "content": base64.b64encode(data).decode(),
                        "message": f"{args.message} [{p}]", "branch": branch}

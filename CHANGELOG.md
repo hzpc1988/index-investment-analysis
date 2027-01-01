@@ -1,3 +1,25 @@
+## v492 · 2027-01-01
+
+v492 修复检查点同步CRLF误判：文本按Git eol=lf规则CRLF→LF计算blob哈希并同步上传，保留二进制与official_evidence/calendar_history冻结证据原字节；消除发布后sync_checkpoint假差异、重复全量CI和600秒超时；将remote_sync.py、sync_checkpoint.py归为非技能行为工具；仅同步工具与测试，未改Skill方案正文、规则、公式、分析代码或报告；发布v492
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `WORKBUDDY.md`
+- `historical_archive_reuse_authorization.json`
+- `manifest.json`
+- `release_gates.py`
+- `remote_sync.py`
+- `stats/test_release_governance_gate.py`
+- `stats/test_review_platform.py`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `论证过程记录.md`
+
 ## v491 · 2027-01-01
 
 v491 按用户要求清理SKILL方案运行快照：删除§5.2最近一次结果列、C.1当前报告表（以后专题归并为C.1）、D当前核准基线/本期数据/默认图统计与起点/页头具体日期/D.5当前结果、E.4当前基线；删除带日期实测附注和不必要版本沿革，固定日期示例改占位符；仅删除过程数据与失效引用，不改生产代码/规则/公式/报告；发布时修正跨年后日期失效的既有测试（仅改测试，无新增测试）；发布v491
