@@ -959,6 +959,7 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
            and hist_covered_points == hist_required_points,
            **({"bad": hist_bad[:20]} if hist_bad else {}))
 
+    _raw_covers_derived = False
     # v464：把 P0 其余可独立复算字段纳入（ETF 全候选/全字段、C6 parts 派生自洽、
     # a_speed 独立公式、C4/C5 明细恒等式与 gate/信号日上界）。仍不把派生输入
     # 自洽冒充原始财务/原始收益 oracle；unsupported 如实公开。
@@ -971,7 +972,8 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
                 _claims = json.loads(_cp.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001
             _claims = {}
-        ext = AOX.evaluate_ext_oracles(results, _claims, oracle_inputs=pct_ev)
+        ext = AOX.evaluate_ext_oracles(results, _claims, oracle_inputs=pct_ev,
+                                       include_derived=False)
         for c in (ext.get("checks") or []):
             _check(checks, str(c.get("id") or "oracle.ext.unknown"), bool(c.get("ok")),
                    **({"bad": (c.get("bad") or [])[:20], "detail": c.get("detail")}
@@ -982,8 +984,8 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
         # 历史全量 scope 只承诺 PE/PB/PS；其它 P0 由 ext 检查分别披露深度。
         coverage["history_percentile"]["scope"] = (
             "valuation_expanding_percentile_history_only (PE/PB/PS); "
-            "other P0 fields covered by oracle.etf_full/oracle.c6_parts_derived/oracle.a_speed/oracle.c4_c5_details "
-            "to the extent disclosed in coverage.ext_unsupported")
+            "other P0 fields covered by oracle.etf_full and, when raw replay "
+            "does not cover them, oracle.c6_parts_derived/oracle.a_speed/oracle.c4_c5_details")
     except Exception as exc:  # noqa: BLE001
         _check(checks, "oracle.ext_available", False, error=f"{type(exc).__name__}: {exc}")
 
@@ -1074,6 +1076,10 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
                     "unsupported": _rres.get("unsupported"),
                     "scope": "independent C4/C5 returns, a_speed, and C6 financial oracle from frozen raw inputs",
                 }
+                _raw_covers_derived = bool(
+                    _rres.get("checks")
+                    and all(bool(c.get("ok")) for c in _rres.get("checks") or [])
+                    and not _rres.get("unsupported"))
                 if _ver >= 465:
                     try:
                         _pr_ent = next((a for a in (manifest.get("artifacts") or [])
@@ -1105,4 +1111,22 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
                         _check(checks, "oracle.c6_p1a_raw_bind", False, error=f"{type(exc).__name__}: {exc}")
         except Exception as exc:  # noqa: BLE001
             _check(checks, "oracle.returns_fin.available", False, error=f"{type(exc).__name__}: {exc}")
+    else:
+        _raw_covers_derived = False
+    # 条件3/4/5：原始输入重放已完整覆盖时，不再每日重复派生自洽检查；
+    # 原始重放缺失/未覆盖时补跑派生检查，保证覆盖不下降。
+    if not _raw_covers_derived:
+        try:
+            import audit_oracle_ext as AOX
+            _dres = AOX.evaluate_derived_oracles(results, oracle_inputs=pct_ev)
+            for c in (_dres.get("checks") or []):
+                _check(checks, str(c.get("id") or "oracle.ext.unknown"), bool(c.get("ok")),
+                       **({"bad": (c.get("bad") or [])[:20], "detail": c.get("detail")}
+                          if not c.get("ok") else {}))
+            coverage.update(_dres.get("coverage") or {})
+            coverage.setdefault("ext_unsupported", []).extend(_dres.get("unsupported") or [])
+        except Exception as exc:  # noqa: BLE001
+            _check(checks, "oracle.ext_derived_available", False,
+                   error=f"{type(exc).__name__}: {exc}")
+    coverage["derived_oracles_skipped_by_raw_replay"] = bool(_raw_covers_derived)
     return checks, coverage

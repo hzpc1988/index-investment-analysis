@@ -1,3 +1,17 @@
+## v504 · 2027-01-03
+
+v504 条件3/4/5 单主路径收敛：原始输入重放已完整通过且无 unsupported 时，不再每日重复执行 C6 parts 派生、a_speed 与 C4/C5 明细自洽检查；原始重放缺失/未覆盖时自动补跑派生检查，覆盖不下降；仍保留独立ETF全量检查；版本同步 v504
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `version_lock.json`
+- `historical_archive_reuse_authorization.json`
+- `audit_oracle_ext.py`
+- `report_oracle_checks.py`
+- `stats/test_v504_oracle_single_path.py`
+- `AGENTS.md` / `AUTO.md` / `README.md` / `SKILL.md` / `TOKEN-恢复指引.md` / `指数投资分析Skill方案.md` / `论证过程记录.md`
+
 ## v503 · 2027-01-03
 
 v503 P1a 原始回执迁入内容寻址证据仓：新版本报告不再把 p1a_raw_receipts.json / p1a_raw_archive_manifest.json 复制在报告目录，manifest 记录 .iia_evidence 引用；冻结快照按引用复制供审计，报告审计从清单/blob 读取账本并继续核对归档清单/历史复用授权；旧版本报告路径不变；版本同步 v503

@@ -2329,6 +2329,7 @@ def evaluate_ext_oracles(
     claims: Mapping[str, Any] | None = None,
     *,
     oracle_inputs: Any = None,
+    include_derived: bool = True,
 ) -> dict[str, Any]:
     """聚合四个 P0 扩展 oracle，返回可直接包装的 checks/coverage/unsupported。
 
@@ -2338,16 +2339,36 @@ def evaluate_ext_oracles(
     """
     if not isinstance(results, Mapping):
         raise TypeError("results 必须是 Mapping")
-    sub_results = [
-        evaluate_etf_full(results, claims),
-        evaluate_c6_parts_derived(results),
-        evaluate_a_speed(results),
-        evaluate_c4_c5_details(results, oracle_inputs=oracle_inputs),
-    ]
+    sub_results = [evaluate_etf_full(results, claims)]
+    if include_derived:
+        sub_results.extend(_derived_oracles(results, oracle_inputs))
     if claims is not None:
         if not isinstance(claims, Mapping):
             raise TypeError("claims 必须是 Mapping 或 None")
         sub_results.append(_claims_check(results, claims))
+    return _pack_oracle_results(sub_results)
+
+
+def _derived_oracles(results: Mapping[str, Any], oracle_inputs: Any) -> list[dict[str, Any]]:
+    return [
+        evaluate_c6_parts_derived(results),
+        evaluate_a_speed(results),
+        evaluate_c4_c5_details(results, oracle_inputs=oracle_inputs),
+    ]
+
+
+def evaluate_derived_oracles(
+    results: Mapping[str, Any],
+    *,
+    oracle_inputs: Any = None,
+) -> dict[str, Any]:
+    """只执行派生字段自洽检查（原始输入重放未覆盖时才由审计补跑）。"""
+    if not isinstance(results, Mapping):
+        raise TypeError("results 必须是 Mapping")
+    return _pack_oracle_results(_derived_oracles(results, oracle_inputs))
+
+
+def _pack_oracle_results(sub_results: list[dict[str, Any]]) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
     coverage: dict[str, Any] = {}
     unsupported: list[dict[str, str]] = []
