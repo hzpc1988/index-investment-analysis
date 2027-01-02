@@ -19,6 +19,7 @@ from typing import Any
 
 import p1a_raw_receipts
 import delivery_core
+import derived_evidence
 import evidence_store
 import report_contract as C
 
@@ -120,16 +121,38 @@ def build_manifest(root: pathlib.Path, out_dir: pathlib.Path, *,
         _ver_num: int | None = int((root / "VERSION").read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         _ver_num = None
+    _artifact_inputs = []
     for p in artifact_paths(root, out_dir, day):
         role = C.role_for(root, p, out_dir, day)
         if role is None:
             raise RuntimeError(f"工件不在受管目录或路径非法：{p}")
+        _artifact_inputs.append((p, role))
+    _has_history_full = any(
+        r == derived_evidence.HISTORY_FULL_ROLE
+        and derived_evidence.should_derive(r, _ver_num)
+        for _p, r in _artifact_inputs)
+    for p, role in _artifact_inputs:
+        if (role == derived_evidence.HISTORY_REF_ROLE and _has_history_full):
+            # 旧引用文件会在本次由生产派生文件重新生成，跳过重复角色。
+            continue
         if role in seen_roles:
             raise RuntimeError(f"artifact role 重复：{role}")
         if C.is_link_like(p) or any(C.is_link_like(q) for q in p.parents if q != root and root in q.parents):
             raise RuntimeError(f"工件路径包含符号链接/联接：{p}")
         seen_roles.add(role)
-        if evidence_store.should_externalize(role, _ver_num):
+        if derived_evidence.should_derive(role, _ver_num):
+            ref = derived_evidence.make_history_ref(p)
+            ref_path = p.with_name(derived_evidence.HISTORY_REF_FILENAME)
+            ref_path.write_text(
+                json.dumps(ref, ensure_ascii=False, sort_keys=True, indent=1) + "\n",
+                encoding="utf-8", newline="\n")
+            artifacts.append({
+                "role": derived_evidence.HISTORY_REF_ROLE,
+                "path": ref_path.resolve().relative_to(root).as_posix(),
+                "bytes": ref_path.stat().st_size,
+                "sha256": C.sha256_file(ref_path),
+            })
+        elif evidence_store.should_externalize(role, _ver_num):
             stored = evidence_store.store_file(root, p)
             artifacts.append({
                 "role": role,

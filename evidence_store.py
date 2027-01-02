@@ -96,9 +96,22 @@ def prepare_snapshot_store(root: pathlib.Path, snapshot_root: pathlib.Path,
         if not isinstance(a, dict):
             continue
         rel = str(a.get("path") or "")
+        role = str(a.get("role") or "")
+        if role == "screen/history_percentiles_full.ref.json":
+            # v501：派生历史分位只留哈希引用；快照也不复制完整派生文件。
+            day = pathlib.Path(out_dir).name
+            original = C.safe_relpath(
+                snapshot_root,
+                f"reports_screen/{day}/history_percentiles_full.json.gz")
+            if original is not None and original.is_file():
+                try:
+                    C.set_readonly(original, False)
+                except OSError:
+                    pass
+                original.unlink()
+            continue
         if not is_store_path(rel):
             continue
-        role = str(a.get("role") or "")
         local_rel = local_path_for_role(root, day, role)
         if local_rel is not None:
             try:

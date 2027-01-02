@@ -1,3 +1,19 @@
+## v501 · 2027-01-03
+
+v501 派生历史分位只留哈希承诺：新版本报告不再保存完整 history_percentiles_full.json.gz，只写小引用文件（内容SHA-256/字节数/窗口/序列数）；审计从冻结 oracle_inputs 用第二套验算程序独立重算并核对内容哈希；冻结快照不再复制完整派生文件；旧版本报告路径不变；版本同步 v501
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `version_lock.json`
+- `historical_archive_reuse_authorization.json`
+- `derived_evidence.py`
+- `report_delivery.py`
+- `evidence_store.py`
+- `report_oracle_checks.py`
+- `stats/test_v501_derived_evidence.py`
+- `AGENTS.md` / `AUTO.md` / `README.md` / `SKILL.md` / `TOKEN-恢复指引.md` / `指数投资分析Skill方案.md` / `论证过程记录.md`
+
 ## v500 · 2027-01-02
 
 v500：新增 delivery_core 共享快照/只读/清理协议（atlas 与 single 共用）；授权静态校验按授权内容哈希+版本+校验器代码哈希跨进程缓存（同哈希只完整校验一次）；单指数完整 oracle 审计移至 single_delivery 最终目标目录执行一次，run.py v500+ 不再生成阶段重复审计；版本同步 v500

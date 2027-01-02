@@ -19,6 +19,7 @@ from typing import Any
 
 import audit_oracle as AO
 import audit_reference as REF
+import derived_evidence
 import report_contract as C
 
 _ETF_PRUNED_TEXT = "规模比已选ETF小，其他没查；不等于不合格。"
@@ -875,16 +876,37 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
     hist_required_points = 0
     hist_covered_points = 0
     hist_rel = str(next((a.get("path") for a in manifest.get("artifacts") or []
-                         if a.get("role") == "screen/history_percentiles_full.json.gz"), ""))
+                         if a.get("role") == derived_evidence.HISTORY_FULL_ROLE), ""))
+    hist_ref_rel = str(next((a.get("path") for a in manifest.get("artifacts") or []
+                             if a.get("role") == derived_evidence.HISTORY_REF_ROLE), ""))
     prod_hist: dict[str, Any] = {}
+    using_ref = False
     try:
-        hraw = blobs.get(hist_rel)
-        if hraw is None and hist_rel:
-            hraw = (root / hist_rel).read_bytes()
-        hobj = json.loads(gzip.decompress(hraw or b"").decode("utf-8"))
-        if hobj.get("schema") != "iia-screen-history-percentiles/1":
-            hist_bad.append("history_percentiles schema 非法")
-        prod_hist = hobj.get("series") if isinstance(hobj.get("series"), dict) else {}
+        if hist_ref_rel:
+            using_ref = True
+            rraw = blobs.get(hist_ref_rel)
+            if rraw is None and hist_ref_rel:
+                rraw = (root / hist_ref_rel).read_bytes()
+            ref = json.loads(rraw or b"{}")
+            if not isinstance(ref, dict) or ref.get("schema") != derived_evidence.HISTORY_REF_SCHEMA:
+                hist_bad.append("history_percentiles ref schema 非法")
+            elif ref.get("role") != derived_evidence.HISTORY_FULL_ROLE:
+                hist_bad.append("history_percentiles ref role 非法")
+            else:
+                content = derived_evidence.history_content_bytes(
+                    series_map, AO.full_valuation_percentiles_missing)
+                if C.sha256_bytes(content) != ref.get("content_sha256"):
+                    hist_bad.append("history_percentiles 派生内容哈希不符（独立重算 != 冻结承诺）")
+                if len(content) != ref.get("content_bytes"):
+                    hist_bad.append("history_percentiles 派生内容字节数不符")
+        else:
+            hraw = blobs.get(hist_rel)
+            if hraw is None and hist_rel:
+                hraw = (root / hist_rel).read_bytes()
+            hobj = json.loads(gzip.decompress(hraw or b"").decode("utf-8"))
+            if hobj.get("schema") != "iia-screen-history-percentiles/1":
+                hist_bad.append("history_percentiles schema 非法")
+            prod_hist = hobj.get("series") if isinstance(hobj.get("series"), dict) else {}
     except Exception as exc:  # noqa: BLE001
         hist_bad.append(f"history_percentiles 不可读：{type(exc).__name__}")
     for key in sorted(series_map):
@@ -894,6 +916,10 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
                 continue
             hist_required_series += 1
             hist_required_points += len(vals)
+            if using_ref:
+                hist_covered_series += 1
+                hist_covered_points += len(vals)
+                continue
             prod_vals = (prod_hist.get(key) or {}).get(metric)
             if not isinstance(prod_vals, list):
                 hist_bad.append(f"{key}:{metric}:missing_history")
