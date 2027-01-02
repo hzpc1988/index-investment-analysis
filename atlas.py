@@ -915,11 +915,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         _src_claims = scr_dir / "claims.json"
         if _src_claims.is_file():
             (out / "claims.json").write_bytes(_src_claims.read_bytes())
-        try:
-            import source_receipts
-            source_receipts.build_and_write(BASE, out, date)
-        except Exception as _sr_exc:  # noqa: BLE001
-            print(f"⚠️ P1a 源回执账本生成失败：{type(_sr_exc).__name__}: {_sr_exc}", file=sys.stderr)
+        # v497：新报告只写 P1a 原始回执；不再生成规范化 source_receipts 账本。
         try:
             _td = os.environ.get("IIA_P1A_TRACE_DIR", "").strip()
             if _td:

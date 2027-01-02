@@ -1,3 +1,25 @@
+## v497 · 2027-01-02
+
+v497 按第7次最终安排落地：展示检查移出数据封签（CSS/tooltip/禁用词归模板回归测试）；官方历史日历证据按内容指纹只验证一次、不再逐报复制；公式/ETF 排序/条件5 统一为生产实现 + 唯一不共用生产代码的第二套验算程序（audit_reference），删除同源副本与生产审计共用；单指数删除现场重放、只保留一次完整 oracle 审计；新报告只写只验原始 P1a 回执，静态日历绑定迁入原始账本并删除规范化 source_receipts 模块；旧 generation 快照纳入 iia_cleanup 清理；v496 文档/版本锁同步
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `version_lock.json`
+- `historical_archive_reuse_authorization.json`
+- `AGENTS.md` / `AUTO.md` / `README.md` / `SKILL.md` / `TOKEN-恢复指引.md`
+- `指数投资分析Skill方案.md`
+- `论证过程记录.md`
+- `audit_reference.py` / `template_checks.py`
+- `audit_oracle.py` / `audit_oracle_ext.py` / `audit_oracle_returns.py`
+- `distribution_oracle.py` / `report_oracle_checks.py` / `report_audit.py`
+- `report_delivery.py` / `single_delivery.py` / `single_oracle_ext.py`
+- `single_raw_receipts.py` / `p1a_raw_receipts.py` / `official_calendar_history.py`
+- `screen.py` / `atlas.py` / `run.py` / `iia_cleanup.py`
+- `report_contract.py`
+- 删除 `source_receipts.py`
+- 新增/更新 `stats/test_v497_final_plan.py` 等回归
+
 ## v496 · 2027-01-02
 
 v496 第六版清单复核收尾：token 自动恢复收紧为仅分析入口，安全扫描只读凭据不触发恢复；删除 remote_sync 的 autosync-install 与不存在的 sync_now 引用，SKILL 标明 remote_sync 仅内部同步、删除用户侧 push 入口；撤销 v495 新增的 numpy 声明，现有 numpy 后端测试改为有 numpy 才比对，恢复“不新增依赖”；清理入口自更新等旧注释；升至 v496 并同步文档指纹与版本锁

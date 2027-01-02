@@ -421,25 +421,11 @@ def natural_percentile_history(values: Sequence[float | None],
     只用当日及以前的有效观测；并列取平均秩 ``(rank-1)/(n-1)``。
     独立实现（标准库 bisect），不导入生产 ``stats.percentile``。
     """
-    out: list[float | None] = []
-    ordered: list[float] = []
-    for day, value in enumerate(values):
-        if value is None:
-            out.append(None)
-            continue
-        x = _finite_number(value)
-        if x is None:
-            raise ValueError(f"natural_percentile_history: values[{day}] 非有限数值")
-        bisect.insort_left(ordered, x)
-        n = len(ordered)
-        if day + 1 < window or n < 2:
-            out.append(None)
-            continue
-        lo = bisect.bisect_left(ordered, x)
-        hi = bisect.bisect_right(ordered, x)
-        rank = (lo + 1 + hi) / 2.0
-        out.append((rank - 1.0) / (n - 1.0))
-    return out
+    import audit_reference as _REF
+    try:
+        return _REF.natural_percentile_history(values, window=window)
+    except _REF.ReferenceInputError as exc:
+        raise ValueError(f"natural_percentile_history: {exc}") from exc
 
 
 def _last_present(values: Sequence[Any]) -> Any:

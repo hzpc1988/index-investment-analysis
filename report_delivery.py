@@ -75,7 +75,6 @@ def artifact_paths(root: pathlib.Path, out_dir: pathlib.Path, day: str) -> list[
         out_dir / "README.txt",
         out_dir / C.KEY_VALUES_NAME,
         out_dir / C.CLAIMS_NAME,
-        out_dir / "source_receipts.json",
         out_dir / "p1a_raw_receipts.json",
         out_dir / p1a_raw_receipts.ARCHIVE_MANIFEST_NAME,
         out_dir / "calendar_provenance_report.json",
@@ -166,6 +165,14 @@ def build_manifest(root: pathlib.Path, out_dir: pathlib.Path, *,
         "anchor_requirement": "external_ci_attestation_or_signed_receipt",
         "created_at": now.isoformat(timespec="seconds"),
     }
+    # v497：官方历史日历证据留在仓库，按内容指纹引用；快照不复制整包。
+    try:
+        import official_calendar_history as _OCH
+        _ev_dir = root / "official_evidence" / "calendar_history"
+        if _ev_dir.is_dir():
+            manifest["official_evidence_ref"] = _OCH.evidence_ref(evidence_dir=_ev_dir)
+    except Exception:  # noqa: BLE001
+        manifest["official_evidence_ref"] = None
     mp = out_dir / C.MANIFEST_NAME
     tmp = out_dir / (C.MANIFEST_NAME + ".tmp")
     if tmp.exists():
@@ -442,13 +449,15 @@ def freeze_generation(root: pathlib.Path, out_dir: pathlib.Path,
             dst = base / src.name
             if not dst.exists():
                 shutil.copy2(src, dst)
-        # 官方历史开市日历的原始证据包：独立审计须在冻结快照内离线复核。
-        _ev_rel = pathlib.PurePosixPath("official_evidence/calendar_history")
-        _ev_src = root.joinpath(*_ev_rel.parts)
-        if _ev_src.is_dir():
-            _ev_dst = base.joinpath(*_ev_rel.parts)
+        # v497：官方历史开市日历证据按内容指纹引用，不再把 205MB 整包复制进
+        # 每份报告快照；快照只写引用文件，审计从仓库证据包验证。
+        _ev_ref = manifest.get("official_evidence_ref")
+        if isinstance(_ev_ref, dict):
+            _ev_dst = base / "official_evidence" / "calendar_history_ref.json"
             _ev_dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(_ev_src, _ev_dst)
+            _ev_dst.write_text(json.dumps(_ev_ref, ensure_ascii=False,
+                                          sort_keys=True, indent=1) + "\n",
+                               encoding="utf-8", newline="\n")
         # v470 M3：复制 P1a ledger 引用的 trace raw 归档，审计/离线复核不依赖 env/live。
         _copy_referenced_trace_archive(root, out_dir, base)
         # 清单中的所有工件必须在快照中逐字节一致（冻结不是仅 hash 复核）。
@@ -773,12 +782,16 @@ def _archive_failed_audit(root: pathlib.Path, snap_root: pathlib.Path,
                     break
         source_files["failed_report"] = report_ref
         source_files["generation_manifest"] = manifest_ref
-        _official_dir = C.safe_relpath(snap_root, "official_evidence/calendar_history")
+        _official_ref = manifest.get("official_evidence_ref")
         source_official_evidence = {
-            "snapshot_rel": "official_evidence/calendar_history",
-            "present": bool(_official_dir is not None and _official_dir.is_dir()),
-            # manifest.json 内含官方证据文件清单与逐文件哈希；这里只引用其哈希，不复制。
-            "manifest": _source_ref("official_evidence/calendar_history/manifest.json"),
+            "snapshot_rel": "official_evidence/calendar_history_ref.json",
+            "present": isinstance(_official_ref, dict),
+            "ref": _official_ref,
+            "manifest": {
+                "present": isinstance(_official_ref, dict),
+                "sha256": (_official_ref or {}).get("manifest_sha256"),
+                "fingerprint": (_official_ref or {}).get("fingerprint"),
+            },
         }
         source_trace: dict[str, Any] | None = None
         _p1a_ref = next(

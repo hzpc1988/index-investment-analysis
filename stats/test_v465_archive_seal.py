@@ -274,20 +274,9 @@ def _make_repo(tmp_path: pathlib.Path, monkeypatch, *, version: int = 465,
     cal_obj["markets"]["cn"]["source_urls"] = list(calendar_urls)
     cal_bytes = (json.dumps(cal_obj, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
     (root / "market_calendar.json").write_bytes(cal_bytes)
+    # v497：原始回执直接从 root/market_calendar.json 绑定哈希，无规范化账本。
     cal_sha = _sha(cal_bytes)
-    sr_path = out / "source_receipts.json"
-    sr = json.loads(sr_path.read_text(encoding="utf-8"))
-    cal_hits = 0
-    for r in sr["receipts"]:
-        if r.get("domain") == "official_calendar":
-            r["raw_response_sha256"] = cal_sha
-            if isinstance(r.get("raw_response_hashes"), list):
-                r["raw_response_hashes"] = [cal_sha]
-            cal_hits += 1
-    assert cal_hits == 1
-    sr["canonical_payload_sha256"] = _sha(
-        _canon({k: v for k, v in sr.items() if k != "canonical_payload_sha256"}))
-    sr_path.write_text(json.dumps(sr, ensure_ascii=False) + "\n", encoding="utf-8")
+    assert cal_sha
 
     # ---- candidate B 缓存 raw hash（让 P1a 覆盖完整） ----
     b_body = b'{"code":1,"data":[{"marker":"CANDIDATE-B-RAW"}]}'
@@ -482,7 +471,7 @@ def test_v465_archive_manifest_build_and_independent_verification(tmp_path, monk
     assert PR.archive_merkle_root(ledger_entries) == manifest["merkle_root"]
 
     # 干净 ledger/manifest 通过两套验证
-    assert PR.verify_ledger(root, ledger, json.loads((out / "source_receipts.json").read_text(encoding="utf-8"))) == []
+    assert PR.verify_ledger(root, ledger) == []
     assert PR.verify_archive_manifest(root, ledger, manifest) == []
     # 直接指定归档目录（避免依赖环境/父目录搜索）同样通过
     assert PR.verify_archive_manifest(root, ledger, manifest, archive_dir=archive) == []
@@ -576,7 +565,7 @@ def test_v465_archive_manifest_detects_ledger_tamper(tmp_path, monkeypatch):
     failed = next(r for r in bad["receipts"] if r["receipt_id"] == "tx-failed")
     failed["raw_stored_sha256"] = "e" * 64
     bad = _recanon_ledger(bad)
-    assert PR.verify_ledger(root, bad, json.loads((repo["out"] / "source_receipts.json").read_text(encoding="utf-8"))) == []
+    assert PR.verify_ledger(root, bad) == []
     errs = PR.verify_archive_manifest(root, bad, manifest)
     assert "archive_manifest_ledger_binding_mismatch" in errs
     assert "archive_manifest_merkle_root_mismatch" in errs
@@ -587,7 +576,7 @@ def test_v465_archive_manifest_detects_ledger_tamper(tmp_path, monkeypatch):
     etf = next(r for r in bad["receipts"] if r["receipt_id"] == "tx-etf")
     etf["raw_stored_sha256"] = "f" * 64
     bad = _recanon_ledger(bad)
-    assert PR.verify_ledger(root, bad, json.loads((repo["out"] / "source_receipts.json").read_text(encoding="utf-8")))
+    assert PR.verify_ledger(root, bad)
     errs = PR.verify_archive_manifest(root, bad, manifest)
     assert any("archive_raw_hash_mismatch" in e for e in errs)
     assert "archive_manifest_merkle_root_mismatch" in errs
@@ -606,7 +595,6 @@ def test_v465_archive_manifest_detects_ledger_tamper(tmp_path, monkeypatch):
 def test_v465_archive_manifest_detects_raw_tamper_and_missing(tmp_path, monkeypatch):
     repo = _make_repo(tmp_path, monkeypatch)
     root, ledger, manifest, archive = repo["root"], repo["ledger"], repo["manifest"], repo["trace_dir"]
-    src = json.loads((repo["out"] / "source_receipts.json").read_text(encoding="utf-8"))
 
     # 4a) 改 raw 文件内容（等长）→ raw hash mismatch
     target = archive / next(r for r in ledger["receipts"] if r["receipt_id"] == "tx-etf")["raw_response_path"]
@@ -614,7 +602,7 @@ def test_v465_archive_manifest_detects_raw_tamper_and_missing(tmp_path, monkeypa
     target.write_bytes(b"X" * len(original))
     errs = PR.verify_archive_manifest(root, ledger, manifest)
     assert any(e.startswith("archive_raw_hash_mismatch:") for e in errs)
-    assert PR.verify_ledger(root, ledger, src)  # 现有 ledger 检查同样拒绝
+    assert PR.verify_ledger(root, ledger)  # 现有 ledger 检查同样拒绝
     target.write_bytes(original)
     assert PR.verify_archive_manifest(root, ledger, manifest) == []
 
@@ -622,7 +610,7 @@ def test_v465_archive_manifest_detects_raw_tamper_and_missing(tmp_path, monkeypa
     target.unlink()
     errs = PR.verify_archive_manifest(root, ledger, manifest)
     assert any(e.startswith("archive_raw_missing:") for e in errs)
-    assert any(e == "raw_body_missing:tx-etf" for e in PR.verify_ledger(root, ledger, src))
+    assert any(e == "raw_body_missing:tx-etf" for e in PR.verify_ledger(root, ledger))
     target.write_bytes(original)
     assert PR.verify_archive_manifest(root, ledger, manifest) == []
 
@@ -631,7 +619,7 @@ def test_v465_archive_manifest_detects_raw_tamper_and_missing(tmp_path, monkeypa
     ftarget = archive / failed["raw_response_path"]
     foriginal = ftarget.read_bytes()
     ftarget.unlink()
-    assert PR.verify_ledger(root, ledger, src) == []
+    assert PR.verify_ledger(root, ledger) == []
     errs = PR.verify_archive_manifest(root, ledger, manifest)
     assert any(e.startswith("archive_raw_missing:") and failed["raw_response_path"] in e for e in errs)
     assert "archive_manifest_entries_mismatch" not in errs  # 逐项仍对得上，只是文件缺失

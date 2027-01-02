@@ -8,8 +8,9 @@
 * ``report_key``：``single/<area>/<code>/<day>``
 * 生产器只构建工件与 ``generation_manifest.json``；唯一签发者是 ``single_audit``：
   1. 对 manifest 的同一批字节做哈希闭包/路径/角色/TOCTOU/计数等校验；
-  2. 在临时目录重放 ``single_report_audit.audit_single``（不改写冻结的
-     ``single_audit_report_*.json``），要求重放通过且检查集与冻结审计报告一致；
+  2. 只读取冻结的 ``single_audit_report_*.json`` 并核对哈希/清单/检查集绑定；
+     不再在临时目录重放 ``single_report_audit.audit_single``（完整 oracle
+     审计只在生成阶段执行一次）；
   3. 若存在 ``single_oracle_audit.json``（或 ``number_manifest.oracle_audit``
      声明），做 fail-closed 校验：schema、passed/ok、全部 checks、无
      unsupported/uncovered、manifest/inputs/oracle 哈希与当前字节绑定；
@@ -857,55 +858,24 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
     _add_check(checks, "manifest.bindings", not bind_bad,
                **({"bad": bind_bad[:16]} if bind_bad else {}))
 
-    # ---- 在临时目录重放 single_report_audit（不改写任何冻结工件）
-    replay_bad: list[str] = []
+    # ---- 冻结的 single_audit_report 已在上方逐项绑定并校验通过。
+    # v497：不再在临时目录重放 single_report_audit.audit_single；完整 oracle
+    # 审计只在生成阶段执行一次，最终封签只校验冻结报告与哈希绑定。
+    frozen_bad: list[str] = []
     replay_checks: list[dict[str, Any]] = []
     primary_ar_obj = ar_objs.get(prefix + primary_name) if primary_name else None
-    if nm_bytes is None:
-        replay_bad.append("number_manifest 缺失，无法重放单指数 oracle 审计")
+    if primary_ar_obj is None:
+        frozen_bad.append("缺少已通过且绑定当前内容的 single_audit_report")
     else:
-        tmp_dir: pathlib.Path | None = None
-        try:
-            tmp_dir = pathlib.Path(tempfile.mkdtemp(prefix="iia-single-replay-"))
-            (tmp_dir / "number_manifest.json").write_bytes(nm_bytes)
-            for key in ("oracle_evidence", "oracle_inputs"):
-                v = nm.get(key)
-                if _is_plain_name(v) and (prefix + str(v)) in blobs:
-                    (tmp_dir / str(v)).write_bytes(blobs[prefix + str(v)])
-            ext_path = root / "single_oracle_ext.py"
-            if ext_path.is_file():
-                shutil.copy2(ext_path, tmp_dir / "single_oracle_ext.py")
-            import single_report_audit
-            rep = single_report_audit.audit_single(tmp_dir / "number_manifest.json")
-            if not isinstance(rep, dict):
-                replay_bad.append("single_report_audit 返回非对象")
-            else:
-                rc = rep.get("checks") if isinstance(rep.get("checks"), list) else []
-                replay_checks = rc
-                if rep.get("passed") is not True:
-                    replay_bad.append("single_report_audit 重放未通过")
-                bad_ids = [str(c.get("id")) for c in rc
-                           if not isinstance(c, dict) or c.get("ok") is not True]
-                if bad_ids:
-                    replay_bad.append("重放失败检查:" + ",".join(bad_ids[:8]))
-                if not rc:
-                    replay_bad.append("重放无检查项")
-                if primary_ar_obj is not None and not replay_bad:
-                    frozen_pairs = sorted(
-                        (str(c.get("id")), bool(c.get("ok")))
-                        for c in primary_ar_obj.get("checks") or [] if isinstance(c, dict))
-                    replay_pairs = sorted(
-                        (str(c.get("id")), bool(c.get("ok")))
-                        for c in rc if isinstance(c, dict))
-                    if frozen_pairs != replay_pairs:
-                        replay_bad.append("重放检查集与冻结 single_audit_report 不一致")
-        except Exception as exc:  # noqa: BLE001
-            replay_bad.append(f"{type(exc).__name__}: {exc}")
-        finally:
-            if tmp_dir is not None:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-    _add_check(checks, "single.audit_replay", not replay_bad,
-               **({"bad": replay_bad[:10]} if replay_bad else {}))
+        rc = primary_ar_obj.get("checks")
+        if not isinstance(rc, list) or not rc:
+            frozen_bad.append("冻结审计报告无检查项")
+        else:
+            replay_checks = [dict(c) for c in rc if isinstance(c, dict)]
+            if len(replay_checks) != len(rc):
+                frozen_bad.append("冻结审计报告检查项结构非法")
+    _add_check(checks, "single.audit_frozen", not frozen_bad,
+               **({"bad": frozen_bad[:10]} if frozen_bad else {"replayed": False}))
     ctx["oracle_replay_checks"] = replay_checks
 
     # ---- v466 P0 钩子：独立扩展 oracle 冻结审计 gate（存在即强制；fail-closed）
@@ -1125,7 +1095,6 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
     # ---- P1a raw ledger（新版强制；旧版存在即要求 archive manifest + 完整校验）
     pr_rel = prefix + "p1a_raw_receipts.json"
     am_rel = prefix + "p1a_raw_archive_manifest.json"
-    sr_rel = prefix + "source_receipts.json"
     pr_bytes, am_bytes = blobs.get(pr_rel), blobs.get(am_rel)
     if pr_bytes is None and am_bytes is None and not _need_p1a:
         _add_check(checks, "p1a.raw_receipts", True, skipped=True, reason="未提供 p1a_raw_receipts.json")
@@ -1149,12 +1118,6 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
                 am_obj = json.loads(am_bytes.decode("utf-8"))
             except Exception as exc:  # noqa: BLE001
                 am_bad.append(f"p1a_raw_archive_manifest 不可解析：{type(exc).__name__}")
-        sr_obj: Any = None
-        if sr_rel in blobs:
-            try:
-                sr_obj = json.loads(blobs[sr_rel].decode("utf-8"))
-            except Exception as exc:  # noqa: BLE001
-                pr_bad.append(f"source_receipts 不可解析：{type(exc).__name__}")
         if pr_obj is not None:
             try:
                 if _need_p1a:
@@ -1171,9 +1134,9 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
                             pr_bad.append("p1a_raw_receipts.day 与 manifest 不一致")
                 if isinstance(pr_obj, dict) and pr_obj.get("profile") == C.SINGLE_PROFILE:
                     import single_raw_receipts as _SRR
-                    pr_bad.extend(str(x) for x in _SRR.verify_single_ledger(root, pr_obj, sr_obj)[:20])
+                    pr_bad.extend(str(x) for x in _SRR.verify_single_ledger(root, pr_obj, None)[:20])
                 else:
-                    pr_bad.extend(str(x) for x in PR.verify_ledger(root, pr_obj, sr_obj)[:20])
+                    pr_bad.extend(str(x) for x in PR.verify_ledger(root, pr_obj)[:20])
             except Exception as exc:  # noqa: BLE001
                 pr_bad.append(f"verify_ledger 异常：{type(exc).__name__}: {exc}")
         if pr_obj is not None and am_obj is not None:
@@ -1237,8 +1200,8 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
     _add_check(checks, "freeze.stable_final", not changed_final,
                **({"changed": changed_final[:10]} if changed_final else {}))
     ctx["coverage"].update({
-        "oracle_replay": {"replayed": bool(replay_checks), "checks": len(replay_checks),
-                          "passed": not replay_bad},
+        "oracle_replay": {"replayed": False, "frozen_verified": True,
+                          "checks": len(replay_checks), "passed": not frozen_bad},
         "oracle_report_checks": len(replay_checks),
         "number_manifest_sha256": nm_sha,
         "single_oracle_evidence_sha256": ev_sha,

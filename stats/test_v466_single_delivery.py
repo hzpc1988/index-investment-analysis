@@ -135,10 +135,33 @@ def _add_raw_ledger(root: pathlib.Path, out: pathlib.Path) -> None:
         "canonical_payload_sha256": "d" * 64, "canonicalization_version": "fixture/1",
         "evidence_grade": "raw_wire", "success": True,
     }
+    cal = root / "market_calendar.json"
+    if not cal.is_file():
+        cal.write_bytes(b'{"markets":{}}\n')
+    cal_bytes = cal.read_bytes()
+    cal_sha = hashlib.sha256(cal_bytes).hexdigest()
+    (archive_dir / "raw" / f"static-calendar-{cal_sha}.json").write_bytes(cal_bytes)
+    cal_receipt = {
+        "receipt_id": "static:official_calendar:cn", "domain": "official_calendar_static",
+        "input_key": "cn", "source": "official_calendar_static_file",
+        "endpoint": "file://market_calendar.json", "method": "FILE",
+        "request_fingerprint_sha256": hashlib.sha256(b"official_calendar:cn").hexdigest(),
+        "request_params_redacted": {"path": "market_calendar.json"},
+        "as_of": "2026-12-21", "data_date": "2026-12-21",
+        "fetch_started_at": "2026-12-21T09:00:00+08:00",
+        "fetch_ended_at": "2026-12-21T09:00:01+08:00",
+        "http_status": 200, "business_status": "ok", "attempt_index": 0,
+        "rate_limit_headers": {}, "pagination_complete": True,
+        "parser_version": "official-calendar/1", "unit_currency": "",
+        "raw_response_sha256": cal_sha, "raw_response_bytes": len(cal_bytes),
+        "raw_response_path": f"raw/static-calendar-{cal_sha}.json",
+        "canonical_payload_sha256": cal_sha, "canonicalization_version": "fixture/1",
+        "evidence_grade": "static_official_file", "success": True,
+    }
     ledger = {
         "schema": PR.SCHEMA, "day": DAY, "generated_at": "2026-12-21T09:00:01+08:00",
-        "archive_rel": ".iia_traces/single-v466", "receipts": [receipt],
-        "transaction_count": 1, "receipt_count": 1, "success_receipts": 1,
+        "archive_rel": ".iia_traces/single-v466", "receipts": [receipt, cal_receipt],
+        "transaction_count": 1, "receipt_count": 2, "success_receipts": 2,
         "failed_attempts": 0, "trace_canonical_hash": "b" * 64,
         "coverage": {"p1a_complete": True, "all_report_inputs_covered": True},
         "domains": {"fundamental": {"required": 1, "covered": 1, "missing_count": 0}},
@@ -146,9 +169,6 @@ def _add_raw_ledger(root: pathlib.Path, out: pathlib.Path) -> None:
     ledger["canonical_payload_sha256"] = hashlib.sha256(
         json.dumps({k: v for k, v in ledger.items() if k != "canonical_payload_sha256"},
                    ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-    sr = {"schema": "iia-source-receipts/1",
-          "receipts": [{"domain": "official_calendar", "receipt_id": "official_calendar:cn:fixture"}]}
-    (out / "source_receipts.json").write_text(json.dumps(sr, ensure_ascii=False), encoding="utf-8")
     (out / "p1a_raw_receipts.json").write_text(json.dumps(ledger, ensure_ascii=False), encoding="utf-8")
     am = PR.build_archive_manifest(ledger, archive_dir)
     (out / "p1a_raw_archive_manifest.json").write_text(json.dumps(am, ensure_ascii=False), encoding="utf-8")
@@ -218,7 +238,7 @@ def test_v466_single_finalize_inprocess_issues_profile_seal_and_verifies(tmp_pat
     assert audit_rep["checker_sha256"] == seal["checker_sha256"]
     assert all(c["ok"] for c in audit_rep["checks"])
     ids = {c["id"] for c in audit_rep["checks"]}
-    assert {"manifest.artifacts", "report.hash", "bundle.closure", "single.audit_replay",
+    assert {"manifest.artifacts", "report.hash", "bundle.closure", "single.audit_frozen",
             "single.audit_report", "single.p0.oracle_audit", "single.frozen_inputs",
             "single.display_manifest", "single.birth_certificates"} <= ids
 
@@ -533,8 +553,7 @@ def test_v466_single_raw_ledger_is_bound_and_verified_in_snapshot_and_live(tmp_p
                                    for c in (res.get("audit") or {}).get("checks", []) if not c.get("ok")]
     seal = json.loads((out / "seal.json").read_text(encoding="utf-8"))
     roles = {a["role"] for a in seal["artifacts"]}
-    assert {"single/p1a_raw_receipts.json", "single/p1a_raw_archive_manifest.json",
-            "single/source_receipts.json"} <= roles
+    assert {"single/p1a_raw_receipts.json", "single/p1a_raw_archive_manifest.json"} <= roles
     # 快照子进程审计时 raw 归档经快照内复制可见；发布后 live 也通过完整 verify（含 P1a 复算）。
     detail = single_delivery.verify_single_report(root, out)
     assert detail["ok"] is True, detail["errors"]

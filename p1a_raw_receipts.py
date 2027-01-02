@@ -2,7 +2,7 @@
 """P1a-raw：逐请求真实 HTTP 事务 → 原始回执账本与覆盖门禁（v464）。
 
 只认 trace 中实际收到的 wire bytes；HTTPError/URLError 也登记为失败尝试，不冒充成功。
-规范化缓存摘要仍由 source_receipts.py 管；本模块是原始事务层，二者分开、互不冒充。
+v497：本模块是唯一回执账本；旧规范化 source_receipts 层已删除。
 
 v465 起 ``build`` 额外写同目录 ``p1a_raw_archive_manifest.json``（不内嵌 raw body）：
 
@@ -845,19 +845,12 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
     }
     doms["official_calendar_source"]["provenance_verified"] = bool(_cal_prov.get("verified"))
     doms["official_calendar_source"]["failures"] = (_cal_prov.get("failures") or [])[:10]
-    # 规范化日历回执若存在，必须与本静态文件同 hash
-    cal_bound = False
-    sr_path = out_dir / "source_receipts.json"
-    sr: dict[str, Any] = {}
-    if sr_path.is_file():
-        try:
-            sr = json.loads(sr_path.read_text(encoding="utf-8"))
-            for r in sr.get("receipts") or []:
-                if isinstance(r, dict) and r.get("domain") == "official_calendar":
-                    cal_bound = bool(cal_rows and r.get("raw_response_sha256") == cal_rows[0]["raw_response_sha256"])
-        except Exception:  # noqa: BLE001
-            cal_bound = False
-    doms["official_calendar_static"]["normalized_receipt_bound"] = cal_bound
+    # v497：原始回执自足。静态日历绑定直接核对仓库静态官方日历文件与原始
+    # 回执记录的哈希，不再依赖规范化回执账本。
+    cal_bound = bool(
+        cal_rows and cal.is_file()
+        and _sha_bytes(cal.read_bytes()) == cal_rows[0].get("raw_response_sha256"))
+    doms["official_calendar_static"]["self_bound"] = cal_bound
     total_missing = sum(d["missing_count"] for d in doms.values())
     try:
         _ver_text = (root / "VERSION").read_text(encoding="utf-8").strip()
@@ -873,7 +866,6 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
         and doms["official_calendar_source"].get("covered") == doms["official_calendar_source"].get("required"))
     p1a_complete = bool(total_missing == 0 and not missing_raw and cal_bound and receipts and b_expected
                         and _cal_ok)
-    sr_sha = _sha_bytes(_canonical_bytes(sr)) if sr_path.is_file() else ""
     ledger: dict[str, Any] = {
         "schema": SCHEMA, "receipt_kind": "p1a-live-http-raw-receipts (wire bytes archived)",
         "generated_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "day": day,
@@ -884,7 +876,6 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, day: str, trace_dir: pathli
         "success_receipts": len(success_receipts),
         "failed_attempts": sum(1 for r in receipts if not r["success"]),
         "missing_raw_count": len(missing_raw), "missing_raw_txn_ids": missing_raw[:20],
-        "normalized_receipts_sha256": sr_sha,
         "required_success_fields": list(REQUIRED_SUCCESS_FIELDS),
         "required_error_fields": list(REQUIRED_ERROR_FIELDS),
         "calendar_provenance": _cal_prov,
@@ -975,16 +966,28 @@ def verify_ledger(root: pathlib.Path, ledger: dict[str, Any], normalized_ledger:
             bad.append(f"domain_incomplete:{name}")
     if not cov.get("p1a_complete") or not cov.get("all_report_inputs_covered"):
         bad.append("p1a_not_complete")
-    if not isinstance(normalized_ledger, dict):
-        bad.append("normalized_ledger_missing")
-    else:
-        sr_hash = hashlib.sha256(_canonical_bytes(normalized_ledger)).hexdigest()
-        # 允许文件格式带/不带末尾换行，绑定 canonical bytes of object
-        if ledger.get("normalized_receipts_sha256") and sr_hash != ledger.get("normalized_receipts_sha256"):
-            bad.append("normalized_ledger_hash_mismatch")
-        cal_ok = any(isinstance(r, dict) and r.get("domain") == "official_calendar" for r in (normalized_ledger.get("receipts") or []))
-        if not cal_ok:
-            bad.append("normalized_calendar_receipt_missing")
+    # 静态官方日历必须由原始回执自身绑定到仓库实际文件；旧报告若仍带
+    # normalized_receipts_sha256 字段且调用方传入旧账本，只做只读兼容校验。
+    cal_rows_v = [r for r in receipts if isinstance(r, dict)
+                  and r.get("domain") == "official_calendar_static" and r.get("success") is True]
+    try:
+        _cal_actual = _sha_bytes((root / "market_calendar.json").read_bytes())
+    except OSError:
+        _cal_actual = ""
+    if not (cal_rows_v and _cal_actual
+            and cal_rows_v[0].get("raw_response_sha256") == _cal_actual):
+        bad.append("calendar_static_not_self_bound")
+    if ledger.get("normalized_receipts_sha256"):
+        if not isinstance(normalized_ledger, dict):
+            bad.append("normalized_ledger_missing")
+        else:
+            sr_hash = hashlib.sha256(_canonical_bytes(normalized_ledger)).hexdigest()
+            if sr_hash != ledger.get("normalized_receipts_sha256"):
+                bad.append("normalized_ledger_hash_mismatch")
+            cal_ok = any(isinstance(r, dict) and r.get("domain") == "official_calendar"
+                         for r in (normalized_ledger.get("receipts") or []))
+            if not cal_ok:
+                bad.append("normalized_calendar_receipt_missing")
     if not _is_hash(str(ledger.get("trace_canonical_hash") or "")):
         bad.append("trace_canonical_hash_missing")
     if int(ledger.get("transaction_count") or 0) <= 0:

@@ -881,54 +881,51 @@ def _etf_tie_inputs(x: dict[str, Any]) -> dict[str, Any]:
             "trade_date": str(x.get("trade_date") or "")[:10]}
 
 
-def _etf_tie_prefer(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    """规模严格相同时返回 a 是否胜出。
+def _etf_oracle_other(x: dict[str, Any]) -> str:
+    """规模之外硬条件聚合为 oracle 的 pass/unknown/fail。"""
+    fresh = (x.get("data_fresh") is True
+             and not str(x.get("fresh_reason") or "").strip()
+             and str(x.get("trade_date") or "").strip()
+             and str(x.get("nav_date") or "").strip()
+             and str(x.get("shares_date") or "").strip())
+    tier = str(x.get("tier") or "")
+    if x.get("lifecycle_disqualified"):
+        return "fail"
+    if not fresh:
+        return "unknown"
+    if tier in ("L1", "L2"):
+        return "fail"
+    if tier in ("L3", "L4"):
+        return "pass"
+    return "unknown"
 
-    仅当双方份额/净值实际日期相同（同口径同日）才启动全序；异日数字相等不
-    具有经济同规模意义，直接按基金代码兜底。关键费率缺失不跳项用后项定胜负；
-    折溢价须同口径同日；成交额缺失/截止日不同不默认更差，只按代码兜底。
-    """
-    from decimal import Decimal
-    ta, tb = _etf_tie_inputs(a), _etf_tie_inputs(b)
-    code_cmp = str(a.get("code") or "") < str(b.get("code") or "")
-    if not (ta["shares_date"] and ta["nav_date"]
-            and ta["shares_date"] == tb["shares_date"]
-            and ta["nav_date"] == tb["nav_date"]):
-        return code_cmp
-    if not (ta["fee_comparable"] and tb["fee_comparable"]):
-        return code_cmp
-    if ta["fee_comparable"] and tb["fee_comparable"]:
-        da, db = Decimal(ta["fee_pct"]), Decimal(tb["fee_pct"])
-        if da != db:
-            return da < db
-    if not (ta["trade_date"] and ta["trade_date"] == tb["trade_date"]
-            and ta["nav_date"] == tb["nav_date"]
-            and ta["premium_abs"] is not None and tb["premium_abs"] is not None):
-        return code_cmp
-    if (ta["premium_abs"] is not None and tb["premium_abs"] is not None
-            and ta["premium_basis"] == tb["premium_basis"]):
-        da, db = Decimal(ta["premium_abs"]), Decimal(tb["premium_abs"])
-        if da != db:
-            return da < db
-    if not (ta["trade_date"] and ta["trade_date"] == tb["trade_date"]
-            and ta["amount_avg_20d"] is not None and tb["amount_avg_20d"] is not None):
-        return code_cmp
-    if ta["amount_avg_20d"] is not None and tb["amount_avg_20d"] is not None:
-        da, db = Decimal(ta["amount_avg_20d"]), Decimal(tb["amount_avg_20d"])
-        if da != db:
-            return da > db
-    return code_cmp
+
+def _etf_oracle_row(x: dict[str, Any]) -> dict[str, Any]:
+    raw = x.get("shares_raw_text")
+    if raw is None:
+        raw = x.get("shares_raw_value")
+        if isinstance(raw, float):
+            raw = str(raw)
+    nav = x.get("nav_raw_value")
+    if nav is None:
+        nav = x.get("nav")
+        if isinstance(nav, float):
+            nav = str(nav)
+    return {"code": str(x.get("code") or ""), "raw_wan": raw, "nav": nav,
+            "other_checks": _etf_oracle_other(x),
+            "size_window_valid": bool(x.get("size_window_valid", True)),
+            **_etf_tie_inputs(x)}
 
 
 def _etf_better(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    """已核实合格候选间择优：未舍入规模严格最大者胜，规模相同才走同口径择优。"""
-    from decimal import Decimal
-    sa, sb = _etf_size_dec(a), _etf_size_dec(b)
-    sa = sa if sa is not None else Decimal(0)
-    sb = sb if sb is not None else Decimal(0)
-    if sa != sb:
-        return sa > sb
-    return _etf_tie_prefer(a, b)
+    """已核实合格候选间择优：调用生产唯一判定 calc_oracle.decide_etf。"""
+    import calc_oracle as _co
+    try:
+        dec = _co.decide_etf([_etf_oracle_row(a), _etf_oracle_row(b)],
+                             list_confirmed=True)
+    except Exception:  # noqa: BLE001
+        return str(a.get("code") or "") < str(b.get("code") or "")
+    return dec.selected_code == str(a.get("code") or "")
 
 
 def _etf_same_size_dates(a: dict[str, Any], b: dict[str, Any]) -> bool:
@@ -1418,37 +1415,9 @@ def _decide_etf_oracle(etfs: list[dict[str, Any]],
     cands: list[dict[str, Any]] = []
     by_code: dict[str, dict[str, Any]] = {}
     for x in etfs:
-        code = str(x.get("code") or "")
-        fresh = (x.get("data_fresh") is True
-                 and not str(x.get("fresh_reason") or "").strip()
-                 and str(x.get("trade_date") or "").strip()
-                 and str(x.get("nav_date") or "").strip()
-                 and str(x.get("shares_date") or "").strip())
-        tier = str(x.get("tier") or "")
-        if x.get("lifecycle_disqualified"):
-            other = "fail"
-        elif not fresh:
-            other = "unknown"
-        elif tier in ("L1", "L2"):
-            other = "fail"
-        elif tier in ("L3", "L4"):
-            other = "pass"       # 规模门槛由 oracle 从原始份额/NAV 独立算，不信任 tier=L3
-        else:
-            other = "unknown"
-        raw = x.get("shares_raw_text")
-        if raw is None:
-            raw = x.get("shares_raw_value")
-            if isinstance(raw, float):
-                raw = str(raw)
-        nav = x.get("nav_raw_value")
-        if nav is None:
-            nav = x.get("nav")
-            if isinstance(nav, float):
-                nav = str(nav)
-        cands.append({"code": code, "raw_wan": raw, "nav": nav, "other_checks": other,
-                      "size_window_valid": bool(x.get("size_window_valid", True)),
-                      **_etf_tie_inputs(x)})
-        by_code[code] = x
+        row = _etf_oracle_row(x)
+        cands.append(row)
+        by_code[row["code"]] = x
     try:
         dec = _co.decide_etf(cands, list_confirmed=list_confirmed)
     except Exception as exc:  # noqa: BLE001 - 原始输入不合法：fail-closed 资料不全

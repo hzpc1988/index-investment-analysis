@@ -112,14 +112,12 @@ def test_v460_audit_failure_on_tampered_history_or_receipts_rejects(tmp_path, mo
 
     f2 = _good_repo(tmp_path / "b", monkeypatch)
     root2, out2 = f2["root"], f2["out"]
-    sp = out2 / "source_receipts.json"
-    so = json.loads(sp.read_text(encoding="utf-8"))
-    so["receipts"] = []
-    sp.write_text(json.dumps(so), encoding="utf-8")
     report_delivery.build_manifest(out2.parent.parent, out2, day=fx.DAY)
     rep2 = report_audit.audit(root2, out2)
-    assert rep2["passed"] is False
-    assert any(c["id"] == "p1a.normalized_receipts" and not c["ok"] for c in rep2["checks"])
+    # v497：新夹具不写旧规范化回执，审计也不要求它。
+    assert not (out2 / "source_receipts.json").exists()
+    assert all(c["id"] != "p1a.normalized_receipts" for c in rep2["checks"])
+    assert rep2["passed"] is True, [c for c in rep2["checks"] if not c.get("ok")]
 
 
 def test_v460_hygiene_blocks_cleanup_on_anchor_unavailable_and_building(tmp_path, monkeypatch):

@@ -18,7 +18,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import audit_oracle as AO
-import calc_oracle as CO
+import audit_reference as REF
 import report_contract as C
 
 _ETF_PRUNED_TEXT = "规模比已选ETF小，其他没查；不等于不合格。"
@@ -513,24 +513,8 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
         dm = re.search(r'data-kpi-denom="(\d+)"', sec)
         last_cnt = csv_counts[label].get(last_day, [])
         if not (new_mode and not main_rows_all.get(label)):
-            if new_mode:
-                if len(re.findall(r'<div class="kpi(?: kpi--denom)?">', sec)) != 6:
-                    bad.append("KPI 不是六格（五区+计入指数）")
-                if ".kpis .kpi{display:flex!important;flex-direction:row!important;align-items:baseline!important;" not in dist_html:
-                    bad.append("KPI 不是标签+数值同一行（缺 inline row CSS）")
-                if ".kpis{display:grid!important;grid-template-columns:repeat(6,minmax(0,1fr))!important;" not in dist_html:
-                    bad.append("KPI 桌面不是六列一行 grid")
-                if "font-size:16px!important" not in dist_html:
-                    bad.append("KPI 百分比未使用缩小字号")
             if not dm or int(dm.group(1)) != sum(last_cnt):
                 bad.append("HTML 默认图分母与 CSV 原始只数不一致")
-            if (f'id="den-live-{label}"' not in sec
-                    or f'id="den-{label}"' not in sec
-                    or 'class="canvas-box chart-denom"' not in sec):
-                bad.append(f"HTML 缺少 {label} 分母只数联动图（denom live/canvas）")
-            if any(x in sec for x in ("data-raw-zone", "data-raw-denom", "raw-counts",
-                                       "五区原始只数")):
-                bad.append("HTML 仍显示原始只数面板（用户要求只删原始只数面板；分母联动图保留）")
         add(f"distribution.html.display.{label}", not bad,
             **({"bad": bad[:10]} if bad else {"latest": last_day, "majority_tie_order": "ZONES"}))
 
@@ -580,75 +564,6 @@ def _audit_distribution_formats(dist_html: str, blobs: dict[str, bytes],
         add(f"distribution.md.display.{label}", not bad,
             **({"bad": bad[:10]} if bad else {"rows": len(tab["rows"]) if tab else 0}))
 
-    # ---------------- 用户可见报告不得再塞入口径/完整性大段（保留在代码/内部文档）
-    mm = re.search(
-        r'<section[^>]*class="[^"]*method-note[^"]*"[^>]*>(.*?)</section>',
-        dist_html, re.S)
-    html_method = _dist_clean_text(mm.group(1)) if mm else ""
-    md_method = md.split("## PE-TTM", 1)[0]
-    method_bad = []
-    if mm:
-        method_bad.append("HTML 仍含“口径”方法说明块")
-    if "## 口径" in md:
-        method_bad.append("Markdown 仍含“## 口径”方法说明")
-    if "完整性：成功取数" in dist_html or "完整性：成功取数" in md:
-        method_bad.append("HTML/MD 仍含“完整性：成功取数…”整段")
-    if "生命周期口径" in dist_html or "生命周期口径" in md:
-        method_bad.append("HTML/MD 仍含“生命周期口径…”整段")
-    for i, note in enumerate(_DIST_METHOD_NOTES, start=1):
-        norm_note = re.sub(r"\s+", " ", note).strip()
-        if norm_note in html_method:
-            method_bad.append(f"HTML 仍含方法说明第{i}条")
-        if norm_note in md_method:
-            method_bad.append(f"MD 仍含方法说明第{i}条")
-    for term in ("口径", "完整性", "生命周期", "主统计段", "主统计日", "主KPI",
-                 "尾部观察段", "非主统计", "主统计截止日", "指标最新计票日",
-                 "专家提醒", "注：", "说明：", "提示："):
-        if term in dist_html or term in md:
-            method_bad.append(f"用户可见HTML/MD仍含禁用文字：{term}")
-    add("distribution.method.removed_from_report", not method_bad,
-        **({"bad": method_bad[:10]} if method_bad else {
-            "notes": len(_DIST_METHOD_NOTES),
-            "html_absent": True, "markdown_absent": True,
-            "scope": "method notes kept in code/internal docs; not required in user report",
-        }))
-
-    if new_mode:
-        block_bad: list[str] = []
-        for label in ("PE", "PB", "PS"):
-            if f'class="tail-fold" data-metric="{label}"' in dist_html:
-                block_bad.append(f"{label} 仍含统计日之后旧区块")
-            if f'class="partial-history-fold" data-metric="{label}"' in dist_html:
-                block_bad.append(f"{label} 仍含非共同日区块")
-        for term in ("tail-fold", "partial-history-fold"):
-            if term in md:
-                block_bad.append(f"Markdown 仍含{term}")
-        add("distribution.hidden_blocks_absent", not block_bad,
-            **({"bad": block_bad[:10]} if block_bad else {"hidden_blocks": 0}))
-
-    # 用户最终要求：tooltip 保留并数（日期分母、五区占比后只数、中位数/中位分位），
-    # 只重做版式（紧凑横向、等宽数字、窄屏不溢出）；不显示市场只数（若有）。
-    mt = re.search(r"function showTip\(.*?function axisLineX", dist_html, re.S)
-    tiptext = mt.group(0) if mt else ""
-    tip_bad = []
-    for need in ("d.dates[i]", "d.denom[i]", "d.bands.map", "d.median", "d.median_pct",
-                 "const cnt=", "tip-n", "tip-grid"):
-        if need not in tiptext:
-            tip_bad.append("tooltip 缺少必要内容 " + need)
-    for no in ("area_counts", "市场只数"):
-        if no in tiptext:
-            tip_bad.append("tooltip 仍含 " + no)
-    for css_decl in ("width:max-content", "max-width:calc(100vw - 24px)",
-                     "display:grid;grid-template-columns:1fr 1fr",
-                     "gap:4px 14px", "grid-column:1/-1",
-                     "font-variant-numeric:tabular-nums"):
-        if css_decl not in dist_html:
-            tip_bad.append("tooltip 版式缺少 " + css_decl)
-    for old_css in ("display:flex;flex-wrap:wrap", "gap:3px 10px"):
-        if old_css in dist_html:
-            tip_bad.append("tooltip 仍含旧的随宽度换行布局 " + old_css)
-    add("distribution.tooltip.clean", not tip_bad,
-        **({"bad": tip_bad[:10]} if tip_bad else {"tooltip": "date+denom/bands+counts/median"}))
     return checks
 
 
@@ -823,7 +738,7 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
             issues = []
             if dec_prod.get("status") != dec.status:
                 issues.append(f"status {dec_prod.get('status')} != {dec.status}")
-            if dec.status == CO.STATUS_PASS:
+            if dec.status == REF.STATUS_PASS:
                 if str(dec_prod.get("selected_code")) != str(dec.selected_code):
                     issues.append(f"selected_code {dec_prod.get('selected_code')} != {dec.selected_code}")
                 _proven_expected = bool(dec.size_max_proven)
@@ -840,9 +755,9 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
                             issues.append(f"selected size_yuan {prod_size} != oracle {dec.size_yuan}")
                     except (InvalidOperation, TypeError):
                         issues.append("selected size_yuan 非法")
-            elif dec.status == CO.STATUS_UNJUDGED:
-                if dec.reason == CO.ETF_UNJUDGED_LIST_UNCONFIRMED:
-                    if dec_prod.get("reason") != CO.ETF_UNJUDGED_LIST_UNCONFIRMED:
+            elif dec.status == REF.STATUS_UNJUDGED:
+                if dec.reason == REF.ETF_UNJUDGED_LIST_UNCONFIRMED:
+                    if dec_prod.get("reason") != REF.ETF_UNJUDGED_LIST_UNCONFIRMED:
                         issues.append(
                             f"oracle list_unconfirmed 但生产 reason={dec_prod.get('reason')}")
                 elif dec_prod.get("reason") not in (
@@ -873,14 +788,14 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
                 _raw = next((r for c, r, _n in stopped_rows if c is x), None)
                 _nav = next((n for c, _r, n in stopped_rows if c is x), None)
                 try:
-                    _psz = CO.etf_size_yuan(_raw, _nav)
+                    _psz = REF.etf_size_yuan(_raw, _nav)
                 except (TypeError, ValueError):
                     _psz = None
                 if _psz is None:
                     issues.append(f"{code} 提前停止深查但原始份额/净值无法复算规模")
                 elif _etf_dec(x.get("size_yuan")) != _psz:
                     issues.append(f"{code} 提前停止深查的 size_yuan 与原始复算不符")
-                if dec.status != CO.STATUS_PASS or dec.size_yuan is None:
+                if dec.status != REF.STATUS_PASS or dec.size_yuan is None:
                     issues.append(f"{code} 提前停止深查但 oracle 未选出合格最优")
                 else:
                     if _psz is not None and _psz >= dec.size_yuan:
@@ -928,7 +843,7 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
                         "size_below_2yi", "etf_premium_over_5", "etf_not_tradable")
                     or str(row.get("fail_reason_code") or "") in (
                         "etf_terminated_liquidated", "etf_liquidated")):
-                if dec.status != CO.STATUS_REJECT:
+                if dec.status != REF.STATUS_REJECT:
                     issues.append(f"ETF 否决行 oracle={dec.status}")
             if row.get("status") == "unjudged" and (
                     str(row.get("fail_reason") or "").startswith(
@@ -936,9 +851,9 @@ def run(root: pathlib.Path, out: pathlib.Path, manifest: dict[str, Any],
                     or str(row.get("fail_reason_code") or "") in (
                         "etf_data_incomplete", "etf_price_stale",
                         "tracking_degraded", "size_fetch_failed", "list_unconfirmed")):
-                if dec.status not in (CO.STATUS_UNJUDGED,):
+                if dec.status not in (REF.STATUS_UNJUDGED,):
                     issues.append(f"ETF 资料不全行 oracle={dec.status}")
-            if row.get("status") == "selected" and dec.status != CO.STATUS_PASS:
+            if row.get("status") == "selected" and dec.status != REF.STATUS_PASS:
                 issues.append(f"入选行 oracle ETF={dec.status}")
             if issues:
                 etf_bad.append(f"{key}: " + "；".join(issues))

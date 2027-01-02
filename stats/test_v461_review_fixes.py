@@ -16,7 +16,6 @@ import official_calendar
 import report_contract as C
 import report_delivery
 import report_verify
-import source_receipts
 from stats import delivery_fixture as fx
 
 
@@ -176,82 +175,6 @@ def test_v461_calendar_rejects_missing_session(tmp_path, monkeypatch):
     assert official_calendar.provenance("cn")["complete_open_dates"] is False
 
 
-def test_v461_receipt_ledger_allows_b_unavailable_and_uses_row_target(tmp_path, monkeypatch):
-    import datetime as dt
-    f = _good_fixture(tmp_path, monkeypatch, issue=False, anchor=False)
-    root, out = f["root"], f["out"]
-    # 跨市场行目标日：data_cutoff=12-18，但该 HK 行 data_end=12-19，缓存也按 12-19 存。
-    rp = root / "reports_screen" / fx.DAY / "results.json"
-    res = json.loads(rp.read_text(encoding="utf-8"))
-    for row in res["rows"]:
-        if isinstance(row.get("etf"), dict):
-            row["data_end"] = "2026-12-19"
-        for x in row.get("etfs") or []:
-            pass
-    res["counts"]["conservative_data_end_by_area"] = {"cn": "2026-12-19"}
-    rp.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
-    cache = tmp_path / "cache"
-    monkeypatch.setattr(__import__("config"), "CACHE_DIR", cache)
-    monkeypatch.setattr(candidate_b, "CACHE_DIR", cache / "candidate_b")
-    monkeypatch.setattr(candidate_b, "GATE_PATH", tmp_path / "missing_gate.json")
-    d = cache / "etf_metrics" / "v399"
-    d.mkdir(parents=True, exist_ok=True)
-    raw = "a" * 64
-    rec = {"saved_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-           "ttl_hours": 12, "canonicalization_version": "iia-etf-metrics/2",
-           "raw_response_hashes": [raw, "b" * 64], "raw_response_sha256": "c" * 64,
-           "canonical_payload_sha256": "d" * 64, "evidence_grade": "normalized_snapshot",
-           "data": {"code": "510300", "trade_date": "2026-12-18", "nav_date": "2026-12-18",
-                    "trade_source": "exchange-eod-sse",
-                    "price_observations": {"exchange_eod": {"state": "ok", "source_url": "https://example/eod"}},
-                    "nav_observations": {"eastmoney_lsjz": {"state": "ok"}},
-                    "price_sources": ["exchange_eod"], "nav_source": "eastmoney-lsjz",
-                    "shares_source": "SSE", "fee_source": "fees"}}
-    (d / "510300_2026-12-19.json").write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
-    ledger = source_receipts.build(root, out, fx.DAY)
-    # B 不可用不再阻断签发；回执按行 data_end=12-19 命中缓存；不伪装全报告 P1a。
-    assert ledger["coverage"]["candidate_b_ok"] is False
-    assert ledger["coverage"]["etf_required"] == 1 and ledger["coverage"]["etf_receipts"] == 1
-    assert ledger["coverage"]["etf_missing"] == []
-    etf_rec = next(r for r in ledger["receipts"] if r["domain"] == "etf_data")
-    assert etf_rec["as_of"] == "2026-12-19"
-    assert etf_rec["raw_response_sha256"] == raw and etf_rec["raw_response_hashes"] == [raw, "b" * 64]
-    assert ledger["coverage"]["all_report_inputs_covered"] is False
-
-
-def test_v461_receipt_ledger_b_unavailable_can_still_seal(tmp_path, monkeypatch):
-    import datetime as dt
-    f = _good_fixture(tmp_path, monkeypatch, issue=False, anchor=False)
-    root, out = f["root"], f["out"]
-    cache = tmp_path / "cache"
-    monkeypatch.setattr(__import__("config"), "CACHE_DIR", cache)
-    monkeypatch.setattr(candidate_b, "CACHE_DIR", cache / "candidate_b")
-    monkeypatch.setattr(candidate_b, "GATE_PATH", tmp_path / "missing_gate.json")
-    d = cache / "etf_metrics" / "v399"
-    d.mkdir(parents=True, exist_ok=True)
-    raw = "a" * 64
-    rec = {"saved_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-           "ttl_hours": 12, "canonicalization_version": "iia-etf-metrics/2",
-           "raw_response_hashes": [raw, "b" * 64], "raw_response_sha256": "c" * 64,
-           "canonical_payload_sha256": "d" * 64, "evidence_grade": "normalized_snapshot",
-           "data": {"code": "510300", "trade_date": "2026-12-18", "nav_date": "2026-12-18",
-                    "trade_source": "exchange-eod-sse",
-                    "price_observations": {"exchange_eod": {"state": "ok", "source_url": "https://example/eod"}},
-                    "nav_observations": {"eastmoney_lsjz": {"state": "ok"}},
-                    "price_sources": ["exchange_eod"], "nav_source": "eastmoney-lsjz",
-                    "shares_source": "SSE", "fee_source": "fees"}}
-    (d / "510300_2026-12-18.json").write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
-    ledger = source_receipts.build(root, out, fx.DAY)
-    assert ledger["coverage"]["candidate_b_ok"] is False
-    assert ledger["coverage"]["etf_missing"] == [] and ledger["coverage"]["etf_receipts"] == 1
-    (out / "source_receipts.json").write_text(json.dumps(ledger, ensure_ascii=False, sort_keys=True,
-                                                        separators=(",", ":")) + "\n", encoding="utf-8")
-    import report_audit
-    report_delivery.build_manifest(root, out, day=fx.DAY)
-    rep = report_audit.audit(root, out)
-    assert rep["passed"] is True, [c for c in rep["checks"] if not c.get("ok")]
-
-
 def test_v461_checker_version_drift_not_global_integrity_tamper(tmp_path, monkeypatch):
     import report_contract
     f = _good_fixture(tmp_path, monkeypatch, issue=True, anchor=True)
@@ -264,28 +187,15 @@ def test_v461_checker_version_drift_not_global_integrity_tamper(tmp_path, monkey
     assert any("版本漂移" in w for w in h.warnings)
 
 
-def test_v461_receipt_audit_rejects_self_declared_required_fields(tmp_path, monkeypatch):
-    import hashlib
+def test_v461_normalized_receipt_is_not_part_of_new_audit(tmp_path, monkeypatch):
     f = _good_fixture(tmp_path, monkeypatch, issue=False, anchor=False)
     root, out = f["root"], f["out"]
-    p = out / "source_receipts.json"
-    sr = json.loads(p.read_text(encoding="utf-8"))
-    sr["required_fields"] = ["receipt_id"]
-    sr["receipts"] = [{"receipt_id": "etf_data:510300:2026-12-18",
-                       "raw_response_sha256": "a" * 64, "canonical_payload_sha256": "b" * 64}]
-    sr["coverage"] = {"etf_required": 1, "etf_receipts": 1, "etf_missing": [],
-                      "candidate_b_ok": True, "calendar_ok": True, "receipts_total": 1,
-                      "receipts_with_all_required_fields": 1, "all_required_fields": True}
-    body = {k: v for k, v in sr.items() if k != "canonical_payload_sha256"}
-    sr["canonical_payload_sha256"] = hashlib.sha256(json.dumps(
-        body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    p.write_text(json.dumps(sr, ensure_ascii=False), encoding="utf-8")
     import report_audit
     report_delivery.build_manifest(root, out, day=fx.DAY)
     rep = report_audit.audit(root, out)
-    assert rep["passed"] is False
-    bad = [c for c in rep["checks"] if c["id"] == "p1a.normalized_receipts"]
-    assert bad and bad[0]["ok"] is False
+    # v497：新报告只写/只验原始 P1a 回执，旧规范化账本不参与判定。
+    assert not (out / "source_receipts.json").exists()
+    assert all(c["id"] != "p1a.normalized_receipts" for c in rep["checks"])
 
 
 def test_v461_version_bump_replay_is_drift_only_not_tamper(tmp_path, monkeypatch):

@@ -24,11 +24,13 @@ import pathlib
 import re
 import sys
 import unicodedata
+from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
 from html.parser import HTMLParser
 from typing import Any
 
 import report_contract as C
+import audit_reference as REF
 
 _ETF_PRUNED_TEXT = "规模比已选ETF小，其他没查；不等于不合格。"
 PUBLIC_SIZE_UNPROVEN_LABEL = "未证实为该指数规模最大的合格 ETF"
@@ -90,7 +92,39 @@ def _embedded(html_text: str) -> tuple[dict[str, str], dict[str, str], list[str]
     return hashes, texts, errors
 
 
-def audit_official_calendar_history(root: pathlib.Path) -> tuple[list[str], dict[str, Any]]:
+def _resolve_official_evidence(root: pathlib.Path,
+                               manifest: Mapping[str, Any] | None = None
+                               ) -> tuple[pathlib.Path | None, dict[str, Any] | None, list[str]]:
+    """定位官方日历证据包：旧快照用包内副本；v497 新快照按引用读仓库证据。"""
+    local = root / "official_evidence" / "calendar_history"
+    if local.is_dir():
+        return local, None, []
+    ref: Any = None
+    if isinstance(manifest, Mapping):
+        ref = manifest.get("official_evidence_ref")
+    ref_file = root / "official_evidence" / "calendar_history_ref.json"
+    if not isinstance(ref, Mapping) and ref_file.is_file():
+        try:
+            ref = json.loads(ref_file.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            return None, None, [f"evidence_ref invalid: {type(exc).__name__}: {exc}"]
+    if not isinstance(ref, Mapping):
+        return None, None, ["official evidence ref missing (neither snapshot copy nor ref)"]
+    raw_path = str(ref.get("path") or "")
+    if not raw_path:
+        return None, None, ["official evidence ref missing path"]
+    p = pathlib.Path(raw_path)
+    if not p.is_dir():
+        return None, None, [f"official evidence path missing: {raw_path}"]
+    return p, dict(ref), []
+
+
+def audit_official_calendar_history(
+        root: pathlib.Path,
+        manifest: Mapping[str, Any] | None = None,
+        *,
+        force_full: bool = False,
+) -> tuple[list[str], dict[str, Any]]:
     """独立复核历史官方开市证据，并核对 v486 后的生产日历与如实状态。
 
     只读取冻结/仓库内的官方证据包。v486 起港股 1990–2027 全部生产开市来源
@@ -101,9 +135,19 @@ def audit_official_calendar_history(root: pathlib.Path) -> tuple[list[str], dict
     """
     import official_calendar_history as OCH
 
-    evidence_dir = root / "official_evidence" / "calendar_history"
-    result = OCH.verify_evidence(evidence_dir=evidence_dir)
+    evidence_dir, evidence_ref, _ref_issues = _resolve_official_evidence(root, manifest)
     issues: list[str] = []
+    if _ref_issues or evidence_dir is None:
+        issues.extend(_ref_issues or ["official evidence unavailable"])
+        return issues, {}
+    result = OCH.verify_evidence_cached(evidence_dir=evidence_dir,
+                                        force=force_full)
+    if evidence_ref:
+        if result.get("fingerprint") != evidence_ref.get("fingerprint"):
+            issues.append("evidence: fingerprint changed since report freeze")
+        if (result.get("fingerprint_algorithm")
+                != evidence_ref.get("fingerprint_algorithm")):
+            issues.append("evidence: fingerprint algorithm mismatch")
     if not result.get("ok"):
         issues.extend(f"evidence:{x}" for x in (result.get("errors") or ["unknown"]))
     report = result.get("report") or {}
@@ -234,6 +278,12 @@ def audit_official_calendar_history(root: pathlib.Path) -> tuple[list[str], dict
             )
     coverage = {
         "ok": not issues,
+        "verification_cached": bool(result.get("cached")),
+        "evidence_fingerprint": result.get("fingerprint"),
+        "evidence_fingerprint_algorithm": result.get("fingerprint_algorithm"),
+        "evidence_files": result.get("files"),
+        "evidence_bytes": result.get("bytes"),
+        "evidence_path": str(evidence_dir),
         "official_verified_ranges": report.get("official_verified_ranges") or {},
         "evidence_partial_years": {k: sorted(v) for k, v in partial.items()},
         "pending_hsi_repair_years": report.get("pending_hsi_repair_years") or {},
@@ -451,35 +501,9 @@ def _kv_same_dates(a: dict[str, Any], b: dict[str, Any]) -> bool:
 
 def _kv_etf_cmp(a: dict[str, Any], b: dict[str, Any]) -> int:
     """同 calc_oracle：未舍入规模降序；同规模仅同口径同日启动全序。"""
-    sa, sb = _kv_size_yuan(a), _kv_size_yuan(b)
-    if sa != sb:
-        if sa is None:
-            return 1
-        if sb is None:
-            return -1
-        return -1 if sa > sb else 1
-    ta, tb = _kv_tie_inputs(a), _kv_tie_inputs(b)
-    code_cmp = (str(a.get("code") or "") > str(b.get("code") or "")) - (
-        str(a.get("code") or "") < str(b.get("code") or ""))
-    if not _kv_same_dates(a, b):
-        return code_cmp
-    if not (ta["fee_ok"] and tb["fee_ok"]):
-        return code_cmp
-    if ta["fee"] != tb["fee"]:
-        return -1 if ta["fee"] < tb["fee"] else 1
-    if not (ta["trade_date"] and ta["trade_date"] == tb["trade_date"]
-            and ta["nav_date"] == tb["nav_date"]
-            and ta["premium_abs"] is not None and tb["premium_abs"] is not None):
-        return code_cmp
-    if (ta["premium_basis"] == tb["premium_basis"]
-            and ta["premium_abs"] != tb["premium_abs"]):
-        return -1 if ta["premium_abs"] < tb["premium_abs"] else 1
-    if not (ta["trade_date"] and ta["trade_date"] == tb["trade_date"]
-            and ta["amount_avg_20d"] is not None and tb["amount_avg_20d"] is not None):
-        return code_cmp
-    if ta["amount_avg_20d"] != tb["amount_avg_20d"]:
-        return -1 if ta["amount_avg_20d"] > tb["amount_avg_20d"] else 1
-    return code_cmp
+    return REF.compare_etf_tie(
+        _kv_size_yuan(a), _kv_tie_inputs(a), str(a.get("code") or ""),
+        _kv_size_yuan(b), _kv_tie_inputs(b), str(b.get("code") or ""))
 
 
 def _kv_unknown_is_threat(u: dict[str, Any], best: dict[str, Any]) -> bool:
@@ -1336,7 +1360,7 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
         }
     else:
         try:
-            _oh_issues, _oh_cov = audit_official_calendar_history(root)
+            _oh_issues, _oh_cov = audit_official_calendar_history(root, manifest)
             _check(checks, "calendar.history_official", not _oh_issues,
                    **({"bad": _oh_issues[:20]} if _oh_issues else {}))
             ctx.setdefault("coverage", {})["official_calendar_history"] = {
@@ -1349,141 +1373,6 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
                 "required": True, "ok": False,
                 "error": f"{type(exc).__name__}: {exc}",
             }
-    # v461：规范化输入回执账本（ETF/candidate B/官方日历）；不冒充全来源原始 HTTP 回执。
-    try:
-        import source_receipts as SR
-        sr_rel = next((str(a.get("path")) for a in (manifest.get("artifacts") or [])
-                       if a.get("role") == "atlas/source_receipts.json"), "")
-        sr_raw = blobs.get(sr_rel)
-        if sr_raw is None and sr_rel:
-            sr_raw = (root / sr_rel).read_bytes()
-        sr = json.loads((sr_raw or b"{}").decode("utf-8"))
-        sr_bad: list[str] = []
-        def _is_hash(v: Any) -> bool:
-            return (isinstance(v, str) and len(v) == 64
-                    and all(c in "0123456789abcdef" for c in v))
-        if sr.get("schema") != SR.SCHEMA:
-            sr_bad.append("schema_mismatch")
-        stored = sr.get("canonical_payload_sha256")
-        body = {k: v for k, v in sr.items() if k != "canonical_payload_sha256"}
-        calc = C.sha256_bytes(json.dumps(body, ensure_ascii=False, sort_keys=True,
-                                         separators=(",", ":")).encode("utf-8"))
-        if not _is_hash(stored) or calc != stored:
-            sr_bad.append("canonical_hash_mismatch")
-        receipts = sr.get("receipts") if isinstance(sr.get("receipts"), list) else []
-        # 冻结常量是唯一标准；账本自报 required_fields 只能逐项相等，不能删减。
-        required_fields = set(SR.REQUIRED_FIELDS)
-        if set(sr.get("required_fields") or []) != required_fields:
-            sr_bad.append("required_fields_tampered")
-        _seen_receipt_ids: set[str] = set()
-        valid_receipts = 0
-        for r in receipts:
-            if not isinstance(r, dict):
-                sr_bad.append("receipt_not_object")
-                continue
-            rid = str(r.get("receipt_id") or "")
-            if not rid or rid in _seen_receipt_ids:
-                sr_bad.append(f"receipt_id_missing_or_duplicate:{rid}")
-            _seen_receipt_ids.add(rid)
-            missing_fields = [k for k in required_fields
-                              if k not in r or r.get(k) in (None, "", [])]
-            if missing_fields:
-                sr_bad.append(f"receipt_empty_or_missing_field:{rid}:{missing_fields[:4]}")
-                continue
-            if not _is_hash(r.get("raw_response_sha256")) or not _is_hash(r.get("canonical_payload_sha256")):
-                sr_bad.append(f"receipt_hash_not_sha256:{rid}")
-                continue
-            hashes = r.get("raw_response_hashes")
-            if hashes is not None and (not isinstance(hashes, list) or not hashes
-                                       or not all(_is_hash(h) for h in hashes)
-                                       or r["raw_response_sha256"] not in hashes):
-                sr_bad.append(f"receipt_raw_hash_list_mismatch:{rid}")
-                continue
-            valid_receipts += 1
-        expected_etf: dict[str, str] = {}
-        _area_end = (results.get("counts") or {}).get("conservative_data_end_by_area") or {}
-        # v482 起 ETF 数据按目标交易日 T 抓取，缓存/回执 as_of 用 target_date；
-        # v481 及更早按当时实现用估值数据实际日 data_end，旧报告按旧口径复核。
-        _sr_ver = C.parse_version(manifest.get("version"))
-        _use_target_date = (_sr_ver is None or int(_sr_ver) >= 482)
-        for row in (results.get("rows") or []):
-            if _use_target_date:
-                _target = str(row.get("target_date") or row.get("data_end")
-                              or _area_end.get(row.get("area"))
-                              or (results.get("counts") or {}).get("data_cutoff") or "")
-            else:
-                _target = str(row.get("data_end") or row.get("target_date")
-                              or _area_end.get(row.get("area"))
-                              or (results.get("counts") or {}).get("data_cutoff") or "")
-            e = row.get("etf")
-            if (isinstance(e, dict) and e.get("code")
-                    and e.get("lifecycle_disqualified") is not True
-                    and e.get("pruned") is not True
-                    and e.get("verification_state") != "not_evaluated"):
-                expected_etf[str(e["code"])] = _target
-            for x in row.get("etfs") or []:
-                if (isinstance(x, dict) and x.get("code")
-                        and x.get("lifecycle_disqualified") is not True
-                        and x.get("pruned") is not True
-                        and x.get("verification_state") != "not_evaluated"):
-                    expected_etf[str(x["code"])] = _target
-        etf_codes: set[str] = set()
-        domain_counts: dict[str, int] = {}
-        etf_as_of_bad: list[str] = []
-        for r in receipts:
-            if not isinstance(r, dict):
-                continue
-            dom = str(r.get("domain") or "")
-            domain_counts[dom] = domain_counts.get(dom, 0) + 1
-            if dom == "etf_data":
-                parts = str(r.get("receipt_id") or "").split(":")
-                if len(parts) >= 2:
-                    code = parts[1]
-                    etf_codes.add(code)
-                    want_target = expected_etf.get(code)
-                    if want_target and str(r.get("as_of") or "") != want_target:
-                        etf_as_of_bad.append(f"{code}:{r.get('as_of')}!={want_target}")
-        missing_etf = sorted(set(expected_etf) - etf_codes)
-        if missing_etf:
-            sr_bad.append("missing_etf_receipts:" + ",".join(missing_etf[:10]))
-        if etf_as_of_bad:
-            sr_bad.append("etf_receipt_as_of_mismatch:" + ",".join(etf_as_of_bad[:5]))
-        _claimed_cov = sr.get("coverage") if isinstance(sr.get("coverage"), dict) else {}
-        _claimed_b = bool(_claimed_cov.get("candidate_b_ok"))
-        _claimed_cal = bool(_claimed_cov.get("calendar_ok"))
-        _b_used = any("A+B" in str(row.get("candidate_source_status") or "")
-                      for row in (results.get("rows") or []))
-        if _b_used and not _claimed_b:
-            sr_bad.append("candidate_b_used_but_receipt_absent")
-        if _claimed_b and domain_counts.get("candidate_b", 0) != 1:
-            sr_bad.append("candidate_b_receipt_missing")
-        if not _claimed_cal or domain_counts.get("official_calendar", 0) != 1:
-            sr_bad.append("calendar_receipt_missing_or_invalid")
-        computed_cov = {
-            "etf_required": len(expected_etf), "etf_receipts": len(set(expected_etf) & etf_codes),
-            "etf_missing": missing_etf, "candidate_b_ok": _claimed_b,
-            "calendar_ok": _claimed_cal, "receipts_total": len(receipts),
-            "receipts_with_all_required_fields": valid_receipts,
-            "all_required_fields": valid_receipts == len(receipts),
-        }
-        for _k, _v in computed_cov.items():
-            if _claimed_cov.get(_k) != _v:
-                sr_bad.append(f"coverage_{_k}_mismatch")
-        _check(checks, "p1a.normalized_receipts",
-               not sr_bad and (bool(expected_etf)
-                               or not any((row.get("etf") or row.get("etfs"))
-                                          for row in (results.get("rows") or []))),
-               **({"bad": sr_bad[:20]} if sr_bad else {}))
-        ctx.setdefault("coverage", {})["source_receipts"] = {
-            "required": len(expected_etf), "covered": len(set(expected_etf) & etf_codes),
-            "receipts_total": len(receipts),
-            "candidate_b_ok": _claimed_b, "calendar_ok": _claimed_cal,
-            "uncovered": missing_etf[:50],
-            "scope": "etf_data+candidate_b+official_calendar normalized receipts; not full raw HTTP trace",
-        }
-    except Exception as exc:  # noqa: BLE001
-        _check(checks, "p1a.normalized_receipts", False, error=f"{type(exc).__name__}: {exc}")
-
     # v464 P1a-raw：真实逐请求 HTTP 原始回执（wire bytes 归档 + 逐域覆盖）。
     # 门禁版本取自已签 manifest.version（缺失/非法按 GATE_VERSION_MAX），不读可被删除的 VERSION。
     _ver = C.gate_version(manifest)
@@ -1497,16 +1386,7 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
                 _prp = root / pr_rel
                 pr_raw = _prp.read_bytes() if _prp.is_file() else None
             pr = json.loads((pr_raw or b"{}").decode("utf-8"))
-            _sr_obj = None
-            _sr_rel = next((str(a.get("path")) for a in (manifest.get("artifacts") or [])
-                            if a.get("role") == "atlas/source_receipts.json"), "")
-            if _sr_rel:
-                _srb = blobs.get(_sr_rel)
-                if _srb is None and (root / _sr_rel).is_file():
-                    _srb = (root / _sr_rel).read_bytes()
-                if _srb:
-                    _sr_obj = json.loads(_srb.decode("utf-8"))
-            pr_bad = PR.verify_ledger(root, pr, _sr_obj)
+            pr_bad = PR.verify_ledger(root, pr)
             _check(checks, "p1a.raw_receipts", not pr_bad,
                    **({"bad": pr_bad[:20]} if pr_bad else {}))
             _pc = pr.get("coverage") if isinstance(pr.get("coverage"), dict) else {}

@@ -2,10 +2,11 @@
 # -*- coding: utf-8 -*-
 """v3.0 独立审计 oracle 的纯函数层。
 
-本模块只依赖 Python 标准库与独立 oracle :mod:`calc_oracle`；不导入任何生产
-取数、归一化、统计、计算或渲染模块，不做 IO、不联网。它提供审计器对生产
-关键值做独立复算所需的纯函数，并把 ``results.json`` 中冻结的
-``oracle_inputs`` 证据原样适配给 ``calc_oracle`` 的冻结真值表。
+本模块只依赖 Python 标准库与第二套验算程序 :mod:`audit_reference`；不导入
+任何生产取数、归一化、统计、计算或渲染模块，也不导入生产判定
+``calc_oracle``，不做 IO、不联网。它提供审计器对生产关键值做独立复算所需
+的纯函数，并把 ``results.json`` 中冻结的 ``oracle_inputs`` 证据适配给
+``audit_reference``。
 
 口径来源（这里是独立复算，不调用生产实现）：
 
@@ -21,13 +22,12 @@
 """
 from __future__ import annotations
 
-import bisect
 import datetime as dt
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-import calc_oracle
+import audit_reference as REF
 
 __all__ = [
     "VALUATION_WINDOW",
@@ -115,18 +115,9 @@ def latest_valuation_percentile(values: Sequence[float]) -> float | None:
             raise ValueError(
                 f"values[{index}] 是 0；PE/PB/PS 倍数为 0 无定义（无法计算）")
         xs.append(x)
-
-    n = len(xs)
-    if n < VALUATION_WINDOW:
+    if len(xs) < VALUATION_WINDOW:
         return None
-
-    ordered = sorted((x < 0.0, x) for x in xs)
-    last = xs[-1]
-    key = (last < 0.0, last)
-    lo = bisect.bisect_left(ordered, key)
-    hi = bisect.bisect_right(ordered, key)
-    rank = (lo + 1 + hi) / 2.0
-    return (rank - 1.0) / (n - 1.0)
+    return REF.expanding_percentiles_missing(xs, warmup=VALUATION_WINDOW)[-1]
 
 
 def latest_valuation_percentile_missing(values: Sequence[float | None]) -> float | None:
@@ -137,29 +128,8 @@ def latest_valuation_percentile_missing(values: Sequence[float | None]) -> float
     """
     if values is None:
         raise ValueError("values 不能为 None")
-    ordered: list[tuple[bool, float]] = []
-    result: float | None = None
-    for day, value in enumerate(values):
-        if value is None:
-            result = None
-            continue
-        x = float(value)
-        if math.isnan(x):
-            raise ValueError(f"values[{day}] 是 NaN；估值分位不接受缺失值")
-        if x == 0.0:
-            result = None
-            continue
-        key = (x < 0.0, x)
-        bisect.insort_left(ordered, key)
-        n = len(ordered)
-        if n < VALUATION_WINDOW:
-            result = None
-            continue
-        lo = bisect.bisect_left(ordered, key)
-        hi = bisect.bisect_right(ordered, key)
-        rank = (lo + 1 + hi) / 2.0
-        result = (rank - 1.0) / (n - 1.0)
-    return result
+    out = REF.expanding_percentiles_missing(values, warmup=VALUATION_WINDOW)
+    return out[-1] if out else None
 
 
 def latest_available_valuation_percentile_missing(
@@ -167,26 +137,11 @@ def latest_available_valuation_percentile_missing(
     """返回缺失不填充扩张分位序列中最后一个非 None 值（单指数报告口径）。"""
     if values is None:
         raise ValueError("values 不能为 None")
-    ordered: list[tuple[bool, float]] = []
-    result: float | None = None
-    for day, value in enumerate(values):
-        if value is None:
-            continue
-        x = float(value)
-        if math.isnan(x):
-            raise ValueError(f"values[{day}] 是 NaN；估值分位不接受缺失值")
-        if x == 0.0:
-            continue
-        key = (x < 0.0, x)
-        bisect.insort_left(ordered, key)
-        n = len(ordered)
-        if n < VALUATION_WINDOW:
-            continue
-        lo = bisect.bisect_left(ordered, key)
-        hi = bisect.bisect_right(ordered, key)
-        rank = (lo + 1 + hi) / 2.0
-        result = (rank - 1.0) / (n - 1.0)
-    return result
+    out = REF.expanding_percentiles_missing(values, warmup=VALUATION_WINDOW)
+    for value in reversed(out):
+        if value is not None:
+            return value
+    return None
 
 
 def full_valuation_percentiles_missing(values: Sequence[float | None]) -> list[float | None]:
@@ -200,29 +155,7 @@ def full_valuation_percentiles_missing(values: Sequence[float | None]) -> list[f
     """
     if values is None:
         raise ValueError("values 不能为 None")
-    out: list[float | None] = []
-    ordered: list[tuple[bool, float]] = []
-    for day, value in enumerate(values):
-        if value is None:
-            out.append(None)
-            continue
-        x = float(value)
-        if math.isnan(x):
-            raise ValueError(f"values[{day}] 是 NaN")
-        if x == 0.0:
-            out.append(None)
-            continue
-        key = (x < 0.0, x)
-        bisect.insort_left(ordered, key)
-        n = len(ordered)
-        if n < VALUATION_WINDOW:
-            out.append(None)
-            continue
-        lo = bisect.bisect_left(ordered, key)
-        hi = bisect.bisect_right(ordered, key)
-        rank = (lo + 1 + hi) / 2.0
-        out.append((rank - 1.0) / (n - 1.0))
-    return out
+    return REF.expanding_percentiles_missing(values, warmup=VALUATION_WINDOW)
 
 
 def xirr(flows: Iterable[tuple[dt.date, float]]) -> float | None:
@@ -407,17 +340,16 @@ def derive_c5_oracle_state(c6: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
-def evaluate_c5_from_evidence(c6: Mapping[str, Any]) -> calc_oracle.C5Expectation:
-    """从 c6 冻结证据构造 ``C5State``，直接返回 ``calc_oracle.evaluate_c5`` 的期望。"""
-    state = calc_oracle.C5State(**derive_c5_oracle_state(c6))
-    return calc_oracle.evaluate_c5(state)
+def evaluate_c5_from_evidence(c6: Mapping[str, Any]) -> REF.C5Result:
+    """从 c6 冻结证据返回第二套验算程序的条件5判定（不调用生产判定）。"""
+    return REF.evaluate_c5(**derive_c5_oracle_state(c6))
 
 
 def evaluate_etf_from_evidence(
     candidates: Iterable[Mapping[str, Any]],
     *,
     list_confirmed: bool = True,
-) -> calc_oracle.EtfDecision:
+) -> REF.EtfDecision:
     """把 ETF 候选证据交给 ``calc_oracle.decide_etf`` 并原样返回其决策。
 
     每项必须是含 ``code, raw_wan, nav, other_checks`` 的 mapping；缺字段抛
@@ -439,4 +371,4 @@ def evaluate_etf_from_evidence(
             if name in candidate:
                 row[name] = candidate[name]
         rows.append(row)
-    return calc_oracle.decide_etf(rows, list_confirmed=list_confirmed)
+    return REF.decide_etf(rows, list_confirmed=list_confirmed)

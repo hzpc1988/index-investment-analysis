@@ -56,6 +56,7 @@ import datetime as dt
 import hashlib
 import html as html_lib
 import json
+import os
 import pathlib
 import re
 import sys
@@ -66,6 +67,8 @@ EVIDENCE_DIR = BASE / "official_evidence" / "calendar_history"
 MANIFEST_NAME = "manifest.json"
 BENCHMARK_NAME = "benchmarks.json"
 REPORT_NAME = "verification_report.json"
+EVIDENCE_REF_NAME = "calendar_history_ref.json"
+EVIDENCE_CACHE_SCHEMA = "iia-official-calendar-history-cache/1"
 
 SCHEMA = "iia-official-calendar-history/2"
 REPORT_SCHEMA = "iia-official-calendar-history-report/2"
@@ -1349,6 +1352,172 @@ def verify_evidence(*, evidence_dir: pathlib.Path | None = None,
         "report": recomputed,
         "official_verified_ranges": recomputed.get("official_verified_ranges") or {},
     }
+
+
+def evidence_fingerprint(*, evidence_dir: pathlib.Path | None = None) -> dict[str, Any]:
+    """按证据目录全部文件内容计算内容指纹；任何文件增删改都改变指纹。"""
+    root = pathlib.Path(evidence_dir) if evidence_dir is not None else EVIDENCE_DIR
+    entries: list[dict[str, Any]] = []
+    total_bytes = 0
+    h = hashlib.sha256()
+    for p in sorted(root.rglob("*")):
+        if not p.is_file() or p.is_symlink():
+            continue
+        rel = p.relative_to(root).as_posix()
+        if rel == EVIDENCE_REF_NAME:
+            continue
+        data = p.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        total_bytes += len(data)
+        entries.append({"path": rel, "bytes": len(data), "sha256": digest})
+        h.update(rel.encode("utf-8") + b"\0" + digest.encode("ascii") + b"\n")
+    return {
+        "algorithm": "iia-evidence-tree-sha256/1",
+        "fingerprint": h.hexdigest(),
+        "files": len(entries),
+        "bytes": total_bytes,
+        "entries": entries,
+    }
+
+
+def evidence_ref(*, evidence_dir: pathlib.Path | None = None) -> dict[str, Any]:
+    """生成报告/快照只写不复制证据包的内容引用。"""
+    root = (pathlib.Path(evidence_dir) if evidence_dir is not None else EVIDENCE_DIR).resolve()
+    fp = evidence_fingerprint(evidence_dir=root)
+    manifest_path = root / MANIFEST_NAME
+    manifest_sha = (hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+                    if manifest_path.is_file() else None)
+    return {
+        "schema": "iia-official-evidence-ref/1",
+        "path": str(root),
+        "copied": False,
+        "fingerprint_algorithm": fp["algorithm"],
+        "fingerprint": fp["fingerprint"],
+        "manifest_sha256": manifest_sha,
+        "files": fp["files"],
+        "bytes": fp["bytes"],
+    }
+
+
+def _evidence_cache_path(evidence_dir: pathlib.Path) -> pathlib.Path:
+    repo_root = pathlib.Path(evidence_dir).resolve().parent.parent
+    return repo_root / "cache" / "official_calendar_history_verified.json"
+
+
+def _verification_inputs_fingerprint() -> str:
+    """验证结论还依赖生产日历、比对代码和版本；任一变化都作废旧缓存。"""
+    h = hashlib.sha256()
+    names = ("VERSION", "market_calendar.json", "market_calendar_hk.json",
+             "market_holidays.json", "valuation_window.py",
+             "hk_official_calendar.py", "official_calendar_history.py")
+    for name in names:
+        p = BASE / name
+        h.update(name.encode("utf-8") + b"\0")
+        if p.is_file():
+            h.update(hashlib.sha256(p.read_bytes()).digest())
+        h.update(b"\n")
+    override = os.environ.get("IIA_HK_OFFICIAL_CALENDAR")
+    if override:
+        h.update(b"env:IIA_HK_OFFICIAL_CALENDAR\0")
+        try:
+            h.update(hashlib.sha256(pathlib.Path(override).read_bytes()).digest())
+        except OSError:
+            h.update(b"missing")
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def verify_evidence_cached(*, evidence_dir: pathlib.Path | None = None,
+                           cache_path: pathlib.Path | None = None,
+                           force: bool = False) -> dict[str, Any]:
+    """同一证据内容指纹只完整验证一次；指纹变化或 force 时从头全量验证。"""
+    root = (pathlib.Path(evidence_dir) if evidence_dir is not None
+            else EVIDENCE_DIR).resolve()
+    cp = pathlib.Path(cache_path) if cache_path is not None else _evidence_cache_path(root)
+    fp = evidence_fingerprint(evidence_dir=root)
+    inputs_fp = _verification_inputs_fingerprint()
+    cache_key = hashlib.sha256(
+        (fp["fingerprint"] + "|" + fp["algorithm"] + "|" + inputs_fp).encode("ascii")
+    ).hexdigest()
+    # 若验证函数被替换（测试注入/显式替代检查器），不得复用原验证器缓存。
+    if verify_evidence is not _ORIGINAL_VERIFY_EVIDENCE:
+        force = True
+    if not force:
+        try:
+            cached = json.loads(cp.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            cached = {}
+        if (isinstance(cached, dict) and cached.get("schema") == EVIDENCE_CACHE_SCHEMA
+                and cached.get("fingerprint") == fp["fingerprint"]
+                and cached.get("algorithm") == fp["algorithm"]
+                and cached.get("cache_key") == cache_key
+                and cached.get("ok") is True):
+            try:
+                saved = json.loads((root / REPORT_NAME).read_text(encoding="utf-8"))
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "cached": True,
+                        "errors": [f"cached evidence report unavailable: {exc}"],
+                        "report": None, "official_verified_ranges": {},
+                        "fingerprint": fp["fingerprint"]}
+            saved_sha = hashlib.sha256(
+                (root / REPORT_NAME).read_bytes()).hexdigest()
+            if saved_sha != cached.get("report_sha256"):
+                return {"ok": False, "cached": True,
+                        "errors": ["verification report changed after cache"],
+                        "report": None, "official_verified_ranges": {},
+                        "fingerprint": fp["fingerprint"]}
+            return {
+                "ok": True, "cached": True, "errors": [], "warnings": [],
+                "report": saved,
+                "official_verified_ranges": saved.get("official_verified_ranges") or {},
+                "fingerprint": fp["fingerprint"],
+                "fingerprint_algorithm": fp["algorithm"],
+                "cache_key": cache_key,
+                "inputs_fingerprint": inputs_fp,
+                "files": fp["files"], "bytes": fp["bytes"],
+            }
+    result = verify_evidence(evidence_dir=root)
+    result = dict(result)
+    result["cached"] = False
+    result["fingerprint"] = fp["fingerprint"]
+    result["fingerprint_algorithm"] = fp["algorithm"]
+    result["cache_key"] = cache_key
+    result["inputs_fingerprint"] = inputs_fp
+    result["files"] = fp["files"]
+    result["bytes"] = fp["bytes"]
+    if result.get("ok") is True:
+        rp = root / REPORT_NAME
+        record = {
+            "schema": EVIDENCE_CACHE_SCHEMA,
+            "ok": True,
+            "algorithm": fp["algorithm"],
+            "fingerprint": fp["fingerprint"],
+            "cache_key": cache_key,
+            "inputs_fingerprint": inputs_fp,
+            "files": fp["files"],
+            "bytes": fp["bytes"],
+            "report_sha256": (hashlib.sha256(rp.read_bytes()).hexdigest()
+                              if rp.is_file() else None),
+            "verified_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        }
+        try:
+            cp.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cp.with_suffix(cp.suffix + ".tmp")
+            tmp.write_text(json.dumps(record, ensure_ascii=False, sort_keys=True, indent=1)
+                           + "\n", encoding="utf-8", newline="\n")
+            tmp.replace(cp)
+        except OSError:
+            pass
+    else:
+        try:
+            if cp.is_file():
+                cp.unlink()
+        except OSError:
+            pass
+    return result
+
+
+_ORIGINAL_VERIFY_EVIDENCE = verify_evidence
 
 
 def write_verification_report(*, evidence_dir: pathlib.Path | None = None,

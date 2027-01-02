@@ -140,7 +140,7 @@ import pathlib
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-import calc_oracle as CO
+import audit_reference as REF
 import financial_fields
 
 __all__ = [
@@ -367,31 +367,10 @@ def expanding_percentiles_missing(
     """
     if values is None:
         raise OracleInputError("values 不能为 None")
-    if isinstance(warmup, bool) or not isinstance(warmup, int) or warmup < 2:
-        raise OracleInputError("warmup 必须是 >=2 的整数")
-    out: list[float | None] = []
-    ordered: list[tuple[bool, float]] = []
-    for day, v in enumerate(values):
-        if v is None:
-            out.append(None)
-            continue
-        x = float(v)
-        if math.isnan(x):
-            raise OracleInputError(f"values[{day}] 是 NaN")
-        if x == 0.0:
-            out.append(None)      # PE/PB/PS 倍数为 0 无定义：按缺失跳过、不排最低
-            continue
-        key = (x < 0.0, x)
-        bisect.insort_left(ordered, key)
-        n = len(ordered)
-        if n < warmup:
-            out.append(None)
-            continue
-        lo = bisect.bisect_left(ordered, key)
-        hi = bisect.bisect_right(ordered, key)
-        rank = (lo + 1 + hi) / 2.0
-        out.append((rank - 1.0) / (n - 1.0))
-    return out
+    try:
+        return REF.expanding_percentiles_missing(values, warmup=warmup)
+    except TypeError as exc:
+        raise OracleInputError(str(exc)) from exc
 
 
 def zone_gate_mask(
@@ -1257,7 +1236,7 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
         return out
 
     def decide(oi_dict: Mapping[str, Any]):
-        state = CO.C5State(
+        return REF.evaluate_c5(
             g_anomaly=bool(oi_dict["g_anomaly"]),
             insufficient_periods=bool(oi_dict["insufficient_periods"]),
             gap_pending=bool(oi_dict.get("gap_pending", False)),
@@ -1267,7 +1246,6 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
             missing_fields=bool(oi_dict["missing_fields"]),
             missing_parent_equity=bool(oi_dict.get("missing_parent_equity", False)),
         )
-        return CO.evaluate_c5(state)
 
     def attach(out: dict[str, Any], oi_dict: dict[str, Any]) -> dict[str, Any]:
         exp = decide(oi_dict)
@@ -1295,10 +1273,10 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
         exp = decide(oi_dict)
         return attach({
             "passed": False, "status": exp.status, "reason": exp.reason,
-            "detail": CO.C5_REASON_MISSING_PARENT_EQUITY
+            "detail": REF.C5_REASON_MISSING_PARENT_EQUITY
                       + "：条件5不计算、不比较、不通过",
             "metrics": low_metrics,
-            "parts": {"PB": CO.C5_REASON_MISSING_PARENT_EQUITY},
+            "parts": {"PB": REF.C5_REASON_MISSING_PARENT_EQUITY},
             "streaks": {"PB": 0}, "periods": [str(pp), str(lp)], "marker": "",
             "interval_quarters": _gap_early, "missing_quarters": _missing_early,
             "gap_states": _states_early,
@@ -1449,12 +1427,12 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
     oi_dict = oi(gap=gap, states=states_final, decline=bool(bad),
                  missing=bool(missing_fields))
     exp = decide(oi_dict)
-    if exp.status == CO.STATUS_REJECTED:
+    if exp.status == REF.STATUS_REJECTED:
         return attach({
             "passed": False, "status": exp.status, "reason": exp.reason,
             "detail": detail, "parts": parts, "streaks": streaks, **base_out,
         }, oi_dict)
-    if exp.reason == CO.C5_REASON_RECORD_UNUSABLE:
+    if exp.reason == REF.C5_REASON_RECORD_UNUSABLE:
         return attach({
             "passed": False, "status": exp.status, "reason": exp.reason,
             "detail": (
@@ -1462,12 +1440,12 @@ def recompute_c6_index(entry: Mapping[str, Any]) -> dict[str, Any]:
                 "不计算跨期：" + ",".join(missing)),
             "parts": parts, "streaks": streaks, **base_out,
         }, oi_dict)
-    if exp.reason in (CO.C5_REASON_FIELD_MISSING, CO.C5_REASON_MISSING_PARENT_EQUITY):
+    if exp.reason in (REF.C5_REASON_FIELD_MISSING, REF.C5_REASON_MISSING_PARENT_EQUITY):
         return attach({
             "passed": False, "status": exp.status, "reason": exp.reason,
             "detail": detail, "parts": parts, "streaks": streaks, **base_out,
         }, oi_dict)
-    if exp.status == CO.STATUS_PASS:
+    if exp.status == REF.STATUS_PASS:
         return attach({
             "passed": True, "status": exp.status, "reason": exp.reason,
             "detail": detail, "parts": parts, "streaks": streaks, **base_out,

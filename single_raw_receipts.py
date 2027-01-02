@@ -614,11 +614,7 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, area: str, code: str, day: 
     total_missing = sum(int(d["missing_count"]) for d in domains.values())
     p1a_complete = bool(total_missing == 0 and not missing_raw and not req_errors and cal_sha)
 
-    # normalized calendar layer required by shared PR.verify_ledger + single strict verify
-    sr_body = _normalized_body(cal_sha, area, code, day)
-    sr_path = out_dir / "source_receipts.json"
-    _write(sr_path, PR._canonical_bytes(sr_body) + b"\n")
-    sr_sha = _sha(PR._canonical_bytes(sr_body))
+    # v497：只写原始回执；静态日历绑定直接走原始回执，不再生成 source_receipts。
     ledger: dict[str, Any] = {
         "schema": PR.SCHEMA, "receipt_kind": "p1a-live-http-raw-receipts (wire bytes archived; single profile)",
         "generated_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "day": day,
@@ -629,7 +625,6 @@ def build(root: pathlib.Path, out_dir: pathlib.Path, area: str, code: str, day: 
         "transaction_count": len(txs), "receipt_count": len(receipts),
         "success_receipts": len(success_receipts), "failed_attempts": sum(1 for r in receipts if not r["success"]),
         "missing_raw_count": len(missing_raw), "missing_raw_txn_ids": missing_raw[:20],
-        "normalized_receipts_sha256": sr_sha,
         "required_success_fields": list(PR.REQUIRED_SUCCESS_FIELDS), "required_error_fields": list(PR.REQUIRED_ERROR_FIELDS),
         "calendar_provenance": cal_prov, "domains": domains,
         "coverage": {
@@ -734,7 +729,19 @@ def verify_single_ledger(root: pathlib.Path, ledger: dict[str, Any], normalized:
         bad.append("single_p1a_complete_not_recomputed")
     if declared != domains:
         bad.append("single_domains_not_exact_recompute")
-    bad.extend(_normalized_errors(normalized, ledger, receipts, la, lc, ld))
+    # v497：原始回执自足。静态日历逐字节绑定到仓库文件；旧报告若仍带
+    # normalized_receipts_sha256 且调用方传入旧账本，才做只读兼容校验。
+    cal_rows = [r for r in receipts if r.get("domain") == "official_calendar_static"
+                and r.get("success") is True]
+    try:
+        cal_actual = _sha((root / "market_calendar.json").read_bytes())
+    except OSError:
+        cal_actual = ""
+    if not (cal_rows and cal_actual
+            and cal_rows[0].get("raw_response_sha256") == cal_actual):
+        bad.append("calendar_static_not_self_bound")
+    if ledger.get("normalized_receipts_sha256"):
+        bad.extend(_normalized_errors(normalized, ledger, receipts, la, lc, ld))
     # v470 M3：single 也闭合 trace 自报 canonical hash/条数，不只比 ledger↔自报字段。
     tdir = PR.resolve_archive_dir(root, ledger.get("archive_rel"))
     if tdir is None:

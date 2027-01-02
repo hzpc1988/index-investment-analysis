@@ -330,48 +330,7 @@ def build_repo(root: pathlib.Path, *, issue: bool = True, anchor: bool = True,
                                      "cache_fingerprint": "fp-test", "generated_at": "2026-12-19T09:00:00"})
     _jwrite(out / ".atlas_meta.json", {"version": version, "build_id": BID, "trigger": "选指"})
     (out / "README.txt").write_text("唯一交付报告 HTML；其它为证据包。\n", encoding="utf-8")
-    # v460 P1a 全量输入回执账本（夹具覆盖唯一 ETF + B/日历）。
-    import hashlib as _hashlib
-    import source_receipts as _sr
-    def _receipt_obj(rid, domain, as_of, seq):
-        rec = {k: ("x" if k not in ("raw_response_sha256", "canonical_payload_sha256") else chr(97 + seq) * 64)
-               for k in _sr.REQUIRED_FIELDS}
-        rec.update({"receipt_id": rid, "domain": domain, "as_of": as_of,
-                    "raw_response_sha256": chr(97 + seq) * 64,
-                    "raw_response_hashes": [chr(97 + seq) * 64],
-                    "canonical_payload_sha256": chr(98 + seq) * 64,
-                    "evidence_grade": "normalized_snapshot"})
-        return rec
-    _etf_codes = []
-    for _row in rows:
-        if isinstance(_row.get("etf"), dict) and (_row["etf"].get("code")):
-            _etf_codes.append(str(_row["etf"]["code"]))
-        for _cand in _row.get("etfs") or []:
-            if isinstance(_cand, dict) and _cand.get("code"):
-                _etf_codes.append(str(_cand["code"]))
-    _etf_codes = sorted(set(_etf_codes))
-    _recs = [
-        _receipt_obj(f"etf_data:{_code}:2026-12-18", "etf_data", "2026-12-18", i)
-        for i, _code in enumerate(_etf_codes)
-    ]
-    _recs += [
-        _receipt_obj("candidate_b:cn:snapshot", "candidate_b", "2026-12-18", len(_recs)),
-        _receipt_obj("official_calendar:cn:snapshot", "official_calendar", "2026-12-18", len(_recs) + 1),
-    ]
-    _sr_body = {
-        "schema": _sr.SCHEMA, "receipt_kind": "normalized-snapshot-input-receipt-ledger (not raw HTTP transaction trace)",
-        "generated_at": "2026-12-19T09:00:00", "as_of": "2026-12-18",
-        "required_fields": list(_sr.REQUIRED_FIELDS),
-        "coverage": {"etf_required": len(_etf_codes), "etf_receipts": len(_etf_codes), "etf_missing": [],
-                     "candidate_b_ok": True, "calendar_ok": True, "receipts_total": len(_recs),
-                     "receipts_with_all_required_fields": len(_recs), "all_required_fields": True,
-                     "scope": "etf_data+candidate_b+official_calendar normalized receipts (fixture)",
-                     "all_report_inputs_covered": False},
-        "receipts": _recs,
-    }
-    _sr_body["canonical_payload_sha256"] = _hashlib.sha256(json.dumps(
-        _sr_body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-    _jwrite(out / "source_receipts.json", _sr_body)
+    # v497：夹具不再写旧规范化回执；新报告只使用原始 P1a 回执。
     report_seal.build_key_values(root, out, day=DAY, scr_dir=scr)
     if rich_surfaces:
         screen_html = _rich_screen_html(rows, results)

@@ -941,6 +941,42 @@ def _cleanup_trace_artifacts(repo: pathlib.Path, apply: bool
     return actions, failures, info
 
 
+def _cleanup_generations(repo: pathlib.Path, apply: bool):
+    """清理仓库父目录 .iia_generations 下已退役的只读临时快照。
+
+    仅处理 24 小时前创建、合法日期命名、无链接的目录；仓库内任一
+    .building 标记存在时整体跳过，避免删除正在签发的快照。
+    """
+    actions: list[tuple[str, str, int, int]] = []
+    failures: list[str] = []
+    gens_root = repo.resolve().parent / ".iia_generations"
+    if not gens_root.is_dir() or _is_link(gens_root):
+        return actions, failures
+    if any(repo.rglob(".building")):
+        failures.append("旧 generation 快照: 存在 .building 构建中标记，整体跳过")
+        return actions, failures
+    now = dt.datetime.now().timestamp()
+    for g in sorted(gens_root.iterdir()):
+        if not g.is_dir():
+            continue
+        if not re.match(r"^\d{8}-[0-9a-f]+-\d{14}-", g.name):
+            failures.append(f"旧 generation 快照: 未识别目录名，保留 {g.name}")
+            continue
+        if _is_link(g):
+            failures.append(f"旧 generation 快照: 拒绝 symlink/junction {g.name}")
+            continue
+        try:
+            if now - g.stat().st_mtime < 24 * 3600:
+                continue
+            n, sz = _size(g)
+            if apply:
+                shutil.rmtree(g, onerror=_onerror)
+            actions.append(("旧 generation 快照", str(g.relative_to(gens_root.parent)).replace("\\", "/"), n, sz))
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"旧 generation 快照: {g.name} → {type(exc).__name__}: {exc}")
+    return actions, failures
+
+
 def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_conflicts: bool,
              trace_report: dict | None = None):
     """返回 (actions, failures, cache_rc, cache_out, keep_days)。actions=[(类别, 相对路径, 文件数, 字节数)]。"""
@@ -1139,6 +1175,11 @@ def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_confli
     if trace_report is not None:
         trace_report.clear()
         trace_report.update(trace_info)
+
+    # 3b) 旧 generation 只读临时快照（仓库父目录）；不属于旧报告证据。
+    gen_actions, gen_failures = _cleanup_generations(repo, apply)
+    actions.extend(gen_actions)
+    failures.extend(gen_failures)
 
     # 4) 根目录日志
     for f in sorted(repo.glob("*.log")):

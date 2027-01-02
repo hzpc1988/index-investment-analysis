@@ -11,6 +11,7 @@ import re
 import distribution
 import number_audit
 import report_oracle_checks as ROC
+import template_checks as TC
 
 
 PB_524 = [215, 94, 136, 50, 29]   # 朴素四舍五入 41.03+17.94+25.95+9.54+5.53=99.99
@@ -63,7 +64,10 @@ def _fixture(tmp_path):
 
 
 def _audit_bad(html, blobs, manifest):
+    md_raw = blobs.get("distribution/report.md")
+    md = md_raw.decode("utf-8", errors="replace") if md_raw is not None else ""
     checks = ROC._audit_distribution_formats(html, blobs, manifest)
+    checks = list(checks) + TC.audit_distribution_presentation(html, md)
     return {c["id"]: c for c in checks if not c.get("ok")}, checks
 
 
@@ -195,7 +199,7 @@ def test_format_audit_passes_and_catches_counts_display_method_tamper(tmp_path):
         blobs, manifest)
     assert "distribution.method.removed_from_report" in bad4
 
-    # HTML 被塞回原始只数/分母面板 -> HTML 展示检查失败（用户要求只删HTML可见UI）。
+    # HTML 被塞回原始只数/分母面板 -> 模板展示检查失败（数据封签不再包含 CSS/结构）。
     injected = html.replace(
         '<section class="panel" id="pe">',
         '<section class="panel" id="pe">'
@@ -203,7 +207,7 @@ def test_format_audit_passes_and_catches_counts_display_method_tamper(tmp_path):
         '<b data-raw-denom="524">524</b>五区原始只数 计入指数（分母）</details>',
         1)
     bad5, _ = _audit_bad(injected, blobs, manifest)
-    assert "distribution.html.display.PE" in bad5
+    assert "distribution.presentation.denom_panel" in bad5
 
 
 def test_legacy_number_audit_requires_raw_counts_and_balanced_display(tmp_path):
@@ -225,3 +229,17 @@ def test_legacy_number_audit_requires_raw_counts_and_balanced_display(tmp_path):
     a3 = number_audit.Audit()
     number_audit.audit_f3_history(tmp_path, a3)
     assert a3.failed
+
+
+def test_css_change_does_not_fail_data_seal_but_template_check_catches(tmp_path):
+    """模板/展示检查已移出数据封签：换 CSS 数据检查仍通过，模板检查拦截。"""
+    _d1, _d2, _rows, report, blobs, manifest = _fixture(tmp_path)
+    html = report.read_text(encoding="utf-8")
+    needle = ".kpis .kpi{display:flex!important;flex-direction:row!important;align-items:baseline!important;"
+    assert needle in html
+    changed = html.replace(needle, ".kpis .kpi{display:block;", 1)
+    data_checks = ROC._audit_distribution_formats(changed, blobs, manifest)
+    assert all(c["ok"] for c in data_checks), [c for c in data_checks if not c["ok"]]
+    md = blobs["distribution/report.md"].decode("utf-8", errors="replace")
+    tpl = {c["id"]: c for c in TC.audit_distribution_presentation(changed, md)}
+    assert tpl["distribution.presentation.kpi_layout"]["ok"] is False

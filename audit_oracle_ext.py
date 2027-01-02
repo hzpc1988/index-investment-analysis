@@ -91,7 +91,9 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
 from typing import Any
 
-from calc_oracle import C5_REASON_MISSING_PARENT_EQUITY
+import audit_reference as REF
+
+C5_REASON_MISSING_PARENT_EQUITY = REF.C5_REASON_MISSING_PARENT_EQUITY
 import financial_fields
 
 __all__ = [
@@ -405,36 +407,9 @@ def _etf_tie_view(candidate: Mapping[str, Any]) -> dict[str, Any]:
 
 def _etf_view_cmp(a: Mapping[str, Any], b: Mapping[str, Any]) -> int:
     """合格候选排序：未舍入规模降序 → 费率升序 → 折溢价绝对值升序 → 20日日均成交额降序 → 代码升序。"""
-    sa, sb = a.get("size"), b.get("size")
-    if sa != sb:
-        return -1 if sa > sb else 1
-    ta, tb = _etf_tie_view(a["raw"]), _etf_tie_view(b["raw"])
-    code_cmp = (a["code"] > b["code"]) - (a["code"] < b["code"])
-    # 同口径同日才可启动全序；异日数字相等不比较经济同规模。
-    if not (ta["shares_date"] and ta["nav_date"]
-            and ta["shares_date"] == tb["shares_date"]
-            and ta["nav_date"] == tb["nav_date"]):
-        return code_cmp
-    # 关键费率缺失不跳项用后项定胜负；软项缺失不默认更差，只按代码兜底。
-    if not (ta["fee_ok"] and tb["fee_ok"]):
-        return code_cmp
-    if ta["fee_ok"] and tb["fee_ok"] and ta["fee"] != tb["fee"]:
-        return -1 if ta["fee"] < tb["fee"] else 1
-    if not (ta["trade_date"] and ta["trade_date"] == tb["trade_date"]
-            and ta["nav_date"] == tb["nav_date"]
-            and ta["premium_abs"] is not None and tb["premium_abs"] is not None):
-        return code_cmp
-    if (ta["premium_abs"] is not None and tb["premium_abs"] is not None
-            and ta["premium_basis"] == tb["premium_basis"]
-            and ta["premium_abs"] != tb["premium_abs"]):
-        return -1 if ta["premium_abs"] < tb["premium_abs"] else 1
-    if not (ta["trade_date"] and ta["trade_date"] == tb["trade_date"]
-            and ta["amount_avg_20d"] is not None and tb["amount_avg_20d"] is not None):
-        return code_cmp
-    if (ta["amount_avg_20d"] is not None and tb["amount_avg_20d"] is not None
-            and ta["amount_avg_20d"] != tb["amount_avg_20d"]):
-        return -1 if ta["amount_avg_20d"] > tb["amount_avg_20d"] else 1
-    return code_cmp
+    return REF.compare_etf_tie(
+        a.get("size"), _etf_tie_view(a["raw"]), str(a.get("code") or ""),
+        b.get("size"), _etf_tie_view(b["raw"]), str(b.get("code") or ""))
 
 
 def _etf_candidate_issues(
@@ -1513,29 +1488,7 @@ def _expanding_percentiles_missing(
 ) -> list[float | None]:
     """独立扩张分位：PC估值排序（非负在前、负值在后、同号升序；key=(x<0,x)）、
     平均秩、累计 100 个有效观测暖机、缺失与零值不填充。"""
-    out: list[float | None] = []
-    ordered: list[tuple[bool, float]] = []
-    for day, value in enumerate(values):
-        if value is None:
-            out.append(None)
-            continue
-        x = float(value)
-        if math.isnan(x):
-            raise ValueError(f"values[{day}] 是 NaN")
-        if x == 0.0:
-            out.append(None)      # PE/PB/PS 倍数为 0 无定义：按缺失跳过、不排最低
-            continue
-        key = (x < 0.0, x)
-        bisect.insort_left(ordered, key)
-        n = len(ordered)
-        if n < VALUATION_WINDOW:
-            out.append(None)
-            continue
-        lo = bisect.bisect_left(ordered, key)
-        hi = bisect.bisect_right(ordered, key)
-        rank = (lo + 1 + hi) / 2.0
-        out.append((rank - 1.0) / (n - 1.0))
-    return out
+    return REF.expanding_percentiles_missing(values, warmup=VALUATION_WINDOW)
 
 
 def _gate_mask(pcts: Sequence[float | None]) -> list[bool]:

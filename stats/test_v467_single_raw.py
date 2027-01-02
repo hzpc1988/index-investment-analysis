@@ -46,9 +46,9 @@ def test_v467_real_single_bundle_has_p1a_raw_and_verifies(tmp_path):
     out.mkdir()
     ledger = SRR.build(root, out, "cn", "000300", "20261218", trace,
                        calendar_report_path=cal_rep)
-    norm = json.loads((out / "source_receipts.json").read_text(encoding="utf-8"))
-    assert PR.verify_ledger(root, ledger, norm) == []
-    assert SRR.verify_single_ledger(root, ledger, norm) == []
+    assert not (out / "source_receipts.json").exists()
+    assert PR.verify_ledger(root, ledger) == []
+    assert SRR.verify_single_ledger(root, ledger, None) == []
     assert ledger["coverage"]["p1a_complete"] is True
     assert ledger["coverage"]["missing_requirements"] == []
     doms = ledger["domains"]
@@ -82,20 +82,8 @@ def test_v467_real_single_bundle_has_p1a_raw_and_verifies(tmp_path):
     bad_trace["trace_canonical_hash"] = (
         "0" * 64 if ledger["trace_canonical_hash"] != "0" * 64 else "1" * 64)
     bad_trace["canonical_payload_sha256"] = _canon_hash(bad_trace)
-    trace_errs = SRR.verify_single_ledger(root, bad_trace, norm)
+    trace_errs = SRR.verify_single_ledger(root, bad_trace, None)
     assert any("trace_canonical_hash_mismatch" in e for e in trace_errs), trace_errs[:8]
-
-    # normalized 自报 hash 改掉并同步全部外层摘要，仍须被“绑定静态日历”拒绝。
-    bad_norm = copy.deepcopy(norm)
-    bad_norm["receipts"][0]["raw_response_sha256"] = "b" * 64
-    bad_norm["receipts"][0]["canonical_payload_sha256"] = "b" * 64
-    bad_norm["canonical_payload_sha256"] = _canon_hash(bad_norm)
-    bad_ledger = copy.deepcopy(ledger)
-    bad_ledger["normalized_receipts_sha256"] = hashlib.sha256(
-        PR._canonical_bytes(bad_norm)).hexdigest()
-    bad_ledger["canonical_payload_sha256"] = _canon_hash(bad_ledger)
-    errs = SRR.verify_single_ledger(root, bad_ledger, bad_norm)
-    assert any("normalized_calendar_hash_not_bound_to_static" in e for e in errs)
 
 
 def test_v467_legacy_cleanup_does_not_touch_reports_single(tmp_path, monkeypatch):
@@ -153,8 +141,10 @@ def test_v470_zero_domain_forged_raw_fails_strict_single_verify(tmp_path):
                      "all_report_inputs_covered_by_live_or_static_raw": True},
     }
     ledger["canonical_payload_sha256"] = _canon_hash(ledger)
-    # 旧通用校验会被 domains={} + 自报 coverage 骗过；single 严格校验必须拒绝。
-    assert PR.verify_ledger(root, ledger, norm) == []
+    # v497：原始账本自足后，通用校验也要求静态日历原始回执绑定；
+    # single 严格校验继续拒绝伪造账本。
+    generic = PR.verify_ledger(root, ledger, norm)
+    assert "calendar_static_not_self_bound" in generic
     errs = SRR.verify_single_ledger(root, ledger, norm)
     assert errs
     assert "single_profile_mismatch" not in errs

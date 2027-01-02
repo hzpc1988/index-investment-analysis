@@ -1161,7 +1161,7 @@ def _run_impl(
                 # requests must not append transactions to the archived trace.
                 _PT.uninstall()
                 _names += ["p1a_raw_receipts.json", "p1a_raw_archive_manifest.json",
-                           "source_receipts.json", "calendar_provenance_report.json"]
+                           "calendar_provenance_report.json"]
                 _p1a_complete = bool((_sraw.get("coverage") or {}).get("p1a_complete"))
                 if not _p1a_complete:
                     _miss = [k for k, v in (_sraw.get("domains") or {}).items() if (v or {}).get("missing_count")]

@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """v3.0 独立审计 oracle 纯函数测试。
 
-audit_oracle 本身只用标准库 + calc_oracle；本测试里的 stats.backtest /
-stats.percentile 仅作为差分基准（测试代码可以 import 生产实现）。
+audit_oracle 只用标准库 + 第二套验算程序 audit_reference，不 import 生产
+calc_oracle；本测试里的 stats.backtest / stats.percentile 仅作为差分基准
+（测试代码可以 import 生产实现）。
 """
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ _ALLOWED_AUDIT_IMPORTS = {
     "datetime",
     "math",
     "typing",
-    "calc_oracle",
+    "audit_reference",
 }
 
 
@@ -52,6 +53,7 @@ def _imported_roots(path: Path) -> set[str]:
 def test_audit_module_imports_only_stdlib_and_calc_oracle():
     roots = _imported_roots(Path(ao.__file__))
     assert roots <= _ALLOWED_AUDIT_IMPORTS
+    assert "calc_oracle" not in roots
     assert not roots & {"stats", "report", "report_backtest", "report_audit",
                         "screen", "distribution", "etf_data", "fundamentals"}
 
@@ -467,7 +469,7 @@ class TestC5Evidence:
             period_gap=2, gap_states=["E"])["oracle_inputs"]}
         assert ao.derive_c5_oracle_state(row)["quarter_gap"] == 2
         got = ao.evaluate_c5_from_evidence(row)
-        assert got == co.C5Expectation(co.STATUS_PASS, "")
+        assert (got.status, got.reason) == (co.STATUS_PASS, "")
 
     def test_missing_oracle_inputs_raises_value_error(self):
         for row in ({}, {"status": "pass", "reason": ""}):
@@ -529,7 +531,6 @@ class TestC5Evidence:
         row = _c5_row(insufficient_periods=True, **extra)
         assert ao.derive_c5_oracle_state(row)["insufficient_periods"] is True
         got = ao.evaluate_c5_from_evidence(row)
-        assert isinstance(got, co.C5Expectation)
         assert (got.status, got.reason) == (
             co.STATUS_UNJUDGED, co.C5_REASON_INSUFFICIENT_PERIODS)
 
@@ -561,23 +562,16 @@ class TestC5Evidence:
     ])
     def test_evaluate_c5_from_evidence_matches_frozen_truth_table(self, evidence, expected):
         got = ao.evaluate_c5_from_evidence(_c5_row(**evidence))
-        assert isinstance(got, co.C5Expectation)
         assert (got.status, got.reason) == expected
 
-    def test_evaluate_c5_from_evidence_delegates_to_calc_oracle(self, monkeypatch):
-        seen = []
-        real = co.evaluate_c5
+    def test_evaluate_c5_from_evidence_does_not_call_calc_oracle(self, monkeypatch):
+        def forbidden(*args, **kw):
+            raise AssertionError("audit must not call production calc_oracle")
 
-        def spy(state):
-            seen.append(state)
-            return real(state)
-
-        monkeypatch.setattr(co, "evaluate_c5", spy)
+        monkeypatch.setattr(co, "evaluate_c5", forbidden)
+        monkeypatch.setattr(co, "C5State", forbidden)
         row = _c5_row(period_gap=2, gap_states=["C"], confirmed_decline=True)
         got = ao.evaluate_c5_from_evidence(row)
-        assert len(seen) == 1
-        assert isinstance(seen[0], co.C5State)
-        assert seen[0].gap_states == ("C",)
         assert (got.status, got.reason) == (co.STATUS_REJECTED, co.C5_REASON_DECLINE)
 
     @pytest.mark.parametrize("evidence", [
@@ -588,8 +582,8 @@ class TestC5Evidence:
         # 即使不足两期，C5State 仍要求结构合法的占位
         {"insufficient_periods": True, "period_gap": 0},
     ])
-    def test_invalid_c5state_structure_propagates_from_calc_oracle(self, evidence):
-        with pytest.raises(co.OracleInputError):
+    def test_invalid_c5state_structure_is_rejected(self, evidence):
+        with pytest.raises(ValueError):
             ao.evaluate_c5_from_evidence(_c5_row(**evidence))
 
 
@@ -606,6 +600,12 @@ def _etf(code, raw_wan, nav="1", other_checks="pass", **extra):
     return row
 
 
+def _etf_tuple(dec):
+    return (dec.status, dec.reason, dec.selected_code, dec.size_yuan,
+            dec.size_max_proven, dec.qualified_codes, dec.unknown_codes,
+            dec.disqualified_codes, dec.threats)
+
+
 class TestEtfEvidence:
     def test_qualified_pass_selects_largest_size(self):
         rows = [
@@ -613,7 +613,6 @@ class TestEtfEvidence:
             _etf("510500", "30000.0"),
         ]
         got = ao.evaluate_etf_from_evidence(rows)
-        assert isinstance(got, co.EtfDecision)
         assert got.status == co.STATUS_PASS
         assert got.reason == co.ETF_PASS_PROVEN
         assert got.selected_code == "510500"
@@ -623,7 +622,7 @@ class TestEtfEvidence:
         assert got.unknown_codes == ()
         assert got.disqualified_codes == ()
         assert got.threats == ()
-        assert got == co.decide_etf(rows)
+        assert _etf_tuple(got) == _etf_tuple(co.decide_etf(rows))
 
     def test_size_threshold_boundaries_are_exact(self):
         cases = (
@@ -660,7 +659,7 @@ class TestEtfEvidence:
         assert got.unknown_codes == ("000001", "999999")
         assert got.disqualified_codes == ()
         assert got.threats == ("000001",)
-        assert got == co.decide_etf(rows)
+        assert _etf_tuple(got) == _etf_tuple(co.decide_etf(rows))
 
     def test_unknown_with_missing_size_is_threat(self):
         rows = [
@@ -674,7 +673,7 @@ class TestEtfEvidence:
         assert got.size_max_proven is False
         assert got.threats == ("510500",)
         assert got.unknown_codes == ("510500",)
-        assert got == co.decide_etf(rows)
+        assert _etf_tuple(got) == _etf_tuple(co.decide_etf(rows))
 
     def test_no_qualified_with_unknown_is_unjudged(self):
         got = ao.evaluate_etf_from_evidence([
@@ -720,12 +719,12 @@ class TestEtfEvidence:
     def test_extra_candidate_fields_are_ignored(self):
         rows = [_etf("510300", "20000.0004", name="沪深300ETF", size_yuan=123.0)]
         got = ao.evaluate_etf_from_evidence(rows)
-        assert got == co.decide_etf([_etf("510300", "20000.0004")])
+        assert _etf_tuple(got) == _etf_tuple(co.decide_etf([_etf("510300", "20000.0004")]))
         assert got.status == co.STATUS_PASS
         assert got.selected_code == "510300"
 
     def test_invalid_other_checks_propagates_oracle_error(self):
-        with pytest.raises(co.OracleInputError):
+        with pytest.raises(ValueError):
             ao.evaluate_etf_from_evidence([
                 _etf("510300", "20000.0004", other_checks="maybe"),
             ])
@@ -736,25 +735,12 @@ class TestEtfEvidence:
         with pytest.raises(TypeError):
             ao.evaluate_etf_from_evidence([_etf("510300", "20000.0004", nav=1.0)])
 
-    def test_evaluate_etf_from_evidence_delegates_to_calc_oracle(self, monkeypatch):
-        seen = []
-        real = co.decide_etf
+    def test_evaluate_etf_from_evidence_does_not_call_calc_oracle(self, monkeypatch):
+        def forbidden(*args, **kw):
+            raise AssertionError("audit must not call production calc_oracle")
 
-        def spy(candidates, **kw):
-            rows = list(candidates)
-            seen.append((rows, kw))
-            return real(rows, **kw)
-
-        monkeypatch.setattr(co, "decide_etf", spy)
+        monkeypatch.setattr(co, "decide_etf", forbidden)
         got = ao.evaluate_etf_from_evidence([_etf("510300", "20000.0004")],
                                             list_confirmed=False)
-        assert len(seen) == 1
-        assert seen[0][0] == [{
-            "code": "510300",
-            "raw_wan": "20000.0004",
-            "nav": "1",
-            "other_checks": "pass",
-        }]
-        assert seen[0][1] == {"list_confirmed": False}
         assert got.size_max_proven is False
         assert got.status == co.STATUS_PASS

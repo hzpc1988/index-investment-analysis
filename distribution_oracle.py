@@ -727,56 +727,10 @@ _TRIU_CACHE: dict[int, Any] = {}
 def _expanding_array(raw, window: int):
     """numpy 快路径：输入 float array（缺失为 NaN），返回同长 pct array（无分位为 NaN）。"""
     np = _np
-    n = int(raw.size)
-    out = np.full(n, np.nan, dtype=np.float64)
-    # 零值按估值口径视为缺失（NaN 输出，不占有效样本、不进排序）；负值保留。
-    valid = ~np.isnan(raw) & (raw != 0.0)
-    m = int(valid.sum())
-    if m < window:
-        return out
-    v = raw[valid]
-    neg = v < 0.0
-    # PC估值排序：先按 (x<0) 分组，再同组按数值升序；np.lexsort 最后一个 key 为主键。
-    order = np.lexsort((v, neg))
-    sv = v[order]
-    sn = neg[order]
-    change = np.empty(m, dtype=bool)
-    change[0] = True
-    change[1:] = (sn[1:] != sn[:-1]) | (sv[1:] != sv[:-1])
-    group = np.cumsum(change, dtype=np.int64) - 1
-    ranks = np.empty(m, dtype=np.int64)
-    ranks[order] = group
-
-    block = 128
-    less = np.empty(m, dtype=np.int64)
-    eq = np.empty(m, dtype=np.int64)
-    prev = np.empty(0, dtype=np.int64)
-    for start in range(0, m, block):
-        end = min(start + block, m)
-        cr = ranks[start:end]
-        blen = end - start
-        prev_less = np.searchsorted(prev, cr, side="left")
-        prev_le = np.searchsorted(prev, cr, side="right")
-        earlier = _TRIU_CACHE.get(blen)
-        if earlier is None:
-            earlier = np.triu(np.ones((blen, blen), dtype=bool), 1)
-            _TRIU_CACHE[blen] = earlier
-        ci = cr[:, None]
-        cj = cr[None, :]
-        less[start:end] = prev_less + ((ci < cj) & earlier).sum(axis=0)
-        eq[start:end] = (prev_le - prev_less) + ((ci == cj) & earlier).sum(axis=0) + 1
-        if prev.size:
-            prev = np.sort(np.concatenate([prev, cr]))
-        else:
-            prev = np.sort(cr)
-    nsf = np.arange(1, m + 1, dtype=np.float64)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        pct = (less + (eq + 1) / 2.0 - 1.0) / (nsf - 1.0)
-    # 新暖机规则：按累计有效观测（非缺失、非零）计数，不再按行/交易日位置。
-    ok = nsf >= float(window)
-    pct[~ok] = np.nan
-    out[valid] = pct
-    return out
+    import audit_reference as _REF
+    vals = [None if (np.isnan(x) or x == 0.0) else float(x) for x in raw]
+    res = _REF.expanding_percentiles_missing(vals, warmup=window)
+    return np.array([np.nan if v is None else v for v in res], dtype=np.float64)
 
 
 def _gate_numpy(pct, warmup: int, low: float, high: float):
@@ -790,29 +744,8 @@ def _gate_numpy(pct, warmup: int, low: float, high: float):
 
 def _expanding_python(values: Sequence[Any], window: int) -> list[float | None]:
     """纯 Python 参考路径（PC估值排序 + 平均秩 + 累计 100 个有效观测暖机）。"""
-    out: list[float | None] = []
-    ordered: list[tuple[bool, float]] = []
-    for day, value in enumerate(values):
-        if value is None:
-            out.append(None)
-            continue
-        x = float(value)
-        if not math.isfinite(x):
-            raise ValueError(f"values[{day}] 不是有限数：{value!r}")
-        if x == 0.0:
-            out.append(None)
-            continue
-        key = (x < 0.0, x)
-        bisect.insort_left(ordered, key)
-        n = len(ordered)
-        if n < window:
-            out.append(None)
-            continue
-        lo = bisect.bisect_left(ordered, key)
-        hi = bisect.bisect_right(ordered, key)
-        rank = (lo + 1 + hi) / 2.0
-        out.append((rank - 1.0) / (n - 1.0))
-    return out
+    import audit_reference as _REF
+    return _REF.expanding_percentiles_missing(values, warmup=window)
 
 
 def expanding_percentiles_missing(values: Iterable[Any], *, window: int = WINDOW,
