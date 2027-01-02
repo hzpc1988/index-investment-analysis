@@ -23,14 +23,11 @@
   · 写：带 Gitee 写 token 时，用 contents API 逐文件提交到指定分支。
         没有 git 也能发布（本项目 v78 的修复分支就是这么推上去的）。
 
-## 用法
+## 用法（内部实现）
 
-    python3 remote_sync.py status                 # 本地 vs 远端：差多少、差哪些
-    python3 remote_sync.py pull                   # 拉最新（保留本地改动，不覆盖）
-    python3 remote_sync.py pull --force           # 强制覆盖（危险）
-    python3 remote_sync.py install --dest DIR     # 全新终端：整份下载到 DIR
-    python3 remote_sync.py push -m "说明" --branch main
-                                                  # 需要写 token；默认推送到当前分支
+本模块不是用户入口。用户安装/手动更新只走 install.py，发布只走 release.py。
+install.py 调用本模块完成无 git 安装/对齐；sync_checkpoint.py 在检查点维护时
+调用其 push 能力。模块保留 CLI 仅供这些内部脚本调用，不作为独立入口宣传。
 
 ## 凭据
 
@@ -45,7 +42,8 @@
   · 手机/平板：需要能运行 Python 3.9+；纯网页/聊天窗口没有文件系统，本脚本无法覆盖，
     那类平台只能通过「让对话里的 AI 调用远端 API 出报告」的方式用（见 README）。
   · 上传只支持「文本文件逐文件提交」，不支持历史改写；需要改历史时要真 git。
-  · 自动拉取：本脚本只在显式安装/手动更新时由 install.py 或维护者调用；分析入口不自动调用。
+  · 调用边界：只在显式安装/手动更新或检查点维护时由 install.py / sync_checkpoint.py
+    调用；分析入口不调用、不自动拉取。
 """
 from __future__ import annotations
 
@@ -707,8 +705,8 @@ def _save_state(sha: str, files: dict[str, str], base=None) -> None:
     """写同步状态。`base` 必须是**安装目标目录**：v87 修了一个真实断点。
 
     `download_to(dest)` 是给别的目录安装用的，旧的 `_save_state` 固定写 `BASE`
-    （源码目录），于是全新安装目录里没有 `.iia_sync.json`，而 v85 的入口自更新
-    正是靠这个文件判断「这是安装副本」——所以安装后永远不会自动更新。
+    （源码目录），于是全新安装目录里没有 `.iia_sync.json`，后续 remote_sync
+    对齐缺少同步基线。状态必须写到实际安装目标目录。
     """
     target = pathlib.Path(base) if base else pathlib.Path(BASE)
     state_path = (target / ".iia_sync.json") if base is not None else _state_path()
@@ -918,8 +916,7 @@ def download_to(dest, ref: str = "main", token: str | None = None) -> tuple[int,
     if skipped_remote:
         print(f"  ⚠️ 已跳过 {len(skipped_remote)} 个非法/敏感路径，未写入目标目录",
               file=sys.stderr)
-    # v85：写同步状态。入口自更新（analyze.py）据此判断「这是 remote_sync 安装的副本」，
-    # 只有安装副本才会在用户输入指数名时自动拉最新；开发副本不动。
+    # v85：写同步状态。记录本次安装/同步基线，供 remote_sync 后续对齐与冲突判断。
     _save_state(sha, {p: m["sha"] for p, m in remote.items()
                       if _safe_relpath(p) and not _is_secret_rel(p)}, base=dest)
     return n, len(remote), sha
@@ -935,7 +932,7 @@ def cmd_install(args) -> int:
     print(f"往 {dest} 安装 {REPO}（无需 git；带 sha 校验）")
     try:
         # v86：必须走 download_to（它负责写 .iia_sync.json）。
-        # 之前这里自己循环下载，状态文件没写，于是「入口自更新」在全新安装上永远不生效。
+        # 之前这里自己循环下载，状态文件没写，安装后的同步基线缺失。
         n, total, sha = download_to(dest, args.ref, token=tok)
     except Exception as e:  # noqa: BLE001
         print(f"✗ 安装失败：{type(e).__name__}: {e}", file=sys.stderr)
@@ -1188,21 +1185,6 @@ def _put(url: str, payload: dict, token: str | None = None) -> bytes:
         raise _close_http_error_keep_body(e) from e
 
 
-def cmd_autosync(args) -> int:
-    """把「开场自动对齐」装到本机常见调度位置；装不上就打印可照做的命令。"""
-    py = sys.executable
-    line = f'"{py}" "{BASE / "remote_sync.py"}" pull --quiet'
-    if os.name == "nt":
-        print("Windows 推荐把下面一行加进 PowerShell $PROFILE：")
-        print(f'  Start-Process -WindowStyle Hidden -FilePath "{py}" '
-              f'-ArgumentList \'"{BASE / "remote_sync.py"}" pull --quiet\'')
-        print("或把本仓库的 sync_now.cmd 放到启动目录。")
-        return 0
-    print("POSIX 可把下面一行加进 ~/.bashrc / ~/.zshrc 末尾：")
-    print(f"  ( {line} >/dev/null 2>&1 & )")
-    return 0
-
-
 def main(argv=None) -> int:
     try:
         import config
@@ -1228,7 +1210,6 @@ def main(argv=None) -> int:
                     help="基于 --ref 创建 --branch 再提交（发布分支用）")
     sp.add_argument("--dry-run", action="store_true")
     sp.set_defaults(func=cmd_push)
-    sp = subp.add_parser("autosync-install"); sp.set_defaults(func=cmd_autosync)
     args = ap.parse_args(argv)
     if getattr(args, "quiet", False):
         try:

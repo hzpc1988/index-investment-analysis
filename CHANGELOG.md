@@ -1,3 +1,30 @@
+## v496 · 2027-01-02
+
+v496 第六版清单复核收尾：token 自动恢复收紧为仅分析入口，安全扫描只读凭据不触发恢复；删除 remote_sync 的 autosync-install 与不存在的 sync_now 引用，SKILL 标明 remote_sync 仅内部同步、删除用户侧 push 入口；撤销 v495 新增的 numpy 声明，现有 numpy 后端测试改为有 numpy 才比对，恢复“不新增依赖”；清理入口自更新等旧注释；升至 v496 并同步文档指纹与版本锁
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `check_no_secret.py`
+- `config.py`
+- `historical_archive_reuse_authorization.json`
+- `iia_cleanup.py`
+- `manifest.json`
+- `remote_sync.py`
+- `requirements.txt`
+- `stats/test_platform.py`
+- `stats/test_stats.py`
+- `stats/test_v494_entry_cleanup.py`
+- `stats/test_valuation_order.py`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `论证过程记录.md`
+
 ## v495 · 2027-01-02
 
 v495 修复远端 CI 测试依赖：GitHub Actions 三平台回归暴露 requirements.txt 未声明 numpy，test_valuation_order 的 numpy 后端一致性测试全部失败（static 任务通过）；在 requirements.txt 增加 numpy>=1.24 并在 H-08 依赖测试中锁定；生产未安装 numpy 时仍回落纯 Python 不变；升至 v495 并同步文档指纹与版本锁

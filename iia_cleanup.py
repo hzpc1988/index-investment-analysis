@@ -24,7 +24,7 @@
                   构建中整批拒绝并失败；含链接/重解析点、跨文件系统、硬链接或解析越界
                   的候选一律拒绝。
 
-永不删除：.iia_sync.json（官方入口自更新标记）、holdings.json（用户持仓）、
+永不删除：.iia_sync.json（remote_sync 安装/同步基线）、holdings.json（用户持仓）、
 凭据/密钥类文件、cache 主缓存与官方审计清单、最新完整报告组、当日进行中的报告、
 仍被保留报告/授权引用的 trace、当前 IIA_P1A_TRACE_DIR 指向或名称内嵌 PID 仍存活的
 自动 trace。

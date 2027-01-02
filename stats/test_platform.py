@@ -612,7 +612,7 @@ def test_engineering_files_exist():
     assert not (BASE / ".pre-commit-config.yaml").exists()
 
 
-# ---------------------------------------------------------------- 17. v85：入口自更新
+# ---------------------------------------------------------------- 17. 分析入口不自动更新
 
 def test_entry_auto_update_removed():
     """分析入口不再自动拉取/替换自身；更新只由显式 install.py 触发。"""
@@ -624,7 +624,7 @@ def test_entry_auto_update_removed():
 
 
 def test_install_uses_download_to_and_writes_state():
-    """全新安装必须写 .iia_sync.json，否则入口自更新（v85）永远不会触发。"""
+    """全新安装必须写 .iia_sync.json，记录 remote_sync 安装/同步基线。"""
     src = (BASE / "remote_sync.py").read_text(encoding="utf-8")
     seg = src[src.index("def cmd_install"):src.index("def _contents_get")]
     assert "download_to(dest" in seg, "cmd_install 必须复用 download_to（含写同步状态）"
@@ -2904,7 +2904,6 @@ def test_h08_workflow_install_includes_tzdata_and_zoneinfo_control(tmp):
     req = (BASE / "requirements.txt").read_text(encoding="utf-8")
     assert "tzdata>=2024.1" in req
     assert "pytest>=8" in req and "markdown>=3.4" in req
-    assert "numpy>=1.24" in req
     assert not (BASE / "requirements-dev.txt").exists()
 
     if sys.platform == "win32":

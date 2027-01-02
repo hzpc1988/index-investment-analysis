@@ -450,7 +450,7 @@ def _token_from_file(p: Path) -> str:
     return lines[0] if lines else ""
 
 
-def read_token() -> str:
+def read_token(*, allow_restore: bool = True) -> str:
     """按 §四 第①层优先级读 token：环境变量 > `token_pool` 的候选文件。
 
     **这里只读配置，不验证有效性**。有效性必须由真实请求判定
@@ -463,6 +463,9 @@ def read_token() -> str:
     起因是自动恢复只写镜像、而镜像格式不是裸 token：若仍按「第一个存在的就返回」，
     镜像存在但解析为空时会直接抛 `TokenMissing`，看起来像「什么都没恢复」。
     逐个试的成本只是多读一两个小文件，换来的是「恢复了就一定用得上」。
+
+    allow_restore=False 时只读现有凭据，不触发自动恢复；安全扫描等非分析调用
+    必须用它，避免把分析入口专用的恢复动作带到别处。
     """
     env = os.environ.get(TOKEN_ENV, "").strip()
     if env:
@@ -473,20 +476,21 @@ def read_token() -> str:
         if val:
             return val
     restore_note = ""
-    try:
-        import token_restore
-        ok, restore_note = token_restore.restore_for_analysis_once()
-    except Exception as e:  # noqa: BLE001 - 恢复失败不能吞掉原始缺 token 错误
-        ok, restore_note = False, f"{type(e).__name__}: {e}"
-    if ok:
-        env = os.environ.get(TOKEN_ENV, "").strip()
-        if env:
-            return env
-        for p in _token_files():
-            val = _token_from_file(p)
-            if val:
-                return val
-        restore_note = f"{restore_note}；恢复后仍读不到可用 token"
+    if allow_restore:
+        try:
+            import token_restore
+            ok, restore_note = token_restore.restore_for_analysis_once()
+        except Exception as e:  # noqa: BLE001 - 恢复失败不能吞掉原始缺 token 错误
+            ok, restore_note = False, f"{type(e).__name__}: {e}"
+        if ok:
+            env = os.environ.get(TOKEN_ENV, "").strip()
+            if env:
+                return env
+            for p in _token_files():
+                val = _token_from_file(p)
+                if val:
+                    return val
+            restore_note = f"{restore_note}；恢复后仍读不到可用 token"
     msg = (
         f"未找到理杏仁 token。请设置环境变量 {TOKEN_ENV}，"
         f"或写入 {' 或 '.join(str(p) for p in tuple(TOKEN_FILE_CANDIDATES) + tuple(TOKEN_JSON_CANDIDATES))}"

@@ -135,9 +135,11 @@ def test_all_production_and_oracle_implementations_agree_on_new_warmup():
             "audit_oracle_returns": AR.expanding_percentiles_missing(vals),
             "distribution_oracle_py": DO.expanding_percentiles_missing(
                 vals, backend="python"),
-            "distribution_oracle_np": DO.expanding_percentiles_missing(
-                vals, backend="numpy"),
         }
+        # numpy 是可选加速后端：只有环境已装 numpy 时才比对，不把测试依赖强加给安装环境。
+        if getattr(DO, "_np", None) is not None:
+            got["distribution_oracle_np"] = DO.expanding_percentiles_missing(
+                vals, backend="numpy")
         for name, seq in got.items():
             assert len(seq) == len(prod), name
             for i, (a, b) in enumerate(zip(seq, prod)):

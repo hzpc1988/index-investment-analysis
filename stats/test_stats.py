@@ -3029,8 +3029,8 @@ def test_pytest_session_does_not_write_probe_log_in_isolated_home():
     real = pathlib.Path.home() / ".lixinger_probe.jsonl"
     before = real.read_bytes() if real.is_file() else None
     before_mtime = real.stat().st_mtime_ns if real.is_file() else None
-    # 注意：conftest 把 tempfile.tempdir 指到仓库 .pytest_tmp；嵌套 pytest 退出时
-    # 会删除整个 .pytest_tmp。HOME 必须建在独立的系统临时目录，否则会被子进程
+    # 注意：conftest 把 tempfile.tempdir 指到仓库外本次 pytest 会话目录；嵌套 pytest 退出时
+    # 会删除整个会话临时目录。HOME 必须建在独立的系统临时目录，否则会被子进程
     # 清理掉，后面的“未生成日志”负断言就变成恒真（低优先复验指出）。
     # 不调用 tempfile.gettempdir()（它返回被 conftest 改过的 tempfile.tempdir）。
     if os.name == "nt":
@@ -3047,7 +3047,7 @@ def test_pytest_session_does_not_write_probe_log_in_isolated_home():
             break
         except OSError:
             continue
-    assert root is not None, "找不到可写的独立系统临时目录（不能建在 .pytest_tmp 内）"
+    assert root is not None, "找不到可写的独立系统临时目录（不能建在测试会话临时目录内）"
     try:
         home = root / "home"
         home.mkdir()

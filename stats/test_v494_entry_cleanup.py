@@ -63,6 +63,46 @@ def test_v494_missing_token_reports_restore_failure_directly(tmp_path, monkeypat
     assert calls == [1]
 
 
+def test_v494_non_analysis_security_scan_never_triggers_token_restore(tmp_path, monkeypatch):
+    config, tr = _isolate_tokens(tmp_path, monkeypatch)
+    calls: list[int] = []
+
+    def restore():
+        calls.append(1)
+        return False, "未设置私有来源"
+
+    monkeypatch.setattr(tr, "auto_restore", restore)
+    with pytest.raises(config.TokenMissing):
+        config.read_token(allow_restore=False)
+    assert calls == [], "只读凭据扫描不得触发分析入口的自动恢复"
+
+    with pytest.raises(config.TokenMissing):
+        config.read_token()
+    assert calls == [1], "分析入口路径仍最多尝试一次"
+
+    import check_no_secret
+
+    seen: list[bool] = []
+
+    def fake_read_token(*, allow_restore=True):
+        seen.append(allow_restore)
+        return "f" * 36
+
+    monkeypatch.setattr(config, "read_token", fake_read_token)
+    assert check_no_secret._load_forbidden_fragments() == ["f" * 8]
+    assert seen == [False], "check_no_secret 只能只读 token，不得触发恢复"
+
+
+def test_v494_remote_sync_has_no_autosync_entry_and_skill_marks_it_internal():
+    rs = (BASE / "remote_sync.py").read_text(encoding="utf-8")
+    assert "cmd_autosync" not in rs
+    assert "autosync-install" not in rs
+    assert "sync_now" not in rs
+    skill = (BASE / "SKILL.md").read_text(encoding="utf-8")
+    assert "remote_sync.py push" not in skill
+    assert "`remote_sync.py`" in skill and "不是用户入口" in skill
+
+
 def test_v494_removed_entrypoints_are_absent_and_token_restore_has_no_cli():
     removed = (
         "iia", "serve.py", "docs_sync.py", "token_probe.py", "install_probe.py",

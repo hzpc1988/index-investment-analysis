@@ -77,7 +77,8 @@ def _load_forbidden_fragments() -> list[str]:
     frags: list[str] = []
     try:
         import config  # 同目录
-        tok = config.read_token()
+        # 安全扫描只读现存凭据，绝不能触发“分析入口”专用的一次自动恢复。
+        tok = config.read_token(allow_restore=False)
         if tok and len(tok) >= 8:
             frags.append(tok[:8])
     except Exception:  # noqa: BLE001 - 无 token 是正常状态
