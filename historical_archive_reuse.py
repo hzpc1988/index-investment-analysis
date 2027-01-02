@@ -40,6 +40,8 @@ from typing import Any, Mapping
 BASE = pathlib.Path(__file__).resolve().parent
 AUTH_FILENAME = "historical_archive_reuse_authorization.json"
 BUNDLE_AUTH_FILENAME = AUTH_FILENAME
+BUNDLE_AUTH_REF_FILENAME = "historical_archive_reuse_authorization_ref.json"
+AUTH_REF_MIN_VERSION = 499
 AUTH_SCHEMA = "iia-historical-archive-reuse-authorization/2"
 REUSE_POLICY = "continuous_authorized_no_expiry_no_consumption"
 REUSE_LABEL = "历史真实留档复用（非本轮新抓取）"
@@ -1404,10 +1406,34 @@ def apply_authorized_receipt_reuse(root: Any, out_dir: Any, trace_dir: Any, day:
             "original_trace_rels": sorted(same_snapshot_traces),
         }
     if added:
-        # 随报告归档的授权冻结副本（独立审计从该字节复核白名单，不依赖实时授权文件）。
         bundle = out_p / "calendar_sources"
         bundle.mkdir(parents=True, exist_ok=True)
-        _atomic_write(bundle / BUNDLE_AUTH_FILENAME, auth_bytes)
+        # v499：授权内容按 SHA-256 引用，不再随每份报告复制完整授权文件。
+        try:
+            _ver = int((pathlib.Path(root) / "VERSION").read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            _ver = 0
+        if _ver >= AUTH_REF_MIN_VERSION:
+            ref = {
+                "schema": "iia-historical-archive-reuse-authorization-ref/1",
+                "path": AUTH_FILENAME,
+                "sha256": _sha(auth_bytes),
+                "bytes": len(auth_bytes),
+                "authorization_id": auth.get("authorization_id"),
+                "scope_version": (auth.get("scope") or {}).get("version"),
+                "entries": len(auth.get("entries") or []),
+            }
+            _atomic_write(bundle / BUNDLE_AUTH_REF_FILENAME,
+                          json.dumps(ref, ensure_ascii=False, sort_keys=True, indent=1).encode("utf-8") + b"\n")
+            old_full = bundle / BUNDLE_AUTH_FILENAME
+            if old_full.is_file():
+                try:
+                    old_full.unlink()
+                except OSError:
+                    pass
+        else:
+            # 旧报告：仍保留完整冻结副本。
+            _atomic_write(bundle / BUNDLE_AUTH_FILENAME, auth_bytes)
     return added, info
 
 
@@ -1464,15 +1490,31 @@ def verify_out_dir(root: Any, out_dir: Any, ledger: Mapping[str, Any]) -> tuple[
         return bad, {}
     report_key = f"atlas/{out_p.name}"
     bundle_auth = out_p / "calendar_sources" / BUNDLE_AUTH_FILENAME
-    if not bundle_auth.is_file():
-        bad.append("historical_archive_reuse_authorization_bundle_missing")
-        return bad, {}
+    bundle_ref = out_p / "calendar_sources" / BUNDLE_AUTH_REF_FILENAME
     try:
-        auth_bytes = bundle_auth.read_bytes()
+        if bundle_auth.is_file():
+            auth_bytes = bundle_auth.read_bytes()
+        elif bundle_ref.is_file():
+            ref = json.loads(bundle_ref.read_text(encoding="utf-8"))
+            if not isinstance(ref, dict):
+                raise ValueError("authorization ref not object")
+            root_auth = root_p / AUTH_FILENAME
+            if not root_auth.is_file():
+                raise ValueError("authorization source missing")
+            auth_bytes = root_auth.read_bytes()
+            if _sha(auth_bytes) != ref.get("sha256"):
+                raise ValueError("authorization sha256 mismatch")
+        else:
+            bad.append("historical_archive_reuse_authorization_bundle_missing")
+            return bad, {}
         auth = json.loads(auth_bytes.decode("utf-8"))
         if not isinstance(auth, dict):
             raise ValueError("not object")
-        _validate_auth_static(auth, root_p)
+        _auth_sha = _sha(auth_bytes)
+        _validated = globals().setdefault("_AUTH_VALIDATED_SHAS", set())
+        if _auth_sha not in _validated:
+            _validate_auth_static(auth, root_p)
+            _validated.add(_auth_sha)
     except Exception as exc:  # noqa: BLE001
         bad.append(f"historical_archive_reuse_bundle_authorization_invalid:{exc}")
         return bad, {}

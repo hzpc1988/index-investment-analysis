@@ -1,3 +1,17 @@
+## v499 · 2027-01-02
+
+v499 授权文件按哈希引用：新版本报告不再把完整 historical_archive_reuse_authorization.json 复制进每份报告，calendar_sources 只写 SHA-256/条目/scope 引用；验封按引用核对仓库授权文件哈希并复用同哈希验证结果；授权内容、条目、范围、有效期不变；冻结快照保留临时授权副本供独立审计；版本同步 v499
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `version_lock.json`
+- `historical_archive_reuse_authorization.json`
+- `historical_archive_reuse.py`
+- `report_delivery.py`
+- `stats/test_atlas_history_reuse.py`
+- `AGENTS.md` / `AUTO.md` / `README.md` / `SKILL.md` / `TOKEN-恢复指引.md` / `指数投资分析Skill方案.md` / `论证过程记录.md`
+
 ## v498 · 2027-01-02
 
 v498 内容寻址证据仓：新版本报告把全量 oracle 输入/历史分位/results 等大型审计证据按 SHA-256 存入 `.iia_evidence`，报告 manifest/seal 只记引用；冻结快照按引用复制供审计，发布后报告目录不再带重复大文件；跨报告相同内容只存一份；iia_cleanup 回收未引用证据，旧版本报告路径不变

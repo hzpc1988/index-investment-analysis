@@ -291,6 +291,32 @@ def test_verify_out_dir_rejects_changed_bundled_authorization(tmp_path, monkeypa
     assert any("historical_archive_reuse_authorized_by_mismatch" in x for x in bad), bad
 
 
+def test_v499_authorization_is_referenced_by_sha_not_copied(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch)
+    (w["root"] / "VERSION").write_text("499", encoding="utf-8")
+    ap = w["root"] / har.AUTH_FILENAME
+    ao = json.loads(ap.read_text(encoding="utf-8"))
+    ao["scope"]["version"] = "499"
+    ap.write_text(json.dumps(ao, ensure_ascii=False, indent=1), encoding="utf-8")
+    added, info = _apply(w)
+    assert added, info
+    bundle = w["out"] / "calendar_sources"
+    assert not (bundle / har.AUTH_FILENAME).is_file()
+    ref = json.loads((bundle / har.BUNDLE_AUTH_REF_FILENAME).read_text(encoding="utf-8"))
+    root_auth = (w["root"] / har.AUTH_FILENAME).read_bytes()
+    assert ref["sha256"] == _sha(root_auth)
+    assert ref["entries"] == len(json.loads(root_auth.decode("utf-8"))["entries"])
+    bad, cov = har.verify_out_dir(w["root"], w["out"],
+                                  {"receipts": added, "historical_archive_reuse": info})
+    assert bad == [], bad
+    assert cov["reused_candidate_b_receipts"] == 1 and cov["reused_etf_receipts"] == 2
+    # 根授权文件被改后，引用哈希不再匹配 → 审计拒绝。
+    (w["root"] / har.AUTH_FILENAME).write_bytes(root_auth + b" ")
+    bad2, _ = har.verify_out_dir(w["root"], w["out"],
+                                 {"receipts": added, "historical_archive_reuse": info})
+    assert any("authorization sha256 mismatch" in x for x in bad2), bad2
+
+
 def test_verify_out_dir_rejects_tampered_historical_trace(tmp_path, monkeypatch):
     w = _world(tmp_path, monkeypatch)
     added, info = _apply(w)
