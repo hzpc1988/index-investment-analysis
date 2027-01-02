@@ -35,7 +35,7 @@ python atlas.py 选指
 
 ## 换机 / 新终端安装（v390）
 
-Windows DSH：`setup.ps1` 是零 Python 引导器。先自动发现可用的 Python >=3.9（不改已有环境）；找不到才把官方 python.org 的 3.13.1 embeddable 包按固定 SHA-256 校验后解压到 DSH 可读的私有 `.iia_runtime\\python313`（不改 PATH/注册表），随后由它调用仓库官方 `remote_sync.py install` 从 Gitee 逐文件校验安装。可选 `-LixingerTokenFile` 只从本机私有文件导入理杏仁 token，不接受命令行明文、绝不进仓库。Linux/macOS 用 `setup.sh`，支持发现 `python3/python3.13/3.12/3.11/3.10/3.9/python`，仍要求系统已有 Python（不擅自改系统）。Gitee 写令牌只在需要发布代码的机器配置；只读使用终端不需要。
+Windows DSH：`setup.ps1` 是零 Python 引导器。先自动发现可用的 Python >=3.9（不改已有环境）；找不到才把官方 python.org 的 3.13.1 embeddable 包按固定 SHA-256 校验后解压到 DSH 可读的私有 `.iia_runtime\\python313`（不改 PATH/注册表），随后把 `install.py` 与 `remote_sync.py` 下载到临时目录并执行 `install.py --dest $Dest`（无 git 时由 `remote_sync.py` 从 Gitee 逐文件校验安装）。可选 `-LixingerTokenFile` 只从本机私有文件导入理杏仁 token，不接受命令行明文、绝不进仓库。Linux/macOS 用 `setup.sh`，同样准备 `install.py` 与 `remote_sync.py` 并调用 `install.py --dest`，支持发现 `python3/python3.13/3.12/3.11/3.10/3.9/python`，仍要求系统已有 Python（不擅自改系统）。Gitee 写令牌只在需要发布代码的机器配置；只读使用终端不需要。安装或手动更新统一执行 `python install.py`；分析入口不自动拉取、不自动更新。
 
 合并报告默认是**单文件**，不依赖旁边的子报告。
 
@@ -113,21 +113,20 @@ python atlas.py 选指
 报告展示：页头只显示各市场最新交易日与全市场估值分布最新统计日；顶部汇总只取最新统计日；默认图每天要求该指标A股与港股当日均真实开市（官方日历优先；港股1990–2027以官方历史开市主日历为唯一生产依据，1990–2011、2014有官方日度实际记录但正式年历原件记 evidence_partial，2012–2013、2015–2027为 official_verified，2028年起未覆盖则停止判断且不回退；A股2026–2027使用官方年度日历；A股2020–2027、美股沿用仓内 exchange_calendars 4.13.4 快照，A股/美股未覆盖时沿用既有基准观测回退；港股不使用 exchange_calendars 或 HSI 作为开市依据；来源均在 manifest 明确）且各有有效计入样本（美股不门槛，有真实样本才计入）。最新统计日后或未满足开市/双市场有效计入的日期只保留在后台完整日期轴/原始全量CSV/history，不进页面、KPI或默认图；报告不设统计日之后/未纳入默认图区块，不写方法说明或旁注；某指标无默认图有效日则整块不显示。默认图CSV（distribution_*_main.csv）/manifest与完整CSV分工。图下方保留分母只数联动柱图（canvas+live标签，与上方面积图共用hover/tooltip）。中位历史分位只在默认图有效日期序列上做扩张分位。
 ```
 
-## 本地残留清理：v487 起完全退出分析主路径（仅显式维护命令）
+## 本地残留清理（仅显式维护命令）
 
-不装定时器、不用固定分钟数轮询，也不在 `atlas.py`、`analyze.py`、`run.py`、`screen.py`、`distribution.py`、`precompute.py`、`python -m iia <verb>` 或会话开场默认执行任何清理。分析/查询命令只做业务或只读检查，绝不删除测试临时目录、旧报告或全仓缓存。
+不装定时器、不用固定分钟数轮询，也不在 `atlas.py`、`analyze.py`、`run.py`、`screen.py`、`distribution.py` 中默认执行任何清理。分析/查询命令只做业务或只读检查，绝不删除测试临时目录、旧报告或全仓缓存。
 
 清理只有显式维护入口：
 
 ```text
 只读预览：python iia_cleanup.py
 显式执行：python iia_cleanup.py --apply
-会话开场显式 opt-in：python session_start.py --cleanup
 ```
 
 `hygiene.py` 对已封存旧报告只做轻量验封：seal、报告/附件/清单/审计报告哈希绑定、签名回执与签名账本（离线可验，在线 GitHub 复核不是日常清理前置）；不重放 73 项业务审计、不重算历史分位/五条件/oracle。完整业务审计只在新报告签发/封签时与显式法证复核命令执行。旧封签报告被封签有效的更新组取代后成为清理候选；封签哈希/签名/锚账本硬错误、链接/越界、`.building` 构建中仍 fail-closed 阻止清理；最新完整组受保护；legacy 未封存三 HTML 只读保留。
 
-只清理 Gitee 不跟踪、可确认过期或无效的本地残留：官方 `cache_gc.py --apply` 缓存回收（主缓存永不自动删）、被新完整组取代的旧报告组（删前轻量复验）、根目录 `*.log`、`__pycache__`/`*.pyc`、pytest 临时目录。`.iia_sync.json`、`holdings.json`、凭据、当前最新完整报告组、主缓存永不自动删；`_sync_conflicts/` 默认保留，只有用户明确同意才可 `--purge-conflicts`。未识别的额外文件只报告、不自动删。测试/CI 自行清理自己的 `.test_tmp`：pytest 会话正常/异常结束回收本轮临时目录，下次启动兜底回收超过 1 小时的旧目录；分析入口不承担测试垃圾清理。
+只清理 Gitee 不跟踪、可确认过期或无效的本地残留：官方 `cache_gc.py --apply` 缓存回收（主缓存永不自动删）、被新完整组取代的旧报告组（删前轻量复验）、根目录 `*.log`、`__pycache__`/`*.pyc`、仓库外 pytest 会话临时目录、以及未被仍保留封存报告引用的 `.iia_traces` 历史目录。`.iia_sync.json`、`holdings.json`、凭据、当前最新完整报告组、主缓存永不自动删；`_sync_conflicts/` 默认保留，只有用户明确同意才可 `--purge-conflicts`。未识别的额外文件只报告、不自动删。测试使用仓库外每次会话独立的临时目录，正常/失败结束强制删除；下次启动兜底回收旧目录，仓库内不留 `.pytest_tmp`/`.test_tmp`/`.pytest_cache`；分析入口不承担测试垃圾清理。
 
 ## 文档
 
@@ -148,49 +147,40 @@ python atlas.py 选指
 ## 常跑
 
 ```text
+python analyze.py 沪深300
 python atlas.py 选指
-python ci_check.py
-python selfcheck.py
-python iia_cleanup.py            # 本地残留清理：默认只读预览；--apply 才执行
+python install.py            # 首次安装 / 手动更新（唯一安装更新实现）
+python ci_check.py --quick   # 静态门禁：语法/版本/文档/版本锁/凭据
+python selfcheck.py          # 显式整套自动测试
+python iia_cleanup.py [--apply]   # 显式维护清理
 ```
 
-## 零 Python 换机引导（v390，Windows）
+## 安装与更新
 
-```text
-powershell -ExecutionPolicy Bypass -File setup.ps1 [-Dest <DSH可读目录>] [-LixingerTokenFile <私有token文件>]
-```
+首次安装：Windows 用 `setup.ps1`，Linux/macOS 用 `setup.sh`；两者只负责引导并准备 `install.py` 与 `remote_sync.py`，统一调用 `install.py --dest`。已有环境手动更新统一执行 `python install.py`。
+分析入口不自动拉取、不自动更新；不存在 Git 钩子、会话启动自检或 shell 自动拉取。
 
-`setup.ps1` 先发现已有 Python；缺失才从 python.org 下载固定版本 embeddable ZIP，校验 SHA-256 后解到私有运行目录，仅把本项目安装目录加入该私有 Python 的 `._pth`，不写 PATH/注册表/文件关联。随后用仓库官方 `remote_sync.py install`（HTTPS + blob SHA）安装。Gitee 写令牌仅发布机需要；理杏仁 token 必须由用户从本机私有渠道提供，公开仓库不能代为生成或下发。POSIX `setup.sh` 只增强已有 Python 发现，不会自动安装系统 Python。
+## 本地卫生维护
 
-安装完成后自动运行只读 `onboarding_check.py` 并给出换机提醒：Gitee 写令牌缺失只提示“要发布代码才需配置”；理杏仁 token 缺失提醒私密配置、真实探测失败提醒更新令牌或检查订阅续费、有效则确认。提醒只读，不修改配置、不打印令牌、不阻止安装与使用；可用 `python onboarding_check.py [--json]` 随时复查。
-
-## 本地卫生维护（v487 职责收口）
-
-```text
-分析入口：不清理（atlas.py / analyze.py / run.py / screen.py / distribution.py / precompute.py / python -m iia）
-会话开场：默认不清理；session_start.py --cleanup 显式 opt-in
-维护命令：python iia_cleanup.py [--apply]
-并发保护：缓存区文件锁非阻塞；拿不到锁的进程跳过
-不影响主功能：分析入口不再触碰本地清理；显式维护失败如实非零退出并写审计
-```
-
-清理策略全部在 `iia_cleanup.py`：缓存只走官方 `cache_gc.py --apply`（默认阈值，主缓存永不自动删）；`hygiene.py` 只做轻量卫生与轻量验封，旧封签报告按保留策略成为清理候选，删前再轻量复验；删除根目录 `*.log`、字节码缓存、pytest 临时目录；未知/未认证文件只报告不删。`_sync_conflicts/` 默认永不自动删，只有用户明确同意后才可 `--purge-conflicts`。每次 `--apply` 追加审计记录到被忽略的 `cache/.gc/cleanup_audit.jsonl`（可用 `IIA_CLEANUP_AUDIT` 改路径；不提交到 Gitee）。`IIA_NO_AUTO_CLEANUP=1` 保留兼容；清理不改变任何 Gitee 跟踪文件。
+分析入口不清理；清理只由 `python iia_cleanup.py --apply` 执行。清理范围包括缓存、被取代的旧报告、日志、字节码、仓库外 pytest 会话临时目录，以及未被保留中封存报告引用的 `.iia_traces` 目录。测试临时目录不属于证据；`.iia_traces` 中被当前封存报告引用的原始证据不删。`_sync_conflicts/` 默认保留。
 
 ## 发布闸门
 
 ```text
-ci_check.py      语法/版本/文档指纹/版本锁/全量回归/凭据扫描
-selfcheck.py     版本/全量回归/架构完整性/凭据明文/注册副本
-docs_current.py  生成文档版本戳与路径校验
+ci_check.py --quick  静态门禁：语法/版本/文档指纹/版本锁/凭据扫描
+selfcheck.py --static  版本/manifest/文档/架构/凭据（不跑测试）
+selfcheck.py         整套自动测试 + 静态检查
+release.py           发布：修改版本前完整自检一次；同步后只做静态校验
+docs_current.py      生成文档版本戳与路径校验
 ```
 
-## 平台限制（仍然需要人的地方）
+CI 只做一次静态门禁；完整测试只在 Linux+Python3.11、Windows+Python3.13、macOS+Python3.13 三套代表环境运行。
+
+## 平台限制
 
 ```text
-WorkBuddy / 千问等平台是否可用，取决于平台是否提供执行入口。
-公开仓库不自动恢复 token；IIA_TOKEN_URL / IIA_TOKEN_FILE 只能由本机私有渠道提供。
-新终端可先跑 session_start.py 做版本/预检/token 状态检查。
-平台仍可能需要人放一次 token；这不是代码能绕过的。
+公开仓库不保存 token；IIA_TOKEN_URL / IIA_TOKEN_FILE 只能由本机私有渠道提供。
+分析入口发现缺少 token 时最多自动尝试一次恢复；无私有来源时直接报错。
 ```
 
 ## 关键文档的自动同步与漂移闸门
@@ -207,7 +197,7 @@ release.sync_version() → 真实升版时同步刷新方案首尾注与记录�
 ## 文档
 
 ```text
-README.md / AGENTS.md / AUTO.md / TOKEN-恢复指引.md / WORKBUDDY.md
+README.md / AGENTS.md / AUTO.md / TOKEN-恢复指引.md
 由 docs_current.py 在版本升级时自动重写。
 ```
 
@@ -226,38 +216,6 @@ CHANGELOG.md
 不改历史记录冒充当前口径
 ```
 """,
-    "WORKBUDDY.md": """{stamp}
-# WorkBuddy 工作指令
-
-当前版本：**v{version}**
-
-> 本文件由 `docs_current.py` 从 `VERSION`、`triggers.py` 与现行入口自动生成，随发布更新。
-> 平台固定提示词只负责调度；具体路由、校验和汇报以下面这份仓库现行契约为准。
-
-## 唯一路由
-
-- 用户只报**指数名或代码**：`python analyze.py <原词>`。
-- 用户报下面任一功能触发词：`python atlas.py <原词>`；必须同时生成估值分布、选指报告与合并页，**不要单独调用 screen.py 或 distribution.py**。
-
-{trigger_block}
-
-## 每次开工（自动跟随仓库最新版）
-
-1. 只认本项目仓库；不存在时用 `setup.ps1`（Windows）或 `setup.sh`（Linux/macOS）/`remote_sync.py install` 安装。
-2. 每次先运行固定总开关：`python workbuddy_gate.py`；若已从项目网盘下载私有 token 临时文件，则用 `python workbuddy_gate.py --token-file <路径>`。若 `python` 不存在改用 `python3`；Windows 由 `setup.ps1` 安装的私有解释器在仓库父目录，用 `..\\.iia_runtime\\python313\\python.exe workbuddy_gate.py`。它顺序执行更新、刷新技能副本、发布校验、可选token恢复、预检；**返回0才可继续，非0立即停止并报告原始错误**。不要绕过总开关只跑其中一步；不要用 `git reset --hard`，不要在 Windows 上要求 `curl | bash`。
-3. 读取本文件、`SKILL.md`、`VERSION`、`指数投资分析Skill方案.md`；版本号由仓库自动维护，不写死旧门槛。
-4. 只做当前触发的功能；功能三未触发时，“最新分位与有效N”写“不适用（本次未运行功能三）”，不得编造。
-5. 运行 `atlas.py` 或分析港股前，再运行 `python token_probe.py --area hk`（或总开关 `--hk`）；403 就明确报“当前 token 无港股日频额度”并停止港股计算，不用旧缓存冒充实时。
-
-## 汇报契约
-
-- 必须报：数据截止日、报告日期、是否降级/缓存、功能一各指标分母、功能二四类计数（总数/入选/否决/未判定）、实际产出的报告绝对路径。
-- 只有实际运行了功能三，才报最新分位与有效 N。
-- 未判定不得混入否决；旧缓存不得冒充实时；不得编造数据；校验失败不得运行残缺版本。
-- 与另一执行端比较时须核对：同一仓库、同一 VERSION、同一数据截止日、同一 token 权限范围、同一报告日期；不一致就说明差异。
-
-技能使用、系统实现与运行以 `指数投资分析Skill方案.md` 为准，实际执行与验收以代码、全量测试、独立审计和报告回执为准，技能路由以 `SKILL.md` 和 `triggers.py` 为准。
-""",
     "TOKEN-恢复指引.md": """{stamp}
 # Token 恢复指引
 
@@ -274,18 +232,18 @@ token 只放本机私有文件
 ## 本机已有 token
 
 ```text
-python preflight.py
 python analyze.py 沪深300
 ```
 
-## 新终端
+## 新终端 / 缺 token
 
 ```text
-1. 从私有渠道取得 token
-2. 写入本机 ~/.lixinger_tokens
-3. python preflight.py
-4. python token_probe.py
+1. 从私有渠道取得 token，写入本机 ~/.lixinger_tokens（一行一个）
+2. 或将 token 放在本机私有文件并设置 IIA_TOKEN_FILE；也可用 IIA_TOKEN_URL（可选 IIA_TOKEN_HEADER）
+3. 分析入口发现缺少 token 时会自动尝试恢复一次；成功继续，失败直接报错
 ```
+
+不再提供单独的 token 恢复、导入或探活命令；恢复与探活逻辑只在分析/安装内部使用。
 
 ## 仓库不保存
 
@@ -297,6 +255,7 @@ python analyze.py 沪深300
 
 本文件由 `docs_current.py` 自动生成。
 """,
+
 }
 
 TRIGGER_BLOCK_START = "<!-- docs_current:triggers:start -->"

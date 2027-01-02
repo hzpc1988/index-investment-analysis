@@ -330,31 +330,84 @@ def test_v487_hygiene_uses_light_verify_and_old_drift_group_becomes_cleanup_cand
     assert not any("删前轻量复验未通过" in f for f in failures)
 
 
-def test_v487_conftest_test_tmp_cleanup(tmp_path, monkeypatch):
-    import conftest
+def test_v487_conftest_session_tmp_lifecycle(tmp_path, monkeypatch):
+    import os
+    import stat
     import time
 
-    base = tmp_path / ".test_tmp"
-    old = base / "old-session"
-    new = base / "current-session"
-    (old / "ro").mkdir(parents=True)
-    (new / "x").mkdir(parents=True)
-    ro = old / "ro" / "f.txt"
+    import conftest
+
+    base = tmp_path / "session-base"
+    base.mkdir()
+    active = base / f"{conftest._SESSION_PREFIX}{os.getpid()}-1"
+    dead = base / f"{conftest._SESSION_PREFIX}999999-2"
+    malformed = base / f"{conftest._SESSION_PREFIX}not-a-session"
+    (active / "keep").mkdir(parents=True)
+    (dead / "ro").mkdir(parents=True)
+    (malformed / "old").mkdir(parents=True)
+    ro = dead / "ro" / "f.txt"
     ro.write_text("x", encoding="utf-8")
     try:
-        import os, stat
         os.chmod(ro, stat.S_IREAD)
     except OSError:
         pass
     old_ns = time.time_ns() - 7200 * 10**9
-    os.utime(old, ns=(old_ns, old_ns))
-    monkeypatch.setattr(conftest, "_TEST_TMP", base)
-    assert conftest._clean_test_tmp(stale_before_ns=time.time_ns() - 3600 * 10**9) == 1
-    assert not old.exists() and new.exists()
-    # 会话结束回收本轮新目录（永不触碰 base 之外的目录）。
-    monkeypatch.setattr(conftest, "_TEST_TMP_SESSION_START_NS", 0)
-    assert conftest._clean_test_tmp(created_after_ns=0) == 1
-    assert not new.exists()
+    os.utime(active, ns=(old_ns, old_ns))
+    os.utime(malformed, ns=(old_ns, old_ns))
+
+    monkeypatch.setattr(conftest, "_pid_alive", lambda pid: pid == os.getpid())
+    assert conftest._cleanup_stale_sessions(base) == []
+    assert not dead.exists(), "已退出进程的会话目录应被回收（含只读文件）"
+    assert active.exists(), "活动会话目录不能被删除"
+    assert not malformed.exists(), "过期的本前缀异常目录应被回收"
+
+    # 回收失败不能静默：返回失败列表，由启动流程上报。
+    force_rmtree = conftest._force_rmtree
+
+    def _boom(_path):
+        raise OSError("locked")
+
+    blocked_dir = base / f"{conftest._SESSION_PREFIX}999998-3"
+    blocked_dir.mkdir()
+    monkeypatch.setattr(conftest, "_force_rmtree", _boom)
+    failures = conftest._cleanup_stale_sessions(base)
+    assert failures and "locked" in failures[0]
+    monkeypatch.setattr(conftest, "_force_rmtree", force_rmtree)
+
+    # 基目录可用环境变量覆盖，但绝不允许落在仓库内。
+    other = tmp_path / "override-base"
+    monkeypatch.setenv(conftest._TMP_ROOT_ENV, str(other))
+    assert conftest._resolve_base_root() == other.resolve()
+    monkeypatch.setenv(conftest._TMP_ROOT_ENV, str(conftest._REPO_ROOT / "bad"))
+    with pytest.raises(RuntimeError):
+        conftest._resolve_base_root()
+
+    # 会话结束强制删除会话目录（Windows 只读文件也要删掉）。
+    session_dir = conftest._create_session_dir(other)
+    (session_dir / "ro").mkdir()
+    ro2 = session_dir / "ro" / "x.txt"
+    ro2.write_text("y", encoding="utf-8")
+    try:
+        os.chmod(ro2, stat.S_IREAD)
+    except OSError:
+        pass
+
+    class _FakeSession:
+        exitstatus = 0
+
+    fake = _FakeSession()
+    monkeypatch.setattr(conftest, "_SESSION_DIR", session_dir)
+    conftest.pytest_sessionfinish(fake, 0)
+    assert not session_dir.exists()
+    assert conftest._SESSION_DIR is None
+    assert fake.exitstatus == 0
+
+    # 删除失败必须报告并让原本成功的会话返回非零，不能静默吞掉。
+    monkeypatch.setattr(conftest, "_force_rmtree", _boom)
+    monkeypatch.setattr(conftest, "_SESSION_DIR", tmp_path / "blocked")
+    fake2 = _FakeSession()
+    conftest.pytest_sessionfinish(fake2, 0)
+    assert fake2.exitstatus != 0
 
 
 def test_v487_etf_metrics_expired_handles_aware_and_naive_saved(tmp_path, monkeypatch):

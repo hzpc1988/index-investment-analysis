@@ -50,7 +50,7 @@ TOKEN_ENV = "LIXINGER_TOKEN"
 TOKEN_FILE_CANDIDATES = (
     Path.home() / ".lixinger_token",
     #: v89：**标准池文件**（一行一颗，`token_pool.POOL`）。
-    #: WorkBuddy 实测抓到的真断点：token 已恢复到 `~/.lixinger_tokens`（99c5…，600），
+    #: 实测抓到的真断点：token 已恢复到 `~/.lixinger_tokens`（99c5…，600），
     #: 但这里没列它 → `read_token()` 抛 TokenMissing → 预检 E1 显示「未配置」。
     #: token_pool 自己读的是 POOL，config 却又维护了一份不相交的清单（v72 同类问题）。
     Path.home() / ".lixinger_tokens",
@@ -58,7 +58,7 @@ TOKEN_FILE_CANDIDATES = (
     #: 所以读的时候必须认它，否则「恢复了但等于没恢复」。
     Path.home() / ".lixinger_secrets",
 )
-#: v78：本机其它工具（WorkBuddy 等）用的 token.json 也纳入候选。
+#: v78：本机其它工具用的 token.json 也纳入候选。
 #: 实测踩过：机器上明明有一颗活 token（`~/.lixinger/token.json`），
 #: `token_status()` 却报「未配置」→ 新对话第一步就失败。
 #: 统一按 `_token_from_file()` 的格式解析，不新增第二套读取逻辑。
@@ -337,7 +337,7 @@ def ensure_utf8_stdio() -> None:
 
     v78 修：仓库有 330 处 emoji 输出、0 处 reconfigure。实测：
       · `python selfcheck.py | ...` 在中文 Windows 直接 UnicodeEncodeError；
-      · `precommit_check.py` 用管道调 selfcheck（capture_output），于是**自检永远红**；
+      · 外部脚本用管道调 selfcheck（capture_output），于是**自检永远红**；
       · DSH/CI 抓 stdout 同理。这是「跨平台」做不到的最底层原因之一。
 
     幂等；非 tty / 被重定向的流同样处理。失败不抛出（老 Python / 被替换的流）。
@@ -388,7 +388,7 @@ def _token_files() -> tuple:
 def _token_from_file(p: Path) -> str:
     """从一个候选文件里取 token。空串表示这个文件没有可用 token。
 
-    v78：支持 `.json`（`{"token": "..."}`，WorkBuddy 等工具的格式）。
+    v78：支持 `.json`（`{"token": "..."}`，第三方工具的通用格式）。
     
 
     ⚠️ 为什么不能「读出来 strip 一下就返回」：`~/.lixinger_secrets` 是
@@ -472,10 +472,28 @@ def read_token() -> str:
         val = _token_from_file(p)
         if val:
             return val
-    raise TokenMissing(
+    restore_note = ""
+    try:
+        import token_restore
+        ok, restore_note = token_restore.restore_for_analysis_once()
+    except Exception as e:  # noqa: BLE001 - 恢复失败不能吞掉原始缺 token 错误
+        ok, restore_note = False, f"{type(e).__name__}: {e}"
+    if ok:
+        env = os.environ.get(TOKEN_ENV, "").strip()
+        if env:
+            return env
+        for p in _token_files():
+            val = _token_from_file(p)
+            if val:
+                return val
+        restore_note = f"{restore_note}；恢复后仍读不到可用 token"
+    msg = (
         f"未找到理杏仁 token。请设置环境变量 {TOKEN_ENV}，"
         f"或写入 {' 或 '.join(str(p) for p in tuple(TOKEN_FILE_CANDIDATES) + tuple(TOKEN_JSON_CANDIDATES))}"
     )
+    if restore_note:
+        msg += f"；自动恢复未成功：{restore_note}"
+    raise TokenMissing(msg)
 
 
 def token_status() -> dict[str, Any]:

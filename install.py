@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""install.py —— 一条命令，把这个技能装进「这一台机器」。
+"""install.py —— 一条命令，把这个技能装到「这一台机器」。
 
-    curl -fsSL https://gitee.com/rising-of-the-dragon/index-investment-analysis/raw/main/install.py -o /tmp/ix.py && python3 /tmp/ix.py
+    首次安装：Windows 用 setup.ps1，Linux/macOS 用 setup.sh；两者统一调用本文件，
+    并同时准备 remote_sync.py。已有环境直接：python3 install.py
 
 ## 为什么要有这个文件（v56）
 
@@ -11,18 +12,16 @@ v55 我写了 `setup.sh`，它能 clone、能量预检。但用户 2026-10-19 22
 它自己目录里塞着一颗早就失效的 token，缓存 24h 过期后拉不到清单，于是任何指数名
 都报「找不到」。用户的原话是「你的技能只能在本对话跑」。
 
-也就是说：「任何终端能跑」这句话，缺的不只是克隆，还缺**注册**——
-把技能放到平台会扫描的那个目录里。这一步以前靠人记，现在由本脚本做。
+也就是说：「任何终端能跑」这句话，缺的不只是克隆，还缺一个明确、可验证、
+可重复执行的安装位置。这个位置由本脚本统一落盘并自证。
 
-## 一条命令要干完的五件事
+## 一条命令要干完的事
 
 ① 定位或克隆仓库（有就 pull，没有就浅克隆；公开仓库，零凭证）
-② **注册到 `~/.codebuddy/skills/`**：写一个指向仓库的薄 SKILL.md（不是复制整套代码，
-   指向单一真源，避免「装了一份、仓库改了却没生效」）
-③ 部署 git hooks（防换机后裸奔）
-④ **自证**：用合成数据跑一遍完整链路，出报告才算装好。不看「装完了」这四个字，
+② **自证**：用合成数据跑一遍完整链路，出报告才算装好。不看「装完了」这四个字，
    看有没有文件产出
-⑤ 说清凭据那一步（只检查、只给一行命令，**不代填、不落盘**）
+③ 说清凭据那一步（只检查、只给一行命令，**不代填、不落盘**）
+④ 安装本机 git 写凭证（可选，失败不阻断安装）
 
 ## 三条硬规矩
 
@@ -45,10 +44,7 @@ HTTPS = f"https://gitee.com/rising-of-the-dragon/{REPO}.git"
 RAW = f"https://gitee.com/rising-of-the-dragon/{REPO}/raw/main"
 DEST = pathlib.Path(os.environ.get("INDEX_SKILL_DIR") or (pathlib.Path.home() / REPO))
 
-#: 平台扫描技能的目录。换平台只有这一处要改。
-SKILLS_HOME = pathlib.Path.home() / ".codebuddy" / "skills"
-#: 注册名。等于 SKILL.md 里的 `name`，两者不一致会导致列表里出现两个。
-SKILL_ID = "index-investment-analysis"
+DEST_EXPLICIT = False
 
 
 def say(msg: str = "") -> None:
@@ -115,7 +111,7 @@ def _find_local_copy() -> pathlib.Path | None:
     为什么需要这一步（v56 补，踩过）：
     我在这台机器上改代码、跑测试、出报告，全都在 `/workspace/指数投资分析技能`；
     而 `install.py` 一声不响地克隆到了 `~/index-investment-analysis`（**远端 v55**），
-    再把注册副本指过去。结果就是——**我改的那份，永远不是技能读的那份**。
+    然后把它当成安装结果。结果就是——**我改的那份，永远不是实际运行的那份**。
 
     这和用户 2026-10-19 撞上的事故是同一个形状：改的是 A，读的是 B，没人报错。
     当时是「旧技能自带 token.txt」；这次是我自己的安装脚本。
@@ -130,7 +126,7 @@ def _find_local_copy() -> pathlib.Path | None:
         不能只看目录名——我这台机器上的副本叫「指数投资分析技能」（中文名），
         与仓库名 `index-investment-analysis` 完全不同。
         第一版按名字找，结果在 /workspace 里一个都没命中，
-        于是又去克隆了一份 v55 并注册了它。**按名字认人，是这次错的第二遍。**
+        于是又去克隆了一份 v55 并把它当成目标。**按名字认人，是这次错的第二遍。**
         可靠的判据只有 remote 指向哪里。
         """
         if not (p / ".git").is_dir():
@@ -165,7 +161,7 @@ def _find_local_copy() -> pathlib.Path | None:
 def step_repo() -> pathlib.Path:
     here = pathlib.Path(__file__).resolve().parent
     cwd0 = pathlib.Path.cwd()
-    marker = ("workbuddy_gate.py", "VERSION", "analyze.py")
+    marker = ("VERSION", "analyze.py", "atlas.py")
     for cand in (here, cwd0):
         if all((cand / m).is_file() for m in marker):
             say(f"① 仓库  {cand}（现有仓库，安全对齐）")
@@ -180,12 +176,12 @@ def step_repo() -> pathlib.Path:
     if not _git_available():
         here = pathlib.Path(__file__).resolve().parent
         cwd = pathlib.Path.cwd()
-        marker = ("workbuddy_gate.py", "VERSION", "analyze.py")
+        marker = ("VERSION", "analyze.py", "atlas.py")
         if all((here / m).is_file() for m in marker):
             root = here
         elif all((cwd / m).is_file() for m in marker):
             root = cwd
-        elif all((DEST / m).is_file() for m in marker):
+        elif DEST_EXPLICIT or all((DEST / m).is_file() for m in marker):
             root = DEST
         else:
             root = cwd / REPO
@@ -193,7 +189,7 @@ def step_repo() -> pathlib.Path:
             raise SystemExit(1)
         globals()["DEST"] = root
         return root
-    local = _find_local_copy()
+    local = None if DEST_EXPLICIT else _find_local_copy()
     if local is not None:
         # 不复制、不搬动——直接就用它。复制一份出来就是制造第二个真源。
         globals()["DEST"] = local
@@ -224,8 +220,8 @@ def pull_to_latest(dest: pathlib.Path) -> bool:
 
     那句话在只有一份本机副本时是合理的（离线也能用）。
     但当机器上**同时存在 v55 和 v58 两份副本**时，它就变成了事故本身：
-    在 v55 那份里跑 install → 拉取失败 → 「继续用现有版本」→ 注册 v55 →
-    **技能读的那份永远是旧的，而屏幕上没有任何一处红字**。
+    在 v55 那份里跑 install → 拉取失败 → 「继续用现有版本」→ 继续使用 v55 →
+    **实际运行的那份永远是旧的，而屏幕上没有任何一处红字**。
 
     这与 L10a（改的是 A，读的是 B）是同一个形状，只是发生在「安装」而不是「配置」。
     所以这里改成：
@@ -297,94 +293,7 @@ def pull_to_latest(dest: pathlib.Path) -> bool:
     return True
 
 
-# ---------------------------------------------------------------- ② 注册
-def step_register(root: pathlib.Path) -> pathlib.Path:
-    """把技能注册进平台扫描目录。
-
-    做法：写一个 **薄 SKILL.md**，正文只有「去哪跑、怎么跑、出不来怎么办」，
-    真正的实现全在仓库里。为什么不复制整套代码：复制出来的那份迟早与仓库分叉，
-    而分叉后用户拿到的就是另一套东西——这正是这次事故的成因
-    （旧技能自带一份代码和一颗自己的 token，与仓库毫无关系）。
-    """
-    say(f"\n② 注册   {SKILLS_HOME / SKILL_ID}")
-    target = SKILLS_HOME / SKILL_ID
-    target.mkdir(parents=True, exist_ok=True)
-
-    ver = (root / "VERSION").read_text(encoding="utf-8").strip()
-    body = f"""---
-name: {SKILL_ID}
-description: >-
-  指数投资分析（估值分布、选指/选基、单指数完整报告）。
-  用户只报**指数名或代码**时运行 analyze.py；用户报功能触发词（选指、选基、ETF、估值分布等）时运行 atlas.py。
-  单个指数名或代码就是让它直接跑分析，不要反问、不要只复述新闻、不要先问怎么取数。
-  Use for index analysis, valuation distribution, index/ETF screening.
-version: {ver}
----
-
-# 指数投资分析技能（注册副本 · 实现指向单一真源）
-
-> 本文件只是**路标**。代码、口径、完整命令和最新触发词都在仓库：
-> `{root}`
-> 本文件每次 install 都会重建；不要把它当成第二份规则真源。
-
-## 开工：先读仓库现行契约
-
-每次会话先进入仓库并读取最新说明：
-
-```text
-cd {root}
-python workbuddy_gate.py
-```
-
-总开关依次完成更新、刷新技能副本、发布校验、可选 token 恢复（`--token-file <私有路径>`）、预检；  
-**只有返回0才能继续**，非0立即停止并贴原始错误。
-若命令 `python` 不存在，改用 `python3`；Windows 由 `setup.ps1` 安装的私有解释器位于
-`..\\.iia_runtime\\python313\\python.exe`（仓库父目录下），用它运行同一个脚本。
-如果 `{root}` 已被移动/删除，重新下载并运行仓库 main 的 `setup.ps1`（Windows）
-或 `setup.sh`（Linux/macOS）安装，再重新进入。
-
-然后以 `{root}/WORKBUDDY.md`、`{root}/SKILL.md`、`{root}/VERSION` 为准；  
-平台旧提示与本注册副本冲突时，以通过 `release_verify.py` 的仓库版本为准。
-
-## 路由（只分两类）
-
-- 用户只报**指数名称或代码**：
-  `python analyze.py <原词>`（等价 `./zhisu <原词>`）
-- 用户报任一功能一/功能二触发词（选指、选基、可投ETF、估值分布、低估分布等）：
-  `python atlas.py <原词>`
-  必须同时生成估值分布、选指报告与合并页，**不要单独调用 screen.py 或 distribution.py**。
-
-完整触发词、输出位置和汇报要求以仓库 `WORKBUDDY.md` / `SKILL.md` 为准，本路标不复制清单。
-
-## 校验、凭据与出错
-
-- 版本不一致、`release_verify.py` 或 `preflight.py` 失败：贴原始错误并停止，不运行残缺版本。
-- 凭据按 `preflight.py` / `token_probe.py` 的提示处理；不向用户索取明文，不把 token 写进仓库或聊天。
-- 涉及港股先 `python token_probe.py --area hk`；403 就报告无港股日频额度并停止港股计算。
-- 失败不得用旧缓存冒充实时、不得编造数据；允许的缓存/合成模式必须明确标注。
-- 指数有歧义时列出候选让用户选，禁止自行猜。
-"""
-    (target / "SKILL.md").write_text(body, encoding="utf-8")
-
-    # 记一份指向，方便以后 `install.py --uninstall` 或人工排查
-    (target / ".points_to").write_text(str(root) + "\n", encoding="utf-8")
-    say(f"  ✓ 薄 SKILL.md 已写（v{ver}），代码仍只有一份：{root}")
-    return target
-
-
-# ---------------------------------------------------------------- ③ hooks
-def step_hooks(root: pathlib.Path) -> None:
-    say("\n③ git hooks")
-    p = root / "install_hooks.py"
-    if not p.exists():
-        say("  ⚠️  install_hooks.py 不存在，跳过")
-        return
-    rc, out = run([sys.executable, str(p)], cwd=root, timeout=120)
-    tail = [x for x in out.strip().splitlines() if x.strip()][-1:]
-    say("  " + (tail[0] if tail else ("✓" if rc == 0 else "⚠️ 未完成")))
-
-
-# ---------------------------------------------------------------- ④ 自证
+# ---------------------------------------------------------------- ② 自证
 def step_selfprove(root: pathlib.Path) -> bool:
     """用**合成数据**跑一遍完整链路：不看退出码，看有没有真的产出 HTML。
 
@@ -392,7 +301,7 @@ def step_selfprove(root: pathlib.Path) -> bool:
     装好与跑得起来是两件事，必须分开验证。合成数据不需要 token，
     所以它检验的是「代码链路完不完整」，而不是「凭据在不在」。
     """
-    say("\n④ 自证（合成数据，不需要 token）")
+    say("\n② 自证（合成数据，不需要 token）")
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="ix_prove_"))
     rc, out = run([sys.executable, str(root / "analyze.py"), "沪深300",
                    "--synthetic", "--out", str(tmp)], cwd=root, timeout=900)
@@ -409,9 +318,9 @@ def step_selfprove(root: pathlib.Path) -> bool:
     return True
 
 
-# ---------------------------------------------------------------- ⑤ 凭据
+# ---------------------------------------------------------------- ③ 凭据
 def step_creds() -> None:
-    say("\n⑤ 凭据（只有这一步需要人动手，且只需一次）")
+    say("\n③ 凭据（只有这一步需要人动手，且只需一次）")
     pool = pathlib.Path.home() / ".lixinger_tokens"
     main = pathlib.Path.home() / ".lixinger_token"
     lines = []
@@ -431,9 +340,8 @@ def step_creds() -> None:
         say("    ① 先看订阅是否到期 → 到期请去理杏仁**续费**，不要靠新建多颗 token")
         say("    ② 登录理杏仁 → 用户中心 → Token → 复制一颗真实 Token")
         say(f"    ③ 将这一行纯 Token 写入 {pool}，并只授权给当前 Windows 用户读取")
-        say("    ④ 运行 python onboarding_check.py --json，确认 lixinger.state 为 valid")
+        say("    ④ 或将 token 放在本机私有文件并设置 IIA_TOKEN_FILE；分析入口发现缺 token 时只会自动恢复一次")
     say("")
-    say(f"  确认： python3 {root_of_repo() / 'token_probe.py'}")
     say("  注：池里已有的失效 token 不必手动删，它会被排到最后再试一次。")
 
 
@@ -447,7 +355,7 @@ def step_git_credential(root: pathlib.Path) -> None:
     失败**不阻断安装**：没有写凭证也能跑分析（匿名可读公开仓库），
     只是推不上去。所以这里只提示，不 return 非零。
     """
-    say("\n⑥ git 写凭证（跨终端/跨对话自动取）")
+    say("\n④ git 写凭证（跨终端/跨对话自动取）")
     p = root / "git_credential.py"
     if not p.exists():
         say("  ⚠️  git_credential.py 不存在，跳过")
@@ -457,7 +365,7 @@ def step_git_credential(root: pathlib.Path) -> None:
         if ln.strip():
             say("  " + ln.strip())
     if rc == 0:
-        say("  ✓ 写凭证已就绪，改完代码可直接 python3 publish.py 推送")
+        say("  ✓ 写凭证已就绪，改完代码可用 release.py 发布")
     else:
         say("  ⚠️  没有写凭证：能跑分析、能拉最新，但推不上去（不影响安装成功）")
 
@@ -468,26 +376,28 @@ def root_of_repo() -> pathlib.Path:
 
 # ---------------------------------------------------------------- main
 def main() -> int:
-    if "--register-only" in sys.argv[1:]:
-        root = pathlib.Path(__file__).resolve().parent
-        step_register(root)
-        return 0
+    global DEST, DEST_EXPLICIT
+    args = sys.argv[1:]
+    if "--dest" in args:
+        try:
+            DEST = pathlib.Path(args[args.index("--dest") + 1]).expanduser().resolve()
+            DEST_EXPLICIT = True
+        except (IndexError, OSError):
+            say("✗ --dest 需要一个目录路径")
+            return 2
     say("=" * 62)
     say("指数投资分析技能 · 一条命令装好")
     say("=" * 62)
     root = step_repo()
-    target = step_register(root)
-    step_hooks(root)
     ok = step_selfprove(root)
     step_creds()
     step_git_credential(root)
     say("\n" + "=" * 62)
     if ok:
-        say("就绪。新对话里直接报指数名即可（技能已注册）：")
+        say("就绪。直接报指数名即可：")
         say(f"  cd {root} && ./zhisu 沪深300")
     else:
-        say("⚠️ 注册已完成，但自证未通过——先看上面的报错，别急着跑真数据")
-    say(f"注册位置：{target}")
+        say("⚠️ 安装已完成，但自证未通过——先看上面的报错，别急着跑真数据")
     return 0 if ok else 2
 
 

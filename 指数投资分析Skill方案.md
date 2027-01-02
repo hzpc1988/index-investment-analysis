@@ -2,7 +2,7 @@
 
 状态：现役｜负责人：仓库维护者
 
-**版本 492**（2027-01-01）
+**版本 494**（2027-01-02）
 
 > 先说清楚：想看全市场估值分布，说“估值分布”；想筛出低估指数及对应场内 ETF，说“选指/选基/选指数/选基金/选ETF”；想分析某只指数，直接说名称或代码（如“沪深300”“000300”）。你会拿到一份 HTML 报告，位置与读法见第 2、3 节。它只做指数和场内 ETF 分析，不预测短期涨跌、不保证收益、不自动交易。验证方式见第 5 节。
 
@@ -138,7 +138,7 @@ python analyze.py 000300
 
 - 不伪造数字，不悄悄放宽门槛，不把缺失值当 0 或通过，不擅自修改旧存档，没有完成外部登记时不写“已锚定”。
 - 不做自动交易、账户操作或资金划转；不收集个人敏感信息；分析结果不构成个性化投资建议。
-- 分析入口（atlas、analyze、run、screen、distribution、precompute、python -m iia）不执行任何清理；测试/CI 自己清理临时目录。清理只由显式维护命令执行；旧封存报告日常只做轻量验封，不重放完整业务审计。
+- 分析入口（atlas、analyze、run、screen、distribution）不执行任何清理；测试/CI 自己清理临时目录。清理只由显式维护命令执行；旧封存报告日常只做轻量验封，不重放完整业务审计。
 - 清理不会删除主要数据缓存、凭据、当前有效报告组和最新完整报告组；构建中、链接/越界、封签/哈希/签名/账本硬错误仍会阻止清理（详见附录 B）。
 
 <a id="s5"></a>
@@ -204,12 +204,12 @@ python analyze.py 000300
 
 ## 附录B：操作与维护
 
-- **常用命令**：`python atlas.py 选指`；`python atlas.py 选指 --refresh`；`python analyze.py 000300`；`python token_probe.py --area hk`；`python ci_check.py --quick`；`python docs_current.py --check`；`python release.py --check`。产物路径见第 2 章。
-- **清理职责**：分析入口（`atlas.py`、`analyze.py`、`run.py`、`screen.py`、`distribution.py`、`precompute.py`、`python -m iia`）不执行清理，也不删除测试临时目录、旧报告或全仓缓存；`session_start.py` 默认不清理。需要清理时显式运行 `python iia_cleanup.py --apply`（`--no-cleanup` / `IIA_NO_AUTO_CLEANUP` 保留兼容）；`python session_start.py --cleanup` 需显式开启。测试/CI 通过 pytest 会话自行清理 `.test_tmp`（正常/异常结束回收本轮目录，下一次启动兜底清理超过 1 小时的旧目录）。
+- **常用命令**：`python atlas.py 选指`；`python analyze.py 000300`；`python install.py`；`python ci_check.py --quick`；`python release.py --check`；`python iia_cleanup.py --apply`。产物路径见第 2 章。
+- **清理职责**：分析入口（`atlas.py`、`analyze.py`、`run.py`、`screen.py`、`distribution.py`）不执行清理，也不删除测试临时目录、旧报告或全仓缓存。需要清理时显式运行 `python iia_cleanup.py --apply`（`IIA_NO_AUTO_CLEANUP` 保留兼容）。测试每次会话使用仓库外独立临时目录，正常/失败结束强制删除，下一次启动兜底清理旧目录；仓库内不留 `.pytest_tmp`/`.test_tmp`/`.pytest_cache`。未被仍保留封存报告引用的 `.iia_traces` 目录在显式清理时回收。
 - **旧报告清理**：`hygiene.py` 只做轻量验封和卫生检查，旧封签报告被封签有效的更新组取代后可按保留策略清理；清理删前再轻量复验，最新完整组永远受保护；封签/哈希/签名/账本硬错误、链接/越界、`.building` 构建中仍 fail-closed；legacy 未封存的三 HTML 只读保留。清理不重放旧报告业务审计。
 - **候选 B 与网络失败**：候选 B 是独立候选全集校验源，不是行情源；同日已验证快照默认跳过刷新；刷新失败且无同日快照时，在快照预取/重算前以退出码 4 快速退出；同日同快照 raw 回执可按哈希合法复用并如实标记。
 - **耗时观察**：`atlas` 每次运行打印阶段耗时（目标日探测、复用判断、候选 B、预检、快照预取、子任务、合并、P1a/审计/封签）；发现异常先看阶段日志，不要把清理/旧报告复核混入分析等待。
-- **发布与检查**：`python hygiene.py --check --json`、`python iia_cleanup.py --apply`、`python docs_current.py --write/--check`、`python version_consistency.py --check`；发布与上传由 `python release.py` 统一执行，不伪造票据、签字或回执。
+- **发布与检查**：维护清理用 `python iia_cleanup.py --apply`；发布与上传由 `python release.py` 统一执行，内部版本/文档/凭据检查由 release/ci_check 调用，不单独作为用户入口；不伪造票据、签字或回执。
 
 ## 附录C：以后专题
 
@@ -574,4 +574,4 @@ A股和港股当天都真实开市，且对PE、PB、PS分别都有至少一个�
   - 官方产品表缺历史退市/跟踪关系，历史回看不能宣称“当时全市场完整候选”；
   - 官方生命周期台账仅159895、512970两条已核实硬事实；未发现记录不等于确认正常存续；台账不是实时全市场公告核验。
 
-*版本 **492**（2027-01-01）。实际执行与验收以代码、全量测试和独立审计为准；本文负责技能使用、运行和交付边界；历史原因见《论证过程记录》。*
+*版本 **494**（2027-01-02）。实际执行与验收以代码、全量测试和独立审计为准；本文负责技能使用、运行和交付边界；历史原因见《论证过程记录》。*

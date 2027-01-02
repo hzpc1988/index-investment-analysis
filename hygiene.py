@@ -4,9 +4,8 @@
 阶段 1：只检查，不删除、不移动、不写 manifest 文件。
 默认命令：
     python hygiene.py --check
-事件入口：
-    atlas 成功收尾后调用 check()
-    session_start 启动时调用 check()
+入口：
+    显式运行 hygiene.py --check，或由 iia_cleanup.py 维护清理调用
 """
 from __future__ import annotations
 

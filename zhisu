@@ -8,15 +8,6 @@
     ./zhisu 000300       # 代码
     ./zhisu hs300        # 简称
 
-另有一个维护用子命令（v59 加）：
-
-    ./zhisu --sync       # 把本仓库对齐到远端最新，并如实报告结果
-
-为什么要 `--sync`：用户问过一次「你 git 同步更新都搞不定了？」。
-那时"更新"这件事只能靠人记得去敲 `git pull`，而我这边又推不上去，
-于是两边都以为对方会做。把它做成一条**能报出真实状态**的命令，
-比写一句"记得 pull"有用——后者等于没写。
-
 为什么不用 bash 写：bash 版必须放到 /usr/local/bin 才叫得出名字，那就要「安装」，
 换台机器就失效——用户明确嫌这个尾巴。改成 python 单文件后，它就在仓库里，
 clone 下来当场能用，不写 PATH、不动系统目录。
@@ -33,30 +24,6 @@ import sys
 # 仓库位置 = 本文件所在目录。ZHISU_HOME 仍保留，供软链/异地部署时覆盖。
 BASE = pathlib.Path(os.environ.get("ZHISU_HOME") or pathlib.Path(__file__).resolve().parent)
 TARGET = BASE / "analyze.py"
-
-if sys.argv[1:2] == ["--sync"]:
-    # 同步逻辑只有一份，在 install.pull_to_latest 里。这里不另写一遍——
-    # 两处实现迟早走偏，而用户看不见走偏的是哪一处（L10a）。
-    #
-    # ⚠️ 目标目录取**当前工作目录**，不取脚本所在目录（v59 实测踩过）：
-    # 第一版直接用 `BASE`，于是 `cd /tmp/某个v55克隆 && /别处/zhisu --sync`
-    # 同步的其实是 /workspace 那份 v58，然后打印「已领先远端，无需更新」——
-    # **看起来一切正常，实际同步了另一个仓库**。
-    # 这与 L10a 同形：想动的是 A，动的是 B，没有一处报错。
-    # 判据用「当前目录是不是本仓库」，不是「脚本在哪」。
-    target = pathlib.Path(os.environ.get("ZHISU_HOME") or pathlib.Path.cwd())
-    if not (target / ".git").is_dir():
-        sys.stderr.write(
-            f"❌ 当前目录不是 git 仓库：{target}\n"
-            f"   --sync 同步的是**你当前所在的那个仓库**。\n"
-            f"   请 cd 到仓库根目录再运行，或用 ZHISU_HOME=<仓库路径> ./zhisu --sync\n")
-        raise SystemExit(2)
-    sys.path.insert(0, str(BASE))
-    import install
-    print(f"仓库 {target}（当前 v{install._ver(target)}）")
-    ok = install.pull_to_latest(target)
-    print("→ " + ("已对齐" if ok else "未对齐（见上面的说明；不影响用现有版本跑分析）"))
-    raise SystemExit(0 if ok else 3)
 
 if not TARGET.is_file():
     sys.stderr.write(

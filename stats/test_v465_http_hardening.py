@@ -695,7 +695,7 @@ def _module_root(name: str) -> str:
 def scan_http_client_violations(source: str, filename: str = "<string>") -> list[dict]:
     """AST 扫描：直接 import 或调用 requests/httpx/urllib3/aiohttp 即违规。
 
-    字符串/注释/文档字符串里出现这些词不算（例如 bootstrap.py 的提示文字）。
+    字符串/注释/文档字符串里出现这些词不算（例如历史安装脚本的提示文字）。
     """
     try:
         tree = ast.parse(source, filename=filename)

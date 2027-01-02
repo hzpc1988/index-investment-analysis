@@ -31,7 +31,7 @@ v18 初始化仓库时，`复核证据/verify_pb_gap.py` 里写死了一个理�
 
     python3 check_no_secret.py          # 有泄漏 → 退出码 1，并指名文件与行号
 
-`precommit_check.py` 会调它，`release.py` 的 selfcheck 也会——两道闸门都拦。
+`selfcheck.py`（含静态门禁模式）、`ci_check.py`、`release.py` 都会调用它拦凭据明文。
 """
 from __future__ import annotations
 

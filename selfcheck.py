@@ -2,13 +2,16 @@
 # -*- coding: utf-8 -*-
 """自检（self-check）：不需要网盘票据、不需要调接口，任何人 clone 后即可跑。
 
-检查三件事：
+检查项：
   1. manifest.json 结构合法、版本与方案一致
-  2. stats/ 全部回归测试全绿（自动发现，含新增 test_review_*.py）
+  2. stats/ 全部回归测试全绿（自动发现，含新增 test_review_*.py；静态模式跳过）
   3. 方案文档结构完整（版本行、章节编号、交叉引用）
+  4. §六 架构完整（关键模块与口径锚点）
+  5. 凭据明文扫描
 
 用法：
-  python3 selfcheck.py
+  python3 selfcheck.py            # 完整自检（静态检查 + stats/ 全部回归）
+  python3 selfcheck.py --static   # 只跑静态一致性检查（版本/manifest/文档/架构/凭据），不跑 pytest
   python3 selfcheck.py -v
 
 退出码：0 通过 / 1 不通过
@@ -167,8 +170,8 @@ def check_stats():
     try:
         import pytest  # noqa: F401
     except ImportError as e:
-        # M-16：缺 pytest 是门禁失败，不是可跳过的提示。pre-commit / release
-        # 主门禁都依赖 selfcheck 的返回码；这里 warn+return 会让测试门禁 fail-open。
+        # M-16：缺 pytest 是门禁失败，不是可跳过的提示。release 主门禁依赖
+        # selfcheck 的返回码；这里 warn+return 会让测试门禁 fail-open。
         err("未安装/无法导入 pytest：代码回归无法运行，自检按失败处理（fail-closed）。"
             " 安装：python -m pip install \"pytest>=8\"（或 -r requirements.txt）"
             f" [{type(e).__name__}: {e}]")
@@ -326,137 +329,20 @@ def check_secrets():
         ok("无凭据明文")
 
 
-def check_register():
-    """注册副本必须指向**本仓库**，且版本与 VERSION 一致。
+def run_static_checks() -> None:
+    """只跑静态一致性检查：版本/manifest、文档结构、§六架构、凭据明文。
 
-    v59 补。起因：v59 发布时发现注册副本里还写着 `version: 57`，而仓库已经是 v59——
-    **而当时 selfcheck 七项全绿**。也就是说这个漂移没有任何检查会拦。
-
-    这不是小事：注册副本是「技能被平台读到的那个入口」。它写着 v57、指向的代码却是
-    v59 时，它说的那句话（"我指向单一真源"）就是假的；更糟的情形是它指向**别的目录**
-    （v56 那次就是这样：注册副本指到 /root 下的一份 v55）。两种情形下
-    `selfcheck` 都显示通过，因为 `selfcheck` 只看仓库自己。
-
-    这里按三态判：
-      · 注册目录不存在 → 提示（不是错误）：这是「还没装」，不是「装错了」。
-      · 存在但 `.points_to` 不指向本仓库 → **错误**：技能读的不是这份代码。
-      · 存在且指向本仓库，但 version 不是当前 VERSION → **错误**：路标说错了版本。
-
-    v60 修正一处误判：**「本仓库」不是「必须等于 BASE」**。
-      原来判 `str(BASE) not in text`，于是从 /tmp 下的另一份克隆里跑自检时，
-      它报「注册副本没有指向 /tmp/_xxx —— 技能读的不是这份代码」。
-      这句话是错的：注册副本指向 /workspace 那份，而 /workspace 和 /tmp/_xxx
-      **是同一个 git 仓库的不同克隆**，谁指着谁都不是 L10a。
-      L10a 的实质是「两份**不同**的代码」；同一仓库的两个克隆不是两份代码。
-
-      改判据为：注册副本指向的那个目录，`.git` 的 origin 必须是同一个远端。
-      这样：
-        · 在任意克隆里跑自检都通过（只要它们同源）；
-        · 指向一个**别的项目 / 已分叉的副本** 仍然报错（真正该拦的）。
+    不导入 pytest、不启动任何回归子进程。release 在版本同步完成后调用
+    `selfcheck.py --static`，CI 的静态任务由 `ci_check.py --quick` 覆盖。
+    结果写入模块级 errors/warns/oks，由 `main()` 汇总打印。
     """
-    home = pathlib.Path.home() / ".codebuddy" / "skills" / "index-investment-analysis"
-    md = home / "SKILL.md"
-    if not md.is_file():
-        warn(f"注册副本不存在（{home}）——还没装过。装了才会被平台自动认出")
-        return
-
-    text = md.read_text(encoding="utf-8", errors="replace")
-    cur = (BASE / "VERSION").read_text(encoding="utf-8").strip()
-
-    # 它说它指向哪
-    import re
-    m = re.search(r"^version:\s*(\d+)\s*$", text, re.MULTILINE)
-    said = m.group(1) if m else None
-    if said != cur:
-        err(f"注册副本 version={said}，而仓库是 v{cur}——路标说错了版本，"
-            f"跑一次 python3 install.py 即可同步")
-        return
-
-    # 它真的指向同源仓库
-    if str(BASE) in text:
-        ok(f"注册副本 v{said} 指向本仓库")
-        return
-
-    # v81：没有 git 时无法判断同源，明确提示并跳过——不抛异常、也不误报错误。
-    import shutil
-    if shutil.which("git") is None:
-        warn("本机没有 git：跳过「注册副本是否同源」校验（不影响分析与更新）")
-        return
-
-    # 不是本目录：看它指向的那个目录是不是**同一个仓库的另一份克隆**
-    target = _register_target(text)
-    if target is None:
-        err("注册副本里找不到它指向的仓库路径（SKILL.md 说指向哪，读不出来）")
-        return
-    if not (target / ".git").exists():
-        err(f"注册副本指向 {target}，但那里没有 .git——不是一份仓库")
-        return
-    mine, theirs = _origin_of(BASE), _origin_of(target)
-    if not mine or not theirs:
-        err(f"无法比较远端：本仓库 origin={mine!r}，注册副本 origin={theirs!r}")
-        return
-
-    def _norm(u: str) -> str:
-        u = u.strip().rstrip("/")
-        if u.endswith(".git"):
-            u = u[:-4]
-        # git@host:a/b 与 https://host/a/b 视作同一个仓库
-        return re.sub(r"^git@([^:]+):", r"https://\1/", u).lower()
-
-    if _norm(mine) == _norm(theirs):
-        ok(f"注册副本 v{said} 指向同源仓库的另一份克隆（{target}）")
-    else:
-        err(f"注册副本指向 {target}，其远端是 {theirs}——与本仓库 {mine} 不是同一个项目（L10a 的形状）")
-    return
+    check_manifest()
+    check_docs()
+    check_architecture()
+    check_secrets()
 
 
-def _register_target(text: str) -> pathlib.Path | None:
-    """从 SKILL.md 正文里读出它声明的仓库路径。
-
-    ⚠️ 第一版用 `(/[^\\s`）)]+)` 抓第一个斜杠开头的串，结果抓到的是
-    `~/.codebuddy` 里的 `/code`（半截路径），后续判「那里没有 .git」——
-    **报了一个完全不相干的错**。抓路径必须**先确认它是个路径**：
-
-      ① 只认反引号里的内容（SKILL.md 的路径都写在反引号里）；
-      ② 必须是 `/workspace`、`/root`、`/home`、`/tmp`、`/opt`、`/srv` 开头
-         （真实仓库只会落在这几处；URL 里的 `/code` 不在此列）；
-      ③ 取**出现次数最多**的那个（正文里反复引用的就是真源）。
-
-    一个都找不到就返回 None，让调用方报「读不出来」，**不猜**。
-    """
-    import collections
-    import re
-
-    cand = collections.Counter()
-    for m in re.finditer(r"`([^`\n]+)`", text):
-        s = m.group(1).strip()
-        # 只保留「看起来是绝对路径」的：以上述根开头，且不含空格
-        mm = re.match(r"^(/(?:workspace|root|home|tmp|opt|srv)/[^\s]*)", s)
-        if mm:
-            cand[mm.group(1).rstrip("/")] += 1
-    if not cand:
-        return None
-    # 取前两段作为仓库目录（`/workspace/指数投资分析技能/reports/` → `/workspace/指数投资分析技能`）
-    best = cand.most_common(1)[0][0]
-    parts = pathlib.Path(best).parts
-    if len(parts) >= 3:
-        best = str(pathlib.Path(*parts[:3]))
-    return pathlib.Path(best)
-
-
-def _origin_of(repo: pathlib.Path) -> str | None:
-    """取某个 git 仓库的 origin URL；读不到返回 None（不猜）。"""
-    import subprocess
-    try:
-        r = subprocess.run(["git", "-C", str(repo), "config", "--get", "remote.origin.url"],
-                           capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=15)
-        return r.stdout.strip() or None
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def main():
+def main(argv: list[str] | None = None) -> int:
     try:
         import config
         config.ensure_utf8_stdio()
@@ -464,14 +350,19 @@ def main():
         pass
     ap = argparse.ArgumentParser()
     ap.add_argument("-v", "--verbose", action="store_true")
-    args = ap.parse_args()
+    ap.add_argument("--static", action="store_true",
+                    help="只跑静态一致性检查（版本/manifest/文档结构/架构/凭据），不跑 stats/ 回归")
+    args = ap.parse_args(argv)
 
-    mf = check_manifest()
-    check_stats()
-    check_docs()
-    check_architecture()
-    check_secrets()
-    check_register()
+    if args.static:
+        print("自检（静态模式：版本/manifest/文档结构/架构/凭据；不运行 stats/ 回归）")
+        run_static_checks()
+    else:
+        check_manifest()
+        check_stats()
+        check_docs()
+        check_architecture()
+        check_secrets()
 
     for x in oks:
         print(f"  ✓ {x}")

@@ -10,7 +10,7 @@
 #   2. Only when none exists: downloads the official python.org embeddable ZIP (3.13.1, amd64),
 #      verifies its pinned SHA-256 and extracts it under the DSH-readable runtime directory.
 #      It does NOT edit PATH, the registry, file associations, or any other installed Python.
-#   3. Uses that Python to run the repository's own remote_sync.py install (HTTPS + blob SHA checks).
+#   3. Uses that Python to run the repository's single install implementation, install.py, with remote_sync.py beside it for HTTPS + blob SHA checks.
 #   4. Optionally imports a Lixinger token from a private local file into the local private store.
 #      The token is never accepted as a command-line value, never printed and never written to the repo.
 #
@@ -180,32 +180,43 @@ try {
     Write-Host "RUNTIME_DIR=$RuntimeDir"
     if ($DiscoverOnly) { exit 0 }
 
-    Write-Step "Installing repository from Gitee (HTTPS + per-file blob SHA verification) to $Dest"
+    Write-Step "Installing repository from Gitee (HTTPS + per-file blob SHA verification) to $Dest with install.py"
     if (-not (Test-Path -LiteralPath $Dest)) { New-Item -ItemType Directory -Path $Dest -Force | Out-Null }
     # Child-process only: make the embedded Python emit UTF-8 on every Windows code page.
     $env:PYTHONUTF8 = "1"
     $env:PYTHONIOENCODING = "utf-8"
-    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("iia_remote_sync_" + [guid]::NewGuid().ToString("N") + ".py")
+    $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("iia_install_" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+    $tmpInstall = Join-Path $tmpDir "install.py"
+    $tmpRemote = Join-Path $tmpDir "remote_sync.py"
+    $oldPythonPath = $env:PYTHONPATH
     try {
+        Save-Download "$raw/install.py" $tmpInstall
         if ($RemoteSyncPath) {
             if (-not (Test-Path -LiteralPath $RemoteSyncPath -PathType Leaf)) { throw "RemoteSyncPath not found: $RemoteSyncPath" }
-            Copy-Item -LiteralPath $RemoteSyncPath -Destination $tmp -Force
+            Copy-Item -LiteralPath $RemoteSyncPath -Destination $tmpRemote -Force
         } else {
-            Save-Download "$raw/remote_sync.py" $tmp
+            Save-Download "$raw/remote_sync.py" $tmpRemote
         }
-        & $py.Path $tmp install --dest $Dest
+        $env:PYTHONPATH = $tmpDir + $(if ($oldPythonPath) { ";" + $oldPythonPath } else { "" })
+        & $py.Path $tmpInstall --dest $Dest
         $rc = $LASTEXITCODE
     } finally {
-        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        $env:PYTHONPATH = $oldPythonPath
+        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
     }
-    if ($rc -ne 0) { throw "remote_sync.py install failed with exit code $rc" }
+    if ($rc -ne 0) { throw "install.py failed with exit code $rc" }
 
     $tokenImported = $false
     if ($LixingerTokenFile) {
         if (-not (Test-Path -LiteralPath $LixingerTokenFile -PathType Leaf)) { throw "LixingerTokenFile not found: $LixingerTokenFile" }
         Write-Step "Importing Lixinger token from private local file (value is never printed or stored in the repo)"
-        & $py.Path (Join-Path $Dest "token_restore.py") --from-file $LixingerTokenFile
-        if ($LASTEXITCODE -ne 0) { throw "Lixinger token import failed; token file was not accepted." }
+        $env:IIA_SETUP_REPO = $Dest
+        $env:IIA_SETUP_TOKEN_FILE = $LixingerTokenFile
+        & $py.Path -c "import os, pathlib, sys; sys.path.insert(0, os.environ['IIA_SETUP_REPO']); import token_restore; token_restore.install_from_private_file(pathlib.Path(os.environ['IIA_SETUP_TOKEN_FILE']))"
+        $tokenImportRc = $LASTEXITCODE
+        Remove-Item Env:IIA_SETUP_REPO, Env:IIA_SETUP_TOKEN_FILE -ErrorAction SilentlyContinue
+        if ($tokenImportRc -ne 0) { throw "Lixinger token import failed; token file was not accepted." }
         $tokenImported = $true
     }
 
@@ -213,19 +224,12 @@ try {
     Write-Host "BOOTSTRAP_OK" -ForegroundColor Green
     Write-Host "  Python : $($py.Path) (v$($py.Version), $($py.Source))"
     Write-Host "  Repo   : $Dest"
-    Write-Host "  Token  : $(if ($tokenImported) { 'imported from -LixingerTokenFile into local private store' } else { 'no import requested via -LixingerTokenFile; actual token/API status is reported by the read-only reminder below' })"
+    Write-Host "  Token  : $(if ($tokenImported) { 'imported from -LixingerTokenFile into local private store' } else { 'no import requested via -LixingerTokenFile; analysis will try private recovery once if token is missing' })"
     Write-Host "Next steps:"
     Write-Host "  cd `"$Dest`""
-    if (-not $tokenImported) { Write-Host "  # Put your Lixinger token in a private file on this machine, then: python token_restore.py --from-file <private-file>" }
-    Write-Host "  `"$($py.Path)`" session_start.py --no-update"
+    if (-not $tokenImported) { Write-Host "  # Put your Lixinger token in ~/.lixinger_tokens, or set IIA_TOKEN_FILE / IIA_TOKEN_URL for one automatic recovery attempt" }
+    Write-Host "  `"$($py.Path)`" install.py            # manual update (single update entry)"
     Write-Host "  `"$($py.Path)`" atlas.py <trigger>    # e.g. xuanzhi (the Chinese trigger word works in a UTF-8 terminal)"
-    # v391: automatic onboarding reminders on every fresh-machine bootstrap. Read-only, never blocks install.
-    $onboard = Join-Path $Dest "onboarding_check.py"
-    if (Test-Path -LiteralPath $onboard -PathType Leaf) {
-        Write-Host ""
-        try { & $py.Path $onboard } catch { Write-Host "REMINDER_SKIPPED: $($_.Exception.Message)" }
-        $global:LASTEXITCODE = 0
-    }
     exit 0
 } catch {
     Write-Err $_.Exception.Message

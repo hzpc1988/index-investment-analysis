@@ -26,6 +26,20 @@ def test_v471_atlas_publishes_complete_report_even_when_many_unjudged(tmp_path, 
     out = tmp_path / "atlas-out"
     trace = tmp_path / "trace"
     monkeypatch.setenv("IIA_P1A_TRACE_DIR", str(trace))
+    # 本用例只测交付编排：官方日历采集与 raw 归档由各自回归覆盖。
+    # 打桩后不发起真实网络请求，也不会把外部 trace 规范化复制进真实仓库 .iia_traces。
+    import calendar_provenance
+    import p1a_raw_receipts
+    import p1a_trace
+
+    monkeypatch.setattr(calendar_provenance, "capture_calendar_sources",
+                        lambda *a, **k: {"sources": []})
+    monkeypatch.setattr(calendar_provenance, "build_calendar_provenance",
+                        lambda *a, **k: {"verified": True})
+    monkeypatch.setattr(p1a_trace, "finalize_trace", lambda *a, **k: {})
+    monkeypatch.setattr(p1a_raw_receipts, "build",
+                        lambda *a, **k: {"success_receipts": 0, "failed_attempts": 0,
+                                         "coverage": {"p1a_complete": False}})
     # 本用例只测 atlas 的交付编排（子任务/封存均被桩）；IIA_P1A_TRACE_DIR 在
     # 生产会触发候选 B 在线刷新，绝不能在此改真实 docs/p1b0...json/缓存。
     monkeypatch.setattr(candidate_b, "refresh_cn", lambda *a, **k: {"available": True})

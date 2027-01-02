@@ -4,7 +4,6 @@ import datetime as dt
 import json
 import pathlib
 import re
-import shutil
 import tempfile
 import threading
 import time
@@ -13,6 +12,8 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+
+from conftest import force_rmtree
 
 import etf_shares
 
@@ -36,7 +37,7 @@ def _offline_and_isolated(monkeypatch):
         yield
     finally:
         etf_shares.clear_memory_cache()
-        shutil.rmtree(td, ignore_errors=True)
+        force_rmtree(td)
 
 
 # ---------------------------------------------------------------------------

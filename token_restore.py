@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""token_restore.py —— 私有渠道 token 自动恢复（v82）
+"""token_restore.py —— 私有渠道 token 自动恢复的内部实现。
 
 ## 为什么需要它
 
 用户原话：「跨终端跨平台跨对话全自动上行下载最新版本，这是目的」。
 v67–v77 用「公开仓库密文 + 公开常量」实现自动恢复，结果等于把 token 公开（v78 已删）。
-删掉之后，新沙箱/新终端又回到「人肉粘 token」——这是用户的真实痛点
-（WorkBuddy 容器看不到 Windows 的 `~`，就是同一件事的现场）。
+删掉之后，新沙箱/新终端又回到「人肉粘 token」——远程沙箱看不到 Windows 的 `~`，
+就是同一件事的现场。
 
 v82 给一条**安全的私有渠道**：token 只放在用户自己的私有位置，仓库只负责取。
 
@@ -16,7 +16,7 @@ v82 给一条**安全的私有渠道**：token 只放在用户自己的私有位
     IIA_TOKEN_HEADER  Authorization: Bearer …  可选，给需要鉴权的私有链接
 
 优先级：`LIXINGER_TOKEN` 环境变量（已有）> IIA_TOKEN_FILE > IIA_TOKEN_URL。
-只在**本机没有 token** 时触发（preflight 调用），不覆盖已有 token。
+只在**本机没有 token** 时由分析入口读取 token 的过程中触发一次，不覆盖已有 token。
 
 ## 安全边界（写清楚，不假装）
 
@@ -25,14 +25,7 @@ v82 给一条**安全的私有渠道**：token 只放在用户自己的私有位
 - 默认只接受 `https://`；`file://` 仅供本机/测试用，可用 `IIA_ALLOW_FILE_URL=0` 关掉。
 - 取到的 token 只打印前 4 位（掩码），不落日志。
 
-## 用法
-
-    python3 token_restore.py --status
-    python3 token_restore.py --from-file D:\\private\\token.txt
-    python3 token_restore.py --url https://private.example/token.txt
-    python3 token_restore.py --url https://private.example/token.json --header "Authorization: Bearer x"
-
-退出码：0 成功 / 2 没有可用来源 / 3 取到但解析失败
+本模块只提供内部函数，不再作为独立命令入口。
 """
 from __future__ import annotations
 
@@ -319,6 +312,27 @@ def auto_restore() -> tuple[bool, str]:
     return False, f"未设置 {ENV_URL} / {ENV_FILE}"
 
 
+_RESTORE_ATTEMPTED = False
+
+
+def restore_for_analysis_once() -> tuple[bool, str]:
+    """分析入口发现缺少 token 时的唯一一次自动恢复尝试。"""
+    global _RESTORE_ATTEMPTED
+    if _RESTORE_ATTEMPTED:
+        return False, "本次进程已尝试过自动恢复"
+    _RESTORE_ATTEMPTED = True
+    return auto_restore()
+
+
+def install_from_private_file(path: str | pathlib.Path) -> pathlib.Path:
+    """供首次安装的私有文件导入使用；不是对外命令。"""
+    p = pathlib.Path(path).expanduser()
+    tok = parse_token(p.read_text(encoding="utf-8", errors="replace"))
+    if not tok:
+        raise ValueError("文件中解析不出 token")
+    return install(tok)
+
+
 def local_token() -> str | None:
     """读「本机当前 token」：环境变量优先，其次本机明文池。不读仓库、不联网。"""
     env = os.environ.get("LIXINGER_TOKEN", "").strip()
@@ -327,72 +341,3 @@ def local_token() -> str | None:
     if TOKEN_FILE.is_file():
         return parse_token(TOKEN_FILE.read_text(encoding="utf-8", errors="replace"))
     return None
-
-
-def main(argv: list[str] | None = None) -> int:
-    import argparse
-    ap = argparse.ArgumentParser(
-        prog="token_restore.py",
-        description="私有渠道 token 恢复（v82；仓库只取，不存 token）")
-    ap.add_argument("--status", action="store_true", help="只报告来源状态，不联网")
-    ap.add_argument("--from-file", help="从本机私有文件恢复")
-    ap.add_argument("--url", help="从私有 HTTPS 地址恢复")
-    ap.add_argument("--header", default="", help='可选鉴权头，如 "Authorization: Bearer x"')
-    ap.add_argument("--dest", help="写入位置（默认 ~/.lixinger_tokens）")
-    ap.add_argument("--export", metavar="PATH",
-                    help="把本机现有 token 导出为纯文本（上传到**私有**网盘用；禁止提交进仓库）")
-    args = ap.parse_args(argv)
-
-    if args.export:
-        tok = local_token()
-        if not tok:
-            print("✗ 本机没有可导出的 token（先配一颗再导出）", file=sys.stderr)
-            return 2
-        out = pathlib.Path(args.export).expanduser()
-        out.write_text(tok + "\n", encoding="utf-8")
-        secure_io.harden(out)
-        print(f"✓ 已导出到 {out}：{mask(tok)}（请上传到你的**私有**网盘；不要提交进仓库）")
-        return 0
-
-    if args.status or not (args.from_file or args.url):
-        print(f"  token 池：{TOKEN_FILE}（存在={TOKEN_FILE.is_file()}）")
-        print(f"  {ENV_FILE}：{'已设置' if os.environ.get(ENV_FILE) else '未设置'}")
-        print(f"  {ENV_URL}：{'已设置' if os.environ.get(ENV_URL) else '未设置'}")
-        print("  提示：URL 可能含密钥，请用平台 secret 注入环境变量，不要写进仓库。")
-        return 0
-
-    text = ""
-    if args.from_file:
-        try:
-            text = pathlib.Path(args.from_file).read_text(encoding="utf-8", errors="replace")
-        except OSError as e:
-            print(f"✗ 读不到 {args.from_file}：{e}", file=sys.stderr)
-            return 2
-    else:
-        try:
-            text = _fetch(args.url, args.header)
-        except Exception as e:  # noqa: BLE001
-            # 默认只输出类别/HTTP code，不把底层异常文本（可能含签名 URL/header）写入日志。
-            code = getattr(e, "code", None)
-            summary = type(e).__name__ + (f" HTTP {code}" if code else "")
-            print(f"✗ 取不到 {_safe_url(args.url)}：{summary}", file=sys.stderr)
-            return 2
-
-    tok = parse_token(text)
-    if not tok:
-        print("✗ 内容里解析不出 token（支持纯 token / JSON {\"token\":…}）", file=sys.stderr)
-        return 3
-    p = install(tok, pathlib.Path(args.dest) if args.dest else None)
-    print(f"✓ 已写入 {p}：{mask(tok)}")
-    return 0
-
-
-if __name__ == "__main__":
-    # M-17/M-20：直接执行 CLI 时把 stdout/stderr 切到 UTF-8，
-    # 裸 Windows/GBK 管道打印 ✓/✗/emoji/中文不再 UnicodeEncodeError。
-    try:
-        import config
-        config.ensure_utf8_stdio()
-    except Exception:  # noqa: BLE001
-        pass
-    sys.exit(main())

@@ -6,7 +6,7 @@ description: >-
   不要反问要什么、不要只复述新闻、不要问怎么取数。
   输出估值分位、五档分区持有期统计、点位涨跌归因、相关性、财务分位、纪律回测，
   生成单文件 HTML 报告 + CSV。数据源理杏仁开放平台。
-version: 492
+version: 494
 ---
 
 # 指数投资分析技能
@@ -36,43 +36,29 @@ version: 492
 > - Python 3.12/3.13 的 import 崩溃已修（`stats/tradingcal.py` 不再手工加载 stdlib calendar）。
 > - 中文 Windows / 管道输出不再因 emoji 崩溃（入口统一 UTF-8）。
 > - **token 不再从公开仓库自动恢复**（v67–v77 的设计已证实会把 token 公开）。
->   本机没有 token 时：先跑 `--synthetic` 验证链路，再看 `TOKEN-恢复指引.md`。
-> - 程序更新不再依赖 git：`python remote_sync.py pull`。
+>   本机缺 token 时，分析入口最多自动尝试一次从 `IIA_TOKEN_FILE` / `IIA_TOKEN_URL` 恢复；没有私有来源就直接报错。只想验证计算链路可跑 `--synthetic`，配置见 `TOKEN-恢复指引.md`。
+> - 更新统一手动执行 `python install.py`；分析入口不自动拉取、不自动替换自身。
 
-> **执行前版本自检（v239 起）**：先读仓库 `VERSION`；若与本文件 frontmatter `version` 不一致，先 `python remote_sync.py pull` 并重新安装技能副本，禁止用旧路由执行。
-> **发布完整性闸门（v244 起）**：启动时执行 `python release_verify.py`；VERSION / manifest / 方案 / 记录 / SKILL / docs_sha256 不一致就停止，不允许跑残缺版本。
-> **换机零 Python 引导（v390，Windows）**：新终端没有 Python 也可运行仓库 `setup.ps1`：先自动发现已有 Python，没有才下载并 SHA-256 校验官方 embeddable Python 到 DSH 可读私有目录，再走 `remote_sync.py install`。理杏仁 token 仍必须由用户私密放一次；Gitee 写令牌只给发布机。
-> **换机自动提醒（v391）**：`setup.ps1` 安装完成后自动运行只读 `onboarding_check.py`：缺失/失效时提醒配置或更新 Gitee 写令牌（仅发布需要）与理杏仁 API（含订阅续费提示）；有效时确认。只读、不打印令牌、不阻止安装分析。
-> **本地残留清理（v487 职责收口）：完全退出分析主路径，只由显式维护命令执行**。`atlas.py`、`analyze.py`、`run.py`、`screen.py`、`distribution.py`、`precompute.py`、`python -m iia <verb>` 与 `session_start.py` 默认都不再自动清理、不删除测试临时目录/旧报告/全仓缓存；清理只由 `python iia_cleanup.py --apply`（或 `session_start.py --cleanup` 显式 opt-in）执行，审计写到被忽略的 `cache/.gc/cleanup_audit.jsonl`。旧封存报告日常只做轻量验封（seal/哈希绑定/签名/锚账本，离线可验），不重放 73 项业务审计；完整审计只在新报告签发/封签与显式法证复核时执行。旧封签报告被更新有效组取代后可按保留策略清理（删前轻量复验；哈希/签名/锚硬错误、链接/越界、`.building` 仍阻止清理；最新组保护）。测试/CI 自己清理 `.test_tmp`（pytest 会话收尾/下次启动兜底）；`_sync_conflicts/` 默认永不自动删，只有用户明确同意才可 `--purge-conflicts`。
+> **换机零 Python 引导（v390，Windows）**：新终端没有 Python 也可运行仓库 `setup.ps1`：先自动发现已有 Python，没有才下载并 SHA-256 校验官方 embeddable Python 到 DSH 可读私有目录，再引导执行仓库唯一 `install.py`。理杏仁 token 仍必须由用户私密放一次；Gitee 写令牌只给发布机。
+> **本地残留清理：完全退出分析主路径，只由显式维护命令执行**。`atlas.py`、`analyze.py`、`run.py`、`screen.py`、`distribution.py` 默认都不再自动清理、不删除测试临时目录/旧报告/全仓缓存；清理只由 `python iia_cleanup.py --apply` 执行，审计写到被忽略的 `cache/.gc/cleanup_audit.jsonl`。旧封存报告日常只做轻量验封（seal/哈希绑定/签名/锚账本，离线可验），不重放 73 项业务审计；完整审计只在新报告签发/封签与显式法证复核时执行。旧封签报告被更新有效组取代后可按保留策略清理（删前轻量复验；哈希/签名/锚硬错误、链接/越界、`.building` 仍阻止清理；最新组保护）。测试使用仓库外每次会话独立临时目录，正常/失败结束强制删除，下次启动兜底回收，仓库内不留 `.pytest_tmp`/`.test_tmp`/`.pytest_cache`；`.iia_traces` 只保留仍被封存报告引用的目录，其余随显式清理回收；`_sync_conflicts/` 默认永不自动删，只有用户明确同意才可 `--purge-conflicts`。
 
 ## 快速开始
 
-**首选（POSIX shell）**：直接打指数词本身，没有命令名：
+**DSH 对话**：直接说指数名（如 `沪深300`）或触发词；技能路由到 `analyze.py` / `atlas.py`，不依赖任何 shell 钩子。
+
+**终端**：POSIX 用 `./zhisu 沪深300`，Windows 用 `zhisu.cmd 沪深300`，或直接 `python analyze.py 沪深300`。
 
 ```bash
-沪深300        # 中文全名
-000300         # 代码
-hs300          # 口语简称
-```
+# 首次安装：Windows 用 setup.ps1（零 Python 引导），Linux/macOS 用 setup.sh；两者只引导 install.py
+# 已有环境手动更新（唯一更新入口）
+python install.py
 
-**Windows**（没有 command_not_found 钩子）：用随仓库提供的 `zhisu.cmd`，
-或者 `python analyze.py 沪深300`。
-
-```bash
-# 会话开场一条命令（推荐给任何 AI）：程序对齐 + token 私有渠道恢复 + 预检
-python session_start.py
-
-# 零命令开场（新环境：下载仓库 + 装依赖提示 + 预检；不再需要 git）
-python remote_sync.py install --dest <目录>
-# 或 POSIX: curl -fsSL .../setup.sh | bash；Windows: powershell -File setup.ps1
-
-python preflight.py          # 每次新对话开头
-python analyze.py 沪深300     # 底层等价写法
+python analyze.py 沪深300
 
 # 附加条件直接跟参数
-沪深300 --from 2016-01-01
-沪深300 --synthetic          # 无 token 时验证计算链路，报告强制标注「合成数据」
-沪深300 --offline            # 只用已落盘缓存（无 pyarrow 时读 JSON 回落）
+python analyze.py 沪深300 --from 2016-01-01
+python analyze.py 沪深300 --synthetic   # 无 token 时验证计算链路，报告强制标注「合成数据」
+python analyze.py 沪深300 --offline     # 只用已落盘缓存（无 pyarrow 时读 JSON 回落）
 ```
 
 > **封存与 P1a trace（v470 起）**：`atlas.py` 默认自动创建 P1a trace 并签发封存报告；单指数正式运行默认写入受管 `reports_single/<area>/<code>/<day>/` 并封存。自定义 `--out` 的单指数报告默认不自动写入受管目录，需显式 `IIA_SINGLE_SEALED=1` 才封存；`IIA_P1A_TRACE_DIR` 可指定或复用 trace 目录。**最新交易日**按各市场官方/权威交易日历取不晚于当前当地日期的最近一个交易日；盘中可为当天，不要求已收盘；周末节假日取此前交易日。它是日历事实，不代表T日数据齐全；实际采用值所属日在明细写**最新数据日期**（不晚于该市场最新交易日，可为T/T-1/T-2）。个别指数资料不全，照实单列并照常出报告，不再按未判定比例拒发；只有运行中止才按交易日历回退重算，旧有效报告在回退期间保持。`--data-end YYYY-MM-DD` 的对外名称是**指定历史交易日**。
@@ -88,7 +74,7 @@ python analyze.py 沪深300     # 底层等价写法
 | `config.py` | ① 配置 | token / 限流 36次2秒 / 区域路由 / 超时重试 / UTF-8 输出 |
 | `contracts.py` | ② 契约 | schema 校验 + **只暴露 `reportDate`** + 降级 |
 | `data_source.py` | ③ 数据 | 令牌桶 + 10 年分片 + 429 退避 + 401 降级 + cn/hk/us 路由 |
-| `precompute.py` | ④ 预计算 | Parquet/JSON 双后端 + **增量缓存** + 断点续传 + 557 覆盖校验 + `warmup/coverage` CLI |
+| `precompute.py` | ④ 预计算 | Parquet/JSON 双后端 + **增量缓存** + 断点续传 + 557 覆盖校验（内部模块） |
 | `stats/` | ⑤ 统计 | 分位/日历/持有期/归因/相关性/财务/回测（纯函数） |
 | `report.py` | ⑤ 报告 | 单文件 HTML（8 段固定版面） |
 | `run.py` | ⑥ 编排 | 指数名 → 全报告 |
@@ -102,10 +88,7 @@ python analyze.py 沪深300     # 底层等价写法
 | `atlas.py` | 合并入口 | 功能一 + 功能二一次运行 + 合并页 |
 | `index_universe.py` | 入口 | 指数清单（557 条）+ 五级解析 |
 | `remote_sync.py` | 运维 | 不依赖 git 的下载/发布最新程序（v78） |
-| `token_restore.py` | 运维 | 私有渠道 token 恢复（v82，`IIA_TOKEN_URL`/`IIA_TOKEN_FILE`） |
-| `iia/` / `serve.py` | 入口/服务 | 统一 CLI（v82）与手机浏览器报告服务（v82；v84 可选鉴权/缓存） |
 | `AUTO.md` §3.5 | 契约 | 稳定入口/发布规约/回滚（版本升级不破坏客户端） |
-| `docs_sync.py` | 文档 | 本地/网盘文档与 Gitee main 对齐（v88；不碰代码/token） |
 
 ## token：安全与恢复（v78 重写）
 
@@ -113,14 +96,12 @@ python analyze.py 沪深300     # 底层等价写法
 = 任何人可离线解出 token。现在的规则只有三条：
 
 1. token 只存本机：`~/.lixinger_tokens`（一行一个，600）。**绝不进仓库、绝不上传**。
-2. 新终端 / 新对话：由用户用私有渠道（密码管理器 / 私有网盘 / 平台 secret）放一次。
-   `python token_pool_cli.py install` / `paste` 可辅助搬运。
-3. 报 `Token权限验证错误`：先 `python preflight.py`（真请求探活）。
-   若确认**订阅到期**，去理杏仁**续费**；**不要新建 token**（同一账号多颗共用订阅，一起失效）。
+2. 新终端 / 新对话：由用户用私有渠道（密码管理器 / 私有网盘 / 平台 secret）放一次；或把 token 放在私有文件，设置 `IIA_TOKEN_FILE`（也可 `IIA_TOKEN_URL`）。
+3. 分析入口发现缺 token 时最多自动尝试恢复一次；没有私有来源就直接报错，不提供单独的恢复/探活命令。
+4. 报 `Token权限验证错误` 时先确认**订阅是否到期**；到期请去理杏仁**续费**，**不要新建 token**（同一账号多颗共用订阅，一起失效）。
 
 ```bash
-python preflight.py          # 真实请求探活
-python token_pool_cli.py export --to-clipboard   # 手工搬到另一台机（走私有渠道）
+python analyze.py 沪深300    # 缺 token 时会自动尝试一次私有来源恢复；随后直接报错或继续
 ```
 
 ## 能力边界（真假表，不含糊）
@@ -131,14 +112,12 @@ python token_pool_cli.py export --to-clipboard   # 手工搬到另一台机（�
 | Python 3.13 / 中文 Windows 能跑 | ✅ 真（v78 修） | 旧版 `analyze.py` 在 3.12+ 直接 import 崩溃、emoji 管道崩溃 |
 | 无 token 也能跑通功能三合成链路 | ✅ 真（但出的是合成数据） | `analyze.py <指数> --synthetic`，报告顶部强制打「合成数据」横幅；`atlas.py` 无合成模式 |
 | token 失效时能出旧报告 | ✅ 真 | `--offline` 用缓存，报告标注数据截止日 |
-| token 换终端自动恢复 | ✅ 真（v82） | 私有渠道：`IIA_TOKEN_URL`/`IIA_TOKEN_FILE` → preflight 自动恢复；仓库不保存 token |
-| 每天自动检查 token | ✅ 代码齐了 | `token_probe.py` + `install_probe.py`；调度要装到本机 |
-| `remote_sync` 安装副本自动更新 | ✅ 真（仅限该副本） | 带 `.iia_sync.json` 的副本由 `analyze.py` 入口静默 pull；git clone 副本不会自动更新，需显式同步 |
+| token 换终端自动恢复 | ⚠️ 受限 | 仅设置了 `IIA_TOKEN_FILE` / `IIA_TOKEN_URL` 时，分析入口缺 token 自动尝试一次；无私有来源直接报错；仓库不保存 token |
+| 分析入口自动更新 | ❌ 假 | 分析入口不拉取、不替换自身；需要更新时手动运行 `python install.py` |
 | 财务分位一定能出 | ❌ 假 | 需 ≥21 季；不足则明确标「财务数据不足」 |
 | 相邻样本可当独立样本检验 | ❌ 假 | 自相关 0.9985，名义 4545 个的有效独立只有约 18 个 |
 | 归因残差≈0 说明模型准 | ❌ 假 | 是**数学闭合**，非经验发现 |
 | 仓库自身会在变更后自动提交推送 | ❌ 假 | 仓库本身无文件监听或后台推送守护；需执行者运行 `remote_sync.py push`/`release.py`（外部助手可被规则要求自动执行） |
-| 557 只指数一键全跑 | ✅ 真（v80） | `python precompute.py warmup --limit 0` 批量抓取；`coverage` 校验缺哪些；需 token/额度，默认只跑 3 只防误触 |
 
 ## 口径纪律（方案 §九 锁定清单 Q1–Q35 的摘要）
 

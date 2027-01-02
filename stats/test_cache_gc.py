@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """P1-b 缓存治理测试：分层判定 / 安全规则 / 目标容量 / 离线回落。
 
-这些测试只动仓库内 `.test_tmp/<uuid>`（DSH/Windows 沙箱可写），**不碰真实 cache/**。
+这些测试只动 pytest 托管的仓库外临时目录（tmp_path），**不碰真实 cache/**。
 重点锁三件事：
 
 1. 默认只读：不加 `--apply` 一个文件都不删；
@@ -14,11 +14,9 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import shutil
 import subprocess
 import sys
 import time
-import uuid
 
 import pytest
 
@@ -32,16 +30,9 @@ import precompute        # noqa: E402
 
 
 @pytest.fixture()
-def tmp():
-    """不用 pytest 的 tmp_path：DSH/Windows 沙箱会拒绝 mkdtemp 出来的目录。"""
-    root = BASE / ".test_tmp"
-    root.mkdir(exist_ok=True)
-    d = root / uuid.uuid4().hex
-    d.mkdir()
-    try:
-        yield d
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
+def tmp(tmp_path):
+    """pytest 托管的仓库外临时目录；不写仓库 .test_tmp，也不碰真实 cache/。"""
+    return tmp_path
 
 
 def _write(path: pathlib.Path, payload, mtime: float | None = None) -> pathlib.Path:

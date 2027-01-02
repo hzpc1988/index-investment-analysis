@@ -15,11 +15,12 @@ Gitee Go / GitHub Actions 可以跑，但**本机中文 Windows 没有 git 也�
   ④ 版本/文档/代码锁：version_consistency.py --check（**quick 也跑**；
      改任何受控文件却不更新 version_lock.json 会被拦下）
   ⑤ 凭据扫描：`check_no_secret.py`（无 git 时回落到目录遍历；**quick 也跑**）
-  ⑥ 平台回归：自动发现 `stats/` 全部测试（完整模式；与平台 CI 的完整 `ci_check.py` 同源）
+  ⑥ 平台回归：自动发现 `stats/` 全部测试（仅完整模式；平台 CI 的测试任务直接运行
+     `pytest stats`，静态任务运行 `ci_check.py --quick`，不再重复跑静态检查）
 
 用法：
-  python ci_check.py --quick     # ① ② ③ ④ ⑤（不含回归；提交前/pre-commit 用）
-  python ci_check.py             # 全部 ①–⑥（CI 用）
+  python ci_check.py --quick     # ① ② ③ ④ ⑤（不含回归；CI 静态任务用）
+  python ci_check.py             # 全部 ①–⑥（本地完整闸门；会跑整套 pytest）
 退出码：0 通过 / 1 失败
 """
 from __future__ import annotations
@@ -114,11 +115,12 @@ def step_version() -> bool:
     if not m or int(m.group(1)) != ver:
         print(f"  ✗ SKILL.md version={m.group(1) if m else None} ≠ VERSION={ver}")
         ok = False
-    # 文档指纹：防止「改了方案/记录却没升版」
+    # 文档指纹：防止「改了方案/记录却没升版」。唯一实现在 version_consistency，
+    # 与 release.py / version_lock 共用同一算法与文件清单。
     try:
         sys.path.insert(0, str(BASE))
-        import precommit_check as pcc
-        live = pcc.docs_fingerprint(list(pcc.DOC_FILES))
+        import version_consistency as vc
+        live = vc.docs_fingerprint(list(vc.DOC_FILES), base=BASE)
         rec = mf.get("docs_sha256")
         if not live or live != rec:
             print(f"  ✗ 文档指纹不一致（live={str(live)[:12]}… rec={str(rec)[:12]}…）"
@@ -181,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
         print(__doc__)
         return 0
     print(f"ci_check（{'quick' if quick else 'full'}）")
-    # 凭据扫描与版本锁必须始终在闸门里：quick / pre-commit 也不得跳过（M-13/M-18）。
+    # 凭据扫描与版本锁必须始终在闸门里：quick 也不得跳过（M-13/M-18）。
     results = [step_compile(), step_version(), step_docs_current(),
                step_version_lock(), step_secrets()]
     if not quick:

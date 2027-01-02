@@ -14,7 +14,8 @@
 
 硬约束（详见 §〇 与 论证过程记录）：
   1. 版本号唯一真源 = 根目录 `VERSION` 文件（纯整数）。
-  2. `release.py` 是唯一自动入口；绕过它手工 `git commit` 会被 pre-commit hook 拦下。
+  2. `release.py` 是唯一自动入口；仓库不安装提交/推送 Git 钩子，版本/文档一致性
+     由 selfcheck、ci_check 与 version_lock 静态闸门把关。
   3. 网盘发布失败 → 不提交、不推送（避免「代码以为发了、文档其实没发」）。
 
 退出码：0 成功 / 1 自检未过 / 2 构建或文档闸门失败 / 3 网盘失败 / 4 git 失败
@@ -207,23 +208,23 @@ def stale_tickets() -> list[str]:
     return stale
 
 
-def pcc_fp() -> str:
-    """当前四份文档指纹（**只调用 precommit_check，不在这里重算一遍**）。
+def docs_fp() -> str:
+    """当前两份交付文档（md）的合并指纹；唯一实现在 version_consistency.docs_fingerprint。
 
     复制一份算法是最容易出的错：两份实现漂移之后，闸门要么永远逼升版，
     要么永远放行——而两种表现都不会报错。
     """
-    import precommit_check as pcc
-    return pcc.docs_fingerprint(list(pcc.DOC_FILES)) or ""
+    import version_consistency as vc
+    return vc.docs_fingerprint(list(vc.DOC_FILES), base=BASE) or ""
 
 
 def record_docs_fingerprint() -> bool:
-    """把当前四份文档的指纹写进 manifest.json，并随后重写 version_lock。返回是否成功。
+    """把当前两份交付文档（md）的指纹写进 manifest.json，并随后重写 version_lock。返回是否成功。
 
-    与 `precommit_check.py` 的 `docs_fingerprint()` **必须同算法同一个文件清单**：
-    两处算法一旦漂移，闸门会永远认为「文档变了」，于是每次提交都逼升版；
-    或者反过来永远认为「没变」，把真改动放过去。所以这里不各写一份，
-    直接复用 precommit_check 的实现，只留一个真正的来源。
+    文档指纹只有一份实现（`version_consistency.docs_fingerprint`），文件清单
+    也只有一份（`version_consistency.DOC_FILES`）：manifest.docs_sha256、
+    version_lock、ci_check 与 release 都调用它。算法一旦漂移，闸门会永远认为
+    「文档变了」而每次逼升版，或者反过来把真改动放过去。
 
     R-01 残余修复：manifest 读写、lock_before 读取等**所有**异常都在本函数内
     捕获并尽力回滚本函数已改的文件；main() 调用处另有 `_restore(backup)` 兜底。
@@ -235,14 +236,14 @@ def record_docs_fingerprint() -> bool:
     lock_snapshot_taken = False
     lock_attempted = False
     try:
-        import precommit_check as pcc
-        cur = pcc.docs_fingerprint([d for d in pcc.DOC_FILES])
+        import version_consistency
+        cur = version_consistency.docs_fingerprint(
+            list(version_consistency.DOC_FILES), base=BASE)
         if not cur:
             print("  ✗ 文档指纹计算为空（文档缺失或不可读）")
             return False
         m = json.loads(man.read_text(encoding="utf-8"))
         man_before = man.read_bytes()
-        import version_consistency
         lock_path = pathlib.Path(version_consistency.LOCK)
         # lock_before 读取异常也在这里捕获：不能等 manifest 写完才炸在外面。
         lock_before = lock_path.read_bytes() if lock_path.is_file() else None
@@ -290,8 +291,9 @@ def _refresh_manifest_docs_sha() -> None:
     manifest 文档指纹，M-16 收紧 write_lock 后必须先同步这一项。后续
     `record_docs_fingerprint()` 会在 append_record/CHANGELOG 定稿后再次记账。
     """
-    import precommit_check as pcc
-    cur = pcc.docs_fingerprint(list(pcc.DOC_FILES))
+    import version_consistency
+    cur = version_consistency.docs_fingerprint(
+        list(version_consistency.DOC_FILES), base=BASE)
     if not cur:
         raise RuntimeError("文档指纹计算为空（方案/记录缺失或不可读），无法写锁")
     man = pathlib.Path(MANIFEST)
@@ -319,7 +321,7 @@ def sync_version(new: int) -> None:
     否则会出现「VERSION 已是 31、方案还写着 30」的半成品版本，比直接失败更难查。
     """
     # R-01：事务范围覆盖所有会被写入的载体 —— VERSION/manifest/SKILL/方案/记录、
-    # docs_current 生成的全部文档与自动块（README/AGENTS/AUTO/WORKBUDDY/TOKEN 等）、
+    # docs_current 生成的全部文档与自动块（README/AGENTS/AUTO/TOKEN 等）、
     # version_lock.json 以及构建产物 HTML。任何一步异常都整体还原后重新抛出；
     # docs_current.write_all / version_consistency.write_lock 失败不再只告警继续。
     snap = _snapshot_version_files()
@@ -328,7 +330,7 @@ def sync_version(new: int) -> None:
         # 生成类文档随版本自动重写，README/AGENTS/AUTO/TOKEN 不再手动漂移。
         import docs_current
         docs_current.write_all()
-        # M-14：bump_version 只调用 sync_version；必须先补记录版本表占位行，
+        # M-14：单独升版也只调用 sync_version；必须先补记录版本表占位行，
         # 否则 release 预检 gate_docs 的 Checker 会报“记录版本表缺少第 N 行”。
         # release 正式 append_record(new, note) 会把占位行幂等更新为真实说明。
         append_record(new, _RECORD_PLACEHOLDER)
@@ -596,6 +598,16 @@ def _is_selfcheck_fail_line(line: str) -> bool:
     return s.startswith("✗") or s.startswith("[X]")
 
 
+def _run_selfcheck_cli(static: bool = False):
+    """运行 selfcheck 子进程；static=True 时传 --static（只跑静态检查，不跑 pytest）。"""
+    cmd = [sys.executable, str(BASE / "selfcheck.py")]
+    if static:
+        cmd.append("--static")
+    return subprocess.run(cmd, cwd=BASE, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=3600,
+                          env=_selfcheck_child_env())
+
+
 def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
     """跑 selfcheck。`allow_version_drift=True` 时**只忽略版本不一致那两条**。
 
@@ -607,7 +619,7 @@ def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
       只有「改动正好不触发版本检查」时才发布得出去。
 
       正确性并没有被放宽：版本一致性在 sync_version **之后**还会再检一次
-      （下面第 ⑤ 步），那一次是不带开关的严格模式。所以这里放开，
+      （下面第 ⑤ 步的 gate_selfcheck_static，不带开关的严格静态模式）。所以这里放开，
       只是把「版本不一致」这一个已知的、马上就要被修掉的中间态放行，
       其余所有检查（回归、方案结构、架构完整性）一条都不放过。
     """
@@ -623,10 +635,7 @@ def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
         # **具体哪一项没过，一个字都没留下**，只能手工再跑一次 selfcheck.py 才知道。
         # 捕获之后把 ✗ 行原样打出来：失败必须自带理由，否则等于没报。
         try:
-            r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
-                               cwd=BASE, capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=3600,
-                               env=_selfcheck_child_env())
+            r = _run_selfcheck_cli()
         except subprocess.TimeoutExpired:
             print("  ✗ 自检超时，未通过")
             return False
@@ -654,10 +663,7 @@ def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
             print("  ✓ 自检通过（退出码 0）")
         return r.returncode == 0
     try:
-        r = subprocess.run([sys.executable, str(BASE / "selfcheck.py")],
-                           cwd=BASE, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=3600,
-                           env=_selfcheck_child_env())
+        r = _run_selfcheck_cli()
     except subprocess.TimeoutExpired as e:
         print("  ✗ 自检预检超时，未通过（不允许放行）")
         return False
@@ -691,7 +697,7 @@ def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
     if r.returncode != 0:
         # probe F + R-1：非零退出必须区分“仅版本漂移（真实 selfcheck 返回 1）”
         # 与“崩溃/截断/其它失败”。只有可解析且计数自洽、全部失败都是版本类时
-        # 才允许预检放行；后续第 ④b 同步注册副本、同步后严格自检仍会复核。
+        # 才允许预检放行；后续第 ⑤ 步同步后的静态严格自检仍会复核。
         m_count = re.search(r"自检未通过[：:]\s*(\d+)\s*项错误", out)
         declared = int(m_count.group(1)) if m_count else None
         only_version = (
@@ -703,7 +709,7 @@ def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
             and declared == len(fail_lines) == len(version_fails)
         )
         if only_version:
-            print("  ⋯ 预检仅发现版本类失败，允许继续到第 ④ 步同步（同步后严格自检仍会拦截其它问题）")
+            print("  ⋯ 预检仅发现版本类失败，允许继续到第 ④ 步同步（同步后静态自检仍会拦截其它问题）")
             return True
         reasons: list[str] = []
         if r.returncode != 1:
@@ -727,6 +733,41 @@ def gate_selfcheck(*, allow_version_drift: bool = False) -> bool:
     if bad:
         print("  ✗ 存在非版本类失败，见上")
         return False
+    return True
+
+
+def gate_selfcheck_static() -> bool:
+    """版本同步后的静态一致性闸门：只跑 `selfcheck.py --static`。
+
+    v493：完整 selfcheck（含 stats/ 全套 pytest）只在改动版本/文档/生成文档等文件
+    **之前**跑一次（`gate_selfcheck(allow_version_drift=True)`）。同步完成后
+    这里只复核版本/manifest/文档结构/架构/凭据，绝不再次启动整套 pytest；
+    版本锁与文档指纹由后面的 record_docs_fingerprint / finalize_version_lock 复核。
+    """
+    print("── ⑤ 同步后静态一致性自检（不运行 pytest）──")
+    try:
+        r = _run_selfcheck_cli(static=True)
+    except subprocess.TimeoutExpired:
+        print("  ✗ 静态自检超时，未通过")
+        return False
+    except Exception as e:  # noqa: BLE001
+        print(f"  ✗ 静态自检无法执行：{type(e).__name__}: {e}")
+        return False
+    out = (r.stdout or "") + (r.stderr or "")
+    fails = [ln.strip() for ln in out.splitlines() if _is_selfcheck_fail_line(ln)]
+    for ln in fails:
+        print("  " + ln)
+    if r.returncode != 0:
+        if not fails:
+            print("  ✗ selfcheck --static 整体失败，但没有输出 ✗ 行——"
+                  "请直接跑 python3 selfcheck.py --static 查看")
+        print(f"  ✗ 同步后静态自检未通过（{len(fails)} 项失败，见上）")
+        return False
+    lines = [l.strip() for l in out.splitlines()]
+    for s in lines:
+        if s.startswith(("✓", "通过", "自检通过")):
+            print("  " + s)
+    print("  ✓ 同步后静态一致性自检通过（退出码 0，未运行 pytest）")
     return True
 
 
@@ -808,8 +849,7 @@ def gate_docs(publish: bool, dry_run: bool = False,
 
 # ---------------------------------------------------------------- 版本文件快照
 
-_GENERATED_DOC_NAMES = ("README.md", "AGENTS.md", "AUTO.md", "WORKBUDDY.md",
-                         "TOKEN-恢复指引.md")
+_GENERATED_DOC_NAMES = ("README.md", "AGENTS.md", "AUTO.md", "TOKEN-恢复指引.md")
 
 
 def _version_files():
@@ -883,105 +923,6 @@ def _restore(snap: dict) -> bool:
             ok = False
             print(f"  ✗ 回滚失败 {p}：{type(e).__name__}: {e}")
     return ok
-
-
-def _registration_dir() -> pathlib.Path | None:
-    """外部技能注册副本目录（install.step_register 实际写入的位置）。"""
-    try:
-        import install
-        home = getattr(install, "SKILLS_HOME", None)
-        sid = getattr(install, "SKILL_ID", "index-investment-analysis")
-        if home is None:
-            home = pathlib.Path.home() / ".codebuddy" / "skills"
-        return pathlib.Path(home) / str(sid)
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def _snapshot_registration() -> dict | None:
-    """R-01 残余：快照外部注册副本目录内现有文件，供失败时真实回滚。
-
-    step_register 写的是 `SKILL.md`、`.points_to`（当前这两个）且不在仓库内，
-    之前的 `_restore(backup)` 只能回滚仓库文件，导致仓库 vN / 注册副本 vN+1
-    的半版本。这里快照实际目录内全部文件，并在恢复时删除注册阶段新增的文件。
-    """
-    target = _registration_dir()
-    if target is None:
-        return None
-    snap = {"target": target, "dir_existed": target.is_dir(), "files": {}}
-    if target.is_dir():
-        for p in sorted(target.rglob("*")):
-            try:
-                if p.is_file() and not p.is_symlink():
-                    snap["files"][p] = p.read_bytes()
-            except OSError as e:
-                raise RuntimeError(f"无法备份注册副本 {p}：{type(e).__name__}: {e}") from e
-    return snap
-
-
-def _registration_needs_sync(new: int) -> bool:
-    """M-14：注册副本存在且版本≠目标时，即使 new==old（bump_version 后）也要同步。"""
-    target = _registration_dir()
-    if target is None:
-        return False
-    skill = target / "SKILL.md"
-    if not skill.is_file():
-        # 未安装注册副本时沿用旧行为：仅升版流程 (new != old) 会创建它；
-        # 同版本重跑不凭空安装。
-        return False
-    try:
-        text = skill.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return True
-    m = re.search(r"(?m)^version:\s*(\d+)\s*$", text)
-    if not m:
-        return True
-    try:
-        return int(m.group(1)) != int(new)
-    except ValueError:
-        return True
-
-
-def _restore_registration(snap: dict | None) -> bool:
-    if not snap:
-        return True
-    target = pathlib.Path(snap["target"])
-    files = snap["files"]
-    ok = True
-    # 先删注册阶段新写入的文件（snapshot 里没有的），再还原旧文件
-    if target.is_dir():
-        for p in sorted(target.rglob("*")):
-            try:
-                if p.is_file() or p.is_symlink():
-                    if p not in files:
-                        p.unlink()
-            except OSError as e:
-                ok = False
-                print(f"  ✗ 回滚注册副本失败 {p}：{type(e).__name__}: {e}")
-    for p, data in files.items():
-        try:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(data)
-        except OSError as e:
-            ok = False
-            print(f"  ✗ 回滚注册副本失败 {p}：{type(e).__name__}: {e}")
-    if not snap.get("dir_existed") and target.is_dir():
-        try:
-            for d in sorted((d for d in target.rglob("*") if d.is_dir()), reverse=True):
-                try:
-                    d.rmdir()
-                except OSError:
-                    pass
-            target.rmdir()
-        except OSError:
-            pass
-    return ok
-
-
-def _restore_all(backup: dict, reg_backup: dict | None) -> bool:
-    ok_repo = _restore(backup)
-    ok_reg = _restore_registration(reg_backup)
-    return ok_repo and ok_reg
 
 
 def _git_toplevel() -> pathlib.Path | None:
@@ -1254,7 +1195,6 @@ def main():
     except Exception as e:  # noqa: BLE001
         print(f"\n  ✗ 版本事务备份失败，未改动任何文件：{type(e).__name__}: {e}")
         return 1
-    reg_backup: dict | None = None
 
     if not record_release_review(new, gov_info):
         ok_restore = _restore(backup)
@@ -1290,47 +1230,17 @@ def main():
             return 1
         print(f"  ✓ VERSION / manifest / 方案 / 记录 已同步到 v{new}（含日期）")
 
-    # ④b 同步技能注册副本（v60 补）
-    #
-    # ⚠️ 这一步**必须在 ⑤ 自检之前**，否则每次发布都必然失败：
-    #    `check_register()` 要求「注册副本 version == VERSION」，
-    #    而刚把 VERSION 改成 new 时，注册副本里还写着 old —— 必然红。
-    #    v60 第一次跑就是这么卡住的：升到 v60 → 立刻自检 → 报注册副本 v59 →
-    #    回滚。报错信息还建议「跑一次 python3 install.py」，
-    #    而 problem 恰恰是**发布流程本身没做这件事**，不是人忘了做。
-    #
-    #    这与 v58 那次「检查项写进闸门 ≠ 检查项有效」是同一类：检查是对的，
-    #    修的是流程顺序。注册副本是**第五处版本载体**，`sync_version()`
-    #    只管前四处（VERSION/manifest/方案/记录），第五处由这里负责。
-    if new != old or _registration_needs_sync(new):
-        try:
-            reg_backup = _snapshot_registration()
-        except Exception as e:  # noqa: BLE001
-            ok_restore = _restore(backup)
-            print(f"  ✗ 注册副本快照失败，未改动任何文件"
-                  f"{'（仓库已回滚）' if ok_restore else '（仓库回滚未完成）'}："
-                  f"{type(e).__name__}: {e}")
-            return 1
-        try:
-            import install as _install  # noqa: PLC0415
-            _install.step_register(BASE)
-            print(f"  ✓ 技能注册副本已同步到 v{new}")
-        except (Exception, SystemExit) as e:  # noqa: BLE001
-            ok_restore = _restore_all(backup, reg_backup)
-            print(f"  ✗ 注册副本同步失败{'已回滚' if ok_restore else '，回滚未完成'}："
-                  f"{type(e).__name__}: {e}")
-            return 1
-
-    # ⑤ 同步后再自检一次，抓版本漂移
+    # ⑤ 同步后只跑静态一致性自检（版本漂移 + 文档结构/架构/凭据），
+    #    不再重复整套 pytest：完整 selfcheck 已在 ③ 写过文件之前跑过。
     try:
-        selfcheck_ok = gate_selfcheck()
+        selfcheck_ok = gate_selfcheck_static()
     except (Exception, SystemExit) as e:  # noqa: BLE001
         selfcheck_ok = False
-        print(f"  ✗ 同步后自检异常：{type(e).__name__}: {e}")
+        print(f"  ✗ 同步后静态自检异常：{type(e).__name__}: {e}")
     if not selfcheck_ok:
-        ok_restore = _restore_all(backup, reg_backup)
-        print("\n同步后自检未通过，" + ("已回滚全部版本文件。" if ok_restore
-                                       else "回滚未完成，请检查上面的失败项。"))
+        ok_restore = _restore(backup)
+        print("\n同步后静态自检未通过，" + ("已回滚全部版本文件。" if ok_restore
+                                          else "回滚未完成，请检查上面的失败项。"))
         return 1
 
     # ⑥ 文档闸门（真正构建 + 上传）
@@ -1348,7 +1258,7 @@ def main():
         try:
             stale = stale_tickets()
         except (Exception, SystemExit) as e:  # noqa: BLE001
-            ok_restore = _restore_all(backup, reg_backup)
+            ok_restore = _restore(backup)
             print(f"\n  ✗ 票据检查异常{'，已回滚' if ok_restore else '，回滚未完成'}："
                   f"{type(e).__name__}: {e}")
             return 3
@@ -1366,9 +1276,9 @@ def main():
             print(f"  票据 file_name 需为 <文档名>_v{new}.<扩展名>，expected_size 用本地当前字节数"
                   f"（mk_ticket.py 会自己按本地实际字节数写，不用手填）。")
             _print_dir_hint()
-            ok_restore = _restore_all(backup, reg_backup)
-            print("  （本地版本文件与外部注册副本已回滚" + ("）" if ok_restore
-                                                        else "失败，请检查）"))
+            ok_restore = _restore(backup)
+            print("  （本地版本文件已回滚" + ("）" if ok_restore
+                                          else "失败，请检查）"))
             return 3
     try:
         docs_ok = gate_docs(publish=not args.no_publish,
@@ -1379,7 +1289,7 @@ def main():
     if not docs_ok:
         # 失败即事务回滚，不留下本地半成品版本；若网盘已部分上传，下次完整
         # 重跑会重新构建并覆盖/核对，绝不提交未对齐的树。
-        ok_restore = _restore_all(backup, reg_backup)
+        ok_restore = _restore(backup)
         print("\n文档闸门未通过，未提交。" + ("本地版本文件已回滚。" if ok_restore
                                              else "回滚未完成，请检查上面的失败项。"))
         if not args.no_publish:
@@ -1395,15 +1305,15 @@ def main():
     try:
         append_changelog(new, note, changed_files())
     except Exception as e:  # noqa: BLE001
-        ok_restore = _restore_all(backup, reg_backup)
+        ok_restore = _restore(backup)
         print(f"\n  ✗ CHANGELOG 追加失败{'已回滚' if ok_restore else '，回滚未完成'}："
               f"{type(e).__name__}: {e}")
         return 1
 
     # ⑥c 记文档指纹（v71）
     #
-    # 为什么记在这里：`precommit_check.py` 第①道闸门要判断「这次改动算不算内容改动」。
-    # 判据不能是「改了哪些文件」（白名单必漏），只能是「四份文档的字节变没变」。
+    # 为什么记在这里：发布/CI 的静态闸门要判断「这次改动算不算内容改动」。
+    # 判据不能是「改了哪些文件」（白名单必漏），只能是「两份交付文档（md）的字节变没变」。
     # 指纹在全部文档/记录写完之后记；随后最终写锁必须覆盖它（R-01）。
     # --no-publish 也记本地指纹并重写锁，保证“成功返回 0 后本地树与锁一致”。
     try:
@@ -1412,16 +1322,16 @@ def main():
         fp_ok = False
         print(f"\n  ✗ 文档指纹/版本锁流程异常：{type(e).__name__}: {e}")
     if not fp_ok:
-        ok_restore = _restore_all(backup, reg_backup)
+        ok_restore = _restore(backup)
         print("\n  ✗ 文档指纹/版本锁写入失败"
               + ("，已回滚。" if ok_restore else "，回滚未完成。"))
         return 4
-    print(f"  ✓ 文档指纹已记账 {pcc_fp()[:12]}…")
+    print(f"  ✓ 文档指纹已记账 {docs_fp()[:12]}…")
 
     # ⑥d R-01：锁必须在 VERSION/SKILL/生成文档/方案/记录/CHANGELOG/文档指纹/HTML
     # 全部定稿之后重写；写锁/校验失败一律失败并整体回滚。
     if not finalize_version_lock():
-        ok_restore = _restore_all(backup, reg_backup)
+        ok_restore = _restore(backup)
         print("\n  ✗ 版本锁收尾失败，未提交"
               + ("，全部版本文件已回滚。" if ok_restore else "，回滚未完成。"))
         if not args.no_publish:
@@ -1457,7 +1367,7 @@ def main():
     #   `test_release_commit_includes_version` 钉住——这条不能再靠人眼。
     # 提交前再复核一次锁（R-01）：防止收尾之后有外部改动/漏写使锁再次过期。
     if not verify_version_lock():
-        ok_restore = _restore_all(backup, reg_backup)
+        ok_restore = _restore(backup)
         print("  ✗ 提交前版本锁复核失败，未提交"
               + ("，已回滚。" if ok_restore else "，回滚未完成。"))
         return 1
@@ -1476,14 +1386,14 @@ def main():
         skip_paths = {p for xy, p in status_entries
                       if xy[:1] == "D" and not _path_exists_exact(p)}
     except Exception as e:  # noqa: BLE001
-        ok_restore = _restore_all(backup, reg_backup)
+        ok_restore = _restore(backup)
         print(f"  ✗ 暂存前核对失败{'，已回滚' if ok_restore else '，回滚未完成'}："
               f"{type(e).__name__}: {e}")
         return 4
     for f in sorted((expected | status_paths) - skip_paths):
         r_add = git("add", "--", f)
         if r_add.returncode != 0:
-            ok_restore = _restore_all(backup, reg_backup)
+            ok_restore = _restore(backup)
             ok_index = _restore_git_index(index_backup)
             print(f"  ✗ 暂存失败 {f!r}（git 返回 {r_add.returncode}），未提交：")
             raw_add = ((r_add.stdout or "") + (r_add.stderr or "")).strip()
@@ -1494,13 +1404,13 @@ def main():
             return 4
     r_rm = git("rm", "--cached", "-r", "--ignore-unmatch", ".sync_state.json")
     if r_rm.returncode != 0:
-        _restore_all(backup, reg_backup)
+        _restore(backup)
         ok_index = _restore_git_index(index_backup)
         print("  ✗ 清理 .sync_state.json 暂存项失败，未提交")
         return 4
     ok_staged, staged_problems = _verify_staged(expected)
     if not ok_staged:
-        ok_restore = _restore_all(backup, reg_backup)
+        ok_restore = _restore(backup)
         ok_index = _restore_git_index(index_backup)
         print("  ✗ 提交前索引校验失败，未提交：")
         for p in staged_problems:
@@ -1523,10 +1433,10 @@ def main():
         for ln in (raw.splitlines()[-12:] if raw else ["（git 没有输出——退出码 "
                                                       f"{r.returncode}）"]):
             print("    " + ln)
-        print("  → 常见原因：pre-commit 钩子拦截 / user.name 未配置 / 索引被锁")
-        ok_restore = _restore_all(backup, reg_backup)
+        print("  → 常见原因：user.name 未配置 / 索引被锁 / 其它仓库配置拦截")
+        ok_restore = _restore(backup)
         ok_index = _restore_git_index(index_backup)
-        print("  → 提交失败已回滚版本文件/注册副本/暂存区" if (ok_restore and ok_index)
+        print("  → 提交失败已回滚版本文件/暂存区" if (ok_restore and ok_index)
               else "  → 提交失败后回滚未完成，请检查上面的失败项/索引")
         if not args.no_publish:
             print("  注意：文档闸门此前可能已上传新版；修复后请重新取票并以 --ver "
@@ -1538,7 +1448,7 @@ def main():
         for p in commit_problems:
             print("    - " + p)
         undone = _undo_new_commit(head_before)
-        ok_restore = _restore_all(backup, reg_backup)
+        ok_restore = _restore(backup)
         ok_index = _restore_git_index(index_backup)
         print("  → 已撤销本次提交并回滚版本文件/索引" if (undone and ok_restore and ok_index)
               else "  → 提交后回滚未完成，请人工核对 HEAD/索引/工作树")
@@ -1549,12 +1459,12 @@ def main():
     if args.no_push:
         print("\n（--no-push，未推送）")
         return 0
-    # 推送前再复核一次锁：提交钩子/外部并发若改动了树，锁过期必须停下。
+    # 推送前再复核一次锁：仓库配置/外部并发若改动了树，锁过期必须停下。
     if not verify_version_lock():
         print("  ✗ 推送前版本锁复核失败，未推送。")
         return 4
     if not out("remote"):
-        print("\n  未配置 origin，仅本地提交。用 gsync.py remote <url> 设置后重试。")
+        print("\n  未配置 origin，仅本地提交。先用 git remote add origin <url> 设置后重试。")
         return 0
     print("\n── ⑧ 推送 ──")
     ok, detail = push_to_origin()

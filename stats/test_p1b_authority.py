@@ -6,9 +6,10 @@ import datetime as dt
 import json
 import pathlib
 import tempfile
-import shutil
 
 import pytest
+
+from conftest import force_rmtree
 
 import candidate_b
 import etf_data
@@ -24,7 +25,7 @@ def tmp_path():
     try:
         yield d
     finally:
-        shutil.rmtree(d, ignore_errors=True)
+        force_rmtree(d)
 
 
 class _Resp:

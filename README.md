@@ -1,7 +1,7 @@
-<!-- 本文件由 docs_current.py 生成；版本：492 -->
+<!-- 本文件由 docs_current.py 生成；版本：494 -->
 # 指数投资分析
 
-当前版本：**v492**
+当前版本：**v494**
 
 唯一入口：
 
@@ -17,7 +17,7 @@ reports_atlas/<日期>/估值分布与选指报告_<日期>.html
 
 ## 换机 / 新终端安装（v390）
 
-Windows DSH：`setup.ps1` 是零 Python 引导器。先自动发现可用的 Python >=3.9（不改已有环境）；找不到才把官方 python.org 的 3.13.1 embeddable 包按固定 SHA-256 校验后解压到 DSH 可读的私有 `.iia_runtime\python313`（不改 PATH/注册表），随后由它调用仓库官方 `remote_sync.py install` 从 Gitee 逐文件校验安装。可选 `-LixingerTokenFile` 只从本机私有文件导入理杏仁 token，不接受命令行明文、绝不进仓库。Linux/macOS 用 `setup.sh`，支持发现 `python3/python3.13/3.12/3.11/3.10/3.9/python`，仍要求系统已有 Python（不擅自改系统）。Gitee 写令牌只在需要发布代码的机器配置；只读使用终端不需要。
+Windows DSH：`setup.ps1` 是零 Python 引导器。先自动发现可用的 Python >=3.9（不改已有环境）；找不到才把官方 python.org 的 3.13.1 embeddable 包按固定 SHA-256 校验后解压到 DSH 可读的私有 `.iia_runtime\python313`（不改 PATH/注册表），随后把 `install.py` 与 `remote_sync.py` 下载到临时目录并执行 `install.py --dest $Dest`（无 git 时由 `remote_sync.py` 从 Gitee 逐文件校验安装）。可选 `-LixingerTokenFile` 只从本机私有文件导入理杏仁 token，不接受命令行明文、绝不进仓库。Linux/macOS 用 `setup.sh`，同样准备 `install.py` 与 `remote_sync.py` 并调用 `install.py --dest`，支持发现 `python3/python3.13/3.12/3.11/3.10/3.9/python`，仍要求系统已有 Python（不擅自改系统）。Gitee 写令牌只在需要发布代码的机器配置；只读使用终端不需要。安装或手动更新统一执行 `python install.py`；分析入口不自动拉取、不自动更新。
 
 合并报告默认是**单文件**，不依赖旁边的子报告。
 

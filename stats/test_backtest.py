@@ -26,15 +26,14 @@ import datetime as dt
 import math
 import os
 import pathlib
+import shutil
 import sys
-import uuid
+import tempfile
 
 
 def _local_tmp() -> pathlib.Path:
-    """沙箱内 tempfile.mkdtemp 会生成不可访问目录；用仓库内显式路径。"""
-    p = pathlib.Path(__file__).resolve().parent.parent / ".pytest_tmp" / uuid.uuid4().hex
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+    """测试临时目录：pytest 下位于 conftest 的会话目录，独立运行时走系统临时区。"""
+    return pathlib.Path(tempfile.mkdtemp(prefix="iia-backtest-"))
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
@@ -271,9 +270,9 @@ def test_entry_has_no_second_credential_source():
 
     root = Path(_ROOT)
     bad = re.compile(r"""token\.txt""")
-    scope = {"install.py", "analyze.py", "run.py", "zhisu.py", "bootstrap.py",
+    scope = {"install.py", "analyze.py", "run.py", "zhisu.py",
              "data_source.py", "config.py", "index_universe.py",
-             "token_pool.py", "token_probe.py", "preflight.py", "report.py",
+             "token_pool.py", "report.py",
              "report_backtest.py"}
     # 「不存在/不许/禁止」这类**否定声明**是正面证据，不是违规。
     # SKILL.md 模板里必须写这句，否则下一个 agent 会自己再去找一份凭据。
@@ -332,9 +331,6 @@ def test_stale_cache_falls_back_instead_of_empty():
       ③ 「找不到」的文案里出现「可能不全」，而**不是**「没有这个指数」这种定罪句。
     """
     import json
-    import tempfile
-    from pathlib import Path
-
     import index_universe as iu
     import data_source as ds
 
@@ -361,6 +357,7 @@ def test_stale_cache_falls_back_instead_of_empty():
         iu.CACHE_DIR = saved_cache
         ds._request_with_retry = saved_req
         iu._UNI = None
+        shutil.rmtree(tmp)
 
     assert items, "缓存过期且拉取失败时返回了空清单——这正是旧技能瘫痪的原因"
     assert any(it.code == "000300" for it in items), f"旧缓存没被用上：{items[:3]}"
@@ -397,38 +394,38 @@ def test_location_file_exemption_is_narrow():
     labels = {lbl for lbl, _ in cns.PATTERNS}
     assert "token 赋值字面量" in labels and "Authorization 头" in labels
 
-    import tempfile
-    from pathlib import Path
-
     tmp = _local_tmp()
-    loc = tmp / ".tdrive.json"
-    loc.write_text('{"dir_id": "AAAAAAAquGxmrjhogQbJabcWy13adf", '
-                   '"token": "abcdefghijklmn"}', encoding="utf-8")
-    hits = [lbl for _, lbl, _ in cns.scan_file(loc)]
-    assert "token 赋值字面量" not in hits, f"定位文件里的 dir_id 被误报成凭据：{hits}"
+    try:
+        loc = tmp / ".tdrive.json"
+        loc.write_text('{"dir_id": "AAAAAAAquGxmrjhogQbJabcWy13adf", '
+                       '"token": "abcdefghijklmn"}', encoding="utf-8")
+        hits = [lbl for _, lbl, _ in cns.scan_file(loc)]
+        assert "token 赋值字面量" not in hits, f"定位文件里的 dir_id 被误报成凭据：{hits}"
 
-    # 反例①：同一份文件里塞真签名，必须还是拦住。
-    # 这里**必须**把签名拼出来而不是写一整串字面量：`check_no_secret.py` 会扫这个文件，
-    # 而它现在认得对象存储签名。写成拼接，既测到了规则，又不让仓库里留下一条像真签名的串。
-    fake_sig = "q-sign-" + "algo" + "rithm=sha1&q-ak=AKID" + "x" * 20
-    loc.write_text('{"Authorization": "' + fake_sig + '"}', encoding="utf-8")
-    assert any(lbl == "Authorization 头" for _, lbl, _ in cns.scan_file(loc)), \
-        "定位文件里的 Authorization 签名没被拦住——豁免开大了"
+        # 反例①：同一份文件里塞真签名，必须还是拦住。
+        # 这里**必须**把签名拼出来而不是写一整串字面量：`check_no_secret.py` 会扫这个文件，
+        # 而它现在认得对象存储签名。写成拼接，既测到了规则，又不让仓库里留下一条像真签名的串。
+        fake_sig = "q-sign-" + "algo" + "rithm=sha1&q-ak=AKID" + "x" * 20
+        loc.write_text('{"Authorization": "' + fake_sig + '"}', encoding="utf-8")
+        assert any(lbl == "Authorization 头" for _, lbl, _ in cns.scan_file(loc)), \
+            "定位文件里的 Authorization 签名没被拦住——豁免开大了"
 
-    # 反例②：**普通文件**里同样的字段形态，不在豁免名单里，该报就报。
-    # 否则「豁免」会悄悄变成「这类字段到处都能放」。
-    #
-    # ⚠️ 这里用 `TOKEN = "xxx"` 这个具体形态，原因值得记一笔：
-    # 第一版我写的是 `dir_id = "AAAA…"`，断言「应该被报出来」——结果**没有**。
-    # 原因不是豁免外溢，而是 `dir_id` 这个名字压根不在「token 赋值字面量」的
-    # 关键字表（`token|api_key|secret|password`）里。也就是说：
-    # **`.tdrive.json` 那条豁免其实是多余的**（`dir_id` 本来就不会被误报），
-    # 真正会误报的是 `"token": "..."` 这种字段名。
-    # 这个反转说明测试的价值：它逼我把「我以为的规则」和「实际的规则」对上。
-    plain = tmp / "somewhere.py"
-    plain.write_text('TOKEN = "abcdefghijklmnop"', encoding="utf-8")
-    assert cns.scan_file(plain), \
-        "普通文件里的 token 赋值没被检查到——豁免外溢了"
+        # 反例②：**普通文件**里同样的字段形态，不在豁免名单里，该报就报。
+        # 否则「豁免」会悄悄变成「这类字段到处都能放」。
+        #
+        # ⚠️ 这里用 `TOKEN = "xxx"` 这个具体形态，原因值得记一笔：
+        # 第一版我写的是 `dir_id = "AAAA…"`，断言「应该被报出来」——结果**没有**。
+        # 原因不是豁免外溢，而是 `dir_id` 这个名字压根不在「token 赋值字面量」的
+        # 关键字表（`token|api_key|secret|password`）里。也就是说：
+        # **`.tdrive.json` 那条豁免其实是多余的**（`dir_id` 本来就不会被误报），
+        # 真正会误报的是 `"token": "..."` 这种字段名。
+        # 这个反转说明测试的价值：它逼我把「我以为的规则」和「实际的规则」对上。
+        plain = tmp / "somewhere.py"
+        plain.write_text('TOKEN = "abcdefghijklmnop"', encoding="utf-8")
+        assert cns.scan_file(plain), \
+            "普通文件里的 token 赋值没被检查到——豁免外溢了"
+    finally:
+        shutil.rmtree(tmp)
 
 
 def test_sync_never_claims_latest_when_unverified():
@@ -469,14 +466,11 @@ def test_sync_never_claims_latest_when_unverified():
     # ③ 拉取失败必须给出可复制的命令，而不只是「失败」两个字
     assert "pull --rebase --autostash" in src, "拉取失败时没有给出可直接复制的命令"
 
-    # ④ 目标目录必须可被显式指定，否则从别的目录调用会同步错仓库。
-    #    这条来自 v59 实测：`zhisu --sync` 第一版用脚本自身位置当目标，
-    #    于是 `cd /tmp/v55克隆 && /别处/zhisu --sync` 同步的是 /workspace 那份。
+    # ④ 分析别名不再承载同步命令；更新只走显式 install.py。
     zhisu = (pathlib.Path(__file__).resolve().parent.parent / "zhisu").read_text(
         encoding="utf-8")
-    assert "ZHISU_HOME" in zhisu and "cwd()" in zhisu, \
-        "zhisu --sync 没有按当前目录（可被 ZHISU_HOME 覆盖）确定目标仓库"
-    assert ".git" in zhisu, "zhisu --sync 没有先确认当前目录是仓库"
+    assert "--sync" not in zhisu and "import install" not in zhisu, \
+        "zhisu 仍保留已删除的同步分支"
 
 
 def test_task_state_invalid_is_explained_not_misread():
@@ -543,40 +537,6 @@ def test_duplicate_remote_name_is_a_failure_not_a_detail():
     clean = {"论证过程记录_v59.md": 111141}
     ok2, _ = vr.compare(clean, local, 59)
     assert ok2, "无副本的干净目录被判成失败——检查器本身坏了"
-
-
-def test_register_check_compares_origin_not_path():
-    """注册副本的判据是「同源」，不是「同一个路径」（v60）。
-
-    起因：在 /tmp 下的另一份克隆里跑 selfcheck，报
-    「注册副本没有指向 /tmp/_verify60——技能读的不是这份代码」。
-    **这句话是错的**：注册副本指向 /workspace 那份，两者是同一仓库的不同克隆，
-    谁指着谁都不是 L10a。L10a 的实质是「两份**不同**的代码」。
-
-    这条测试钉三件事：
-      ① 判据里有 origin 比较（不是只比路径字符串）；
-      ② 路径解析只认真实根（/workspace /root /home /tmp /opt /srv），
-         不许把 URL 里的 `/code` 抓成路径——那会报一个完全不相干的错；
-      ③ 解析不出来时返回 None（不猜）。
-    """
-    import importlib.util
-
-    root = pathlib.Path(__file__).resolve().parent.parent
-    src = (root / "selfcheck.py").read_text(encoding="utf-8")
-    assert "remote.origin.url" in src, "注册副本判据没有比较 origin，只比了路径"
-    assert "同源仓库的另一份克隆" in src, "缺少「同源克隆」这一合法情形的措辞"
-
-    spec = importlib.util.spec_from_file_location("sc_t", root / "selfcheck.py")
-    sc = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(sc)
-
-    # ② 真实根才算路径；URL 里片段不算
-    got = sc._register_target("见 https://x.com/code 与 `/workspace/指数投资分析技能/reports/`")
-    assert got == pathlib.Path("/workspace/指数投资分析技能"), f"路径解析错：{got}"
-
-    # ③ 解析不出来 → None，不许瞎猜一个
-    assert sc._register_target("没有任何反引号路径") is None
-    assert sc._register_target("`/code`") is None, "半截路径 /code 不该被当成仓库目录"
 
 
 # ---------------------------------------------------------------- v393/394 评审回归
@@ -649,7 +609,6 @@ _TEST_NAMES = (
     "test_sync_never_claims_latest_when_unverified",
     "test_task_state_invalid_is_explained_not_misread",
     "test_duplicate_remote_name_is_a_failure_not_a_detail",
-    "test_register_check_compares_origin_not_path",
     "test_entry_and_exit_execute_at_next_day_close",
 )
 

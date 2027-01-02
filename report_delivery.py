@@ -339,7 +339,9 @@ SNAPSHOT_EXCLUDE = frozenset({
     "delivery_state.json.tmp", "anchor_receipt.json.tmp",
 })
 FAILURE_ARCHIVE_DIR = "reports_failed"
-FAILURE_ARCHIVE_SCHEMA = "iia-audit-failure-archive/1"
+FAILURE_RECEIPT_NAME = "failure_archive.json"
+# v49x：失败归档改为“仅引用”格式，不再内嵌 snapshot/ 副本。
+FAILURE_ARCHIVE_SCHEMA = "iia-audit-failure-archive/2"
 
 
 def generations_root(root: pathlib.Path) -> pathlib.Path:
@@ -658,10 +660,17 @@ def _archive_component(value: Any, fallback: str = "unknown") -> str:
 def _archive_failed_audit(root: pathlib.Path, snap_root: pathlib.Path,
                           snap_out: pathlib.Path, manifest: dict[str, Any],
                           audit: dict[str, Any]) -> dict[str, Any]:
-    """把整个失败 generation 快照留档到 reports_failed/atlas/<day>/<unique>/。
+    """把失败审计轻量留档到 reports_failed/atlas/<day>/<unique>/。
 
-    只在审计/签发失败且 live 尚未发布时调用。归档含失败报告、audit_failure.json、
-    generation_manifest、入选三面附件和完整冻结快照；正式报告目录与旧有效代不动。
+    只在审计/签发失败且 live 尚未发布时调用。归档只写两个小 JSON：
+
+    * ``audit_failure.json``：失败审计（来自快照或由 finalize 结果合成）；
+    * ``failure_archive.json``：失败检查项、错误、版本/日期/generation_id，以及
+      源快照、失败报告、generation_manifest 与证据工件的路径 + sha256 引用。
+
+    失败报告 HTML/CSV、p1a raw、trace raw 与官方证据都不再复制；源快照仍由
+    ``finalize_generation_snapshot`` 收尾清理。归档内不写 seal.json /
+    audit_report.json，避免被误认为有效报告；正式报告目录与旧有效代不动。
     """
     root, snap_root, snap_out = (
         pathlib.Path(root).resolve(), pathlib.Path(snap_root).resolve(),
@@ -672,29 +681,43 @@ def _archive_failed_audit(root: pathlib.Path, snap_root: pathlib.Path,
     gen = _archive_component(manifest.get("generation_id"), "unknown-generation")
     parent = failure_archive_root(root) / day
     staging: pathlib.Path | None = None
+
+    def _source_ref(rel: Any, fallback: dict[str, Any] | None = None) -> dict[str, Any]:
+        """源快照内文件的路径 + 哈希引用；只读元数据，不复制内容。"""
+        text = str(rel or "")
+        ref: dict[str, Any] = {"snapshot_rel": text, "repo_rel": text,
+                               "bytes": 0, "sha256": "", "present": False}
+        if isinstance(fallback, dict):
+            if isinstance(fallback.get("bytes"), int):
+                ref["bytes"] = fallback["bytes"]
+            if isinstance(fallback.get("sha256"), str):
+                ref["sha256"] = fallback["sha256"]
+        p = C.safe_relpath(snap_root, text) if text else None
+        if p is not None and p.is_file():
+            try:
+                ref["bytes"] = p.stat().st_size
+                ref["sha256"] = C.sha256_file(p)
+                ref["present"] = True
+            except OSError:
+                ref["present"] = False
+        return ref
+
     try:
         parent.mkdir(parents=True, exist_ok=True)
         leaf = f"{now:%Y%m%dT%H%M%S}-{gen}-{uuid.uuid4().hex[:8]}"
         staging = pathlib.Path(tempfile.mkdtemp(prefix=".tmp-failure-", dir=parent))
-        snapshot_copy = staging / "snapshot"
-        shutil.copytree(snap_root, snapshot_copy)
-        # 审计已签发 seal 但后置校验失败时，冻结快照里可能残留通过态的
-        # seal.json / audit_report.json。失败留档绝不能携带可被误认为有效
-        # 报告的签章：从留档副本移除这些文件，改为只写审计失败记录。
-        copy_out = snapshot_copy / snap_out.relative_to(snap_root)
-        for _name in (C.SEAL_NAME, C.AUDIT_NAME, C.DELIVERY_STATE_NAME,
-                      C.ANCHOR_RECEIPT_NAME):
-            _stale = copy_out / _name
-            if _stale.exists():
-                C.set_readonly(_stale, False)
-                _stale.unlink()
 
         raw_audit = audit if isinstance(audit, dict) else {}
         checks = raw_audit.get("checks") if isinstance(raw_audit.get("checks"), list) else []
         failed_checks = [str(c.get("id") or "?") for c in checks
                          if isinstance(c, dict) and not c.get("ok")]
-        ap_src = snap_out / C.AUDIT_FAILURE_NAME
-        if ap_src.is_file():
+        try:
+            ap_snapshot_rel = (snap_out / C.AUDIT_FAILURE_NAME).resolve().relative_to(
+                snap_root).as_posix()
+        except (OSError, ValueError):
+            ap_snapshot_rel = ""
+        ap_src = C.safe_relpath(snap_root, ap_snapshot_rel) if ap_snapshot_rel else None
+        if ap_src is not None and ap_src.is_file():
             ap_bytes = ap_src.read_bytes()
             ap_source = "snapshot_audit_failure"
         else:
@@ -707,27 +730,8 @@ def _archive_failed_audit(root: pathlib.Path, snap_root: pathlib.Path,
             })
             ap_bytes = C.canonical_bytes(failure_doc)
             ap_source = "synthesized_from_finalize_result"
+        # 归档根只放失败审计；不携带快照副本，也不写 audit_report/seal。
         (staging / C.AUDIT_FAILURE_NAME).write_bytes(ap_bytes)
-        # 失败快照内也放同一份失败审计，替换可能在签发成功时生成的 audit_report。
-        _copied_failure = copy_out / C.AUDIT_FAILURE_NAME
-        if _copied_failure.is_file():
-            C.set_readonly(_copied_failure, False)
-        _copied_failure.write_bytes(ap_bytes)
-
-        def _add_file(role: str, rel: str, archive_rel: str) -> None:
-            p = C.safe_relpath(snap_root, rel)
-            if p is None or not p.is_file() or not p.resolve().is_relative_to(snap_root):
-                return
-            src_rel = p.resolve().relative_to(snap_root).as_posix()
-            archived = staging / archive_rel
-            if not archived.is_file():
-                return
-            files[role] = {
-                "source_rel": src_rel,
-                "archive_rel": archive_rel,
-                "bytes": archived.stat().st_size,
-                "sha256": C.sha256_file(archived),
-            }
 
         files: dict[str, dict[str, Any]] = {
             C.AUDIT_FAILURE_NAME: {
@@ -736,21 +740,80 @@ def _archive_failed_audit(root: pathlib.Path, snap_root: pathlib.Path,
                 "source": ap_source,
             }
         }
+        if ap_snapshot_rel and ap_source == "snapshot_audit_failure":
+            files[C.AUDIT_FAILURE_NAME]["source_snapshot_rel"] = ap_snapshot_rel
+
+        try:
+            manifest_rel = (snap_out / C.MANIFEST_NAME).resolve().relative_to(
+                snap_root).as_posix()
+        except (OSError, ValueError):
+            manifest_rel = ""
         report_rel = str((manifest.get("report") or {}).get("path") or "")
-        _add_file("failed_report", report_rel, "snapshot/" + report_rel)
-        for role, rel in (
-            ("generation_manifest", (snap_out / C.MANIFEST_NAME).resolve().relative_to(snap_root).as_posix()
-             if (snap_out / C.MANIFEST_NAME).is_file() else ""),
-        ):
-            _add_file(role, rel, "snapshot/" + rel if rel else "")
+        report_ref = _source_ref(report_rel, manifest.get("report") or {})
+        manifest_ref = _source_ref(manifest_rel)
+        source_artifacts: list[dict[str, Any]] = []
         for art in manifest.get("artifacts") or []:
             if not isinstance(art, dict):
                 continue
-            role = str(art.get("role") or "")
-            if role in ("screen/selected.csv", "screen/report.md", "screen/results.json",
-                        "atlas/key_values.json", "atlas/claims.json"):
-                rel = str(art.get("path") or "")
-                _add_file(role, rel, "snapshot/" + rel)
+            rel = str(art.get("path") or "")
+            if not rel:
+                continue
+            ref = _source_ref(rel, art)
+            ref["role"] = str(art.get("role") or "")
+            source_artifacts.append(ref)
+        source_artifacts.sort(key=lambda x: (str(x.get("role") or ""),
+                                             str(x.get("snapshot_rel") or "")))
+        # 旧版 files 中会随失败归档复制的关键证据，现在只保留源路径/哈希引用。
+        source_files: dict[str, dict[str, Any]] = {}
+        for role in ("screen/selected.csv", "screen/report.md", "screen/results.json",
+                     "atlas/key_values.json", "atlas/claims.json"):
+            for ref in source_artifacts:
+                if ref.get("role") == role:
+                    source_files[role] = ref
+                    break
+        source_files["failed_report"] = report_ref
+        source_files["generation_manifest"] = manifest_ref
+        _official_dir = C.safe_relpath(snap_root, "official_evidence/calendar_history")
+        source_official_evidence = {
+            "snapshot_rel": "official_evidence/calendar_history",
+            "present": bool(_official_dir is not None and _official_dir.is_dir()),
+            # manifest.json 内含官方证据文件清单与逐文件哈希；这里只引用其哈希，不复制。
+            "manifest": _source_ref("official_evidence/calendar_history/manifest.json"),
+        }
+        source_trace: dict[str, Any] | None = None
+        _p1a_ref = next(
+            (r for r in source_artifacts
+             if str(r.get("role") or "") == "atlas/p1a_raw_receipts.json"
+             or pathlib.PurePosixPath(str(r.get("snapshot_rel") or "")).name
+             == "p1a_raw_receipts.json"),
+            None)
+        if _p1a_ref is not None and _p1a_ref.get("present") is True:
+            _p1a_path = C.safe_relpath(snap_root, str(_p1a_ref.get("snapshot_rel") or ""))
+            if _p1a_path is not None:
+                try:
+                    with _p1a_path.open("r", encoding="utf-8", errors="replace") as _fh:
+                        _head = _fh.read(256 * 1024)
+                    _m = re.search(r'"archive_rel"\s*:\s*"([^"]+)"', _head)
+                    _trace_dir = C.safe_relpath(snap_root, _m.group(1)) if _m else None
+                    if _trace_dir is not None:
+                        source_trace = {
+                            "archive_rel": _m.group(1),
+                            "present_in_snapshot": _trace_dir.is_dir(),
+                            "copied": False,
+                            "p1a_receipts": {
+                                "role": _p1a_ref.get("role"),
+                                "snapshot_rel": _p1a_ref.get("snapshot_rel"),
+                                "bytes": _p1a_ref.get("bytes"),
+                                "sha256": _p1a_ref.get("sha256"),
+                            },
+                        }
+                except OSError:
+                    source_trace = None
+
+        try:
+            snapshot_rel_to_root = snap_root.relative_to(root).as_posix()
+        except ValueError:
+            snapshot_rel_to_root = ""
 
         receipt = {
             "schema": FAILURE_ARCHIVE_SCHEMA,
@@ -765,12 +828,26 @@ def _archive_failed_audit(root: pathlib.Path, snap_root: pathlib.Path,
             "seal_issued": False,
             "failed_checks": failed_checks,
             "audit_error": raw_audit.get("error"),
-            "snapshot_rel": "snapshot",
             "files": files,
-            "note": ("仅审计/签发失败留档；不是有效报告，不含 seal.json，"
+            "snapshot_copied": False,
+            "source_snapshot": {
+                "path": str(snap_root),
+                "root_rel": snapshot_rel_to_root,
+                "generation_id": manifest.get("generation_id"),
+                "copied": False,
+                "exists_at_archive": snap_root.is_dir(),
+            },
+            "source_manifest": manifest_ref,
+            "source_report": report_ref,
+            "source_files": source_files,
+            "source_artifacts": source_artifacts,
+            "source_official_evidence": source_official_evidence,
+            "source_trace": source_trace,
+            "note": ("仅审计/签发失败留档；不是有效报告，不含 seal.json/audit_report.json。"
+                     "失败报告、官方证据与 trace 未复制，仅保留源路径与哈希引用；"
                      "不参与 verify/hygiene/清理。"),
         }
-        (staging / "failure_archive.json").write_text(
+        (staging / FAILURE_RECEIPT_NAME).write_text(
             json.dumps(receipt, ensure_ascii=False, sort_keys=True, indent=1) + "\n",
             encoding="utf-8", newline="\n")
         dest = parent / leaf
@@ -780,7 +857,10 @@ def _archive_failed_audit(root: pathlib.Path, snap_root: pathlib.Path,
             "ok": True, "path": dest.relative_to(root).as_posix(),
             "archived_at": now.isoformat(timespec="seconds"),
             "failed_checks": failed_checks,
-            "failure_archive_manifest": (dest / "failure_archive.json").relative_to(root).as_posix(),
+            "failure_archive_manifest": (dest / FAILURE_RECEIPT_NAME).relative_to(root).as_posix(),
+            "audit_failure": (dest / C.AUDIT_FAILURE_NAME).relative_to(root).as_posix(),
+            "source_snapshot": str(snap_root),
+            "snapshot_copied": False,
         }
     except Exception as exc:  # noqa: BLE001 - 留档失败不能掩盖原审计失败
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}

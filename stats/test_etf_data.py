@@ -15,10 +15,11 @@ from __future__ import annotations
 import datetime as dt
 import json
 import pathlib
-import shutil
 import tempfile
 
 import pytest
+
+from conftest import force_rmtree
 
 
 @pytest.fixture
@@ -28,7 +29,7 @@ def tmp_path():
     try:
         yield d
     finally:
-        shutil.rmtree(d, ignore_errors=True)
+        force_rmtree(d)
 
 
 # ------------------------------------------------------------------ 纯规则 tier

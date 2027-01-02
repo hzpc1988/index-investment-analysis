@@ -9,6 +9,8 @@ import pathlib
 
 import pytest
 
+from conftest import force_rmtree
+
 import report_delivery
 from stats import delivery_fixture as fx
 from stats import percentile as prod_pct
@@ -91,8 +93,7 @@ def test_v460_freeze_is_real_copy_and_publish_restores_old_live_on_failure(tmp_p
         assert (out / "claims.json").read_bytes() == before
         assert (root / "reports_screen" / fx.DAY).is_dir()
     finally:
-        import shutil
-        shutil.rmtree(snap, ignore_errors=True)
+        force_rmtree(snap)
 
 
 def test_v460_audit_failure_on_tampered_history_or_receipts_rejects(tmp_path, monkeypatch):

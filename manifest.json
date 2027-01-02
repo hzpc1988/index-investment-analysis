@@ -5,21 +5,21 @@
     "v489 起不再保留业务口径规约文件；旧 docs/unified_plan_v3.0.md 只作历史归档，不参与现行计算、审计或发布。"
   ],
   "project": "指数投资分析技能",
-  "version": 492,
-  "date": "2027-01-01",
+  "version": 494,
+  "date": "2027-01-02",
   "version_truth": "VERSION（根目录，纯整数一行；release.py 维护）",
   "repo": "https://gitee.com/rising-of-the-dragon/index-investment-analysis",
   "entry": {
-    "用户怎么用（首选）": "直接敲指数词本身，没有命令名：`沪深300` / `000300` / `hs300` 三者等价；名字不唯一时自动列候选",
-    "敲指数词怎么生效": "shellhook.rc 挂 command_not_found_handler(zsh)/command_not_found_handle(bash)；只在命令找不到时才问「这像不像指数」，真命令永不进钩子，不是指数词原样报 command not found。配置由 install_shell.py 幂等写入 ~/.zshrc / ~/.bashrc",
-    "zhisu 在哪（备用写法）": "仓库根目录自带的可执行文件，供不走 shell 配置的场合（脚本/cron）使用；/usr/local/bin 只有指向它的软链，不是安装",
+    "用户怎么用（首选）": "DSH 对话直接说指数名：`沪深300` / `000300` / `hs300` 三者等价；名字不唯一时自动列候选",
+    "敲指数词怎么生效": "DSH 按 SKILL.md 触发规则直接运行 analyze.py / atlas.py；终端用 zhisu/zhisu.cmd 或 python analyze.py，不依赖 shell 钩子",
+    "zhisu 在哪（备用写法）": "仓库根目录自带的可执行文件，是 analyze.py 的薄别名，供脚本/终端使用",
     "AI 开工须知": "AGENTS.md —— 用户只报指数名就是要你跑；不许反问用哪条命令，不许教用户敲 python3",
-    "零命令开场": "python3 bootstrap.py（幂等，自动 clone/pull + 装 hook + 依赖 + 预检）",
-    "新对话开场": "python3 preflight.py → python3 analyze.py 沪深300",
-    "分析入口": "run.py（§五 编排层，六层全通；合成模式 --synthetic 必出报告，真实取数依赖有效 token）",
+    "首次安装/更新": "python3 install.py（唯一安装/手动更新入口；幂等，自动 clone/pull 或走 remote_sync + 合成自证）",
+    "新对话开场": "直接报指数名，或 python3 analyze.py 沪深300 / python3 atlas.py 选指",
+    "分析入口": "analyze.py → run.py（§五 编排层，六层全通；合成模式 --synthetic 必出报告，真实取数依赖有效 token）",
     "发布（唯一入口）": "python3 release.py \"一句话说明\"",
     "只自检": "python3 selfcheck.py",
-    "取最新": "python3 bootstrap.py --pull-only",
+    "取最新": "python3 install.py（唯一手动更新入口；分析入口不自动拉取）",
     "分析入口_别称": "analyze.py 是 run.py 的薄包装，两者行为一致",
     "已知数据源限制": [
       "接口硬限：时间跨度不能超过 10 年（超出 HTTP 403），抓长序列须分段（E37-c）",
@@ -230,15 +230,13 @@
     }
   ],
   "pending": [
-    "P1：全自动最后一公里依赖平台私有通道（WorkBuddy 项目网盘/千问 secret）；协议与工具已给（AUTO.md）",
     "P1：3.1 叠加图为静态内联 SVG（非交互）；编制/基金补充依赖中证指数官网/天天基金公开页，失败留 —",
     "P1：「点位区间」是短期近似；未建模盈利预期/流动性/ETF 跟踪误差",
-    "P2：serve.py 公网部署需自行加 HTTPS 反代（v84 已支持 --auth-token）",
     "P2：Gitee Go 流水线需在仓库「流水线」页启用一次；GitHub Actions 需镜像仓",
     "待有效 token：E34 字段复核、跟踪基金字段实测、港美股 r_cp 三项仍为「未测出」"
   ],
-  "docs_sha256": "2b57d6c1dbaa1ce8fd8db95bd5e8e1966f545c04997f361488f6983ab95a95a2",
-  "_docs_sha256_说明": "两份交付文档（顺序：方案md/记录md；名字与字节一起进 hash）的合并 sha256。v78 起 HTML 不入库、不计入指纹（由 build_html.py 本地生成）。用途见 precommit_check.py 第①道闸门：指纹一致 = 本次只动了工具，允许同版本重提交。",
+  "docs_sha256": "aa0f3c10b02914a03f760c444ca2a1289f8366c35d523bfd679663bfe2f9a37f",
+  "_docs_sha256_说明": "两份交付文档（顺序：方案md/记录md；名字与字节一起进 hash）的合并 sha256。v78 起 HTML 不入库、不计入指纹（由 build_html.py 本地生成）。由 version_consistency.docs_fingerprint 唯一计算，供 ci_check / selfcheck / release / version_lock 共用。",
   "security_notes_v78": [
     "已删除 vault/lixinger.enc 与公开常量兜底：v67–v77 的设计可被任何人解出 token（2026-10-22 三组复现）。",
     "boot_key() 改为 fail-closed；旧的 gitee_vault.py 公开密文恢复实现及调用点已移除。",

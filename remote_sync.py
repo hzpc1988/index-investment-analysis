@@ -4,11 +4,10 @@
 
 ## 为什么需要它
 
-用户的要求是：**跨终端（电脑/手机/平板）、跨平台（WorkBuddy/千问/DeepSeek Harness）、
-跨对话，全自动上传下载最新程序版本。** 旧实现把这件事全押在 `git` 上：
+用户的要求是：**跨终端、跨平台、跨对话地上传下载最新程序版本。** 早期实现把这件事
+全押在 `git` 上：
 
-    bootstrap.py / install_autosync.py / gsync.py / zhisu --sync / release.py
-    全部 subprocess 调 git；pre-commit 闸门也依赖 git。
+    多个入口各自 subprocess 调 git，纯 Python 环境无法更新。
 
 现实是：中文 Windows 默认没有 git，DSH 桌面端没有 git，很多沙箱也没有。
 于是「换台机器拿最新版」这件事**在用户最常用的环境里根本跑不起来**。
@@ -46,8 +45,7 @@
   · 手机/平板：需要能运行 Python 3.9+；纯网页/聊天窗口没有文件系统，本脚本无法覆盖，
     那类平台只能通过「让对话里的 AI 调用远端 API 出报告」的方式用（见 README）。
   · 上传只支持「文本文件逐文件提交」，不支持历史改写；需要改历史时要真 git。
-  · 自动拉取：本脚本可被 `preflight.py` / `zhisu --sync` / 任意 AI 开场命令调用；
-    真正的「无人值守后台」需要装到调度器（cron/计划任务），本脚本只负责可执行的那一步。
+  · 自动拉取：本脚本只在显式安装/手动更新时由 install.py 或维护者调用；分析入口不自动调用。
 """
 from __future__ import annotations
 
@@ -638,7 +636,7 @@ def _deletable(path: str) -> bool:
     if any(p in SKIP_DIRS or p.startswith(("reports", "pytest-")) for p in parts):
         return False
     return (len(parts) == 1
-            or path.startswith(("docs/", "stats/", "iia/", ".github/", "githooks/")))
+            or path.startswith(("docs/", "stats/", ".github/")))
 
 
 def _atomic_write(dest: pathlib.Path, data: bytes) -> None:
@@ -943,7 +941,7 @@ def cmd_install(args) -> int:
         print(f"✗ 安装失败：{type(e).__name__}: {e}", file=sys.stderr)
         return 1
     print(f"✓ 安装完成：{n}/{total} 个文件，远端 {sha[:10]}")
-    print(f"下一步：cd {dest} && python3 preflight.py")
+    print(f"下一步：cd {dest} && python3 analyze.py 沪深300  或  python3 atlas.py 选指")
     print("        没有理杏仁 token 时先跑：python3 analyze.py 沪深300 --synthetic")
     return 0
 

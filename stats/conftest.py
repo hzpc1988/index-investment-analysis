@@ -20,13 +20,14 @@ def tmp_path():
     同名 fixture 的测试仍优先使用模块实现。
     """
     import pathlib
-    import shutil
     import tempfile
+    from conftest import force_rmtree
+
     d = pathlib.Path(tempfile.mkdtemp(prefix="iia-test-"))
     try:
         yield d
     finally:
-        shutil.rmtree(d, ignore_errors=True)
+        force_rmtree(d)
 
 
 @pytest.fixture(autouse=True)

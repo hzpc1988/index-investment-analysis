@@ -15,18 +15,28 @@
   5. 临时目录     .pytest_tmp/.test_tmp/_test_tmp/.pytest_cache/pytest-cache-files-*/pytest-of-*。
   6. _sync_conflicts  默认不删：sync_resolve 的 local/ 可能是本地改动被覆盖前的唯一回滚副本；
                   只有用户明确同意后才用 --purge-conflicts 手工清除。
+  7. .iia_traces  报告清理后，按仍保留报告（reports_atlas / reports_single / reports_screen /
+                  reports_distribution）、仓库根 historical_archive_reuse_authorization.json
+                  或 docs/*archive_provenance.json 重新扫描引用，只回收不再被引用的历史
+                  目录/文件；引用根扫描有任何错误即整批跳过并失败。名称内嵌创建 PID 且
+                  该进程仍存活的自动 trace（atlas-attempt-*/single-*）与当前
+                  IIA_P1A_TRACE_DIR 指向的 trace 视为活动工件，跳过并报告；.building
+                  构建中整批拒绝并失败；含链接/重解析点、跨文件系统、硬链接或解析越界
+                  的候选一律拒绝。
 
 永不删除：.iia_sync.json（官方入口自更新标记）、holdings.json（用户持仓）、
-凭据/密钥类文件、cache 主缓存与官方审计清单、最新完整报告组、当日进行中的报告。
+凭据/密钥类文件、cache 主缓存与官方审计清单、最新完整报告组、当日进行中的报告、
+仍被保留报告/授权引用的 trace、当前 IIA_P1A_TRACE_DIR 指向或名称内嵌 PID 仍存活的
+自动 trace。
 
 审计记录写在仓库内被忽略的 cache/.gc/cleanup_audit.jsonl（官方缓存审计区；可用 IIA_CLEANUP_AUDIT 覆盖），
 只记触发入口/路径/大小/结果，不读用户内容，不会被 Gitee 跟踪或同步。
 任何官方工具失败、警告、输出异常都以非零退出，不再把部分失败报成“清理完成”。
 
 入口（v487 职责收口）：
-  · atlas.py / analyze.py / run.py / screen.py / distribution.py / precompute.py 与
-    python -m iia <verb> 分析/查询入口：不执行任何清理；run_guarded_cli 仅执行业务。
-  · session_start.py：默认不清理；仅显式 --cleanup 时触发。
+  · atlas.py / analyze.py / run.py / screen.py / distribution.py 分析入口：
+    不执行任何清理；run_guarded_cli 仅执行业务。
+  · 分析/查询入口不触发清理；只由显式维护命令执行。
   · 手工维护：python iia_cleanup.py [--apply] [--purge-conflicts]
   · 环境变量 IIA_NO_AUTO_CLEANUP=1 与 --no-cleanup 保留兼容；默认即不自动清理。
   · 显式维护 --apply 失败以非零退出如实报告；审计写 cache/.gc/cleanup_audit.jsonl。
@@ -52,6 +62,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -106,6 +117,19 @@ CACHE_DERIVED_KINDS = {"criteria", "daily", "distribution", "pcts"}
 TEMP_EXACT = {".pytest_tmp", ".test_tmp", "_test_tmp", ".pytest_cache"}
 TEMP_PREFIX = ("pytest-cache-files-", "pytest-of-")
 CONFLICT_DIR = "_sync_conflicts"
+
+#: .iia_traces 生命周期清理（v49x）：只回收未被仍保留报告/授权引用的历史 trace。
+#: 引用根 = 仍保留的 reports_* 文件 + 仓库根复用授权文件 + docs 归档溯源文件；
+#: 不扫描 reports_failed（失败留档不是有效报告，且主流程会单独清理），也不跟随任何链接。
+TRACE_DIRNAME = ".iia_traces"
+TRACE_REPORT_DIRS = REPORT_DIRS + ("reports_single",)
+TRACE_AUTH_FILES = ("historical_archive_reuse_authorization.json",)
+TRACE_EXTRA_REF_GLOBS = ("docs/*archive_provenance.json",)
+#: 自动生成的 trace 名内嵌创建进程 PID；仅名称完全符合自动格式时识别。
+TRACE_PID_PATTERNS = (
+    re.compile(r"atlas-attempt-[0-9]{8}-[0-9]{6}-(?P<pid>[0-9]+)"),
+    re.compile(r"single-[0-9]{8}-[0-9]{6}-(?P<pid>[0-9]+)-.+"),
+)
 
 #: 用户/凭据/官方本地状态：即使不在 .iia_sync.json 里也永不自动删
 PROTECTED_EXACT = {
@@ -403,7 +427,522 @@ def _single_target_checked(repo: pathlib.Path, rel: Any) -> tuple[pathlib.Path |
     return cur, ""
 
 
-def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_conflicts: bool):
+def _trace_names_from_text(text: str) -> set[str]:
+    """从任意文本提取 .iia_traces/<name> 的顶层引用名（结构化解析失败时的兜底）。"""
+    names: set[str] = set()
+    if TRACE_DIRNAME not in text:
+        return names
+    for m in re.finditer(r"\.iia_traces(?:\\\\|\\|/)+(?P<name>[^\\/\"'<>\r\n\t]+)", text):
+        name = m.group("name").strip()
+        if name and name not in (".", ".."):
+            names.add(name)
+    return names
+
+
+def _trace_names_from_value(value: Any, out: set[str]) -> None:
+    """递归收集 JSON 字符串中的 .iia_traces/<name> 引用（按原字符串精确解析）。"""
+    if isinstance(value, str):
+        if TRACE_DIRNAME in value:
+            norm = value.replace("\\", "/")
+            for m in re.finditer(r"(?<![A-Za-z0-9._-])\.iia_traces/([^/]+)", norm):
+                name = m.group(1)
+                if name and name not in (".", ".."):
+                    out.add(name)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            _trace_names_from_value(k, out)
+            _trace_names_from_value(v, out)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _trace_names_from_value(item, out)
+
+
+def _collect_trace_references(repo: pathlib.Path) -> tuple[set[str], dict]:
+    """扫描仍保留报告的引用根，返回 (被引用 trace 名集合, 扫描摘要)。
+
+    任何读不到/解析不了的引用根都记入 errors；调用方据此整批跳过 trace 删除，
+    不把“扫描不完整”当成“没有引用”。reports_failed 不在引用根内。
+    """
+    refs: set[str] = set()
+    errors: list[str] = []
+    hit_files: list[str] = []
+    scanned = 0
+
+    def _rel(p: pathlib.Path) -> str:
+        try:
+            return p.relative_to(repo).as_posix()
+        except ValueError:
+            return str(p)
+
+    def _scan(p: pathlib.Path) -> None:
+        nonlocal scanned
+        rel = _rel(p)
+        if _is_link(p):
+            errors.append(f"引用文件是链接/重解析点：{rel}")
+            return
+        try:
+            data = p.read_bytes()
+        except OSError as exc:
+            errors.append(f"引用文件不可读：{rel} → {type(exc).__name__}: {exc}")
+            return
+        scanned += 1
+        if TRACE_DIRNAME.encode("utf-8") not in data:
+            return
+        hit_files.append(rel)
+        text = data.decode("utf-8-sig", errors="replace")
+        if p.suffix.lower() == ".json":
+            try:
+                obj = json.loads(text)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"引用文件 JSON 不可解析（拒绝按不完整引用集删除）：{rel} → "
+                              f"{type(exc).__name__}: {exc}")
+                return
+            _trace_names_from_value(obj, refs)
+        refs.update(_trace_names_from_text(text))
+
+    def _walk_error(exc: OSError) -> None:
+        errors.append(f"引用根遍历失败：{type(exc).__name__}: {exc}")
+
+    for top in TRACE_REPORT_DIRS:
+        base = repo / top
+        if not os.path.lexists(base):
+            continue
+        if _is_link(base):
+            errors.append(f"报告根是链接/重解析点：{top}")
+            continue
+        if not base.is_dir():
+            errors.append(f"报告根不是目录：{top}")
+            continue
+        for dp, dns, fns in os.walk(base, topdown=True, followlinks=False, onerror=_walk_error):
+            dp_p = pathlib.Path(dp)
+            for d in list(dns):
+                q = dp_p / d
+                if _is_link(q):
+                    errors.append(f"引用根含链接/重解析点目录：{_rel(q)}")
+                    dns.remove(d)
+            for fn in fns:
+                _scan(dp_p / fn)
+    for name in TRACE_AUTH_FILES:
+        p = repo / name
+        if not os.path.lexists(p):
+            continue
+        if _is_link(p) or not p.is_file():
+            errors.append(f"授权引用文件必须是普通文件：{name}")
+            continue
+        _scan(p)
+    for pattern in TRACE_EXTRA_REF_GLOBS:
+        parent = repo / pathlib.PurePosixPath(pattern).parts[0]
+        if not os.path.lexists(parent):
+            continue
+        if _is_link(parent) or not parent.is_dir():
+            errors.append(f"引用根目录不是普通目录：{parent.relative_to(repo).as_posix()}")
+            continue
+        for p in sorted(repo.glob(pattern)):
+            if _is_link(p) or not p.is_file():
+                errors.append(f"归档溯源引用文件必须是普通文件：{p.relative_to(repo).as_posix()}")
+                continue
+            _scan(p)
+    return refs, {
+        "files_scanned": scanned,
+        "files_with_references": hit_files,
+        "errors": errors,
+    }
+
+
+def _trace_active_markers(repo: pathlib.Path) -> list[str]:
+    """仍保留报告目录中的 .building 标记：存在则本次跳过全部 trace 删除。"""
+    markers: list[str] = []
+
+    def _walk_error(exc: OSError) -> None:
+        raise exc
+
+    for top in TRACE_REPORT_DIRS:
+        base = repo / top
+        if not base.is_dir() or _is_link(base):
+            continue
+        for dp, dns, fns in os.walk(base, topdown=True, followlinks=False,
+                                    onerror=_walk_error):
+            dp_p = pathlib.Path(dp)
+            dns[:] = [d for d in dns if not _is_link(dp_p / d)]
+            if ".building" in fns:
+                for name in fns:
+                    if name == ".building":
+                        markers.append((dp_p / name).relative_to(repo).as_posix())
+    return markers
+
+
+def _trace_env_protected_names(repo: pathlib.Path, base: pathlib.Path) -> set[str]:
+    """当前进程环境变量指向的 trace 目录也视为活动工件，永不删除。"""
+    out: set[str] = set()
+    raw = os.environ.get("IIA_P1A_TRACE_DIR", "").strip()
+    if not raw:
+        return out
+    for m in re.finditer(r"\.iia_traces[/\\]+([^/\\]+)", raw):
+        name = m.group(1).strip()
+        if name and name not in (".", ".."):
+            out.add(name)
+    try:
+        p = pathlib.Path(raw).expanduser()
+        if not p.is_absolute():
+            p = repo / p
+        p = p.resolve()
+        if p.parent == base.resolve():
+            out.add(p.name)
+    except OSError:
+        pass
+    return out
+
+
+def _trace_pid_from_name(name: str) -> int | None:
+    """自动生成的 trace 名内嵌的创建进程 PID；非自动命名返回 None。"""
+    for pat in TRACE_PID_PATTERNS:
+        m = pat.fullmatch(name)
+        if m is not None:
+            try:
+                return int(m.group("pid"))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def _trace_pid_alive(pid: int) -> bool:
+    """判断 PID 是否仍存活；Windows 上绝不能用 os.kill(pid, 0)（会终止进程）。"""
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if os.name == "nt":
+        if pid > 0xFFFFFFFF:
+            return False
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [
+            ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.GetExitCodeProcess.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        kernel32.GetExitCodeProcess.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        # PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = kernel32.OpenProcess(0x1000, 0, pid)
+        if not handle:
+            # ERROR_ACCESS_DENIED：进程存在但无权查询，保守当作活动。
+            return ctypes.get_last_error() == 5
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (OverflowError, ValueError):
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _inspect_trace_entry(base: pathlib.Path, entry: pathlib.Path
+                         ) -> tuple[int, int, float, str | None]:
+    """递归核验候选 trace：返回 (文件数, 字节数, 最新 mtime, 不安全原因)。
+
+    不跟随链接；拒绝链接/重解析点、解析越界、多硬链接、非普通文件与读不到的树。
+    """
+    files = 0
+    total = 0
+    try:
+        st = os.lstat(entry)
+        latest = float(st.st_mtime)
+        base_dev = os.lstat(base).st_dev
+        if _is_link(entry):
+            return 0, 0, latest, "是链接/重解析点"
+        if st.st_dev != base_dev:
+            return 0, 0, latest, "与 .iia_traces 不在同一文件系统/设备（疑似挂载点）"
+        if stat.S_ISREG(st.st_mode):
+            if getattr(st, "st_nlink", 1) != 1:
+                return 0, 0, latest, "存在多个硬链接"
+            if not _inside(base, entry):
+                return 0, 0, latest, "解析后越出 .iia_traces"
+            return 1, int(st.st_size), latest, None
+        if not stat.S_ISDIR(st.st_mode):
+            return 0, 0, latest, "不是普通文件或目录"
+        entry_dev = st.st_dev
+        entry_res = entry.resolve()
+        if entry_res.parent != base.resolve():
+            return 0, 0, latest, "不是 .iia_traces 的直接子项/解析路径不一致"
+        walk_errors: list[OSError] = []
+
+        def _walk_error(exc: OSError) -> None:
+            walk_errors.append(exc)
+
+        for dp, dns, fns in os.walk(entry, topdown=True, followlinks=False,
+                                    onerror=_walk_error):
+            dp_p = pathlib.Path(dp)
+            for name in list(dns):
+                q = dp_p / name
+                try:
+                    qst = os.lstat(q)
+                except OSError as exc:
+                    return files, total, latest, f"无法读取目录项元数据：{type(exc).__name__}"
+                if _is_link(q):
+                    return files, total, latest, f"含链接/重解析点：{name}"
+                if not stat.S_ISDIR(qst.st_mode):
+                    return files, total, latest, f"含非目录条目：{name}"
+                if qst.st_dev != entry_dev:
+                    return files, total, latest, f"含跨文件系统/设备目录：{name}"
+                try:
+                    if not q.resolve().is_relative_to(entry_res):
+                        return files, total, latest, f"含解析越界目录：{name}"
+                except OSError:
+                    return files, total, latest, f"无法解析目录：{name}"
+                latest = max(latest, float(qst.st_mtime))
+            for name in list(fns):
+                q = dp_p / name
+                try:
+                    qst = os.lstat(q)
+                except OSError as exc:
+                    return files, total, latest, f"无法读取文件元数据：{type(exc).__name__}"
+                if _is_link(q):
+                    return files, total, latest, f"含链接/重解析点：{name}"
+                if stat.S_ISREG(qst.st_mode):
+                    if getattr(qst, "st_nlink", 1) != 1:
+                        return files, total, latest, f"含多个硬链接：{name}"
+                    files += 1
+                    total += int(qst.st_size)
+                    latest = max(latest, float(qst.st_mtime))
+                else:
+                    return files, total, latest, f"含非普通文件：{name}"
+        if walk_errors:
+            exc = walk_errors[0]
+            return files, total, latest, f"无法遍历（{type(exc).__name__}: {exc}）"
+        return files, total, latest, None
+    except OSError as exc:
+        return files, total, 0.0, f"无法确认（{type(exc).__name__}: {exc}）"
+
+
+def _cleanup_trace_artifacts(repo: pathlib.Path, apply: bool
+                             ) -> tuple[list[tuple[str, str, int, int]], list[str], dict]:
+    """回收未被仍保留报告引用的 .iia_traces 直接子目录/文件。
+
+    --apply 时：删除前重新扫描引用根，删除后再扫描一次并复核被引用项仍存在；
+    任何引用根读取/解析错误、候选树含链接/越界/多硬链接、删除异常或复核失败
+    都记为清理失败（非零退出 + 审计）。IIA_P1A_TRACE_DIR 当前指向的 trace 与
+    名称内嵌 PID 仍存活的自动 trace 只跳过并报告，不视为删除失败；不再按 mtime
+    给未引用 trace 宽限。.building 期间整批拒绝并失败。只读预览不删除任何东西。
+    """
+    actions: list[tuple[str, str, int, int]] = []
+    failures: list[str] = []
+    info: dict[str, Any] = {
+        "checked": False, "mode": "apply" if apply else "preview", "aborted": "",
+        "reference_files_scanned": 0, "reference_files_with_references": 0,
+        "referenced_count": 0, "referenced_names": [], "kept_referenced": [],
+        "protected_names": [], "active_skipped": [], "active_skipped_pids": {},
+        "unsafe_skipped": [],
+        "candidates": [], "deleted": [], "errors": [], "active_markers": [],
+        "pre_delete_recheck": False, "post_delete_recheck": False,
+    }
+    base = repo / TRACE_DIRNAME
+    if not os.path.lexists(base):
+        info["checked"] = True
+        return actions, failures, info
+    info["checked"] = True
+    if _is_link(base) or not base.is_dir():
+        msg = f"trace 清理拒绝：{TRACE_DIRNAME} 是链接/重解析点或不是目录"
+        failures.append(msg)
+        info["errors"].append(msg)
+        return actions, failures, info
+    try:
+        markers = _trace_active_markers(repo)
+    except OSError as exc:
+        msg = f"trace 清理拒绝：无法确认活动运行标记（{type(exc).__name__}: {exc}）"
+        failures.append(msg)
+        info["errors"].append(msg)
+        return actions, failures, info
+    if markers:
+        info["active_markers"] = markers[:20]
+        info["aborted"] = ("检测到报告构建中标记（.building）："
+                           + ", ".join(markers[:3]) + "；本次跳过 trace 清理")
+        msg = "trace 清理已跳过（活动保护）：" + info["aborted"]
+        failures.append(msg)
+        info["errors"].append(msg)
+        return actions, failures, info
+    try:
+        children = {p.name: p for p in base.iterdir()}
+    except OSError as exc:
+        msg = f"trace 清理拒绝：无法列出 {TRACE_DIRNAME} → {type(exc).__name__}: {exc}"
+        failures.append(msg)
+        info["errors"].append(msg)
+        return actions, failures, info
+    children_before = set(children)
+
+    def _refs_or_fail(tag: str) -> tuple[set[str] | None, dict | None]:
+        refs, scan = _collect_trace_references(repo)
+        info["reference_files_scanned"] = max(info["reference_files_scanned"],
+                                              int(scan.get("files_scanned") or 0))
+        info["reference_files_with_references"] = max(
+            info["reference_files_with_references"],
+            len(scan.get("files_with_references") or []))
+        if scan.get("errors"):
+            for err in scan["errors"]:
+                msg = f"trace 引用扫描（{tag}）：{err}"
+                failures.append(msg)
+                info["errors"].append(msg)
+            return None, scan
+        info["referenced_count"] = len(refs)
+        info["referenced_names"] = sorted(refs)
+        return refs, scan
+
+    refs, _scan = _refs_or_fail("删除前")
+    if refs is None:
+        return actions, failures, info
+    protected = _trace_env_protected_names(repo, base)
+    info["kept_referenced"] = sorted(n for n in refs if n in children)
+    info["protected_names"] = sorted(n for n in protected if n in children)
+    candidates: list[tuple[str, pathlib.Path, int, int]] = []
+    for name in sorted(children):
+        entry = children[name]
+        if name in refs or name in protected:
+            continue
+        # 自动生成的 trace 名内嵌创建进程 PID：该进程仍存活时视为活动工件，跳过；
+        # 进程已退出则按普通未引用候选继续核验/清理。无法确认存活时保守跳过。
+        pid = _trace_pid_from_name(name)
+        if pid is not None:
+            try:
+                pid_alive = _trace_pid_alive(pid)
+            except Exception:  # noqa: BLE001 - 存活判断异常时不删除
+                pid_alive = True
+            if pid_alive:
+                info["active_skipped"].append(name)
+                info["active_skipped_pids"][name] = pid
+                continue
+        if _is_link(entry):
+            reason = "是链接/重解析点"
+            msg = f"未引用trace: 拒绝 {name} → {reason}"
+            failures.append(msg)
+            info["errors"].append(msg)
+            info["unsafe_skipped"].append(name)
+            continue
+        try:
+            st = os.lstat(entry)
+        except OSError as exc:
+            reason = f"无法读取元数据（{type(exc).__name__}: {exc}）"
+            msg = f"未引用trace: 拒绝 {name} → {reason}"
+            failures.append(msg)
+            info["errors"].append(msg)
+            info["unsafe_skipped"].append(name)
+            continue
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            reason = "不是普通文件或目录"
+            msg = f"未引用trace: 拒绝 {name} → {reason}"
+            failures.append(msg)
+            info["errors"].append(msg)
+            info["unsafe_skipped"].append(name)
+            continue
+        files, total, _latest, reason = _inspect_trace_entry(base, entry)
+        if reason:
+            msg = f"未引用trace: 拒绝 {name} → {reason}"
+            failures.append(msg)
+            info["errors"].append(msg)
+            info["unsafe_skipped"].append(name)
+            continue
+        candidates.append((name, entry, files, total))
+    info["candidates"] = [x[0] for x in candidates]
+    if not apply:
+        actions.extend(("未引用trace", f"{TRACE_DIRNAME}/{name}", files, total)
+                       for name, _entry, files, total in candidates)
+        return actions, failures, info
+
+    # 删除前再次计算引用根：候选安全核验可能耗时，期间新写入的报告不得被误删。
+    if candidates:
+        refs_late, _scan_late = _refs_or_fail("删除前复核")
+        if refs_late is None:
+            return actions, failures, info
+        info["pre_delete_recheck"] = True
+        still: list[tuple[str, pathlib.Path, int, int]] = []
+        newly_ref: set[str] = set()
+        for item in candidates:
+            if item[0] in refs_late:
+                newly_ref.add(item[0])
+            else:
+                still.append(item)
+        candidates = still
+        refs = refs_late
+        info["kept_referenced"] = sorted(n for n in refs if n in children)
+        info["candidates"] = [x[0] for x in candidates]
+        if newly_ref:
+            info["newly_referenced_skipped"] = sorted(newly_ref)
+
+    deleted_files = 0
+    deleted_bytes = 0
+    for name, entry, files, total in candidates:
+        rel = f"{TRACE_DIRNAME}/{name}"
+        try:
+            # 删除前最后一道形态检查；完整树已在上面核验，这里拒绝竞态新增链接。
+            if not os.path.lexists(entry):
+                continue
+            if _is_link(entry):
+                raise OSError("删除前变成链接/重解析点")
+            st_now = os.lstat(entry)
+            if not (stat.S_ISREG(st_now.st_mode) or stat.S_ISDIR(st_now.st_mode)):
+                raise OSError("删除前变成非普通文件/目录")
+            if stat.S_ISDIR(st_now.st_mode):
+                shutil.rmtree(entry, onerror=_onerror)
+            else:
+                if not os.access(entry, os.W_OK):
+                    os.chmod(entry, stat.S_IWRITE)
+                entry.unlink()
+        except Exception as exc:  # noqa: BLE001
+            msg = f"未引用trace: 删除失败 {rel} → {type(exc).__name__}: {exc}"
+            failures.append(msg)
+            info["errors"].append(msg)
+            continue
+        actions.append(("未引用trace", rel, files, total))
+        info["deleted"].append(name)
+        info["candidates"] = [x for x in info["candidates"] if x != name]
+        deleted_files += files
+        deleted_bytes += total
+    if info["deleted"]:
+        info["post_delete_recheck"] = True
+        refs_after, _scan_after = _refs_or_fail("删除后复核")
+        if refs_after is not None:
+            info["post_delete_recheck_ok"] = True
+            deleted_names = set(info["deleted"])
+            hit = sorted(refs_after & deleted_names)
+            if hit:
+                msg = ("trace 清理后复核失败：已删除 trace 出现在新的引用根中："
+                       + ", ".join(hit))
+                failures.append(msg)
+                info["errors"].append(msg)
+            missing = sorted(n for n in (refs | refs_after)
+                             if n in children_before and not os.path.lexists(base / n))
+            if missing:
+                msg = "trace 清理后复核失败：仍被引用的 trace 不存在：" + ", ".join(missing)
+                failures.append(msg)
+                info["errors"].append(msg)
+            if hit or missing:
+                info["post_delete_recheck_ok"] = False
+            info["referenced_after_count"] = len(refs_after)
+            info["kept_referenced_after"] = sorted(n for n in refs_after if n in children_before
+                                                  and os.path.lexists(base / n))
+            info["kept_referenced"] = sorted(n for n in refs_after
+                                             if os.path.lexists(base / n))
+        else:
+            info["post_delete_recheck_ok"] = False
+    info["deleted_files"] = deleted_files
+    info["deleted_bytes"] = deleted_bytes
+    return actions, failures, info
+
+
+def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_conflicts: bool,
+             trace_report: dict | None = None):
     """返回 (actions, failures, cache_rc, cache_out, keep_days)。actions=[(类别, 相对路径, 文件数, 字节数)]。"""
     actions: list[tuple[str, str, int, int]] = []
     failures: list[str] = []
@@ -582,12 +1121,31 @@ def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_confli
                         continue
                     act("旧单指数报告组", again)
 
-    # 3) 根目录日志
+    # 3) .iia_traces：报告清理完成后，按仍保留的报告 + 根授权文件重新扫描引用，
+    #    回收不再被引用的历史 trace。本轮删除的旧报告不再继续保护其独占引用的
+    #    trace（同轮回收）；删前复验失败而保留的报告仍在引用根内，其 trace 继续
+    #    受保护。预览不删除报告，按当前引用根列出候选。trace 清理异常不能掩盖，
+    #    也不能中断审计落盘。
+    try:
+        trace_actions, trace_failures, trace_info = _cleanup_trace_artifacts(repo, apply)
+    except Exception as exc:  # noqa: BLE001
+        msg = f"trace 清理异常：{type(exc).__name__}: {exc}"
+        trace_actions = []
+        trace_failures = [msg]
+        trace_info = {"checked": False, "mode": "apply" if apply else "preview",
+                      "errors": [msg]}
+    actions.extend(trace_actions)
+    failures.extend(trace_failures)
+    if trace_report is not None:
+        trace_report.clear()
+        trace_report.update(trace_info)
+
+    # 4) 根目录日志
     for f in sorted(repo.glob("*.log")):
         if f.is_file():
             act("日志", f)
 
-    # 4) __pycache__ / *.pyc
+    # 5) __pycache__ / *.pyc
     pycache_dirs: list[pathlib.Path] = []
     pyc_files: list[pathlib.Path] = []
     for dp, dns, fns in os.walk(repo, topdown=True, followlinks=False):
@@ -603,7 +1161,7 @@ def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_confli
     for f in sorted(pyc_files):
         act("字节码缓存", f)
 
-    # 5) pytest 等临时目录（根目录）
+    # 6) pytest 等临时目录（根目录）
     for child in sorted(repo.iterdir()):
         name = child.name
         if not child.is_dir():
@@ -611,7 +1169,7 @@ def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_confli
         if name in TEMP_EXACT or name.startswith(TEMP_PREFIX):
             act("测试临时目录", child)
 
-    # 6) 同步冲突备份：可能是本地改动被远端覆盖前的唯一回滚副本 → 默认永不自动删，
+    # 7) 同步冲突备份：可能是本地改动被远端覆盖前的唯一回滚副本 → 默认永不自动删，
     #    只有用户明确要求时才带 --purge-conflicts 处置。
     if purge_conflicts:
         act("同步冲突备份", repo / CONFLICT_DIR)
@@ -711,7 +1269,9 @@ def main(argv=None) -> int:
     if herr:
         print(f"⚠ {herr}（本次跳过旧报告清理）")
 
-    actions, failures, cache_rc, cache_out, keep_days = _collect(repo, hygiene, a.apply, a.purge_conflicts)
+    trace_report: dict = {}
+    actions, failures, cache_rc, cache_out, keep_days = _collect(
+        repo, hygiene, a.apply, a.purge_conflicts, trace_report=trace_report)
     if herr:
         failures.insert(0, f"hygiene 失败（已跳过旧报告清理）：{herr}")
     print("\n[1] 官方 cache_gc.py " + ("--apply" if a.apply else "只读巡检"))
@@ -742,7 +1302,8 @@ def main(argv=None) -> int:
         print("   [人工确认] _sync_conflicts/ 存在：可能是唯一回滚副本，默认不自动删；"
               "确需清除请由用户明确同意后加 --purge-conflicts")
     verb = "已删除" if a.apply else "将删除"
-    for kind in ("旧报告组", "不完整旧报告组", "旧报告(单文件)", "日志", "字节码缓存", "测试临时目录", "同步冲突备份"):
+    for kind in ("旧报告组", "不完整旧报告组", "旧报告(单文件)", "未引用trace", "日志",
+                 "字节码缓存", "测试临时目录", "同步冲突备份"):
         if kind not in g:
             continue
         items = g[kind]
@@ -753,6 +1314,38 @@ def main(argv=None) -> int:
             print(f"      - {rel}")
         if len(items) > 12:
             print(f"      … 其余 {len(items) - 12} 项")
+    if trace_report:
+        t = trace_report
+        if not t.get("checked"):
+            print("   [trace] 未执行")
+        elif t.get("aborted"):
+            print(f"   [trace] 已跳过：{t['aborted']}")
+        else:
+            print(f"   [trace] 引用根扫描 {t.get('reference_files_scanned', 0)} 个文件，"
+                  f"引用 {t.get('referenced_count', 0)} 个 trace；"
+                  f"保留被引用 {len(t.get('kept_referenced') or [])} 个")
+            protected = t.get("protected_names") or []
+            if protected:
+                shown = ", ".join(protected[:8])
+                print(f"   [trace] IIA_P1A_TRACE_DIR 活动目录保护保留：{shown}"
+                      + (f" … 共 {len(protected)} 个" if len(protected) > 8 else ""))
+            active = t.get("active_skipped") or []
+            if active:
+                shown = ", ".join(active[:8])
+                print(f"   [trace][活动进程] 名称内嵌 PID 仍存活，跳过 {len(active)} 项：{shown}"
+                      + (" …" if len(active) > 8 else ""))
+            unsafe = t.get("unsafe_skipped") or []
+            if unsafe:
+                print(f"   [trace][拒绝] 含链接/越界/无法确认，跳过 {len(unsafe)} 项（详见失败项）")
+            newly = t.get("newly_referenced_skipped") or []
+            if newly:
+                print(f"   [trace][删除前复核] 新增引用，改保留：{', '.join(newly[:8])}")
+            if a.apply:
+                if t.get("post_delete_recheck"):
+                    print("   [trace] 删除后引用复核：已执行"
+                          + ("" if t.get("post_delete_recheck_ok", True) else "（失败，详见失败项）"))
+                else:
+                    print("   [trace] 删除后引用复核：无需执行")
 
     known, unknown = _extras_scan(repo, keep_days)
     if known is not None:
@@ -782,6 +1375,7 @@ def main(argv=None) -> int:
             "actions": [{"kind": k, "path": rel, "files": n, "bytes": sz} for k, rel, n, sz in actions],
             "failures": failures,
             "unknown": unknown,
+            "trace_cleanup": trace_report,
         }
         try:
             gc_reason = _gc_unsafe_reason(repo)

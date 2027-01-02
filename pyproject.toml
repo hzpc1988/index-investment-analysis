@@ -4,16 +4,3 @@
 testpaths = ["stats"]
 addopts = "-q"
 filterwarnings = ["default"]
-
-[tool.ruff]
-# 静态检查只做低风险项：未定义名/语法/未使用导入/行长。v81 先给配置，不改存量代码。
-line-length = 120
-target-version = "py39"
-exclude = [".git", "__pycache__", "reports", "cache", ".test_tmp", ".pytest_cache"]
-
-[tool.ruff.lint]
-select = ["E", "F", "W", "I"]
-ignore = ["E501", "E402", "E741"]
-
-[tool.ruff.format]
-quote-style = "double"

@@ -3,26 +3,16 @@
 from __future__ import annotations
 
 import pathlib
-import shutil
-import uuid
 
 import pytest
 
 import hygiene
 
-BASE = pathlib.Path(__file__).resolve().parent.parent
-
 
 @pytest.fixture()
-def tmp():
-    root = BASE / ".test_tmp"
-    root.mkdir(exist_ok=True)
-    d = root / uuid.uuid4().hex
-    d.mkdir()
-    try:
-        yield d
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
+def tmp(tmp_path):
+    """pytest 托管的仓库外临时目录，不在仓库根创建 .test_tmp。"""
+    return tmp_path
 
 
 def _put(root: pathlib.Path, rel: str, size: int = 500) -> pathlib.Path:

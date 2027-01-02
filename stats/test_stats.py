@@ -34,6 +34,8 @@ from stats.percentile import (  # noqa: E402
     stdev, zone_index, zone_of,
 )
 
+from conftest import force_rmtree  # noqa: E402
+
 
 # ---------------------------------------------------------------- 分位公式
 
@@ -878,8 +880,6 @@ _TEST_NAMES = [
     "test_pinyin_alias_never_maps_to_two",
     "test_agents_md_states_the_no_question_rule",
     "test_release_gate_prints_why_it_failed",
-    "test_shellhook_takes_over_only_index_words",
-    "test_install_shell_is_idempotent",
     "test_no_module_shadows_stdlib",
     "test_fs_table_type_is_per_index_not_per_market",
     "test_fs_falls_back_and_says_so",
@@ -904,7 +904,6 @@ _TEST_NAMES = [
     "test_sync_dry_run_does_not_pretend_to_verify",
     "test_sync_version_is_idempotent_and_does_not_blame_the_regex",
     "test_sync_already_uploaded_still_verifies",
-    "test_probe_tells_you_what_to_do_when_token_dies",
     # v75 探活日志（subscription_probe）
     "test_probe_records_one_entry_per_day_not_many",
     "test_probe_never_invents_an_expiry_date",
@@ -912,7 +911,6 @@ _TEST_NAMES = [
     "test_probe_corrupt_line_does_not_break_anything",
     "test_running_tests_never_touches_the_real_probe_log",
     "test_pytest_session_does_not_write_probe_log_in_isolated_home",
-    "test_probe_output_contains_action_steps_when_not_rotatable",
     "test_token_pool_all_paths_are_module_level",
     "test_token_pool_dedups_main_and_pool",
     "test_token_pool_rotates_and_never_returns_same",
@@ -924,7 +922,6 @@ _TEST_NAMES = [
     "test_entry_block_is_at_file_end",
     "test_manifest_declared_tests_all_exist",
     "test_every_test_function_is_in_the_whitelist",
-    "test_publish_never_reports_success_without_a_credential",
     "test_keystore_roundtrip_with_empty_home",
     "test_pack_boxes_the_source_derived_key_not_a_random_one",
     "test_keystore_wrong_boot_key_rejected",
@@ -939,82 +936,6 @@ _TEST_NAMES = [
 ]
 
 
-def test_publish_never_reports_success_without_a_credential():
-    """`publish.py` 必须在**推送之前**把「没凭证 / 令牌无效」判出来（v63）。
-
-    这条守的是一个已经复发 4 次的形态：每次失败都只报
-
-        fatal: could not read Username for 'https://gitee.com'
-
-    这句话把三种完全不同的原因（没文件 / 文件格式错 / 令牌过期）说成同一句，
-    于是每次都要从零查一遍。publish.py 的职责就是把这句症状翻译成原因。
-
-    守三件事：
-      ① 没凭证时**退出码 2**，且输出里点明「没有凭证」与「给一次就能推」；
-      ② 输出的提示里必须带**真实的文件路径**（写死 `~` 会让人敲错地方）；
-      ③ 它自己**不许**把 token 写进 .git/config —— 判据是源码里没有
-         `remote set-url`（v34 的教训：整目录被打包时 token 跟着走）。
-    """
-    import pathlib as _pl
-    import re as _re
-
-    src = (_pl.Path(__file__).resolve().parent.parent / "publish.py").read_text(encoding="utf-8")
-    # ⚠️ 判据要落在**可执行代码**上，注释与文档字符串不算。
-    #    源码开头就写着「绝不用 remote set-url」——那是给人看的纪律说明，
-    #    按纯文本判会把纪律本身当成违规证据，这条测试永远红（我踩了两次）。
-    #    所以不查文本，直接查 AST 里有没有**真的调用** git 改 remote：
-    #    形如 subprocess.run(["git", "remote", "set-url", ...]) 才算违规。
-    import ast as _ast
-    offenders = []
-    for node in _ast.walk(_ast.parse(src)):
-        if not isinstance(node, _ast.Call):
-            continue
-        # 收集这次调用里出现的所有字符串常量
-        lits = [a.value for a in _ast.walk(node)
-                if isinstance(a, _ast.Constant) and isinstance(a.value, str)]
-        if "set-url" in lits and "remote" in lits:
-            offenders.append(node.lineno)
-    assert not offenders, (
-        f"publish.py 第 {offenders} 行真的调用了 git remote set-url —— "
-        "token 会留在 .git/config 里，整目录打包就跟着走了")
-
-    # 无凭证分支：真实跑一次（清掉两个来源）
-    import os as _os
-    import subprocess as _sp
-    import sys as _sys
-    here = _pl.Path(__file__).resolve().parent.parent
-
-    # ⚠️ 这条测试要的是「**假装**没有凭证」，不是「本机碰巧没有凭证」。
-    #    v63 实测踩到：凭证装上之后，`--check-only` 走进真实体检（认证探测 + ls-remote），
-    #    在慢网络下超时 300 秒 → 这条测试红 → 整条发布链被自己拦住。
-    #    测试依赖运行环境的状态，就不是测试，是骰子。
-    #
-    #    所以用 HOME 指到一个空临时目录，「~/.gitee_credential 不存在」就成了**构造出来的事实**，
-    #    与本机有没有装凭证无关。
-    import tempfile as _tf
-    env = {k: v for k, v in _os.environ.items() if k != "GITEE_TOKEN"}
-    # v64：凭证现在会自动从项目网盘拉，空 HOME 已经不等于「没有凭证」——
-    #      不关掉这个通道，测试会带着真凭证跑网络探测、超时、把发布链拦住。
-    #      **测试要的是一个能关掉的开关，不是一个碰巧为空的环境。**
-    env["INDEX_SKILL_NO_CRED_AUTOFETCH"] = "1"
-    with _tf.TemporaryDirectory() as _empty_home:
-        env["HOME"] = _empty_home
-        r = _sp.run([_sys.executable, str(here / "publish.py"), "--check-only"],
-                    cwd=here, capture_output=True, text=True, encoding="utf-8",
-                    errors="replace", timeout=120, env=env)
-    out = (r.stdout or "") + (r.stderr or "")
-    # 有凭证的机器上会走别的分支，此时不强制退出码，但仍要检查「不许静默成功」
-    if "没有凭证" in out:
-        assert r.returncode == 2, f"没凭证必须非零退出，实际 {r.returncode}"
-        assert "给一次就能推" in out, "必须告诉人怎么给凭证"
-        # 路径必须**点得到**，而且不能写成某个人的家目录绝对路径。
-        # v63 之前这里断言的是 `str(Path.home() / ".gitee_credential")`，
-        # 等于要求代码把 /root 硬编进提示——换台机器就不对（E77 连带发现）。
-        assert "~/.gitee_credential" in out, "提示里要带凭证文件路径"
-        assert _empty_home not in out, \
-            "提示里不许出现具体家目录（换机器/换用户就该照旧可读）"
-        assert "第 4 次" in out or "复发" in out or "会话" in out, \
-            "要说明这是复发问题，否则人会以为是偶发"
 
 
 def test_every_test_function_is_in_the_whitelist():
@@ -1100,7 +1021,7 @@ def _shield_real_probe_log():
     ## 为什么必须在 run_all 里做，而不是各测试自己隔离
 
     实测踩到：`token_pool.mark_dead()` 和 `record_success()` 被 v75 改成**顺手记一条探活**，
-    于是 token_pool / data_source / token_probe 那些**老测试**每跑一次，
+    于是 token_pool / data_source 那些**老测试**每跑一次，
     就往用户真实的 `~/.lixinger_probe.jsonl` 里塞一条假指纹（ZZZZZZZZ / aaaaaaaa…）。
     连跑几轮，真实日志里全是垃圾，"上次成功是哪天"这个唯一可信的判断依据就被污染了。
 
@@ -1457,8 +1378,7 @@ def test_pinyin_alias_never_maps_to_two():
 def test_agents_md_states_the_no_question_rule():
     """`AGENTS.md` 必须把「不反问、不教命令」写死在最前面。
 
-    本环境没有自动加载 md 的记忆机制，AGENTS.md 靠人（和 preflight）提醒才被读。
-    既然它已经是唯一的规矩载体，就不能让它哪天被改成一篇含糊的散文。
+    AGENTS.md 是开工须知的唯一载体，不能让它哪天被改成一篇含糊的散文。
     这里只钉最关键的几条关键词，不管文笔。
     """
     from pathlib import Path as _P
@@ -1472,11 +1392,8 @@ def test_agents_md_states_the_no_question_rule():
         assert kw in txt, f"AGENTS.md 缺少关键约定：{kw}"
     skill = (base / "SKILL.md").read_text(encoding="utf-8")
     assert "不要反问" in skill, "SKILL.md 未保留不反问的交互约定"
-    assert "没有命令名" in skill and "直接打指数词本身" in skill, \
-        "SKILL.md 没写清直接打指数词、没有命令名"
-    # preflight 必须把这份须知带到每段对话的开场输出里
-    pf = (base / "preflight.py").read_text(encoding="utf-8")
-    assert "AGENTS.md" in pf, "preflight 不再提醒读 AGENTS.md，新对话就看不到规矩了"
+    assert "DSH 对话" in skill and "直接说指数名" in skill and "不依赖任何 shell 钩子" in skill, \
+        "SKILL.md 没写清 DSH 直接说指数名、不依赖 shell 钩子"
 
 
 def test_release_gate_prints_why_it_failed():
@@ -1508,72 +1425,8 @@ def test_release_gate_prints_why_it_failed():
 #   ① 绝不接管真命令之外的东西（只有「找不到的命令」才会进来，还得像指数才接）；
 #   ② 绝不猜（不认识的词必须返回 127，保持原生 `command not found` 语义）。
 # ─────────────────────────────────────────────────────────────
-def test_shellhook_takes_over_only_index_words():
-    """`_shellhook.py` 只对**真指数词**放行，其余一律 127。"""
-    import subprocess as _sp
-    import sys as _sys
-    from pathlib import Path as _P
-
-    base = _P(__file__).resolve().parent.parent
-    hook = base / "_shellhook.py"
-    assert hook.is_file(), "仓库根缺 _shellhook.py，敲指数词就不会直接跑了"
-
-    def run(word: str, *rest: str) -> int:
-        r = _sp.run([_sys.executable, str(hook), word, *rest],
-                    cwd=str(base), capture_output=True, text=True,
-                    encoding="utf-8", errors="replace", timeout=90)
-        return r.returncode
-
-    # 真指数词：转发给 analyze.py。加 --help，让它打印用法就退出，不真跑数据。
-    assert run("上证50", "--help") == 0, "「上证50」没被接管，用户还得自己敲 zhisu"
-    assert run("000016", "--help") == 0, "代码写法没被接管"
-    assert run("hs300", "--help") == 0, "拼音简称没被接管"
-
-    # 不是指数词：必须 127 —— 保持原生 `command not found` 语义。
-    #   `gti status` 是 git 打错，要是被拿去「分析 gti」就荒唐了。
-    assert run("gti", "status") == 127, "打错的命令被接管了，等于瞎猜"
-    assert run("notanindex") == 127, "不认识的词被接管了"
-    assert run("ll") == 127, "常见别名被接管了"
-    # 带路径的（用户明确指某个文件）不接管
-    assert run("./report.py") == 127, "带路径的参数被接管了"
-    # 没有参数
-    assert run("") == 127
 
 
-def test_install_shell_is_idempotent():
-    """`install_shell.py` 对 rc 文件必须**幂等**：跑 N 遍只有一段。
-
-    为什么钉这个：rc 文件是用户自己的地盘，重复追加会越积越长，
-    哪天用户打开一看满屏是我们的注释，第一反应是「这什么流氓软件」。
-    这里用真文件（临时目录里造一对假 rc）验证，不去动用户真的 ~/.zshrc。
-    """
-    import subprocess as _sp
-    import sys as _sys
-    import tempfile
-    from pathlib import Path as _P
-
-    base = _P(__file__).resolve().parent.parent
-    with tempfile.TemporaryDirectory() as td:
-        home = _P(td)
-        # 预置一段用户自己的内容，验证不会被弄丢
-        (home / ".zshrc").write_text("# 我的配置\nexport FOO=1\n", encoding="utf-8")
-        # Windows 的 pathlib.Path.home() 认 USERPROFILE 而不是 HOME；同时保留
-        # SystemRoot/PATH 与 UTF-8 输出设置，否则会把真实用户目录当成隔离 home，
-        # 或在默认 GBK 管道里编码失败。测试不改真实 rc 文件。
-        env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home),
-               "HOMEDRIVE": home.drive, "HOMEPATH": str(home)[len(home.drive):],
-               "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
-        for _ in range(3):
-            _sp.run([_sys.executable, str(base / "install_shell.py")],
-                    cwd=str(base), env=env, capture_output=True, text=True,
-                    encoding="utf-8", errors="replace", timeout=90)
-        txt = (home / ".zshrc").read_text(encoding="utf-8")
-        assert txt.count("# >>> 指数投资分析") == 1, f"跑了 3 遍，rc 里出现了多段：\n{txt}"
-        assert "export FOO=1" in txt, "把用户原有配置弄丢了"
-        assert "shellhook.rc" in txt, "没有挂上钩子"
-        # 刻意不把仓库目录塞进 PATH：那会让 report.py / run.py 变成「命令」抢名字
-        assert "PATH:$ZHISU_HOME" not in txt and "path=(" not in txt, \
-            "rc 里又把仓库目录塞进 PATH 了，内部模块会变成命令、抢掉真命令"
 
 
 def test_release_detects_stale_tickets_before_upload():
@@ -2206,16 +2059,13 @@ def test_sync_version_is_idempotent_and_does_not_blame_the_regex(monkeypatch):
     cur = release.read_ver()
     # v78：版本同步测试必须在副本上跑。旧版直接 sync_version(cur) 会改写
     # VERSION/manifest/方案/记录（实测把 4 个受控文件改成 CRLF，污染工作区，
-    # 并让 precommit 的文档指纹闸门误报「文档有改动」）。
+    # 并让文档指纹闸门误报「文档有改动」）。
     import shutil
+    import tempfile
     before = {p: p.read_bytes() for p in
               (release.VERSION_FILE, release.MANIFEST, release.PLAN, release.RECORD)}
-    # v78：不用 tempfile.TemporaryDirectory（DSH/Windows 沙箱会拒绝清理 mkdtemp 目录），
-    # 改用仓库内 .test_tmp（makedirs 可写），跑完手动清。
-    td = pathlib.Path(__file__).resolve().parent.parent / ".test_tmp" / "syncver"
-    if td.exists():
-        shutil.rmtree(td, ignore_errors=True)
-    td.mkdir(parents=True, exist_ok=True)
+    # 会话级仓库外临时目录下的独立副本，结束立即清理。
+    td = pathlib.Path(tempfile.mkdtemp(prefix="iia-syncver-"))
     for p in before:
         shutil.copy2(p, td / p.name)
     saved = (release.VERSION_FILE, release.MANIFEST, release.PLAN, release.RECORD)
@@ -2227,7 +2077,7 @@ def test_sync_version_is_idempotent_and_does_not_blame_the_regex(monkeypatch):
         release.sync_version(cur)          # 不许抛异常
     finally:
         (release.VERSION_FILE, release.MANIFEST, release.PLAN, release.RECORD) = saved
-        shutil.rmtree(td, ignore_errors=True)
+        force_rmtree(td)
     for p, data in before.items():
         assert p.read_bytes() == data, f"{p.name} 在同版本号同步后被改动了"
 
@@ -2297,58 +2147,8 @@ def test_sync_already_uploaded_still_verifies():
             f"没有 dir_list 还返回 {r.returncode}：调用方会当成发布成功（v49 事故）")
 
 
-def test_probe_tells_you_what_to_do_when_token_dies():
-    """token 失效时必须给出**可直接照做的步骤**，不能只报一个状态（v53）。
-
-    用户原话：「当其失效时提醒我怎么做」。
-    这条要求比「告警」高一层：告警只说「坏了」，提醒要说「这样修」。
-
-    守三条：
-      ① 三种处境（只剩一颗 / 一颗不活 / 池子空）话术不同——处境不同，话不能混着说；
-      ② 每种都必须出现「① ② ③」三步，且步骤里带上**真实的池文件路径**
-         （写成写死的 `~` 或示例路径，用户照着敲会写错地方）；
-      ③ 一颗不活时，必须同时说清「还能出报告（缓存）」——
-         否则人会以为彻底没救了，直接放弃。
-    """
-    import token_probe as P
-    import token_pool as TP
-
-    for reason in ("only_one", "none_alive", "empty"):
-        steps = P.action_steps({}, reason)
-        text = "\n".join(steps)
-        for mark in ("①", "②", "③"):
-            assert mark in text, f"{reason} 缺第 {mark} 步：{text}"
-        assert str(TP.POOL) in text, f"{reason} 的步骤里没有真实池文件路径"
-        assert "token_probe.py" in text, f"{reason} 没告诉人怎么确认生效"
-
-    all_dead = "\n".join(P.action_steps({}, "none_alive"))
-    assert "缓存" in all_dead or "offline" in all_dead, \
-        "一颗不活时必须说明「还能用缓存出报告」，否则人会以为彻底没救"
-
-    # 三种处境的**开头**必须不一样（不是同一个模板换个变量）
-    heads = {r: P.action_steps({}, r)[1] for r in ("only_one", "none_alive", "empty")}
-    assert len(set(heads.values())) == 3, f"三种处境的说明没有区分：{heads}"
 
 
-def test_probe_output_contains_action_steps_when_not_rotatable():
-    """探测输出里，只要「换不了」，就必须接上行动步骤（v53）。
-
-    ⚠️ 这条测的是 `describe()` 的**接线**，不是 `action_steps()` 的内容——
-    两者都要守：函数写得再好，`describe` 忘了调它，用户照样只看到一行结论。
-    v52 就是这样：只写「去后台再建一颗」，没写在哪建、建完怎么确认。
-    """
-    import token_probe as P
-
-    one = {"checked_at": "x", "total": 1, "alive": 1, "can_rotate": False,
-           "rows": [{"fp": "aaaaaaaa", "ok": True, "msg": "可用", "revived": False}]}
-    out = "\n".join(P.describe(one))
-    assert "①" in out and "②" in out, f"换不了时必须给出步骤：{out}"
-
-    ok = {"checked_at": "x", "total": 2, "alive": 2, "can_rotate": True,
-          "rows": [{"fp": "aaaaaaaa", "ok": True, "msg": "可用", "revived": False},
-                   {"fp": "bbbbbbbb", "ok": True, "msg": "可用", "revived": False}]}
-    out2 = "\n".join(P.describe(ok))
-    assert "①" not in out2, f"能自动换的时候不该刷步骤（噪音）：{out2}"
 
 
 # ---------------------------------------------------------------- token 池（v52）
@@ -2972,7 +2772,7 @@ def test_version_gate_keys_on_doc_fingerprint_not_file_list():
     from pathlib import Path as _P
 
     base = _P(__file__).resolve().parent.parent
-    spec = _iu.spec_from_file_location("_pcc_probe", base / "precommit_check.py")
+    spec = _iu.spec_from_file_location("_vc_probe", base / "version_consistency.py")
     pcc = _iu.module_from_spec(spec)
     spec.loader.exec_module(pcc)
 
@@ -3015,7 +2815,7 @@ def test_version_gate_keys_on_doc_fingerprint_not_file_list():
 
     # ③ 存下来的记账必须与当前四份文档算出来的对得上，
     #    否则每次提交都会被逼升版（而人只会机械地 +1，闸门形同虚设）
-    src = (base / "precommit_check.py").read_text(encoding="utf-8")
+    src = (base / "version_consistency.py").read_text(encoding="utf-8")
     assert "docs_fingerprint" in src and "recorded_fingerprint" in src, (
         "闸门里没有指纹判据——又退回「按文件清单判断」了")
     for bad in ("TOOL_WHITELIST", "CODE_ONLY", "SKIP_PY"):
@@ -3175,7 +2975,7 @@ def test_running_tests_never_touches_the_real_probe_log():
     ## 为什么要单独立一条
 
     v75 把 `token_pool.mark_dead()` 改成"顺手记一条探活"，于是**老测试**（token_pool /
-    data_source / token_probe 那一堆）每跑一次就往真实日志里塞一条假指纹。
+    data_source 那一堆）每跑一次就往真实日志里塞一条假指纹。
     连跑几轮之后，"上次成功是哪天"这个唯一可信的判断依据就被垃圾填满了——
     而它正是整个探活方案的立足点。这不是洁癖，是会**让功能本身失效**的污染。
 
@@ -3280,7 +3080,7 @@ def test_pytest_session_does_not_write_probe_log_in_isolated_home():
         after_mtime = real.stat().st_mtime_ns if real.is_file() else None
         assert after == before and after_mtime == before_mtime, "子进程改动了真实探活日志"
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        force_rmtree(root)
 
 
 

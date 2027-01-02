@@ -14,6 +14,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import types
 import uuid
 
@@ -23,17 +24,16 @@ BASE = pathlib.Path(__file__).resolve().parent.parent
 if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
+from conftest import force_rmtree  # noqa: E402
+
 
 @pytest.fixture()
 def tmp():
-    root = BASE / ".test_tmp"
-    root.mkdir(exist_ok=True)
-    d = root / ("review_" + uuid.uuid4().hex)
-    d.mkdir()
+    d = pathlib.Path(tempfile.mkdtemp(prefix=f"iia-review-platform-{uuid.uuid4().hex[:8]}-"))
     try:
         yield d
     finally:
-        shutil.rmtree(d, ignore_errors=True)
+        force_rmtree(d)
 
 
 def _copy_repo(tmp: pathlib.Path) -> pathlib.Path:
@@ -52,8 +52,6 @@ def _copy_repo(tmp: pathlib.Path) -> pathlib.Path:
 
 def _bind_release(root: pathlib.Path, monkeypatch):
     import docs_current
-    import install
-    import precommit_check
     import release
     import version_consistency
 
@@ -66,9 +64,6 @@ def _bind_release(root: pathlib.Path, monkeypatch):
     monkeypatch.setattr(docs_current, "BASE", root)
     monkeypatch.setattr(version_consistency, "BASE", root)
     monkeypatch.setattr(version_consistency, "LOCK", root / "version_lock.json")
-    monkeypatch.setattr(precommit_check, "BASE", root)
-    # 测试绝不触碰真实用户目录的注册副本：把 install.SKILLS_HOME 指到隔离临时目录
-    monkeypatch.setattr(install, "SKILLS_HOME", root.parent / "codebuddy_skills")
     return release, docs_current, version_consistency
 
 
@@ -112,6 +107,7 @@ def _init_git_repo(root: pathlib.Path) -> str:
 def _stub_release_gates(monkeypatch, release, *, stale=None):
     monkeypatch.setattr(release, "gate_selfcheck",
                         lambda *, allow_version_drift=False: True)
+    monkeypatch.setattr(release, "gate_selfcheck_static", lambda: True)
     monkeypatch.setattr(release, "gate_docs", lambda **kw: True)
     monkeypatch.setattr(release, "stale_tickets", lambda: list(stale or []))
 
@@ -179,12 +175,10 @@ def test_m01_read_token_matches_token_pool_first_candidate(tmp, monkeypatch):
     assert config.read_token() == token_pool.candidates()[0]
 
 
-def test_l04_bom_bare_token_json_and_onboarding(tmp, monkeypatch):
+def test_l04_bom_bare_token_json(tmp, monkeypatch):
     """L-04/BOM 回归：UTF-8 BOM 不得进入 token 前缀，也不得让 JSON 解析失败。"""
     import config
-    import onboarding_check
     import token_pool
-    import token_probe
 
     tok = "5" * 36
     other = "6" * 36
@@ -214,33 +208,12 @@ def test_l04_bom_bare_token_json_and_onboarding(tmp, monkeypatch):
     monkeypatch.setattr(token_pool, "DEAD", tmp / "missing_dead")
     assert token_pool.candidates()[0] == tok
 
-    # onboarding：BOM 裸 token 文件与 BOM JSON 都存在时都能正确探测
-    for kind in ("bare_bom", "json_bom"):
-        home = tmp / ("home_" + kind)
-        home.mkdir()
-        monkeypatch.delenv("LIXINGER_TOKEN", raising=False)
-        if kind == "bare_bom":
-            p = home / ".lixinger_tokens"
-            p.write_bytes(bom + ("# c\n" + tok + "\n" + other + "\n").encode("utf-8"))
-        else:
-            p = home / ".lixinger" / "token.json"
-            p.parent.mkdir()
-            p.write_bytes(bom + json.dumps({"token": tok}).encode("utf-8"))
-        seen: list[str] = []
-        monkeypatch.setattr(token_probe, "probe_one",
-                            lambda t: (seen.append(t) or (True, "ok")))
-        res = onboarding_check._lixinger(home)
-        assert res["state"] == "valid", res
-        assert seen == [tok], seen
 
-
-# ---------------------------------------------------------------- L-04 onboarding 解析
+# ---------------------------------------------------------------- L-04 token 文件解析
 @pytest.mark.parametrize("kind", ["secrets_mirror", "pool_multiline", "json"])
-def test_l04_onboarding_lixinger_matches_config_parser(tmp, monkeypatch, kind):
+def test_l04_token_file_formats_are_read_by_config(tmp, monkeypatch, kind):
     import config
-    import onboarding_check
     import token_pool
-    import token_probe
 
     home = tmp / kind
     home.mkdir()
@@ -260,17 +233,6 @@ def test_l04_onboarding_lixinger_matches_config_parser(tmp, monkeypatch, kind):
         p.write_text(json.dumps({"token": first}), encoding="utf-8")
 
     monkeypatch.delenv("LIXINGER_TOKEN", raising=False)
-    seen: list[str] = []
-
-    def fake_probe(tok):
-        seen.append(tok)
-        return True, "ok"
-
-    monkeypatch.setattr(token_probe, "probe_one", fake_probe)
-    result = onboarding_check._lixinger(home)
-    assert result["state"] == "valid", result
-    assert seen == [first]
-
     monkeypatch.delenv(config.TOKEN_ENV, raising=False)
     monkeypatch.setattr(config, "TOKEN_FILE_CANDIDATES",
                         (home / ".lixinger_token", home / ".lixinger_tokens",
@@ -278,7 +240,7 @@ def test_l04_onboarding_lixinger_matches_config_parser(tmp, monkeypatch, kind):
     monkeypatch.setattr(config, "TOKEN_JSON_CANDIDATES",
                         (home / ".lixinger" / "token.json",))
     monkeypatch.setattr(token_pool, "MAIN", home / ".lixinger_token")
-    assert config.read_token() == seen[0]
+    assert config.read_token() == first
 
 
 # ---------------------------------------------------------------- remote_sync 测试桩
@@ -871,7 +833,7 @@ def test_r01_code_hash_ignores_ignored_local_files_and_detects_changes(
     # 删除所有被忽略的本地文件后，锁必须仍然通过（锁不能依赖这些本地文件）
     (root / "holdings.json").unlink()
     (root / "junk.parquet").unlink()
-    shutil.rmtree(root / ".test_tmp", ignore_errors=True)
+    force_rmtree(root / ".test_tmp")
     ok2, msgs2, _info = vc.check()
     assert ok2, f"删除被忽略的本地文件后锁不应失效：{msgs2}"
     # 未忽略文件改动必须使锁失效
@@ -886,7 +848,7 @@ def test_r01_code_hash_ignores_ignored_local_files_and_detects_changes(
 # ---------------------------------------------------------------- R-01 发布锁/事务
 _REQUIRED_VERSION_FILES = {
     "VERSION", "manifest.json", "SKILL.md", "指数投资分析Skill方案.md", "论证过程记录.md",
-    "CHANGELOG.md", "README.md", "AGENTS.md", "AUTO.md", "WORKBUDDY.md",
+    "CHANGELOG.md", "README.md", "AGENTS.md", "AUTO.md",
     "TOKEN-恢复指引.md", "version_lock.json", "指数投资分析Skill方案.html", "论证过程记录.html",
 }
 
@@ -957,45 +919,21 @@ def test_r01_sync_version_systemexit_from_write_lock_still_rolls_back(tmp, monke
     assert release.read_ver() == old
 
 
-def test_r01_main_register_failure_rolls_back_everything(tmp, monkeypatch):
+def test_r01_main_post_sync_static_selfcheck_failure_rolls_back_everything(tmp, monkeypatch):
     root = _copy_repo(tmp)
     release, _docs_current, _vc = _bind_release(root, monkeypatch)
-    import install
-
-    before = _snapshot(root, release._version_files())
-    old = release.read_ver()
-    monkeypatch.setattr(release, "changed_files", lambda: ["release.py"])
-    monkeypatch.setattr(release, "gate_selfcheck", lambda *, allow_version_drift=False: True)
-    monkeypatch.setattr(release, "gate_docs", lambda **kw: True)
-    monkeypatch.setattr(release, "stale_tickets", lambda: [])
-
-    def bad_register(_root):
-        raise RuntimeError("register denied")
-
-    monkeypatch.setattr(install, "step_register", bad_register)
-    monkeypatch.setattr(sys, "argv", ["release.py", "登记失败回归",
-                                      "--ver", str(old + 1), "--no-push"])
-    assert release.main() != 0
-    assert _snapshot(root, release._version_files()) == before
-    assert release.read_ver() == old
-
-
-def test_r01_main_post_sync_selfcheck_failure_rolls_back_everything(tmp, monkeypatch):
-    root = _copy_repo(tmp)
-    release, _docs_current, _vc = _bind_release(root, monkeypatch)
-    import install
 
     before = _snapshot(root, release._version_files())
     old = release.read_ver()
     monkeypatch.setattr(release, "changed_files", lambda: ["release.py"])
     monkeypatch.setattr(release, "gate_docs", lambda **kw: True)
     monkeypatch.setattr(release, "stale_tickets", lambda: [])
-    monkeypatch.setattr(install, "step_register", lambda _root: None)
     monkeypatch.setattr(release, "gate_selfcheck",
-                        lambda *, allow_version_drift=False: bool(allow_version_drift))
+                        lambda *, allow_version_drift=False: True)
+    monkeypatch.setattr(release, "gate_selfcheck_static", lambda: False)
     monkeypatch.setattr(sys, "argv", ["release.py", "自检失败回归",
                                       "--ver", str(old + 1), "--no-push"])
-    assert release.main() != 0
+    assert release.main() == 1
     assert _snapshot(root, release._version_files()) == before
     assert release.read_ver() == old
 
@@ -1003,7 +941,6 @@ def test_r01_main_post_sync_selfcheck_failure_rolls_back_everything(tmp, monkeyp
 def test_r01_main_final_lock_failure_rolls_back_html_and_changelog(tmp, monkeypatch):
     root = _copy_repo(tmp)
     release, _docs_current, vc = _bind_release(root, monkeypatch)
-    import install
 
     plan_html = root / "指数投资分析Skill方案.html"
     record_html = root / "论证过程记录.html"
@@ -1011,15 +948,9 @@ def test_r01_main_final_lock_failure_rolls_back_html_and_changelog(tmp, monkeypa
     record_html.write_text("<html>old record</html>", encoding="utf-8")
     old = release.read_ver()
     before = _snapshot(root, release._version_files())
-    target = install.SKILLS_HOME / install.SKILL_ID
-    target.mkdir(parents=True, exist_ok=True)
-    old_skill = ("---\nname: index-investment-analysis\nversion: " + str(old)
-                 + "\n---\nold registration\n").encode("utf-8")
-    (target / "SKILL.md").write_bytes(old_skill)
-    (target / ".points_to").write_bytes(b"old-points-to\n")
-    reg_before = {p.name: p.read_bytes() for p in target.rglob("*") if p.is_file()}
     monkeypatch.setattr(release, "changed_files", lambda: ["release.py", "README.md"])
     monkeypatch.setattr(release, "gate_selfcheck", lambda *, allow_version_drift=False: True)
+    monkeypatch.setattr(release, "gate_selfcheck_static", lambda: True)
     monkeypatch.setattr(release, "stale_tickets", lambda: [])
 
     def fake_gate_docs(publish=False, dry_run=False, already_uploaded=False):
@@ -1051,28 +982,18 @@ def test_r01_main_final_lock_failure_rolls_back_html_and_changelog(tmp, monkeypa
     assert release.read_ver() == old
     assert plan_html.read_text(encoding="utf-8") == "<html>old plan</html>"
     assert record_html.read_text(encoding="utf-8") == "<html>old record</html>"
-    reg_after = {p.name: p.read_bytes() for p in target.rglob("*") if p.is_file()}
-    assert reg_after == reg_before, "最终写锁失败也必须回滚外部注册副本"
 
 
-def test_r01_stale_ticket_rolls_back_repo_and_external_registration(tmp, monkeypatch):
-    """R-01 新回归：stale_tickets rc=3 时仓库与外部注册副本必须一起回滚。"""
+def test_r01_stale_ticket_rolls_back_repo_version_files(tmp, monkeypatch):
+    """R-01：stale_tickets rc=3 时仓库版本载体与锁整体回滚。"""
     root = _copy_repo(tmp)
     release, _docs_current, _vc = _bind_release(root, monkeypatch)
-    import install
 
     old = release.read_ver()
     before = _snapshot(root, release._version_files())
-    target = install.SKILLS_HOME / install.SKILL_ID
-    target.mkdir(parents=True, exist_ok=True)
-    old_skill = ("---\nname: index-investment-analysis\nversion: " + str(old)
-                 + "\n---\nold registration\n").encode("utf-8")
-    (target / "SKILL.md").write_bytes(old_skill)
-    (target / ".points_to").write_bytes(b"old-points-to\n")
-    (target / "extra_old.txt").write_bytes(b"old extra\n")
-    reg_before = {p.name: p.read_bytes() for p in target.rglob("*") if p.is_file()}
     monkeypatch.setattr(release, "changed_files", lambda: ["release.py"])
     monkeypatch.setattr(release, "gate_selfcheck", lambda *, allow_version_drift=False: True)
+    monkeypatch.setattr(release, "gate_selfcheck_static", lambda: True)
     monkeypatch.setattr(release, "gate_docs", lambda **kw: True)
     monkeypatch.setattr(release, "stale_tickets", lambda: ["指数投资分析Skill方案.md（模拟票据过期）"])
     monkeypatch.setattr(sys, "argv", ["release.py", "票券失败回滚回归",
@@ -1081,30 +1002,6 @@ def test_r01_stale_ticket_rolls_back_repo_and_external_registration(tmp, monkeyp
     assert rc == 3
     assert _snapshot(root, release._version_files()) == before, "仓库版本载体必须回滚"
     assert release.read_ver() == old
-    reg_after = {p.name: p.read_bytes() for p in target.rglob("*") if p.is_file()}
-    assert reg_after == reg_before, "外部注册副本必须随仓库一起回滚（不能停在新版）"
-    assert b"version: " + str(old).encode("utf-8") in (target / "SKILL.md").read_bytes()
-
-
-def test_r01_stale_ticket_removes_newly_created_registration(tmp, monkeypatch):
-    """注册目录原先不存在时，回滚后不应留下新写入的 SKILL.md/.points_to。"""
-    root = _copy_repo(tmp)
-    release, _docs_current, _vc = _bind_release(root, monkeypatch)
-    import install
-
-    old = release.read_ver()
-    before = _snapshot(root, release._version_files())
-    target = install.SKILLS_HOME / install.SKILL_ID
-    assert not target.exists()
-    monkeypatch.setattr(release, "changed_files", lambda: ["release.py"])
-    monkeypatch.setattr(release, "gate_selfcheck", lambda *, allow_version_drift=False: True)
-    monkeypatch.setattr(release, "gate_docs", lambda **kw: True)
-    monkeypatch.setattr(release, "stale_tickets", lambda: ["模拟票据过期"])
-    monkeypatch.setattr(sys, "argv", ["release.py", "新注册目录回滚回归",
-                                      "--ver", str(old + 1), "--no-push"])
-    assert release.main() == 3
-    assert _snapshot(root, release._version_files()) == before
-    assert not target.exists(), "原先不存在的注册目录不应残留新版文件"
 
 
 def test_r01_record_fingerprint_exceptions_restore_manifest_and_lock(tmp, monkeypatch):
@@ -1144,15 +1041,14 @@ def test_r01_main_record_fingerprint_manifest_write_error_rolls_back_all(
     """R-01 残余：注入 manifest write OSError 后 main 必须回滚全部 12+ 版本文件。"""
     root = _copy_repo(tmp)
     release, _docs_current, _vc = _bind_release(root, monkeypatch)
-    import install
 
     before = _snapshot(root, release._version_files())
     old = release.read_ver()
     monkeypatch.setattr(release, "changed_files", lambda: ["release.py"])
     monkeypatch.setattr(release, "gate_selfcheck", lambda *, allow_version_drift=False: True)
+    monkeypatch.setattr(release, "gate_selfcheck_static", lambda: True)
     monkeypatch.setattr(release, "gate_docs", lambda **kw: True)
     monkeypatch.setattr(release, "stale_tickets", lambda: [])
-    monkeypatch.setattr(install, "step_register", lambda _root: None)
     real_write = pathlib.Path.write_text
     manifest = (root / "manifest.json").resolve()
     manifest_writes: list[int] = []
@@ -1182,15 +1078,14 @@ def test_r01_main_record_fingerprint_manifest_write_error_rolls_back_all(
 def test_r01_main_no_publish_finalizes_consistent_lock_and_returns_zero(tmp, monkeypatch):
     root = _copy_repo(tmp)
     release, _docs_current, vc = _bind_release(root, monkeypatch)
-    import install
 
     old = release.read_ver()
     new = old + 1
     monkeypatch.setattr(release, "changed_files", lambda: ["release.py"])
     monkeypatch.setattr(release, "gate_selfcheck", lambda *, allow_version_drift=False: True)
+    monkeypatch.setattr(release, "gate_selfcheck_static", lambda: True)
     monkeypatch.setattr(release, "gate_docs", lambda **kw: True)
     monkeypatch.setattr(release, "stale_tickets", lambda: [])
-    monkeypatch.setattr(install, "step_register", lambda _root: None)
     monkeypatch.setattr(sys, "argv", ["release.py", "no-publish 收尾回归",
                                       "--ver", str(new), "--no-publish"])
     assert release.main() == 0
@@ -1209,7 +1104,7 @@ def test_l03_same_version_cross_day_idempotent_and_upgrade_refreshes_dates(tmp, 
     old_date = manifest0["date"]
     tracked = [root / n for n in (
         "VERSION", "manifest.json", "SKILL.md", "指数投资分析Skill方案.md", "论证过程记录.md",
-        "README.md", "AGENTS.md", "AUTO.md", "WORKBUDDY.md", "TOKEN-恢复指引.md",
+        "README.md", "AGENTS.md", "AUTO.md", "TOKEN-恢复指引.md",
         "version_lock.json")]
 
     _freeze_release_date(monkeypatch, 2026, 12, 30)
@@ -1267,10 +1162,9 @@ def test_l08_append_changelog_title_only_inserts_after_title(tmp, monkeypatch, o
 
 
 # ---------------------------------------------------------------- PR1 复审：M-11 token MAIN
-def test_m11_token_pool_main_multiline_comments_rotate_and_probe(tmp, monkeypatch):
+def test_m11_token_pool_main_multiline_comments_rotate(tmp, monkeypatch):
     import config
     import token_pool
-    import token_probe
 
     first = "7" * 36
     second = "8" * 36
@@ -1297,19 +1191,6 @@ def test_m11_token_pool_main_multiline_comments_rotate_and_probe(tmp, monkeypatc
     monkeypatch.setattr(token_pool, "MAIN", bom_main)
     cands_bom = token_pool.candidates()
     assert cands_bom[0] == first and "\ufeff" not in cands_bom[0]
-
-    # 探活（scan）拿到的候选不得含换行/注释
-    monkeypatch.setattr(token_pool, "MAIN", main)
-    probed: list[str] = []
-
-    def fake_probe(tok, code="000300", area="cn"):
-        probed.append(tok)
-        return False, "skip"
-
-    monkeypatch.setattr(token_probe, "probe_one", fake_probe)
-    token_probe.scan()
-    assert probed == [first, second], probed
-    assert all("\n" not in t and "#" not in t for t in probed)
 
 
 # ---------------------------------------------------------------- PR1 复审：M-13 内容哈希
@@ -1562,17 +1443,9 @@ def test_h06_commit_failure_rolls_back_then_retry_no_duplicate_or_skip(
     root = _copy_repo(tmp)
     release, _docs_current, _vc = _bind_release(root, monkeypatch)
     base_head = _init_git_repo(root)
-    import install
 
     old = release.read_ver()
     before = _snapshot(root, release._version_files())
-    target = install.SKILLS_HOME / install.SKILL_ID
-    target.mkdir(parents=True, exist_ok=True)
-    old_skill = ("---\nname: index-investment-analysis\nversion: " + str(old)
-                 + "\n---\nold registration\n").encode("utf-8")
-    (target / "SKILL.md").write_bytes(old_skill)
-    (target / ".points_to").write_bytes(b"old-points\n")
-    reg_before = {p.name: p.read_bytes() for p in target.rglob("*") if p.is_file()}
     (root / "probe_commit_fail.txt").write_text("new change\n", encoding="utf-8")
     _stub_release_gates(monkeypatch, release)
     real_git = release.git
@@ -1590,8 +1463,6 @@ def test_h06_commit_failure_rolls_back_then_retry_no_duplicate_or_skip(
     assert rc == 4
     assert release.read_ver() == old, "commit 失败后 VERSION 必须回滚"
     assert _snapshot(root, release._version_files()) == before, "版本载体/CHANGELOG/锁必须完整回滚"
-    reg_after = {p.name: p.read_bytes() for p in target.rglob("*") if p.is_file()}
-    assert reg_after == reg_before, "外部注册副本必须随 commit 失败回滚"
     assert _git(root, "rev-parse", "HEAD").stdout.strip() == base_head, "HEAD 不得前进"
     assert _git(root, "diff", "--cached", "--name-only").stdout.strip() == "", "不得留下半提交暂存"
     status = _git(root, "status", "--porcelain").stdout
@@ -1710,41 +1581,6 @@ def test_m10_push_token_not_in_argv_or_output_and_timeout_redacted(monkeypatch):
 
 
 # ---------------------------------------------------------------- PR1 复审：precompute CLI 校验全量池
-def test_precompute_cli_rejects_incomplete_universe(tmp, monkeypatch, capsys):
-    import config
-    import index_universe as iu
-    import precompute as pc
-
-    monkeypatch.setattr(config, "CACHE_DIR", tmp / "cache")
-    bad_uni = types.SimpleNamespace(
-        source="fallback",
-        items=[types.SimpleNamespace(area="cn", code="000300", fs_table_type=None)],
-        area_status={}, area_errors={})
-    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: bad_uni)
-    rc = pc.main(["coverage", "--kind", "fs"])
-    cap = capsys.readouterr()
-    text = cap.out + cap.err
-    assert rc != 0, text
-    assert ("不完整" in text or "全市场" in text or "fallback" in text or "兜底" in text)
-    assert "complete=True" not in text
-    rc2 = pc.main(["warmup", "--kind", "fs"])
-    cap2 = capsys.readouterr()
-    text2 = cap2.out + cap2.err
-    assert rc2 != 0, text2
-    assert ("不完整" in text2 or "未开始" in text2 or "全市场" in text2)
-    assert "✓ 批量完成" not in cap2.out
-
-    # 完整池路径仍可用（mock validate 通过）
-    valid_uni = types.SimpleNamespace(
-        source="live",
-        items=[types.SimpleNamespace(area="cn", code="000300", fs_table_type=None)],
-        area_status={}, area_errors={})
-    monkeypatch.setattr(iu, "get_universe", lambda *a, **k: valid_uni)
-    monkeypatch.setattr(iu, "validate_full_universe", lambda u: [])
-    assert pc._cli_expected(1) == [("cn", "000300")]
-    monkeypatch.setattr(iu, "validate_full_universe", lambda u: ["模拟不完整"])
-    with pytest.raises(RuntimeError):
-        pc._cli_expected()
 
 
 # ---------------------------------------------------------------- probe F: gate_selfcheck 崩溃不放行
@@ -1807,7 +1643,7 @@ def test_gate_selfcheck_rc1_only_version_drift_allows(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "仅发现版本类失败" in out
 
-    # 典型 bump_version 后：仓库四载体已到新版，注册副本仍是旧版
+    # 典型手工升版后：仓库四载体已到新版，旧副本仍是旧版
     run_with(
         "  ✓ 版本三方一致 v396（VERSION / manifest / 方案 / 记录），2 份文档，30 条不变量\n"
         "  ✗ 注册副本 version=395，而仓库是 v396——路标说错了版本，跑一次 python3 install.py 即可同步\n\n"
@@ -1816,35 +1652,6 @@ def test_gate_selfcheck_rc1_only_version_drift_allows(monkeypatch, capsys):
     assert release.gate_selfcheck(allow_version_drift=True) is True
     # 严格模式（同步后自检）绝不允许版本漂移
     assert release.gate_selfcheck(allow_version_drift=False) is False
-
-
-def test_r1_bump_version_then_release_preflight_syncs_registration(tmp, monkeypatch):
-    root = _copy_repo(tmp)
-    release, _docs_current, _vc = _bind_release(root, monkeypatch)
-    import install
-
-    old = release.read_ver()
-    new = old + 1
-    target = install.SKILLS_HOME / install.SKILL_ID
-    target.mkdir(parents=True, exist_ok=True)
-    (target / "SKILL.md").write_text(
-        "---\nname: index-investment-analysis\nversion: " + str(old)
-        + "\n---\nold registration\n", encoding="utf-8")
-    (target / ".points_to").write_text(str(root) + "\n", encoding="utf-8")
-    # bump_version 路径：仓库四载体同步到新版，注册副本仍旧版
-    release.sync_version(new)
-    selfcheck_out = (
-        f"  ✓ 版本三方一致 v{new}（VERSION / manifest / 方案 / 记录），2 份文档，30 条不变量\n"
-        f"  ✗ 注册副本 version={old}，而仓库是 v{new}——路标说错了版本，跑一次 python3 install.py 即可同步\n\n"
-        "自检未通过：1 项错误\n"
-    )
-    monkeypatch.setattr(release.subprocess, "run",
-                        lambda cmd, **kw: subprocess.CompletedProcess(
-                            cmd, 1, stdout=selfcheck_out, stderr=""))
-    assert release.gate_selfcheck(allow_version_drift=True) is True
-    # release ④b 同步注册副本后，注册副本与仓库一致
-    install.step_register(root)
-    assert f"version: {new}" in (target / "SKILL.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("rc,out", [
@@ -2072,7 +1879,7 @@ def test_low09_gate_selfcheck_noemoji_real_subprocess_and_parser(tmp, monkeypatc
 def test_low10_version_lock_includes_tracked_dotfiles(tmp, monkeypatch):
     root = _copy_repo(tmp)
     release, _docs_current, vc = _bind_release(root, monkeypatch)
-    assert vc._excluded_name(".pre-commit-config.yaml") is False
+    assert vc._excluded_name(".gitattributes") is False
     assert vc._excluded_name(".tdrive.json") is False
     assert vc._excluded_name(".gitignore") is False
     assert vc._excluded_name(".gitee_credential") is True
@@ -2085,7 +1892,7 @@ def test_low10_version_lock_includes_tracked_dotfiles(tmp, monkeypatch):
     ok, msgs, _info = vc.check()
     assert ok, msgs
 
-    pre = root / ".pre-commit-config.yaml"
+    pre = root / ".gitattributes"
     td = root / ".tdrive.json"
     pre_orig = pre.read_bytes()
     td_orig = td.read_bytes()
@@ -2338,24 +2145,15 @@ def test_m13_git_deletion_and_rename_release_succeeds(tmp, monkeypatch, scenario
     assert _git(root, "diff", "--cached", "--name-only").stdout.strip() == ""
 
 
-# ---------------------------------------------------------------- v395 复审 M-14：bump_version→release 闭环
-def test_m14_bump_version_then_real_release_end_to_end(tmp, monkeypatch, capsys):
-    import re as _re
-    import install
-
+# ---------------------------------------------------------------- v395 复审 M-14：手工升版→release 闭环
+def test_m14_manual_sync_then_real_release_end_to_end(tmp, monkeypatch, capsys):
     root = _copy_repo(tmp)
     release, _docs_current, _vc = _bind_release(root, monkeypatch)
     old = release.read_ver()
     new = old + 1
     _init_git_repo(root)
-    target = install.SKILLS_HOME / install.SKILL_ID
-    target.mkdir(parents=True, exist_ok=True)
-    (target / "SKILL.md").write_text(
-        "---\nname: index-investment-analysis\nversion: " + str(old)
-        + "\n---\nold registration\n", encoding="utf-8")
-    (target / ".points_to").write_text(str(root) + "\n", encoding="utf-8")
 
-    # bump_version.py --next 等价路径：只调用 release.sync_version(new)
+    # 单独升版等价路径：只调用 release.sync_version(new)
     release.sync_version(new)
     rec = (root / "论证过程记录.md").read_text(encoding="utf-8")
     assert f"| **{new}** |" in rec
@@ -2375,19 +2173,23 @@ def test_m14_bump_version_then_real_release_end_to_end(tmp, monkeypatch, capsys)
     # 预检 docs 闸门必须能在占位行存在时通过（真实 sync.py Checker）
     assert local_check_docs() is True
 
-    calls: list[tuple[bool, int | None, int, bool]] = []
+    calls: list[tuple[bool, int, bool]] = []
 
     def fake_selfcheck(*, allow_version_drift=False):
         ver = release.read_ver()
-        text = (target / "SKILL.md").read_text(encoding="utf-8")
-        m = _re.search(r"(?m)^version:\s*(\d+)\s*$", text)
-        reg = int(m.group(1)) if m else None
         rec_text = (root / "论证过程记录.md").read_text(encoding="utf-8")
-        ok = reg == ver and f"| **{ver}** |" in rec_text
-        calls.append((allow_version_drift, reg, ver, ok))
+        ok = f"| **{ver}** |" in rec_text
+        calls.append((allow_version_drift, ver, ok))
         return True if allow_version_drift else ok
 
     monkeypatch.setattr(release, "gate_selfcheck", fake_selfcheck)
+    static_calls: list[bool] = []
+
+    def fake_static_selfcheck():
+        static_calls.append(True)
+        return True
+
+    monkeypatch.setattr(release, "gate_selfcheck_static", fake_static_selfcheck)
     def local_gate_docs(publish, dry_run=False, already_uploaded=False):
         return local_check_docs()
 
@@ -2398,13 +2200,12 @@ def test_m14_bump_version_then_real_release_end_to_end(tmp, monkeypatch, capsys)
     rc = release.main()
     assert rc == 0
     assert release.read_ver() == new
-    assert f"version: {new}" in (target / "SKILL.md").read_text(encoding="utf-8")
     rec_after = (root / "论证过程记录.md").read_text(encoding="utf-8")
     rows = [ln for ln in rec_after.splitlines() if f"| **{new}** |" in ln]
     assert len(rows) == 1 and "bump 后发布" in rows[0], rows
     assert release._RECORD_PLACEHOLDER not in rows[0]
     assert any(c[0] is True for c in calls), calls
-    assert any(c[0] is False and c[3] for c in calls), calls
+    assert static_calls == [True], "版本同步后必须只调用静态自检一次"
     assert _git(root, "show", "HEAD:VERSION").stdout.strip() == str(new)
     assert _git(root, "status", "--porcelain").stdout.strip() == ""
 

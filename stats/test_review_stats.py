@@ -27,7 +27,7 @@ import pathlib
 import random
 import shutil
 import sys
-import uuid
+import tempfile
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
@@ -881,10 +881,8 @@ def test_qoq_bins_na_note_excludes_skeleton_placeholders():
 
 
 def _work_tmp(name: str) -> pathlib.Path:
-    d = (pathlib.Path(_ROOT) / ".pytest_tmp"
-         / f"review_stats_{name}_{uuid.uuid4().hex}")
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    """本次测试专属临时目录：pytest 下位于 conftest 的会话目录。"""
+    return pathlib.Path(tempfile.mkdtemp(prefix=f"review_stats_{name}_"))
 
 
 def test_negative_valuation_ratio_html_csv_and_status_end_to_end():
@@ -937,7 +935,7 @@ def test_negative_valuation_ratio_html_csv_and_status_end_to_end():
             assert "P50≤0" not in text
             assert not any(r["P50状态"] == "不可比" for r in rows)
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(tmp)
 
 
 def test_positive_valuation_backtest_report_text_unchanged():
@@ -1159,7 +1157,7 @@ def test_t_plus_1_execution_status_uses_signal_day_valuation():
         sig_row = next(r for r in rows if r["动作"] == "买入信号")
         assert sig_row["P50状态时点"] == "当日" and sig_row["信号日"] == ""
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(tmp)
 
 
 def test_qoq_bins_na_reasons_distinguish_current_and_previous():

@@ -9,10 +9,8 @@ import datetime as dt
 import json
 import os
 import pathlib
-import shutil
 import sys
 import time
-import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -21,17 +19,13 @@ BASE = pathlib.Path(__file__).resolve().parent.parent
 if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
+from conftest import force_rmtree  # noqa: E402
+
 
 @pytest.fixture()
-def tmp():
-    root = BASE / ".test_tmp"
-    root.mkdir(exist_ok=True)
-    d = root / uuid.uuid4().hex
-    d.mkdir()
-    try:
-        yield d
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
+def tmp(tmp_path):
+    """pytest 托管的仓库外临时目录；不再写仓库根 .test_tmp。"""
+    return tmp_path
 
 
 @pytest.fixture(autouse=True)
@@ -909,8 +903,8 @@ def test_r07_sequential_propagates_rc3_and_aborts_on_missing_rc4(monkeypatch, tm
     # 顺序分支：screen rc=4 未写报告 -> 不跑 distribution、不写合并页，返回 4。
     called.clear()
     scr2 = tmp / "reports_screen" / "never"
-    shutil.rmtree(scr_dir, ignore_errors=True)
-    shutil.rmtree(dist_dir, ignore_errors=True)
+    force_rmtree(scr_dir)
+    force_rmtree(dist_dir)
     monkeypatch.setattr(screen, "main", lambda argv: 4)
     monkeypatch.setattr(distribution, "main", fake_dist)
     out2 = tmp / "out-seq-4"
@@ -1156,10 +1150,8 @@ def test_r08_targeted_single_index_still_uses_fallback(monkeypatch, tmp):
     assert (s_out / "results.json").is_file()
 
     # 估值分布单指数/调试查询同样可用退回清单（--codes 跑通并输出报告）。
-    today = dt.date.today()
-    # 测试用“今天已完成”的假时钟；周末回退到最近工作日，避免跨午夜/周末运行失败。
-    while today.weekday() >= 5:
-        today -= dt.timedelta(days=1)
+    # 用固定的已知交易日，避免跨周末/节假日时把“最新交易日”测成不同日期。
+    today = dt.date(2026, 12, 31)
     clock = dt.datetime.combine(today, dt.time(16, 30))
     monkeypatch.setattr(etf_data, "_clock", lambda: clock)
     _pin_trading_days(monkeypatch, {"cn": _weekdays(today - dt.timedelta(days=40), today)})
@@ -2142,7 +2134,7 @@ def test_r1_auto_target_uses_official_dates_without_live_refresh(monkeypatch):
     import etf_data
     import screen
     from index_universe import IndexInfo
-    today = dt.date.today()
+    today = dt.date(2026, 12, 31)
     cal = _weekdays(today - dt.timedelta(days=30), today)
     target = max(cal)  # 最新交易日：不晚于当地日期的最近交易日，盘中可为当天
     _pin_trading_days(monkeypatch, {"cn": cal})
@@ -2319,7 +2311,7 @@ def test_r4_resume_old_selected_invalidated_by_etf_metric_change(monkeypatch, tm
     import screen
     import index_universe as iu
     import data_source
-    today = dt.date.today()
+    today = dt.date(2026, 12, 31)
     target = max(d for d in _weekdays(today - dt.timedelta(days=20), today) if d <= today)
     cal = _weekdays(today - dt.timedelta(days=40), target)
     _pin_trading_days(monkeypatch, {"cn": cal})
@@ -3154,7 +3146,7 @@ def test_m03_detect_targets_probe_failure_falls_back_to_cache_not_today(monkeypa
 def test_m04_resume_revalidates_selected_official_dates(monkeypatch, tmp):
     import screen, etf_data, data_source
     import index_universe as iu
-    today = dt.date.today()
+    today = dt.date(2026, 12, 31)
     target = max(d for d in _weekdays(today - dt.timedelta(days=20), today) if d <= today)
     cal = _weekdays(today - dt.timedelta(days=40), today)
     _pin_trading_days(monkeypatch, {"cn": cal})

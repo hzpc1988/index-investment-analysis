@@ -28,6 +28,51 @@ import sys
 
 BASE = pathlib.Path(__file__).resolve().parent
 LOCK = BASE / "version_lock.json"
+
+#: 交付文档（v78 起只算 **md 源文件**）。这是文档指纹的**唯一文件清单**，
+#: ci_check / release / version_lock 都从这里取，不再各自复制一份。
+DOC_FILES = (
+    "指数投资分析Skill方案.md",
+    "论证过程记录.md",
+)
+
+
+def docs_fingerprint(files: list[str] | None = None,
+                     base: pathlib.Path | None = None) -> str | None:
+    """交付文档当前工作区内容的合并 sha256；读不齐返回 None。
+
+    指纹算法与文件清单只有这一份实现（原提交前校验脚本已随 Git 钩子一起删除）：
+    manifest.docs_sha256、version_lock.docs_sha256、
+    ci_check 的版本闸门与 release 的文档指纹记账全部调用本函数。
+
+    文本按 CRLF→LF 归一化后入哈希（与 code_hash 的 `_hash_bytes` 同口径）：
+    `.gitattributes` 要求 LF 入库；Windows 工具把工作副本写成 CRLF 时，
+    按原始字节算会与干净检出不一致，造成假红。
+    """
+    h = hashlib.sha256()
+    root = pathlib.Path(BASE if base is None else base)
+    for name in (DOC_FILES if files is None else files):
+        fp = root / name
+        if not fp.is_file():
+            return None
+        h.update(name.encode("utf-8"))
+        h.update(fp.read_bytes().replace(b"\r\n", b"\n"))
+    return h.hexdigest()
+
+
+def recorded_fingerprint() -> str | None:
+    """`manifest.json` 里记账的文档指纹（上一次成功发布时的值）；读不到返回 None。"""
+    fp = BASE / "manifest.json"
+    if not fp.is_file():
+        return None
+    try:
+        m = json.loads(fp.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    v = m.get("docs_sha256") if isinstance(m, dict) else None
+    return v if isinstance(v, str) and v else None
+
+
 EXCLUDE_DIRS = {".git", "cache", "__pycache__", ".test_tmp", ".pytest_tmp",
                 ".pytest_cache", "reports", "reports_screen", "reports_distribution",
                 "reports_atlas", "_snapshots", "_sync_conflicts",
@@ -93,7 +138,7 @@ def _excluded_name(name: str) -> bool:
     if any(fnmatch.fnmatchcase(name.lower(), pat) for pat in EXCLUDE_FILE_PATTERNS):
         return True
     # 低10：不再无条件排除所有点文件。已跟踪的仓库级点文件
-    # （.pre-commit-config.yaml / .tdrive.json / .gitignore / .gitattributes 等）
+    # （.tdrive.json / .gitignore / .gitattributes 等）
     # 属于可提交树，必须纳入 code_hash；本地凭据/临时点文件由上面显式清单排除。
     if pathlib.PurePosixPath(name).suffix.lower() in EXCLUDE_SUFFIXES:
         return True
@@ -210,9 +255,8 @@ def code_hash() -> str:
 
 def docs_hash() -> str | None:
     try:
-        import precommit_check as pcc
-        return pcc.docs_fingerprint(list(pcc.DOC_FILES))
-    except Exception:
+        return docs_fingerprint(DOC_FILES)
+    except OSError:
         return None
 
 

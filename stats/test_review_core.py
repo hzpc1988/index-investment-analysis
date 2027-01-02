@@ -16,9 +16,7 @@ import io
 import math
 import pathlib
 import re
-import shutil
 import sys
-import uuid
 
 import pytest
 
@@ -38,16 +36,9 @@ from stats.tradingcal import TradingCalendar
 
 
 @pytest.fixture()
-def work_tmp():
-    """仓库内被忽略的临时目录（DSH/Windows 沙箱里 pytest 的 tmp_path 可能不可写）。"""
-    root = BASE / ".test_tmp"
-    root.mkdir(exist_ok=True)
-    d = root / ("review_core_" + uuid.uuid4().hex)
-    d.mkdir()
-    try:
-        yield d
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
+def work_tmp(tmp_path):
+    """pytest 托管的仓库外临时目录；不再写仓库根 .test_tmp。"""
+    return tmp_path
 
 
 # ---------------------------------------------------------------- 合成数据工具

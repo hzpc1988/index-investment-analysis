@@ -14,6 +14,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 
 import pytest
@@ -22,22 +23,17 @@ BASE = pathlib.Path(__file__).resolve().parent.parent
 if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
+from conftest import force_rmtree  # noqa: E402
+
 
 @pytest.fixture()
 def tmp():
-    """不用 pytest 的 tmp：DSH/Windows 沙箱会拒绝 mkdtemp 出来的目录。
-
-    改用仓库内 `.test_tmp/<uuid>`（makedirs+写是允许的），跑完清理。
-    这样测试在受限沙箱里也能跑——这正是 v78 要证明的「跨平台可验证」。
-    """
-    root = BASE / ".test_tmp"
-    root.mkdir(exist_ok=True)
-    d = root / uuid.uuid4().hex
-    d.mkdir()
+    """会话级仓库外临时目录下的独立用例目录，结束立即清理。"""
+    d = pathlib.Path(tempfile.mkdtemp(prefix=f"iia-platform-{uuid.uuid4().hex[:8]}-"))
     try:
         yield d
     finally:
-        shutil.rmtree(d, ignore_errors=True)
+        force_rmtree(d)
 
 
 def _py(code: str, *, env_extra: dict | None = None, cwd: pathlib.Path | None = None):
@@ -79,8 +75,7 @@ def test_utf8_stdio_survives_gbk_console():
     """GBK 控制台 + 管道下，emoji/生僻字不得把程序打崩。
 
     旧实现有 330 处 emoji 输出、0 处 reconfigure：中文 Windows 上
-    `python selfcheck.py | ...` 直接 UnicodeEncodeError；
-    而 precommit_check 正是用管道调 selfcheck → 自检永远红。
+    `python selfcheck.py | ...` 直接 UnicodeEncodeError；外部脚本用管道调 selfcheck 也会永远红。
     """
     r = _py("import config; config.ensure_utf8_stdio(); print('✅ 中文 ✓')",
             env_extra={"PYTHONIOENCODING": "gbk"})
@@ -90,7 +85,7 @@ def test_utf8_stdio_survives_gbk_console():
 
 def test_subprocess_calls_declare_utf8():
     """闸门里用 `text=True` 捕获子进程输出时必须显式 encoding，否则父进程 GBK 下解码失败。"""
-    for name in ("precommit_check.py", "check_no_secret.py"):
+    for name in ("selfcheck.py", "check_no_secret.py", "install.py"):
         src = (BASE / name).read_text(encoding="utf-8")
         if "text=True" in src:
             assert 'encoding="utf-8"' in src, f"{name}: capture_output=True, text=True 缺少 encoding"
@@ -152,7 +147,7 @@ def test_precompute_reads_json_and_reports_parquet_without_pyarrow(tmp, monkeypa
 
 # ---------------------------------------------------------------- 6. token 发现
 def test_token_json_candidate_is_read(tmp, monkeypatch):
-    """`~/.lixinger/token.json`（WorkBuddy 等工具写入）必须被识别。
+    """`~/.lixinger/token.json`（其它工具写入）必须被识别。
 
     旧候选清单漏了它：本机明明有一颗活 token，token_status() 报「未配置」，
     新对话第一步就失败——这是「跨对话做不到」的可复现实例。
@@ -338,13 +333,14 @@ def test_effective_n_windows_counts_occupied_windows():
 
 
 def test_gitless_install_fallback_wired():
-    """没有 git 时安装/更新必须回落到 remote_sync（v79）。"""
+    """没有 git 时 install.py 仍以 remote_sync 为唯一同步实现；setup.ps1 统一引导 install.py。"""
     inst = (BASE / "install.py").read_text(encoding="utf-8")
-    boot = (BASE / "bootstrap.py").read_text(encoding="utf-8")
     rs = (BASE / "remote_sync.py").read_text(encoding="utf-8")
+    setup_ps = (BASE / "setup.ps1").read_text(encoding="utf-8")
     assert "def download_to(" in rs
     assert "download_to" in inst and "remote_sync" in inst
-    assert "download_to" in boot and "remote_sync" in boot
+    assert "install.py" in setup_ps and "--dest" in setup_ps
+    assert not (BASE / "bootstrap.py").exists()
 
 
 # ---------------------------------------------------------------- 11. v79：跨平台字节一致性
@@ -403,13 +399,6 @@ def test_cache_meta_and_tamper_detection(tmp, monkeypatch):
     assert ok2 is False and "改动" in msg2, (ok2, msg2)
 
 
-def test_precompute_cli_help():
-    import subprocess
-    r = subprocess.run([sys.executable, str(BASE / "precompute.py"), "--help"],
-                       cwd=str(BASE), capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
-    assert r.returncode == 0
-    assert "coverage" in r.stdout and "warmup" in r.stdout
 
 
 def test_buy_value_range_rendered():
@@ -531,117 +520,21 @@ def test_token_restore_from_file_url(tmp, monkeypatch):
     assert ok2, msg2
 
 
-def test_iia_cli_help_and_version():
-    import subprocess
-    for args in (["help"], ["version"]):
-        r = subprocess.run([sys.executable, "-m", "iia", *args], cwd=str(BASE),
-                           capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=60)
-        assert r.returncode == 0, (r.stdout + r.stderr)[-500:]
-    h = subprocess.run([sys.executable, "-m", "iia", "help"], cwd=str(BASE),
-                       capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", timeout=60)
-    assert "sync" in h.stdout and "preflight" in h.stdout
 
 
-def test_serve_health_and_index():
-    """本机服务端（手机/平板纯浏览器路径）：/ 与 /healthz 可用。"""
-    import subprocess
-    import threading
-    import time
-    import urllib.request
-    import serve
-
-    httpd = serve.ThreadingHTTPServer(("127.0.0.1", 0), serve.Handler)
-    port = httpd.server_port
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
-    t.start()
-    try:
-        time.sleep(0.2)
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=10) as r:
-            data = json.loads(r.read().decode("utf-8"))
-            assert data["ok"] is True
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10) as r:
-            body = r.read().decode("utf-8")
-            assert "指数投资分析" in body and "/analyze" in body
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
 
 
 # ---------------------------------------------------------------- 15. v83：零手动开场
 
-def test_token_restore_export_then_import(tmp, monkeypatch):
-    """导出（给私有网盘）→ 导入（新沙箱）闭环。"""
-    import token_restore as tr
-    tok = "12345678-1234-4123-8123-123456789012"
-    src = tmp / "tokens"
-    src.write_text(tok + "\n", encoding="utf-8")
-    monkeypatch.setattr(tr, "TOKEN_FILE", src)
-    monkeypatch.delenv("LIXINGER_TOKEN", raising=False)
-    out = tmp / "lixinger_token.txt"
-    assert tr.main(["--export", str(out)]) == 0
-    assert out.read_text(encoding="utf-8").strip() == tok
-    dest = tmp / "newtokens"
-    monkeypatch.setattr(tr, "TOKEN_FILE", dest)
-    assert tr.main(["--from-file", str(out)]) == 0
-    assert dest.read_text(encoding="utf-8").strip() == tok
 
 
-def test_session_start_help_and_ready_json():
-    import os
-    import subprocess
-    h = subprocess.run([sys.executable, str(BASE / "session_start.py"), "--help"],
-                       cwd=str(BASE), capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
-    assert h.returncode == 0 and "session_start" in h.stdout
-    env = dict(os.environ, LIXINGER_TOKEN="x" * 36, IIA_NO_AUTO_CLEANUP="1")
-    r = subprocess.run([sys.executable, str(BASE / "session_start.py"),
-                        "--no-update", "--no-preflight", "--json"],
-                       cwd=str(BASE), env=env, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
-    assert r.returncode == 0, (r.stdout + r.stderr)[-800:]
-    assert '"ready": true' in r.stdout.lower()
-
-
-def test_auto_md_documents_platform_limits():
+def test_auto_md_documents_cleanup_and_platform_limits():
     t = (BASE / "AUTO.md").read_text(encoding="utf-8")
-    for kw in ("WorkBuddy", "千问", "session_start.py", "IIA_TOKEN_URL", "仍然需要人的地方"):
+    for kw in ("install.py", "iia_cleanup.py --apply", "IIA_TOKEN_URL",
+               "三套代表环境", "不自动拉取、不自动更新"):
         assert kw in t, f"AUTO.md 缺少 {kw}"
-
-
-def test_workbuddy_contract_is_generated_from_single_sources_and_has_unified_routing():
-    """WorkBuddy 说明必须随版本/触发词生成，两类入口不得互相打架。"""
-    import docs_current
-    import triggers
-    t = (BASE / "WORKBUDDY.md").read_text(encoding="utf-8")
-    assert f"版本：**v{docs_current._version()}**" in t
-    for kw in ("python analyze.py <原词>", "python atlas.py <原词>",
-               "python workbuddy_gate.py", "--token-file", "返回0才可继续",
-               "token_probe.py --area hk", "功能三未触发"):
-        assert kw in t, f"WORKBUDDY.md 缺少 {kw}"
-    for old in ("screen.py --screen-only", "distribution.py --distribution-only"):
-        assert old not in t, f"WORKBUDDY.md 仍含旧的分叉入口：{old}"
-    for word in triggers.FEATURE1_ORDER + triggers.FEATURE2_ORDER:
-        assert word in t, f"WORKBUDDY.md 未从 triggers.py 生成触发词：{word}"
-    assert "git reset --hard" in t and "不要用" in t
-
-
-def test_install_registered_thin_skill_covers_both_routes_and_points_to_current_contract(
-        tmp, monkeypatch):
-    import install
-    monkeypatch.setattr(install, "SKILLS_HOME", tmp / "skills")
-    target = install.step_register(BASE)
-    body = (target / "SKILL.md").read_text(encoding="utf-8")
-    ver = (BASE / "VERSION").read_text(encoding="utf-8").strip()
-    assert f"version: {ver}" in body
-    for kw in ("python atlas.py", "python analyze.py", "WORKBUDDY.md",
-               "workbuddy_gate.py", "--token-file", "只有返回0才能继续",
-               "不要单独调用 screen.py", "不要反问"):
-        assert kw in body, f"注册副本缺少 {kw}"
-    assert "功能一 → python distribution.py" not in body
-    assert "curl -fsSL" not in body
-    assert "这是唯一来源" not in body
+    for old in ("session_start.py", "preflight.py", "workbuddy", "git hooks"):
+        assert old not in t.lower(), f"AUTO.md 仍含旧入口：{old}"
 
 
 def test_install_existing_repo_aligns_via_non_destructive_pull(monkeypatch):
@@ -711,72 +604,23 @@ def test_metric_notes_disclosed_for_financial_index():
     assert "不可比" in bw
 
 
-def test_serve_auth_and_cache_helpers(tmp, monkeypatch):
-    import threading
-    import time
-    import urllib.error
-    import urllib.request
-    import serve
-
-    # 缓存 helper
-    monkeypatch.setattr(serve, "_CACHE_INDEX", tmp / "index.json")
-    fake = tmp / "r.html"
-    fake.write_text("<html>ok</html>", encoding="utf-8")
-    serve._cache_put("q|real|2026-01-01", fake)
-    assert serve._cache_get("q|real|2026-01-01") == fake
-
-    # 鉴权
-    old = serve._AUTH_TOKEN
-    serve._AUTH_TOKEN = "s3cret"
-    httpd = serve.ThreadingHTTPServer(("127.0.0.1", 0), serve.Handler)
-    port = httpd.server_port
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    try:
-        time.sleep(0.2)
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=10) as r:
-            assert r.status == 200
-        try:
-            urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10)
-            raise AssertionError("未带 token 居然通过了")
-        except urllib.error.HTTPError as e:
-            assert e.code == 401
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/",
-                                     headers={"X-Auth-Token": "s3cret"})
-        with urllib.request.urlopen(req, timeout=10) as r:
-            assert r.status == 200
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-        serve._AUTH_TOKEN = old
 
 
 def test_engineering_files_exist():
-    assert (BASE / "requirements-dev.txt").is_file()
-    pc = (BASE / ".pre-commit-config.yaml").read_text(encoding="utf-8")
-    assert "ci_check.py --quick" in pc and "ruff" in pc
+    assert (BASE / "requirements.txt").is_file()
+    assert not (BASE / "requirements-dev.txt").exists()
+    assert not (BASE / ".pre-commit-config.yaml").exists()
 
 
 # ---------------------------------------------------------------- 17. v85：入口自更新
 
-def test_entry_auto_update_wired():
-    """直接输入指数名时，安装副本的入口会先静默拉最新（v85）。"""
+def test_entry_auto_update_removed():
+    """分析入口不再自动拉取/替换自身；更新只由显式 install.py 触发。"""
     src = (BASE / "analyze.py").read_text(encoding="utf-8")
-    for kw in ("IIA_SKIP_AUTOUPDATE", ".iia_sync.json", "os.execv", "remote_sync"):
-        assert kw in src, f"analyze.py 缺少入口自更新要素：{kw}"
-    rs = (BASE / "remote_sync.py").read_text(encoding="utf-8")
-    assert "_save_state(sha" in rs, "download_to 必须写同步状态，否则入口无法判断安装副本"
-
-
-def test_auto_update_skipped_in_dev_copy():
-    """开发副本（无 .iia_sync.json）跑 --help 不应触发网络/更新。"""
-    import subprocess
-    import time
-    t0 = time.time()
-    r = subprocess.run([sys.executable, str(BASE / "analyze.py"), "--help"],
-                       cwd=str(BASE), capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=60)
-    assert r.returncode == 0
-    assert time.time() - t0 < 30
+    for kw in ("_maybe_auto_update", "IIA_SKIP_AUTOUPDATE", ".iia_sync.json", "os.execv"):
+        assert kw not in src, f"analyze.py 仍含旧自动更新要素：{kw}"
+    atlas_src = (BASE / "atlas.py").read_text(encoding="utf-8")
+    assert "remote_sync" not in atlas_src
 
 
 def test_install_uses_download_to_and_writes_state():
@@ -795,42 +639,9 @@ def test_download_to_writes_state_into_dest():
 
 # ---------------------------------------------------------------- 18. v88：文档与版本一致性
 
-def test_docs_sync_help():
-    import subprocess
-    r = subprocess.run([sys.executable, str(BASE / "docs_sync.py"), "--help"],
-                       cwd=str(BASE), capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
-    assert r.returncode == 0 and "docs_sync" in r.stdout
-    assert "--pull" in r.stdout and "--build" in r.stdout
-    import docs_sync as _ds
-    assert "指数投资分析Skill方案" in (_ds.__doc__ or "") and "Gitee" in (_ds.__doc__ or "")
 
 
-def test_docs_sync_pull_writes_and_backs_up(tmp, monkeypatch):
-    import docs_sync as ds
-    monkeypatch.setattr(ds, "BASE", tmp)
-    monkeypatch.setattr(ds, "_fetch",
-                        lambda name, **kw: "# new doc **版本 88**".encode("utf-8"))
-    (tmp / "指数投资分析Skill方案.md").write_text("# old **版本 77**", encoding="utf-8")
-    (tmp / "VERSION").write_text("88\n", encoding="utf-8")
-    rc = ds.cmd_pull()
-    assert rc == 0
-    assert "版本 88" in (tmp / "指数投资分析Skill方案.md").read_text(encoding="utf-8")
-    assert (tmp / "指数投资分析Skill方案.md.bak_v88").is_file(), "旧文档必须先备份"
 
-
-def test_session_start_version_check_flag():
-    import subprocess
-    env = dict(__import__("os").environ, LIXINGER_TOKEN="x" * 36, IIA_NO_AUTO_CLEANUP="1")
-    r = subprocess.run([sys.executable, str(BASE / "session_start.py"),
-                        "--no-update", "--no-preflight", "--no-version-check", "--json"],
-                       cwd=str(BASE), env=env, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
-    assert r.returncode == 0, (r.stdout + r.stderr)[-600:]
-    assert "version_check" in r.stdout and "skipped" in r.stdout
-
-
-# ---------------------------------------------------------------- 19. v89：WorkBuddy 实测断点
 
 def test_token_pool_file_is_read(tmp, monkeypatch):
     """标准池文件 ~/.lixinger_tokens 必须被 config.read_token() 读到（v89）。"""
@@ -845,24 +656,6 @@ def test_token_pool_file_is_read(tmp, monkeypatch):
     assert config.read_token() == "12345678-1234-4123-8123-123456789012"
 
 
-def test_shellhook_restored_and_never_guesses():
-    """_shellhook.py 必须存在；指数词转发、非指数词 127、带路径 127（v89 恢复）。"""
-    import subprocess
-    hook = BASE / "_shellhook.py"
-    assert hook.is_file(), "v78 瘦身误删了 _shellhook.py，敲指数词直接跑会失效"
-
-    def rc(*args):
-        return subprocess.run([sys.executable, str(hook), *args], cwd=str(BASE),
-                              capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=90).returncode
-
-    assert rc("上证50", "--help") == 0
-    assert rc("000016", "--help") == 0
-    assert rc("hs300", "--help") == 0
-    assert rc("gti", "status") == 127
-    assert rc("notanindex") == 127
-    assert rc("./report.py") == 127
-    assert rc("") == 127
 
 
 def test_selfcheck_passes_in_clean_repo(tmp):
@@ -905,16 +698,6 @@ def test_record_success_survives_unwritable_history(tmp, monkeypatch):
 
 
 # ---------------------------------------------------------------- 21. v91：就绪语义
-
-def test_session_start_ready_state_matches_preflight_semantics():
-    """preflight 0=全绿 / 2=可跑有提示 / 1=硬缺口；session_start 必须一致。"""
-    import session_start
-    assert session_start.ready_state("ok", 0) is True
-    assert session_start.ready_state("ok", 2) is True    # 可跑，有提示
-    assert session_start.ready_state("ok", 1) is False   # 硬缺口
-    assert session_start.ready_state("missing", 0) is False
-    assert session_start.ready_state("missing", 2) is False
-
 
 def test_token_status_counts_json_candidate(tmp, monkeypatch):
     import config
@@ -1638,7 +1421,7 @@ def test_screen_trigger_parser_and_outputs(monkeypatch):
                  "unjudged.csv", "size_unknown.csv", "results.json"):
         assert (d / name).is_file(), name
     assert screen._report_path(d).is_file()
-    shutil.rmtree(d, ignore_errors=True)
+    force_rmtree(d)
 
 # ---------------------------------------------------------------- 24. 功能一：全指数估值分布
 
@@ -2714,16 +2497,12 @@ def test_v384_auto_cleanup_failure_is_never_reported_as_success(tmp, monkeypatch
 
 def test_v385_all_entry_guards_run_pre_post_and_never_change_primary_result(monkeypatch, capsys):
     """v487：分析入口不再自动清理；返回码/异常传播保持原样，清理只由显式维护命令执行。"""
-    import importlib
-    import sys
     import atlas
     import analyze
     import run
     import screen
     import distribution
-    import precompute
     import iia_cleanup
-    iia_main = importlib.import_module("iia.__main__")
     calls = []
 
     def fake_auto(trigger):
@@ -2733,15 +2512,10 @@ def test_v385_all_entry_guards_run_pre_post_and_never_change_primary_result(monk
 
     monkeypatch.setattr(iia_cleanup, "auto_cleanup", fake_auto)
     for mod, name in ((atlas, "atlas"), (analyze, "analyze"), (run, "run"),
-                      (screen, "screen"), (distribution, "distribution"),
-                      (precompute, "precompute")):
+                      (screen, "screen"), (distribution, "distribution")):
         monkeypatch.setattr(mod, "main", lambda: 0)
         assert mod._cli() == 0, name
         assert calls == [], f"{name} 分析入口不得自动清理"
-    monkeypatch.setattr(iia_main, "main", lambda: 0)
-    monkeypatch.setattr(sys, "argv", ["iia", "analyze", "沪深300"])
-    assert iia_main._cli() == 0
-    assert calls == []
     # 主流程原本的非零业务码原样保留
     monkeypatch.setattr(atlas, "main", lambda: 4)
     assert atlas._cli() == 4 and calls == []
@@ -2781,8 +2555,8 @@ def _refresh_copy_state(copy_dir):
     """
     code = (
         "import json, pathlib, sys; root=pathlib.Path(sys.argv[1]); sys.path.insert(0, str(root)); "
-        "import precommit_check as pcc, version_consistency as vc; pcc.BASE=root; vc.BASE=root; "
-        "vc.LOCK=root/'version_lock.json'; live=pcc.docs_fingerprint(list(pcc.DOC_FILES)); "
+        "import version_consistency as vc; vc.BASE=root; "
+        "vc.LOCK=root/'version_lock.json'; live=vc.docs_fingerprint(list(vc.DOC_FILES)); "
         "mp=root/'manifest.json'; mf=json.loads(mp.read_text(encoding='utf-8')); "
         "mf['docs_sha256']=live; mp.write_text(json.dumps(mf, ensure_ascii=False, indent=2)+'\\n', "
         "encoding='utf-8', newline=''); vc.write_lock()"
@@ -2824,28 +2598,18 @@ def test_v395_quick_and_full_gates_reject_stale_version_lock(tmp):
     assert c.returncode != 0, cout[-1500:]
     assert "版本/文档/代码锁" in cout and "CI 未通过" in cout, cout[-1500:]
 
-    # git hook 的同一判据（precommit_check.version_lock_errors）也拒绝过期锁
-    h = subprocess.run(
-        [sys.executable, "-c",
-         "import precommit_check; errs = precommit_check.version_lock_errors(); "
-         "assert errs, 'stale lock should be rejected'; print(errs[0])"],
-        cwd=str(copy_dir), env=env, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=120)
-    assert h.returncode == 0, (h.stdout or "") + (h.stderr or "")
-    assert h.stdout.strip(), "precommit_check.version_lock_errors() 必须返回具体拒绝原因"
-    assert any(k in h.stdout for k in ("version_lock", "代码/文档树", "文档指纹不一致")), h.stdout
-
-
-def test_v395_ci_workflow_and_precommit_use_full_gate_and_utf8_env(monkeypatch):
+def test_v395_ci_workflow_uses_static_quick_and_three_test_envs(monkeypatch):
     wf = (BASE / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert "python ci_check.py" in wf
-    assert "python check_no_secret.py" in wf
+    assert "python ci_check.py --quick" in wf
+    assert "python -m pytest stats -q -p no:cacheprovider -p no:tmpdir" in wf
     assert 'PYTHONUTF8: "1"' in wf and 'PYTHONIOENCODING: "utf-8"' in wf
-    # CI 必须跑完整 ci_check（不能退回只跑 compileall/secret/pytest 的旧三步）
+    assert "ruff" not in wf and "python check_no_secret.py" not in wf
+    assert ".pre-commit" not in wf and "githooks" not in wf
+    assert wf.count("- os:") == 3, "CI 只保留三套代表环境"
+    for env in ("ubuntu-latest", "windows-latest", "macos-latest"):
+        assert env in wf
+    assert 'python-version: "3.11"' in wf and 'python-version: "3.13"' in wf
     assert "python -m compileall" not in wf
-    assert "python -m pytest stats" not in wf
-    pc = (BASE / ".pre-commit-config.yaml").read_text(encoding="utf-8")
-    assert "ci_check.py --quick" in pc and "版本锁" in pc
     import ci_check
     called: list[str] = []
     for name in ("step_compile", "step_version", "step_docs_current", "step_secrets",
@@ -2946,9 +2710,7 @@ def test_v395_docs_readme_states_and_arch_sync_with_implementation():
     assert not docs_current.critical_doc_errors()
     assert not docs_current.check()
     ci_src = (BASE / "ci_check.py").read_text(encoding="utf-8")
-    pc_src = (BASE / "precommit_check.py").read_text(encoding="utf-8")
-    assert "四份文档" not in ci_src and "四份文档" not in pc_src
-    assert "两份交付文档" in ci_src and "两份交付文档" in pc_src
+    assert "四份文档" not in ci_src
 
 
 def test_v395_utf8_env_propagation_and_product_entries(monkeypatch):
@@ -3001,15 +2763,12 @@ def test_v395_all_root_cli_entrypoints_enable_utf8_stdio():
         if "ensure_utf8_stdio" not in src:
             missing.append(p.name)
     assert not missing, f"根 CLI 入口未启用 UTF-8 stdio：{missing}"
-    assert "ensure_utf8_stdio" in (BASE / "iia" / "__main__.py").read_text(encoding="utf-8")
     # build_html.py 是脚本式顶层执行（无 __main__ 守卫），sync.py 以子进程调用它
     assert "ensure_utf8_stdio" in (BASE / "build_html.py").read_text(encoding="utf-8")
 
 
 def test_v395_direct_cli_commands_survive_gbk_pipe(tmp):
     """M-17：强制 GBK 管道 + 去掉 PYTHONUTF8，关键直接命令输出预期结果不崩。"""
-    import shutil
-
     # 低08：所有依赖版本锁/文档指纹的命令都在自洽的隔离副本里跑，不依赖真实树干净。
     copy_dir = _refresh_copy_state(_copy_for_gate(tmp))
     env = _gbk_env({"GIT_CEILING_DIRECTORIES": str(tmp)})
@@ -3031,31 +2790,17 @@ def test_v395_direct_cli_commands_survive_gbk_pipe(tmp):
     assert r.returncode == 1 and "✗" in out and "无法核对" in out, out[-800:]
     # 各入口 --help 的 argparse 中文/符号输出在 GBK 管道下不得崩溃
     for script in ("docs_current.py", "version_consistency.py", "release.py",
-                   "distribution.py", "atlas.py", "precompute.py", "publish.py",
-                   "token_pool_cli.py", "token_restore.py", "keystore.py",
-                   "onboarding_check.py", "cache_gc.py", "token_probe.py",
-                   "git_credential.py", "hygiene.py", "holdings.py", "gsync.py",
-                   "docs_sync.py"):
+                   "distribution.py", "atlas.py", "keystore.py",
+                   "cache_gc.py", "git_credential.py", "hygiene.py",
+                   "holdings.py"):
         r, out = run([script, "--help"], timeout=60)
         assert r.returncode == 0 and out.strip(), (script, r.returncode, out[-500:])
-    r, out = run(["-m", "iia", "help"], timeout=60)
-    assert r.returncode == 0 and "统一入口" in out, out[-500:]
-
-    # precommit_check 在没有 git 的隔离目录走 ✗ 分支：仍需输出并返回 2
-    nogit = tmp / "nogit"
-    nogit.mkdir()
-    for name in ("precommit_check.py", "config.py"):
-        shutil.copy2(BASE / name, nogit / name)
-    r, out = run([str(nogit / "precommit_check.py")], cwd=nogit, timeout=60)
-    assert r.returncode == 2 and "✗" in out and "无法运行提交前校验" in out, out[-800:]
-
 
 def test_v395_production_subprocess_text_calls_declare_utf8():
     """M-17 父进程扫尾：生产模块文本模式 subprocess 调用必须显式 UTF-8 解码。"""
     import ast
 
     targets = sorted(BASE.glob("*.py"))
-    targets += sorted((BASE / "iia").glob("*.py"))
     targets += [p for p in sorted((BASE / "stats").glob("*.py"))
                 if not (p.name.startswith("test_") or p.name.endswith("_test.py"))]
     bad: list[str] = []
@@ -3116,20 +2861,15 @@ def test_v395_release_gate_parent_decodes_utf8_capture_under_gbk(tmp):
 
 
 def test_v395_parent_run_helpers_decode_utf8_under_gbk():
-    """gsync/install_probe/preflight/install/bootstrap 的 run 捕获在 GBK locale 父进程里也能解码 UTF-8。"""
+    """install 的 run 捕获在 GBK locale 父进程里也能解码 UTF-8。"""
     code = (
         "import sys, os; sys.path.insert(0, os.getcwd()); import config; "
         "config.ensure_utf8_stdio(); "
-        "import gsync, install_probe, preflight, install, bootstrap; "
+        "import install; "
         "cmd = [sys.executable, '-c', "
         "\"import sys; sys.stdout.reconfigure(encoding='utf-8', errors='replace'); "
         "print('✓ 父解码 ✓ 中文')\"]; "
-        "r = gsync.run(cmd, check=False); "
-        "assert '✓ 父解码 ✓ 中文' in r.stdout, r.stdout; "
-        "rc, out = install_probe._run(cmd); assert rc == 0 and '✓ 父解码' in out, (rc, out); "
-        "rc, out = preflight.run(cmd); assert rc == 0 and '✓ 父解码' in out, (rc, out); "
         "rc, out = install.run(cmd); assert rc == 0 and '✓ 父解码' in out, (rc, out); "
-        "rc, out = bootstrap.run(cmd); assert rc == 0 and '✓ 父解码' in out, (rc, out); "
         "print('HELPERS_OK')"
     )
     r = subprocess.run([sys.executable, "-c", code], cwd=str(BASE), env=_gbk_env(),
@@ -3140,119 +2880,31 @@ def test_v395_parent_run_helpers_decode_utf8_under_gbk():
     assert "UnicodeDecodeError" not in out and "Exception in thread" not in out, out
 
 
-# ================================================================ v396 集成门禁回归
-def _git_run(root, *args, timeout=60):
-    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=timeout)
-    return r
-
-
-def _git_ok(root, *args):
-    r = _git_run(root, *args)
-    assert r.returncode == 0, (args, r.stdout, r.stderr)
-    return r
-
-
-def _git_init_commit(root):
-    _git_ok(root, "init", "-q")
-    _git_ok(root, "config", "user.name", "gate-test")
-    _git_ok(root, "config", "user.email", "gate-test@example.invalid")
-    _git_ok(root, "config", "core.autocrlf", "false")
-
-
-def _mini_gate_repo(tmp, *, stub_selfcheck=True):
-    """最小 git 仓库：含 precommit/版本锁/凭据扫描所需文件，避免真实树与长 selfcheck。"""
-    import shutil as _shutil
-
-    root = tmp / "mini_repo"
-    root.mkdir()
-    for rel in ("precommit_check.py", "version_consistency.py", "check_no_secret.py",
-                "config.py", "VERSION", "manifest.json", "SKILL.md",
-                "指数投资分析Skill方案.md", "论证过程记录.md",
-                "githooks/pre-push", "githooks/pre-commit"):
-        dst = root / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        _shutil.copy2(BASE / rel, dst)
-    if stub_selfcheck:
-        (root / "selfcheck.py").write_text(
-            "import os, pathlib\n"
-            "m = os.environ.get('IIA_SELFCHECK_MARKER')\n"
-            "if m:\n"
-            "    pathlib.Path(m).write_text('ran', encoding='utf-8')\n"
-            "print('✓ stub selfcheck: fast gate')\n"
-            "raise SystemExit(0)\n", encoding="utf-8")
-    _git_init_commit(root)
-    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp),
-           "PYTHONDONTWRITEBYTECODE": "1"}
-    r = subprocess.run(
-        [sys.executable, "-c",
-         "import json, pathlib, sys; sys.path.insert(0, '.'); "
-         "import precommit_check as pcc, version_consistency as vc; "
-         "root=pathlib.Path('.'); live=pcc.docs_fingerprint(list(pcc.DOC_FILES)); "
-         "mp=root/'manifest.json'; mf=json.loads(mp.read_text(encoding='utf-8')); "
-         "mf['docs_sha256']=live; mp.write_text(json.dumps(mf, ensure_ascii=False, indent=2)+'\\n', "
-         "encoding='utf-8', newline=''); vc.write_lock()"],
-        cwd=str(root), env=env, capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=60)
-    assert r.returncode == 0, (r.stdout + r.stderr)[-1200:]
-    _git_ok(root, "add", "-A")
-    _git_ok(root, "commit", "-q", "-m", "baseline")
-    return root
-
-
-def _sh_python3_wrapper(tmp):
-    """给 native git hook 准备 `python3`：临时 bin 里的 sh 包装脚本指向 sys.executable。"""
-    import shutil as _shutil
-    if os.name == "nt":
-        candidates = [r"C:\Program Files\Git\bin\bash.exe",
-                      r"C:\Program Files\Git\bin\sh.exe",
-                      _shutil.which("bash"), _shutil.which("sh")]
-    else:
-        candidates = [_shutil.which("sh"), _shutil.which("bash")]
-    shell = next((c for c in candidates if c and os.path.isfile(c)), None)
-    if shell is None:
-        return None, None
-    wd = tmp / "shbin"
-    wd.mkdir()
-    exe = sys.executable.replace("\\", "/")
-    (wd / "python3").write_bytes(
-        ("#!/bin/sh\nexec \"%s\" \"$@\"\n" % exe).encode("utf-8"))
-    try:
-        os.chmod(wd / "python3", 0o755)
-    except OSError:
-        pass
-    return shell, wd
-
-
 def test_h08_workflow_install_includes_tzdata_and_zoneinfo_control(tmp):
-    """H-08/低07：解析 workflow 实际安装命令；Windows 上真实做无 tzdata 失败对照。"""
+    """H-08/低07：所有 CI 安装步骤统一走 requirements.txt；Windows 上真实做无 tzdata 失败对照。"""
     import re
     import shlex
 
     wf = (BASE / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     lines = wf.splitlines()
-    install_run = None
+    install_runs: list[str] = []
     for i, ln in enumerate(lines):
-        if re.match(r"^\s*-\s+name:\s*install dev deps\s*$", ln):
+        if re.match(r"^\s*-\s+name:\s*install deps\s*$", ln):
             for nxt in lines[i + 1:]:
                 if re.match(r"^\s*-\s+name:", nxt):
                     break
                 m = re.match(r"^\s*run:\s*(.+?)\s*$", nxt)
                 if m:
-                    install_run = m.group(1)
-            break
-    assert install_run, "workflow 没有 install dev deps 的 run 步骤"
-    tokens = shlex.split(install_run)
-    assert tokens[:3] == ["python", "-m", "pip"] and tokens[3] == "install", tokens
-    pkgs = {}
-    for tok in tokens[4:]:
-        name = re.split(r"[<>=!~\[; ]", tok, 1)[0].lower()
-        pkgs[name] = tok
-    for need in ("pytest", "ruff", "markdown", "tzdata"):
-        assert need in pkgs, f"CI 实际安装命令缺少依赖 {need}: {tokens}"
-    assert "2024.1" in pkgs["tzdata"], pkgs
+                    install_runs.append(m.group(1))
+                    break
+    assert len(install_runs) >= 2, f"静态任务 + 测试任务都必须安装依赖：{install_runs}"
+    for install_run in install_runs:
+        tokens = shlex.split(install_run)
+        assert tokens == ["python", "-m", "pip", "install", "-r", "requirements.txt"], tokens
     req = (BASE / "requirements.txt").read_text(encoding="utf-8")
     assert "tzdata>=2024.1" in req
+    assert "pytest>=8" in req and "markdown>=3.4" in req
+    assert not (BASE / "requirements-dev.txt").exists()
 
     if sys.platform == "win32":
         # Windows 无系统 IANA tzdb：阻断 tzdata import 后，ZoneInfo 必须真失败。
@@ -3317,51 +2969,8 @@ def test_v396_docs_fingerprint_normalizes_crlf_and_quick_gate(tmp):
     assert "文档指纹不一致" in q2out or "文档/代码锁" in q2out, q2out[-1500:]
 
 
-def test_m17_precommit_clean_tree_checks_lock_and_native_prepush(tmp):
-    """M-17：干净工作树不再提前 return；坏锁提交被 precommit 与 native pre-push 拦下。"""
-    root = _mini_gate_repo(tmp)
-    marker = tmp / "selfcheck_ran.marker"
-    env = {**os.environ, "IIA_SELFCHECK_MARKER": str(marker),
-           "GIT_CEILING_DIRECTORIES": str(tmp), "PYTHONDONTWRITEBYTECODE": "1"}
-    r = subprocess.run([sys.executable, str(root / "precommit_check.py")],
-                       cwd=str(root), env=env, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=60)
-    out = (r.stdout or "") + (r.stderr or "")
-    assert r.returncode == 0, out[-1500:]
-    assert marker.is_file(), "干净工作树没有继续执行 selfcheck（提前 return 了）"
-    assert "工作区没有改动" in out and "version_lock" in out, out
-    assert "闸门通过" in out, out
-
-    # 在干净提交里把锁改坏（模拟绕过 pre-commit 的提交），pre-push 必须兜底拒绝。
-    lock = root / "version_lock.json"
-    obj = json.loads(lock.read_text(encoding="utf-8"))
-    obj["code_sha256"] = "0" * 64
-    lock.write_text(json.dumps(obj, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    _git_ok(root, "add", "version_lock.json")
-    _git_ok(root, "commit", "-q", "-m", "bad lock")
-    assert _git_run(root, "status", "--porcelain").stdout.strip() == ""
-    marker.unlink(missing_ok=True)
-    r2 = subprocess.run([sys.executable, str(root / "precommit_check.py")],
-                        cwd=str(root), env=env, capture_output=True, text=True,
-                        encoding="utf-8", errors="replace", timeout=60)
-    out2 = (r2.stdout or "") + (r2.stderr or "")
-    assert r2.returncode != 0, out2[-1500:]
-    assert "version_lock" in out2 and "闸门通过" not in out2, out2
-    assert not marker.exists(), "锁检查失败前不应依赖 selfcheck"
-
-    shell, wd = _sh_python3_wrapper(tmp)
-    if shell is not None:
-        hook_env = {**env, "PATH": str(wd) + os.pathsep + env.get("PATH", "")}
-        r3 = subprocess.run([shell, "githooks/pre-push"], cwd=str(root), env=hook_env,
-                            capture_output=True, text=True, encoding="utf-8",
-                            errors="replace", timeout=60)
-        out3 = (r3.stdout or "") + (r3.stderr or "")
-        assert r3.returncode != 0, out3[-1500:]
-        assert "version_lock" in out3, out3[-1500:]
-
-
-def test_m16_selfcheck_and_precommit_fail_closed_without_pytest(tmp):
-    """M-16：隔离无 pytest 环境 selfcheck 非零；precommit 随 selfcheck 失败而拒绝。"""
+def test_m16_selfcheck_fails_closed_without_pytest(tmp):
+    """M-16：隔离无 pytest 环境 selfcheck 非零，不假装通过。"""
     if os.environ.get("IIA_IN_SELFCHECK"):
         pytest.skip("内层 selfcheck 已带 pytest；无 pytest 对照用独立环境")
     copy_dir = _copy_for_gate(tmp)
@@ -3378,24 +2987,3 @@ def test_m16_selfcheck_and_precommit_fail_closed_without_pytest(tmp):
     assert r.returncode != 0, out[-1500:]
     assert "pytest" in out and "fail-closed" in out, out[-1500:]
     assert "自检通过" not in out, out[-1500:]
-
-    # precommit：真实 selfcheck 在无 pytest 的隔离 git 副本中必须拒绝。
-    root = copy_dir
-    _git_init_commit(root)
-    _refresh_copy_state(root)
-    _git_ok(root, "add", "-A")
-    _git_ok(root, "commit", "-q", "-m", "baseline")
-    fake = tmp / "fake_no_pytest"
-    fake.mkdir()
-    (fake / "pytest.py").write_text(
-        "raise ImportError('simulated missing pytest (M-16 test)')\n", encoding="utf-8")
-    old_pp = os.environ.get("PYTHONPATH", "")
-    env = {**os.environ, "PYTHONPATH": str(fake) + (os.pathsep + old_pp if old_pp else ""),
-           "PYTHONDONTWRITEBYTECODE": "1", "GIT_CEILING_DIRECTORIES": str(root.parent)}
-    r2 = subprocess.run([sys.executable, str(root / "precommit_check.py")],
-                        cwd=str(root), env=env, capture_output=True, text=True,
-                        encoding="utf-8", errors="replace", timeout=120)
-    out2 = (r2.stdout or "") + (r2.stderr or "")
-    assert r2.returncode != 0, out2[-1500:]
-    assert "selfcheck 未通过" in out2 and "pytest" in out2, out2[-1500:]
-    assert "闸门通过" not in out2, out2[-1500:]

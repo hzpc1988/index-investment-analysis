@@ -44,8 +44,6 @@ NON_BEHAVIOR_PY = frozenset({
     "selfcheck.py",
     "docs_current.py",
     "version_consistency.py",
-    "precommit_check.py",
-    "install_hooks.py",
     "fault_injection.py",
     "conftest.py",
     "stats/conftest.py",

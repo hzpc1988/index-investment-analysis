@@ -345,17 +345,20 @@ def test_v482_audit_failure_archives_before_snapshot_cleanup_and_restores_old(tm
     assert not archive.is_relative_to(root / "reports_atlas")
     assert not list(archive.rglob("seal.json"))
     assert (archive / "audit_failure.json").is_file()
-    assert (archive / "snapshot" / out.relative_to(root) / "audit_failure.json").is_file()
-    archived_html = archive / "snapshot" / f["html"].relative_to(root)
-    assert archived_html.read_bytes() == failed_html
-    assert b"NEW-FAILED-GENERATION" in archived_html.read_bytes()
-    assert archived_html.read_bytes() != old_html
-    for name in ("selected.csv", "report.md", "results.json"):
-        assert (archive / "snapshot" / f["scr"].relative_to(root) / name).is_file()
-    assert (archive / "snapshot" / out.relative_to(root) / "generation_manifest.json").is_file()
-    assert "snapshot/reports_atlas/" in meta["files"]["failed_report"]["archive_rel"]
-    assert meta["files"]["screen/selected.csv"]["sha256"] == C.sha256_file(
-        archive / "snapshot" / f["scr"].relative_to(root) / "selected.csv")
+    # 失败归档只保留两个小 JSON；不复制失败 snapshot、HTML、CSV、manifest、trace 或官方证据。
+    assert sorted(p.name for p in archive.iterdir()) == [
+        "audit_failure.json", "failure_archive.json"]
+    assert not archive.joinpath("snapshot").exists()
+    assert meta["snapshot_copied"] is False
+    assert meta["source_snapshot"]["copied"] is False
+    assert meta["source_report"]["present"] is True
+    assert meta["source_report"]["sha256"] == C.sha256_file(f["html"])
+    assert meta["files"].keys() == {"audit_failure.json"}
+    assert meta["source_manifest"]["present"] is True
+    assert meta["source_files"]["screen/selected.csv"]["present"] is True
+    assert meta["source_files"]["screen/selected.csv"]["sha256"] == C.sha256_file(
+        f["scr"] / "selected.csv")
+    assert meta["source_trace"] is None or meta["source_trace"]["copied"] is False
 
     # 清理快照后归档仍在；guard.abort 恢复旧有效报告，二者并存。
     guard.abort()
@@ -386,6 +389,11 @@ def test_v482_failure_archive_strips_issued_seal_and_passed_audit(tmp_path, monk
     assert not list(archive.rglob("seal.json")), "失败留档不得包含 seal.json"
     assert not list(archive.rglob("audit_report.json")), "失败留档不得包含通过态审计报告"
     assert (archive / "audit_failure.json").is_file()
-    assert (archive / "snapshot" / out.relative_to(root) / "audit_failure.json").is_file()
+    assert sorted(p.name for p in archive.iterdir()) == [
+        "audit_failure.json", "failure_archive.json"]
+    assert not archive.joinpath("snapshot").exists()
     meta = json.loads((archive / "failure_archive.json").read_text(encoding="utf-8"))
     assert meta["seal_issued"] is False and meta["audit_passed"] is False
+    assert meta["snapshot_copied"] is False
+    assert meta["source_report"]["present"] is True
+    assert meta["source_report"]["sha256"] == C.sha256_file(f["html"])

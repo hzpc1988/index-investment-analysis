@@ -4155,7 +4155,7 @@ def main(argv: list[str] | None = None) -> int:
     if raw and raw[0] in ALL_TRIGGERS:
         return __import__("atlas").main(raw)
     # v245：旧技能/旧脚本如果直接调用 screen.py（没有触发词），也统一转到 atlas，
-    # 避免 WorkBuddy 只输出功能二。--help / --screen-only 保留原生行为。
+    # 避免外部调用只输出功能二。--help / --screen-only 保留原生行为。
     if (os.environ.get("IIA_ATLAS_CHILD") != "1"
             and not any(a in ("-h", "--help", "--screen-only") for a in raw)):
         return __import__("atlas").main(["选指"])

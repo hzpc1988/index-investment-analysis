@@ -13,6 +13,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -24,13 +25,11 @@ BASE = pathlib.Path(__file__).resolve().parent.parent
 if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
+from conftest import force_rmtree  # noqa: E402
+
 
 def _fake_gitee_token() -> str:
     return "FAKEGITEE" + "PAT" + "0123456789" + "abcdefABCDEF"
-
-
-def _fake_serve_token() -> str:
-    return "FAKESERVE" + "SECRET" + "0123456789abcdef"
 
 
 def _fake_bearer_token() -> str:
@@ -45,23 +44,12 @@ _TLS_KEY_B64 = "LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tDQpNSUlFdlFJQkFEQU5CZ2txaGtp
 
 @pytest.fixture()
 def worktmp():
-    """仓库内可写临时目录（不用 tempfile.mkdtemp：DSH 沙箱下权限受限）。"""
-    root = BASE / ".test_tmp"
-    root.mkdir(exist_ok=True)
-    d = root / ("review_" + uuid.uuid4().hex)
-    d.mkdir()
+    """会话级仓库外临时目录下的独立用例目录，结束立即清理。"""
+    d = pathlib.Path(tempfile.mkdtemp(prefix=f"iia-review-security-{uuid.uuid4().hex[:8]}-"))
     try:
         yield d
     finally:
-        shutil.rmtree(d, ignore_errors=True)
-
-
-@pytest.fixture(autouse=True)
-def _clear_publish_secrets():
-    import publish
-    publish._SECRETS.clear()
-    yield
-    publish._SECRETS.clear()
+        force_rmtree(d)
 
 
 def _old_file(path: pathlib.Path, text: str = "external-placeholder") -> pathlib.Path:
@@ -196,50 +184,8 @@ def test_iia_cleanup_auto_chain_refuses_junction_and_reports_failure(worktmp):
 
 
 # ================================================================ R-10 listing
-def test_publish_verify_remote_listing_missing_success_failure(worktmp, monkeypatch, capsys):
-    import publish
-
-    monkeypatch.setattr(publish, "LISTING", worktmp / "missing_listing.json")
-    assert publish.step_verify_remote() is False, "缺 listing 不得放行成通过"
-    out = capsys.readouterr().out
-    assert "未核对" in out and "缺 listing 不算通过" in out
-
-    listing = worktmp / "listing.json"
-    listing.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(publish, "LISTING", listing)
-    state = {"rc": 0}
-    calls: list[list[str]] = []
-
-    def fake_run(cmd, **kwargs):
-        calls.append(list(cmd))
-        return subprocess.CompletedProcess(
-            cmd, state["rc"], "核对通过\n" if state["rc"] == 0 else "正文不一致\n", "")
-
-    monkeypatch.setattr(publish.subprocess, "run", fake_run)
-    assert publish.step_verify_remote() is True
-    assert calls and "verify_remote.py" in " ".join(calls[-1])
-    state["rc"] = 1
-    assert publish.step_verify_remote() is False
 
 
-def test_publish_main_missing_listing_is_nonzero_and_not_complete(worktmp, monkeypatch, capsys):
-    import publish
-
-    monkeypatch.setattr(publish, "LISTING", worktmp / "no_listing.json")
-    monkeypatch.setattr(publish, "step_check",
-                        lambda: (True, "https://user:fake@gitee.com/x.git"))
-    monkeypatch.setattr(publish, "step_verify", lambda: True)
-    monkeypatch.setattr(publish, "git_state", lambda: {
-        "ok": True, "branch": "main", "ahead": 1, "behind": 0,
-        "dirty": False, "head": "abc1234", "subject": "msg", "error": ""})
-    monkeypatch.setattr(publish, "step_push", lambda url, st: True)
-    monkeypatch.setattr(sys, "argv", ["publish.py"])
-
-    rc = publish.main()
-    cap = capsys.readouterr()
-    assert rc != 0
-    assert "全部完成" not in cap.out + cap.err
-    assert "未核对" in cap.out or "落库核对未通过" in cap.out
 
 
 # ================================================================ R-11 git state
@@ -270,198 +216,21 @@ def _init_repo(path: pathlib.Path) -> None:
     _git(path, "commit", "-m", "init")
 
 
-def test_publish_git_state_no_origin_is_unknown_and_step_check_fails_closed(
-        worktmp, monkeypatch, capsys):
-    import publish
-
-    repo = worktmp / "repo"
-    _init_repo(repo)
-    monkeypatch.setattr(publish, "BASE", repo)
-    st = publish.git_state()
-    assert st["ok"] is False
-    assert st["ahead"] is None and st["behind"] is None
-    assert st["error"], "unknown 状态必须带失败原因"
-    ok, url = publish.step_check()
-    out = capsys.readouterr().out
-    assert ok is False and url is None
-    assert "本地与远端一致" not in out and "没有待推送" not in out
-    assert "无法确认" in out
 
 
-def test_publish_git_state_origin_without_upstream_is_unknown(
-        worktmp, monkeypatch, capsys):
-    import publish
-
-    repo = worktmp / "repo"
-    _init_repo(repo)
-    bare = worktmp / "empty-remote.git"
-    bare.mkdir()
-    _git(bare, "init", "--bare")
-    _git(repo, "remote", "add", "origin", str(bare))
-    # 即使 origin/main 引用碰巧等于 HEAD，没设 upstream 也不能冒充已同步。
-    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-    monkeypatch.setattr(publish, "BASE", repo)
-    st = publish.git_state()
-    assert st["ok"] is False, st
-    assert st["ahead"] is None and st["behind"] is None
-    assert "upstream" in st["error"], st["error"]
 
 
-def test_publish_git_state_ok_in_sync_and_ahead(worktmp, monkeypatch, capsys):
-    import publish
-
-    repo = worktmp / "repo"
-    _init_repo(repo)
-    # 不启动本地 git 传输子进程（沙箱下 sh.exe 可能拿不到信号管道）；
-    # 直接构造与 HEAD 相同的远端跟踪引用，等价于「远端已同步」的本地 git 状态。
-    _git(repo, "remote", "add", "origin", "https://example.invalid/x.git")
-    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-    _git(repo, "branch", "--set-upstream-to=origin/main", "main")
-    monkeypatch.setattr(publish, "BASE", repo)
-    st = publish.git_state()
-    assert st["ok"] is True, st
-    assert st["branch"] == "main" and st["ahead"] == 0 and st["behind"] == 0
-    ok, url = publish.step_check()
-    out = capsys.readouterr().out
-    assert ok is True and url == "nothing-to-push"
-    assert "本地与远端一致" in out
-    (repo / "a.txt").write_text("b\n", encoding="utf-8")
-    _git(repo, "add", "a.txt")
-    _git(repo, "commit", "-m", "second")
-    st2 = publish.git_state()
-    assert st2["ok"] is True and st2["ahead"] == 1 and st2["behind"] == 0, st2
 
 
-def test_publish_git_state_detached_head_is_unknown(worktmp, monkeypatch):
-    import publish
-
-    repo = worktmp / "repo"
-    _init_repo(repo)
-    _git(repo, "checkout", "--detach", "HEAD")
-    monkeypatch.setattr(publish, "BASE", repo)
-    st = publish.git_state()
-    assert st["ok"] is False, st
-    assert st["ahead"] is None and st["behind"] is None
-    assert "detached" in st["error"].lower()
 
 
-def test_publish_main_unknown_git_state_does_not_skip_or_claim_latest(monkeypatch, capsys):
-    import publish
-
-    called = {"verify": False, "push": False}
-
-    def fake_verify():
-        called["verify"] = True
-        return True
-
-    def fake_push(url, st):
-        called["push"] = True
-        return True
-
-    monkeypatch.setattr(publish, "git_state", lambda: {
-        "ok": False, "branch": "?", "ahead": None, "behind": None,
-        "dirty": False, "head": "", "subject": "", "error": "没有 origin/main"})
-    monkeypatch.setattr(publish, "step_verify", fake_verify)
-    monkeypatch.setattr(publish, "step_push", fake_push)
-    monkeypatch.setattr(sys, "argv", ["publish.py"])
-    rc = publish.main()
-    out = capsys.readouterr().out
-    assert rc != 0
-    assert called == {"verify": False, "push": False}
-    assert "本地与远端一致" not in out and "无需推送" not in out
-    assert "全部完成" not in out
 
 
 # ================================================================ M-11 publish timeout redaction
-def test_publish_check_auth_timeout_never_echoes_token(monkeypatch):
-    import publish
-
-    tok = _fake_gitee_token()
-    monkeypatch.setenv("GITEE_TOKEN", tok)
-    monkeypatch.setenv("GITEE_USER", "alice")
-    url, _why = publish.credential()
-    assert tok in url
-    monkeypatch.setattr(publish, "_probe_gitee_auth",
-                        lambda username, token, timeout=20.0: "200")
-    calls: list[list[str]] = []
-
-    def fake_run(cmd, **kwargs):
-        calls.append(list(cmd))
-        # 模拟最坏情况：异常消息里带完整旧式 token URL
-        raise subprocess.TimeoutExpired(["git", "ls-remote", "--heads", url], 60)
-
-    monkeypatch.setattr(publish.subprocess, "run", fake_run)
-    ok, msg = publish.check_auth(url)
-    assert ok is False
-    assert tok not in msg
-    assert "<已脱敏凭证>" in msg
-    assert "Traceback" not in msg
-    git_calls = [cmd for cmd in calls if cmd and cmd[0] == "git"]
-    assert git_calls, "应当执行过 git ls-remote"
-    assert all(tok not in " ".join(cmd) for cmd in git_calls), \
-        "token 不应再出现在 git 命令行 argv（会进超时异常文本）"
 
 
-def test_publish_check_auth_probe_has_no_credentials_in_any_subprocess_argv(monkeypatch):
-    """M-09：curl 已改为内存 HTTPS 客户端；所有子进程 argv 都不含 token/Basic。"""
-    import base64
-    import publish
-
-    tok = _fake_gitee_token()
-    url = "https://alice:" + tok + "@gitee.com/rising-of-the-dragon/x.git"
-    basic = base64.b64encode(("alice:" + tok).encode("utf-8")).decode("ascii")
-    probe_calls: list[tuple[str, str]] = []
-
-    def fake_probe(username, token, timeout=20.0):
-        probe_calls.append((username, token))
-        return "200"
-
-    monkeypatch.setattr(publish, "_probe_gitee_auth", fake_probe)
-    calls: list[list[str]] = []
-
-    def fake_run(cmd, **kwargs):
-        calls.append(list(cmd))
-        return subprocess.CompletedProcess(cmd, 0, "refs/heads/main\tdeadbeef\n", "")
-
-    monkeypatch.setattr(publish.subprocess, "run", fake_run)
-    ok, msg = publish.check_auth(url)
-    assert ok is True, msg
-    assert probe_calls == [("alice", tok)]
-    assert calls and all(cmd[0] == "git" for cmd in calls)
-    for cmd in calls:
-        joined = " ".join(cmd)
-        assert tok not in joined
-        assert basic not in joined
-        assert "Authorization" not in joined
 
 
-def test_publish_probe_uses_in_memory_header_not_subprocess(monkeypatch):
-    import publish
-
-    tok = _fake_gitee_token()
-    basic = __import__("base64").b64encode(
-        ("alice:" + tok).encode("utf-8")).decode("ascii")
-    seen = []
-
-    class Resp:
-        status = 200
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-    def fake_urlopen(req, timeout=None):
-        seen.append(req)
-        return Resp()
-
-    monkeypatch.setattr(publish, "_auth_urlopen", fake_urlopen)
-    monkeypatch.setattr(publish.subprocess, "run",
-                        lambda *a, **k: (_ for _ in ()).throw(
-                            AssertionError("认证探测不得起子进程")))
-    assert publish._probe_gitee_auth("alice", tok) == "200"
-    assert seen and seen[0].get_header("Authorization") == "Basic " + basic
 
 
 def test_git_credential_probe_has_no_curl_argv(monkeypatch):
@@ -493,51 +262,8 @@ def test_git_credential_probe_has_no_curl_argv(monkeypatch):
     assert seen and seen[0].get_header("Authorization") == "Basic " + basic
 
 
-def test_publish_step_push_timeout_never_echoes_token(monkeypatch, capsys):
-    import publish
-
-    tok = _fake_gitee_token()
-    monkeypatch.setenv("GITEE_TOKEN", tok)
-    monkeypatch.setenv("GITEE_USER", "alice")
-    url, _why = publish.credential()
-    calls: list[list[str]] = []
-
-    def fake_run(cmd, **kwargs):
-        calls.append(list(cmd))
-        raise subprocess.TimeoutExpired(["git", "push", url, "HEAD:main"], 300)
-
-    monkeypatch.setattr(publish.subprocess, "run", fake_run)
-    ok = publish.step_push(url, {"ok": True, "branch": "main"})
-    cap = capsys.readouterr()
-    out = cap.out + cap.err
-    assert ok is False
-    assert tok not in out
-    assert "<已脱敏凭证>" in cap.out
-    assert "Traceback" not in out
-    assert calls and all(tok not in " ".join(cmd) for cmd in calls)
 
 
-def test_publish_main_captures_unexpected_timeout_without_traceback(
-        monkeypatch, capsys):
-    import publish
-
-    tok = _fake_gitee_token()
-    publish._SECRETS.append(tok)
-
-    def boom():
-        raise subprocess.TimeoutExpired(
-            ["git", "ls-remote", "--heads",
-             f"https://alice:{tok}@gitee.com/rising-of-the-dragon/x.git"], 60)
-
-    monkeypatch.setattr(publish, "step_check", boom)
-    monkeypatch.setattr(sys, "argv", ["publish.py"])
-    rc = publish.main()
-    cap = capsys.readouterr()
-    out = cap.out + cap.err
-    assert rc != 0
-    assert tok not in out
-    assert "Traceback" not in out
-    assert "异常终止" in out
 
 
 # ================================================================ M-12 token_restore
@@ -628,42 +354,6 @@ def test_token_restore_local_redirect_probe_does_not_forward_headers():
         thread_b.join(timeout=5)
 
 
-def test_token_restore_cli_error_log_redacts_url_query_and_header(
-        worktmp, monkeypatch, capsys):
-    import token_restore as tr
-
-    url_val = "FAKEURL" + "SECRET" + "0123456789"
-    hdr_val = "FAKEHEADER" + "SECRET" + "0123456789"
-    path_val = "FAKEPATH" + "SECRET" + "0123456789"
-    # 非 https：_fetch 在本地直接拒绝，不发起任何网络请求
-    rc = tr.main(["--url", "http://private.example/token.txt?sig=" + url_val,
-                  "--header", "Authorization: Bearer " + hdr_val,
-                  "--dest", str(worktmp / "out.txt")])
-    cap = capsys.readouterr()
-    out = cap.out + cap.err
-    assert rc == 2
-    assert "private.example" in out
-    assert "/token.txt" not in out, "日志不应再输出 URL path"
-    assert url_val not in out and hdr_val not in out
-    assert "sig=" not in out
-
-    def boom(url, header="", timeout=15.0):
-        raise RuntimeError(f"boom {url} header={header}")
-
-    monkeypatch.setattr(tr, "_fetch", boom)
-    url2 = "https://private.example/" + path_val + "?sig=" + url_val
-    rc2 = tr.main(["--url", url2,
-                   "--header", "Authorization: Bearer " + hdr_val,
-                   "--dest", str(worktmp / "out2.txt")])
-    cap2 = capsys.readouterr()
-    out2 = cap2.out + cap2.err
-    assert rc2 == 2
-    assert "private.example" in out2
-    assert path_val not in out2, "路径里的密钥不得进入错误日志"
-    assert url_val not in out2 and hdr_val not in out2
-    assert tr._safe_url(
-        "https://user:pass@private.example/" + path_val + "?token=SECRET#frag"
-    ) == "https://private.example"
 
 
 # ================================================================ M-13 secret scan
@@ -803,8 +493,8 @@ def test_ci_check_quick_passes_in_isolated_no_git_copy(worktmp):
     # 使 ci_check --quick 在自洽副本上验证闸门行为（真实仓库自检仍全量扫描证据）。
     refresh = (
         "import json, pathlib, sys; root=pathlib.Path(sys.argv[1]); sys.path.insert(0, str(root)); "
-        "import precommit_check as pcc, version_consistency as vc; pcc.BASE=root; vc.BASE=root; "
-        "vc.LOCK=root/'version_lock.json'; live=pcc.docs_fingerprint(list(pcc.DOC_FILES)); "
+        "import version_consistency as vc; vc.BASE=root; "
+        "vc.LOCK=root/'version_lock.json'; live=vc.docs_fingerprint(list(vc.DOC_FILES)); "
         "mp=root/'manifest.json'; mf=json.loads(mp.read_text(encoding='utf-8')); "
         "mf['docs_sha256']=live; mp.write_text(json.dumps(mf, ensure_ascii=False, indent=2)+'\\n', "
         "encoding='utf-8', newline=''); vc.write_lock()"
@@ -822,72 +512,24 @@ def test_ci_check_quick_passes_in_isolated_no_git_copy(worktmp):
     assert "凭据明文扫描" in out and "CI 通过" in out
 
 
-def test_ci_and_precommit_quick_gate_runs_secret_scan(monkeypatch):
+def test_ci_static_job_runs_quick_gate_and_matrix_runs_tests(monkeypatch):
     import ci_check
 
     wf = (BASE / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert "python check_no_secret.py" in wf
-    # v395（M-18）：CI 与本地同源，跑完整 ci_check.py（内部自动发现整个 stats/，
-    # 并含版本/文档指纹与 version_lock）；不再单独列 pytest 命令。
-    assert "python ci_check.py" in wf
-    pc = (BASE / ".pre-commit-config.yaml").read_text(encoding="utf-8")
-    assert "ci_check.py --quick" in pc and "凭据" in pc
+    assert "python ci_check.py --quick" in wf
+    assert "python -m pytest stats -q -p no:cacheprovider -p no:tmpdir" in wf
+    assert "python check_no_secret.py" not in wf and "ruff" not in wf
+    assert wf.count("- os:") == 3 and "macos-latest" in wf and "windows-latest" in wf
+    assert not (BASE / ".pre-commit-config.yaml").exists()
     called: list[str] = []
     for name in ("step_compile", "step_version", "step_docs_current", "step_secrets",
                  "step_version_lock", "step_tests"):
         monkeypatch.setattr(ci_check, name,
                             lambda n=name: (called.append(n) or True))
     assert ci_check.main(["--quick"]) == 0
-    assert "step_secrets" in called, "quick/pre-commit 闸门跳过了凭据扫描"
-    assert "step_version_lock" in called, "quick/pre-commit 闸门跳过了版本锁"
+    assert "step_secrets" in called, "quick 闸门跳过了凭据扫描"
+    assert "step_version_lock" in called, "quick 闸门跳过了版本锁"
     assert "step_tests" not in called
-
-
-# ================================================================ L-06 serve logs
-def test_serve_query_token_works_and_logs_never_contain_token(monkeypatch, capsys):
-    import urllib.error
-    import urllib.request
-    import serve
-
-    token = _fake_serve_token()
-    monkeypatch.setattr(serve, "_AUTH_TOKEN", token)
-    safe = serve._safe_log_target("/analyze?q=x&token=" + token + "&force=1")
-    assert token not in safe and "/analyze" in safe and "q=x" in safe
-    assert serve._constant_time_equals("abc", "abc") is True
-    assert serve._constant_time_equals("abc", "abd") is False
-
-    httpd = serve.ThreadingHTTPServer(("127.0.0.1", 0), serve.Handler)
-    port = httpd.server_port
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-    try:
-        time.sleep(0.1)
-        with urllib.request.urlopen(
-                f"http://127.0.0.1:{port}/healthz?token={token}&x=1", timeout=10) as r:
-            assert r.status == 200
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/version",
-            headers={"X-Auth-Token": token})
-        with urllib.request.urlopen(req, timeout=10) as r:
-            assert r.status == 200 and r.read().decode("utf-8").strip()
-        bad_val = "wrong" + "-token"
-        bad = urllib.request.Request(
-            f"http://127.0.0.1:{port}/version",
-            headers={"X-Auth-Token": bad_val})
-        with pytest.raises(urllib.error.HTTPError) as ei:
-            urllib.request.urlopen(bad, timeout=10)
-        ei.value.close()
-        assert ei.value.code == 401
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-        thread.join(timeout=5)
-    cap = capsys.readouterr()
-    out = cap.out + cap.err
-    assert token not in out
-    assert "[serve]" in cap.err
-    assert "token=<redacted>" in cap.err or "%3Credacted%3E" in cap.err
-    assert "GET /version" in cap.err
 
 
 # ================================================================ L-07 keystore
@@ -1242,10 +884,7 @@ def test_cache_gc_gc_junction_and_iia_cleanup_lock_audit_are_rejected(
 
 
 # ================================================================ v394 复审残余 M-08
-def test_token_restore_and_session_start_never_print_signed_url_secret(
-        worktmp, monkeypatch, capsys):
-    import config
-    import session_start
+def test_token_restore_never_print_signed_url_secret(worktmp, monkeypatch):
     import token_restore as tr
 
     signed_val = "FAKESIGNED" + "SECRET" + "9f3a"
@@ -1260,24 +899,6 @@ def test_token_restore_and_session_start_never_print_signed_url_secret(
     assert ok is False
     assert signed_val not in msg and "token file.txt" not in msg
     assert "IIA_TOKEN_URL" in msg
-
-    def _missing():
-        raise config.TokenMissing("no local token")
-
-    monkeypatch.setattr(config, "read_token", _missing)
-    assert session_start.step_token(None) == "missing"
-    cap = capsys.readouterr()
-    text = cap.out + cap.err
-    assert signed_val not in text and "token file.txt" not in text
-
-    def boom():
-        raise RuntimeError(f"boom {url} hdr={header}")
-
-    monkeypatch.setattr(tr, "auto_restore", boom)
-    assert session_start.step_token(None) == "missing"
-    cap2 = capsys.readouterr()
-    text2 = cap2.out + cap2.err
-    assert signed_val not in text2 and "token file.txt" not in text2
 
 
 # ================================================================ v394 复审残余 M-12/M-15
@@ -1614,9 +1235,8 @@ def test_check_no_secret_whole_file_basename_negation_exemptions_removed(
     assert rc != 0 and posted == [], f"H-07 载体应拒绝上传：rc={rc} posted={posted}"
 
 
-def test_token_restore_scrub_handles_repr_escaped_and_cli_no_secret(
-        worktmp, monkeypatch, capsys):
-    """M-07：异常 repr 把 \\n/\\r\\n/\\t 转义时仍脱敏；CLI 只回安全类别。"""
+def test_token_restore_scrub_handles_repr_escaped():
+    """M-07：异常 repr 把 \\n/\\r\\n/\\t 转义时仍脱敏。"""
     import token_restore as tr
 
     q_val = "FAKEQSECRET" + "0123456789"
@@ -1636,20 +1256,6 @@ def test_token_restore_scrub_handles_repr_escaped_and_cli_no_secret(
             for secret in (q_val, h_val, p_val, "injected"):
                 assert secret not in out, f"{secret!r} 泄漏于 sep={sep!r}: {out!r}"
             assert "Bearer " not in out or h_val not in out
-
-    # CLI 真实验证：header 含换行/CRLF/制表时只输出异常类别，不回显 header/token
-    for sep in ("\n", "\r\n", "\t"):
-        rc = tr.main([
-            "--url", "https://private.example/token.txt?sig=" + q_val,
-            "--header", "Authorization: Bearer " + h_val + sep + "X-Other: injected",
-            "--dest", str(worktmp / "out.txt"),
-        ])
-        cap = capsys.readouterr()
-        out = cap.out + cap.err
-        assert rc == 2
-        assert h_val not in out and q_val not in out
-        assert "取不到" in out and "private.example" in out
-
 
 def test_check_no_secret_output_snippet_is_redacted(worktmp, monkeypatch, capsys):
     """M-08：scan_file/check/CLI 输出只留路径:行:类型，不含假凭据。"""
@@ -1957,10 +1563,10 @@ def test_check_no_secret_official_html_data_value_uuid_is_identifier(worktmp):
     assert cns.scan_file(tok), "凭据字段里的 UUID 形态 token 仍须命中"
 
 
-def test_python39_future_annotations_in_publish_and_verify_remote():
+def test_python39_future_annotations_in_verify_remote():
     import ast
 
-    for name in ("publish.py", "verify_remote.py"):
+    for name in ("verify_remote.py",):
         src = (BASE / name).read_text(encoding="utf-8")
         tree = ast.parse(src, filename=name, feature_version=(3, 9))
         assert any(

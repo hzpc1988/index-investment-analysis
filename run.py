@@ -34,6 +34,8 @@ import json
 import math
 import random
 import os
+import shutil
+import stat
 import sys
 import tempfile
 import traceback
@@ -81,8 +83,33 @@ def _validate_formal_single_backtest(backtest: bool,
             "IIA_SINGLE_SEALED=1 的未封存测试不受此限）")
 
 
+def _discard_auto_single_trace(td: Path) -> None:
+    """删除本次未封存的自动 trace；失败必须让调用方看见。"""
+    _AUTO_SINGLE_TRACE_DIRS.discard(str(td))
+    if os.environ.get("IIA_P1A_TRACE_DIR", "").strip() == str(td):
+        os.environ.pop("IIA_P1A_TRACE_DIR", None)
+    if not td.exists():
+        return
+
+    def _onerror(func, path, _exc):
+        try:
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        except OSError:
+            pass
+        func(path)
+
+    try:
+        shutil.rmtree(td, onerror=_onerror)
+    except FileNotFoundError:
+        return
+    except Exception as exc:  # noqa: BLE001
+        print(f"⚠️ 未封存自动 trace 清理失败：{td} → {type(exc).__name__}: {exc}",
+              file=sys.stderr, flush=True)
+        raise
+
+
 def _ensure_single_data_trace(*, synthetic: bool, offline: bool,
-                              out_dir: Path | None) -> None:
+                              out_dir: Path | None) -> Path | None:
     """正式单指数统一交付在取数前自动开启 P1a trace。
 
     默认输出（out_dir=None）或显式 IIA_SINGLE_SEALED=1 的自定义 --out 走封存；
@@ -90,9 +117,9 @@ def _ensure_single_data_trace(*, synthetic: bool, offline: bool,
     .iia_traces/ 下创建本次专用目录并在取数前安装记录器。
     """
     if synthetic or offline:
-        return
+        return None
     if not (out_dir is None or os.environ.get("IIA_SINGLE_SEALED", "").strip() == "1"):
-        return
+        return None
     raw = os.environ.get("IIA_P1A_TRACE_DIR", "").strip()
     _new_auto = False
     if not raw or raw in _AUTO_SINGLE_TRACE_DIRS:
@@ -104,14 +131,23 @@ def _ensure_single_data_trace(*, synthetic: bool, offline: bool,
         os.environ["IIA_P1A_TRACE_DIR"] = str(td)
         _AUTO_SINGLE_TRACE_DIRS.add(str(td))
         _new_auto = True
-    import p1a_trace
-    if p1a_trace.install_from_env() is not True:
-        raise RuntimeError("无法安装 P1a HTTP trace 记录器，正式单指数报告拒绝无原始回执签发")
-    if _new_auto:
-        # index_universe has its own cache; refresh live so the universe
-        # metadata receipt exists in the fresh trace for P1a coverage.
-        import index_universe as _iu
-        _iu.get_universe(force=True)
+    try:
+        import p1a_trace
+        if p1a_trace.install_from_env() is not True:
+            raise RuntimeError("无法安装 P1a HTTP trace 记录器，正式单指数报告拒绝无原始回执签发")
+        if _new_auto:
+            # index_universe has its own cache; refresh live so the universe
+            # metadata receipt exists in the fresh trace for P1a coverage.
+            import index_universe as _iu
+            _iu.get_universe(force=True)
+    except BaseException:
+        if _new_auto:
+            try:
+                _discard_auto_single_trace(td)
+            except Exception:
+                pass  # _discard 已把失败报到 stderr，这里保留原始异常
+        raise
+    return td if _new_auto else None
 
 
 # ---------------------------------------------------------------- 指数名 → 代码
@@ -421,7 +457,7 @@ def _collect_window_attributions(
     return out
 
 
-def run(
+def _run_impl(
     query: str,
     *,
     start: dt.date | None = None,
@@ -442,9 +478,6 @@ def run(
     # B4：正式封存报告只接受默认回测参数；未封存/离线/合成保留原自由度。
     if _formal_single_seal_requested(synthetic=synthetic, offline=offline, out_dir=out_dir):
         _validate_formal_single_backtest(backtest, bt_bounds)
-    # 正式单指数默认/显式封存路径：取数前确保 P1a trace 已安装（默认自动创建目录）。
-    _ensure_single_data_trace(synthetic=synthetic, offline=offline, out_dir=out_dir)
-
     # v84：指标适用性裁决（04-industry P0-3）。三套指标并列不等于三套都可比：
     # 银行/保险/证券的「营业收入」口径与工商企业不同，PS 基本不可比；
     # 地产/重资产受预收款影响，PS 也易误读。报告必须**披露**，不能静默并列。
@@ -1202,6 +1235,46 @@ def run(
     return out
 
 
+def run(
+    query: str,
+    *,
+    start: dt.date | None = None,
+    end: dt.date | None = None,
+    synthetic: bool = False,
+    offline: bool = False,
+    out_dir: Path | None = None,
+    max_quarters: int = 12,
+    bootstrap_rounds: int = config.RunConfig.bootstrap_rounds,
+    token: str | None = None,
+    backtest: bool = True,
+    bt_bounds: Sequence[float] | None = None,
+) -> RunOutcome:
+    """分析入口：先准备自动 trace，结束时只保留已封存报告引用的 trace。"""
+    auto_trace = _ensure_single_data_trace(
+        synthetic=synthetic, offline=offline, out_dir=out_dir)
+    sealed = False
+    pending_exc = False
+    try:
+        out = _run_impl(
+            query, start=start, end=end, synthetic=synthetic, offline=offline,
+            out_dir=out_dir, max_quarters=max_quarters,
+            bootstrap_rounds=bootstrap_rounds, token=token, backtest=backtest,
+            bt_bounds=bt_bounds)
+        seal_path = getattr(out, "single_seal", None)
+        sealed = bool(seal_path and Path(seal_path).is_file())
+        return out
+    except BaseException:
+        pending_exc = True
+        raise
+    finally:
+        if auto_trace is not None and not sealed:
+            try:
+                _discard_auto_single_trace(auto_trace)
+            except Exception:
+                if not pending_exc:
+                    raise
+
+
 def _safe_label(name: str) -> str:
     """把指数名变成可安全做文件名的片段（v47）。
 
@@ -1333,6 +1406,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as e:
         print(f"❌ {e}", file=sys.stderr)
         return 2
+    except config.TokenMissing as e:
+        print(f"❌ {e}", file=sys.stderr)
+        return 1
     except Exception as e:                     # noqa: BLE001
         traceback.print_exc()
         print(f"❌ {type(e).__name__}: {e}", file=sys.stderr)

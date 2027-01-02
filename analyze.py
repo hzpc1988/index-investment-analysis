@@ -36,8 +36,6 @@
 
 from __future__ import annotations
 
-import os
-import pathlib
 import sys
 
 import run as _run
@@ -82,49 +80,6 @@ def _ask(cands) -> str | None:
         print("  输入无效，请重试（或 q 退出）。")
 
 
-def _maybe_auto_update(argv: list[str]) -> None:
-    """v85：用户输入指数名时，先把程序静默拉到最新，再跑分析。
-
-    为什么需要：要求用户/AI 每次都先跑 session_start 不现实。装了「入口自更新」后，
-    只要这份副本是 remote_sync 安装的（有 `.iia_sync.json`），
-    `analyze.py 沪深300` 自己会先 pull 一次最新代码；版本变了就 `execv` 重载。
-
-    边界（不越界）：
-      · 只对 remote_sync 安装副本生效，开发副本 / git clone 不动；
-      · `--offline` 不动（尊重「只用缓存」意图）；`--help` 不动；
-      · `IIA_SKIP_AUTOUPDATE=1` 可关；网络失败静默放过（不能因此跑不了分析）；
-      · 更新后重载一次，`IIA_AUTO_UPDATED=1` 防止循环。
-    """
-    if any(a in ("-h", "--help", "--offline") for a in argv):
-        return
-    if os.environ.get("IIA_SKIP_AUTOUPDATE", "").strip() not in ("", "0", "false"):
-        return
-    if os.environ.get("IIA_AUTO_UPDATED", "") == "1":
-        return
-    base = pathlib.Path(__file__).resolve().parent
-    if not (base / ".iia_sync.json").is_file():
-        return
-    try:
-        before = (base / "VERSION").read_bytes()
-    except OSError:
-        return
-    try:
-        import remote_sync
-        remote_sync.main(["pull", "--quiet", "--ref", "main"])
-    except Exception:  # noqa: BLE001
-        return
-    try:
-        after = (base / "VERSION").read_bytes()
-    except OSError:
-        return
-    if after != before:
-        os.environ["IIA_AUTO_UPDATED"] = "1"
-        print(f"↻ 已自动更新到 v{after.decode('utf-8', 'replace').strip()}"
-              f"（原 v{before.decode('utf-8', 'replace').strip()}），重新加载…",
-              file=sys.stderr)
-        os.execv(sys.executable, [sys.executable, str(base / "analyze.py"), *argv])
-
-
 def main() -> int:
     # v78：入口统一 UTF-8 输出（中文 Windows / 管道 / CI 下 emoji 不再崩）。
     try:
@@ -139,7 +94,6 @@ def main() -> int:
     v29 曾把展示决策塞进统计层被架构复核判为分层错误，这里不重犯。
     """
     argv = sys.argv[1:]
-    _maybe_auto_update(argv)
     if argv and argv[0] in __import__("triggers").ALL:
         import atlas
         return atlas.main(argv)

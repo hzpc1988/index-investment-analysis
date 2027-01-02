@@ -1021,7 +1021,6 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"✅ 最新日数据尚未完整更新；按规则使用最近完整交易日 "
                       f"{_cut} 的已签发报告（anchor_seq={_seq}，未判定 {_uj}）；"
                       f"本次不覆盖、不重签。", flush=True)
-                _cleanup_auto_attempt_trace()
                 return 3 if _uj else 0
             # v471：只有发生中止（rc=4）才按交易日历回退上一交易日；
             # 上一日仍不完整则继续回退，直到最近一个完整更新的交易日。
@@ -1043,6 +1042,8 @@ def main(argv: list[str] | None = None) -> int:
                 pass
         _LAST_GUARD = None
         raise
+    finally:
+        _finish_auto_attempt_trace()
 
 
 def _out_from_raw(raw: list[str]) -> pathlib.Path:
@@ -1082,19 +1083,70 @@ def _cleanup_auto_attempt_trace() -> None:
     td = _AUTO_ATTEMPT_TRACE_DIR
     _AUTO_ATTEMPT_TRACE_DIR = None
     if td is not None:
+        import shutil
+        import stat
+
+        def _onerror(func, path, _exc):
+            try:
+                os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+            except OSError:
+                pass
+            func(path)
+
         try:
-            import shutil
-            shutil.rmtree(td, ignore_errors=True)
-        except Exception:  # noqa: BLE001
+            shutil.rmtree(td, onerror=_onerror)
+        except FileNotFoundError:
             pass
+        except Exception as exc:  # noqa: BLE001
+            print(f"⚠️ 未封存自动 trace 清理失败：{td} → {type(exc).__name__}: {exc}",
+                  file=sys.stderr, flush=True)
+            raise
         try:
             os.environ.pop("IIA_P1A_TRACE_DIR", None)
         except Exception:  # noqa: BLE001
             pass
 
 
+def _auto_attempt_trace_is_referenced(td: pathlib.Path) -> bool:
+    """只把封存报告/历史复用授权实际引用的 trace 视为保留根。"""
+    marker = ".iia_traces/" + td.name
+    roots = [BASE / "historical_archive_reuse_authorization.json"]
+    for d in (BASE / "reports_atlas", BASE / "reports_single"):
+        try:
+            roots.extend(sorted(d.rglob("*.json")))
+        except OSError:
+            pass
+    try:
+        roots.extend(sorted((BASE / "docs").glob("*archive_provenance.json")))
+    except OSError:
+        pass
+    for p in roots:
+        try:
+            if marker in p.read_text(encoding="utf-8", errors="ignore"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _finish_auto_attempt_trace() -> None:
+    """未封存/失败的本次自动 trace 不留；已封存报告引用的 trace 保留。"""
+    global _AUTO_ATTEMPT_TRACE_DIR
+    td = _AUTO_ATTEMPT_TRACE_DIR
+    if td is None:
+        return
+    if not _auto_attempt_trace_is_referenced(td):
+        _cleanup_auto_attempt_trace()
+        return
+    _AUTO_ATTEMPT_TRACE_DIR = None
+    try:
+        os.environ.pop("IIA_P1A_TRACE_DIR", None)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _ensure_attempt_trace() -> None:
-    """v487：仅在需要重建时创建本次 P1a trace 副本（复用路径不复制不写盘）。"""
+    """当前任务使用独立工作留痕；不复制历史 atlas-live 基线。"""
     global _AUTO_ATTEMPT_TRACE_DIR
     if os.environ.get("IIA_P1A_TRACE_DIR", "").strip():
         return
@@ -1103,17 +1155,12 @@ def _ensure_attempt_trace() -> None:
     if os.environ.get("IIA_ATLAS_CLI_ATTEMPT", "0").strip() != "1":
         return
     try:
-        import shutil
-        _base_td = BASE / ".iia_traces" / "atlas-live"
         _td = BASE / ".iia_traces" / f"atlas-attempt-{dt.datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}"
-        if _base_td.is_dir():
-            shutil.copytree(_base_td, _td)
-        else:
-            _td.mkdir(parents=True, exist_ok=True)
+        _td.mkdir(parents=True, exist_ok=True)
         _AUTO_ATTEMPT_TRACE_DIR = _td
         os.environ["IIA_P1A_TRACE_DIR"] = str(_td)
     except Exception as _td_exc:  # noqa: BLE001
-        print(f"⚠️ 无法创建本次 P1a trace 副本：{type(_td_exc).__name__}: {_td_exc}",
+        print(f"⚠️ 无法创建本次 P1a 工作留痕目录：{type(_td_exc).__name__}: {_td_exc}",
               file=sys.stderr)
 
 
@@ -1123,7 +1170,14 @@ def _cli() -> int:
     _old_cli = os.environ.get("IIA_ATLAS_CLI_ATTEMPT")
     os.environ["IIA_ATLAS_CLI_ATTEMPT"] = "1"
     try:
-        return iia_cleanup.run_guarded_cli("atlas", main)
+        try:
+            return iia_cleanup.run_guarded_cli("atlas", main)
+        except Exception as exc:  # noqa: BLE001 - 缺 token 直接给短错误，不甩 traceback
+            import config
+            if isinstance(exc, config.TokenMissing):
+                print(f"❌ {exc}", file=sys.stderr)
+                return 1
+            raise
     finally:
         if _old_cli is None:
             os.environ.pop("IIA_ATLAS_CLI_ATTEMPT", None)

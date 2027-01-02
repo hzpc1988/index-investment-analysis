@@ -940,6 +940,9 @@ class DataSource:
                  end: dt.date | None = None) -> FetchResult:
         """§四 第②层：401/网络失败 → 读缓存，标注截止日。"""
         self.last_error = reason
+        # token 缺失是配置错误，不是可用旧缓存替代的网络降级；由分析入口直接报错。
+        if reason.startswith("TokenMissing："):
+            return res.fail(reason)
         if not (self.allow_degraded and self.use_cache):
             return res.fail(reason)
 
