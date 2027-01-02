@@ -1,3 +1,23 @@
+## v495 · 2027-01-02
+
+v495 修复远端 CI 测试依赖：GitHub Actions 三平台回归暴露 requirements.txt 未声明 numpy，test_valuation_order 的 numpy 后端一致性测试全部失败（static 任务通过）；在 requirements.txt 增加 numpy>=1.24 并在 H-08 依赖测试中锁定；生产未安装 numpy 时仍回落纯 Python 不变；升至 v495 并同步文档指纹与版本锁
+
+改动文件：
+- `AGENTS.md`
+- `AUTO.md`
+- `CHANGELOG.md`
+- `README.md`
+- `SKILL.md`
+- `TOKEN-恢复指引.md`
+- `VERSION`
+- `historical_archive_reuse_authorization.json`
+- `manifest.json`
+- `requirements.txt`
+- `stats/test_platform.py`
+- `version_lock.json`
+- `指数投资分析Skill方案.md`
+- `论证过程记录.md`
+
 ## v494 · 2027-01-02
 
 v494 补齐第六版执行清单剩余缺口：缺 token 时自动尝试一次私有恢复，恢复失败直接短错误不降级旧缓存；测试临时目录清理全部改用强制回收、无 ignore_errors；trace 清理按活动 PID 保护并同轮回收旧报告独占根；删除剩余旧入口与 WorkBuddy 旧说明，入口收敛为 DSH 直接分析、终端 zhisu/analyze 与显式维护命令；升至 v494 并同步文档指纹与版本锁

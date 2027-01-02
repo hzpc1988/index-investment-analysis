@@ -2904,6 +2904,7 @@ def test_h08_workflow_install_includes_tzdata_and_zoneinfo_control(tmp):
     req = (BASE / "requirements.txt").read_text(encoding="utf-8")
     assert "tzdata>=2024.1" in req
     assert "pytest>=8" in req and "markdown>=3.4" in req
+    assert "numpy>=1.24" in req
     assert not (BASE / "requirements-dev.txt").exists()
 
     if sys.platform == "win32":
