@@ -1603,8 +1603,14 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
     if _ver >= 465:
         try:
             import historical_archive_reuse as _AH
-            _ah_path = out / "p1a_raw_receipts.json"
-            _ah_led = json.loads(_ah_path.read_text(encoding="utf-8")) if _ah_path.is_file() else {}
+            _ah_rel = next((str(a.get("path") or "") for a in (manifest.get("artifacts") or [])
+                            if isinstance(a, dict)
+                            and a.get("role") == "atlas/p1a_raw_receipts.json"), "")
+            _ah_raw = blobs.get(_ah_rel) if _ah_rel else None
+            if _ah_raw is None and _ah_rel:
+                _ah_p = C.safe_relpath(root, _ah_rel)
+                _ah_raw = _ah_p.read_bytes() if _ah_p is not None and _ah_p.is_file() else None
+            _ah_led = json.loads(_ah_raw.decode("utf-8")) if _ah_raw else {}
             _ah_bad, _ah_cov = _AH.verify_out_dir(root, out, _ah_led)
             _check(checks, "p1a.historical_archive_reuse_authorization", not _ah_bad,
                    **({"bad": _ah_bad[:20]} if _ah_bad else {}))

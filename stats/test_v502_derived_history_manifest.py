@@ -52,3 +52,22 @@ def test_v502_history_manifest_is_meta_plus_hash_ref(tmp_path, monkeypatch):
         assert (snap / roles["distribution/distribution_oracle_inputs.json.gz"]["path"]).is_file()
     finally:
         report_delivery._remove_tree_force(snap)
+
+
+def test_v503_p1a_raw_receipts_are_store_backed_and_audit_reads_them(tmp_path, monkeypatch):
+    repo = t465._make_repo(tmp_path, monkeypatch, version=503)
+    root, out = repo["root"], repo["out"]
+    manifest = report_delivery.build_manifest(root, out, day=t465.DAY)
+    roles = {a["role"]: a for a in manifest["artifacts"]}
+    for role in ("atlas/p1a_raw_receipts.json", "atlas/p1a_raw_archive_manifest.json"):
+        assert roles[role]["path"].startswith(".iia_evidence/")
+    snap = report_delivery.freeze_generation(root, out, manifest)
+    try:
+        import report_audit
+        checks, _ctx = report_audit.run_checks(snap, snap / "reports_atlas" / t465.DAY)
+        by = {c["id"]: c for c in checks}
+        for cid in ("p1a.raw_receipts", "p1a.raw_archive_manifest",
+                    "p1a.historical_archive_reuse_authorization"):
+            assert by[cid]["ok"] is True, (cid, by[cid].get("bad"))
+    finally:
+        report_delivery._remove_tree_force(snap)

@@ -65,7 +65,8 @@ def test_v498_build_manifest_externalizes_big_evidence_and_freeze_keeps_audit_co
 def test_store_min_version_gate_keeps_old_reports_unchanged():
     assert ES.should_externalize("screen/oracle_inputs.json.gz", 497) is False
     assert ES.should_externalize("screen/oracle_inputs.json.gz", 498) is True
-    assert ES.should_externalize("atlas/p1a_raw_receipts.json", 498) is False
+    assert ES.should_externalize("atlas/p1a_raw_receipts.json", 502) is False
+    assert ES.should_externalize("atlas/p1a_raw_receipts.json", 503) is True
 
 
 def test_atlas_and_single_share_delivery_core_snapshot_protocol():

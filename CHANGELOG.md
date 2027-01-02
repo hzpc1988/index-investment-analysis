@@ -1,3 +1,18 @@
+## v503 · 2027-01-03
+
+v503 P1a 原始回执迁入内容寻址证据仓：新版本报告不再把 p1a_raw_receipts.json / p1a_raw_archive_manifest.json 复制在报告目录，manifest 记录 .iia_evidence 引用；冻结快照按引用复制供审计，报告审计从清单/blob 读取账本并继续核对归档清单/历史复用授权；旧版本报告路径不变；版本同步 v503
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `version_lock.json`
+- `historical_archive_reuse_authorization.json`
+- `evidence_store.py`
+- `report_audit.py`
+- `stats/test_v502_derived_history_manifest.py`
+- `stats/test_v498_evidence_store.py`
+- `AGENTS.md` / `AUTO.md` / `README.md` / `SKILL.md` / `TOKEN-恢复指引.md` / `指数投资分析Skill方案.md` / `论证过程记录.md`
+
 ## v502 · 2027-01-03
 
 v502 分布 history_manifest 只留元数据+哈希引用：新版本报告不再保存完整 history 行，只写 history_manifest.meta.json（元数据+派生行内容SHA-256/字节数/行数）；审计从冻结 distribution_oracle_inputs 独立重建核心值+可复算标记并核对哈希后才在内存中供后续对账；冻结快照不复制完整派生行；旧版本报告路径不变；版本同步 v502

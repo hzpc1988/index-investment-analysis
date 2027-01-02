@@ -26,15 +26,21 @@ EXTERNALIZABLE_ROLES = frozenset({
     "screen/return_oracle_inputs.json.gz",
     "distribution/distribution_oracle_inputs.json.gz",
     "distribution/history_manifest.json",
+    "atlas/p1a_raw_receipts.json",
+    "atlas/p1a_raw_archive_manifest.json",
 })
 
 #: 支持证据仓布局的最低版本；旧报告继续按原路径只读验封。
 STORE_MIN_VERSION = 498
+P1A_STORE_MIN_VERSION = 503
 
 
 def should_externalize(role: str, version: int | None) -> bool:
-    return bool(version is not None and version >= STORE_MIN_VERSION
-                and role in EXTERNALIZABLE_ROLES)
+    if version is None or role not in EXTERNALIZABLE_ROLES:
+        return False
+    if role in ("atlas/p1a_raw_receipts.json", "atlas/p1a_raw_archive_manifest.json"):
+        return version >= P1A_STORE_MIN_VERSION
+    return version >= STORE_MIN_VERSION
 
 
 def is_store_path(rel: str) -> bool:
