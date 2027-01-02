@@ -18,6 +18,7 @@ import uuid
 from typing import Any
 
 import p1a_raw_receipts
+import evidence_store
 import report_contract as C
 
 
@@ -114,6 +115,10 @@ def build_manifest(root: pathlib.Path, out_dir: pathlib.Path, *,
     counts = results.get("counts") or {}
     artifacts: list[dict[str, Any]] = []
     seen_roles: set[str] = set()
+    try:
+        _ver_num: int | None = int((root / "VERSION").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        _ver_num = None
     for p in artifact_paths(root, out_dir, day):
         role = C.role_for(root, p, out_dir, day)
         if role is None:
@@ -123,12 +128,21 @@ def build_manifest(root: pathlib.Path, out_dir: pathlib.Path, *,
         if C.is_link_like(p) or any(C.is_link_like(q) for q in p.parents if q != root and root in q.parents):
             raise RuntimeError(f"工件路径包含符号链接/联接：{p}")
         seen_roles.add(role)
-        artifacts.append({
-            "role": role,
-            "path": p.resolve().relative_to(root).as_posix(),
-            "bytes": p.stat().st_size,
-            "sha256": C.sha256_file(p),
-        })
+        if evidence_store.should_externalize(role, _ver_num):
+            stored = evidence_store.store_file(root, p)
+            artifacts.append({
+                "role": role,
+                "path": stored["path"],
+                "bytes": stored["bytes"],
+                "sha256": stored["sha256"],
+            })
+        else:
+            artifacts.append({
+                "role": role,
+                "path": p.resolve().relative_to(root).as_posix(),
+                "bytes": p.stat().st_size,
+                "sha256": C.sha256_file(p),
+            })
     artifacts.sort(key=lambda x: x["role"])
     build_info = json.loads((out_dir / "build_info.json").read_text(encoding="utf-8"))
     key_values_sha = C.sha256_file(out_dir / C.KEY_VALUES_NAME)
@@ -460,6 +474,8 @@ def freeze_generation(root: pathlib.Path, out_dir: pathlib.Path,
                                encoding="utf-8", newline="\n")
         # v470 M3：复制 P1a ledger 引用的 trace raw 归档，审计/离线复核不依赖 env/live。
         _copy_referenced_trace_archive(root, out_dir, base)
+        # v498：外部化证据从内容寻址仓复制进审计快照；快照报告目录不再带重复副本。
+        evidence_store.prepare_snapshot_store(root, base, out_dir, manifest)
         # 清单中的所有工件必须在快照中逐字节一致（冻结不是仅 hash 复核）。
         for a in manifest.get("artifacts") or []:
             rel = str(a.get("path") or "")

@@ -1181,6 +1181,37 @@ def _collect(repo: pathlib.Path, hygiene: dict | None, apply: bool, purge_confli
     actions.extend(gen_actions)
     failures.extend(gen_failures)
 
+    # 3c) v498 内容寻址证据仓：删除不再被任何保留报告清单引用的对象。
+    #     构建中（仓库内存在 .building）整体跳过，避免误删正在签发的证据。
+    try:
+        store = repo / ".iia_evidence"
+        if store.is_dir():
+            if any(repo.rglob(".building")):
+                failures.append("证据仓清理: 存在 .building 构建中标记，整体跳过")
+            else:
+                referenced: set[str] = set()
+                manifest_paths = list(repo.glob("reports_atlas/*/generation_manifest.json"))
+                manifest_paths += list(repo.glob("reports_single/*/*/*/generation_manifest.json"))
+                for mp in manifest_paths:
+                    try:
+                        mo = json.loads(mp.read_text(encoding="utf-8"))
+                        for a in mo.get("artifacts") or []:
+                            rel = str(a.get("path") or "") if isinstance(a, dict) else ""
+                            if rel.startswith(".iia_evidence/"):
+                                referenced.add(rel)
+                    except Exception:  # noqa: BLE001
+                        failures.append(f"证据仓清理: 清单不可读，保留全部证据 {mp.relative_to(repo)}")
+                        referenced = None  # type: ignore[assignment]
+                        break
+                if referenced is not None:
+                    for p in sorted(store.rglob("*")):
+                        if p.is_file() and not _is_link(p):
+                            rel = p.relative_to(repo).as_posix()
+                            if rel not in referenced:
+                                act("未引用证据包", p)
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"证据仓清理异常：{type(exc).__name__}: {exc}")
+
     # 4) 根目录日志
     for f in sorted(repo.glob("*.log")):
         if f.is_file():

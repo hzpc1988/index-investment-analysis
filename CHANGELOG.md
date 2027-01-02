@@ -1,3 +1,19 @@
+## v498 · 2027-01-02
+
+v498 内容寻址证据仓：新版本报告把全量 oracle 输入/历史分位/results 等大型审计证据按 SHA-256 存入 `.iia_evidence`，报告 manifest/seal 只记引用；冻结快照按引用复制供审计，发布后报告目录不再带重复大文件；跨报告相同内容只存一份；iia_cleanup 回收未引用证据，旧版本报告路径不变
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `version_lock.json`
+- `historical_archive_reuse_authorization.json`
+- `evidence_store.py`
+- `report_delivery.py`
+- `iia_cleanup.py`
+- `.gitignore`
+- `stats/test_v498_evidence_store.py`
+- `AGENTS.md` / `AUTO.md` / `README.md` / `SKILL.md` / `TOKEN-恢复指引.md` / `指数投资分析Skill方案.md` / `论证过程记录.md`
+
 ## v497 · 2027-01-02
 
 v497 按第7次最终安排落地：展示检查移出数据封签（CSS/tooltip/禁用词归模板回归测试）；官方历史日历证据按内容指纹只验证一次、不再逐报复制；公式/ETF 排序/条件5 统一为生产实现 + 唯一不共用生产代码的第二套验算程序（audit_reference），删除同源副本与生产审计共用；单指数删除现场重放、只保留一次完整 oracle 审计；新报告只写只验原始 P1a 回执，静态日历绑定迁入原始账本并删除规范化 source_receipts 模块；旧 generation 快照纳入 iia_cleanup 清理；v496 文档/版本锁同步
