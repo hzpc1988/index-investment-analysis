@@ -1,3 +1,20 @@
+## v505 · 2027-01-03
+
+v505 删除单指数旧 v449 evidence-only 审计路径：当前单指数审计只接受冻结 oracle_inputs 完整重放，缺失即 fail-closed；单指数 P0 独立 oracle 审计、冻结输入、display_manifest、birth_certificates 改为新签发无条件强制，不再按 manifest.version 跳过；旧 v465 夹具升级为真实冻结输入+完整清单，v469 版本门槛测试改为验证 P0 缺失不得 skip；P1a/日历门槛与 atlas 旧分支暂留；版本同步 v505
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `version_lock.json`
+- `historical_archive_reuse_authorization.json`
+- `single_report_audit.py`
+- `single_delivery.py`
+- `stats/test_single_report_audit.py`
+- `stats/test_v466_single_delivery.py`
+- `stats/test_v466_single_oracle.py`
+- `stats/test_v469_delivery_fix.py`
+- `AGENTS.md` / `AUTO.md` / `README.md` / `SKILL.md` / `TOKEN-恢复指引.md` / `指数投资分析Skill方案.md` / `论证过程记录.md`
+
 ## v504 · 2027-01-03
 
 v504 条件3/4/5 单主路径收敛：原始输入重放已完整通过且无 unsupported 时，不再每日重复执行 C6 parts 派生、a_speed 与 C4/C5 明细自洽检查；原始重放缺失/未覆盖时自动补跑派生检查，覆盖不下降；仍保留独立ETF全量检查；版本同步 v504

@@ -15,8 +15,9 @@
      声明），做 fail-closed 校验：schema、passed/ok、全部 checks、无
      unsupported/uncovered、manifest/inputs/oracle 哈希与当前字节绑定；
   4. 若存在冻结输入 ``single_oracle_inputs_*.json.gz``，校验 gzip/JSON/schema/绑定；
-  5. v>=466 强制 display_manifest/birth_certificates；v>=467 再强制 P1a raw
-     ledger、archive manifest 与官方 calendar provenance（更旧版本才允许显式 skip）；
+  5. 新签发无条件强制 P0 冻结输入/独立 oracle 审计与 display_manifest/
+     birth_certificates；P1a raw ledger/archive manifest 与官方 calendar
+     provenance 仍暂按版本门槛（更旧版本才允许显式 skip）；
   6. 全部通过才写 ``audit_report.json``、``seal.json`` 与初始
      ``delivery_state.json``；任一失败只写 ``audit_failure.json`` 并移除旧 seal。
 
@@ -71,9 +72,7 @@ SCHEMA_SINGLE_ORACLE_EVIDENCE = "iia-single-oracle-evidence/1"
 SCHEMA_SINGLE_ORACLE_INPUTS = "iia-single-oracle-inputs/1"
 SCHEMA_SINGLE_AUDIT_REPORT = "iia-single-audit-report/1"
 TEST_INPROCESS_ENV = "IIA_SINGLE_AUDIT_INPROCESS_FOR_TESTS"
-#: 旧 profile 兼容上限；显式版本门槛，不能用“缺文件就 skip”替代。
-LEGACY_SINGLE_VERSION_MAX = 465
-P0_REQUIRED_FROM = 466
+#: P1a/日历证据的阶段门槛（P0 证据已无条件强制）。
 P1A_REQUIRED_FROM = 467
 
 PROTOCOL_NAMES = frozenset({
@@ -594,9 +593,8 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
               f"single/{manifest.get('area')}/{manifest.get('code')}/{manifest.get('report_date')}")
     _add_check(checks, "manifest.report_key", key_ok,
                **({} if key_ok else {"error": f"report_key 应为 {rk}"}))
-    # 版本门槛：真正旧版（<=465）保留 legacy；新版本（>=466/467）缺证据是失败，
+    # P1a 版本门槛暂留；P0/冻结输入/展示证书已无条件强制。
     # 不允许通过“文件不存在则 skipped=True”把新证据降级成可选。
-    _need_p0 = _version_at_least(manifest, P0_REQUIRED_FROM)
     _need_p1a = _version_at_least(manifest, P1A_REQUIRED_FROM)
 
     report_rel = str((manifest.get("report") or {}).get("path") or "")
@@ -883,85 +881,80 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
     oa_rel = prefix + "single_oracle_audit.json"
     oa_bytes = blobs.get(oa_rel)
     declared_oa = nm.get("oracle_audit")
-    if oa_bytes is None and declared_oa in (None, "") and not _need_p0:
-        _add_check(checks, "single.p0.oracle_audit", True, skipped=True,
-                   reason="旧 bundle 无 single_oracle_audit.json；仅走 single_report_audit 旧路径")
-        ctx["coverage"]["oracle_audit"] = "absent"
-    else:
-        oa_bad: list[str] = []
-        if _need_p0 and declared_oa != "single_oracle_audit.json":
-            oa_bad.append("版本>=466 必须声明 number_manifest.oracle_audit=single_oracle_audit.json")
-        if oa_bytes is None:
-            oa_bad.append("single_oracle_audit.json 缺失或未入清单")
-        elif declared_oa not in (None, "", "single_oracle_audit.json"):
-            oa_bad.append("number_manifest.oracle_audit 必须为 single_oracle_audit.json")
-        oa: dict[str, Any] = {}
-        if oa_bytes is not None:
-            try:
-                parsed = json.loads(oa_bytes.decode("utf-8"))
-                if not isinstance(parsed, dict):
-                    raise ValueError("不是 JSON 对象")
-                oa = parsed
-            except Exception as exc:  # noqa: BLE001
-                oa_bad.append(f"不可解析：{type(exc).__name__}")
-        if oa:
-            if oa.get("schema") != SCHEMA_SINGLE_ORACLE_AUDIT:
-                oa_bad.append("schema 非 iia-single-oracle-audit/1")
-            if oa.get("passed") is not True:
-                oa_bad.append("passed 非 True")
-            if "ok" in oa and oa.get("ok") is not True:
-                oa_bad.append("ok 非 True")
-            ocks = oa.get("checks")
-            if not isinstance(ocks, list) or not ocks:
-                oa_bad.append("checks 为空或缺失")
-            else:
-                if any(not isinstance(c, dict) or c.get("ok") is not True for c in ocks):
-                    oa_bad.append("存在未通过的独立 oracle 检查")
-                if any(not c.get("id") for c in ocks if isinstance(c, dict)):
-                    oa_bad.append("存在缺少 id 的独立 oracle 检查")
-            if oa.get("manifest_sha256") != nm_sha:
-                oa_bad.append("manifest_sha256 未绑定当前 number_manifest")
-            if oa.get("manifest") not in (None, "number_manifest.json"):
-                oa_bad.append("manifest 字段非法")
-            cov = oa.get("coverage") if isinstance(oa.get("coverage"), dict) else {}
-            if not _empty_like(oa.get("unsupported")):
-                oa_bad.append("unsupported 非空")
-            if not _empty_like(cov.get("unsupported")):
-                oa_bad.append("coverage.unsupported 非空")
-            if not _empty_like(cov.get("uncovered")):
-                oa_bad.append("coverage.uncovered 非空")
-            req, got = cov.get("required"), cov.get("covered")
-            if (isinstance(req, int) and not isinstance(req, bool)
-                    and isinstance(got, int) and not isinstance(got, bool) and req != got):
-                oa_bad.append("coverage.required != coverage.covered")
-            inf, ish = oa.get("inputs_file"), oa.get("inputs_sha256")
-            if not _is_plain_name(inf):
-                oa_bad.append("inputs_file 缺失或路径非法")
-            else:
-                ib = blobs.get(prefix + str(inf))
-                if ib is None:
-                    oa_bad.append("inputs_file 不在受管工件中")
-                elif C.sha256_bytes(ib) != ish:
-                    oa_bad.append("inputs_sha256 与 inputs_file 实际字节不符")
-                if isinstance(nm.get("oracle_inputs"), str) and nm.get("oracle_inputs") != inf:
-                    oa_bad.append("inputs_file 与 number_manifest.oracle_inputs 不一致")
-            orf, orh = oa.get("oracle_file"), oa.get("oracle_sha256")
-            if not _is_plain_name(orf):
-                oa_bad.append("oracle_file 缺失或路径非法")
-            else:
-                op = C.safe_relpath(root, str(orf))
-                if op is None or not op.is_file():
-                    oa_bad.append(f"oracle_file 不存在：{orf}")
-                elif C.sha256_file(op) != orh:
-                    oa_bad.append("oracle_sha256 与 oracle_file 实际字节不符")
-        _add_check(checks, "single.p0.oracle_audit", not oa_bad,
-                   **({"bad": oa_bad[:16]} if oa_bad else {}))
-        ctx["coverage"]["oracle_audit"] = {
-            "present": True, "passed": oa.get("passed") if oa else None,
-            "checks": len(oa.get("checks") or []) if isinstance(oa.get("checks"), list) else 0,
-            "inputs_file": oa.get("inputs_file"), "oracle_file": oa.get("oracle_file"),
-        }
-        ctx["oracle_audit"] = oa
+    oa_bad: list[str] = []
+    if declared_oa != "single_oracle_audit.json":
+        oa_bad.append("必须声明 number_manifest.oracle_audit=single_oracle_audit.json")
+    if oa_bytes is None:
+        oa_bad.append("single_oracle_audit.json 缺失或未入清单")
+    elif declared_oa not in (None, "", "single_oracle_audit.json"):
+        oa_bad.append("number_manifest.oracle_audit 必须为 single_oracle_audit.json")
+    oa: dict[str, Any] = {}
+    if oa_bytes is not None:
+        try:
+            parsed = json.loads(oa_bytes.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                raise ValueError("不是 JSON 对象")
+            oa = parsed
+        except Exception as exc:  # noqa: BLE001
+            oa_bad.append(f"不可解析：{type(exc).__name__}")
+    if oa:
+        if oa.get("schema") != SCHEMA_SINGLE_ORACLE_AUDIT:
+            oa_bad.append("schema 非 iia-single-oracle-audit/1")
+        if oa.get("passed") is not True:
+            oa_bad.append("passed 非 True")
+        if "ok" in oa and oa.get("ok") is not True:
+            oa_bad.append("ok 非 True")
+        ocks = oa.get("checks")
+        if not isinstance(ocks, list) or not ocks:
+            oa_bad.append("checks 为空或缺失")
+        else:
+            if any(not isinstance(c, dict) or c.get("ok") is not True for c in ocks):
+                oa_bad.append("存在未通过的独立 oracle 检查")
+            if any(not c.get("id") for c in ocks if isinstance(c, dict)):
+                oa_bad.append("存在缺少 id 的独立 oracle 检查")
+        if oa.get("manifest_sha256") != nm_sha:
+            oa_bad.append("manifest_sha256 未绑定当前 number_manifest")
+        if oa.get("manifest") not in (None, "number_manifest.json"):
+            oa_bad.append("manifest 字段非法")
+        cov = oa.get("coverage") if isinstance(oa.get("coverage"), dict) else {}
+        if not _empty_like(oa.get("unsupported")):
+            oa_bad.append("unsupported 非空")
+        if not _empty_like(cov.get("unsupported")):
+            oa_bad.append("coverage.unsupported 非空")
+        if not _empty_like(cov.get("uncovered")):
+            oa_bad.append("coverage.uncovered 非空")
+        req, got = cov.get("required"), cov.get("covered")
+        if (isinstance(req, int) and not isinstance(req, bool)
+                and isinstance(got, int) and not isinstance(got, bool) and req != got):
+            oa_bad.append("coverage.required != coverage.covered")
+        inf, ish = oa.get("inputs_file"), oa.get("inputs_sha256")
+        if not _is_plain_name(inf):
+            oa_bad.append("inputs_file 缺失或路径非法")
+        else:
+            ib = blobs.get(prefix + str(inf))
+            if ib is None:
+                oa_bad.append("inputs_file 不在受管工件中")
+            elif C.sha256_bytes(ib) != ish:
+                oa_bad.append("inputs_sha256 与 inputs_file 实际字节不符")
+            if isinstance(nm.get("oracle_inputs"), str) and nm.get("oracle_inputs") != inf:
+                oa_bad.append("inputs_file 与 number_manifest.oracle_inputs 不一致")
+        orf, orh = oa.get("oracle_file"), oa.get("oracle_sha256")
+        if not _is_plain_name(orf):
+            oa_bad.append("oracle_file 缺失或路径非法")
+        else:
+            op = C.safe_relpath(root, str(orf))
+            if op is None or not op.is_file():
+                oa_bad.append(f"oracle_file 不存在：{orf}")
+            elif C.sha256_file(op) != orh:
+                oa_bad.append("oracle_sha256 与 oracle_file 实际字节不符")
+    _add_check(checks, "single.p0.oracle_audit", not oa_bad,
+               **({"bad": oa_bad[:16]} if oa_bad else {}))
+    ctx["coverage"]["oracle_audit"] = {
+        "present": True, "passed": oa.get("passed") if oa else None,
+        "checks": len(oa.get("checks") or []) if isinstance(oa.get("checks"), list) else 0,
+        "inputs_file": oa.get("inputs_file"), "oracle_file": oa.get("oracle_file"),
+    }
+    ctx["oracle_audit"] = oa
 
     # ---- 冻结输入（gzip JSON）gate
     oi_name = nm.get("oracle_inputs")
@@ -969,129 +962,120 @@ def run_single_checks(root: pathlib.Path, out_dir: pathlib.Path) -> tuple[list[d
         rel for rel in blobs
         if rel.startswith(prefix + "single_oracle_inputs_") and rel.endswith(".json.gz")
         and "/" not in rel[len(prefix):])
-    if oi_name in (None, "") and not present_oi and not _need_p0:
-        _add_check(checks, "single.frozen_inputs", True, skipped=True,
-                   reason="旧 bundle 未提供冻结输入 single_oracle_inputs_*.json.gz")
-        ctx["coverage"]["frozen_inputs"] = "absent"
+    fi_bad: list[str] = []
+    if not _is_plain_name(oi_name):
+        fi_bad.append("number_manifest.oracle_inputs 未声明或路径非法")
+    elif (prefix + str(oi_name)) not in blobs:
+        fi_bad.append("冻结输入文件缺失或未入清单")
     else:
-        fi_bad: list[str] = []
-        if not _is_plain_name(oi_name):
-            fi_bad.append("number_manifest.oracle_inputs 未声明或路径非法")
-        elif (prefix + str(oi_name)) not in blobs:
-            fi_bad.append("冻结输入文件缺失或未入清单")
-        else:
-            try:
-                obj = json.loads(gzip.decompress(blobs[prefix + str(oi_name)]).decode("utf-8"))
-                if not isinstance(obj, dict):
-                    raise ValueError("不是 JSON 对象")
-                if obj.get("schema") != SCHEMA_SINGLE_ORACLE_INPUTS:
-                    fi_bad.append("schema 非 iia-single-oracle-inputs/1")
-                if obj.get("area") not in (None, "") and obj.get("area") != area:
-                    fi_bad.append("area 与 manifest 不一致")
-                if obj.get("code") not in (None, "") and obj.get("code") != code:
-                    fi_bad.append("code 与 manifest 不一致")
-            except Exception as exc:  # noqa: BLE001
-                fi_bad.append(f"gzip/JSON 不可解析：{type(exc).__name__}")
-        for rel in present_oi:
-            if _is_plain_name(oi_name) and rel != prefix + str(oi_name):
-                fi_bad.append("存在未声明的额外冻结输入：" + rel[len(prefix):])
-        _add_check(checks, "single.frozen_inputs", not fi_bad,
-                   **({"bad": fi_bad[:12]} if fi_bad else {}))
-        ctx["coverage"]["frozen_inputs"] = {"present": True, "file": oi_name}
+        try:
+            obj = json.loads(gzip.decompress(blobs[prefix + str(oi_name)]).decode("utf-8"))
+            if not isinstance(obj, dict):
+                raise ValueError("不是 JSON 对象")
+            if obj.get("schema") != SCHEMA_SINGLE_ORACLE_INPUTS:
+                fi_bad.append("schema 非 iia-single-oracle-inputs/1")
+            if obj.get("area") not in (None, "") and obj.get("area") != area:
+                fi_bad.append("area 与 manifest 不一致")
+            if obj.get("code") not in (None, "") and obj.get("code") != code:
+                fi_bad.append("code 与 manifest 不一致")
+        except Exception as exc:  # noqa: BLE001
+            fi_bad.append(f"gzip/JSON 不可解析：{type(exc).__name__}")
+    for rel in present_oi:
+        if _is_plain_name(oi_name) and rel != prefix + str(oi_name):
+            fi_bad.append("存在未声明的额外冻结输入：" + rel[len(prefix):])
+    _add_check(checks, "single.frozen_inputs", not fi_bad,
+               **({"bad": fi_bad[:12]} if fi_bad else {}))
+    ctx["coverage"]["frozen_inputs"] = {"present": True, "file": oi_name}
 
     # ---- display_manifest / birth_certificates（新版强制；旧版存在即校验绑定）
     dm_rel, bc_rel = prefix + "display_manifest.json", prefix + "birth_certificates.json"
     dm_bytes, bc_bytes = blobs.get(dm_rel), blobs.get(bc_rel)
-    if dm_bytes is None and bc_bytes is None and not _need_p0:
-        _add_check(checks, "single.display_manifest", True, skipped=True, reason="display_manifest.json 未提供")
-        _add_check(checks, "single.birth_certificates", True, skipped=True, reason="birth_certificates.json 未提供")
+    dm: dict[str, Any] = {}
+    dm_bad: list[str] = []
+    dm_html_match = ""
+    if dm_bytes is None:
+        dm_bad.append("display_manifest.json 缺失（提供出生证时必须同时提供）")
     else:
-        dm: dict[str, Any] = {}
-        dm_bad: list[str] = []
-        dm_html_match = ""
-        if dm_bytes is None:
-            dm_bad.append("display_manifest.json 缺失（提供出生证时必须同时提供）")
-        else:
-            try:
-                parsed_dm = json.loads(dm_bytes.decode("utf-8"))
-                if not isinstance(parsed_dm, dict):
-                    raise ValueError("不是 JSON 对象")
-                dm = parsed_dm
-                if dm.get("html") not in (None, report_name):
-                    dm_bad.append("html 字段不是最终报告")
-                # number_display.manifest_for 用文本模式 read_text（Windows 上把
-                # CRLF 规范为 LF）后再哈希；因此同时接受原始字节哈希与
-                # universal-newline 规范化文本哈希——两者都由同一份实际 HTML
-                # 字节确定，原始字节闭包另由 report.hash/seal 强制。
-                _raw_hash = C.sha256_bytes(raw)
-                _norm_hash = C.sha256_text(
-                    raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n"))
-                if dm.get("html_sha256") == _raw_hash:
-                    dm_html_match = "raw_bytes"
-                elif dm.get("html_sha256") == _norm_hash:
-                    dm_html_match = "newline_normalized"
-                else:
-                    dm_bad.append("html_sha256 与最终 HTML 不符")
-                amb = dm.get("ambiguous")
-                if not isinstance(amb, int) or isinstance(amb, bool) or amb < 0:
-                    dm_bad.append("ambiguous 非非负整数")
-                cnt = dm.get("count")
-                if not isinstance(cnt, int) or isinstance(cnt, bool) or cnt <= 0:
-                    dm_bad.append("count 非正整数")
-                elif isinstance(dm.get("numbers"), list) and len(dm["numbers"]) != cnt:
-                    dm_bad.append("numbers 数量 != count")
-                cc = dm.get("cell_count")
-                if cc is not None and (not isinstance(cc, int) or isinstance(cc, bool) or cc <= 0):
-                    dm_bad.append("cell_count 非正整数")
-                if isinstance(amb, int) and not isinstance(amb, bool) and amb != 0:
-                    dm_bad.append(f"ambiguous 非零：{amb}")
-                # v470 token-level display binding: 用 number_display 的完整绑定比较
-                # （feature/html/scan_mode/count/numbers/text_numbers/cells/...，排除 generated_at）。
-                if not dm_bad:
-                    try:
-                        import number_display as _nd
-                        _html_text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-                        _re_dm = _nd.manifest_html(_html_text, str(dm.get("feature") or ""),
-                                                   str(dm.get("html") or report_name))
-                        _bind_diff = _nd.binding_errors(dm, _re_dm)
-                        if _bind_diff:
-                            dm_bad.append("display 完整绑定不一致：" + ",".join(_bind_diff))
-                    except Exception as _dm_exc:  # noqa: BLE001
-                        dm_bad.append(f"token级重扫失败：{type(_dm_exc).__name__}: {_dm_exc}")
-            except Exception as exc:  # noqa: BLE001
-                dm_bad.append(f"不可解析：{type(exc).__name__}")
-        _add_check(checks, "single.display_manifest", not dm_bad,
-                   **({"bad": dm_bad[:12]} if dm_bad else {}))
-        if dm_bytes is not None and not dm_bad:
-            ctx["coverage"]["display_manifest"] = {
-                "count": dm.get("count"), "ambiguous": dm.get("ambiguous"),
-                "html_sha256_match": dm_html_match,
-            }
-        bc_bad: list[str] = []
-        if bc_bytes is None:
-            bc_bad.append("birth_certificates.json 缺失（提供 display_manifest 时必须同时提供）")
-        else:
-            try:
-                bc = json.loads(bc_bytes.decode("utf-8"))
-                if not isinstance(bc, dict):
-                    raise ValueError("不是 JSON 对象")
-                if dm_bytes is not None and bc.get("display_sha256") != C.sha256_bytes(dm_bytes):
-                    bc_bad.append("display_sha256 与 display_manifest 实际字节不符")
-                if bc.get("number_sha256") != nm_sha:
-                    bc_bad.append("number_sha256 与 number_manifest 实际字节不符")
-                bcnt = bc.get("count")
-                certs = bc.get("certs")
-                if not isinstance(bcnt, int) or isinstance(bcnt, bool) or bcnt < 0:
-                    bc_bad.append("count 非法")
-                elif isinstance(certs, list) and len(certs) != bcnt:
-                    bc_bad.append("certs 数量 != count")
-                if dm and isinstance(dm.get("count"), int) and not isinstance(dm.get("count"), bool) \
-                        and bcnt != dm.get("count"):
-                    bc_bad.append("count 与 display_manifest.count 不一致")
-            except Exception as exc:  # noqa: BLE001
-                bc_bad.append(f"不可解析：{type(exc).__name__}")
-        _add_check(checks, "single.birth_certificates", not bc_bad,
-                   **({"bad": bc_bad[:12]} if bc_bad else {}))
+        try:
+            parsed_dm = json.loads(dm_bytes.decode("utf-8"))
+            if not isinstance(parsed_dm, dict):
+                raise ValueError("不是 JSON 对象")
+            dm = parsed_dm
+            if dm.get("html") not in (None, report_name):
+                dm_bad.append("html 字段不是最终报告")
+            # number_display.manifest_for 用文本模式 read_text（Windows 上把
+            # CRLF 规范为 LF）后再哈希；因此同时接受原始字节哈希与
+            # universal-newline 规范化文本哈希——两者都由同一份实际 HTML
+            # 字节确定，原始字节闭包另由 report.hash/seal 强制。
+            _raw_hash = C.sha256_bytes(raw)
+            _norm_hash = C.sha256_text(
+                raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n"))
+            if dm.get("html_sha256") == _raw_hash:
+                dm_html_match = "raw_bytes"
+            elif dm.get("html_sha256") == _norm_hash:
+                dm_html_match = "newline_normalized"
+            else:
+                dm_bad.append("html_sha256 与最终 HTML 不符")
+            amb = dm.get("ambiguous")
+            if not isinstance(amb, int) or isinstance(amb, bool) or amb < 0:
+                dm_bad.append("ambiguous 非非负整数")
+            cnt = dm.get("count")
+            if not isinstance(cnt, int) or isinstance(cnt, bool) or cnt <= 0:
+                dm_bad.append("count 非正整数")
+            elif isinstance(dm.get("numbers"), list) and len(dm["numbers"]) != cnt:
+                dm_bad.append("numbers 数量 != count")
+            cc = dm.get("cell_count")
+            if cc is not None and (not isinstance(cc, int) or isinstance(cc, bool) or cc <= 0):
+                dm_bad.append("cell_count 非正整数")
+            if isinstance(amb, int) and not isinstance(amb, bool) and amb != 0:
+                dm_bad.append(f"ambiguous 非零：{amb}")
+            # v470 token-level display binding: 用 number_display 的完整绑定比较
+            # （feature/html/scan_mode/count/numbers/text_numbers/cells/...，排除 generated_at）。
+            if not dm_bad:
+                try:
+                    import number_display as _nd
+                    _html_text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+                    _re_dm = _nd.manifest_html(_html_text, str(dm.get("feature") or ""),
+                                               str(dm.get("html") or report_name))
+                    _bind_diff = _nd.binding_errors(dm, _re_dm)
+                    if _bind_diff:
+                        dm_bad.append("display 完整绑定不一致：" + ",".join(_bind_diff))
+                except Exception as _dm_exc:  # noqa: BLE001
+                    dm_bad.append(f"token级重扫失败：{type(_dm_exc).__name__}: {_dm_exc}")
+        except Exception as exc:  # noqa: BLE001
+            dm_bad.append(f"不可解析：{type(exc).__name__}")
+    _add_check(checks, "single.display_manifest", not dm_bad,
+               **({"bad": dm_bad[:12]} if dm_bad else {}))
+    if dm_bytes is not None and not dm_bad:
+        ctx["coverage"]["display_manifest"] = {
+            "count": dm.get("count"), "ambiguous": dm.get("ambiguous"),
+            "html_sha256_match": dm_html_match,
+        }
+    bc_bad: list[str] = []
+    if bc_bytes is None:
+        bc_bad.append("birth_certificates.json 缺失（提供 display_manifest 时必须同时提供）")
+    else:
+        try:
+            bc = json.loads(bc_bytes.decode("utf-8"))
+            if not isinstance(bc, dict):
+                raise ValueError("不是 JSON 对象")
+            if dm_bytes is not None and bc.get("display_sha256") != C.sha256_bytes(dm_bytes):
+                bc_bad.append("display_sha256 与 display_manifest 实际字节不符")
+            if bc.get("number_sha256") != nm_sha:
+                bc_bad.append("number_sha256 与 number_manifest 实际字节不符")
+            bcnt = bc.get("count")
+            certs = bc.get("certs")
+            if not isinstance(bcnt, int) or isinstance(bcnt, bool) or bcnt < 0:
+                bc_bad.append("count 非法")
+            elif isinstance(certs, list) and len(certs) != bcnt:
+                bc_bad.append("certs 数量 != count")
+            if dm and isinstance(dm.get("count"), int) and not isinstance(dm.get("count"), bool) \
+                    and bcnt != dm.get("count"):
+                bc_bad.append("count 与 display_manifest.count 不一致")
+        except Exception as exc:  # noqa: BLE001
+            bc_bad.append(f"不可解析：{type(exc).__name__}")
+    _add_check(checks, "single.birth_certificates", not bc_bad,
+               **({"bad": bc_bad[:12]} if bc_bad else {}))
 
     # ---- P1a raw ledger（新版强制；旧版存在即要求 archive manifest + 完整校验）
     pr_rel = prefix + "p1a_raw_receipts.json"

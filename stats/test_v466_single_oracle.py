@@ -623,8 +623,7 @@ def test_v466_offline_report_freezes_inputs_and_audit_passes(offline_bundle):
     assert rep["schema"] == "iia-single-audit-report/1"
     assert rep["passed"] is True
     ids = {c["id"] for c in rep["checks"]}
-    assert {"single.oracle.percentile", "single.oracle.xirr",
-            "single.oracle.bh_same_start", "single.ext.valuation.latest",
+    assert {"single.ext.valuation.latest",
             "single.ext.backtest.PE", "single.ext.fin.np_ttm",
             "single.ext.coverage"} <= ids
     assert rep["oracle_inputs"] == in_name

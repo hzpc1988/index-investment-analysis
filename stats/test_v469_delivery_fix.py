@@ -31,29 +31,59 @@ def _ledger_env(monkeypatch, tmp_path):
 
 
 def test_v469_new_version_missing_evidence_is_not_skippable(tmp_path):
-    """v469 的 legacy 最小夹具缺 P0/输入/display/birth/P1a/calendar 必须全失败。"""
+    """v469 夹具含完整 P0，但缺 display/birth/P1a/calendar 必须失败，不得 skip。"""
     root, out, _ = fx._make_repo(tmp_path, version="469", display=False)
     SD.build_single_manifest(root, out, AREA, CODE, DAY)
     rep = SD.single_audit(root, out)
     assert rep["passed"] is False and rep["seal_issued"] is False
     by_id = {c["id"]: c for c in rep["checks"]}
-    for cid in ("single.p0.oracle_audit", "single.frozen_inputs",
-                "single.display_manifest", "single.birth_certificates",
+    for cid in ("single.p0.oracle_audit", "single.frozen_inputs"):
+        assert by_id[cid]["ok"] is True and not by_id[cid].get("skipped"), (cid, by_id[cid])
+    for cid in ("single.display_manifest", "single.birth_certificates",
                 "p1a.raw_receipts", "p1a.raw_archive_manifest",
                 "calendar.provenance"):
         assert by_id[cid]["ok"] is False, (cid, by_id[cid])
         assert not by_id[cid].get("skipped", False), (cid, by_id[cid])
     assert not (out / "seal.json").exists()
 
+    # 新版本缺 P0 冻结输入/独立 oracle 审计也不得降级为 skip。
+    root2, out2, _ = fx._make_repo(tmp_path / "no-p0", version="469", display=False)
+    C.set_readonly(out2 / "single_oracle_audit.json", False)
+    (out2 / "single_oracle_audit.json").unlink()
+    C.set_readonly(out2 / f"single_oracle_inputs_000300_{DAY}.json.gz", False)
+    (out2 / f"single_oracle_inputs_000300_{DAY}.json.gz").unlink()
+    nm_path = out2 / "number_manifest.json"
+    nm = json.loads(nm_path.read_text(encoding="utf-8"))
+    nm.pop("oracle_audit", None)
+    nm.pop("oracle_inputs", None)
+    nm_path.write_text(json.dumps(nm, ensure_ascii=False), encoding="utf-8")
+    ar_path = out2 / f"single_audit_report_000300_{DAY}.json"
+    ar = json.loads(ar_path.read_text(encoding="utf-8"))
+    ar["manifest_sha256"] = C.sha256_file(nm_path)
+    ar_path.write_text(json.dumps(ar, ensure_ascii=False), encoding="utf-8")
+    SD.build_single_manifest(root2, out2, AREA, CODE, DAY)
+    rep2 = SD.single_audit(root2, out2)
+    assert rep2["passed"] is False and rep2["seal_issued"] is False
+    by2 = {c["id"]: c for c in rep2["checks"]}
+    for cid in ("single.p0.oracle_audit", "single.frozen_inputs"):
+        assert by2[cid]["ok"] is False, (cid, by2[cid])
+        assert not by2[cid].get("skipped", False), (cid, by2[cid])
+    assert not (out2 / "seal.json").exists()
 
-def test_v469_legacy_465_path_still_explicit_and_passes(tmp_path, monkeypatch):
+
+def test_v469_legacy_465_complete_p0_is_validated_not_skipped(tmp_path, monkeypatch):
     _ledger_env(monkeypatch, tmp_path)
     root, out, _ = fx._make_repo(tmp_path, version="465")
     assert (root / "VERSION").read_text(encoding="utf-8").strip() == "465"
     res = SD.finalize_single_report(root, out, AREA, CODE, DAY)
     assert res["passed"] is True, res.get("audit")
     by_id = {c["id"]: c for c in res["audit"]["checks"]}
-    assert by_id["single.p0.oracle_audit"].get("skipped") is True
+    # 旧 v449 evidence-only 审计已删除：即使 manifest.version=465，只要提供了
+    # P0 冻结输入/oracle 审计就必须真实校验通过，不能再走 skip。
+    assert by_id["single.p0.oracle_audit"]["ok"] is True
+    assert not by_id["single.p0.oracle_audit"].get("skipped")
+    assert by_id["single.frozen_inputs"]["ok"] is True
+    assert not by_id["single.frozen_inputs"].get("skipped")
     assert by_id["p1a.raw_receipts"].get("skipped") is True
     assert SD.verify_single_report(root, out)["ok"] is True
 

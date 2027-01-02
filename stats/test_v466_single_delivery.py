@@ -22,11 +22,14 @@ import shutil
 import pytest
 
 import audit_oracle as AO
+import contracts
 import p1a_raw_receipts as PR
 import report_contract as C
 import report_verify
 import single_delivery
+import single_oracle_ext as SOE
 import single_report_audit
+from stats import percentile as pct_mod
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 AREA, CODE, DAY = "cn", "000300", "20261221"
@@ -46,6 +49,7 @@ def _write_bundle(root: pathlib.Path, out: pathlib.Path, *, display: bool = True
     html_name = f"沪深300_000300_分析报告_{DAY}.html"
     csv_name = f"沪深300_000300_汇总_{DAY}.csv"
     ev_name = f"single_oracle_evidence_000300_{DAY}.json"
+    in_name = f"single_oracle_inputs_000300_{DAY}.json.gz"
     html_text = (
         "<!doctype html><html><head><meta charset='utf-8'><title>沪深300</title></head>"
         "<body><h1>单指数分析报告</h1><p>合成夹具，仅用于交付协议测试。</p>"
@@ -57,28 +61,59 @@ def _write_bundle(root: pathlib.Path, out: pathlib.Path, *, display: bool = True
     series = {"PE": [float(x) for x in range(100, 0, -1)],
               "PB": [float(x) for x in range(100, 0, -1)],
               "PS": [float(x) for x in range(100, 0, -1)]}
-    pct = {m: AO.latest_available_valuation_percentile_missing(v) for m, v in series.items()}
-    flows = [("2021-01-01", -1000.0), ("2022-01-01", 1100.0)]
-    x = AO.xirr([(dt.date.fromisoformat(d), f) for d, f in flows])
-    bh = AO.same_start_buy_hold(110.0, 100.0)
-    ann = AO.annualized_return(bh, 365)
+    # 100 个交易日（< 101 不触发回测），最后一日 = DAY，使冻结输入与文件名一致。
+    days: list[dt.date] = []
+    d = dt.date.fromisoformat(f"{DAY[:4]}-{DAY[4:6]}-{DAY[6:]}")
+    while len(days) < 100:
+        if d.weekday() < 5:
+            days.append(d)
+        d -= dt.timedelta(days=1)
+    days.reverse()
+    daily_rows = []
+    for i, day in enumerate(days):
+        daily_rows.append({
+            "date": day.isoformat(), "cp": 4000.0 + i * 0.25,
+            "r_cp": 4080.0 + i * 0.25,
+            "pe_ttm.mcw": series["PE"][i], "pb.mcw": series["PB"][i],
+            "ps_ttm.mcw": series["PS"][i],
+            "dyr.mcw": 1.0 + i * 0.01, "mc": 1000.0 + i,
+        })
+    pts = contracts.normalize_daily(daily_rows, code=CODE)
+    inputs = SOE.build_inputs(
+        area=AREA, code=CODE, name="沪深300", as_of=pts[-1].date,
+        cutoff=pts[-1].date, daily=pts, fin_raw=[], fin_used=[], gap_results={},
+        backtest={"enabled": True, "display": True, "bounds": [20, 35, 65, 80],
+                  "min_days": 100, "buy_max": None, "sell_min": None,
+                  "metrics": ["PE", "PB", "PS"],
+                  "zone_gate": {"warmup": 100, "low": 0.20, "high": 0.80}})
+    pcts = {m: pct_mod.expanding_percentiles_missing(
+        [getattr(p, key) for p in pts])
+        for m, key in (("PE", "pe"), ("PB", "pb"), ("PS", "ps"))}
+    pct = {m: next((x for x in reversed(pcts[m]) if x is not None), None)
+           for m in ("PE", "PB", "PS")}
     ev = {
         "schema": "iia-single-oracle-evidence/1", "code": CODE, "area": AREA,
-        "as_of": "2026-12-18",
-        "latest": {"series": series, "cp": 4000.0, "pct": pct},
-        "backtest": {"PE": {"flows": flows, "last_price": 110.0, "first_buy_price": 100.0,
-                            "first_buy_date": "2021-01-01", "last_date": "2022-01-01",
-                            "calendar_days": 365, "annualized_bh": ann}},
+        "as_of": pts[-1].date.isoformat(),
+        "latest": {"series": series, "cp": pts[-1].cp, "pct": pct},
+        "backtest": {},
     }
     (out / ev_name).write_text(json.dumps(ev, ensure_ascii=False), encoding="utf-8")
+    (out / in_name).write_bytes(gzip.compress(
+        (json.dumps(inputs, ensure_ascii=False, sort_keys=True, indent=1) + "\n").encode("utf-8"),
+        mtime=0))
     manifest = {
         "feature": "功能三",
         "generated_at": "2026-12-21T09:00:00",
-        "data_through": "2026-12-18",
-        "latest": {"PE": 1.0, "PB": 1.0, "PS": 1.0, "DYR": 0.0, "cp": 4000.0, "pct": pct},
-        "backtest": {"PE": {"xirr": x, "bh_same_start": bh, "annualized_bh": ann}},
+        "data_through": pts[-1].date.isoformat(),
+        "latest": {"PE": pts[-1].pe, "PB": pts[-1].pb, "PS": pts[-1].ps,
+                   "DYR": pts[-1].dyr, "cp": pts[-1].cp, "pct": pct,
+                   "pct_history_sha256": {
+                       m: SOE.pct_history_digest(pcts[m]) for m in ("PE", "PB", "PS")}},
+        "fin": {}, "backtest": {},
         "files": [html_name, csv_name],
         "oracle_evidence": ev_name,
+        "oracle_inputs": in_name,
+        "oracle_audit": "single_oracle_audit.json",
     }
     mp = out / "number_manifest.json"
     mp.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
@@ -100,6 +135,7 @@ def _write_bundle(root: pathlib.Path, out: pathlib.Path, *, display: bool = True
     rep = single_report_audit.audit_single(mp)
     assert rep["passed"] is True, rep
     return {"html": out / html_name, "csv": out / csv_name, "evidence": out / ev_name,
+            "inputs": out / in_name,
             "audit_report": out / f"single_audit_report_000300_{DAY}.json",
             "number_manifest": mp}
 
