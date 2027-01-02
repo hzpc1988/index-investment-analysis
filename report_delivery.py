@@ -18,6 +18,7 @@ import uuid
 from typing import Any
 
 import p1a_raw_receipts
+import delivery_core
 import evidence_store
 import report_contract as C
 
@@ -354,39 +355,16 @@ def begin_build(root: pathlib.Path, out_dir: pathlib.Path) -> GenerationGuard:
 # v460：规划 §3.2 的冻结协议 —— 只读 generation 快照 + 原子发布
 # ---------------------------------------------------------------------------
 SNAPSHOT_DIRS = ("reports_atlas", "reports_screen", "reports_distribution")
-SNAPSHOT_EXCLUDE = frozenset({
-    C.SEAL_NAME, C.AUDIT_NAME, C.AUDIT_FAILURE_NAME, C.DELIVERY_STATE_NAME,
-    C.ANCHOR_RECEIPT_NAME, C.BUILDING_NAME, "seal.json.tmp", "audit_report.json.tmp",
-    "delivery_state.json.tmp", "anchor_receipt.json.tmp",
-})
+SNAPSHOT_EXCLUDE = delivery_core.SNAPSHOT_EXCLUDE
 FAILURE_ARCHIVE_DIR = "reports_failed"
 FAILURE_RECEIPT_NAME = "failure_archive.json"
 # v49x：失败归档改为“仅引用”格式，不再内嵌 snapshot/ 副本。
 FAILURE_ARCHIVE_SCHEMA = "iia-audit-failure-archive/2"
 
 
-def generations_root(root: pathlib.Path) -> pathlib.Path:
-    return pathlib.Path(root).resolve().parent / ".iia_generations"
-
-
-def _make_readonly_tree(path: pathlib.Path) -> None:
-    for p in sorted(path.rglob("*"), reverse=True):
-        if p.is_file() and not C.is_link_like(p):
-            C.set_readonly(p, True)
-
-
-def _remove_tree_force(path: pathlib.Path) -> None:
-    """Windows 只读文件也能清理的目录删除（仅用于已退役的临时快照）。"""
-    try:
-        for p in path.rglob("*"):
-            if p.is_file():
-                try:
-                    C.set_readonly(p, False)
-                except OSError:
-                    pass
-    except OSError:
-        pass
-    shutil.rmtree(path, ignore_errors=True)
+generations_root = delivery_core.generations_root
+_make_readonly_tree = delivery_core.make_readonly_tree
+_remove_tree_force = delivery_core.remove_tree_force
 
 
 def _copy_referenced_trace_archive(root: pathlib.Path, out_dir: pathlib.Path,

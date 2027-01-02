@@ -57,9 +57,10 @@ def test_etf_comparators_delegate_to_single_reference():
     assert "dec = _co.decide_etf([_etf_oracle_row(a), _etf_oracle_row(b)]" in src
 
 
-def test_single_delivery_has_no_audit_replay_import():
-    roots = _imports(REPO / "single_delivery.py")
-    assert "single_report_audit" not in roots
+def test_single_delivery_has_no_audit_replay_path():
+    src = (REPO / "single_delivery.py").read_text(encoding="utf-8")
+    assert "single.audit_replay" not in src
+    assert "iia-single-replay-" not in src
 
 
 def test_official_evidence_cache_and_fingerprint(tmp_path, monkeypatch):

@@ -1,3 +1,21 @@
+## v500 · 2027-01-02
+
+v500：新增 delivery_core 共享快照/只读/清理协议（atlas 与 single 共用）；授权静态校验按授权内容哈希+版本+校验器代码哈希跨进程缓存（同哈希只完整校验一次）；单指数完整 oracle 审计移至 single_delivery 最终目标目录执行一次，run.py v500+ 不再生成阶段重复审计；版本同步 v500
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `version_lock.json`
+- `historical_archive_reuse_authorization.json`
+- `delivery_core.py`
+- `report_delivery.py`
+- `single_delivery.py`
+- `run.py`
+- `historical_archive_reuse.py`
+- `stats/test_atlas_history_reuse.py`
+- `stats/test_v498_evidence_store.py`
+- `AGENTS.md` / `AUTO.md` / `README.md` / `SKILL.md` / `TOKEN-恢复指引.md` / `指数投资分析Skill方案.md` / `论证过程记录.md`
+
 ## v499 · 2027-01-02
 
 v499 授权文件按哈希引用：新版本报告不再把完整 historical_archive_reuse_authorization.json 复制进每份报告，calendar_sources 只写 SHA-256/条目/scope 引用；验封按引用核对仓库授权文件哈希并复用同哈希验证结果；授权内容、条目、范围、有效期不变；冻结快照保留临时授权副本供独立审计；版本同步 v499

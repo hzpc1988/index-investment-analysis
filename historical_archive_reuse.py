@@ -42,6 +42,7 @@ AUTH_FILENAME = "historical_archive_reuse_authorization.json"
 BUNDLE_AUTH_FILENAME = AUTH_FILENAME
 BUNDLE_AUTH_REF_FILENAME = "historical_archive_reuse_authorization_ref.json"
 AUTH_REF_MIN_VERSION = 499
+AUTH_CACHE_SCHEMA = "iia-auth-validation-cache/1"
 AUTH_SCHEMA = "iia-historical-archive-reuse-authorization/2"
 REUSE_POLICY = "continuous_authorized_no_expiry_no_consumption"
 REUSE_LABEL = "历史真实留档复用（非本轮新抓取）"
@@ -273,6 +274,84 @@ def _validate_auth_static(auth: Mapping[str, Any], root: Any) -> None:
         if key in seen:
             raise ReuseDenied(f"authorization_entry_duplicate:{key[0]}")
         seen.add(key)
+
+
+def _auth_cache_repo_root(root_p: pathlib.Path) -> pathlib.Path:
+    """快照目录位于 <repo_parent>/.iia_generations/<gen>；缓存仍写回仓库。"""
+    if root_p.parent.name == ".iia_generations":
+        return root_p.parent.parent
+    return root_p
+
+
+def _auth_cache_path(root_p: pathlib.Path) -> pathlib.Path:
+    return _auth_cache_repo_root(root_p) / "cache" / "historical_archive_reuse_auth_verified.json"
+
+
+def _auth_validation_key(auth_bytes: bytes, root_p: pathlib.Path) -> tuple[str, str]:
+    try:
+        ver = (root_p / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        ver = ""
+    try:
+        code_sha = hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()
+    except OSError:
+        code_sha = ""
+    key = hashlib.sha256(
+        hashlib.sha256(auth_bytes).hexdigest().encode("ascii") + b"|" +
+        ver.encode("utf-8") + b"|" + code_sha.encode("ascii")).hexdigest()
+    return key, code_sha
+
+
+def _auth_cache_has(root_p: pathlib.Path, key: str, auth_sha: str) -> bool:
+    try:
+        cp = _auth_cache_path(root_p)
+        obj = json.loads(cp.read_text(encoding="utf-8"))
+        if not isinstance(obj, dict) or obj.get("schema") != AUTH_CACHE_SCHEMA:
+            return False
+        rec = (obj.get("validated") or {}).get(key)
+        return isinstance(rec, dict) and rec.get("auth_sha256") == auth_sha
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _auth_cache_add(root_p: pathlib.Path, key: str, auth_sha: str) -> None:
+    try:
+        cp = _auth_cache_path(root_p)
+        try:
+            obj = json.loads(cp.read_text(encoding="utf-8"))
+            if not isinstance(obj, dict) or obj.get("schema") != AUTH_CACHE_SCHEMA:
+                obj = {"schema": AUTH_CACHE_SCHEMA, "validated": {}}
+        except Exception:  # noqa: BLE001
+            obj = {"schema": AUTH_CACHE_SCHEMA, "validated": {}}
+        validated = obj.setdefault("validated", {})
+        if not isinstance(validated, dict):
+            validated = {}
+            obj["validated"] = validated
+        validated[key] = {"auth_sha256": auth_sha,
+                          "validated_at": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
+        # 只保留最近 64 条，避免缓存无限增长。
+        if len(validated) > 64:
+            keep = sorted(validated.items(), key=lambda kv: str((kv[1] or {}).get("validated_at") or ""))[-64:]
+            obj["validated"] = dict(keep)
+        cp.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cp.with_suffix(cp.suffix + f".tmp-{os.getpid()}")
+        tmp.write_text(json.dumps(obj, ensure_ascii=False, sort_keys=True, indent=1) + "\n",
+                       encoding="utf-8", newline="\n")
+        tmp.replace(cp)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _validate_auth_static_cached(auth: Mapping[str, Any], auth_bytes: bytes,
+                                 root: Any, root_p: pathlib.Path) -> None:
+    """同一授权内容哈希只完整校验一次；校验失败不写缓存。"""
+    auth_sha = _sha(auth_bytes)
+    cache_key, _ = _auth_validation_key(auth_bytes, root_p)
+    validated = globals().setdefault("_AUTH_VALIDATED_SHAS", set())
+    if auth_sha not in validated and not _auth_cache_has(root_p, cache_key, auth_sha):
+        _validate_auth_static(auth, root)
+        _auth_cache_add(root_p, cache_key, auth_sha)
+    validated.add(auth_sha)
 
 
 def _validate_same_snapshot_cfg(auth: Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -545,8 +624,12 @@ def _report_key_allowed(report_key: str, scope: Mapping[str, Any]) -> bool:
 
 
 def _check_scope_and_time(auth: Mapping[str, Any], root: Any, report_key: str,
-                          now: dt.datetime | None = None) -> dt.datetime:
-    _validate_auth_static(auth, root)
+                          now: dt.datetime | None = None, *,
+                          auth_bytes: bytes | None = None) -> dt.datetime:
+    if auth_bytes is not None:
+        _validate_auth_static_cached(auth, auth_bytes, root, pathlib.Path(root).resolve())
+    else:
+        _validate_auth_static(auth, root)
     scope = auth["scope"]
     if not _report_key_allowed(report_key, scope):
         raise ReuseDenied("use_scope_not_authorized")
@@ -724,7 +807,7 @@ def try_reuse_calendar_source(root: Any, *, url: str, role: str, use_scope: Mapp
     root_p = pathlib.Path(root).expanduser().resolve()
     auth, auth_bytes, auth_path = _load_auth(root_p)
     report_key = str((use_scope or {}).get("report_key") or "")
-    now_dt = _check_scope_and_time(auth, root_p, report_key, now)
+    now_dt = _check_scope_and_time(auth, root_p, report_key, now, auth_bytes=auth_bytes)
     entry = next((e for e in auth["entries"]
                   if isinstance(e, Mapping) and e.get("usage") == USAGE_CALENDAR
                   and str(e.get("url") or "") == str(url) and str(e.get("role") or "") == role), None)
@@ -1277,7 +1360,7 @@ def apply_authorized_receipt_reuse(root: Any, out_dir: Any, trace_dir: Any, day:
         info["reason"] = str(exc) or type(exc).__name__
         return [], info
     try:
-        now_dt = _check_scope_and_time(auth, root_p, rk, now)
+        now_dt = _check_scope_and_time(auth, root_p, rk, now, auth_bytes=auth_bytes)
     except ReuseDenied as exc:
         info["reason"] = str(exc)
         return [], info
@@ -1510,11 +1593,7 @@ def verify_out_dir(root: Any, out_dir: Any, ledger: Mapping[str, Any]) -> tuple[
         auth = json.loads(auth_bytes.decode("utf-8"))
         if not isinstance(auth, dict):
             raise ValueError("not object")
-        _auth_sha = _sha(auth_bytes)
-        _validated = globals().setdefault("_AUTH_VALIDATED_SHAS", set())
-        if _auth_sha not in _validated:
-            _validate_auth_static(auth, root_p)
-            _validated.add(_auth_sha)
+        _validate_auth_static_cached(auth, auth_bytes, root_p, root_p)
     except Exception as exc:  # noqa: BLE001
         bad.append(f"historical_archive_reuse_bundle_authorization_invalid:{exc}")
         return bad, {}

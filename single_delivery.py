@@ -62,6 +62,7 @@ from typing import Any, Iterable, Mapping
 import p1a_raw_receipts as PR
 import report_contract as C
 import report_delivery
+import delivery_core
 
 SINGLE_AUDITOR_ID = "single_delivery/v466-independent-readonly-issuer"
 SINGLE_AUDIT_VERSION = "single_delivery/v466"
@@ -1363,7 +1364,7 @@ class _SingleGenerationGuard(report_delivery.GenerationGuard):
             try:
                 shutil.copytree(self.out, backup / "live", symlinks=True)
             except Exception:
-                report_delivery._remove_tree_force(backup)
+                delivery_core.remove_tree_force(backup)
                 raise
             self._single_backup = backup
             self._single_had_live = True
@@ -1380,13 +1381,13 @@ class _SingleGenerationGuard(report_delivery.GenerationGuard):
         if not self._single_active:
             return
         try:
-            report_delivery._remove_tree_force(self.out)
+            delivery_core.remove_tree_force(self.out)
             if (self._single_had_live and self._single_backup is not None
                     and (self._single_backup / "live").is_dir()):
                 shutil.copytree(self._single_backup / "live", self.out, symlinks=True)
         finally:
             if self._single_backup is not None:
-                report_delivery._remove_tree_force(self._single_backup)
+                delivery_core.remove_tree_force(self._single_backup)
                 self._single_backup = None
             self._single_active = False
 
@@ -1406,7 +1407,7 @@ class _SingleGenerationGuard(report_delivery.GenerationGuard):
             super().commit()
         finally:
             if self._single_backup is not None:
-                report_delivery._remove_tree_force(self._single_backup)
+                delivery_core.remove_tree_force(self._single_backup)
                 self._single_backup = None
             self._single_active = False
             self._single_done = True
@@ -1466,7 +1467,7 @@ def _copy_referenced_trace(root: pathlib.Path, out: pathlib.Path, base: pathlib.
 
 
 def _snapshot_ignore_patterns() -> list[str]:
-    return sorted(set(report_delivery.SNAPSHOT_EXCLUDE) | {"*.tmp", ".snapshot-*"})
+    return delivery_core.snapshot_ignore_patterns({"*.tmp", ".snapshot-*"})
 
 
 def freeze_single_generation(root: pathlib.Path, out_dir: pathlib.Path,
@@ -1479,7 +1480,7 @@ def freeze_single_generation(root: pathlib.Path, out_dir: pathlib.Path,
     gen = str(manifest.get("generation_id") or "")
     if not gen:
         raise RuntimeError("generation_manifest 缺少 generation_id，拒绝冻结")
-    base = report_delivery.generations_root(root) / f"{gen}-{uuid.uuid4().hex[:8]}"
+    base = delivery_core.generations_root(root) / f"{gen}-{uuid.uuid4().hex[:8]}"
     base.mkdir(parents=True, exist_ok=False)
     try:
         rel_day = pathlib.Path(C.SINGLE_REPORTS_DIR) / area / code / day
@@ -1520,10 +1521,10 @@ def freeze_single_generation(root: pathlib.Path, out_dir: pathlib.Path,
         mp = dst_day / C.MANIFEST_NAME
         if not mp.is_file() or C.is_link_like(mp):
             raise RuntimeError("冻结快照缺少 generation_manifest.json")
-        report_delivery._make_readonly_tree(base)
+        delivery_core.make_readonly_tree(base)
         return base
     except Exception:
-        report_delivery._remove_tree_force(base)
+        delivery_core.remove_tree_force(base)
         raise
 
 
@@ -1685,6 +1686,22 @@ def finalize_single_report(root: pathlib.Path, out_dir: pathlib.Path,
     """
     root, out = pathlib.Path(root).resolve(), pathlib.Path(out_dir).resolve()
     area, code, day = _validate_coords(area, code, day)
+    # v500：完整 oracle 审计在最终目标目录上只执行一次（此前在 run.py 生成阶段
+    # 执行）；随后 build_manifest/freeze/最终封签校验同一批字节。
+    try:
+        _root_ver = int((root / "VERSION").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        _root_ver = 0
+    if _root_ver >= 500:
+        import single_report_audit as _sra
+        _pre = _sra.audit_single(out / "number_manifest.json")
+        if not _pre.get("passed"):
+            _bad = ",".join(str(c.get("id")) for c in (_pre.get("checks") or [])
+                            if not isinstance(c, dict) or not c.get("ok"))
+            return {"passed": False,
+                    "audit": {"passed": False, "checks": _pre.get("checks") or [],
+                              "error": "单指数报告 oracle 审计未通过：" + (_bad or "unknown")},
+                    "manifest": {}, "delivery_state": "invalid"}
     mp = out / C.MANIFEST_NAME
     old_manifest_bytes = (mp.read_bytes()
                           if mp.is_file() and not C.is_link_like(mp) else None)
@@ -1795,7 +1812,7 @@ def finalize_single_report(root: pathlib.Path, out_dir: pathlib.Path,
         raise
     finally:
         if snap_root is not None and snap_root.exists():
-            report_delivery._remove_tree_force(snap_root)
+            delivery_core.remove_tree_force(snap_root)
 
 
 # ---------------------------------------------------------------------------

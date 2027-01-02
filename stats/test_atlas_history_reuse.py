@@ -317,6 +317,31 @@ def test_v499_authorization_is_referenced_by_sha_not_copied(tmp_path, monkeypatc
     assert any("authorization sha256 mismatch" in x for x in bad2), bad2
 
 
+def test_auth_static_validation_cache_survives_new_process_state(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch)
+    (w["root"] / "VERSION").write_text("499", encoding="utf-8")
+    ap = w["root"] / har.AUTH_FILENAME
+    ao = json.loads(ap.read_text(encoding="utf-8"))
+    ao["scope"]["version"] = "499"
+    ap.write_text(json.dumps(ao, ensure_ascii=False, indent=1), encoding="utf-8")
+    added, info = _apply(w)
+    cached = w["root"] / "cache" / "historical_archive_reuse_auth_verified.json"
+    assert cached.is_file()
+    # 模拟新审计进程：清空进程内集合，若持久缓存有效则不得再完整校验授权结构。
+    har._AUTH_VALIDATED_SHAS.clear()
+    calls = []
+
+    def forbidden(*a, **k):
+        calls.append(1)
+        raise AssertionError("cached authorization should not be revalidated")
+
+    monkeypatch.setattr(har, "_validate_auth_static", forbidden)
+    bad, _cov = har.verify_out_dir(w["root"], w["out"],
+                                   {"receipts": added, "historical_archive_reuse": info})
+    assert bad == [], bad
+    assert calls == []
+
+
 def test_verify_out_dir_rejects_tampered_historical_trace(tmp_path, monkeypatch):
     w = _world(tmp_path, monkeypatch)
     added, info = _apply(w)

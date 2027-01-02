@@ -5,8 +5,10 @@ from __future__ import annotations
 import pathlib
 
 import evidence_store as ES
+import delivery_core
 import report_contract as C
 import report_delivery
+import single_delivery
 from stats import delivery_fixture as fx
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
@@ -64,3 +66,10 @@ def test_store_min_version_gate_keeps_old_reports_unchanged():
     assert ES.should_externalize("screen/oracle_inputs.json.gz", 497) is False
     assert ES.should_externalize("screen/oracle_inputs.json.gz", 498) is True
     assert ES.should_externalize("atlas/p1a_raw_receipts.json", 498) is False
+
+
+def test_atlas_and_single_share_delivery_core_snapshot_protocol():
+    assert report_delivery.generations_root is delivery_core.generations_root
+    assert report_delivery._remove_tree_force is delivery_core.remove_tree_force
+    assert report_delivery._make_readonly_tree is delivery_core.make_readonly_tree
+    assert single_delivery.delivery_core is delivery_core

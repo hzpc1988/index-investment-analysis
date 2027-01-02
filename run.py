@@ -1103,12 +1103,23 @@ def _run_impl(
         if (outdir / "display_manifest.json").is_file():
             import birth_certificate as _birth
             _birth.write(outdir, "功能三")
-        # v449/v466：单指数报告写完后立即由独立 oracle 审计复核（不写 seal）。
-        _sa = _sra.audit_single(outdir / "number_manifest.json")
-        if not _sa.get("passed"):
-            _bad = ",".join(str(c.get("id")) for c in _sa.get("checks", [])
-                            if not c.get("ok"))
-            _audit_failure = "单指数报告 oracle 审计未通过：" + (_bad or "unknown")
+        # v500：单指数完整 oracle 审计只在 single_delivery 的最终目标目录执行一次；
+        # 旧版本仍在生成阶段执行（旧报告兼容路径）。
+        _live_audit_skip = False
+        try:
+            _live_audit_skip = int(
+                (Path(config.BASE_DIR) / "VERSION").read_text(encoding="utf-8").strip()) >= 500
+        except Exception:  # noqa: BLE001
+            _live_audit_skip = False
+        _will_seal_single = bool(
+            not synthetic and not offline and out.html is not None
+            and (out_dir is None or os.environ.get("IIA_SINGLE_SEALED", "").strip() == "1"))
+        if not (_live_audit_skip and _will_seal_single):
+            _sa = _sra.audit_single(outdir / "number_manifest.json")
+            if not _sa.get("passed"):
+                _bad = ",".join(str(c.get("id")) for c in _sa.get("checks", [])
+                                if not c.get("ok"))
+                _audit_failure = "单指数报告 oracle 审计未通过：" + (_bad or "unknown")
     except Exception as _exc:  # noqa: BLE001
         _audit_failure = f"单指数报告 oracle 审计异常：{type(_exc).__name__}: {_exc}"
     # v466: formal single-index report -> independent single profile (reports_single/...)
