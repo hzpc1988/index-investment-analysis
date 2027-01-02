@@ -131,9 +131,17 @@ def build_manifest(root: pathlib.Path, out_dir: pathlib.Path, *,
         r == derived_evidence.HISTORY_FULL_ROLE
         and derived_evidence.should_derive(r, _ver_num)
         for _p, r in _artifact_inputs)
+    _has_history_manifest_full = any(
+        r == derived_evidence.HISTORY_MANIFEST_ROLE
+        and derived_evidence.should_derive_history_manifest(r, _ver_num)
+        for _p, r in _artifact_inputs)
     for p, role in _artifact_inputs:
         if (role == derived_evidence.HISTORY_REF_ROLE and _has_history_full):
             # 旧引用文件会在本次由生产派生文件重新生成，跳过重复角色。
+            continue
+        if (role == derived_evidence.HISTORY_MANIFEST_ROLE
+                and p.name == derived_evidence.HISTORY_MANIFEST_META_FILENAME
+                and _has_history_manifest_full):
             continue
         if role in seen_roles:
             raise RuntimeError(f"artifact role 重复：{role}")
@@ -151,6 +159,18 @@ def build_manifest(root: pathlib.Path, out_dir: pathlib.Path, *,
                 "path": ref_path.resolve().relative_to(root).as_posix(),
                 "bytes": ref_path.stat().st_size,
                 "sha256": C.sha256_file(ref_path),
+            })
+        elif derived_evidence.should_derive_history_manifest(role, _ver_num):
+            meta = derived_evidence.make_history_manifest_ref(p)
+            meta_path = p.with_name(derived_evidence.HISTORY_MANIFEST_META_FILENAME)
+            meta_path.write_text(
+                json.dumps(meta, ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8", newline="\n")
+            artifacts.append({
+                "role": role,
+                "path": meta_path.resolve().relative_to(root).as_posix(),
+                "bytes": meta_path.stat().st_size,
+                "sha256": C.sha256_file(meta_path),
             })
         elif evidence_store.should_externalize(role, _ver_num):
             stored = evidence_store.store_file(root, p)

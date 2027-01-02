@@ -1,3 +1,20 @@
+## v502 · 2027-01-03
+
+v502 分布 history_manifest 只留元数据+哈希引用：新版本报告不再保存完整 history 行，只写 history_manifest.meta.json（元数据+派生行内容SHA-256/字节数/行数）；审计从冻结 distribution_oracle_inputs 独立重建核心值+可复算标记并核对哈希后才在内存中供后续对账；冻结快照不复制完整派生行；旧版本报告路径不变；版本同步 v502
+
+改动文件：
+- `VERSION`
+- `manifest.json`
+- `version_lock.json`
+- `historical_archive_reuse_authorization.json`
+- `derived_evidence.py`
+- `distribution_oracle.py`
+- `report_delivery.py`
+- `evidence_store.py`
+- `report_audit.py`
+- `stats/test_v502_derived_history_manifest.py`
+- `AGENTS.md` / `AUTO.md` / `README.md` / `SKILL.md` / `TOKEN-恢复指引.md` / `指数投资分析Skill方案.md` / `论证过程记录.md`
+
 ## v501 · 2027-01-03
 
 v501 派生历史分位只留哈希承诺：新版本报告不再保存完整 history_percentiles_full.json.gz，只写小引用文件（内容SHA-256/字节数/窗口/序列数）；审计从冻结 oracle_inputs 用第二套验算程序独立重算并核对内容哈希；冻结快照不再复制完整派生文件；旧版本报告路径不变；版本同步 v501

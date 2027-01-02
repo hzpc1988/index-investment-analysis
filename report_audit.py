@@ -1136,6 +1136,48 @@ def run_checks(root: pathlib.Path, out: pathlib.Path) -> tuple[list[dict[str, An
         _check(checks, "manifest.artifacts", not art_errors and not bad_files,
                **({"errors": (art_errors + bad_files)[:20]} if (art_errors or bad_files) else {}))
         ctx["blobs"] = blobs
+        # v502：distribution/history_manifest.json 只冻结元数据+派生内容哈希；
+        # 审计从冻结的分布 oracle 输入独立重建行并核对哈希，重建后的完整对象
+        # 只存在于内存供后续数据对账，磁盘/封签仍绑定小元数据文件。
+        try:
+            _hm_art = next((a for a in (manifest.get("artifacts") or [])
+                            if isinstance(a, dict)
+                            and a.get("role") == "distribution/history_manifest.json"), None)
+            if isinstance(_hm_art, dict):
+                _hm_rel = str(_hm_art.get("path") or "")
+                _hm_raw = blobs.get(_hm_rel)
+                if _hm_raw is not None:
+                    _hm_meta = json.loads(_hm_raw.decode("utf-8"))
+                    _hm_ref = _hm_meta.get("history_ref") if isinstance(_hm_meta, dict) else None
+                    if isinstance(_hm_ref, dict):
+                        import gzip as _gzip
+                        import derived_evidence as _DE
+                        import distribution_oracle as _DO
+                        _oi_art = next((a for a in (manifest.get("artifacts") or [])
+                                        if isinstance(a, dict)
+                                        and a.get("role") == "distribution/distribution_oracle_inputs.json.gz"), None)
+                        _oi_rel = str((_oi_art or {}).get("path") or "")
+                        _oi_raw = blobs.get(_oi_rel)
+                        if _oi_raw is None and _oi_rel:
+                            _p_oi = C.safe_relpath(root, _oi_rel)
+                            _oi_raw = _p_oi.read_bytes() if _p_oi is not None and _p_oi.is_file() else None
+                        _oi = json.loads(_gzip.decompress(_oi_raw or b"").decode("utf-8"))
+                        _rows = _DO.derived_history_rows(_oi)
+                        _content = _DE.history_manifest_content_bytes(_rows)
+                        _derived_ok = (
+                            C.sha256_bytes(_content) == _hm_ref.get("content_sha256")
+                            and len(_content) == _hm_ref.get("content_bytes"))
+                        _check(checks, "distribution.history_manifest_derived", _derived_ok,
+                               **({} if _derived_ok else {
+                                   "bad": ["派生 history 内容哈希不符（独立重算 != 冻结承诺）"]}))
+                        if _derived_ok:
+                            _full = {k: v for k, v in _hm_meta.items() if k != "history_ref"}
+                            _full["history"] = _rows
+                            blobs[_hm_rel] = json.dumps(
+                                _full, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        except Exception as exc:  # noqa: BLE001
+            _check(checks, "distribution.history_manifest_derived", False,
+                   error=f"{type(exc).__name__}: {exc}")
         # 冻结一致性复核：读快照后到落盘前，磁盘字节不得改变（TOCTOU 兜底）。
         changed = []
         if rp is not None and rp.is_file():

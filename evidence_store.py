@@ -110,6 +110,20 @@ def prepare_snapshot_store(root: pathlib.Path, snapshot_root: pathlib.Path,
                     pass
                 original.unlink()
             continue
+        if (role == "distribution/history_manifest.json"
+                and rel.endswith("history_manifest.meta.json")):
+            # v502：派生分布 history 只留元数据+哈希引用；快照不复制完整行。
+            day = pathlib.Path(out_dir).name
+            original = C.safe_relpath(
+                snapshot_root,
+                f"reports_distribution/{day}/history_manifest.json")
+            if original is not None and original.is_file():
+                try:
+                    C.set_readonly(original, False)
+                except OSError:
+                    pass
+                original.unlink()
+            continue
         if not is_store_path(rel):
             continue
         local_rel = local_path_for_role(root, day, role)

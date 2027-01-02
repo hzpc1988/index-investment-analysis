@@ -1202,6 +1202,66 @@ def recompute_history(inputs: Any, *, backend: str = "auto") -> dict[str, list[d
     return recompute(inputs, backend=backend)["history"]
 
 
+def derived_history_rows(inputs: Any, *, backend: str = "auto"
+                         ) -> dict[str, list[dict[str, Any]]]:
+    """独立重建 v502 派生 history_manifest 的规范行（核心值+可复算标记）。
+
+    只用于核对派生内容哈希；不读取生产生成的 history_manifest。
+    """
+    if isinstance(inputs, (str, pathlib.Path)):
+        inputs = load_inputs(inputs)
+    stats = validate_inputs(inputs)
+    route = _pick_backend(backend)
+    result = _recompute_validated(inputs, route, False, stats)
+    rows_by_metric = result["history"]
+    stats_days = _stats_days_from_history(rows_by_metric)
+    by_metric = stats_days.get("stats_day_by_metric") or {}
+    try:
+        import valuation_window as _vw
+    except Exception:  # noqa: BLE001
+        _vw = None
+    out: dict[str, list[dict[str, Any]]] = {}
+    for metric in METRICS:
+        sd = by_metric.get(metric)
+        rows: list[dict[str, Any]] = []
+        for r in rows_by_metric.get(metric) or []:
+            ac = r.get("area_counts") or {}
+            cn = int(ac.get("cn") or 0)
+            hk = int(ac.get("hk") or 0)
+            us = int(ac.get("us") or 0)
+            a_h = cn > 0 and hk > 0
+            all_three = cn > 0 and hk > 0 and us > 0
+            try:
+                both_open = bool(_vw is not None
+                                 and _vw.market_open("cn", str(r.get("date") or "")) is True
+                                 and _vw.market_open("hk", str(r.get("date") or "")) is True)
+            except Exception:  # noqa: BLE001
+                both_open = False
+            exp_main = bool(sd and str(r.get("date") or "") <= sd and a_h and both_open)
+            exp_rel = (
+                "main" if exp_main else
+                "no_main_stats_day" if not sd else
+                "after_stats_day" if str(r.get("date") or "") > sd else
+                "before_stats_day_market_closed" if not both_open else
+                "before_stats_day_missing_a_or_hk")
+            exp_tail = bool((not sd) or str(r.get("date") or "") > sd)
+            rows.append({
+                "date": r.get("date"), "denom": r.get("denom"),
+                "zones": r.get("zones"), "median": r.get("median"),
+                "median_pct": r.get("median_pct"),
+                "area_counts": ac, "areas": r.get("areas"),
+                "all_three_markets": all_three,
+                "partial_markets": not all_three,
+                "a_h_two_markets": a_h,
+                "both_markets_open": both_open,
+                "in_main_stats": exp_main,
+                "main_relation": exp_rel,
+                "tail_stats": exp_tail,
+            })
+        out[metric] = rows
+    return out
+
+
 # ------------------------------------------------------------------ verify
 
 def _error_result(message: str, *, schema: str = VERIFY_SCHEMA) -> dict[str, Any]:
